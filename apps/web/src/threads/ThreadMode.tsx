@@ -1,3 +1,4 @@
+import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { usePendingProjectCard } from "./usePendingProjectCard.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { localizeHostError } from "../i18n/hostErrors";
@@ -554,7 +555,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <ThreadSidebarHeader
           projects={hostProjects.projects}
           projectsUnavailable={hostProjects.unavailable}
-          onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }}
+          onNewThread={() => { beginNewThreadDraft({ intent: "default" }); setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }}
           onOpenThread={open}
           quickTerminal={mux.quickTerminalButton}
         />
@@ -597,6 +598,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             if (sidebarOverlay) onDismissOverlay?.();
           }}
           onNewThreadInProject={() => {
+            beginNewThreadDraft({ intent: "default" });
             setUi({ threadId: null });
             if (sidebarOverlay) onDismissOverlay?.();
           }}
@@ -734,7 +736,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           : selected === null && pendingRemote === null && ui.threadId !== null && (lookup === "failed" || isLinkedThreadKey(ui.threadId)) && lookup !== "pending"
           ? <ThreadNotFound key={ui.threadId} threadId={ui.threadId}
               onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }}
-              onNewThread={() => { forgetLinkedThreadKey(ui.threadId); setUi({ threadId: null, nativeAgent: null }); }} />
+              onNewThread={() => { beginNewThreadDraft({ intent: "default" }); forgetLinkedThreadKey(ui.threadId); setUi({ threadId: null, nativeAgent: null }); }} />
           : canvasKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={canvasKey} threadId={canvasKey} card={selected} cards={threadCards} stamp={stamp}

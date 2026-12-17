@@ -294,6 +294,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
     let update = tokio::spawn(async move {
         updating_host
             .command(ClientFrame::UpdateBot {
+                default_work_machine_id: None,
                 runtime_mode: None,
                 machine: None,
                 req_id: "cap-update".into(),

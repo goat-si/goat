@@ -22,7 +22,7 @@ import { confirmTerminalClose } from "./terminalClose";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useAtomMount } from "@effect/atom-react";
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TerminalContextSheet } from "./TerminalContextSheet";
@@ -262,6 +262,7 @@ function ThreadTerminal(props: {
         exitedTerminalId: terminalId,
       }),
   });
+  const opened = useRef(false);
   const [terminalSessionDriver] = useState(() =>
     terminalEnvironment.createSession({
       target: {
@@ -354,6 +355,12 @@ function ThreadTerminal(props: {
           : null,
     ),
   );
+  // oxlint-disable-next-line goat/react-effect-budget -- commit a staged launch once the host reports a running shell
+  useEffect(() => {
+    if (terminal.status !== "running" || opened.current) return;
+    opened.current = true;
+    pendingLaunch?.onOpened?.();
+  }, [pendingLaunch, terminal.status]);
   const isRunning = terminal.status === "running" || terminal.status === "starting";
   const isReadOnlySurface = !canOperateTerminal || browseMode;
   const showFitPill = shouldShowFitTerminalPill({

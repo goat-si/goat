@@ -526,13 +526,13 @@ function RoutinesSettingsView({
                             >
                               <span
                                 style={{
-                                  ...text(11, FAINT, 500),
+                                  ...text(12, FAINT, 500),
                                   fontVariantNumeric: "tabular-nums",
                                 }}
                               >
                                 {template.scheduleBadge}
                               </span>
-                              <span style={text(11, INK, 500)}>{copy.starters.useTemplate}</span>
+                              <span style={text(12, INK, 500)}>{copy.starters.useTemplate}</span>
                             </div>
                           </button>
                         ))}

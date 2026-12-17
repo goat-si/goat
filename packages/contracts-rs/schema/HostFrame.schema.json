@@ -3577,6 +3577,16 @@
           "$ref": "#/$defs/ModelSelection",
           "description": "v1 `defaultModelSelection`."
         },
+        "defaultWorkMachineId": {
+          "description": "The machine this bot starts its work on (#6216 Level 1): a machine node id, named in the\nbot's session brief with the tool fields that target it. Absent (the default, and in every\nprofile written before it) = the bot's existing behavior. A stored id this build cannot\nuse reads as absent.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "excludeSharedMemory": {
           "description": "When true, this bot is bidirectionally isolated from shared account memory\n(`USER.md`, global `MEMORY.md`, shared topic pages, and shared episodic extraction).",
           "type": "boolean"
@@ -13149,6 +13159,13 @@
           "default": true,
           "description": "Whether the native window border highlight is shown around controlled windows (default true).",
           "type": "boolean"
+        },
+        "defaultExecutionMachine": {
+          "default": "last",
+          "description": "Where a new thread, bot or terminal starts when a person opens one (#6216; persisted in\nsettings.json): `\"last\"` (default: the machine that client last started new work on),\n`\"hub\"` (the fleet's Home machine) or a machine node id. A person's setting; clients resolve\nit and never start work on a Hub or pinned machine that cannot take it without asking.\n[crate::execution_machine].",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
         },
         "directMode": {
           "$ref": "#/$defs/DirectMode",
@@ -38591,6 +38608,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "homeNodeId": {
+          "description": "The fleet's Home (Hub) machine node id once the control record has set Home\n(`FleetSnapshot.home.nodeId`, #6216); absent when there is none. Null is invalid.",
+          "type": "string"
+        },
         "machines": {
           "items": {
             "$ref": "#/$defs/FleetMachineSummary"
@@ -38628,6 +38649,13 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "homeNodeId": {
+          "description": "Home (Hub) changed (#6216): a node id when it is set or moved, null when it was\ncleared; absent when it did not change.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "removed": {
           "items": {
@@ -38898,6 +38926,10 @@
         },
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
+        },
+        "executionMachineDefaults": {
+          "description": "This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`\n(#6216): `update_settings` and `update_bot` apply those fields. Clients show those\ncontrols only for a host that says so; an older host ignores the fields.",
+          "type": "boolean"
         },
         "fleetUsage": {
           "description": "This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's\nprovider limits, with account keys on them. Clients show the fleet view only then.\nOmitted when false.",

@@ -41,6 +41,21 @@ const decodeMemoryHubSettings = Schema.decodeSync(MemoryHubSettings);
 const decodeUnknownMemoryHubSettings = Schema.decodeUnknownSync(MemoryHubSettings);
 const decodeMemoryHubSettingsUpdate = Schema.decodeSync(MemoryHubSettingsUpdateInput);
 
+it("defaults the execution machine to last and accepts only machine choices on reads and patches", () => {
+  expect(decodeServerSettings({}).defaultExecutionMachine).toBe("last");
+  expect(decodeServerSettingsPatch({})).not.toHaveProperty("defaultExecutionMachine");
+  for (const defaultExecutionMachine of ["last", "hub", "9", "desk.A_b-2", "a".repeat(256)]) {
+    const input = { defaultExecutionMachine };
+    expect(decodeServerSettings(input).defaultExecutionMachine).toBe(defaultExecutionMachine);
+    expect(decodeServerSettingsPatch(input)).toEqual(input);
+  }
+  for (const defaultExecutionMachine of [null, false, "", "-node", "a/b", " hub", "a\n", "a".repeat(257)]) {
+    const input = { defaultExecutionMachine };
+    expect(() => decodeServerSettings(input)).toThrow();
+    expect(() => decodeServerSettingsPatch(input)).toThrow();
+  }
+});
+
 it("lets administrators disable agent theme publication", () => {
   expect(decodeServerSettings({}).enableAgentThemeWrites).toBe(false);
   expect(decodeServerSettingsPatch({ enableAgentThemeWrites: false })).toEqual({

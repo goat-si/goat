@@ -140,6 +140,7 @@ function capsule(x: number, y: number, halfWidth: number, halfHeight: number, ti
   );
 }
 
+/** Half-lidded eye (flat upper lid, rounded lower bowl, 0.42× idle height = 1.554u) for connecting handshake. */
 function halfLid(x: number, y: number, halfWidth: number, lidHeight: number): string {
   const top = y - lidHeight * 0.32;
   const rx = halfWidth;
@@ -201,8 +202,14 @@ const SPLIT_HEAD_ART: Record<GoatBotFaceState, SplitGoatBotHeadArt> = {
     accent: arc(12, 16.05, 1.05, 0.55),
   },
   connecting: {
-    left: { eyes: halfLid(GOAT_BOT_EYE_LEFT_X, GOAT_BOT_EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42), strokes: "" },
-    right: { eyes: halfLid(GOAT_BOT_EYE_RIGHT_X, GOAT_BOT_EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42), strokes: "" },
+    left: {
+      eyes: halfLid(GOAT_BOT_EYE_LEFT_X, GOAT_BOT_EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42),
+      strokes: "",
+    },
+    right: {
+      eyes: halfLid(GOAT_BOT_EYE_RIGHT_X, GOAT_BOT_EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42),
+      strokes: "",
+    },
     sleepMark: false,
     eyesOpacity: 0.72,
   },

@@ -595,6 +595,17 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 prompt_suggestions: Option<bool>,
+                /// Sets [crate::HostSettings::default_execution_machine]: `"last"`, `"hub"` or a
+                /// machine node id. Absent leaves it; null or any other value refuses the update.
+                /// A person's setting (#6216).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::execution_machine::setting::deserialize_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String", length(min = 1, max = 256))]
+                default_execution_machine: Option<String>,
                 /// Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is
                 /// invalid. A person's setting: when false, agents cannot use browser tabs.
                 #[serde(

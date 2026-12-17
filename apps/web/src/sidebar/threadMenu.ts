@@ -38,7 +38,7 @@ import type { ThreadGroup } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { forkOperation } from "../forkOperation.ts";
 import { remoteCardGroupOf } from "./sidebarProjects.ts";
-import { setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "../newThreadDraft.ts";
+import { beginNewThreadDraft, setNewThreadWorkspace, targetNewThread } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 import { openThreadFindForId } from "../timeline/openThreadFind.ts";
 import { formatShortTimestamp } from "../timestampFormat.ts";
@@ -537,16 +537,17 @@ export function startSidebarThreadOnBranch(
   branch: string,
   logicalProjectKey: string | null,
 ): void {
+  const intent = { intent: "explicit", machine: card.machine ?? null } as const;
+  beginNewThreadDraft(intent);
   if (card.machine) {
     // A thread on another machine: the draft starts there (start_thread with machine runs on that machine), in the
     // thread's project, branch and worktree, as v1 opens the draft in the thread's own environment.
-    targetNewThreadMachine(card.machine);
     if (card.projectId !== null) {
       targetNewThread(scopeProjectRef(EnvironmentId.make(card.machine.nodeId), ProjectId.make(card.projectId)), null, true);
     }
     const worktreePath = workspaceWorktreePath(card);
     setNewThreadWorkspace({ branch, worktreePath, envMode: worktreePath ? "worktree" : "local", startFromOrigin: false });
-    currentPalettePort()?.openNewThread();
+    currentPalettePort()?.openNewThread(intent);
     return;
   }
   if (card.projectId !== null) {
@@ -559,7 +560,7 @@ export function startSidebarThreadOnBranch(
     envMode: worktreePath ? "worktree" : "local",
     startFromOrigin: false,
   });
-  currentPalettePort()?.openNewThread();
+  currentPalettePort()?.openNewThread(intent);
 }
 
 /** v1 checkThreadOperations (Sidebar.tsx:678-688, 1834-1842 @ 916b5ccc1b2) before a pinned reorder: every remote pin

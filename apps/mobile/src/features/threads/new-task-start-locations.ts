@@ -3,8 +3,10 @@ import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { useSyncExternalStore } from "react";
 
+import { NO_PROJECT_START_LOCATION_ID } from "../../lib/initialThreadProject";
+export { NO_PROJECT_START_LOCATION_ID };
+
 const PREFIX = "goat2-folder:";
-export const NO_PROJECT_START_LOCATION_ID = PREFIX + GOAT2_NO_PROJECT_ROOT;
 const epoch = "1970-01-01T00:00:00.000Z";
 
 export function noProjectStartLocation(environmentId: string): EnvironmentProject {

@@ -1,7 +1,7 @@
 /* Keyboard focus on the provider surfaces' controls (they reset their own styles with all: unset). Blue is the
    boards' "needs you" colour; the ring shows only for keyboard focus. The model picker panel renders in the popup root
    (gap G33), outside [data-model-chip], so it carries its own marker. */
-:is([data-providers-main], [data-providers-sidebar], [data-model-chip], [data-model-chip-popup], [data-bot-settings]) :is(button, input, [role="switch"]):focus-visible {
+:is([data-providers-main], [data-providers-sidebar], [data-model-chip], [data-model-chip-popup], [data-effort-popup], [data-bot-settings]) :is(button, input, [role="switch"], [role="radio"]):focus-visible {
   outline: 2px solid var(--goat2-focus-ring, #2F6FED) !important;
   outline-offset: 2px !important;
 }
@@ -95,4 +95,90 @@
 [data-persistence-toggle]:disabled {
   color: var(--fg-muted);
   cursor: default;
+}
+
+/* Wave 3D: pure CSS hover/reveal for ModelChip triggers, model rows, provider rail and effort segments (MOTION-HOVER-01). */
+[data-model-chip] [data-model-effort] {
+  background-color: transparent;
+  color: var(--fg-muted);
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+[data-model-chip] [data-model-effort]:hover:not(:disabled) {
+  background-color: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+
+[data-model-chip] [data-model-chip-frame] {
+  transition: background-color 90ms ease-out;
+}
+
+[data-model-chip] [data-model-chip-trigger]:hover:not(:disabled) [data-model-chip-frame] {
+  background-color: var(--surface-row-hover);
+  transition-duration: 0ms;
+}
+
+[data-model-chip-popup] [data-model-row-item] {
+  transition: background-color 90ms ease-out;
+}
+
+[data-model-chip-popup] [data-model-row-item]:hover:not([data-selected="true"]) {
+  background-color: var(--surface-row-hover);
+  transition-duration: 0ms;
+}
+
+[data-model-chip-popup] [data-model-cap] {
+  color: var(--fg-faint);
+}
+
+[data-model-chip-popup] [data-model-row-item][data-selected="true"] [data-model-cap] {
+  color: var(--fg-muted);
+}
+
+[data-model-chip-popup] [data-model-fav="false"],
+[data-model-chip-popup] [data-model-cap-modalities] {
+  opacity: 0;
+  transition: opacity 90ms ease-out;
+}
+
+[data-model-chip-popup] :is([data-model-row-item]:hover, [data-model-row-item]:focus-within) :is([data-model-fav="false"], [data-model-cap-modalities]),
+[data-model-chip-popup] [data-model-fav="false"]:focus-visible {
+  opacity: 1;
+  transition-duration: 0ms;
+}
+
+@media (hover: none) {
+  [data-model-chip-popup] [data-model-fav="false"],
+  [data-model-chip-popup] [data-model-cap-modalities] {
+    opacity: 1;
+  }
+}
+
+[data-model-chip-popup] [data-rail-btn] {
+  transition: background-color 90ms ease-out;
+}
+
+[data-model-chip-popup] [data-rail-btn]:not([aria-pressed="true"]) {
+  background-color: transparent;
+}
+
+[data-model-chip-popup] [data-rail-btn]:not([aria-disabled="true"]):not([aria-pressed="true"]):hover {
+  background-color: var(--surface-row-hover);
+  transition-duration: 0ms;
+}
+
+:is([data-model-chip-popup], [data-effort-popup]) [data-effort-segment] {
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+:is([data-model-chip-popup], [data-effort-popup]) [data-effort-segment]:not([aria-checked="true"]) {
+  background-color: transparent;
+  color: var(--fg-muted);
+}
+
+:is([data-model-chip-popup], [data-effort-popup]) [data-effort-segment]:not([aria-checked="true"]):not([aria-disabled="true"]):hover {
+  background-color: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
 }

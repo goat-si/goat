@@ -401,7 +401,7 @@ function ProviderSettingsTextInput({
         spellCheck={false}
       />
       {rejected !== null ? (
-        <p className="text-2xs text-destructive">{gt("Enter a valid value. It was not saved.")}</p>
+        <p className="text-[max(12px,0.75rem)] text-destructive">{gt("Enter a valid value. It was not saved.")}</p>
       ) : null}
     </div>
   );
@@ -440,9 +440,9 @@ function ProviderSettingsFieldRow({
   const inputId = `${idPrefix}-${field.key}`;
   const descriptionClassName =
     variant === "dialog"
-      ? "text-2xs text-muted-foreground"
-      : "mt-1 block text-xs text-muted-foreground";
-  const label = <span className="text-xs font-medium text-foreground">{field.label}</span>;
+      ? "text-[max(12px,0.75rem)] text-muted-foreground"
+      : "mt-1 block text-[max(12px,0.75rem)] text-muted-foreground";
+  const label = <span className="text-[max(12px,0.75rem)] font-medium text-foreground">{field.label}</span>;
   const description = field.description ? (
     <span className={descriptionClassName}>{field.description}</span>
   ) : null;

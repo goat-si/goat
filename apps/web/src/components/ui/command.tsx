@@ -14,7 +14,28 @@ import {
 } from "~/components/ui/autocomplete";
 import { Button } from "~/components/ui/button";
 
-export { CommandDialog, CommandDialogPopup, CommandDialogTrigger } from "../../palette/CommandDialog";
+import {
+  CommandDialog,
+  CommandDialogPopup as BaseCommandDialogPopup,
+  CommandDialogTrigger,
+} from "../../palette/CommandDialog";
+
+function CommandDialogPopup({
+  className,
+  ...props
+}: React.ComponentProps<typeof BaseCommandDialogPopup>) {
+  return (
+    <BaseCommandDialogPopup
+      className={cn(
+        "rounded-[16px] bg-[var(--surface-popover)] backdrop-blur-none",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export { CommandDialog, CommandDialogPopup, CommandDialogTrigger };
 
 function Command({
   autoHighlight = "always",
@@ -90,7 +111,7 @@ function CommandPanel({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "relative min-h-0 overflow-hidden rounded-t-xl not-has-[+[data-slot=command-footer]]:rounded-b-2xl bg-transparent **:data-[slot=scroll-area-scrollbar]:mt-2 [touch-action:pan-y]",
+        "relative min-h-0 overflow-hidden not-has-[+[data-slot=command-footer]]:rounded-b-[16px] bg-transparent **:data-[slot=scroll-area-scrollbar]:mt-2 [touch-action:pan-y]",
         className,
       )}
       {...props}
@@ -124,7 +145,7 @@ function CommandItem({
   return (
     <AutocompleteItem
       className={cn(
-        "py-1.5 data-selected:bg-foreground/[0.06] data-highlighted:bg-foreground/[0.09] data-highlighted:text-foreground [&[data-highlighted][data-selected]]:bg-foreground/[0.09] [&[data-highlighted][data-selected]]:text-foreground",
+        "rounded-[10px] py-1.5 data-selected:bg-foreground/[0.06] data-highlighted:bg-foreground/[0.09] data-highlighted:text-foreground [&[data-highlighted][data-selected]]:bg-foreground/[0.09] [&[data-highlighted][data-selected]]:text-foreground",
         active !== undefined &&
           "cursor-pointer hover:bg-transparent hover:text-inherit data-highlighted:bg-transparent data-highlighted:text-inherit data-selected:bg-transparent data-selected:text-inherit [&[data-highlighted][data-selected]]:bg-transparent [&[data-highlighted][data-selected]]:text-inherit",
         active && "bg-accent! text-accent-foreground!",
@@ -141,7 +162,7 @@ function CommandShortcut({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd
       className={cn(
-        "ms-auto font-medium font-sans text-secondary-label text-xs tracking-widest",
+        "ms-auto inline-flex items-center rounded-[5px]! border-0! bg-[var(--v1-overlay-kbd-bg,var(--surface-code-well))]! px-1.5 py-0.5 font-medium font-sans text-[var(--fg-muted)]! text-[max(12px,0.75rem)]! leading-4 tracking-normal! shadow-none!",
         className,
       )}
       data-slot="command-shortcut"
@@ -154,7 +175,7 @@ function CommandFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "relative flex items-center justify-between gap-2 rounded-b-[calc(var(--radius-2xl)-1px)] bg-foreground/[0.025] redesign:border-t redesign:border-foreground/[0.07] px-[var(--command-content-inset)] py-2.5 font-medium text-sm text-muted-foreground [&_[data-slot=kbd-group]]:font-sans [&_[data-slot=kbd]]:bg-foreground/[0.08] [&_[data-slot=kbd]]:text-foreground [&_[data-slot=kbd]]:ring-0",
+        "relative flex items-center justify-between gap-2 rounded-b-[15px] bg-[var(--surface-code-well)] redesign:border-t redesign:border-[var(--border-subtle)] px-[var(--command-content-inset)] py-2.5 font-medium text-[max(12px,0.75rem)] text-muted-foreground [&_[data-slot=kbd-group]]:font-sans [&_[data-slot=kbd]]:border-0! [&_[data-slot=kbd]]:bg-foreground/[0.08] [&_[data-slot=kbd]]:text-[max(12px,0.75rem)]! [&_[data-slot=kbd]]:text-foreground [&_[data-slot=kbd]]:ring-0 [&_[data-slot=kbd]]:shadow-none!",
         className,
       )}
       data-slot="command-footer"
@@ -172,7 +193,7 @@ function CommandFooterAction({
       {...props}
       variant="ghost-muted"
       size="xs"
-      className={cn("h-auto px-2 text-xs hover:bg-transparent", className)}
+      className={cn("h-auto px-2 text-[max(12px,0.75rem)] hover:bg-transparent", className)}
     />
   );
 }

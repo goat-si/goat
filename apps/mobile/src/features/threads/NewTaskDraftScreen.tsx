@@ -1,4 +1,6 @@
-import { mergeNewTaskStartLocations, startLocationFromRef, useNewTaskStartLocations } from "./new-task-start-locations";
+import { rememberExecutionMachine } from "../../state/lastExecutionMachine";
+import { useNewTaskProjects } from "./use-new-task-fleet";
+import { mergeNewTaskStartLocations, startLocationFromRef } from "./new-task-start-locations";
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { DraftCompactContextControls } from "./DraftCompactContextControls";
@@ -71,7 +73,7 @@ import {
   scheduleUnusedComposerAttachmentCleanup,
   type ComposerDraft,
 } from "../../state/use-composer-drafts";
-import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import { useProjectClone } from "../../state/projectClones";
 import { projectEnvironment } from "../../state/projects";
 import { sourceControlEnvironment } from "../../state/sourceControl";
@@ -116,6 +118,8 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 const DRAFT_CLOUD_STATE = deriveCloudTaskState(null);
 export function NewTaskDraftScreen(props: {
   readonly flowKey?: string;
+  readonly primaryHost?: EnvironmentId | null;
+  readonly machineInitialized?: boolean;
   readonly initialProjectRef?: {
     readonly environmentId?: string;
     readonly projectId?: string;
@@ -128,10 +132,17 @@ export function NewTaskDraftScreen(props: {
   readonly incomingShareId?: string;
 }) {
   const [creationMetadata] = useState(makeTurnCommandMetadata);
-  const shellProjects = useProjects();
-  const locations = useNewTaskStartLocations();
-  const initialLocation = props.initialProjectRef?.environmentId && props.initialProjectRef.projectId ? startLocationFromRef({ environmentId: props.initialProjectRef.environmentId, projectId: props.initialProjectRef.projectId }) : null;
-  const projects = mergeNewTaskStartLocations(shellProjects, initialLocation ? [...locations, initialLocation] : locations);
+  const loadedProjects = useNewTaskProjects();
+  const initialLocation =
+    props.initialProjectRef?.environmentId && props.initialProjectRef.projectId
+      ? startLocationFromRef({
+          environmentId: props.initialProjectRef.environmentId,
+          projectId: props.initialProjectRef.projectId,
+        })
+      : null;
+  const projects = initialLocation
+    ? mergeNewTaskStartLocations(loadedProjects, [initialLocation])
+    : loadedProjects;
   const flow = useNewTaskFlow();
   const servesRoute = props.flowKey === flow.flowKey;
   const navigation = useNavigation();
@@ -467,7 +478,7 @@ export function NewTaskDraftScreen(props: {
   useInitialNewTaskProject({
     ...props,
     flow,
-    servesRoute,
+    servesRoute: servesRoute && !props.machineInitialized,
     projects,
     onMissingProject: setIsReturningToProjectPicker,
   });
@@ -889,7 +900,14 @@ export function NewTaskDraftScreen(props: {
     }
     // Persist locally before clearing or leaving the draft; server setup runs on the thread.
     flow.setSubmitting(true);
-    const queued = await settlePromise(() => enqueueThreadOutboxMessage(message));
+    const primaryHost = editingPendingTask?.creation?.primaryHost ?? props.primaryHost;
+    const queued = await settlePromise(() =>
+      enqueueThreadOutboxMessage(
+        message.creation && primaryHost
+          ? { ...message, creation: { ...message.creation, primaryHost } }
+          : message,
+      ),
+    );
     flow.setSubmitting(false);
     if (AsyncResult.isFailure(queued)) {
       const error = squashAtomCommandFailure(queued);
@@ -952,6 +970,11 @@ export function NewTaskDraftScreen(props: {
       }
       return null;
     }
+    if (fleetTarget)
+      rememberExecutionMachine(
+        props.primaryHost ?? start.transportEnvironmentId,
+        fleetTarget.environmentId,
+      );
     const created =
       "threadId" in result.value && typeof result.value.threadId === "string"
         ? result.value.threadId

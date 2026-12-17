@@ -14,6 +14,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({
+  machineEditable: false,
   editable: true,
   colorEditable: true,
   lastNewBotModelProps: null as {
@@ -22,6 +23,21 @@ const harness = vi.hoisted(() => ({
   } | null,
 }));
 
+vi.mock("./proactiveClient", () => ({
+  useExecutionMachineDefaultsSupported: () => harness.machineEditable,
+}));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionCatalog: () => ({
+    localName: "Studio",
+    localNodeId: "env-1",
+    hubNodeId: null,
+    machines: [{ nodeId: "lab", name: "Lab", available: true }],
+  }),
+}));
+vi.mock("react-native", () => import("../terminal/rnDomTestDoubles.test-support"));
+vi.mock("../../components/ui/AppText", async () => ({
+  AppText: (await import("../terminal/rnDomTestDoubles.test-support")).Text,
+}));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () =>
     new Map([
@@ -179,5 +195,52 @@ it("does not submit the original model when another client changes it while edit
     expect(update).toHaveBeenCalledWith(edited, {}, undefined);
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it("offers work machine set and clear only on supported direct bots", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const update = vi.fn(async () => null);
+  const manage = { canEdit: true, connected: true, update } as unknown as ReturnType<
+    typeof useMobileBotManage
+  >;
+  const render = async (bot: BotProfile) =>
+    act(() =>
+      root.render(
+        <MobileBotEditSheet
+          key={bot.defaultWorkMachineId ?? bot.sessionThreadId}
+          bot={bot}
+          environmentId={mainBot.environmentId}
+          manage={manage}
+          mainName="Goat"
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+  const press = async (text: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(text))!.click(),
+    );
+  try {
+    await render(mainBot);
+    expect(container.textContent).not.toContain("Default work machine");
+    harness.machineEditable = true;
+    await render({ ...mainBot, sessionThreadId: ThreadId.make("goat2-remote:lab:thread") });
+    expect(container.textContent).not.toContain("Default work machine");
+    await render(mainBot);
+    await press("Default work machine");
+    await press("Lab");
+    await press("Save");
+    expect(update).toHaveBeenLastCalledWith(mainBot, { defaultWorkMachineId: "lab" }, undefined);
+    const set = { ...mainBot, defaultWorkMachineId: "lab" };
+    await render(set);
+    await press("Default work machine");
+    await press("Not set");
+    await press("Save");
+    expect(update).toHaveBeenLastCalledWith(set, { defaultWorkMachineId: null }, undefined);
+  } finally {
+    harness.machineEditable = false;
+    await act(() => root.unmount());
   }
 });

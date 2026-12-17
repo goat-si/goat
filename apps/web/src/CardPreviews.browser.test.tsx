@@ -235,6 +235,9 @@ it("bounds the displayed command, skill description and path fallback", async ()
   const host = await mountConnected(<div data-v1=""><SkillsMcpSettingsScreen /></div>);
   const skills = host.querySelector<HTMLElement>("#global-skills")!;
   await page.screenshot({element: skills, path: "../../../.vitest/skills.png"});
+  const mcpDetailsToggle = host.querySelector<HTMLButtonElement>("[data-mcp-server-details-toggle]");
+  expect(mcpDetailsToggle).not.toBeNull();
+  await act(async () => userEvent.click(mcpDetailsToggle!));
   await verifyPreview(host, token);
   await verifyPreview(host, prompt);
   await verifyPreview(host, "/" + token);

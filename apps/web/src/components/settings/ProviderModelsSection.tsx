@@ -359,7 +359,7 @@ export function ProviderModelsSection({
   };
 
   const groupLabel = (label: string, isFirst: boolean) => (
-    <div className={cn("px-2 pb-1.5 text-2xs text-muted-foreground", isFirst ? "pt-1" : "pt-5")}>
+    <div className={cn("px-2 pb-1.5 text-[max(12px,0.75rem)] text-muted-foreground", isFirst ? "pt-1" : "pt-5")}>
       {label}
     </div>
   );
@@ -402,7 +402,7 @@ export function ProviderModelsSection({
               {allBuiltInModelsHidden ? gt("Enable all") : gt("Disable all")}
             </Button>
           ) : null}
-          <span className="text-xs text-muted-foreground">
+          <span className="text-[max(12px,0.75rem)] text-muted-foreground">
             {gt("{count, plural, one {# model} other {# models}}", { count: models.length })}
             {favoriteCount > 0
               ? ` · ${gt("{count, plural, one {# favorite} other {# favorites}}", { count: favoriteCount })}`
@@ -429,7 +429,7 @@ export function ProviderModelsSection({
         className="mt-2 -mx-2 max-h-64 overflow-y-auto lg:max-h-none lg:min-h-0 lg:flex-1"
       >
         {visibleModels.length === 0 ? (
-          <p className="px-2 py-2 text-xs text-muted-foreground">
+          <p className="px-2 py-2 text-[max(12px,0.75rem)] text-muted-foreground">
             {isFiltering ? gt("No models match.") : gt("No models reported for this provider yet.")}
           </p>
         ) : null}
@@ -514,7 +514,7 @@ export function ProviderModelsSection({
       ) : null}
 
       {driverKind !== "antigravity" && error ? (
-        <p className="mt-2 text-xs text-destructive">{error}</p>
+        <p className="mt-2 text-[max(12px,0.75rem)] text-destructive">{error}</p>
       ) : null}
     </div>
   );
@@ -554,7 +554,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
   const gt = useGT();
   const m = useMessages();
   const capLabels = describeModelCapabilities(model, flagMissingReasoning).map((label) => m(label));
-  const nameClassName = cn("text-xs", isHidden ? "text-muted-foreground" : "text-foreground/90");
+  const nameClassName = cn("text-[max(12px,0.75rem)]", isHidden ? "text-muted-foreground" : "text-foreground/90");
   const pickerTooltip = model.isCustom
     ? gt("Custom models are always shown in the picker")
     : isHidden
@@ -600,7 +600,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
           >
             <span className={cn(nameClassName, "max-w-full shrink-0 truncate")}>{model.name}</span>
             {model.name !== model.slug ? (
-              <code className="truncate font-mono text-2xs text-muted-foreground/70">
+              <code className="truncate font-mono text-[max(12px,0.75rem)] text-muted-foreground/70">
                 {model.slug}
               </code>
             ) : null}
@@ -608,15 +608,15 @@ const ProviderModelRow = memo(function ProviderModelRow({
           <TooltipPopup side="top" align="start">
             <div>{model.name}</div>
             {model.name !== model.slug ? (
-              <code className="font-mono text-2xs text-muted-foreground">{model.slug}</code>
+              <code className="font-mono text-[max(12px,0.75rem)] text-muted-foreground">{model.slug}</code>
             ) : null}
           </TooltipPopup>
         </Tooltip>
         {model.isCustom ? (
-          <span className="shrink-0 text-2xs text-muted-foreground/70">{gt("custom")}</span>
+          <span className="shrink-0 text-[max(12px,0.75rem)] text-muted-foreground/70">{gt("custom")}</span>
         ) : null}
       </span>
-      <span className="text-2xs text-muted-foreground/70">
+      <span className="text-[max(12px,0.75rem)] text-muted-foreground/70">
         {capLabels.length > 0 ? (
           <span className="hidden sm:inline">{capLabels.join(" · ")}</span>
         ) : null}

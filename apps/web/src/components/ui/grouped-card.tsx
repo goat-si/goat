@@ -26,13 +26,13 @@ export function GroupedCard({
         "relative overflow-visible text-foreground",
         variant === "grouped"
           ? cn(
-              "border border-border/60 bg-card/40 shadow-xs/5",
-              radius === "lg" ? "rounded-2xl" : "rounded-xl",
+              "border border-transparent! bg-[var(--surface-code-well)]! shadow-none! dark:border-[var(--border-subtle)]!",
+              radius === "lg" ? "rounded-[14px]" : "rounded-[12px]",
             )
           : "space-y-1",
         variant === "grouped" &&
           divided &&
-          "*:not-first:border-t *:not-first:border-border/50 [&>[data-slot=settings-row]]:rounded-none",
+          "*:not-first:border-t *:not-first:border-[var(--border-subtle)] [&>[data-slot=settings-row]]:rounded-none",
         className,
       )}
     />

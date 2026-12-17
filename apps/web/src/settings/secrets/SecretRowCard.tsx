@@ -13,7 +13,6 @@ import {
   MONO_TEXT,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  StatusPill,
   SUBTLE_BOX_STYLE,
 } from "../projects/styles.tsx";
 import { getScopeLabel, type SecretsCopy } from "./copy.ts";
@@ -30,23 +29,35 @@ const TABULAR_META: CSSProperties = {
   fontVariantNumeric: "tabular-nums",
 };
 
+const QUIET_ROW_BUTTON: CSSProperties = {
+  backgroundColor: "transparent",
+  border: "1px solid transparent",
+  borderRadius: 6,
+  cursor: "pointer",
+  padding: "4px 8px",
+  flexShrink: 0,
+  ...text(12, MUTED, 500),
+};
+
 const DANGER_BUTTON: CSSProperties = {
   ...SECONDARY_BUTTON,
   border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-  color: "var(--goat2-danger, #D83A3A)",
+  color: "var(--goat2-danger, #B51D2B)",
+};
+
+const QUIET_DANGER_BUTTON: CSSProperties = {
+  ...QUIET_ROW_BUTTON,
+  color: "var(--goat2-danger, #B51D2B)",
 };
 
 const MASK_CHIP: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
-  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 6,
-  padding: "2px 8px",
+  padding: "2px 4px",
   userSelect: "none",
   WebkitUserSelect: "none",
   ...MONO_TEXT,
-  ...text(12, MUTED),
+  ...text(12, FAINT),
   letterSpacing: "0.08em",
 };
 
@@ -211,7 +222,8 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
       data-secret-row={entry.id}
       style={{
         ...CARD_STYLE,
-        gap: 10,
+        padding: "14px 16px",
+        gap: 8,
       }}
     >
       <div
@@ -223,12 +235,20 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           flexWrap: "wrap",
         }}
       >
-        <div style={{ flex: "1 1 320px", minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ flex: "1 1 280px", minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
             <span style={{ ...text(14, INK, 600), ...MONO_TEXT }}>{entry.name}</span>
-            <StatusPill label={getScopeLabel(copy, entry.scope)} tone="info" />
-            <StatusPill label={sourceLabel} tone="muted" />
-            {entry.projectTitle ? <StatusPill label={entry.projectTitle} tone="muted" /> : null}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", ...text(12, MUTED) }}>
+              <span style={{ color: INK, fontWeight: 500 }}>{getScopeLabel(copy, entry.scope)}</span>
+              <span aria-hidden="true" style={{ color: FAINT }}>·</span>
+              <span>{sourceLabel}</span>
+              {entry.projectTitle ? (
+                <>
+                  <span aria-hidden="true" style={{ color: FAINT }}>·</span>
+                  <span>{entry.projectTitle}</span>
+                </>
+              ) : null}
+            </span>
           </div>
 
           {entry.description ? (
@@ -236,7 +256,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           ) : null}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, flexWrap: "wrap" }}>
           <span
             aria-label={copy.maskLabel}
             data-secret-mask={entry.id}
@@ -253,7 +273,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
             data-secret-btn="secondary"
             disabled={rotatePending || revokePending}
             onClick={rotatingOpen ? handleCloseRotate : handleOpenRotate}
-            style={{ ...SECONDARY_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+            style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
           >
             {copy.rotateButton}
           </button>
@@ -269,7 +289,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
               setRevokeError(null);
               setConfirmingRevoke((prev) => !prev);
             }}
-            style={{ ...DANGER_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+            style={{ ...QUIET_DANGER_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
           >
             {copy.revokeButton}
           </button>
@@ -278,31 +298,33 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
 
       <div
         style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-          gap: "6px 16px",
-          paddingTop: 8,
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: "4px 10px",
+          paddingTop: 6,
           borderTop: `1px solid ${LINE}`,
+          ...TABULAR_META,
         }}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span style={text(12, FAINT, 500)}>{copy.domainMetaLabel}</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+          <span style={text(12, FAINT, 500)}>{copy.domainMetaLabel}:</span>
           <span style={{ ...text(12, entry.domain ? INK : MUTED), ...MONO_TEXT }}>
             {entry.domain ?? "*"}
           </span>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span style={text(12, FAINT, 500)}>{copy.createdLabel}</span>
-          <span style={TABULAR_META}>{formatSecretTimestamp(entry.createdAt, locale)}</span>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span style={text(12, FAINT, 500)}>{copy.rotatedLabel}</span>
-          <span style={TABULAR_META}>
-            {entry.rotatedAt
-              ? formatSecretTimestamp(entry.rotatedAt, locale)
-              : copy.notRotatedLabel}
-          </span>
-        </div>
+        </span>
+        <span aria-hidden="true" style={{ color: FAINT }}>·</span>
+        <span>
+          <span style={text(12, FAINT, 500)}>{copy.createdLabel}: </span>
+          {formatSecretTimestamp(entry.createdAt, locale)}
+        </span>
+        <span aria-hidden="true" style={{ color: FAINT }}>·</span>
+        <span>
+          <span style={text(12, FAINT, 500)}>{copy.rotatedLabel}: </span>
+          {entry.rotatedAt
+            ? formatSecretTimestamp(entry.rotatedAt, locale)
+            : copy.notRotatedLabel}
+        </span>
       </div>
 
       {rotatingOpen ? (

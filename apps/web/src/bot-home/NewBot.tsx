@@ -5,7 +5,13 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/bot.ts";
 import { useId, useState, type ReactNode } from "react";
-import type { BotFace as Face } from "@goat2/contracts-rs";
+import type { BotFace as Face, MachineRef, ServerProviderEntry } from "@goat2/contracts-rs";
+import { executionMachineBlocksStart } from "@goat2/client";
+import { ExecutionMachineNotice, useExecutionMachine } from "../executionMachine.tsx";
+import { useHostCapability } from "../host/hostCapabilityHook.ts";
+import { recordLastExecutionMachine } from "../lastExecutionMachine.ts";
+import { firstHealthyProviderSelection } from "../newThreadDraft.ts";
+import { RemoteProvidersScope } from "../providers/RemoteProvidersScope.tsx";
 import { V1BotFaceAt } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { useClient } from "../host/HostProvider.tsx";
@@ -27,7 +33,7 @@ const btn = (name: string, onClick: () => void): P.El => ({ role: "button", tabI
 
 function TextButton({ el, children, primary = false }: { el: P.El; children: ReactNode; primary?: boolean }) {
   return (
-    <div {...el} style={{ alignItems: "center", backgroundColor: primary ? INK : undefined, borderColor: primary ? INK : BORDER, borderRadius: 8, borderStyle: "solid", borderWidth: 1, boxSizing: "border-box", cursor: "pointer", display: "flex", height: 36, paddingInline: 14 }}>
+    <div {...el} style={{ alignItems: "center", backgroundColor: primary ? INK : undefined, borderColor: primary ? INK : BORDER, borderRadius: 8, borderStyle: "solid", borderWidth: 1, boxSizing: "border-box", cursor: el["aria-disabled"] ? "default" : "pointer", opacity: el["aria-disabled"] ? 0.5 : 1, display: "flex", height: 36, paddingInline: 14 }}>
       <span style={{ color: primary ? "var(--goat2-primary-ink, #FFFFFF)" : INK, fontFamily: FONT, fontSize: 14, fontWeight: primary ? 500 : 400, lineHeight: "18px" }}>{children}</span>
     </div>
   );
@@ -38,6 +44,7 @@ interface SavedNewBotDraft {
   readonly purpose: string;
   readonly face: Face;
   readonly modelSelection: Selection | null;
+  readonly pickedMachine: MachineRef | null | undefined;
 }
 
 // Preserved when the user jumps out of New Bot to configure Media Studio so unsaved form input is not lost.
@@ -54,43 +61,129 @@ function clearPreservedMediaSetupDraft(): void {
   preservedMediaSetupDraft = null;
 }
 
-export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => void; onCreated: (botId: string) => void; initial?: Partial<{ name: string; purpose: string; face: Face; modelSelection: Selection }> | undefined }) {
-  const t = useWebT();
-  const client = useClient();
-  const ids = useId();
-  const providerEntries = useProviderEntries();
-  const providersRefused = useProvidersRefused();
+interface NewBotProps {
+  onClose: () => void;
+  onCreated: (botId: string, machine?: MachineRef, threadId?: string) => void;
+  initial?: Partial<{ name: string; purpose: string; face: Face; modelSelection: Selection }> | undefined;
+  /** Settings already supplies its own scoped client and providers, including an explicit local scope. */
+  scopedMachine?: MachineRef | null;
+}
+
+// Keep the person's work when a change of machine replaces the entire provider scope.
+function useBotDraft(initial: NewBotProps["initial"]) {
   const [restoredDraft] = useState<SavedNewBotDraft | null>(() => (initial ? null : takePreservedMediaSetupDraft()));
   const [name, setName] = useState(initial?.name ?? restoredDraft?.name ?? "");
   const [purpose, setPurpose] = useState(initial?.purpose ?? restoredDraft?.purpose ?? "");
   const [face, setFace] = useState<Face>({ ...(initial?.face ?? restoredDraft?.face ?? { shape: "squircle", color: "goat" }), goat: false });
   const [pickedSelection, setPickedSelection] = useState<Selection | null>(initial?.modelSelection ?? restoredDraft?.modelSelection ?? null);
+  const [pickedMachine, setPickedMachine] = useState(restoredDraft?.pickedMachine);
   const [moreOpen, setMoreOpen] = useState(Boolean(initial?.purpose ?? restoredDraft?.purpose));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  return { name, setName, purpose, setPurpose, face, setFace, pickedSelection, setPickedSelection, moreOpen, setMoreOpen,
+    pickedMachine, setPickedMachine, error, setError, busy, setBusy };
+}
+
+type Draft = ReturnType<typeof useBotDraft>;
+
+export function NewBotDialog(props: NewBotProps) {
+  const draft = useBotDraft(props.initial);
+  return props.scopedMachine !== undefined
+    ? <NewBotForm {...props} draft={draft} machine={props.scopedMachine} blocked={false} />
+    : <NewBotDestination {...props} draft={draft} />;
+}
+
+function NewBotDestination(props: NewBotProps & { draft: Draft }) {
+  const t = useWebT();
+  const remoteBots = useHostCapability(useClient(), "remoteBots");
+  const { pickedMachine: picked, setPickedMachine } = props.draft;
+  const { resolved, rows, localName } = useExecutionMachine(picked);
+  const [choosing, setChoosing] = useState(false);
+  const machine = resolved.kind === "remote"
+    ? { nodeId: resolved.nodeId, name: resolved.name } : null;
+  const blocked = executionMachineBlocksStart(resolved);
+  const unsupported = machine !== null && remoteBots !== true;
+  const pick = (next: MachineRef | null) => {
+    setPickedMachine(next);
+    setChoosing(false);
+    const previous = picked === undefined ? machine : picked;
+    if (next?.nodeId !== previous?.nodeId) props.draft.setPickedSelection(null);
+    props.draft.setError(null);
+  };
+  const canChoose = remoteBots && rows.length > 1;
+  const picker = canChoose || blocked || unsupported ? <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingInline: 24, paddingBottom: 12 }}>
+    {canChoose && <label style={{ ...label, display: "flex", alignItems: "center", gap: 12 }}>
+      {t("app.executionMachine.runsOn")}
+      <select style={{ ...box, flex: 1, minWidth: 0, fontFamily: FONT, fontSize: 13, color: INK, background: "var(--surface-well)" }}
+        aria-label={t("app.executionMachine.runsOn")} disabled={props.draft.busy}
+        value={blocked ? "" : machine?.nodeId ?? rows[0].key}
+        onChange={event => { const row = rows.find(r => r.key === event.currentTarget.value); if (row) pick(row.machine); }}>
+        {blocked && <option value="" disabled>—</option>}
+        {rows.map(row => <option key={row.key} value={row.key} disabled={!row.available}>
+          {row.name}{row.available ? "" : " · " + t("app.executionMachine.offline")}
+        </option>)}
+      </select>
+    </label>}
+    {blocked && <ExecutionMachineNotice resolved={resolved} onLocal={() => pick(null)} onChoose={() => setChoosing(true)} />}
+    {choosing && blocked && <div className="goat-machine-notice" role="group" aria-label={t("app.executionMachine.choose")}>
+      {rows.filter(row => row.available && (!row.machine || remoteBots)).map(row =>
+        <button type="button" key={row.key} className="goat-machine-action" onClick={() => pick(row.machine)}>{row.name}</button>)}
+    </div>}
+    {unsupported && <span role="status" className="goat-machine-notice">
+      {remoteBots === null ? t("app.executionMachine.pending") : t("app.executionMachine.update", { machine: localName })}{" "}
+      <button type="button" className="goat-machine-action" onClick={() => pick(null)}>{t("app.executionMachine.useLocal")}</button>
+    </span>}
+  </div> : null;
+  const form = <NewBotForm {...props} machine={machine} blocked={blocked || unsupported} picker={picker} />;
+  return machine && remoteBots ? <RemoteProvidersScope key={machine.nodeId} machine={machine}>{form}</RemoteProvidersScope> : form;
+}
+
+// client_settings_get reads only the connected host. Use the remote provider's marked
+// default, or its first model when the catalog does not mark one.
+function remoteBotDefault(entries: readonly ServerProviderEntry[] | null): Selection | null {
+  const first = firstHealthyProviderSelection(entries);
+  if (!first) return null;
+  const provider = entries?.find(entry => entry.instanceId === first.instanceId);
+  const preferred = provider?.probe.models.find(model => model.isDefault);
+  return preferred ? { ...first, model: preferred.slug } : first;
+}
+
+function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked, picker }: NewBotProps & {
+  draft: Draft; machine: MachineRef | null; blocked: boolean; picker?: ReactNode;
+}) {
+  const t = useWebT();
+  const client = useClient();
+  const ids = useId();
+  const providerEntries = useProviderEntries();
+  const providersRefused = useProvidersRefused();
+  const { name, setName, purpose, setPurpose, face, setFace, pickedSelection, setPickedSelection, moreOpen, setMoreOpen,
+    error, setError, busy, setBusy } = draft;
   const dismissDialog = () => {
     clearPreservedMediaSetupDraft();
     onClose();
   };
-  // A saved default applies until the user picks a provider/model explicitly.
-  const savedDefault = useWelcomeDefault();
-  const selection = pickedSelection ?? savedDefault;
+  // Keep an explicit pick even if it disappears so submit explains why it cannot be used.
+  const savedDefault = useWelcomeDefault(machine === null && !blocked);
+  const selection = pickedSelection ?? (machine ? remoteBotDefault(providerEntries) : savedDefault);
   const modelName = selection
     ? providerEntries?.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model)?.name ?? selection.model
     : webT("welcome.defaults.chooseModel");
   const create = async () => {
-    if (busy) return;
+    if (busy || blocked) return;
     if (!name.trim()) { setError(t("settings.bot.identity.nameMissing")); return; }
     setBusy(true); setError(null);
     // The bot's model must be one an enabled provider lists now (startableSelection); otherwise say why.
     const startable = startableSelection(selection, providerEntries, providersRefused);
     if (!startable.ok) { setBusy(false); setError(startable.reason); return; }
     const modelSelection = selectionToSend(startable.selection, providerEntries ?? []);
-    const r = await client.command({ type: "create_bot", name: name.trim(), purpose: purpose.trim(), face, modelSelection });
+    const r = await client.command({ type: "create_bot", name: name.trim(), purpose: purpose.trim(), face, modelSelection,
+      ...(machine && scopedMachine === undefined ? { machine } : {}) });
     setBusy(false);
     if (r.ok && r.value?.botId) {
       clearPreservedMediaSetupDraft();
-      onCreated(r.value.botId);
+      recordLastExecutionMachine(machine?.nodeId ?? null);
+      if (machine) onCreated(r.value.botId, machine, r.value.threadId);
+      else onCreated(r.value.botId);
     } else {
       setError(r.error?.message ?? t("newBot.createFailed"));
     }
@@ -117,6 +210,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
                 </div>
               </div>
             </div>
+            {picker}
             <div style={{ paddingBottom: 14, paddingInline: 24 }}>
               <BotFacePicker
                 face={face}
@@ -130,6 +224,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
                     purpose,
                     face,
                     modelSelection: pickedSelection,
+                    pickedMachine: draft.pickedMachine,
                   });
                   onClose();
                   openMediaStudio();
@@ -164,7 +259,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
           <div style={{ borderTop: "1px solid " + BORDER, display: "flex", flexShrink: 0, gap: 8, justifyContent: "end", paddingBlock: 16, paddingInline: 24 }}>
             {error ? <div role="alert" style={{ alignSelf: "center", color: MUTED, fontFamily: FONT, fontSize: 13, marginRight: "auto", maxHeight: "20dvh", overflowY: "auto", overflowWrap: "anywhere" }}>{error}</div> : null}
             <TextButton el={btn(t("welcome.bot.cancel"), dismissDialog)}>{t("welcome.bot.cancel")}</TextButton>
-            <TextButton primary el={{ ...btn(t("newBot.create"), () => void create()), "aria-busy": busy }}>{busy ? t("newBot.creating") : t("newBot.create")}</TextButton>
+            <TextButton primary el={{ ...btn(t("newBot.create"), () => void create()), "aria-busy": busy, "aria-disabled": blocked || busy }}>{busy ? t("newBot.creating") : t("newBot.create")}</TextButton>
           </div>
         </div>
       </P.NewBotBackdrop>

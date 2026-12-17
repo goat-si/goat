@@ -340,6 +340,7 @@ async fn main_with_history(shared: &Arc<Shared>) -> Desk {
     )
     .unwrap();
     registry::update_bot(&a.host, &BotId::new("goat"), |b| {
+        b.default_work_machine_id = Some("desk-2".into());
         b.instructions = Some("Answer in Korean.".into());
     })
     .unwrap();

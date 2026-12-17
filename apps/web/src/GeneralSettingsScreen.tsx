@@ -36,6 +36,7 @@ import {
 } from "./components/ui/select";
 import { Switch } from "./components/ui/switch";
 import { updateClientSettings, useClientSettings } from "./hooks/useSettings";
+import { DefaultMachineSection } from "./DefaultMachineSection.tsx";
 import { useHostGeneralSettings, type HostGeneralSettingsState } from "./generalSettingsHost";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { ComposerSettingsSection, LanguageRow } from "./GeneralSettingsComposer";
@@ -81,6 +82,7 @@ export function GeneralSettingsScreen({
         {topSlot}
         <GeneralDisplaySection host={host} />
         {afterGeneralSlot}
+        <DefaultMachineSection host={host} />
         <ComposerSettingsSection host={host} />
         <SnoozeSettingsSections host={host} />
         <TextGenerationSection host={host} renderModelPicker={renderModelPicker} />

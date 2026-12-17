@@ -196,6 +196,28 @@ fn account_join_answer_is_strictly_local_ui_only() {
 }
 
 #[test]
+fn phone_keeps_remote_bot_creation_and_machine_edits_on_the_desktop() {
+    let machine = json!({"nodeId":"node-1","name":"Mac Studio"});
+    let mut create: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/client_frame/create_bot.json"
+    ))
+    .unwrap();
+    create["machine"] = machine.clone();
+    let mut update = json!({"type":"update_bot","reqId":"r","clientRequestId":"c","botId":"goat","defaultWorkMachineId":"node-1"});
+    assert_ne!(
+        phone_frame_policy(&frame(update.clone())),
+        PhoneFramePolicy::LocalUiOnly
+    );
+    update["machine"] = machine;
+    for remote in [create, update] {
+        assert_eq!(
+            phone_frame_policy(&frame(remote)),
+            PhoneFramePolicy::LocalUiOnly
+        );
+    }
+}
+
+#[test]
 fn phone_update_settings_allows_only_notification_fields_under_settings_write() {
     let notif_only = frame(json!({
         "type": "update_settings",
@@ -227,6 +249,7 @@ fn phone_update_settings_allows_only_notification_fields_under_settings_write() 
 
     // The phone's composer switch: prompt suggestions on this machine, alone or with notifications.
     for suggestions in [
+        json!({"type":"update_settings","reqId":"r","clientRequestId":"c","defaultExecutionMachine":"hub"}),
         json!({"type": "update_settings", "reqId": "r-p1", "clientRequestId": "c-p1", "promptSuggestions": false}),
         json!({
             "type": "update_settings",
@@ -245,6 +268,8 @@ fn phone_update_settings_allows_only_notification_fields_under_settings_write() 
 
     // Empty frame, remote machine target, and mixed frames stay LocalUiOnly.
     for blocked in [
+        json!({"type":"update_settings","reqId":"r","clientRequestId":"c","defaultExecutionMachine":"hub",
+            "machine":{"nodeId":"node-1","name":"Mac Studio"}}),
         json!({"type": "update_settings", "reqId": "r-e", "clientRequestId": "c-e"}),
         json!({
             "type": "update_settings",

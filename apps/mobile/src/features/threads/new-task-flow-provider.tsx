@@ -1,4 +1,9 @@
-import { noProjectStartLocation, rememberNewTaskStartLocation, startLocationFromRef } from "./new-task-start-locations";
+import { initialDraftMachine } from "./initialDraftMachine";
+import {
+  noProjectStartLocation,
+  rememberNewTaskStartLocation,
+  startLocationFromRef,
+} from "./new-task-start-locations";
 import { persistenceEnabled } from "@goat2/client/persistence";
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import * as Dialog from "../../components/ui/Dialog";
@@ -100,7 +105,7 @@ import {
 } from "./new-task-project-selection";
 import { useNewTaskRouteFlow } from "./use-new-task-route-flow";
 import { useNewTaskProjectDefaults } from "./use-new-task-project-defaults";
-import { findQueuedPendingTask, pendingTaskDraftKey } from "./new-task-pending-task";
+import { findQueuedPendingTask, pendingTaskDraftKey, pendingProject } from "./new-task-pending-task";
 import { resolveProjectThreadCreationBranch } from "./projectThreadCreationValidation";
 import { newTaskEnvironmentOptions } from "./new-task-environment-options";
 import {
@@ -196,23 +201,7 @@ export function NewTaskFlowProvider(
     Arr.filter((project) => project.environmentId === selectedEnvironmentId),
   );
 
-  const editingPendingProject = ((): EnvironmentProject | null => {
-    const creation = editingPendingTask?.creation;
-    if (!editingPendingTask || !creation) {
-      return null;
-    }
-    return {
-      environmentId: editingPendingTask.environmentId,
-      id: creation.projectId,
-      title: creation.projectTitle ?? "Unknown project",
-      workspaceRoot: creation.projectCwd ?? "",
-      repositoryIdentity: null,
-      defaultModelSelection: editingPendingTask.modelSelection ?? null,
-      scripts: [],
-      createdAt: editingPendingTask.createdAt,
-      updatedAt: editingPendingTask.createdAt,
-    };
-  })();
+  const editingPendingProject = pendingProject(editingPendingTask);
 
   const selectedProject =
     routeFlow.pending || routeFlow.unopenableRouteDraft !== null
@@ -233,7 +222,7 @@ export function NewTaskFlowProvider(
   const serverConfigs = useServerConfigs();
   const { connectedEnvironments } = useRemoteConnectionStatus();
   const fleet = useNewTaskFleet({
-    isActive,
+    isActive: isActive || props.pickingProject === true,
     selectedEnvironmentId,
     connectedEnvironments,
     pairedEnvironmentIds: Object.keys(savedConnectionsById),
@@ -782,6 +771,9 @@ export function NewTaskFlowProvider(
         draft.interactionMode,
       ),
       creation: {
+        ...(editingPendingTask?.creation?.primaryHost
+          ? { primaryHost: editingPendingTask.creation.primaryHost }
+          : {}),
         projectId: selectedProject.id,
         ...(projectTitle !== undefined ? { projectTitle } : {}),
         ...(projectCwd !== undefined ? { projectCwd } : {}),
@@ -956,6 +948,9 @@ export function NewTaskFlowProvider(
     unopenableRouteDraft: routeFlow.unopenableRouteDraft,
     setProject,
     getSelectedProjectKey: () => readFlow().projectKey,
+    openMachineProjects: fleet.open,
+    initializeMachine: (id, suggested, current) =>
+      initialDraftMachine(id, suggested, current, projects, fleet.open, () => readFlow().projectKey, setProject),
     selectEnvironment,
     switchEnvironment,
     switchToFleetMachine,

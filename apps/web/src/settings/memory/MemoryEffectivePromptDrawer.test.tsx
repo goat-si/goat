@@ -132,7 +132,22 @@ describe("MemoryEffectivePromptDrawer", () => {
 
     const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
+    // Raw L1 hash and file paths stay collapsed behind Show metadata by default; bot name stays visible on the bot slot.
+    expect(container.querySelector("[data-memory-prompt-hash]")).toBeNull();
+    expect(container.querySelector('[data-memory-prompt-slot="bot"]')?.textContent).toContain("Ops Bot");
+    const metaToggle = container.querySelector<HTMLButtonElement>("[data-memory-prompt-meta-toggle]");
+    expect(metaToggle?.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      metaToggle?.click();
+    });
+    expect(metaToggle?.getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelector("[data-memory-prompt-hash]")?.textContent).toBe("9a3f1c8d2e7b");
+    expect(container.querySelector('[data-memory-slot-path="bot"]')?.textContent).toBe("bots/ops-bot/MEMORY.md");
+    act(() => {
+      metaToggle?.click();
+    });
+    expect(metaToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("[data-memory-prompt-hash]")).toBeNull();
     expect(container.querySelector("[data-memory-prompt-isolated-badge]")?.textContent).toContain(
       "Shared memory excluded",
     );
@@ -207,5 +222,28 @@ describe("MemoryEffectivePromptDrawer", () => {
       opened.container.querySelector<HTMLElement>("[data-memory-prompt-drawer-backdrop]")?.click();
     });
     expect(opened.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("never renders a previous bot's preview while loading or failing for another selected bot", () => {
+    // Delayed response: preview still belongs to ops-bot while selectedBotId switched to helper-bot.
+    const loadingView = mountDrawer({
+      selectedBotId: "helper-bot",
+      loading: true,
+      preview: SAMPLE_PREVIEW,
+    });
+    expect(loadingView.container.querySelector("[data-memory-prompt-loading]")).not.toBeNull();
+    expect(loadingView.container.querySelector("[data-memory-prompt-slots]")).toBeNull();
+    expect(loadingView.container.querySelector("[data-memory-prompt-isolated-badge]")).toBeNull();
+
+    // Failed fetch: preview still belongs to ops-bot while helper-bot failed to load.
+    const errorView = mountDrawer({
+      selectedBotId: "helper-bot",
+      loading: false,
+      error: "Could not load helper-bot memory",
+      preview: SAMPLE_PREVIEW,
+    });
+    expect(errorView.container.querySelector('[role="alert"]')?.textContent).toContain("Could not load helper-bot memory");
+    expect(errorView.container.querySelector("[data-memory-prompt-slots]")).toBeNull();
+    expect(errorView.container.querySelector("[data-memory-prompt-isolated-badge]")).toBeNull();
   });
 });

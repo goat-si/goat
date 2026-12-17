@@ -8,7 +8,7 @@ import type {
 BotProfile,CommandResult,DevImportReport,McpSecretSlot,McpServerConfig
 } from "../wire.ts";
 import { type FakeThread,type RunFrame } from "./types.ts";
-import { fakeHostCounters,blankCard,demoWorkspace } from "./helpers.ts";
+import { fakeHostCounters,blankCard,demoWorkspace,updatedFakeBot } from "./helpers.ts";
 import { FakeHostFeeds } from "./feeds.ts";
 
 /** The frame types runStartCommands answers. */
@@ -101,16 +101,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
         const prev = this.world.bots[i];
         if (prev === undefined) return this.unavailable("bot_not_found", "not_found", "No such bot.");
-        const bot: BotProfile = {
-          ...prev,
-          ...(frame.name !== undefined ? { name: frame.name } : {}),
-          ...(frame.purpose !== undefined ? { purpose: frame.purpose } : {}),
-          ...(frame.face !== undefined ? { face: frame.face } : {}),
-          ...(frame.defaultModelSelection !== undefined ? { defaultModelSelection: frame.defaultModelSelection } : {}),
-          ...(frame.runtimeMode !== undefined ? { runtimeMode: frame.runtimeMode } : {}),
-          ...(frame.finalConfirm !== undefined ? { finalConfirm: frame.finalConfirm } : {}),
-          ...(frame.instructions !== undefined ? { instructions: frame.instructions } : {}),
-        };
+        const bot = updatedFakeBot(prev, frame);
         this.world.bots[i] = bot;
         if (frame.runtimeMode !== undefined) {
           const t = this.world.threads[bot.sessionThreadId];
@@ -321,6 +312,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (frame.finalConfirm !== undefined) this.settings = { ...this.settings, finalConfirm: frame.finalConfirm };
+        if (frame.defaultExecutionMachine !== undefined) this.settings = { ...this.settings, defaultExecutionMachine: frame.defaultExecutionMachine };
         if (frame.promptSuggestions !== undefined) this.settings = { ...this.settings, promptSuggestions: frame.promptSuggestions };
         if (frame.lanConnections !== undefined) {
           // An older UI's switch: the mode it stored goes (HostSettings.direct_mode doc, TS-1).

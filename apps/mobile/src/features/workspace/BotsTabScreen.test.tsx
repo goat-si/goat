@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { SHAPES } from "@goat2/bot-face/shapes";
 
 const mocks = vi.hoisted(() => ({
+  destination: "env-uuid-mac",
+  otherCreate: vi.fn(),
   navigate: vi.fn(),
   openSettings: vi.fn(),
   selectTab: vi.fn(),
@@ -345,8 +347,25 @@ vi.mock("../../lib/environmentMediaUri", () => ({
 vi.mock("../goat-bot/useMobileBotRoster", () => ({
   useMobileBotRoster: () => mocks.roster,
 }));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionMachine: () => ({
+    primary: "env-uuid-mac",
+    environmentId: mocks.destination,
+    resolution:
+      mocks.destination === "env-uuid-mac" ? { kind: "local" } : { kind: "remote", name: "Lab" },
+    machines: [
+      {
+        environmentId: "env-uuid-mac",
+        nodeId: "env-uuid-mac",
+        name: "Mac Studio",
+        available: true,
+      },
+    ],
+  }),
+}));
 vi.mock("../goat-bot/useMobileBotManage", () => ({
-  useMobileBotManage: () => mocks.manage,
+  useMobileBotManage: (id: string) =>
+    id === "lab" ? { ...mocks.manage, create: mocks.otherCreate } : mocks.manage,
 }));
 vi.mock("../goat-bot/useMobileGoatBotMemberModel", () => ({
   useMobileGoatBotColorEditable: () => mocks.colorEditable,
@@ -358,7 +377,9 @@ vi.mock("./deferredBotHomeParts", async () => import("./BotsTabNewBotSheet"));
 // Metro loads the native roster on first use with require(); here it is the same module, loaded up front.
 vi.mock("../goat-bot/MobileBotRosterNative", async () => import("../goat-bot/MobileBotRosterNativeView"));
 vi.mock("../goat-bot/MobileNewBotModel", () => ({
-  MobileNewBotModel: () => <span data-testid="new-bot-model" />,
+  MobileNewBotModel: ({ environmentId }: { environmentId: string }) => (
+    <span data-testid="new-bot-model" data-host={environmentId} />
+  ),
 }));
 vi.mock("../goat-bot/useKeptPerComputer", () => ({
   isComputerReadable: () => mocks.readable,
@@ -506,6 +527,8 @@ describe("BotsTabScreen live production data", () => {
     resetFleetUiState();
     defaultHotShellKvStore.deleteKeySync(MOBILE_BOT_PINNED_KEY);
     forgetMobileBotPinnedRead();
+    mocks.destination = "env-uuid-mac";
+    mocks.otherCreate.mockReset();
     mocks.fleetSnapshots = [];
     mocks.navigate.mockReset();
     mocks.openSettings.mockReset();
@@ -1171,6 +1194,63 @@ describe("BotsTabScreen live production data", () => {
     });
     expect(host.querySelector('button[aria-label="Create"]')).toBeNull();
     expect(mocks.navigate).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("uses the paired default for the model, the create socket and the new conversation", async () => {
+    mocks.workspace.environments = [
+      {
+        environmentId: "env-uuid-mac",
+        environmentLabel: "Mac Studio",
+        connectionState: "connected",
+      },
+    ];
+    mocks.destination = "lab";
+    mocks.otherCreate.mockResolvedValue({
+      botId: "bot-lab",
+      environmentId: "lab",
+      sessionThreadId: "lab-thread",
+    });
+    const { host, unmount } = renderBots();
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="New bot"]')!.click());
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
+    expect(host.querySelector('[data-testid="new-bot-model"]')?.getAttribute("data-host")).toBe(
+      "lab",
+    );
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('button[aria-label="Create"]')!.click(),
+    );
+    expect(mocks.otherCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.manage.create).not.toHaveBeenCalled();
+    expect(mocks.selectDetail).toHaveBeenCalledWith({
+      name: "Thread",
+      params: { environmentId: "lab", threadId: "lab-thread" },
+    });
+    unmount();
+  });
+
+  it("requires an explicit paired choice for a fleet-only bot default", async () => {
+    mocks.workspace.environments = [
+      {
+        environmentId: "env-uuid-mac",
+        environmentLabel: "Mac Studio",
+        connectionState: "connected",
+      },
+    ];
+    mocks.destination = "goat2-fleet-remote:env-uuid-mac:lab";
+    mocks.manage.create.mockResolvedValue({ botId: "bot-here" });
+    const { host, unmount } = renderBots();
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="New bot"]')!.click());
+    expect(host.textContent).toContain("Bots on Lab are created from a computer");
+    const create = () => host.querySelector<HTMLButtonElement>('button[aria-label="Create"]')!;
+    expect(create().disabled).toBe(true);
+    act(() =>
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "Use this machine")!
+        .click(),
+    );
+    await act(async () => create().click());
+    expect(mocks.manage.create).toHaveBeenCalledTimes(1);
     unmount();
   });
 

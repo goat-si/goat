@@ -2,7 +2,8 @@ import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "~/lib/utils";
 
-const skeletonVariants = cva("bg-muted-foreground/15 motion-safe:animate-skeleton", {
+// Calm reduced-motion-safe static skeleton surface (INV-10: zero per-bar infinite shimmer loops).
+const skeletonVariants = cva("bg-[var(--surface-code-well)] dark:bg-muted-foreground/15", {
   variants: {
     shape: {
       block: "rounded-sm",

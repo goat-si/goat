@@ -12,7 +12,6 @@ import {
 } from "../components/icons/SurfaceUseIcons.tsx";
 import {
   BlocksIcon,
-  BotIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CodeIcon,
@@ -28,7 +27,7 @@ import {
   RotateCcwIcon,
   SettingsIcon,
   ShieldAlertIcon,
-  SparklesIcon,
+  SlidersHorizontalIcon,
   StarIcon,
   TerminalIcon,
   UserRoundIcon,
@@ -68,7 +67,7 @@ export interface ComposerTriggerMenuProps {
 }
 
 const SKILL_SOURCE_ICON_BY_KIND: Record<ProviderSkillSourceKind, IconComponent> = {
-  builtin: SparklesIcon,
+  builtin: SlidersHorizontalIcon,
   goat: StarIcon,
   app: BlocksIcon,
   repo: FolderIcon,
@@ -81,11 +80,11 @@ const SKILL_SOURCE_ICON_BY_KIND: Record<ProviderSkillSourceKind, IconComponent> 
 const CATALOG_SKILL_ICON_BY_SOURCE: Record<SkillSourceKind, IconComponent> = {
   workspace: FolderIcon,
   goat: StarIcon,
-  antigravity: SparklesIcon,
+  antigravity: LayersIcon,
   codex: CodeIcon,
-  claude: BotIcon,
+  claude: TerminalIcon,
   agents: LayersIcon,
-  builtIn: SparklesIcon,
+  builtIn: SlidersHorizontalIcon,
 };
 
 function skillSourceLabel(source: SkillSourceKind, t: ReturnType<typeof useWebT>): string {
@@ -183,7 +182,7 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
     case "category":
       switch (item.prefix) {
         case "@skill:":
-          return <SparklesIcon className={iconClass} aria-hidden="true" />;
+          return <LayersIcon className={iconClass} aria-hidden="true" />;
         case "@app:":
           return <ComputerUseIcon className={iconClass} aria-hidden="true" />;
         case "@file:":
@@ -479,7 +478,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
           id={listboxId}
           role="listbox"
           aria-label={menuAriaLabel(triggerKind, t, issueSearchAvailable)}
-          className="max-h-64 overflow-y-auto p-1.5"
+          className="max-h-64 overflow-y-auto p-1"
         >
           {items.length === 0 ? (
             isLoading ? (
@@ -545,7 +544,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                         data-trigger-option-index={flatIndex}
                         data-highlighted={isHighlighted ? "true" : undefined}
                         className={cn(
-                          "flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-xs outline-none opacity-85",
+                          "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none opacity-85",
                           isHighlighted
                             ? "bg-accent text-accent-foreground opacity-100"
                             : "text-foreground hover:bg-accent/60 hover:opacity-100",
@@ -618,7 +617,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                       data-window-nested={isNestedWindow ? "true" : undefined}
                       data-composer-cua-notice={item.kind === "cua-notice" ? "true" : undefined}
                       className={cn(
-                        "flex w-full cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left text-xs outline-none",
+                        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none",
                         isNestedWindow && "ps-6",
                         isOtherZoneSkill && "opacity-80",
                         isHighlighted

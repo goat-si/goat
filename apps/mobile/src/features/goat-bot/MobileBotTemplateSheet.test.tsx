@@ -65,6 +65,13 @@ vi.mock("../../components/ui/SheetHeader", () => ({
 vi.mock("../../i18n/safeGT", () => ({
   useSafeGT: () => (source: string) => source,
 }));
+vi.mock("./useBotCreationMachine", () => ({
+  useBotCreationMachine: () => ({
+    environmentId: "env-1",
+    manage: { canCreate: true, canUseTemplates: true, createTemplate: vi.fn() },
+    row: null,
+  }),
+}));
 vi.mock("../../lib/uuid", () => ({
   uuidv4: () => "test-uuid",
 }));
@@ -81,7 +88,6 @@ describe("MobileBotTemplateSheet", () => {
     act(() => {
       root.render(
         <MobileBotTemplateSheet
-          createBot={vi.fn()}
           canCreate={() => true}
           close={close}
           openBot={vi.fn()}

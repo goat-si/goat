@@ -20,7 +20,7 @@ export function openTerminalInThread(
     readonly listedTerminalIds: ReadonlyArray<string>;
   } & (
     | { readonly terminalId: string }
-    | { readonly cwd: string; readonly initialInput?: string }
+    | { readonly cwd: string; readonly initialInput?: string; readonly onOpened?: () => void }
   ),
 ): void {
   const terminalId =
@@ -33,6 +33,7 @@ export function openTerminalInThread(
       launch: {
         cwd: input.cwd,
         worktreePath: null,
+        ...(input.onOpened ? { onOpened: input.onOpened } : {}),
         ...(input.initialInput === undefined ? {} : { initialInput: input.initialInput }),
       },
     });

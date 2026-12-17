@@ -1,5 +1,4 @@
 import {
-  defaultLauncherMachineId,
   homeRelativeCd,
   isAbsoluteFolder,
   isHomeRelative,
@@ -38,7 +37,15 @@ import { machineTransportId, threadMachineKey } from "../fleet/threadMachine";
 import { useFleetMachines } from "../fleet/useFleetMachines";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { openTerminalInThread } from "./openThreadTerminal";
-import { lastTerminalFolder, lastTerminalMachineId, rememberTerminalLaunch } from "./terminalLauncherMemory";
+import { rememberExecutionMachine } from "../../state/lastExecutionMachine";
+import {
+  MachineAction,
+  MachineNotice,
+  machineBlockMessage,
+} from "../../components/ui/MachinePicker";
+import { useExecutionMachine } from "../../state/execution-machine/useExecutionMachine";
+import { NO_PROJECT_START_LOCATION_ID } from "../../lib/initialThreadProject";
+import { lastTerminalFolder, rememberTerminalLaunch } from "./terminalLauncherMemory";
 import { useTerminalSummariesAcross } from "./useTerminalSummariesAcross";
 
 // A paired machine and a machine linked through it. GOAT 2 hosts do not report their OS to the phone yet (the session's
@@ -78,7 +85,8 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
   const projects = useProjects();
   const createThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
   const [query, setQuery] = useState("");
-  const [pickedMachine, setPickedMachine] = useState<string | null>(lastTerminalMachineId);
+  const host = useExecutionMachine();
+  const [pickedMachine, setPickedMachine] = useState<{ id: string; label: string } | null>(null);
   // The folder picked or typed belongs to the machine it was chosen on; another machine (picked, or the default after
   // that one went offline) starts from its own folders.
   const [folderChoice, setFolderChoice] = useState<{
@@ -136,8 +144,10 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
       lastUsedAt: chats[0] === undefined ? 0 : usedAt(chats[0]),
     };
   });
-  const list = terminalLauncherMachines({ machines, lastPickedId: pickedMachine, query });
-  const machineId = defaultLauncherMachineId(machines, pickedMachine);
+  const list = terminalLauncherMachines({ machines, lastPickedId: pickedMachine?.id ?? null, query });
+  // An explicit pick still belongs to this launch if the machine disappears or loses access.
+  const machineId = pickedMachine?.id ?? host.environmentId;
+  const notice = pickedMachine === null ? machineBlockMessage(gt, host.resolution) : null;
   const machine = machines.find((entry) => entry.id === machineId) ?? null;
   const transport = machine?.transport ?? null;
   const serverConfig = useEnvironmentServerConfig(machine?.direct === true ? transport : null);
@@ -170,18 +180,24 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
   const homeRelative = isHomeRelative(folder);
   const cdCommand = homeRelative ? homeRelativeCd(folder) : null;
   const cwd = homeRelative ? (hostThread === null ? null : folderOf(hostThread)) : folder;
-  const blocked =
-    machines.length === 0
-      ? gt("Pair a machine to open terminals on it.")
-      : machine === null
-        ? gt("No machine is online.")
-        : custom !== null && !custom.ok
-          ? gt("Type a full folder path, starting with / or ~.")
-          : homeRelative && cdCommand === null
-            ? gt("Type a full folder path, starting with / or ~.")
-            : cwd === null && hostThread !== null
-              ? gt("This chat has no folder yet. Pick a recent folder or type a full path.")
-              : null;
+  const blocked = (() => {
+    if (machines.length === 0) return gt("Pair a machine to open terminals on it.");
+    if (notice !== null) return notice;
+    if (!machine && pickedMachine !== null)
+      return gt("{machine} is no longer in your fleet.", { machine: pickedMachine.label });
+    if (!machine) return gt("No machine is online.");
+    if (!machine.awake) return gt("{machine} is offline.", { machine: machine.label });
+    if (!machine.canOperate) return gt("No terminal access");
+    if (machine.needsChat) {
+      return gt("No folders on {machine} yet. Start a thread there first.", { machine: machine.label });
+    }
+    if ((custom !== null && !custom.ok) || (homeRelative && cdCommand === null)) {
+      return gt("Type a full folder path, starting with / or ~.");
+    }
+    return cwd === null && hostThread !== null
+      ? gt("This chat has no folder yet. Pick a recent folder or type a full path.")
+      : null;
+  })();
 
   const openTerminal = async () => {
     if (blocked !== null || creatingRef.current || machine === null || machineId === null || transport === null) return;
@@ -230,12 +246,16 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
       }
       targetId = created.threadId;
     }
-    rememberTerminalLaunch(machineId, folder);
+    const primary = host.primary;
     props.onClose();
     openTerminalInThread(navigation as never, {
       environmentId: transport as EnvironmentId,
       threadId: targetId,
       cwd: targetCwd,
+      onOpened: () => {
+        rememberTerminalLaunch(machineId, folder);
+        rememberExecutionMachine(primary, machineId as EnvironmentId);
+      },
       ...(cdCommand === null ? {} : { initialInput: cdCommand }),
       listedTerminalIds: terminals
         .filter((entry) => entry.summary.threadId === targetId)
@@ -267,7 +287,7 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
         accessibilityState={{ selected, disabled: row.disabled }}
         disabled={row.disabled}
         onPress={() => {
-          setPickedMachine(row.id);
+          setPickedMachine({ id: row.id, label: row.label });
           setCreationError(null);
         }}
         style={{
@@ -304,7 +324,12 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
             </Text>
           </View>
         </View>
-        {selected ? <SymbolView name="checkmark" size={16} tintColor={ink} type="monochrome" /> : null}
+        {row.id === host.environmentId ? (
+          <Text className="text-xs text-foreground-muted">{gt("Default")}</Text>
+        ) : null}
+        {selected ? (
+          <SymbolView name="checkmark" size={16} tintColor={ink} type="monochrome" />
+        ) : null}
       </Pressable>
     );
   };
@@ -332,13 +357,39 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
     </Pressable>
   );
 
-  const message = blocked ?? creationError;
+  const message = notice && machines.length > 0 ? null : (blocked ?? creationError);
   return (
     <View style={{ flex: 1 }}>
       <ScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: 24, gap: 8 }}
       >
+        {notice && machines.length > 0 ? (
+          <MachineNotice
+            catalog={host}
+            message={notice}
+            onPick={(id) => {
+              setPickedMachine({ id, label: host.machines.find((m) => m.environmentId === id)?.name ?? id });
+              setQuery("");
+            }}
+            retry={host.failed ? host.retry : undefined}
+          />
+        ) : null}
+        {machine?.needsChat && machine.canOperate && machine.awake ? (
+          <MachineAction
+            title={gt("New thread on {machine}", { machine: machine.label })}
+            onPress={() => {
+              props.onClose();
+              navigation.navigate("Thread", {
+                draft: {
+                  requestId: uuidv4(),
+                  environmentId: machine.id,
+                  projectId: NO_PROJECT_START_LOCATION_ID,
+                },
+              });
+            }}
+          />
+        ) : null}
         {list.searchVisible ? (
           <View
             style={{
@@ -377,7 +428,7 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
             {gt("No machines match “{query}”.", { query: query.trim() })}
           </Text>
         ) : null}
-        {machine !== null ? (
+        {machine?.online ? (
           <>
             {sectionLabel(gt("Folder on {machine}", { machine: machine.label }))}
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
