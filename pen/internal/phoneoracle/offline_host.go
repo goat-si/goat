@@ -93,6 +93,9 @@ func OpenOfflineUplink(phoneSignPub, uplinkKey, envelope []byte) (OfflineHeader,
 	if !ed25519.Verify(ed25519.PublicKey(phoneSignPub), append([]byte(OfflineSigPrefix), body...), sig) {
 		return h, nil, ErrOfflineUntrusted
 	}
+	if len(uplinkKey) != OfflineUplinkKeyLen {
+		return h, nil, fmt.Errorf("%w: uplink key is not %d bytes", ErrOfflineEnvelopeInvalid, OfflineUplinkKeyLen)
+	}
 	salt := body[at+ed25519.PublicKeySize : at+ed25519.PublicKeySize+offlineUplinkSaltLen]
 	sealed := body[at+ed25519.PublicKeySize+offlineUplinkSaltLen:]
 	key, err := hkdf.Key(sha256.New, uplinkKey, salt, offlineUplinkInfo, 32)

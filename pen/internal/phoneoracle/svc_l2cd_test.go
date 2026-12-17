@@ -169,8 +169,30 @@ func TestTheHostSideRoundTripsWithThePhoneSide(t *testing.T) {
 		if _, _, err := OpenOfflineUplink(phone.SignPub, key, approval[:len(approval)-len("approve:interop")-1]); !errors.Is(err, ErrOfflineEnvelopeInvalid) {
 			t.Fatalf("%s: truncated: %v", name, err)
 		}
+		for _, n := range []int{OfflineUplinkKeyLen - 1, OfflineUplinkKeyLen + 1} {
+			if _, _, err := OpenOfflineUplink(phone.SignPub, append(bytes.Clone(key), 0)[:n], approval); !errors.Is(err, ErrOfflineEnvelopeInvalid) {
+				t.Fatalf("%s: a %d-byte uplink key was used: %v", name, n, err)
+			}
+		}
 	}
 	if _, _, err := OpenOfflineUplink(phone.SignPub, key, env); !errors.Is(err, ErrOfflineEnvelopeInvalid) {
 		t.Fatalf("a downlink opened as an uplink: %v", err)
+	}
+
+	// a key grant carries epoch(4) | uplink key(32) and binds the epoch in its header
+	grantHdr := OfflineHeader{Kind: OfflineKindUplinkKeyGrant, Seq: 2, IssuedMs: offT0, ExpiresMs: offT0 + offHour, Epoch: 2,
+		DeviceID: "phone-a", HostID: "host-1", RequestID: "uplink-key-2"}
+	grantPT := append([]byte{0, 0, 0, 2}, bytes.Repeat([]byte{0x43}, OfflineUplinkKeyLen)...)
+	grant, err := SealOfflineDownlink(host.SignPriv, recip.PublicKey().Bytes(), grantHdr, grantPT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, pt, err := OpenOfflineDownlink(recip, host.SignPub, grant); err != nil || h != grantHdr || !bytes.Equal(pt, grantPT) {
+		t.Fatalf("own grant: %v %+v", err, h)
+	}
+	edited := bytes.Clone(grant)
+	edited[26+3] ^= 1 // the header's epoch
+	if _, _, err := OpenOfflineDownlink(recip, host.SignPub, edited); !errors.Is(err, ErrOfflineUntrusted) {
+		t.Fatalf("a grant with another epoch opened: %v", err)
 	}
 }

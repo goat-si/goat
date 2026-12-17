@@ -26,3 +26,10 @@ gomobile surface is unchanged.
   the oracle's host side, and `cargo test -p goat2-mobile-transport --test svc_l2cd_go_interop` passed 7 of 7 on it; the
   committed file was then restored unchanged.
 - Gates on the PR head: see the PR body.
+
+## Review
+- Round 1, Codex `gpt-6.3-astra` (high, default tier), exact head `3a12434380`: APPROVE, 0 P0 / 0 P1. The reviewer hid every
+  `pen/mobile` Go file in a read-only overlay and the oracle and conformance tests still passed.
+- Fixed forward before the PR opened: P3, `OpenOfflineUplink` now refuses an uplink key other than 32 bytes as the host
+  crate's typed key does (31 and 33 bytes tested); P3, the oracle round-trips a key grant and refuses one whose header
+  epoch was edited, so a grant is sealed outside the gated writer too.
