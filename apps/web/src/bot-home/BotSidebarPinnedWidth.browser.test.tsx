@@ -117,8 +117,8 @@ describe("pinned bot tiles in a narrow sidebar", () => {
   for (const theme of ["light", "dark"] as const) {
     it(`captures the narrow sidebar with one and four pinned bots (${theme})`, async () => {
       await page.viewport(900, 600);
-      const one = await sidebar(200, ["main"], theme);
-      await page.screenshot({ element: one.querySelector<HTMLElement>("[data-sidebar]")!, path: `../../../../.vitest/pinned-tile-200-one-${theme}.png` });
+      const one = await sidebar(180, ["main"], theme);
+      await page.screenshot({ element: one.querySelector<HTMLElement>("[data-sidebar]")!, path: `../../../../.vitest/pinned-tile-180-one-${theme}.png` });
       cleanup?.();
       const four = await sidebar(200, ["main", "scout", "ops", "docs"], theme);
       await page.screenshot({ element: four.querySelector<HTMLElement>("[data-sidebar]")!, path: `../../../../.vitest/pinned-tile-200-four-${theme}.png` });

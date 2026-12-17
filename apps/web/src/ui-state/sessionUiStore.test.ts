@@ -203,4 +203,65 @@ describe("session UI store across host restarts and account boundaries", () => {
       session.close();
     }
   });
+
+  it("fences cards, the outbox and the per-run UI key too when the cold signed-out host kept its credential", async () => {
+    const endpoint = run(4100, "kept-credential-fixture");
+    const first = await renderer();
+    desktopHost(endpoint);
+    const before = open(first, endpoint, "owner");
+    const priorScope = before.client().storageScope!;
+    localStorage.setItem(`goat2.ui.v2.${priorScope}`, JSON.stringify(prefs));
+    before.close();
+
+    const next = await renderer();
+    desktopHost(endpoint);
+    next.identity.confirmHostAccount(httpOf(endpoint), null);
+    const after = open(next, endpoint, "owner");
+    try {
+      expect(after.client().storageScope).not.toMatch(/^volatile:/);
+      expect(after.client().storageScope).not.toBe(priorScope);
+      expect(kept(after.store().get())).toEqual({ railPrefs: undefined, railBots: [], pinned: [] });
+    } finally {
+      after.close();
+    }
+  });
+
+  it("ends a window's owner when another window fences the same host", async () => {
+    const endpoint = run(4100, "fence-event-fixture");
+    const windowA = await renderer();
+    desktopHost(endpoint);
+    const a = open(windowA, endpoint, "owner");
+    try {
+      const windowB = await renderer();
+      windowB.identity.confirmHostAccount(httpOf(endpoint), null);
+      const fence = Object.keys(localStorage).find((key) => key.startsWith("goat2.ui-fence.v1."))!;
+      expect(fence).toBeDefined();
+      window.dispatchEvent(new StorageEvent("storage", { key: fence, newValue: localStorage.getItem(fence) }));
+      expect(a.client().storageScope).toMatch(/^volatile:/);
+    } finally {
+      a.close();
+    }
+  });
+
+  it("keeps nothing when the fence cannot be written", async () => {
+    const endpoint = run(4100, "quota-fixture");
+    const m = await renderer();
+    desktopHost(endpoint);
+    const write = Storage.prototype.setItem;
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith("goat2.ui-fence.v1.")) throw new DOMException("full", "QuotaExceededError");
+      write.call(this, key, value);
+    });
+    try {
+      m.identity.confirmHostAccount(httpOf(endpoint), null);
+    } finally {
+      refuse.mockRestore();
+    }
+    const session = open(m, endpoint, "owner");
+    try {
+      expect(session.client().storageScope).toMatch(/^volatile:/);
+    } finally {
+      session.close();
+    }
+  });
 });

@@ -6,7 +6,8 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 // Only the current account response for this HTTP origin and credential may do so.
 const generationKey = "goat2.session-generation.v1";
 const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parts))));
-let verified: { endpoint: string; account: string } | null = null;
+/** `host` names the host's UI fence (uiHostKey); equality is decided by endpoint and account only. */
+let verified: { endpoint: string; account: string; host: string } | null = null;
 let blocked = false;
 /** Hosts this renderer already fenced after a signed-out answer, so repeated answers do not write again. */
 const fencedHosts = new Set<string>();
@@ -17,7 +18,9 @@ function notify() {
 }
 
 export function confirmHostAccount(config: { baseUrl: string; token: string }, accountId: string | null) {
-  const next = accountId && config.token ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]) } : null;
+  const next = accountId && config.token
+    ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]), host: hostKeyOf(config.baseUrl) }
+    : null;
   if (next === null && verified === null) fenceHostUi(config.baseUrl);
   if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
   // Only a different owner (another account, or none) starts a new generation. The same account answering on a new
@@ -33,21 +36,26 @@ function uiHostKey(desktop: boolean, httpOrigin: string): string {
   return desktop ? "desktop" : httpOrigin;
 }
 
+function hostKeyOf(baseUrl: string): string {
+  let origin = baseUrl;
+  try { origin = new URL(baseUrl).origin; } catch { /* keep the base URL as given */ }
+  return uiHostKey(typeof window !== "undefined" && window.goat2Host !== undefined, origin);
+}
+
 const uiFenceKey = (host: string) => `goat2.ui-fence.v1.${digest([host])}`;
+const hostFence = (host: string) => localStorage.getItem(uiFenceKey(host)) ?? "";
 
 /**
  * A signed-out answer to a renderer with no verified owner (say, the first one after an app restart: the person may
- * have signed out while it was closed) fences that host's UI scope, so signing in again starts from fresh UI state, as
- * a new host credential used to ensure. Only that host's scope moves: the origin-wide generation, which other tabs'
- * owners on other hosts depend on, is left alone.
+ * have signed out while it was closed) fences that host's storage and UI scopes, so signing in again starts fresh, as
+ * a sign-out seen by a running renderer does. Only that host's scopes move: the origin-wide generation, which other
+ * tabs' owners on other hosts depend on, is left alone. A marker that cannot be written refuses storage instead.
  */
 function fenceHostUi(baseUrl: string) {
-  try {
-    const host = uiHostKey(typeof window !== "undefined" && window.goat2Host !== undefined, new URL(baseUrl).origin);
-    if (fencedHosts.has(host)) return;
-    fencedHosts.add(host);
-    localStorage.setItem(uiFenceKey(host), crypto.randomUUID());
-  } catch { /* storage refused: nothing is kept for any owner then */ }
+  const host = hostKeyOf(baseUrl);
+  if (fencedHosts.has(host)) return;
+  fencedHosts.add(host);
+  try { localStorage.setItem(uiFenceKey(host), crypto.randomUUID()); } catch { blocked = true; }
 }
 
 export function hostStorageScope(desktop: boolean, url: string | null, credential: string | null): string | null {
@@ -58,7 +66,9 @@ export function hostStorageScope(desktop: boolean, url: string | null, credentia
     if (parsed.protocol === "ws:") parsed.protocol = "http:";
     if (verified.endpoint !== digest([parsed.origin, credential])) return null;
     const generation = localStorage.getItem(generationKey) ?? "";
-    return digest(["goat2-shell-v2", location.origin, generation, verified.account, desktop, url, credential]);
+    // A host that was never fenced keeps the scope it had before fences existed.
+    const fence = hostFence(uiHostKey(desktop, parsed.origin));
+    return digest(["goat2-shell-v2", location.origin, generation, verified.account, desktop, url, credential, ...(fence ? [fence] : [])]);
   } catch { return null; }
 }
 
@@ -76,7 +86,7 @@ export function hostUiScope(desktop: boolean, url: string | null, credential: st
     if (parsed.protocol === "wss:") parsed.protocol = "https:";
     if (parsed.protocol === "ws:") parsed.protocol = "http:";
     const generation = localStorage.getItem(generationKey) ?? "";
-    const fence = localStorage.getItem(uiFenceKey(uiHostKey(desktop, parsed.origin))) ?? "";
+    const fence = hostFence(uiHostKey(desktop, parsed.origin));
     return digest(["goat2-ui-v3", location.origin, generation, fence, verified.account, desktop, desktop ? null : parsed.origin]);
   } catch { return null; }
 }
@@ -87,7 +97,8 @@ export const hostUiScopes = new WeakMap<object, string>();
 export function onAccountBoundary(listener: () => void) {
   listeners.add(listener);
   const changed = (event: StorageEvent) => {
-    if (event.key === generationKey) { verified = null; listener(); }
+    // Another window's new generation, or a fence on this window's own host, ends this window's verified owner.
+    if (event.key === generationKey || (verified !== null && event.key === uiFenceKey(verified.host))) { verified = null; listener(); }
   };
   window.addEventListener("storage", changed);
   return () => { listeners.delete(listener); window.removeEventListener("storage", changed); };
