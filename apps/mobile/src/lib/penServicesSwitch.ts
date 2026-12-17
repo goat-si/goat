@@ -201,16 +201,52 @@ function entryOf(groups: Record<string, unknown>, group: PenServiceGroup): Entry
   return Object.hasOwn(groups, group) ? parseEntry(groups[group]) : DEFAULT_ENTRY;
 }
 
-function writeEntry(kv: HotShellKvStore, stored: Extract<Stored, { kind: "ok" }>, group: PenServiceGroup, entry: Entry): boolean {
+/** The entry after a write this runtime owes, or null when the stored entry no longer needs it. */
+function applyOwed(entry: Entry, retry: Retry): Entry | null {
+  if (retry.kind === "latch") {
+    return entry.latchedAtMs !== null && !entry.pending
+      ? null
+      : { ...entry, pending: false, latchedAtMs: entry.latchedAtMs ?? retry.atMs };
+  }
+  return entry.pending && entry.activation === retry.activation
+    ? { ...entry, pending: false, crashes: retry.healthy ? 0 : entry.crashes }
+    : null;
+}
+
+/**
+ * Write one group's entry. Every other group's owed write (a latch above all) rides along, so no successful write can
+ * leave a latch only in memory; the ones that land are settled.
+ */
+function writeEntry(
+  rt: Runtime | undefined,
+  kv: HotShellKvStore,
+  stored: Extract<Stored, { kind: "ok" }>,
+  group: PenServiceGroup,
+  entry: Entry,
+): boolean {
   const groups: Record<string, unknown> = { ...stored.groups };
-  // A data property even for names that would otherwise hit Object.prototype setters.
-  Object.defineProperty(groups, group, { value: entry, enumerable: true, writable: true, configurable: true });
+  // Data properties even for names that would otherwise hit Object.prototype setters.
+  const put = (name: PenServiceGroup, value: Entry) =>
+    Object.defineProperty(groups, name, { value, enumerable: true, writable: true, configurable: true });
+  put(group, entry);
+  const carried: PenServiceGroup[] = [];
+  for (const other of PEN_SERVICE_GROUPS) {
+    const retry = other === group ? null : rt?.groups[other].retry;
+    if (!retry) continue;
+    const current = entryOf(stored.groups, other);
+    // A malformed entry cannot carry the write; it stays owed.
+    if (!current) continue;
+    const next = applyOwed(current, retry);
+    if (next) put(other, next);
+    carried.push(other);
+  }
   try {
     kv.setStringSync(PEN_SERVICES_STORAGE_KEY, JSON.stringify({ ...stored.top, v: 1, groups }));
-    return true;
   } catch {
     return false;
   }
+  for (const other of carried) rt!.groups[other].retry = null;
+  return true;
 }
 
 type MutateResult = "written" | "unchanged" | "refused";
@@ -223,7 +259,7 @@ function mutate(rt: Runtime, group: PenServiceGroup, change: (entry: Entry) => E
   if (!entry) return "refused";
   const next = change(entry);
   if (next === null) return "unchanged";
-  if (writeEntry(rt.deps.kv, stored, group, next)) return "written";
+  if (writeEntry(rt, rt.deps.kv, stored, group, next)) return "written";
   rt.groups[group].counters.storageFailures += 1;
   notify(rt, group);
   return "refused";
@@ -378,14 +414,7 @@ function flushRetry(rt: Runtime, group: PenServiceGroup): boolean {
   const state = rt.groups[group];
   const retry = state.retry;
   if (!retry) return true;
-  const result = retry.kind === "latch"
-    ? mutate(rt, group, (latest) => latest.latchedAtMs !== null && !latest.pending
-      ? null
-      : { ...latest, pending: false, latchedAtMs: latest.latchedAtMs ?? retry.atMs })
-    : mutate(rt, group, (latest) => latest.pending && latest.activation === retry.activation
-      ? { ...latest, pending: false, crashes: retry.healthy ? 0 : latest.crashes }
-      : null);
-  if (result === "refused") return false;
+  if (mutate(rt, group, (latest) => applyOwed(latest, retry)) === "refused") return false;
   state.retry = null;
   return true;
 }
@@ -579,12 +608,8 @@ export function setPenServiceConfigured(group: PenServiceGroup, configured: "rus
   const stored = read.kind === "ok" ? read : EMPTY_RECORD;
   let entry = entryOf(stored.groups, group) ?? DEFAULT_ENTRY;
   const owed = rt?.groups[group].retry ?? null;
-  if (owed?.kind === "latch") {
-    entry = { ...entry, pending: false, latchedAtMs: entry.latchedAtMs ?? owed.atMs };
-  } else if (owed?.kind === "clear" && entry.pending && entry.activation === owed.activation) {
-    entry = { ...entry, pending: false, crashes: owed.healthy ? 0 : entry.crashes };
-  }
-  const written = writeEntry(kv, stored, group, { ...entry, configured });
+  if (owed) entry = applyOwed(entry, owed) ?? entry;
+  const written = writeEntry(rt, kv, stored, group, { ...entry, configured });
   if (rt) {
     if (written) rt.groups[group].retry = null;
     else {

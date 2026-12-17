@@ -63,6 +63,9 @@ Baseline `origin/goat2` at `a14708785d` (2026-12-17, after #6227 and #6231).
 - One writer: the JS runtime that owns the launch (`globalThis` slot, as in the transport switch). Every mutation is a
   synchronous read-modify-write of the latest stored record that changes only its own group entry and keeps every
   other group and top-level field (semantic JSON round-trip, not byte-for-byte).
+- Every successful write also carries every other group's owed write (a latch above all, or a marker clear guarded by
+  its activation) and settles it, so a latch that storage once refused can never stay only in memory past a later
+  successful write of any group.
 - Absent key or absent group entry: defaults `{ configured: "fallback", pending: false, crashes: 0, latchedAtMs: null,
   activation: 0 }`. Nothing is written until a group is configured or activated.
 - Top level unparseable, not a plain object, `v !== 1` or `groups` not a plain object: every group uses its fallback
@@ -167,3 +170,7 @@ NOT RUN (planned): Swift compile and the iOS simulator (no Xcode on lidge; coord
   subscriber notifications (a re-entrant fatal settle could leave a Rust ticket without an activation), a passed health
   window survives a retried clear at retirement, the crash count saturates, and tests cover non-durable counters. Each
   P1/P2 has a regression test that fails at `da59692e95` (7 of 64) and passes after the fix.
+- 2026-12-17 Astra 6.3 code review round 2 at `3a36f689ff`: FAIL with 1 P1 (a preference write for another group, or any
+  other group's successful write, left an owed fatal latch only in memory). Fixed centrally in `writeEntry`: each
+  successful write carries and settles every other group's owed latch or clear. Regression tests (setter for another
+  group, another group's activation) fail at `3a36f689ff` and pass after.

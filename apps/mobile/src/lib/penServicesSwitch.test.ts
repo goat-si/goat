@@ -608,6 +608,24 @@ describe("penServicesSwitch", () => {
     expect(relaunch(h).pairing).toMatchObject({ backend: "go", reason: "latched" });
   });
 
+  it.each([
+    // The setter first retries every owed write: that retry fails too, then its own write must carry the latch.
+    ["a preference write for another group", 2, () => expect(setPenServiceConfigured("sleep", "rust")).toBe(true)],
+    ["another group's activation", 1, () => expect(beginPenServiceOperation("httpMedia").backend).toBe("rust")],
+  ] as const)("carries an owed fatal latch in %s", (_name, failures, otherWrite) => {
+    vi.useFakeTimers();
+    const h = harness();
+    seed(h.kv, { pairing: RUST, httpMedia: RUST });
+    penServicesLaunch(h.deps);
+    const ticket = beginPenServiceOperation("pairing");
+    vi.advanceTimersByTime(PEN_SERVICES_HEALTH_WINDOW_MS);
+    withWriteFailures(h, failures);
+    expect(settlePenServiceOperation(ticket, "fatal")).toBe("processed");
+    otherWrite();
+    expect(stored(h.kv).groups.pairing).toMatchObject({ latchedAtMs: h.nowMs, pending: false });
+    expect(relaunch(h).pairing).toMatchObject({ backend: "go", reason: "latched" });
+  });
+
   it("issues a Rust ticket with its activation even when a subscriber latches the group meanwhile", () => {
     const h = harness();
     seed(h.kv, { pairing: RUST });
