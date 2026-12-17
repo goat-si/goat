@@ -213,11 +213,12 @@ These replace the matching parts of the design above.
 | service | `crates/goat2-host-service/src/service/opencodex_child_link{.rs,/forward.rs,/ocx.rs,/record.rs}` | supervisor, owned by `FleetUpdater` (data folder from the rollout journal, hold from its `ActivityReader`, shared `child_flight`) |
 | gate | `crates/goat2-host-ports/src/opencodex_child_link.rs` | proven-key owner check against `PenLinks`, programs, `serve_rpc`, restore once Pen knows its members |
 | ws | `crates/goat2-host-ws/src/ws/peer/{rpc.rs,mod.rs}` | keeps the delivery's proven caller key; serves the op; restore hook in `peer_router` |
-| core | 5 lines | `WsHost::opencodex_child_link` accessor, off-socket arm, shutdown |
+| core | 5 glue lines | `WsHost::opencodex_child_link` accessor, off-socket arm, shutdown; the Child sync's member scan moved to `PenLinks::has_bound_member` (host-mesh) |
 | pen | `pen/internal/cli/forward.go`, `pen/protocol/CONTRACT.md`, `pen/main.go` | `--stop-on-stdin-eof`, the forwarding line in the contract |
 
 The gate lives in `goat2-host-ports` (it needs only `WsHost::pen_links`, the live `PeerAccess` and the supervisor),
-so host-core grows by the five glue lines its `host-core-src-lines` ratchet leaves room for.
+and host-core stays within its `host-core-src-lines` ratchet (91495 / 91495) after the Child sync's inline member scan moved to
+host-mesh (same logic, covered by the host-ports test).
 
 ## Verification proofs (this lane, macOS arm64)
 

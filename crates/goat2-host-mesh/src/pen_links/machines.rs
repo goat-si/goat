@@ -715,6 +715,13 @@ impl PenLinks {
         out
     }
 
+    /// Whether `device_id` is bound to a member of this machine's Pen view (one of [Self::bound_members]).
+    pub fn has_bound_member(&self, device_id: &str) -> bool {
+        self.bound_members()
+            .iter()
+            .any(|(_, device, _)| device == device_id)
+    }
+
     /// Return the last cached [PeerHostStatus] for a bound device id, if any.
     pub fn cached_host_status(&self, device_id: &str) -> Option<PeerHostStatus> {
         let pen_node_id = self.bindings.node_of(device_id)?;

@@ -57,14 +57,12 @@ impl ChildSyncer for PeerChildSyncer {
             return ChildSyncAnswer::Unreachable("this host is shutting down".to_owned());
         };
         let host = Host { inner };
-        let links = host.inner.mesh.pen_links();
-        let member = links.is_some_and(|links| {
-            links
-                .bound_members()
-                .iter()
-                .any(|(_, device_id, _)| device_id == &child.id)
-        });
-        if !member {
+        if !host
+            .inner
+            .mesh
+            .pen_links()
+            .is_some_and(|links| links.has_bound_member(&child.id))
+        {
             return ChildSyncAnswer::NotMember;
         }
         crate::mcp::remote_dispatch::opencodex_child_sync_rpc(&host, &child.id, link_id, deadline)
