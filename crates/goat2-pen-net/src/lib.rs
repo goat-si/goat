@@ -20,3 +20,4 @@ pub mod splice;
 pub mod traffic;
 pub mod tunnels;
 pub mod uplink;
+pub mod ws;
