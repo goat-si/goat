@@ -413,7 +413,9 @@ pub(in crate::control) async fn forget_control(
     }
     let mut changes = cp.watch_membership();
     let attempt = async {
-        match cp.remove_learner(machine).await {
+        // Keep Raft's membership future out of the already deep layout of
+        // the decommission driver and its callers.
+        match Box::pin(cp.remove_learner(machine)).await {
             Ok(LearnerRemoval::Removed) => return "removed",
             Ok(LearnerRemoval::NotMember) => return "not_member",
             Ok(LearnerRemoval::Voter) => return "voter_kept",
