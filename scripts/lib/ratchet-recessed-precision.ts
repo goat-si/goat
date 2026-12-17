@@ -141,6 +141,12 @@ export function stripTsComments(text: string, filePath = "file.tsx"): string {
     if (node.kind !== ts.SyntaxKind.JsxText && node.kind !== ts.SyntaxKind.JsxTextAllWhiteSpaces) {
       blankRanges(ts.getLeadingCommentRanges(text, node.pos));
       blankRanges(ts.getTrailingCommentRanges(text, node.end));
+      if (ts.isJsxExpression(node) && !node.expression) {
+        // An empty JsxExpression (`{/* ... */}`) contains only whitespace and comments between `{` and `}`.
+        for (let k = node.getStart(sourceFile) + 1; k < node.end - 1; k++) {
+          if (text[k] !== "\n") out[k] = " ";
+        }
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -232,24 +238,62 @@ function stripNotPseudoClasses(selector: string): string {
   return result;
 }
 
+/** Extract top-level `:is(...)` / `:where(...)` bodies and return the outer selector without those wrappers. */
+function extractPseudoWrappers(selector: string): { readonly outer: string; readonly bodies: string[] } {
+  let outer = "";
+  const bodies: string[] = [];
+  let i = 0;
+  while (i < selector.length) {
+    const rest = selector.slice(i);
+    const match = /^:(?:is|where)\(/iu.exec(rest);
+    if (match) {
+      const bodyStart = i + match[0].length;
+      let depth = 1;
+      let j = bodyStart;
+      let quote: string | null = null;
+      while (j < selector.length && depth > 0) {
+        const ch = selector[j] ?? "";
+        if (quote !== null) {
+          if (ch === "\\") {
+            j += 2;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === "(") {
+          depth++;
+        } else if (ch === ")") {
+          depth--;
+        }
+        j++;
+      }
+      if (depth === 0) {
+        bodies.push(selector.slice(bodyStart, j - 1));
+        i = j;
+        continue;
+      }
+    }
+    outer += selector[i] ?? "";
+    i++;
+  }
+  return { outer, bodies };
+}
+
 /**
  * Returns true iff a single CSS selector arm positively opts into Liquid Glass via
  * `[data-appearance-preset="liquid-glass"]` or `[data-liquid-glass]` (never `="false"` and never inside `:not(...)`).
- * Handles `:is(...)` / `:where(...)` wrappers by requiring every arm inside the wrapper that contains the opt-in
- * to be positive.
+ * Never falls back into searching raw mixed `:is(...)`/`:where(...)` contents: either the outer selector carries a
+ * positive gate, or at least one `:is(...)`/`:where(...)` wrapper has EVERY branch recursively passing.
  */
 function isPositiveOptInGlassArm(arm: string): boolean {
   const positive = stripNotPseudoClasses(arm);
-  // Expand `:is(...)` / `:where(...)` containing a glass attribute so every branch inside `:is(...)` must be positive.
-  const isWrap = /:is\(([^()]+)\)|:where\(([^()]+)\)/iu.exec(positive);
-  if (isWrap) {
-    const inner = (isWrap[1] ?? isWrap[2] ?? "").trim();
+  const { outer, bodies } = extractPseudoWrappers(positive);
+  if (isPositiveSingleAttr(outer)) return true;
+  return bodies.some((inner) => {
     const innerArms = splitTopLevelCommas(inner);
-    if (innerArms.length > 0 && innerArms.every((sub) => isPositiveSingleAttr(sub))) {
-      return true;
-    }
-  }
-  return isPositiveSingleAttr(positive);
+    return innerArms.length > 0 && innerArms.every((sub) => isPositiveOptInGlassArm(sub));
+  });
 }
 
 function isPositiveSingleAttr(fragment: string): boolean {
@@ -392,6 +436,13 @@ export function measureRecessedPrecisionRatchet(
     if (cap) {
       if (fileFindings.length > cap.maxFindings) {
         findings.push(...fileFindings.slice(cap.maxFindings));
+      } else if (fileFindings.length < cap.maxFindings) {
+        findings.push({
+          ratchet: RECESSED_PRECISION_RATCHET_ID,
+          file: norm,
+          line: 1,
+          detail: `stale RECESSED_PRECISION_PAPER_ALLOWLIST cap (${fileFindings.length} < ${cap.maxFindings}): lower or remove it`,
+        });
       }
     } else {
       findings.push(...fileFindings);

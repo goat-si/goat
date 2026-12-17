@@ -35,7 +35,7 @@ test("recessed-precision ratchet flags INV-02 side stripes in TSX and CSS and ig
   const tsx = [
     "export function Row() {",
     "  // border-s-2 in a comment is allowed",
-    "  return <p>Don't break comment scanning</p>;",
+    "  return <p>Don't break comment scanning{/* backdrop-blur-sm */}</p>;",
     "}",
     "// backdrop-blur-sm after a JSX apostrophe is still a comment",
     'const a = "border-s-2 border-l-[3px] shadow-[inset_2px_0_0_var(--ring)]";',
@@ -55,11 +55,13 @@ test("recessed-precision ratchet flags INV-02 side stripes in TSX and CSS and ig
   assert.ok(cssFindings.every((f) => f.line === 2));
 });
 
-test("recessed-precision ratchet rejects negated, false, and comma-mixed CSS blur bypasses while allowing positive opt-in blocks", () => {
+test("recessed-precision ratchet rejects negated, false, comma-mixed, and :is/:where-mixed CSS blur bypasses while allowing positive opt-in blocks", () => {
   assert.equal(isPositiveOptInGlassPrelude('html:is([data-appearance-preset="liquid-glass"], [data-liquid-glass]:not([data-liquid-glass="false"]))'), true);
   assert.equal(isPositiveOptInGlassPrelude('html:not([data-appearance-preset="liquid-glass"]) .menu'), false);
   assert.equal(isPositiveOptInGlassPrelude('html[data-liquid-glass="false"] .menu'), false);
   assert.equal(isPositiveOptInGlassPrelude("html[data-liquid-glass] .menu, .default"), false);
+  assert.equal(isPositiveOptInGlassPrelude('html:is([data-appearance-preset="liquid-glass"], .light) .menu'), false);
+  assert.equal(isPositiveOptInGlassPrelude('html:where([data-liquid-glass="true"], .dark) .menu'), false);
 
   const tsx = [
     "// removed backdrop-blur-sm",
@@ -79,6 +81,8 @@ test("recessed-precision ratchet rejects negated, false, and comma-mixed CSS blu
     'html:not([data-appearance-preset="liquid-glass"]) .menu { backdrop-filter: blur(8px); }',
     'html[data-liquid-glass="false"] .menu { backdrop-filter: blur(8px); }',
     "html[data-liquid-glass] .menu, .default { backdrop-filter: blur(8px); }",
+    'html:is([data-appearance-preset="liquid-glass"], .light) .menu { backdrop-filter: blur(8px); }',
+    'html:where([data-liquid-glass="true"], .dark) .menu { backdrop-filter: blur(8px); }',
     'html:is([data-appearance-preset="liquid-glass"], [data-liquid-glass]:not([data-liquid-glass="false"])) {',
     "  .opt-in { -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }",
     "}",
@@ -86,7 +90,7 @@ test("recessed-precision ratchet rejects negated, false, and comma-mixed CSS blu
   const popupFindings = analyzeRecessedPrecisionFile("apps/web/src/popup/popupPolish.css", popupCss);
   assert.deepEqual(
     popupFindings.map((f) => f.line),
-    [1, 2, 3, 4],
+    [1, 2, 3, 4, 5, 6],
   );
 
   // Even inside a positive opt-in selector, non-glass files cannot add blur.
