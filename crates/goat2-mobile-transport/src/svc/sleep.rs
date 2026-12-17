@@ -150,6 +150,9 @@ pub struct DrainResult {
     pub last_error: Option<SleepError>,
 }
 
+/// A buffered envelope and its enqueue sequence.
+type Queued = (u64, Zeroizing<Vec<u8>>);
+
 struct Inner {
     stopped: bool,
     key: Option<SecretKey>,
@@ -158,7 +161,7 @@ struct Inner {
     max_depth: usize,
     max_payload: usize,
     /// Buffered envelopes with their enqueue sequence (ascending).
-    queue: VecDeque<(u64, Zeroizing<Vec<u8>>)>,
+    queue: VecDeque<Queued>,
     next_seq: u64,
     pins: HashMap<[u8; 32], String>,
     require_auth: bool,
@@ -169,7 +172,7 @@ struct Inner {
     ack_in_flight: Option<u64>,
     next_ticket: u64,
     /// Envelopes handed out by [SleepIngressQueue::drain_reserved] and not yet settled, oldest first.
-    reserved: Vec<(u64, Vec<(u64, Zeroizing<Vec<u8>>)>)>,
+    reserved: Vec<(u64, Vec<Queued>)>,
     next_reservation: u64,
     /// The next relay delivery id (one per [SleepIngressQueue::accept_relay_batch]).
     next_delivery: u64,
@@ -744,7 +747,9 @@ impl SleepIngressQueue {
         }
         let seq = inner.next_seq;
         inner.next_seq = inner.next_seq.wrapping_add(1);
-        inner.queue.push_back((seq, Zeroizing::new(envelope.to_vec())));
+        inner
+            .queue
+            .push_back((seq, Zeroizing::new(envelope.to_vec())));
         Ok(seq)
     }
 

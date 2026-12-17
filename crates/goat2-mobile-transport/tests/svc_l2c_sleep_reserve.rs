@@ -167,7 +167,9 @@ fn releasing_a_stale_delivery_leaves_a_newer_lease_of_the_same_digest_alone() {
         envelope: URL_SAFE_NO_PAD.encode(v2(&q, "x")),
         received_at_ms: 0,
     }];
-    let stale = q.accept_relay_batch(&binding(), &wire, NOW).expect("stale pull");
+    let stale = q
+        .accept_relay_batch(&binding(), &wire, NOW)
+        .expect("stale pull");
     assert_eq!(stale.items.len(), 1);
     // The stale pull's lease runs out and a pull of the resumed activation leases the item again.
     let current = q
@@ -175,7 +177,10 @@ fn releasing_a_stale_delivery_leaves_a_newer_lease_of_the_same_digest_alone() {
         .expect("current pull");
     assert_eq!(current.items.len(), 1);
     assert_ne!(stale.delivery, current.delivery);
-    assert_eq!(q.release_delivery(stale.delivery).expect("release stale"), 0);
+    assert_eq!(
+        q.release_delivery(stale.delivery).expect("release stale"),
+        0
+    );
     let digest = current.items[0].digest.clone();
     let ticket = q
         .begin_ack(&binding(), &digest, NOW + 1_001)
@@ -193,7 +198,18 @@ fn releasing_a_delivery_makes_its_items_redeliverable_at_once() {
         received_at_ms: 0,
     }];
     let first = q.accept_relay_batch(&binding(), &wire, NOW).expect("pull");
-    assert_eq!(q.accept_relay_batch(&binding(), &wire, NOW + 1).expect("held").leased, 1);
+    assert_eq!(
+        q.accept_relay_batch(&binding(), &wire, NOW + 1)
+            .expect("held")
+            .leased,
+        1
+    );
     assert_eq!(q.release_delivery(first.delivery).expect("release"), 1);
-    assert_eq!(q.accept_relay_batch(&binding(), &wire, NOW + 2).expect("again").items.len(), 1);
+    assert_eq!(
+        q.accept_relay_batch(&binding(), &wire, NOW + 2)
+            .expect("again")
+            .items
+            .len(),
+        1
+    );
 }

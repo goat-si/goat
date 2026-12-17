@@ -256,7 +256,8 @@ fn decode_envelope(value: &str) -> SleepResult<Zeroizing<Vec<u8>>> {
 }
 
 fn identity(noise_key_b64: &str) -> SleepResult<PenIdentity> {
-    let key = Zeroizing::new(decode_key_32(noise_key_b64).map_err(|_| refused("invalid noise key"))?);
+    let key =
+        Zeroizing::new(decode_key_32(noise_key_b64).map_err(|_| refused("invalid noise key"))?);
     PenIdentity::from_phone_noise_key(*key).map_err(|_| refused("invalid noise key"))
 }
 
@@ -432,7 +433,11 @@ pub fn pen_sleep_set_lease_duration(
     handle_id: String,
     duration_ms: i64,
 ) -> Result<(), PenSleepError> {
-    guard(|| Ok(lookup(owner, &handle_id)?.0.set_lease_duration_ms(duration_ms)?))
+    guard(|| {
+        Ok(lookup(owner, &handle_id)?
+            .0
+            .set_lease_duration_ms(duration_ms)?)
+    })
 }
 
 #[uniffi::export]
@@ -728,7 +733,10 @@ pub fn pen_sleep_post_json(
 
 /// Seals a v1 (unsigned) envelope to a 65-byte P-256 key.
 #[uniffi::export]
-pub fn pen_sleep_seal(recipient_pub_b64: String, plaintext_b64: String) -> Result<String, PenSleepError> {
+pub fn pen_sleep_seal(
+    recipient_pub_b64: String,
+    plaintext_b64: String,
+) -> Result<String, PenSleepError> {
     guard(|| {
         let recipient = decode_bounded(&recipient_pub_b64, 65, "recipient key")?;
         let plaintext = decode_bounded(&plaintext_b64, HARD_PAYLOAD_CAP, "plaintext")?;
@@ -758,7 +766,10 @@ pub fn pen_sleep_seal_signed(
 pub fn pen_sleep_stop(owner: u64, handle_id: String) -> Result<bool, PenSleepError> {
     guard(|| {
         let mut reg = registry()?;
-        let owned = reg.handles.get(&handle_id).is_some_and(|h| h.owner == owner);
+        let owned = reg
+            .handles
+            .get(&handle_id)
+            .is_some_and(|h| h.owner == owner);
         let handle = if owned {
             reg.handles.remove(&handle_id)
         } else {

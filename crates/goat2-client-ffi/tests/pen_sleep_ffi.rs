@@ -29,7 +29,8 @@ const DEVICE: &str = "dev-1";
 
 fn serial() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn phone_noise() -> String {
@@ -97,7 +98,9 @@ fn payloads(json: &str) -> Vec<String> {
         .expect("items")
         .iter()
         .map(|i| {
-            let b64 = i.as_str().map_or_else(|| i["payload"].as_str().expect("payload"), |s| s);
+            let b64 = i
+                .as_str()
+                .unwrap_or_else(|| i["payload"].as_str().expect("payload"));
             String::from_utf8(decode_b64url(b64).expect("b64")).expect("utf8")
         })
         .collect()
@@ -119,8 +122,13 @@ fn a_handle_round_trips_through_the_exports() {
     );
     // A nodeId that is a valid id of another key never pins.
     let other = PenIdentity::from_phone_noise_key([0x44; 32]).expect("other");
-    let err = pen_sleep_pin_sender(f.owner, f.handle.clone(), other.node_id(), sender().sign_pub_b64())
-        .expect_err("mismatched pin");
+    let err = pen_sleep_pin_sender(
+        f.owner,
+        f.handle.clone(),
+        other.node_id(),
+        sender().sign_pub_b64(),
+    )
+    .expect_err("mismatched pin");
     assert!(is_refused(&err, "nodeId"), "{err}");
     let state = pen_sleep_export_state(f.owner, f.handle.clone()).expect("export");
     let restored = pen_sleep_restore(f.owner, state, 64, 16384).expect("restore");
@@ -139,15 +147,20 @@ fn go_state_and_a_go_v2_envelope_open_through_the_exports() {
         env!("CARGO_MANIFEST_DIR"),
         "/../goat2-mobile-transport/tests/fixtures/svc_l2cd/go_vectors.json"
     );
-    let go: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("vectors")).expect("json");
+    let go: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("vectors")).expect("json");
     let sleep = &go["sleep"];
     let hex = |k: &str| -> Vec<u8> {
         let s = sleep[k].as_str().expect(k);
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex")).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
     };
     let owner = pen_sleep_owner_open().expect("owner");
     let state = sleep["state"].as_str().expect("state");
-    let restored = pen_sleep_restore(owner, encode_b64url(state.as_bytes()), 64, 16384).expect("restore");
+    let restored =
+        pen_sleep_restore(owner, encode_b64url(state.as_bytes()), 64, 16384).expect("restore");
     assert_eq!(restored.public_key, encode_b64url(&hex("recipientPub")));
     pen_sleep_pin_sender(
         owner,
@@ -156,7 +169,8 @@ fn go_state_and_a_go_v2_envelope_open_through_the_exports() {
         encode_b64url(&hex("senderPub")),
     )
     .expect("pin Go sender");
-    let opened = pen_sleep_open(owner, restored.handle_id, encode_b64url(&hex("envelopeV2"))).expect("open");
+    let opened =
+        pen_sleep_open(owner, restored.handle_id, encode_b64url(&hex("envelopeV2"))).expect("open");
     assert_eq!(
         decode_b64url(&opened).expect("b64"),
         sleep["plaintextV2"].as_str().expect("pt").as_bytes()
@@ -176,12 +190,21 @@ fn a_drain_is_reserved_until_settled_and_a_stale_enqueue_is_withdrawn() {
     let v: Value = serde_json::from_str(&first.json).expect("json");
     assert_eq!(v["rejectedCount"], 0);
     assert_eq!(v["lastError"], "");
-    assert!(pen_sleep_settle_drain(f.owner, f.handle.clone(), first.token, false).expect("rollback"));
+    assert!(
+        pen_sleep_settle_drain(f.owner, f.handle.clone(), first.token, false).expect("rollback")
+    );
     let again = pen_sleep_drain(f.owner, f.handle.clone()).expect("drain again");
     assert_eq!(payloads(&again.json), ["a"]);
     assert!(pen_sleep_settle_drain(f.owner, f.handle.clone(), again.token, true).expect("commit"));
     assert!(!pen_sleep_settle_drain(f.owner, f.handle.clone(), again.token, true).expect("twice"));
-    assert_eq!(payloads(&pen_sleep_drain(f.owner, f.handle.clone()).expect("empty").json), Vec::<String>::new());
+    assert_eq!(
+        payloads(
+            &pen_sleep_drain(f.owner, f.handle.clone())
+                .expect("empty")
+                .json
+        ),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -191,12 +214,21 @@ fn owners_isolate_handles_and_closing_one_stops_them_all() {
     let b = pen_sleep_owner_open().expect("b");
     assert_ne!(a, b);
     let h = pen_sleep_create(a, 4, 1024).expect("create").handle_id;
-    assert_eq!(pen_sleep_export_state(b, h.clone()), Err(PenSleepError::UnknownHandle));
+    assert_eq!(
+        pen_sleep_export_state(b, h.clone()),
+        Err(PenSleepError::UnknownHandle)
+    );
     assert!(!pen_sleep_stop(b, h.clone()).expect("foreign stop"));
     let hb = pen_sleep_create(b, 4, 1024).expect("create b").handle_id;
     assert_eq!(pen_sleep_owner_close(a).expect("close"), 1);
-    assert!(matches!(pen_sleep_export_state(a, h), Err(PenSleepError::Stopped { .. })));
-    assert!(matches!(pen_sleep_create(a, 4, 1024), Err(PenSleepError::Stopped { .. })));
+    assert!(matches!(
+        pen_sleep_export_state(a, h),
+        Err(PenSleepError::Stopped { .. })
+    ));
+    assert!(matches!(
+        pen_sleep_create(a, 4, 1024),
+        Err(PenSleepError::Stopped { .. })
+    ));
     pen_sleep_export_state(b, hb).expect("other owner untouched");
     for _ in 1..MAX_SLEEP_HANDLES_PER_OWNER {
         pen_sleep_create(b, 1, 1).expect("within cap");
@@ -253,7 +285,9 @@ impl Relay {
     }
 
     fn wait_seen(&self) {
-        self.seen.recv_timeout(Duration::from_secs(10)).expect("relay saw the request");
+        self.seen
+            .recv_timeout(Duration::from_secs(10))
+            .expect("relay saw the request");
     }
 }
 
@@ -268,7 +302,9 @@ impl Drop for Relay {
 }
 
 fn read_request(stream: &mut TcpStream) -> Option<Req> {
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok()?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
@@ -290,7 +326,10 @@ fn read_request(stream: &mut TcpStream) -> Option<Req> {
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
         .collect();
-    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let mut body = buf[head_end + 4..].to_vec();
     while body.len() < len {
         let n = stream.read(&mut chunk).ok()?;
@@ -377,13 +416,19 @@ fn go_message(op: &str, fields: &[&str]) -> Vec<u8> {
 }
 
 fn go_signer() -> [u8; 32] {
-    decode_b64url(GO_PHONE_SIGN_PUB).expect("vector").try_into().expect("32 bytes")
+    decode_b64url(GO_PHONE_SIGN_PUB)
+        .expect("vector")
+        .try_into()
+        .expect("32 bytes")
 }
 
 /// Checks Go's headers and the signature over `fields` (the timestamp is appended from the header).
 fn assert_signed(req: &Req, op: &str, fields: &[&str]) {
     assert_eq!(req.headers["x-pen-account-id"], ACCOUNT);
-    assert_eq!(req.headers["x-pen-sign-pub"], GO_PHONE_SIGN_PUB, "Go's phone signer");
+    assert_eq!(
+        req.headers["x-pen-sign-pub"], GO_PHONE_SIGN_PUB,
+        "Go's phone signer"
+    );
     let ts = req.headers["x-pen-timestamp"].clone();
     let mut all = fields.to_vec();
     all.push(&ts);
@@ -396,10 +441,19 @@ fn pull_body(envs: &[(&str, &str)]) -> Vec<u8> {
         .iter()
         .map(|(id, env)| serde_json::json!({ "id": id, "envelope": env }))
         .collect();
-    serde_json::to_vec(&serde_json::json!({ "envelopes": items, "nextCursor": "c2", "hasMore": true })).expect("body")
+    serde_json::to_vec(
+        &serde_json::json!({ "envelopes": items, "nextCursor": "c2", "hasMore": true }),
+    )
+    .expect("body")
 }
 
-fn pull(f: &Fixture, relay: &Relay, cursor: &str, limit: u32, auto_ack: bool) -> Result<PenSleepPull, PenSleepError> {
+fn pull(
+    f: &Fixture,
+    relay: &Relay,
+    cursor: &str,
+    limit: u32,
+    auto_ack: bool,
+) -> Result<PenSleepPull, PenSleepError> {
     pen_sleep_pull_json(
         f.owner,
         f.handle.clone(),
@@ -414,7 +468,15 @@ fn pull(f: &Fixture, relay: &Relay, cursor: &str, limit: u32, auto_ack: bool) ->
     )
 }
 
-fn ack(f: &Fixture, base: &str, noise: &str, account: &str, device: &str, csv: &str, timeout_ms: u32) -> Result<u32, PenSleepError> {
+fn ack(
+    f: &Fixture,
+    base: &str,
+    noise: &str,
+    account: &str,
+    device: &str,
+    csv: &str,
+    timeout_ms: u32,
+) -> Result<u32, PenSleepError> {
     pen_sleep_ack(
         f.owner,
         f.handle.clone(),
@@ -467,22 +529,61 @@ fn pull_and_ack_are_signed_like_go_and_consume_the_leases() {
         v["items"][0]["envelopeDigest"],
         encode_b64url(&Sha256::digest(decode_b64url(&e1).expect("e1")))
     );
-    assert_eq!((v["nextCursor"].as_str(), v["hasMore"].as_bool()), (Some("c2"), Some(true)));
+    assert_eq!(
+        (v["nextCursor"].as_str(), v["hasMore"].as_bool()),
+        (Some("c2"), Some(true))
+    );
     let csv = digests(&got);
-    assert_eq!(ack(&f, &relay.base, &phone_noise(), ACCOUNT, DEVICE, &csv, 5_000).expect("ack"), 2);
+    assert_eq!(
+        ack(
+            &f,
+            &relay.base,
+            &phone_noise(),
+            ACCOUNT,
+            DEVICE,
+            &csv,
+            5_000
+        )
+        .expect("ack"),
+        2
+    );
     // Consumed digests need no second request.
-    assert_eq!(ack(&f, &relay.base, &phone_noise(), ACCOUNT, DEVICE, &csv, 5_000).expect("again"), 0);
+    assert_eq!(
+        ack(
+            &f,
+            &relay.base,
+            &phone_noise(),
+            ACCOUNT,
+            DEVICE,
+            &csv,
+            5_000
+        )
+        .expect("again"),
+        0
+    );
     let reqs = relay.requests();
     assert_eq!(reqs.len(), 2);
-    assert_eq!((reqs[0].method.as_str(), reqs[0].target.as_str()), ("GET", "/v1/sleep-ingress/dev-1?cursor=c1&limit=2"));
+    assert_eq!(
+        (reqs[0].method.as_str(), reqs[0].target.as_str()),
+        ("GET", "/v1/sleep-ingress/dev-1?cursor=c1&limit=2")
+    );
     assert_signed(&reqs[0], "pull", &[DEVICE, ACCOUNT, "c1", "2"]);
-    assert_eq!((reqs[1].method.as_str(), reqs[1].target.as_str()), ("POST", "/v1/sleep-ingress/dev-1/ack"));
+    assert_eq!(
+        (reqs[1].method.as_str(), reqs[1].target.as_str()),
+        ("POST", "/v1/sleep-ingress/dev-1/ack")
+    );
     assert_signed(&reqs[1], "ack", &[DEVICE, ACCOUNT, "e1,e2"]);
     let body: Value = serde_json::from_slice(&reqs[1].body).expect("ack body");
     assert_eq!(body["ackIds"], serde_json::json!(["e1", "e2"]));
-    assert_eq!((body["accountId"].as_str(), body["deviceId"].as_str()), (Some(ACCOUNT), Some(DEVICE)));
+    assert_eq!(
+        (body["accountId"].as_str(), body["deviceId"].as_str()),
+        (Some(ACCOUNT), Some(DEVICE))
+    );
     assert_eq!(body["signPub"], GO_PHONE_SIGN_PUB);
-    assert_eq!(body["proof"].as_str(), Some(reqs[1].headers["x-pen-signature"].as_str()));
+    assert_eq!(
+        body["proof"].as_str(),
+        Some(reqs[1].headers["x-pen-signature"].as_str())
+    );
     assert_eq!(body["ts"].to_string(), reqs[1].headers["x-pen-timestamp"]);
 }
 
@@ -499,14 +600,35 @@ fn a_failed_ack_rolls_back_and_the_relay_error_text_is_status_only() {
         Reply::Respond(200, pull_body(&[("e1", &e1)])),
     ]);
     let first = pull(&f, &relay, "", 8, false).expect("pull");
-    let err = ack(&f, &relay.base, &phone_noise(), ACCOUNT, DEVICE, &digests(&first), 5_000).expect_err("500");
+    let err = ack(
+        &f,
+        &relay.base,
+        &phone_noise(),
+        ACCOUNT,
+        DEVICE,
+        &digests(&first),
+        5_000,
+    )
+    .expect_err("500");
     let text = err.to_string();
-    assert!(text.contains("500") && !text.contains("SECRET-ECHO"), "{text}");
+    assert!(
+        text.contains("500") && !text.contains("SECRET-ECHO"),
+        "{text}"
+    );
     // Rolled back: redelivered at once.
     let second = pull(&f, &relay, "", 8, false).expect("redelivered");
     assert_eq!(payloads(&second.json), ["one"]);
     // A request that times out rolls back too.
-    let err = ack(&f, &relay.base, &phone_noise(), ACCOUNT, DEVICE, &digests(&second), 300).expect_err("timeout");
+    let err = ack(
+        &f,
+        &relay.base,
+        &phone_noise(),
+        ACCOUNT,
+        DEVICE,
+        &digests(&second),
+        300,
+    )
+    .expect_err("timeout");
     assert!(is_refused(&err, "timed out"), "{err}");
     let third = pull(&f, &relay, "", 8, false).expect("redelivered after timeout");
     assert_eq!(payloads(&third.json), ["one"]);
@@ -548,9 +670,19 @@ fn a_second_ack_while_one_is_in_flight_is_refused() {
     relay.wait_seen();
     let csv = digests(&got);
     let (f2, base, csv2) = (Arc::clone(&f), relay.base.clone(), csv.clone());
-    let first = thread::spawn(move || ack(&f2, &base, &phone_noise(), ACCOUNT, DEVICE, &csv2, 10_000));
+    let first =
+        thread::spawn(move || ack(&f2, &base, &phone_noise(), ACCOUNT, DEVICE, &csv2, 10_000));
     relay.wait_seen();
-    let err = ack(&f, &relay.base, &phone_noise(), ACCOUNT, DEVICE, &csv, 5_000).expect_err("in flight");
+    let err = ack(
+        &f,
+        &relay.base,
+        &phone_noise(),
+        ACCOUNT,
+        DEVICE,
+        &csv,
+        5_000,
+    )
+    .expect_err("in flight");
     assert!(is_refused(&err, "already in flight"), "{err}");
     release.send(()).expect("release");
     assert_eq!(first.join().expect("join").expect("first ack"), 1);
@@ -587,7 +719,15 @@ fn stopping_a_handle_aborts_its_blocked_pull_and_closing_the_owner_aborts_a_post
     let (base, env) = (relay.base.clone(), f.seal("post"));
     let started = Instant::now();
     let posting = thread::spawn(move || {
-        pen_sleep_post_json(owner, phone_noise(), base, ACCOUNT.into(), DEVICE.into(), env, 60_000)
+        pen_sleep_post_json(
+            owner,
+            phone_noise(),
+            base,
+            ACCOUNT.into(),
+            DEVICE.into(),
+            env,
+            60_000,
+        )
     });
     relay.wait_seen();
     pen_sleep_owner_close(owner).expect("close");
@@ -600,7 +740,11 @@ fn stopping_a_handle_aborts_its_blocked_pull_and_closing_the_owner_aborts_a_post
 fn an_owner_has_at_most_four_relay_calls_waiting() {
     let _s = serial();
     let f = Arc::new(Fixture::pinned());
-    let relay = Relay::start((0..MAX_SLEEP_RELAY_CALLS_PER_OWNER).map(|_| Reply::Silent).collect());
+    let relay = Relay::start(
+        (0..MAX_SLEEP_RELAY_CALLS_PER_OWNER)
+            .map(|_| Reply::Silent)
+            .collect(),
+    );
     let blocked: Vec<_> = (0..MAX_SLEEP_RELAY_CALLS_PER_OWNER)
         .map(|_| {
             let (f2, base) = (Arc::clone(&f), relay.base.clone());
@@ -626,10 +770,15 @@ fn an_owner_has_at_most_four_relay_calls_waiting() {
     assert!(is_refused(&err, "relay calls in flight"), "{err}");
     assert!(pen_sleep_stop(f.owner, f.handle.clone()).expect("stop"));
     for t in blocked {
-        assert!(matches!(t.join().expect("join"), Err(PenSleepError::Stopped { .. })));
+        assert!(matches!(
+            t.join().expect("join"),
+            Err(PenSleepError::Stopped { .. })
+        ));
     }
     // The slots came back: the owner may call the relay again (refused here only for the stopped handle).
-    let other = pen_sleep_create(f.owner, 4, 1024).expect("create").handle_id;
+    let other = pen_sleep_create(f.owner, 4, 1024)
+        .expect("create")
+        .handle_id;
     let err = pen_sleep_pull_json(
         f.owner,
         other,
@@ -659,11 +808,20 @@ fn auto_ack_acknowledges_in_the_same_call_and_a_stale_pull_releases_only_its_del
     ]);
     let auto = pull(&f, &relay, "", 8, true).expect("auto-ack pull");
     let v: Value = serde_json::from_str(&auto.json).expect("json");
-    assert_eq!((v["ackedCount"].as_u64(), v["ackError"].as_str()), (Some(1), Some("")));
+    assert_eq!(
+        (v["ackedCount"].as_u64(), v["ackError"].as_str()),
+        (Some(1), Some(""))
+    );
     assert_eq!(relay.requests()[1].target, "/v1/sleep-ingress/dev-1/ack");
     let stale = pull(&f, &relay, "", 8, false).expect("pull");
-    assert_eq!(pen_sleep_release_delivery(f.owner, f.handle.clone(), stale.delivery).expect("release"), 1);
-    assert_eq!(payloads(&pull(&f, &relay, "", 8, false).expect("redelivered").json), ["two"]);
+    assert_eq!(
+        pen_sleep_release_delivery(f.owner, f.handle.clone(), stale.delivery).expect("release"),
+        1
+    );
+    assert_eq!(
+        payloads(&pull(&f, &relay, "", 8, false).expect("redelivered").json),
+        ["two"]
+    );
 }
 
 #[test]
@@ -693,19 +851,43 @@ fn post_is_signed_over_the_envelope_digest_and_accepts_go_answers() {
         Reply::Respond(500, b"proof=SECRET-ECHO".to_vec()),
     ]);
     let post = || {
-        pen_sleep_post_json(f.owner, phone_noise(), relay.base.clone(), ACCOUNT.into(), DEVICE.into(), env.clone(), 5_000)
+        pen_sleep_post_json(
+            f.owner,
+            phone_noise(),
+            relay.base.clone(),
+            ACCOUNT.into(),
+            DEVICE.into(),
+            env.clone(),
+            5_000,
+        )
     };
     let first: Value = serde_json::from_str(&post().expect("201")).expect("json");
-    assert_eq!((first["envelopeId"].as_str(), first["statusCode"].as_u64(), first["queuedAtMs"].as_i64()), (Some("env-9"), Some(201), Some(42)));
+    assert_eq!(
+        (
+            first["envelopeId"].as_str(),
+            first["statusCode"].as_u64(),
+            first["queuedAtMs"].as_i64()
+        ),
+        (Some("env-9"), Some(201), Some(42))
+    );
     for status in [204, 200, 200] {
         let v: Value = serde_json::from_str(&post().expect("empty answer")).expect("json");
-        assert_eq!((v["envelopeId"].as_str(), v["statusCode"].as_u64()), (Some(""), Some(status)));
-        assert!(v["queuedAtMs"].as_i64().expect("ts") > 1_700_000_000_000, "signing time");
+        assert_eq!(
+            (v["envelopeId"].as_str(), v["statusCode"].as_u64()),
+            (Some(""), Some(status))
+        );
+        assert!(
+            v["queuedAtMs"].as_i64().expect("ts") > 1_700_000_000_000,
+            "signing time"
+        );
     }
     let err = post().expect_err("500").to_string();
     assert!(err.contains("500") && !err.contains("SECRET-ECHO"), "{err}");
     let reqs = relay.requests();
-    assert_eq!((reqs[0].method.as_str(), reqs[0].target.as_str()), ("POST", "/v1/sleep-ingress/dev-1"));
+    assert_eq!(
+        (reqs[0].method.as_str(), reqs[0].target.as_str()),
+        ("POST", "/v1/sleep-ingress/dev-1")
+    );
     let digest = encode_b64url(&Sha256::digest(decode_b64url(&env).expect("env")));
     assert_signed(&reqs[0], "post", &[DEVICE, ACCOUNT, &digest]);
     let body: Value = serde_json::from_slice(&reqs[0].body).expect("body");
@@ -728,7 +910,10 @@ fn the_bindings_carry_the_sleep_exports_and_stay_synchronous() {
     let dir = tempfile::tempdir().expect("tmp");
     let out = camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).expect("utf8");
     uniffi::generate(uniffi::GenerateOptions {
-        languages: vec![uniffi::TargetLanguage::Swift, uniffi::TargetLanguage::Kotlin],
+        languages: vec![
+            uniffi::TargetLanguage::Swift,
+            uniffi::TargetLanguage::Kotlin,
+        ],
         source,
         out_dir: out.clone(),
         format: false,
@@ -742,7 +927,9 @@ fn the_bindings_carry_the_sleep_exports_and_stay_synchronous() {
     })
     .expect("generate");
     let swift = std::fs::read_to_string(out.join("GoatClientCore.swift")).expect("swift");
-    let kotlin = std::fs::read_to_string(out.join("expo/modules/goatpenrs/core/goat_client_core.kt")).expect("kotlin");
+    let kotlin =
+        std::fs::read_to_string(out.join("expo/modules/goatpenrs/core/goat_client_core.kt"))
+            .expect("kotlin");
     for symbol in [
         "public func penSleepFfiVersion() -> UInt32",
         "public func penSleepOwnerOpen()throws  -> UInt64",

@@ -41,10 +41,7 @@ pub enum SleepRelayError {
     #[error("sleep ingress: {op} answered {status}")]
     Answered { op: &'static str, status: u16 },
     #[error("sleep ingress: {op}: {error}")]
-    Transport {
-        op: &'static str,
-        error: HttpsError,
-    },
+    Transport { op: &'static str, error: HttpsError },
     #[error("sleep ingress: malformed {op} response")]
     Malformed { op: &'static str },
 }
@@ -261,7 +258,9 @@ pub async fn pull_from_relay(
             .join(",");
         match ack_relay(queue, identity, target, &digests, timeout, cancel).await {
             Ok(_) => out.acked = batch.items.len(),
-            Err(SleepRelayError::Sleep(SleepError::Stopped)) => return Err(SleepError::Stopped.into()),
+            Err(SleepRelayError::Sleep(SleepError::Stopped)) => {
+                return Err(SleepError::Stopped.into());
+            }
             Err(e) => out.ack_error = Some(e.to_string()),
         }
     }
