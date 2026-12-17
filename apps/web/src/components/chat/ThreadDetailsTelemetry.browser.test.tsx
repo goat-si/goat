@@ -59,16 +59,17 @@ function buildSnapshot(strained: boolean) {
  * Moves the pointer to a fixed spot outside every trigger. The Playwright pointer survives across test files in the
  * shared Chromium page and stays where the last hover left it, so a strip can render under a resting pointer:
  * Chromium then fires mouseenter on the new trigger after layout and Base UI opens the popover before any hover.
+ * The spot is hovered by its test id: a locator built from the element is positional (`div:nth-child(3)`) and matches
+ * popover rows as well once a popover opens or closes before the hover lands.
  */
 async function parkPointer(): Promise<void> {
-  let spot = document.querySelector<HTMLElement>("[data-test-pointer-park]");
-  if (spot === null) {
-    spot = document.createElement("div");
-    spot.dataset.testPointerPark = "";
+  if (document.querySelector('[data-testid="thread-details-pointer-park"]') === null) {
+    const spot = document.createElement("div");
+    spot.dataset.testid = "thread-details-pointer-park";
     spot.style.cssText = "position:fixed;right:0;bottom:0;width:8px;height:8px;";
     document.body.append(spot);
   }
-  await userEvent.hover(spot);
+  await userEvent.hover(page.getByTestId("thread-details-pointer-park"));
 }
 
 /**
