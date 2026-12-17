@@ -274,3 +274,50 @@ Round 2 closed P1-1, P1-4, P1-5, P2-6 and P2-8. Changes for the rest:
   exactly one Rust subscription after the next active edge.
 
 These two narrowed items are confirmed in the code review (the repository's review rules cap plan rounds).
+## Build record (B) and deviations from the plan
+
+Files as planned, plus these, each for a stated reason:
+
+- `crates/goat2-client-ffi/src/pen_pairing_ffi.rs` (service and exports) with `pen_pairing_ffi_records.rs` (UniFFI records and
+  the error) and `pen_pairing_ffi_errors.rs` (the error allowlist, input decoding, the admission JSON and their unit tests),
+  joined by `#[path]` like `pen_direct_hints_ffi.rs`: one file was 1370 lines, over the 1000-line ratchet. `lib.rs` gains
+  one line (`pub mod pen_pairing_ffi;`); `Cargo.toml` makes `zeroize` a direct dependency (round 1 P2-8).
+- The error is `PenServiceError::Failed { code, detail }`: UniFFI's Kotlin error class overrides `message`, so a field
+  named `message` would not compile there.
+- `PenPairingService::compiled_relays()` (round 2 P1-2) and `pair_read_first_frame` (round 1 P1-2) are exports beside the
+  planned ones. Badge sync, `publishAccountRoomPresence` and `accountRoomSnapshot` stay out (no app caller).
+- The L2-A-core real-server harness moved verbatim from `crates/goat2-mobile-transport/tests/svc_l2a_interop.rs` to
+  `tests/svc_l2a_support/mod.rs` (items made `pub`), so `crates/goat2-client-ffi/tests/pen_pairing_ffi.rs` drives the same
+  daemon program. One opt-in addition: `Program::first_frame` sends a text frame after a listed client's inner upgrade
+  (the identity read); unset, the program behaves as before.
+- Each `GoatPenRs.Pairing` function takes one options object and settles its promise itself (Swift `Promise` argument,
+  Kotlin `AsyncBody` with `Promise`): Expo wraps a thrown error in `FunctionCallException`, which would replace the Go
+  bridge's codes (`ERR_PEN_REFUSED`, ...) that JS reads. The dictionary mapping lives in the Expo-free
+  `ios/GoatPenPairingBridge.swift` (compiled by the Swift 6 smoke) and in `GoatPenRsPairing.kt`; calls run on a concurrent
+  queue / cached pool (a pairing long poll holds 35 s). `GoatPenRsModule` OnDestroy gains one line each
+  (`pairingTeardown()`); a per-module owner (weak keys) refuses a torn-down instance's later calls.
+- The switch gains `isPenServicesForeground()` and an `active` lifecycle event besides the planned exports, so the facade
+  imports neither `react-native` nor `expo` (a top-level import broke every suite that reaches it: `__DEV__` and Flow
+  parse failures). The facade resolves GoatPenRs and GoatPenAppleSignIn through the existing `loadExpo()` once, before
+  its first ticket; without an Expo runtime it finds no module and Go serves the call.
+- `penPairing.ts` gets exactly #6258's type change (`PenPairingNative`), so the two branches agree on those lines.
+  `platform.test.ts` maps the room broadcast mock to the facade; `mobileAppleSignIn.test.ts` gives its Apple module
+  through `loadExpo`. `mobileCloudSession.ts` stays at 996 lines (ratchet).
+
+Tests were written with each step; failure is shown by mutation (each made the named test fail, then was reverted):
+
+| Invariant | Mutation | Failing test |
+|---|---|---|
+| a stale result is dropped and released | keep it unless `duplicate` | `drops a pairing stream that opened while its activation retired` |
+| a temporary refusal never pins Go | only `exhausted` suspends | `never starts a Go room for a Rust group that refuses only for now` |
+| early room events | drop the pre-resolve buffer | `delivers room events sent before the subscribe resolved` |
+| fatal fails back at once | no restart on `fatal` | `fails a room back to Go at once when an unrelated operation latches` |
+| restart waits for a reload's restore | ignore `reloading` | `waits for a reload's restore before asking a room to restart` |
+| the session restarts on `ended` | ignore it | `restarts a suspended room once on Rust after the app returns` |
+| fatal is announced | no `retired/fatal` event | `names every retirement of a current activation with its reason` |
+| shutdown ends a held call | no shutdown `select!` | `shutdown_ends_a_held_call_and_refuses_every_later_one` |
+| a failing sink is contained | no `catch_unwind` | `room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop` |
+| markers only from the authenticated reason | match relay text | `refusal_markers_come_only_from_the_authenticated_reason` |
+
+Two guards survive their mutation because a first guard already holds: the activation check on a stream request and on
+a room event (the retirement listener releases the handle before either runs). Both stay as second guards.
