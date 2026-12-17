@@ -1,7 +1,7 @@
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { decodeRemoteMachineThreadId, REMOTE_MACHINE_ID_PREFIX } from "@goat2/client";
-import type { MachineRef, BoardMembership, BoardPlan, BoardReadResult, BoardSubscription, BoardSummary, BoardUpdate, BoardWsAction, BoardWsActionResult } from "@goat2/contracts-rs";
+import type { MachineRef, BoardDeliveryReceipt, BoardMembership, BoardPlan, BoardReadResult, BoardSubscription, BoardSummary, BoardUpdate, BoardWsAction, BoardWsActionResult } from "@goat2/contracts-rs";
 import * as Crypto from "expo-crypto";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { BOARD_LOCAL_MACHINE, createBoardCoreSession, resolveBoardCoreNative, type BoardPatch, type BoardScope } from "../../connection/board-core";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { GOAT2_PHONE_CAPABILITY_BOARD_WS, GOAT2_PHONE_CAPABILITY_BOARD_WS_V2, useGoat2PhoneCapabilities } from "../../state/goat2PhoneCapabilities";
+import { GOAT2_PHONE_CAPABILITY_BOARD_RESOLVE, GOAT2_PHONE_CAPABILITY_BOARD_WS, GOAT2_PHONE_CAPABILITY_BOARD_WS_V2, useGoat2PhoneCapabilities } from "../../state/goat2PhoneCapabilities";
 
 export type MobileBoardState = { readonly status: "off" } | { readonly status: "loading" } | { readonly status: "none" } | { readonly status: "error"; readonly message: string; readonly boardKnown: boolean; readonly code?: string } | { readonly status: "ready"; readonly patch: BoardPatch };
 export type MobileBoardWriteResult = { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string };
@@ -26,6 +26,10 @@ export interface MobileBoardController {
   /** Explicit ids belong to the caller. Otherwise the board retains an id per recipient list until success or edit. */
   readonly post: (input: { readonly kind: "instruction" | "answer"; readonly text: string; readonly to?: ReadonlyArray<string>; readonly replyTo?: string; readonly urgent?: boolean; readonly channel?: string; readonly outcomeId?: string; readonly clientRequestId?: string }) => Promise<MobileBoardWriteResult>;
   readonly updatePlan: (input: { readonly expectedRevision: number; readonly goal?: { readonly title: string; readonly line: string }; readonly outcomes: ReadonlyArray<{ readonly id: string; readonly text: string; readonly channel?: string; readonly members?: readonly string[] }> }) => Promise<MobileBoardWriteResult>;
+  /** The host lets the person resolve Needs-you items (capability board_resolve/1). */
+  readonly canResolve: boolean;
+  /** Resolves each event for the person (`ack` with `resolved`), one at a time; stops at the first refusal. */
+  readonly resolve: (eventIds: ReadonlyArray<string>) => Promise<MobileBoardWriteResult>;
 }
 export type MobileBoardPeek = { readonly status: "off" | "loading" } | { readonly status: "error"; readonly message: string } | { readonly status: "ready"; readonly summary: BoardSummary | null; readonly plan: BoardPlan | null; readonly members: ReadonlyArray<BoardMembership> };
 
@@ -80,7 +84,11 @@ function useBoardConnection(environmentId: EnvironmentId, owner: ThreadId, reque
   }, [client, enabled, nodeId]);
   const supported = enabled && caps.capabilities.includes(GOAT2_PHONE_CAPABILITY_BOARD_WS) && core !== null
     && (!nodeId || (client !== null && forwarding === client));
-  return { core, client, v2: caps.capabilities.includes(GOAT2_PHONE_CAPABILITY_BOARD_WS_V2), supported, boardId, nodeId };
+  return {
+    core, client, supported, boardId, nodeId,
+    v2: caps.capabilities.includes(GOAT2_PHONE_CAPABILITY_BOARD_WS_V2),
+    resolvable: caps.capabilities.includes(GOAT2_PHONE_CAPABILITY_BOARD_RESOLVE),
+  };
 }
 
 function failure(error: unknown): Extract<MobileBoardWriteResult, { ok: false }> {
@@ -98,21 +106,27 @@ function expectAction<T extends BoardWsActionResult["action"]>(result: BoardWsAc
   return result as Extract<BoardWsActionResult, { action: T }>;
 }
 // The reads and writes below throw and catch outside the hooks, which React Compiler cannot compile inside try/catch.
-/** The newest window of events (following `more` pages up to a cap), the members and the plan of one board. */
+/**
+ * The newest window of events (following `more` pages up to a cap), the members (those who left too, so their posts
+ * keep a name), the plan of one board, and the resolutions the pages carry (fed to the projector as receipts).
+ */
 async function readBoardSnapshot(client: BoardTarget, boardId: string, v2: boolean) {
   const first = expectAction(await action(client, { action: "read", input: { boardId } }), "read").result;
   let read: BoardReadResult = first;
+  const receipts = [...(first.resolvedReceipts ?? [])];
   for (let page = 0; read.more; page++) {
     if (page >= 50) throw new Error("Board snapshot exceeds the page limit.");
     const next = expectAction(await action(client, { action: "read", input: { boardId, afterSeq: read.nextAfterSeq, epoch: read.epoch } }), "read").result;
     if (next.epoch !== first.epoch || next.nextAfterSeq <= read.nextAfterSeq) throw new Error("Board snapshot cursor changed.");
+    receipts.push(...(next.resolvedReceipts ?? []));
     read = { ...next, retainedFromSeq: first.retainedFromSeq, events: [...read.events, ...next.events] };
   }
-  const members = expectAction(await action(client, { action: "members", input: { boardId } }), "members").result;
+  const { resolvedReceipts: _carried, ...events } = read;
+  const members = expectAction(await action(client, { action: "members", input: { boardId, includeInactive: true } }), "members").result;
   const plan = expectAction(await action(client, { action: "plan_read", input: { boardId } }), "plan_read").result;
   const list = v2 ? await action(client, { action: "channel", input: { boardId, op: "list", includeArchived: true } })
     .then(result => expectAction(result, "channel").result, () => null) : null;
-  return { read, members, plan, channels: list?.channels ?? members.channels ?? [], revision: list?.channelsRevision };
+  return { read: events, receipts, members, plan, channels: list?.channels ?? members.channels ?? [], revision: list?.channelsRevision };
 }
 async function readBoardPeek(client: BoardTarget, boardId: string): Promise<Extract<MobileBoardPeek, { status: "ready" }>> {
   const summary = expectAction(await action(client, { action: "summary", boardId }), "summary").summary ?? null;
@@ -129,6 +143,15 @@ async function runBoardWrite(client: BoardTarget | null, value: BoardWsAction): 
     return failure(error);
   }
 }
+/** The person resolves one event; the answer carries the receipt to apply. */
+async function resolveOne(client: BoardTarget | null, boardId: string, eventId: string): Promise<{ readonly ok: true; readonly receipt: BoardDeliveryReceipt } | Extract<MobileBoardWriteResult, { ok: false }>> {
+  try {
+    const answer = expectAction(await action(client, { action: "ack", input: { boardId, eventId, state: "resolved" } }), "ack");
+    return { ok: true, receipt: answer.result.receipt };
+  } catch (error) {
+    return failure(error);
+  }
+}
 
 // One controller owns the host watch and native scope for all screens showing a board.
 const sharedBoards = new Map<string, ReturnType<typeof createSharedBoard>>();
@@ -141,6 +164,9 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
   let core: Core | null = null;
   let supported = false;
   let v2 = false;
+  let resolvable = false;
+  /** Applies a host update to the attached scope while a watch runs (the person's own resolve answers). */
+  let liveApply: ((update: BoardUpdate) => void) | null = null;
   let cleanup: (() => void) | undefined;
   let refs = 0;
   const listeners = new Set<() => void>();
@@ -226,10 +252,10 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
     const snapshot = (summary: BoardSummary) => {
       boardKnown = true;
       loading = true;
-      void readBoardSnapshot(target, boardId, v2).then(({ read, members, plan, channels, revision }) => {
+      void readBoardSnapshot(target, boardId, v2).then(({ read, receipts, members, plan, channels, revision }) => {
         if (!active || restartPending) return;
         scope = { accountGeneration: 0, environmentId: environmentId, machineId: nodeId ?? BOARD_LOCAL_MACHINE, boardId, epoch: read.epoch };
-        const result = currentCore.attach(scope, JSON.stringify({ read, members, plan, channels, summary: revision === undefined ? summary : { ...summary, channelsRevision: revision } }));
+        const result = currentCore.attach(scope, JSON.stringify({ read, members, plan, channels, receipts, summary: revision === undefined ? summary : { ...summary, channelsRevision: revision } }));
         if (!result.ok) { scope = null; restart(result.rejection.message); return; }
         attached = { core: currentCore, scope };
         loading = false;
@@ -251,7 +277,8 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
       setState({ status: "error", message, code, boardKnown });
     })));
     const fiber = Effect.runFork(stream);
-    cleanup = () => { active = false; if (timer) clearTimeout(timer); detach(); Effect.runFork(Fiber.interrupt(fiber)); };
+    liveApply = apply;
+    cleanup = () => { active = false; if (liveApply === apply) liveApply = null; if (timer) clearTimeout(timer); detach(); Effect.runFork(Fiber.interrupt(fiber)); };
   };
   const retry = () => { attempts = 0; start(); };
   const write = (value: BoardWsAction): Promise<MobileBoardWriteResult> => supported
@@ -271,6 +298,15 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
     if (result.ok && attemptsByRecipient.get(recipient) === attempt) attemptsByRecipient.delete(recipient);
     return result;
   };
+  const resolve: MobileBoardController["resolve"] = async (eventIds) => {
+    if (!supported || !resolvable) return { ok: false, code: "unavailable", message: "Board is unavailable." };
+    for (const eventId of eventIds) {
+      const result = await resolveOne(targetFor(client, nodeId), boardId, eventId);
+      if (!result.ok) return result;
+      liveApply?.({ type: "receipt", boardId, receipt: result.receipt });
+    }
+    return { ok: true };
+  };
   const board = {
     getState: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -282,13 +318,15 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
       refs++;
       return () => { if (--refs === 0) { cleanup?.(); cleanup = undefined; if (sharedBoards.get(key) === board) sharedBoards.delete(key); } };
     },
-    configure: (nextCore: Core | null, nextClient: BoardClient | null, nextSupported: boolean, nextV2: boolean) => {
+    configure: (nextCore: Core | null, nextClient: BoardClient | null, nextSupported: boolean, nextV2: boolean, nextResolvable: boolean) => {
+      resolvable = nextResolvable;
       if (!nextCore) return;
       if (v2 !== nextV2 || supported !== nextSupported || client !== nextClient || (!core && nextCore)) {
         v2 = nextV2; core = nextCore; client = nextClient; supported = nextSupported; attempts = 0; start();
       }
     },
     retry,
+    resolve,
     markRead: (seq: number) => { const current = attached; if (!current) return; const result = current.core.markRead(current.scope, seq); if (!result.ok) { retry(); return; } if (result.value) { const patch = current.core.drain(current.scope, 0); if (patch.ok && patch.value?.full) setState({ status: "ready", patch: patch.value }); else retry(); } },
     post,
     updatePlan: (value: Parameters<MobileBoardController["updatePlan"]>[0]) => write({ action: "plan_update", input: { ...value, outcomes: value.outcomes.map(item => {
@@ -307,12 +345,12 @@ function getSharedBoard(environmentId: EnvironmentId, boardId: string, nodeId?: 
   return board;
 }
 export function useMobileBoard(input: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId; readonly enabled: boolean }): MobileBoardController {
-  const { core, client, v2, supported, boardId, nodeId } = useBoardConnection(input.environmentId, input.threadId, input.enabled);
+  const { core, client, v2, resolvable, supported, boardId, nodeId } = useBoardConnection(input.environmentId, input.threadId, input.enabled);
   const board = useMemo(() => getSharedBoard(input.environmentId, boardId, nodeId), [input.environmentId, boardId, nodeId]);
   const state = useSyncExternalStore(board.subscribe, board.getState, board.getState);
   useEffect(() => board.acquire(), [board]);
-  useEffect(() => board.configure(core, client, supported, v2), [board, core, client, supported, v2]);
-  return { boardId, state: supported ? state : { status: "off" }, retry: board.retry, markRead: board.markRead, post: board.post, updatePlan: board.updatePlan };
+  useEffect(() => board.configure(core, client, supported, v2, resolvable), [board, core, client, supported, v2, resolvable]);
+  return { boardId, state: supported ? state : { status: "off" }, retry: board.retry, markRead: board.markRead, post: board.post, updatePlan: board.updatePlan, canResolve: supported && resolvable, resolve: board.resolve };
 }
 
 export function useMobileBoardPeek(input: { readonly environmentId: EnvironmentId; readonly ownerThreadId: ThreadId; readonly enabled: boolean }): MobileBoardPeek & { readonly retry: () => void; readonly joinThread: (threadId: ThreadId) => Promise<MobileBoardWriteResult> } {
