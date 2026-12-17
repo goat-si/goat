@@ -1,5 +1,5 @@
-import { requireOptionalNativeModule } from "expo";
 import * as apple from "expo-apple-authentication";
+import { penPairingServices } from "../../connection/penPairingServices";
 import { loadCrypto } from "../../native/lazyNativeModules";
 import type { MobileDeviceTokenPayload } from "./mobileOAuth";
 
@@ -8,10 +8,9 @@ export async function signInWithApple(options: {
   readonly deviceName: string;
   readonly loginUrl: string;
 }): Promise<MobileDeviceTokenPayload> {
-  const native = requireOptionalNativeModule<{
-    exchange(options: Readonly<Record<string, string>>): Promise<string>;
-  }>("GoatPenAppleSignIn");
-  if (!native) throw new Error("Apple sign-in is unavailable.");
+  // GoatPenAppleSignIn (Go) or GoatPenRs.Pairing (Rust), as the pairing group's switch decides (L2-A-wire).
+  const services = penPairingServices();
+  if (!(await services.appleSignInAvailable())) throw new Error("Apple sign-in is unavailable.");
 
   const crypto = await loadCrypto();
   const randomHex = () => Array.from(crypto.getRandomBytes(32), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -25,7 +24,7 @@ export async function signInWithApple(options: {
   if (credential.state !== state || !credential.identityToken) {
     throw new Error("Apple sign-in could not be verified.");
   }
-  const raw = await native.exchange({
+  const raw = await services.exchangeAppleSignIn({
     ...options,
     identityToken: credential.identityToken,
     authorizationCode: credential.authorizationCode ?? "",

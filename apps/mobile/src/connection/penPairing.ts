@@ -8,6 +8,8 @@ import { penPairingRecords, PEN_KEY_PREFIX, serialized, validNodeId, type Secure
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
 type NativePen = typeof import("@goat/mobile-pen-native");
+/** The GoatPen calls pairing makes (penPairingPlatform hands a bridge that loads GoatPen on first use). */
+export type PenPairingNative = Pick<NativePen, "pair" | "pairRequest" | "closePairing" | "openSocket" | "closeSocket">;
 type Identity = { deviceId: string; environmentId: string; label: string };
 export type PairingView = ProtocolPairingView & { readonly machineNodeId?: string };
 const pairingBusy = new WeakSet<SecureItems>();
@@ -211,7 +213,7 @@ export interface PenIdentityTarget { nodeId: string; noisePub: string; relays: r
 export interface PenMachineIdentity { environmentId: string; label: string; phoneId: string }
 
 export interface PenPairingOptions {
-  native: NativePen;
+  native: PenPairingNative;
   /** Pairing records and machines, one item per node. */
   storage: SecureItems;
   /** The Noise private keys under goat.pen.key.<publicKey>, the store native reads a machine's phoneKeyRef from. */

@@ -68,7 +68,9 @@ export type PenServiceRetirementReason = "background" | "reload" | "fatal";
 export type PenServiceLifecycleEvent =
   | { readonly kind: "retired"; readonly group: PenServiceGroup; readonly activationId: number; readonly reason: PenServiceRetirementReason }
   | { readonly kind: "reloading" }
-  | { readonly kind: "restored" };
+  | { readonly kind: "restored" }
+  /** The app is active again (React Native AppState "active"). */
+  | { readonly kind: "active" };
 
 export interface PenServiceCounters {
   readonly eligible: number;
@@ -481,6 +483,7 @@ function onAppState(rt: Runtime, appState: string): void {
     if (appState === "background") retire(rt, group, "background");
     if (appState === "background" || appState === "active") flushRetry(rt, group);
   }
+  if (appState === "active") rt.lifecycle.push({ kind: "active" });
   emit(rt);
 }
 
@@ -667,7 +670,18 @@ export function isPenServicesReloading(): boolean {
   return slot.__GOAT_PEN_SERVICES_LAUNCH__?.reloading === true;
 }
 
-/** Hear every retirement and reload edge, after the switch's state changed (like the counters). */
+/** Whether the app is in the foreground now (the AppState the switch was launched with). */
+export function isPenServicesForeground(): boolean {
+  const rt = slot.__GOAT_PEN_SERVICES_LAUNCH__;
+  if (!rt) return false;
+  try {
+    return rt.deps.isForeground();
+  } catch {
+    return false;
+  }
+}
+
+/** Hear every retirement, reload and active edge, after the switch's state changed (like the counters). */
 export function subscribePenServiceLifecycle(listener: (event: PenServiceLifecycleEvent) => void): () => void {
   const rt = current();
   rt.lifecycleListeners.add(listener);

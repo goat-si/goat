@@ -8,6 +8,7 @@ import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import { rustPenDirectHints } from "./penDirectAddrs";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded, penTransportLaunch } from "./penTransportSwitch";
+import { penPairingServices } from "./penPairingServices";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -458,10 +459,8 @@ async function runAccountRoomSync(initialState: MobileAccountRoomNetworkState): 
       if (current !== lastDeliveredAccountRoomState) {
         lastDeliveredAccountRoomState = current;
         try {
-          const Pen = await loadPenNative();
-          if (typeof Pen.updateActiveAccountRoomsNetworkState === "function") {
-            await Pen.updateActiveAccountRoomsNetworkState(current);
-          }
+          // Every account room goes through the pairing group's routing (L2-A-wire), which tells each one on its backend.
+          await penPairingServices().updateActiveAccountRoomsNetworkState(current);
         } catch {
           // Best-effort native room sync.
         }
