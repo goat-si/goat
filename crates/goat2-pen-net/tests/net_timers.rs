@@ -33,6 +33,9 @@ enum Script {
         hold: oneshot::Receiver<()>,
         pongs: bool,
     },
+    /// Upgrades and authenticates, offers in-band renewal once `offer` fires, accepts the token "good" and refuses
+    /// any other with the reason "expired", and holds the socket open.
+    Renew { offer: oneshot::Receiver<()> },
 }
 
 /// A fake relay that follows one script entry per connection.
@@ -50,6 +53,35 @@ async fn fake_relay(script: Vec<Script>) -> (String, mpsc::UnboundedReceiver<&'s
                 Script::Refuse => {
                     drop(tcp);
                     let _ = tx.send("refused");
+                }
+                Script::Renew { offer } => {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let mut ws = tokio_tungstenite::accept_async(tcp).await.expect("upgrade");
+                        ws.send(Message::binary(vec![7u8; 32]))
+                            .await
+                            .expect("challenge");
+                        let _answer = ws.next().await;
+                        let _ = tx.send("authed");
+                        let _ = offer.await;
+                        ws.send(Message::text("cap:1:auth-refresh"))
+                            .await
+                            .expect("cap");
+                        let _ = tx.send("offered");
+                        while let Some(Ok(m)) = ws.next().await {
+                            let Message::Text(t) = m else { continue };
+                            let Some(rest) = t.as_str().strip_prefix("auth:") else {
+                                continue;
+                            };
+                            let (seq, tok) = rest.split_once(':').expect("seq:token");
+                            let reply = if tok == "good" {
+                                format!("auth-ok:{seq}:1767225600")
+                            } else {
+                                format!("auth-no:{seq}:expired")
+                            };
+                            let _ = ws.send(Message::text(reply)).await;
+                        }
+                    });
                 }
                 Script::Auth { hold, pongs } => {
                     let tx = tx.clone();
@@ -543,4 +575,35 @@ async fn a_tunnel_without_sessions_closes_after_30_s_and_a_device_sleep_takes_a_
         }
     }
     assert!(found, "the old tunnel carried a's message");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_uplink_renews_its_entitlement_in_band_once_the_relay_offers_it() {
+    use goat2_pen_net::uplink::AuthRefreshError;
+    let (offer, offer_rx) = oneshot::channel();
+    let (url, mut events) = fake_relay(vec![Script::Renew { offer: offer_rx }]).await;
+    let clock = ManualClock::new();
+    let (mut node, _logs) = logged_uplink(&url, clock.clone(), 1000);
+    assert_eq!(events.recv().await, Some("authed"));
+    node.wait_up().await;
+    // Before the relay's offer nothing is sent: the caller renews by replacing the socket.
+    assert!(!node.uplink.auth_refresh_offered());
+    assert_eq!(
+        node.uplink.refresh_auth("good").await,
+        Err(AuthRefreshError::Unsupported)
+    );
+    assert_eq!(
+        node.uplink.refresh_auth("a:b").await,
+        Err(AuthRefreshError::BadToken)
+    );
+    let _ = offer.send(());
+    assert_eq!(events.recv().await, Some("offered"));
+    eventually("the offer is seen", || node.uplink.auth_refresh_offered()).await;
+    assert_eq!(node.uplink.refresh_auth(" good ").await, Ok(()));
+    assert_eq!(
+        node.uplink.refresh_auth("stale").await,
+        Err(AuthRefreshError::Refused("expired".into()))
+    );
+    // The socket keeps running on its token.
+    assert!(node.states.try_recv().is_err());
 }

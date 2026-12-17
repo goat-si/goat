@@ -1,0 +1,97 @@
+# Pen host Rust migration, P1-D: `goat2-pen-net` (relay client, streams, path race)
+
+## Goal
+
+Lane P1-D of the Phase 0 blueprint ([2026-12-18-pen-host-rust-migration-phase0.md](./2026-12-18-pen-host-rust-migration-phase0.md),
+"Lanes P1-A to P1-E", class C3): port Go's relay client (`pen/internal/relay`: `Conn`, `Uplink`, the client socket and
+dial race, v2 `Tunnels`, `DirectServer`), the stream splice (`pen/internal/stream`), the traffic meter and window
+(`pen/internal/traffic`) and the path race (`pen/internal/pathrace`: the pure plan in `src/pathrace/plan.rs`, D3, and the
+runtime) into `crates/goat2-pen-net`, with every timer on an injected clock and a constants table that cites each Go
+`path:line`. Done: the lane's gate passes on the PR head and the PR is open against `goat2`. No host, CLI or daemon wiring:
+P2 lanes use this crate.
+
+Owned files (blueprint P1-D row): `crates/goat2-pen-net/**`, `pen/conformance-vectors/host/net_test.go`, `net-*.json`, this
+entry. Not touched: other `goat2-pen-*` crates, `goat2-mobile-transport`, `goat2-client-ffi`, `apps/mobile`, `pen/` outside
+the two `net` files, `Cargo.toml`, `Cargo.lock`, workflows.
+
+## Baseline & Audit Evidence
+
+Baseline `origin/goat2` at `62b313f8f6` (P1-0 scaffold, #6279). Go read at that commit (observed): `relay/conn.go` (201
+lines), `uplink.go` (617), `socket.go` (623), `tunnel.go` (650), `direct.go` (739), `stream/stream.go` (284),
+`traffic/meter.go` + `window.go` (230), `pathrace/pathrace.go` (577), plus the uplink replacement defaults the daemon passes
+(`daemon/daemon.go:958-959`). The phone's Rust plan (`goat2-mobile-transport/src/pen/pathrace.rs`) differs from Go in one
+place: it keeps fallback relays out of a race with no relays of its own; Go takes them (`pathrace.go:239-245`). This port
+follows Go; vector 04 has no case that tells them apart.
+
+## Decisions
+
+- **Injected clock** (`src/clock.rs`): every sleep, deadline and timestamp goes through `Clock` (`SystemClock` on tokio,
+  `ManualClock` in tests: time moves only on `advance`, `wait_for_sleepers` is event driven). Go's monotonic-versus-wall
+  sleep detection (`tunnel.go:511-512`) maps to `now()` versus `wall()`; `ManualClock::advance_wall` simulates a device
+  sleep. Backoff jitter is injected too (`fixed_jitter` in tests).
+- **Constants table** (`src/limits.rs`): 59 rows, each with its Go `path:line` and a piece of that line's text; a unit test
+  reads each cited Go line and requires the text, and `tests/net_conformance.rs` compares every exported value with
+  `net-constants.json`, which Go writes from its own packages (`net_test.go`). One third-party wait is outside the table:
+  coder/websocket's 5 s close-handshake wait (`WS_CLOSE_HANDSHAKE_WAIT`, cited to `github.com/coder/websocket@v1.8.14/close.go:185,199`).
+- **Cancellation**: Go's `context.Context` is `clock::Cancel` (hierarchical, idempotent); dropping a future also cancels.
+- **Links**: `conn::Link` (send, receive, close) and `conn::Conn` (queue limit, path label, sid, peer key, `authenticated`)
+  are object safe, so P2 runs Noise over uplink sessions, client sockets, tunnel sessions, direct sessions or pipes alike.
+- **Path race runtime** is generic over a `PathDialer` and a `Pending` handshake (`StartFn`), so this crate needs no Noise;
+  P2-D supplies the Noise initiator. The relay-winner cache is an instance the node owns (Go keeps a package global) and
+  forgets its oldest entry at the bound (Go forgets an arbitrary one).
+- **Direct listener** runs on hyper with the WebSocket upgrade done by hand (tungstenite `derive_accept_key`), TCP caps
+  counted from accept to close (`CountedTcp`), handshake buckets on the injected clock.
+- **Module split** to stay under the 1000-line ratchet: `ws.rs` (WebSocket plumbing shared by every socket),
+  `direct/session.rs`, `uplink/mux.rs`; `socket` re-exports the public plumbing types.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/a7bb0faa` | P1-D lane | `crates/goat2-pen-net/**`, `net_test.go`, `net-*.json`, this entry | see PR (2026-12-18) |
+
+## Verification Proofs
+
+Observed on the lane branch (base `62b313f8f6`), macOS arm64:
+
+- `cargo test --locked -p goat2-pen-net` -> 28 unit + 6 conformance + 9 live Go relay + 8 path race + 9 timer tests, 0 failed.
+  - Live, against a `goat2-pen relay serve --plain` child built from this checkout (scratch `HOME`,
+    `scrub_host_runtime_env`, ready line read before any deadline): uplink authentication and sessions both ways with close
+    codes and 4404 for an absent node; 4403 when the relay refuses the answer (`--public-origin` another host), with
+    `on_auth_rejected(403)`; replacement 4409 (strict uplink stops) and the 4409 backoff on the injected clock (10 s step,
+    no redial at 9 s, takeover at 10 s); 10 MiB each way with acks and no 4402 or 4408; exactly 1 MiB passes, 1 MiB + 1 closes
+    1009; a second pending message or a first message over 4096 bytes closes 4408; v2 on (probe, three sessions on one
+    tunnel, per-session close) and off (404, sockets); the dial race wins past a relay that closes 4404.
+  - Timers on `ManualClock` (fake relay or the crate's own listener): backoff 500 ms doubling to 30 s at the top of the jitter
+    window and 250/500 ms at the bottom, reset after an uplink that lasted more than 10 s; watchdog at exactly two ping
+    intervals, none while pongs arrive; in-band renewal (no offer, bad token, ok, refused); direct handshake buckets (64 per
+    address, 16/s; 256 in all, 64/s), first-message 3 s, pending 10 s, empty 4400, oversize 1009, keepalive 15 s + 10 s pong
+    -> 4408; tunnel idle close at 30 s and a fresh tunnel after a 2 s wall-clock jump.
+  - Path race on `ManualClock`: direct head start 100 ms, a relay win starts the next race at once and a direct win clears it,
+    primary head start 150 ms, fallback 250 ms or at once after every caller relay failed, relay 4401 ends the race and a
+    direct 4401 does not, explained refusal on a direct path ends it, Go's failure priority, a cancelled owner records no winner.
+  - Conformance: `04-pathrace-selection.json` (dedup, schedule, transitions), `pen/protocol/vectors/stream.json` (records; every
+    reject case through the real splice and its close code), `net-constants.json`, `net-traffic.json` (a 534-step Go script
+    of `traffic.Window`), `net-direct.json` (`PrivatePeer`, zoned IPv6 included); 8 MiB each way through two splices.
+- Red before green: `a_direct_client_that_stops_answering_pings_is_closed_4408_after_the_pong_timeout` failed before
+  `DirectConn` stopped its pending timer on the answer (Go `direct.go:638`); mutation: with uplink acks disabled the 10 MiB
+  test fails with 4408 (restored afterwards).
+- `cargo clippy -p goat2-pen-net --all-targets --locked -- -D warnings` -> exit 0; `cargo fmt --all -- --check` -> exit 0.
+- `cd pen && go vet ./conformance-vectors/host/... && go test -count=1 ./conformance-vectors/host/...` -> ok.
+- `python3 scripts/check-layers.py --manifests` -> ok; `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings;
+  `git diff --check origin/goat2 HEAD` -> clean; `pnpm check:ratchets` -> see the PR body for the head run.
+
+NOT RUN: Rust dial through the Go relay to a Go daemon's registered echo service (needs a Noise session the daemon admits:
+a member join or a service pairing, P1-A initiator plus P2-E); native Windows and Linux runs (C-2); the 50-run loaded flake
+proof of the live and timer tests (AGENTS.md: idle lane machine only, not run on the owner's laptop); in-band renewal
+against a Go relay with entitlement keys (covered by the fake relay only); a Go client dialing the Rust direct listener.
+
+## Open Gaps
+
+1. Relay sockets do not use proxies from the environment (Go's `relayHTTP` honours `HTTPS_PROXY`/`NO_PROXY`); direct dials
+   never do, as in Go. Next: P2-C decides whether the Rust node needs it before the default flips.
+2. The direct listener enforces the 4096-byte first-message limit after reading the message (tokio-tungstenite cannot change
+   a socket's read limit), so a pending socket may buffer up to 1 MiB before it is closed 1009; HTTP header and request
+   bounds are one 10 s bound on the injected clock plus hyper's 8 KiB buffer instead of Go's separate server timeouts.
+3. The Go daemon echo scenario above, as part of P2-E.
+4. Gate X-2 moves `pathrace/plan.rs` into `goat2-pen-proto` and replaces the phone copy (D3).
