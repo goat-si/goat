@@ -2940,6 +2940,30 @@ mod recovery_tests {
         }
     }
 
+    #[test]
+    fn a_relay_4429_reads_as_gos_busy_answer_and_keeps_no_relay_text() {
+        let err = relay_close_error(close_code::CAPS);
+        assert_eq!(err.close_code(), Some(close_code::CAPS));
+        assert!(err.to_string().contains("the node is busy (4429)"), "{err}");
+        let tunnel = relay_conn_error(&TunnelError::Closed(close_code::CAPS));
+        assert_eq!(tunnel.to_string(), err.to_string());
+        assert!(matches!(
+            relay_conn_error(&TunnelError::Closed(close_code::OFFLINE)),
+            PenClientError::Offline
+        ));
+    }
+
+    #[test]
+    fn a_withdrawn_zstd_offer_can_be_made_again() {
+        let mut neg = SocketNegotiationState::default();
+        neg.record_zstd_offer("a".into(), false).unwrap();
+        assert!(neg.record_zstd_offer("b".into(), false).is_err(), "one offer at a time");
+        neg.withdraw_offer("other");
+        assert!(neg.record_zstd_offer("b".into(), false).is_err(), "only its own id withdraws it");
+        neg.withdraw_offer("a");
+        neg.record_zstd_offer("b".into(), false).unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stalled_confirmation_is_bounded_and_cancelable() {
         for cancel_now in [false, true] {

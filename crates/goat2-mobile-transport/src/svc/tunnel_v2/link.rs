@@ -466,6 +466,57 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
+
+    /// A loopback WebSocket peer that reports every binary message it reads.
+    async fn peer() -> (Ws, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(m)) = ws.next().await {
+                if let Message::Binary(b) = m {
+                    let _ = tx.send(b.to_vec());
+                }
+            }
+        });
+        let ws = upgrade(&format!("ws://{addr}/t"), MAX_RELAY_MESSAGE)
+            .await
+            .unwrap_or_else(|_| panic!("upgrade"));
+        (ws, rx)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_flushed_frame_whose_sender_gave_up_never_reaches_the_socket() {
+        let (ws, mut seen) = peer().await;
+        let link = Link::start(ws, &TunnelConfig::default(), |_| true);
+        // Queued (the writer has not run on this thread yet), then abandoned: its dial was dropped.
+        let abandoned = link
+            .send_data_flushed(Message::Binary(vec![1].into()), 1)
+            .now_or_never();
+        assert!(abandoned.is_none(), "still queued");
+        link.send_data_flushed(Message::Binary(vec![2].into()), 1)
+            .await
+            .expect("written");
+        assert_eq!(seen.recv().await.unwrap(), vec![2], "the abandoned frame was skipped");
+        // A plain send (no waiter) is never skipped.
+        link.send_data(Message::Binary(vec![3].into()), 1).await.unwrap();
+        assert_eq!(seen.recv().await.unwrap(), vec![3]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_flushed_send_fails_when_the_socket_ends_before_writing() {
+        let (ws, _seen) = peer().await;
+        let link = Link::start(ws, &TunnelConfig::default(), |_| true);
+        link.stop.cancel();
+        assert!(
+            link.send_data_flushed(Message::Binary(vec![1].into()), 1)
+                .await
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn empty_messages_cost_room_and_an_overflow_drops_the_backlog() {

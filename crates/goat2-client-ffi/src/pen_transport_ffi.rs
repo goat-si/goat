@@ -641,6 +641,11 @@ impl PenTransportManager {
         self.inner.tunnels.stats()
     }
 
+    /// Rust-only: whether a relay won this manager's last race with direct candidates to `node_id` (tests).
+    pub fn relay_won_last(&self, node_id: &str) -> bool {
+        self.inner.winners.relay_won_last(node_id)
+    }
+
     /// Rust-only constructor with an injected failback clock and relay prober (tests drive a manual clock; the
     /// UniFFI constructors use the system clock and the WebSocket prober).
     pub fn with_failback(
@@ -2003,6 +2008,47 @@ fn map_client_error(err: &PenClientError) -> (u16, Option<String>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_routes_are_read_as_go_reads_the_request_path() {
+        for (path, speech) in [
+            ("/ws/speech/abc", true),
+            ("/ws/speech/live/v2/s1?ticket=x", true),
+            ("/ws/%73peech/abc", true),
+            ("/ws/speech", false),
+            ("/ws?/ws/speech/x", false),
+            ("/ws#/ws/speech/x", false),
+            ("/ws/speech%2", false),
+            ("/ws/other", false),
+        ] {
+            assert_eq!(is_speech_route(path), speech, "{path}");
+        }
+    }
+
+    #[test]
+    fn z1_frames_decode_only_under_their_grant() {
+        use crate::zstd_bridge::{ClientWsZstdMode, encode_z1_envelope};
+        let text = r#"{"type":"x","payload":"hello hello hello hello hello hello hello hello hello"}"#;
+        let frame = encode_z1_envelope(text, ClientWsZstdMode::Dict).unwrap();
+        assert_eq!(
+            Z1Processor.process("s", ZstdGrantMode::Dict, &frame),
+            InboundBinaryOutcome::DecodedText(text.into())
+        );
+        // A dictionary frame on a socket granted raw only is the host's 1003 (checked before the payload).
+        let mut dict = frame.clone();
+        dict[2] = crate::zstd_bridge::Z1_TAG_ZSTD_DICT;
+        let refused = Z1Processor.process("s", ZstdGrantMode::Raw, &dict);
+        assert!(
+            matches!(refused, InboundBinaryOutcome::Reject { close_code: 1003, .. }),
+            "{refused:?}"
+        );
+        let mut bad = frame.clone();
+        bad[3] = 0xff;
+        assert!(matches!(
+            Z1Processor.process("s", ZstdGrantMode::Dict, &bad),
+            InboundBinaryOutcome::Reject { close_code: 1002, .. }
+        ));
+    }
 
     #[test]
     fn poisoned_transport_rejects_new_work_but_can_shutdown() {

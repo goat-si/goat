@@ -171,8 +171,16 @@ pub struct Relay {
 
 impl Relay {
     pub fn start(root: &Root) -> Self {
+        Self::start_with(root, false)
+    }
+
+    /// A relay with its multiplexed client tunnel switch on (`--enable-v2-tunnel`) or at its default (off: 404).
+    pub fn start_with(root: &Root, enable_v2_tunnel: bool) -> Self {
         let mut cmd = root.command("relay");
         cmd.args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"]);
+        if enable_v2_tunnel {
+            cmd.arg("--enable-v2-tunnel");
+        }
         let proc = Proc::spawn(cmd);
         let deadline = Instant::now() + READY_TIMEOUT;
         let addr = loop {
@@ -476,6 +484,12 @@ pub async fn greet(
     Some((tcp, serde_json::from_str(j).ok()?))
 }
 
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2)
+        .filter_map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok())
+        .collect()
+}
+
 async fn echo(tcp: tokio::net::TcpStream, stall: Arc<AtomicBool>) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -491,6 +505,21 @@ async fn echo(tcp: tokio::net::TcpStream, stall: Arc<AtomicBool>) {
             std::future::pending::<()>().await;
         }
         let reply = match msg {
+            // `client_ws.zstd/1` (Z1 tests): a negotiation is granted as offered; "bin:<hex>" is answered with those bytes
+            // as one binary frame (a Z1 frame the test encoded), whether or not the socket negotiated anything.
+            Message::Text(t) if t.contains("\"transport_negotiate\"") => {
+                let offer: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
+                Message::Text(
+                    serde_json::json!({
+                        "type": "transport_negotiated",
+                        "reqId": offer["reqId"],
+                        "granted": offer["offer"],
+                    })
+                    .to_string()
+                    .into(),
+                )
+            }
+            Message::Text(t) if t.starts_with("bin:") => Message::Binary(unhex(&t[4..]).into()),
             Message::Text(t) => Message::Text(t),
             Message::Close(_) => return,
             _ => continue,
@@ -507,6 +536,8 @@ pub struct GatedProxy {
     pub addr: String,
     gate: Arc<(Mutex<bool>, Condvar)>,
     stop: Arc<AtomicBool>,
+    /// Connections accepted so far (held until [Self::open]).
+    pub arrived: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl GatedProxy {
@@ -515,6 +546,8 @@ impl GatedProxy {
         let addr = listener.local_addr().expect("addr").to_string();
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
+        let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let arrived_t = Arc::clone(&arrived);
         let (gate_t, stop_t, upstream) =
             (Arc::clone(&gate), Arc::clone(&stop), upstream.to_owned());
         std::thread::spawn(move || {
@@ -523,6 +556,7 @@ impl GatedProxy {
                     return;
                 }
                 let Ok(down) = conn else { continue };
+                arrived_t.fetch_add(1, Ordering::AcqRel);
                 let (gate, stop, upstream) =
                     (Arc::clone(&gate_t), Arc::clone(&stop_t), upstream.clone());
                 std::thread::spawn(move || {
@@ -542,7 +576,12 @@ impl GatedProxy {
                 });
             }
         });
-        Self { addr, gate, stop }
+        Self {
+            addr,
+            gate,
+            stop,
+            arrived,
+        }
     }
 
     pub fn url(&self) -> String {

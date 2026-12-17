@@ -237,9 +237,10 @@ struct State {
     last_ask: HashMap<String, i64>,
     ask_seq: u64,
     empty: HashMap<(String, String), Cooldown>,
-    /// When the network path last changed (store clock): a dial token issued at or before it reports nothing, so a race
-    /// on the old path never drops hints, starts a cooldown or completes a refresh on the new one.
-    network_at: Option<i64>,
+    /// Network path changes seen ([DirectHintStore::note_network_changed]). Tokens carry `clear_gen + net_gen`, so a dial
+    /// token from before a change reports nothing: a race on the old path never drops hints, starts a cooldown or
+    /// completes a refresh on the new one.
+    net_gen: u64,
     loading: bool,
     touched: HashSet<String>,
     cleared: bool,
@@ -310,11 +311,15 @@ impl State {
     fn generation(&self, node: &str) -> u64 {
         self.node_gen.get(node).copied().unwrap_or_default()
     }
+    /// The generation a dial token must carry: moved by a clear and by a network path change.
+    fn fence_gen(&self) -> u64 {
+        self.clear_gen.wrapping_add(self.net_gen)
+    }
     fn issued(&self, inc: u64, token: &str, node: &str) -> Option<i64> {
         let mut parts = token.split('.');
         if parts.next()? != "v1"
             || unsigned(parts.next()?)? != inc
-            || parts.next()?.parse::<u64>().ok()? != self.clear_gen
+            || parts.next()?.parse::<u64>().ok()? != self.fence_gen()
             || parts.next()?.parse::<u64>().ok()? != self.generation(node)
         {
             return None;
@@ -571,7 +576,7 @@ impl DirectHintStore {
         format!(
             "v1.{}.{}.{}.{}",
             self.0.inc,
-            s.clear_gen,
+            s.fence_gen(),
             s.generation(node),
             (self.0.cfg.now_ms)()
         )
@@ -634,10 +639,6 @@ impl DirectHintStore {
                 s.forget(node, None);
                 self.0.schedule(&mut s);
             }
-            return String::new();
-        }
-        // A refusal is the node's own answer on any path; what a race learned about paths is not, after a path change.
-        if s.network_at.is_some_and(|t| issued <= t) {
             return String::new();
         }
         match winner {
@@ -704,9 +705,6 @@ impl DirectHintStore {
         let Some(dial_at) = s.issued(self.0.inc, token, node) else {
             return;
         };
-        if s.network_at.is_some_and(|t| dial_at <= t || reserved_at <= t) {
-            return;
-        }
         let Some(key) = canonical_key(key_b64) else {
             return;
         };
@@ -789,12 +787,11 @@ impl DirectHintStore {
         self.barrier(State::clear)
     }
     pub fn note_network_changed(&self) {
-        let now = (self.0.cfg.now_ms)();
         let mut s = self.0.lock();
         s.empty.clear();
-        // A refresh reserved on the old path completes nothing; a new dial reserves its own.
+        // A refresh reserved on the old path completes nothing, and no dial token from before reports anything.
         s.inflight.clear();
-        s.network_at = Some(now);
+        s.net_gen = s.net_gen.wrapping_add(1);
     }
     /// Whether the file has been read (and merged), waiting at most `limit`.
     pub fn wait_loaded(&self, limit: Duration) -> bool {

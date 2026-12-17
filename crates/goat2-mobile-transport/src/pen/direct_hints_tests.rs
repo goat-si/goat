@@ -434,3 +434,24 @@ fn direct_win_gap_candidate_bound_and_loopback() {
     store.complete_shared(&r, &t, N, KEY, PHONE, true, "10.0.0.1:9", "");
     assert!(store.snapshot(&store.dial_token(N), N, KEY).0.is_empty());
 }
+#[test]
+fn a_network_change_fences_the_reports_and_refreshes_of_older_dials() {
+    let (cfg, clock) = config(None);
+    let s = DirectHintStore::open(cfg);
+    answer(&s, "10.0.0.1:8", RELAY);
+    clock.fetch_add(30000, Ordering::SeqCst);
+    // A dial on the old path reserved a refresh.
+    let (t, r) = ask(&s, KEY);
+    assert!(!r.is_empty());
+    s.note_network_changed();
+    // Its refresh completes nothing on the new path...
+    s.complete_shared(&r, &t, N, KEY, PHONE, true, "10.0.0.9:8", "");
+    // ...and its relay win, which raced the stored address, drops nothing.
+    s.observe_shared(&t, N, KEY, PHONE, "relay", "10.0.0.1:8", false);
+    assert_eq!(s.snapshot(&s.dial_token(N), N, KEY).0, ["10.0.0.1:8"]);
+    // A dial on the new path reports as before.
+    let fresh = s.dial_token(N);
+    s.observe_shared(&fresh, N, KEY, PHONE, "relay", "10.0.0.1:8", false);
+    assert!(s.snapshot(&s.dial_token(N), N, KEY).0.is_empty());
+}
+
