@@ -22,7 +22,7 @@ Baseline: origin/goat2 9c6d9c4d62 (2026-12-17).
 
 ### Files (all new unless noted)
 - `crates/goat2-mobile-transport/src/svc/mod.rs`: `Entropy` trait (`fill(&mut self, &mut [u8])`) + `OsEntropy` (OS CSPRNG via `identity::fill_random`), so tests generate Rust vectors deterministically; crypto helpers: `hkdf_sha256_32` (RFC 5869, HMAC-SHA256, RFC test case 1 unit test), strict P-256 scalar (exactly 32 bytes, 0 < k < n) and public key (exactly 65 bytes, 0x04, on curve) parsers, ECDH (x coordinate, `Zeroizing`), AES-256-GCM seal/open, ephemeral P-256 from entropy (retry an invalid scalar, bounded); `GoJson` serde_json formatter that escapes like Go `encoding/json` (`<`,`>`,`&`,U+2028,U+2029 as \u00XX) so exported JSON is byte-identical.
-- `src/svc/sleep.rs`: `seal_sleep_envelope` (v1), `seal_sleep_envelope_signed` (v2), canonical post/pull/ack messages, `valid_envelope_id`, `valid_cursor`, `parse_ack_ids`, and `SleepIngressQueue`, a cloneable handle over `Arc<Mutex<..>>` (Go's `mu`; methods take `&self`):
+- `src/svc/sleep.rs` (+ `src/svc/sleep/relay.rs` for the relay types, signed messages, batch acceptance and the ACK ticket, to keep each file under the 1000-line ratchet): `seal_sleep_envelope` (v1), `seal_sleep_envelope_signed` (v2), canonical post/pull/ack messages, `valid_envelope_id`, `valid_cursor`, `parse_ack_ids`, and `SleepIngressQueue`, a cloneable handle over `Arc<Mutex<..>>` (Go's `mu`; methods take `&self`):
   - keys: `generate`, `from_private_key`, `from_state(raw, depth, payload, now_ms)` (legacy 32-byte scalar or v2 JSON; see "Restore strictness"), `export_state(now_ms)` (Go bytes: `consumed` always present, `[]` when empty), `public_key`, `private_key` (`Zeroizing`).
   - **sender authentication** (Go `sleep_ingress.go:213-218,405-448`): `pin_sender(node_id, sign_pub)` refuses unless `valid_node_id(node_id)` and `node_id == node_id(sign_pub)` (`SleepError::PinMismatch`); a refused pin changes nothing (no trust added, auth state unchanged). It is the only way to trust a sender (no key-only add). `require_authenticated_sender(bool)` is an independent flag; auth is required when the flag is set **or** at least one sender is pinned, so with the flag set and zero pins every envelope is refused (v1 as unsigned, v2 as untrusted). Trust is checked when an envelope is opened (drain, drain_next, open, relay acceptance), not only at enqueue, so an envelope queued before the flag or a pin change is judged by the trust in force when it is drained. Opened items report the verified key and its nodeId.
   - local: `enqueue_encrypted` (length bounds and trust before any copy, ephemeral key parsed), `drain` (per-item rejection, never drops valid items), `drain_next`, `open_sealed`, `open_sealed_b64` (encoded-length cap before decoding).
@@ -35,15 +35,15 @@ Baseline: origin/goat2 9c6d9c4d62 (2026-12-17).
   - a message is applied only on `commit_downlink(seq)` (idempotent); until then the same envelope opens again (redelivery after a failed apply is never lost); after it, `Replay`.
   - the applied set keeps at most 4096 sequences; evicting the lowest advances `DownFloor`, and anything at or below the floor counts as applied.
   - `ack` removes only entries whose lease token matches and `LeaseUntilMs > now`; nothing removed for a non-empty list = `UnknownLease`. `lease` skips live leases and re-leases expired ones; `release` returns a lease at once.
-  - revoke zeroizes keys and queued envelopes, keeps only device/host ids and returns `{"reason","atMs"}`; every later call fails `Revoked`.
+  - revoke zeroizes keys and queued envelopes, keeps only device/host ids and returns `{"reason","atMs"}`; a second revoke returns the first tombstone; `tombstone`, `recipient_public_key` (`None`), `pending_count`/`uplink_epoch` (0), `release`/`purge` (0) keep working; every other call fails `Revoked` (Go `offline_outbox.go:681-725`).
   - snapshot: `nonce(12) | AES-256-GCM(JSON, aad "goat-offline-outbox-state-v1")` under a 32-byte DEK; wrong length, short input or a failed open = `SealedKeyLost`.
 - `src/lib.rs` (edit): `pub mod svc;`. `Cargo.toml`/`Cargo.lock` (edit): the two dependencies above.
 - Tests: `tests/svc_l2cd_sleep.rs`, `tests/svc_l2cd_outbox.rs`, `tests/svc_l2cd_go_interop.rs`; fixtures `tests/fixtures/svc_l2cd/go_vectors.json` (written by Go) and `rust_vectors.json` (written by Rust); `pen/mobile/svc_l2cd_fixture_test.go` (new test file only, package `mobile`).
 - This devlog.
 
 ### Restore strictness (vs Go)
-- Sleep state: input over 1 MiB refused before parsing (Go `sleep_ingress_ack.go:57`); top-level members exactly `version`, `privateKey`, `consumed`, each once, case-sensitive, no trailing data (Go `strictjson`); `version == 2`; at most 4096 consumed; each digest unpadded base64url of 32 bytes and `at > 0`, else refused; duplicate digest refused; future `at` clamped to now; `now - at >= 30 days` dropped. Stricter than Go, documented: nested consumed members are matched case-sensitively and unknown nested members are refused (Go's nested decode matches names case-insensitively).
-- Offline state: Go uses plain `json.Unmarshal`; Rust ignores unknown members like Go but matches names case-sensitively, and refuses (stricter, documented) `v != 1`, `seenDown` not strictly increasing or over 4096, entries over the queue cap (Go checks only the last), a recipient scalar that is not a valid 32-byte P-256 scalar, an uplink key that is not empty or 32 bytes. Go always writes states that pass.
+- Sleep state: as Go: input over 1 MiB refused before parsing (`sleep_ingress_ack.go:57`); top-level members exactly `version`, `privateKey`, `consumed`, each once, case-sensitive, no trailing data (`strictjson`); unknown nested members refused (Go's `DisallowUnknownFields`); `consumed` may be omitted; `version == 2`; at most 4096 consumed; each digest unpadded base64url of 32 bytes and `at > 0`; a duplicate of an already recorded digest refused; future `at` clamped to now; `now - at >= 30 days` skipped. Stricter than Go: nested member names are matched case-sensitively (Go's nested decode is case-insensitive) and base64 must be canonical.
+- Offline state: Go uses plain `json.Unmarshal` and already refuses `v != 1` and an invalid recipient scalar. Rust, like Go, ignores unknown members, but matches names case-sensitively, and additionally refuses `seenDown` not strictly increasing or over 4096, an uplink key that is neither empty nor 32 bytes, `nextSeq < 1`, and entries over the queue cap. Go always writes states that pass.
 - Encoding kept: `[]byte` as padded standard base64, sleep digests unpadded base64url, Go's escaping of `< > &` U+2028 U+2029, field order and omitempty of `offlineState`/`offlineEntry` (`uplinkKey`, `seenDown`, `answered`, `entries`, `leaseToken`, `leaseUntilMs`), sorted `answered` keys.
 
 ### Entropy and secrets
@@ -73,10 +73,38 @@ Each written against the API, shown red with the check removed (mutation, revert
 - 2026-12-17 lead: expired ACK lease refused in sleep (Go accepts it). Wire bytes are unaffected.
 - 2026-12-17 lead: the core takes `now_ms` and `Entropy` as parameters (no wall clock, deterministic vectors).
 - 2026-12-17 Astra 6.3 plan review r1: FAIL, 3 P1 + 4 P2. Taken: (P1) independent require-auth flag, fail closed with zero pins, trust judged at drain; (P1) one RAII ACK ticket per queue, whole-batch validation before mutation, drop = rollback, stale-completion guard, expiry then same-binding redelivery; (P1) outbox grant/commit/replay/floor invariants spelled out and tested across restore; (P2) restore strictness listed against Go; wire contracts (directional AAD/signature, uplink salt, snapshot AAD), bounds-before-work and zeroization listed; cross-language mutation regressions and richer fixtures; root `Cargo.toml` restored (a trial `cargo remove` had dropped unrelated workspace entries).
+- 2026-12-17 Astra 6.3 plan review r2: PASS, 0 P0/P1. P2/P3 taken: the Go fixture test opens Rust v1 before pinning and refuses it after; revoke exceptions specified and tested; restore comparison corrected above.
+- 2026-12-17 lead: `pnpm check:ratchets` failed `rust-file-lines-over-1000` (135/134) on a 1277-line `sleep.rs`; the relay half moved to the child module `svc/sleep/relay.rs` (public paths unchanged, re-exported from `svc::sleep`).
 
 ## Verification
-(filled in as checks run)
+Fail-first evidence by mutation (each applied alone, the named test run red, then reverted; final tree green):
+
+| mutation | red test |
+|---|---|
+| pin accepts any well-formed nodeId (hash check removed) | `svc_l2cd_sleep` a_node_id_that_is_not_the_hash_of_the_key_never_pins; `svc_l2cd_go_interop` rust_opens_go_sleep_envelopes_with_a_hash_checked_pin |
+| require-auth flag ignored | required_authentication_with_no_pin_refuses_everything |
+| pins not checked when opening | 3 sleep tests (incl. queued_envelopes_are_judged_by_the_trust_in_force_at_drain) |
+| AEAD failure ignored (`gcm_open` returns the ciphertext) | a_tampered_tag_or_a_truncated_envelope_is_refused; downlink_refuses_tampering_truncation_and_misaddressing |
+| downlink length check removed | downlink_refuses_tampering_truncation_and_misaddressing |
+| expired sleep lease accepted by `begin_ack` | an_expired_lease_refuses_the_whole_ack_and_redelivery_renews_it |
+| expired outbox lease accepted by `ack` | an_ack_needs_a_live_lease |
+| dropped ticket not rolled back | a_dropped_ticket_rolls_back_and_a_live_ticket_is_exclusive |
+| Go escaping of `<` off | rust_restores_go_sealed_state_and_reencodes_it_byte_for_byte; committed_rust_vectors_are_what_the_core_emits |
+| equal grant epoch accepted | a_grant_rotates_the_key_and_drops_old_approvals_but_not_their_answers |
+| `DownFloor` not advanced | evicting_the_oldest_applied_sequence_advances_the_floor |
+
+Cross-language (one side mutated, its vectors regenerated, the other side run):
+- Rust sleep HKDF info -> Go `TestSvcL2CDGoOpensRustSleepEnvelopesAndState` FAIL ("authentication failed"); Rust uplink HKDF info -> Go `TestSvcL2CDGoOpensRustOutboxArtifacts` FAIL (approval failed authenticated decryption); Rust uplink signature input -> same Go test FAIL (untrusted signer).
+- Go `sleepIngressHKDFInfo` -> Rust rust_opens_go_sleep_envelopes_with_a_hash_checked_pin FAIL; Go `offlineUplinkInfo` -> Rust rust_verifies_go_approval_as_the_host_would FAIL.
+- A Rust outbox AAD/signature-prefix or snapshot-AAD mutation stops the Rust generator itself (it opens the host crate's grant / its own snapshot first), so those rows prove the Rust side refuses Go's and the host crate's bytes, not Go refusing Rust's.
+
+Gates on the final tree:
+- `cargo test --locked -p goat2-mobile-transport`: all suites ok (lib 58, pen_conformance_vectors 7, pen_rust_to_go_interop 7, quic_loopback 4, svc_l2cd_go_interop 7, svc_l2cd_outbox 8, svc_l2cd_sleep 12).
+- `cargo clippy --locked -p goat2-mobile-transport --all-targets -- -D warnings`: ok. `cargo fmt --check`: ok.
+- `apps/mobile/modules/goat-pen-rs/scripts/check-apple-deps.sh`: ok on aarch64-apple-ios, -ios-sim, -darwin (no ring/aws-lc/quinn).
+- `cd pen && go test -count=1 ./mobile/...`: ok (the Go writer test skips unless `GOAT_SVC_L2CD_WRITE=1`).
+- `python3 scripts/check-layers.py --manifests` and the `cargo metadata` form: 0 violations. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `pnpm check:ratchets`: ok (rust-file-lines-over-1000 back at 134 / 134). `git diff --check`: clean.
+- NOT RUN: iOS/Android device or simulator (no app code changed); Windows; CI (no labels added, per the lane brief).
 
 ## Open Gaps
 - Wiring to UniFFI, the HTTP relay calls (post, pull, ack) and the app are later lanes.
-

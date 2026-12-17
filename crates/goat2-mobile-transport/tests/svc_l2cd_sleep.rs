@@ -461,7 +461,7 @@ fn state_restore_clamps_forgets_and_refuses_like_go() {
         format!(r#"{{"version":2,"version":2,"privateKey":"{key_b64}"}}"#),
         format!(r#"{{"version":3,"privateKey":"{key_b64}"}}"#),
         format!(r#"{{"version":2,"privateKey":"{key_b64}"}} {{}}"#),
-        format!(r#"{{"version":2,"privateKey":"AAAA"}}"#),
+        r#"{"version":2,"privateKey":"AAAA"}"#.to_owned(),
         " ".repeat((1 << 20) + 1),
     ] {
         assert!(
