@@ -183,7 +183,7 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
 - 2026-12-18 lead: `PoolIo` carries no `idle_ok`: hyper's HTTP/1.1 client already ends an idle connection that receives a
   stray byte or EOF, and the pool's counting wrapper records the stream's end; health = connection open, not finished,
   stream not ended.
-- 2026-12-18 lead: `pool.rs`/`tunnel_v2.rs` split into `http_pool/{conn,http_tunnel}.rs` and `tunnel_v2/{link,conn}.rs`
+- 2026-12-18 lead: `http_pool.rs` and `tunnel_v2.rs` split into `http_pool/{conn,http_tunnel}.rs` and `tunnel_v2/{link,conn}.rs`
   (ratchet: no new production Rust file over 1000 lines, no new production `expect`).
 - 2026-12-18 test worker (Astra 6.3) found 3 bugs, fixed by the lead with its tests kept as regressions: a session handed
   to a request cancelled at that moment was closed instead of kept (`canceled_at_handover_preserves_the_unused_session`);
