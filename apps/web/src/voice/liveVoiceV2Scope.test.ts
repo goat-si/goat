@@ -640,3 +640,23 @@ describe("thread ids the model and the cards see", () => {
     expect(readLiveVoiceThreadPreview(client, remote)).toMatchObject({ threadId: remote, title: "Studio x", machineName: "Studio" });
   });
 });
+
+describe("the scope generation of a reservation still open", () => {
+  afterEach(() => resetLiveTimeline());
+
+  it("is kept through any number of later rows, so a late final never inherits the new target's generation", () => {
+    resetLiveTimeline();
+    const at = liveTimelineNow();
+    dispatchLiveTimeline({ kind: "speech_start", role: "user", itemId: "early", atMs: at });
+    addLiveMarker("target_changed", "B");
+    // More rows than the generation map keeps; before, its oldest-first eviction dropped the open reservation's entry.
+    for (let i = 0; i < 1_001; i += 1) {
+      dispatchLiveTimeline({ kind: "activity", activity: { kind: "activity", id: "card-" + i, revision: 1, activity: "thread_read", state: "done", title: { key: "liveVoiceOrb.cardThreadRead" }, startedAtMs: at } as never });
+    }
+    dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "early", mode: "final", text: "A에서 한 말", sourceKind: "audio", atMs: at + 1 });
+    const early = getLiveTimelineItems().find((item) => item.kind === "utterance" && item.text === "A에서 한 말");
+    expect(early).toBeDefined();
+    expect(rowIsInCurrentScope(early!.id)).toBe(false);
+  });
+
+});

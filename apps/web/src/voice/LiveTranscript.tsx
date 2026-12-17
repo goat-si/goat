@@ -7,10 +7,9 @@ import { LiveIcon } from "./liveVoiceIcons.tsx";
 import { LiveActivityCard, LiveActivityGroup } from "./LiveActivityCard.tsx";
 import { LiveUtteranceBlock } from "./LiveUtteranceBlock.tsx";
 import { LiveVoiceOrbCanvas } from "./LiveVoiceOrbCanvas.tsx";
-import { rowIsInCurrentScope } from "./liveVoiceCorrection.ts";
 import type { LiveVoiceOrbVisualState } from "./liveVoiceStateMachine.ts";
 import { sendLiveVoiceTypedInput } from "./liveVoiceSession.ts";
-import { liveTimelineNow, useLiveTimelineItem, useLiveTimelineRows, type LiveTimelineSummary } from "./liveVoiceTimeline.ts";
+import { liveRowGeneration, liveTimelineNow, useLiveScopeGeneration, useLiveTimelineItem, useLiveTimelineRows, type LiveTimelineSummary } from "./liveVoiceTimeline.ts";
 import { createStickToBottom, type StickToBottom } from "./stickToBottom.ts";
 
 function MarkerRow({ marker }: { readonly marker: LiveMarker }) {
@@ -35,18 +34,22 @@ function ItemRow({
   assistantName,
   spin,
   canCorrect,
+  generation,
   onPreviewThread,
 }: {
   readonly id: string;
   readonly assistantName: string | null;
   readonly spin: boolean;
   readonly canCorrect: boolean;
+  /** The call's current scope generation, subscribed: a target change re-renders every row with the new value. */
+  readonly generation: number;
   readonly onPreviewThread: (threadId: string, anchor: HTMLElement) => void;
 }) {
   const item = useLiveTimelineItem(id);
   if (!item) return null;
-  // A fix goes to the call's current target, so only a line said to it (its scope generation) offers one.
-  if (item.kind === "utterance") return <LiveUtteranceBlock item={item} assistantName={assistantName} canCorrect={canCorrect && rowIsInCurrentScope(item.id)} />;
+  // A fix goes to the call's current target, so only a line said to it (its scope generation) offers one. A line whose
+  // generation is unknown offers none.
+  if (item.kind === "utterance") return <LiveUtteranceBlock item={item} assistantName={assistantName} canCorrect={canCorrect && liveRowGeneration(item.id) === generation} />;
   if (item.kind === "marker") return <MarkerRow marker={item} />;
   return <LiveActivityCard id={id} spin={spin} onPreviewThread={onPreviewThread} />;
 }
@@ -68,6 +71,7 @@ export interface LiveTranscriptProps {
 export function LiveTranscript({ visualState, muted, assistantName, canType, protocol, active, summary, onPreviewThread }: LiveTranscriptProps) {
   const t = useWebT();
   const rows = useLiveTimelineRows();
+  const generation = useLiveScopeGeneration();
   const canCorrect = canType && active && protocol !== 2;
   const stickRef = useRef<StickToBottom | null>(null);
   const [scroll, setScroll] = useState({ following: true, missed: false });
@@ -130,7 +134,7 @@ export function LiveTranscript({ visualState, muted, assistantName, canType, pro
             row.kind === "group" ? (
               <LiveActivityGroup key={row.id} memberIds={row.memberIds} onPreviewThread={onPreviewThread} />
             ) : (
-              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canCorrect} onPreviewThread={onPreviewThread} />
+              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canCorrect} generation={generation} onPreviewThread={onPreviewThread} />
             ),
           )}
         </div>

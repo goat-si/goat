@@ -264,3 +264,22 @@ it("a line that started before the call moved, but settled after it, offers no f
     act(() => resetLiveTimeline());
   }
 });
+
+it("an ordinary follow to another thread takes the fix away from the lines said before it", async () => {
+  await page.viewport(520, 420);
+  resetLiveTimeline();
+  act(() => {
+    dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "said-on-a", mode: "final", text: "A에서 한 말", sourceKind: "audio", atMs: liveTimelineNow() });
+  });
+  const summary = { hasItems: true, approvalCount: 0, runningCount: 0, running: null, tail: "", userSpeechStartedAtMs: null };
+  const view = mount(createElement(LiveTranscript, { visualState: "listening", muted: false, assistantName: "GOAT", canType: true, protocol: 1, active: true, summary, onPreviewThread: () => {} }));
+  try {
+    await expect.poll(() => view.querySelector("[data-live-correct]") !== null).toBe(true);
+    // The call follows B; no other row arrives.
+    act(() => addLiveMarker("target_changed", "B"));
+    // Before: the compiled row kept its cached answer and the pencil stayed on A's line.
+    await expect.poll(() => view.querySelector("[data-live-correct]")).toBeNull();
+  } finally {
+    act(() => resetLiveTimeline());
+  }
+});

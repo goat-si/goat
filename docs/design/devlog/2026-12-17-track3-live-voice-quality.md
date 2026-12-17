@@ -126,7 +126,8 @@ Each finding has a test that fails on a67fe227225 and passes after:
 
 - P0 the correction boundary still leaned on what is visible: a late final at the same millisecond as the marker, or a
   marker pushed off the 200-row screen, left an old target's line correctable. `liveVoiceTimeline.ts` now keeps a
-  scope generation that grows on every target change (marker), reducer scope revision, session rollover, end and reset;
+  scope generation that grows on every target change (marker), session rollover, end and reset (v2 scope changes do not
+  count: inline correction is v1 only);
   each row keeps the generation it first appeared in (a late-filled reservation keeps the one it started in). The
   pencil (`LiveTranscript.tsx` `ItemRow`) and the submit (`sendLiveVoiceCorrection` with the row id) both require the
   current generation; the marker and timestamp checks are gone.
@@ -137,18 +138,31 @@ Each finding has a test that fails on a67fe227225 and passes after:
   search card rows gave the model and the screen raw ids, so a delegate_to_thread with one proposed the local thread.
   They now use the store key (`keyOf` = `threadKey(card.id, card.machine)`), and the active marker compares keys.
 
+## Coordinator third exact-head review of e3c8418fef7 (Astra, 1 P0 / 1 P1)
+
+Each finding has a test that fails on e3c8418fef7 and passes after:
+
+- P0 the row generation map evicted oldest-first at 1,000 entries, so after a target change and enough activity rows an
+  open reservation lost its generation and its late final inherited the new one. Only the person's lines are tracked
+  now (the only lines a fix can come from), and none is forgotten during a call, even after the reducer drops the
+  reservation's segment; a new call starts empty. Past 50,000 lines the map stops answering for the rest of the call,
+  so no line offers a fix (fail closed).
+- P1 the compiled row cached `rowIsInCurrentScope(item.id)` (React Compiler saw no reactive input), so after an ordinary
+  follow the pencil stayed on the old target's line. The transcript subscribes to the generation
+  (`useLiveScopeGeneration`) and passes it to each row, which compares its own generation against that prop.
+
 ## Verification (lead)
 
 - `@goat2/client` vitest `src/liveTranscript`: 49 passed, including the phantom, repetition, digit, provenance and withdrawal cases.
-- `apps/web` vitest unit + unit-compiled `src/voice`: 165 passed after the second coordinator review fixes; `orbMotion.test.ts` 13, meter timing 4 new.
+- `apps/web` vitest unit + unit-compiled `src/voice`: 166 passed after the third coordinator review fixes; `orbMotion.test.ts` 13, meter timing 4 new.
   `liveVoiceV2Scope.test.ts` 3 new tests failed on the base binding and session (v1 start posted for a remote thread and
   the Hub bot) and pass now; round 1 replaced the v2 peer naming tests with ones that expect `remote_machine`, and added
   the v2 correction text test (red on the earlier session) and `correctableFrom`.
-- Chromium (`--project browser src/voice`): 17 passed after the second coordinator review fixes, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
+- Chromium (`--project browser src/voice`): 18 passed after the third coordinator review fixes, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
   only for the person's voice, barge-in contraction, ring per state; motion: no frame carries more than a third of a
   level step; reduced motion ring; tentative tail, a hidden phantom line, a loop shown once and the correction form in light and dark).
 - `pnpm typecheck` in `apps/web`, `pnpm check:ratchets`, `pnpm lint:oxlint` on the touched folders, `check:entry-bundle`
-  (session 20,971 / 21,000 B, panel 21,815 / 24,000 B gzip): pass.
+  (session 20,990 / 21,000 B, panel 21,865 / 24,000 B gzip): pass.
 
 NOT RUN: a real microphone in a real room and a listening test with the trained on-device model; motion was checked with
 synthetic levels in Chromium. NOT RUN: mobile UI (no mobile file changed; the shared transcript change reaches mobile

@@ -108,13 +108,20 @@ const listeners = new Set<() => void>();
  */
 let scopeGeneration = 0;
 const rowGeneration = new Map<string, number>();
+/** Past its bound the map stops answering for the rest of the call: no line offers a fix (fail closed). */
+let generationLost = false;
 
 export function liveScopeGeneration(): number {
   return scopeGeneration;
 }
 
 export function liveRowGeneration(id: string): number | undefined {
-  return rowGeneration.get(id);
+  return generationLost ? undefined : rowGeneration.get(id);
+}
+
+/** The current scope generation as a render input, so rows re-render (and drop a stale fix) when the target changes. */
+export function useLiveScopeGeneration(): number {
+  return useSyncExternalStore(subscribe, liveScopeGeneration, liveScopeGeneration);
 }
 
 /** Monotonic clock for the reducer; never the wall clock. */
@@ -215,10 +222,17 @@ function scheduleFlush(): void {
 export function dispatchLiveTimeline(event: LiveTimelineEvent): LiveTimeline {
   const next = reduceLiveTimeline(live, event);
   if (next === live) return live;
-  if (next.scopeRevision !== live.scopeRevision) scopeGeneration += 1;
   live = next;
-  for (const item of next.items) if (!rowGeneration.has(item.id)) rowGeneration.set(item.id, scopeGeneration);
-  if (rowGeneration.size > 1_000) rowGeneration.delete(rowGeneration.keys().next().value ?? "");
+  // Only the person's lines can be corrected, so only they are tracked, and none is forgotten during a call: a
+  // reservation that settles late keeps the generation it started in, however many rows arrive meanwhile (the reducer
+  // may drop its segment, the id is still known). A new call starts empty.
+  for (const item of next.items) {
+    if (item.kind === "utterance" && item.role === "user" && !rowGeneration.has(item.id)) rowGeneration.set(item.id, scopeGeneration);
+  }
+  if (rowGeneration.size > 50_000) {
+    rowGeneration.clear();
+    generationLost = true;
+  }
   scheduleFlush();
   scheduleCommit();
   return live;
@@ -315,6 +329,7 @@ export function resetLiveTimeline(binding?: LiveTimelineBinding): void {
   history = [];
   scopeGeneration += 1;
   rowGeneration.clear();
+  generationLost = false;
   live = createLiveTimeline(binding);
   scheduleFlush();
   publish();
