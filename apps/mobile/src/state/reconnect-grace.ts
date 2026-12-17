@@ -16,4 +16,3 @@ export function useReconnectGrace(down: boolean, quietMs = QUIET_RESUME_MS): boo
   const passed = useDeadlinePassed(since === null ? null : since + quietMs);
   return down && !passed;
 }
-

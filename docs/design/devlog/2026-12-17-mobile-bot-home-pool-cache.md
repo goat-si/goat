@@ -58,6 +58,16 @@ reproduced by tests):
   Pool, mounted Bot Home or not, and deletion checks the record's fleet and age inside the store's write
   queue. Each settled answer stays bound to the pairings that first accepted it, and rows proven through
   a replaced pairing are dropped, not hidden.
+- Fresh final review (head 4e5268ee31: 0 P0 / 3 P1) showed one-shot disk cleanup could silently do
+  nothing (a live scope lookup returning empty, a late install missing earlier confirmations) and that
+  a replaced pairing was only watched while cached rows were needed. Decision: disk retirements wait in
+  a queue per paired computer and drain over its stored (offline) pairing proofs, retried on the next
+  status, catalog or pairing change; a restore rejects any record a queued retirement covers or that an
+  accepted answer superseded. The follower reconciles at install, watches every paired computer's
+  prepared fingerprint and drops rows proven through a replaced pairing; an answer keeps its pairing
+  binding (timestamp, pairings and bot ids, no profile data) so it cannot be re-accepted under the new
+  one. A two-computer answer and a skipped or failed write-through queue the retirement of the
+  Home's older records.
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -74,9 +84,10 @@ reproduced by tests):
 - `useMobileBotRoster.poolHomeFences.test.tsx` (secondary Home with a directly paired Hub): 5 failed on
   the round-1 head 0b96735d05, 5 passed after the fixes. Rewritten for round 2 (two-computer Homes are
   memory-only); with the two round-2 tests added to the single-computer suite, 7 of 14 fail on
-  3dd0c7effa and 14 pass on the next head.
+  3dd0c7effa and 14 pass on the next head. Four more regressions for the final-review findings fail on
+  4e5268ee31 and pass on the next head (18 Pool Home tests in total).
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3356 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3360 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
@@ -94,4 +105,3 @@ reproduced by tests):
    retained resumes with an environment retirement counter bumped by `clearMobileThreadCache`.
 3. The no-cache branch of Bot Home still shows the offline strip as soon as NetInfo reports offline
    (`apps/mobile/src/features/workspace/BotsTabScreen.tsx`, outside this track's files).
-

@@ -48,6 +48,14 @@ interface Held extends PoolHomeRows {
 // directly paired Hub is kept for this process only.
 const held = new WeakMap<Registry, Map<EnvironmentId, Held>>();
 const restoring = new WeakMap<Registry, Map<EnvironmentId, string>>();
+// Each settled answer stays bound to the pairings that first accepted it. Offered again after a
+// pairing changed, it is ignored: only a fresh answer through the new pairing can replace the rows.
+const accepted = new WeakMap<Registry, Map<EnvironmentId, {
+  readonly readAt: number;
+  readonly routes: string;
+  /** Which bots the answer listed, so an answer at the same instant with another roster still counts. */
+  readonly bots: string;
+}>>();
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
@@ -68,18 +76,21 @@ function drop(registry: Registry, id: EnvironmentId) {
 }
 const warn = (action: string) => () => console.warn("Could not " + action + " the Bot Home summary.");
 
-/** Remove the Home's kept records that \`matches\` accepts, checked inside the store's write queue. */
-async function forgetHome(
-  registry: Registry,
-  persistence: Persistence,
-  id: EnvironmentId,
-  live: boolean,
-  matches: (kept: Kept) => boolean,
-) {
-  for (const scope of await persistence.scopes(registry, id, live)) {
-    await persistence.store.forget(id, "home", scope, matches);
-  }
+// Disk retirements wait in a queue per computer until one pass over the computer's stored pairing
+// proofs completes. A proof that cannot be read now (secure storage busy, a pairing being prepared)
+// is retried on the next status, catalog or pairing change, and a restore meanwhile rejects every
+// record a queued retirement covers.
+type Retirement = (kept: Kept) => boolean;
+const queued = new WeakMap<Registry, Map<EnvironmentId, Retirement[]>>();
+const kicks = new WeakMap<Registry, () => void>();
+function retireOnDisk(registry: Registry, id: EnvironmentId, matches: Retirement) {
+  let map = queued.get(registry);
+  if (!map) queued.set(registry, (map = new Map()));
+  map.set(id, [...(map.get(id) ?? []), matches]);
+  kicks.get(registry)?.();
 }
+const retiredOnDisk = (registry: Registry, id: EnvironmentId, kept: Kept) =>
+  queued.get(registry)?.get(id)?.some((matches) => matches(kept)) === true;
 
 // The last fleet each computer confirmed in this process (null: an applied standalone status).
 // A waiting or closed reading confirms nothing, so a drop cannot bring an earlier fleet back.
@@ -101,23 +112,71 @@ function incompatible(fleets: Fleets, id: EnvironmentId, entry: Pick<Held, "dest
     fleets.has(endpoint) && fleets.get(endpoint) !== entry.clusterId);
 }
 
-// While persistence is installed, a computer that confirms another fleet or leaves the Pool retires
-// the projections naming another fleet at once, mounted Bot Home or not. It just answered, so its
-// live pairing resolves; a record of the confirmed fleet is never touched.
+// While persistence is installed, this follower keeps the kept projections in step with what each
+// computer confirms, mounted Bot Home or not: another fleet or a standalone status retires them in
+// memory and queues their removal on disk; a pairing replaced by another prepared one drops the
+// rows proven through it. It reconciles at once, so a late install catches up.
 onKeptSummaryInstall((registry, persistence) => {
-  const settled = new Map<string, string | null>();
-  return subscribePoolOwners(() => {
+  const reconciled = new Map<string, string | null>();
+  const running = new Set<EnvironmentId>();
+  const tried = new Map<EnvironmentId, number>();
+  const drain = (id: EnvironmentId) => {
+    const pending = queued.get(registry)?.get(id);
+    if (!pending?.length || running.has(id) || Date.now() - (tried.get(id) ?? -Infinity) < 5_000) return;
+    running.add(id);
+    tried.set(id, Date.now());
+    void (async () => {
+      const scopes = await persistence.scopes(registry, id, false);
+      // No stored proof at all: nothing could be restored through it either, so keep the queue.
+      if (scopes.length === 0) return;
+      for (const scope of scopes) {
+        await persistence.store.forget(id, "home", scope, (kept) => pending.some((matches) => matches(kept)));
+      }
+      const map = queued.get(registry);
+      const left = (map?.get(id) ?? []).filter((matches) => !pending.includes(matches));
+      if (left.length) map!.set(id, left);
+      else map?.delete(id);
+      tried.delete(id);
+    })().catch(warn("update")).finally(() => running.delete(id));
+  };
+  const reconcile = () => {
+    // Only a paired computer can hold a kept record.
+    const paired = registry.get(environmentCatalog.catalogValueAtom).entries;
     for (const [id, fleet] of confirmed) {
-      if (settled.has(id) && settled.get(id) === fleet) continue;
-      settled.set(id, fleet);
-      const environmentId = id as EnvironmentId;
+      if (!paired.has(id as EnvironmentId) || (reconciled.has(id) && reconciled.get(id) === fleet)) continue;
+      reconciled.set(id, fleet);
       for (const [home, entry] of held.get(registry) ?? []) {
         if (incompatible(confirmed, home, entry)) drop(registry, home);
       }
-      void forgetHome(registry, persistence, environmentId, true, (kept) => kept.data.clusterId !== fleet)
-        .catch(warn("update"));
+      retireOnDisk(registry, id as EnvironmentId, (kept) => kept.data.clusterId !== fleet);
     }
-  });
+    for (const id of queued.get(registry)?.keys() ?? []) if (paired.has(id)) drain(id);
+  };
+  kicks.set(registry, reconcile);
+  const stopReadings = subscribePoolOwners(reconcile);
+  let stopPairings: Array<() => void> = [];
+  const stopCatalog = registry.subscribe(
+    environmentCatalog.catalogValueAtom,
+    (catalog) => {
+      for (const stop of stopPairings) stop();
+      stopPairings = [];
+      for (const id of catalog.entries.keys()) {
+        const atom = persistence.pairingAtom?.(id);
+        if (atom) stopPairings.push(registry.subscribe(atom, (prepared) => {
+          dropReplaced(registry, id, prepared);
+          reconcile();
+        }));
+      }
+      reconcile();
+    },
+    { immediate: true },
+  );
+  return () => {
+    stopReadings();
+    stopCatalog();
+    for (const stop of stopPairings) stop();
+    if (kicks.get(registry) === reconcile) kicks.delete(registry);
+  };
 });
 
 // A purge of either computer drops every Home that names it. The purge itself removes the records
@@ -127,7 +186,9 @@ onKeptSummaryPurge((registry, purged) => {
   if (!map) return;
   let changed = false;
   for (const [id, entry] of map) {
-    if (purged === null || id === purged || entry.destination === purged) changed = map.delete(id) || changed;
+    if (purged === null || id === purged || entry.destination === purged) {
+      changed = map.delete(id) || changed;
+    }
   }
   if (changed) notify();
 });
@@ -162,6 +223,21 @@ function routeChanged(id: EnvironmentId, entry: Held, fence: Pick<Fence, "source
     (entry.destination !== id && mismatched(entry.targetRoute, fence.targetPairing));
 }
 
+/** Drop, for good, the rows proven through a pairing that another prepared one replaced. */
+function dropReplaced(registry: Registry, id: EnvironmentId, prepared: string | null) {
+  if (prepared === null) return;
+  const map = held.get(registry);
+  let changed = false;
+  for (const [home, entry] of map ?? []) {
+    const replaced = (home === id && mismatched(entry.sourceRoute, prepared)) ||
+      (entry.destination === id && entry.destination !== home && mismatched(entry.targetRoute, prepared));
+    if (!replaced) continue;
+    // The answer keeps its binding, so it cannot come back under the replacing pairing.
+    changed = map!.delete(home) || changed;
+  }
+  if (changed) notify();
+}
+
 // Account, both pairings, refusals, read restarts and purge leases fence the rows. Owner elections
 // and roster revisions do not: only the next verified answer replaces or removes a bot.
 function usable(registry: Registry, id: EnvironmentId, entry: Held, fence: Fence) {
@@ -175,14 +251,6 @@ function usable(registry: Registry, id: EnvironmentId, entry: Held, fence: Fence
   }
   return !incompatible(fence.fleets, id, entry);
 }
-
-// Each settled answer stays bound to the pairings that first accepted it. Offered again after a
-// pairing changed, it is ignored: only a fresh answer through the new pairing can replace the rows.
-const accepted = new WeakMap<Registry, Map<EnvironmentId, {
-  readonly readAt: number;
-  readonly routes: string;
-  readonly profiles: ReadonlyArray<BotProfile>;
-}>>();
 
 /** Keep a complete, settled Pool roster as the Home's display rows, in memory now and on disk next. */
 export function rememberPoolHome(
@@ -210,8 +278,9 @@ export function rememberPoolHome(
   const routes = JSON.stringify([sourceRoute, targetRoute, destination]);
   const first = settlements.get(sourceId);
   if (first && (first.readAt > readAt || (first.readAt === readAt && first.routes !== routes))) return;
-  if (first?.profiles === profiles && first.routes === routes && held.get(registry)?.has(sourceId)) return;
-  settlements.set(sourceId, { readAt, routes, profiles });
+  const bots = JSON.stringify(profiles.map((bot) => bot.botId));
+  if (first?.bots === bots && first.routes === routes && first.readAt === readAt && held.get(registry)?.has(sourceId)) return;
+  settlements.set(sourceId, { readAt, routes, bots });
   const account = registry.get(persistence.accountAtom);
   const sourceLease = persistence.store.lease(sourceId);
   const targetLease = direct ? sourceLease : persistence.store.lease(destination);
@@ -220,10 +289,15 @@ export function rememberPoolHome(
   const rows = summarize.home({ destination, destinationScope: "", clusterId, bots: profiles }).bots;
   heldMap(registry).set(sourceId, { rows, readAt, destination, clusterId, account, source, target, sourceRoute, targetRoute, current });
   notify();
-  if (!direct) return;
+  // Anything older kept under the Home is superseded, also when this answer is not written itself:
+  // a Hub answering through its own pairing, or a write that cannot be proven or fails.
+  const superseded: Retirement = (kept) => kept.readAt < readAt;
+  if (!direct) return retireOnDisk(registry, sourceId, superseded);
   void (async () => {
     const [scope] = await persistence.scopes(registry, sourceId, true);
-    if (scope === undefined || (sourceRoute !== null && scope.split(".", 1)[0] !== sourceRoute)) return;
+    if (scope === undefined || (sourceRoute !== null && scope.split(".", 1)[0] !== sourceRoute)) {
+      return retireOnDisk(registry, sourceId, superseded);
+    }
     if (!current() || registry.get(persistence.accountAtom) !== account ||
       !samePairings(source, registry.get(environmentCatalog.catalogValueAtom).entries.get(sourceId)) ||
       (sourcePairing && registry.get(sourcePairing) !== sourceRoute) ||
@@ -234,7 +308,7 @@ export function rememberPoolHome(
       });
     } catch (error) {
       // A failed replacement must not leave an older roster to restore a removed bot next launch.
-      await persistence.store.forget(sourceId, "home", scope, (kept) => kept.readAt < readAt);
+      retireOnDisk(registry, sourceId, superseded);
       throw error;
     }
   })().catch(warn("update"));
@@ -260,7 +334,8 @@ async function restorePoolHome(registry: Registry, persistence: Persistence, id:
     catalog().get(id) !== source || !current() || (sourcePairing && registry.get(sourcePairing) !== prepared) ||
     registry.get(connectionRefusedAtom(id)) || registry.get(staleAtom("bots", id)) !== null) return;
   const { clusterId, bots } = kept.data;
-  if (incompatible(confirmed, id, { destination: id, clusterId })) return;
+  if (incompatible(confirmed, id, { destination: id, clusterId }) || retiredOnDisk(registry, id, kept) ||
+    (accepted.get(registry)?.get(id)?.readAt ?? -1) > kept.readAt) return;
   const route = kept.scope.split(".", 1)[0] ?? null;
   const entry: Held = {
     rows: bots, readAt: kept.readAt, destination: id, clusterId, account, source, target: undefined,

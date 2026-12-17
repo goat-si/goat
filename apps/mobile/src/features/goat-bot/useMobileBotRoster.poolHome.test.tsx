@@ -162,7 +162,7 @@ async function phone(disk: Map<string, string>) {
   const accountAtom = Atom.make<string | null>("account");
   const pairing = Atom.make<string | null>(null);
   // The pairing proof secure storage holds for the hub; a re-pair replaces it.
-  const proof = { scope: "a" };
+  const proof: { scope: string | null } = { scope: "a" };
   const store = createKeptSummaryStore({
     read: async (_id, kind, scope) => disk.get(kind + ":" + scope) ?? null,
     write: async (_id, kind, value, scope) => { disk.set(kind + ":" + scope, value); },
@@ -173,7 +173,7 @@ async function phone(disk: Map<string, string>) {
   });
   const uninstall = installKeptSummaryPersistence(registry, {
     store, accountAtom, pairingAtom: () => pairing,
-    scopes: async () => (registry.get(accountAtom) === "account" ? [proof.scope] : []),
+    scopes: async () => (registry.get(accountAtom) === "account" && proof.scope !== null ? [proof.scope] : []),
   });
   const stopCatalog = followKeptPerComputerCatalog(registry);
   registry.set(catalogAtom, { isReady: true, entries: new Map([[hub, { enabled: true }]]) });
@@ -478,5 +478,66 @@ it("retires the kept roster when the Home leaves the Pool while Bot Home is not 
     expect(next.grid.bots).toEqual([]);
   } finally {
     await next.close();
+  }
+});
+it("drops rows for good when the pairing is replaced while the live roster is on screen", async () => {
+  const disk = new Map<string, string>();
+  const app = await phone(disk);
+  try {
+    await app.connect();
+    await app.answer(full);
+    expect(app.grid.displayOnlyRefresh).toBe(false);
+    await act(async () => {
+      app.proof.scope = "z";
+      app.registry.set(app.pairing, "z");
+    });
+    await flush();
+    await act(async () => app.registry.set(app.pairing, null));
+    await app.drop();
+    expect(app.grid.bots).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("retires another fleet's record once the pairing proof can be read again", async () => {
+  const disk = new Map<string, string>();
+  const app = await phone(disk);
+  try {
+    await app.connect();
+    await app.answer(full);
+    await app.unmount();
+    await app.drop();
+    app.proof.scope = null;
+    const { poolOwner: _pool, ...standalone } = status;
+    await app.connect(standalone as HostStatus);
+    await app.drop();
+    expect(disk.has("home:a")).toBe(true);
+    app.proof.scope = "a";
+    await act(async () => { vi.advanceTimersByTime(6_000); });
+    await app.connect(standalone as HostStatus);
+    await app.drop();
+    expect(disk.has("home:a")).toBe(false);
+  } finally {
+    await app.close();
+  }
+});
+
+it("catches up on a fleet confirmed before the summary persistence was installed", async () => {
+  const disk = new Map<string, string>();
+  seededHome(disk);
+  const probe = mobilePoolObserver(hub);
+  observers.push(probe);
+  const { poolOwner: _pool, ...standalone } = status;
+  probe.hello(hub);
+  probe.status(standalone as HostStatus);
+  probe.apply();
+  const app = await phone(disk);
+  try {
+    await flush();
+    expect(disk.has("home:a")).toBe(false);
+    expect(app.grid.bots).toEqual([]);
+  } finally {
+    await app.close();
   }
 });

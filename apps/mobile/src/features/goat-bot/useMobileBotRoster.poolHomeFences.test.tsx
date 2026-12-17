@@ -244,6 +244,33 @@ async function settledThenDropped(disk: Map<string, string>, proofs = proofsOf()
   return app;
 }
 
+// Runs first: Pool readings are process state, and later tests confirm other fleets.
+it("retires the secondary's older roster when the Hub answers through its own pairing", async () => {
+  const disk = new Map<string, string>();
+  disk.set("home-a|home:pa", JSON.stringify({
+    kind: "home", scope: "pa", readAt: now - 60_000,
+    data: {
+      destination: home, destinationScope: "pa", clusterId: "fleet",
+      bots: [{ botId: "main", role: "main", name: "Old", avatar: null }],
+    },
+  }));
+  const app = await phone(disk, proofsOf());
+  try {
+    // The secondary once answered for itself; that roster paints before the socket connects.
+    expect(names(app.grid)).toEqual(["Old"]);
+    await app.connect();
+    await app.answer(full);
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    expect(kept(disk)).toEqual([]);
+    await app.disconnect();
+    await act(async () => refuseKeptRead(app.registry, hub, "bots"));
+    await flush();
+    expect(app.grid.bots).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
 it("keeps a secondary Home's roster through a drop but never writes it to disk", async () => {
   const disk = new Map<string, string>();
   const app = await settledThenDropped(disk);
