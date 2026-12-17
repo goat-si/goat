@@ -218,6 +218,17 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
     assert_eq!(parse_stdout_json(&res)["value"], false);
 
+    for args in [
+        vec!["settings", "set", "defaultExecutionMachine", "desk-1"],
+        vec!["settings", "get", "defaultExecutionMachine"],
+    ] {
+        let mut args = args;
+        args.extend(["--json", "--data-dir", data_dir]);
+        let res = run_goat2(&args).await;
+        assert_eq!(res.code, 0, "{}", res.stderr);
+        assert_eq!(parse_stdout_json(&res)["value"], "desk-1");
+    }
+
     // 4c. config keys & config export.
     let res = run_goat2(&["config", "keys", "--json", "--data-dir", data_dir]).await;
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);

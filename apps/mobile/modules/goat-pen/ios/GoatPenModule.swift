@@ -110,10 +110,9 @@ public class GoatPenModule: Module {
 #if targetEnvironment(simulator)
   private var simulatorApprovalSeed: Data?
 #endif
-  private let lanDiscovery = PenLANDiscovery()
-  private let networkPath = PenNetworkPath()
-  /// The app-lifecycle observers that pause LAN discovery in the background and browse again in the foreground.
-  private var lifecycleObservers: [NSObjectProtocol] = []
+  /// This module's listeners on the process-wide shell (PenShell), forwarded under GoatPen's legacy event names for
+  /// older JS. LAN discovery and the path monitor themselves belong to the shell and outlive this module.
+  private var shellTokens: (path: Int, lan: Int)?
 
   // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); only touched on `batchQueue`.
   private lazy var batcher = InboundBatcher<String, String>(
@@ -124,6 +123,13 @@ public class GoatPenModule: Module {
   private func isDestroyed() -> Bool {
     lock.lock(); defer { lock.unlock() }
     return destroyed
+  }
+
+  /// Installs Go's direct-hint owner adapter before the first Go hint use: a dial's node (node()) or a forget/clear.
+  /// Go resolves the owner on that use, never at install (go/direct_share.go), so a launch whose machine sockets run on
+  /// Rust and that makes no Go request installs nothing and makes no Go call.
+  private func ensureDirectAddrOwner() {
+    GoatPenDirectHints.installOnce()
   }
 
   fileprivate func emitAccountRoomEvent(_ name: String, payload: [String: Any]) {
@@ -160,6 +166,7 @@ public class GoatPenModule: Module {
       return existing
     }
     lock.unlock()
+    PenGoUse.shared.note("mediaProxy", transport: true)
     var error: NSError?
     guard let created = PenbridgeNewMediaProxy(&error) else {
       throw error ?? failed("failed to start media proxy")
@@ -199,13 +206,16 @@ public class GoatPenModule: Module {
       let service = options["service"] as? String else { throw failed("missing Pen node option") }
     let timeout = try intOption(options, "timeoutMs")
     let identity = try makeIdentity(decodeKey(secret))
+    // Every Go dial (socket, pairing, HTTP, media, account admission) builds its node here: the hint owner is installed
+    // first, and the shell records that Go now holds transport state (relay winners, MagicDNS answers, sessions).
+    ensureDirectAddrOwner()
+    PenGoUse.shared.note("dial", transport: true)
     // Direct candidates come from LAN discovery (the first call starts it), from the machine's pairing QR v2 (options
     // "direct", CONTRACT v1.7) and from what the node itself told this phone on an earlier session (penbridge's cache,
     // contract "Direct addresses"); Go drops any that cannot be dialed and the relays stay in the race. A machine paired
     // from a relay-less QR has no relays and only these.
-    lanDiscovery.start()
     let direct = (options["direct"] as? [String]) ?? []
-    let hints = ([lanDiscovery.candidates(for: nodeId)] + direct).joined(separator: "\n")
+    let hints = ([PenShell.shared.lanCandidates(for: nodeId)] + direct).joined(separator: "\n")
     var error: NSError?
     guard let target = PenbridgeNodeWithDirectHints(nodeId, noise, hints, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
     return (identity, target, service, timeout)
@@ -215,29 +225,24 @@ public class GoatPenModule: Module {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged", "onLanCandidateResolved")
     OnCreate {
-      GoatPenDirectHints.install()
+      // Expo creates this module on every launch, before any JS: no Go call here (mobile Pen L1-E). The direct-hint
+      // owner is installed on the first Go hint use (ensureDirectAddrOwner); LAN discovery and the path monitor belong
+      // to the Go-free shell, whose events this module forwards under its legacy names for older JS.
+      let shell = PenShell.shared
+      shell.start(
+        background: UIApplication.didEnterBackgroundNotification,
+        foreground: UIApplication.willEnterForegroundNotification
+      )
+      let path = shell.pathEvents.add { [weak self] event in
+        self?.emitAccountRoomEvent("onNetworkPathChanged", payload: ["summary": event.summary, "satisfied": event.satisfied])
+      }
       // A new direct address for a node: JS runs that machine's upgrade probe (debounced in PenLANDiscovery).
-      self.lanDiscovery.onCandidate = { [weak self] nodeId in
+      let lan = shell.lanEvents.add { [weak self] nodeId in
         self?.emitAccountRoomEvent("onLanCandidateResolved", payload: ["nodeId": nodeId])
       }
-      self.lanDiscovery.startIfUsedBefore()
-      // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
-      // LAN discovery drops the old network's addresses and browses the new one.
-      self.networkPath.start { [weak self] summary, satisfied in
-        self?.lanDiscovery.networkChanged(summary: summary)
-        self?.emitAccountRoomEvent("onNetworkPathChanged", payload: ["summary": summary, "satisfied": satisfied])
-      }
-      // mDNS browsing keeps the Wi-Fi radio busy with multicast: never in the background. Each window is bounded
-      // (PenLANDiscovery.browseWindow); a return to the foreground opens one again.
-      let center = NotificationCenter.default
-      self.lifecycleObservers = [
-        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
-          self?.lanDiscovery.pause()
-        },
-        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in
-          self?.lanDiscovery.startIfUsedBefore()
-        },
-      ]
+      self.lock.lock()
+      self.shellTokens = (path, lan)
+      self.lock.unlock()
     }
     // Expo runs an AsyncFunction without its own queue on "expo.modules.AsyncFunctionQueue": ONE serial queue shared by
     // every Expo module (SecureStore, SQLite, expo-network, FileSystem...). A Go call there that waits (a lock a dial
@@ -245,19 +250,19 @@ public class GoatPenModule: Module {
     // foreground resume until a machine connected. Every call into Go that can wait runs on ioQueue
     // (`.runOnQueue(self.ioQueue)`) or takes a Promise and dispatches to it (native-queue.test.ts).
     AsyncFunction("networkPathSummary") { () -> String? in
-      self.networkPath.current()
+      PenShell.shared.pathSummary()
     }.runOnQueue(self.ioQueue)
     Function("peekAllowedRelays") { () -> [String]? in peekPenRelays() }
     // What LAN discovery knows of a node (Local Network permission, browse, resolution) for the Direct connection view.
     Function("lanCandidates") { (nodeId: String) -> String in
-      self.lanDiscovery.start()
-      return self.lanDiscovery.candidates(for: nodeId)
+      PenShell.shared.lanCandidates(for: nodeId)
     }
     AsyncFunction("lanDiscoveryStatus") { (nodeId: String) -> [String: Any] in
-      self.lanDiscovery.status(for: nodeId)
+      PenShell.shared.lanStatus(for: nodeId)
     }.runOnQueue(self.ioQueue)
+    // The Go-free check (PenTailnet), same rule as pen/mobile LocalTailnet.
     AsyncFunction("localTailnet") { () -> Bool in
-      PenbridgeLocalTailnet()
+      PenShell.shared.localTailnet()
     }.runOnQueue(self.ioQueue)
     AsyncFunction("forgetRelayWinners") { () in
       PenbridgeForgetRelayWinners()
@@ -273,13 +278,16 @@ public class GoatPenModule: Module {
       penRelayStartup.read()
     }.runOnQueue(self.ioQueue)
     AsyncFunction("forgetDirectAddrs") { (nodeId: String) in
+      self.ensureDirectAddrOwner()
       PenbridgeForgetDirectAddrs(nodeId)
     }.runOnQueue(self.ioQueue)
     AsyncFunction("clearDirectAddrs") { () in
+      self.ensureDirectAddrOwner()
       PenbridgeClearDirectAddrs()
     }.runOnQueue(self.ioQueue)
     AsyncFunction("forgetDirectAddrsStoredBefore") { (nodeId: String, atMs: Double) throws in
       guard atMs.isFinite, atMs >= 0, atMs < Double(Int64.max) else { throw failed("invalid direct hint cutoff") }
+      self.ensureDirectAddrOwner()
       PenbridgeForgetDirectAddrsStoredBefore(nodeId, Int64(atMs))
     }.runOnQueue(self.ioQueue)
     AsyncFunction("newIdentity") { () throws -> [String: String] in
@@ -1005,11 +1013,12 @@ public class GoatPenModule: Module {
       let rooms = Array(self.accountRooms.values); self.accountRooms.removeAll()
       let ingresses = Array(self.sleepIngresses.values); self.sleepIngresses.removeAll()
       let proxy = self.mediaProxy; self.mediaProxy = nil
+      let tokens = self.shellTokens; self.shellTokens = nil
       self.lock.unlock()
-      for observer in self.lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
-      self.lifecycleObservers.removeAll()
-      self.lanDiscovery.stop()
-      self.networkPath.stop()
+      if let tokens {
+        PenShell.shared.pathEvents.remove(tokens.path)
+        PenShell.shared.lanEvents.remove(tokens.lan)
+      }
       self.batchQueue.async { self.batcher.reset() }
       for op in opens { op.cancel() }
       self.ioQueue.async {

@@ -5,7 +5,7 @@
 // (GoatBotEditBotDialog.tsx:33), only when the host says it keeps tools (host_status.botTools): an older host would drop
 // update_bot.tools and answer ok. Narrowing stops the bot's running work and, as in GOAT 1 (channelBotTools.ts:16-22), a
 // bot with limits does not start work, so the card says both before the save.
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import type {
   BotConnectorBindings,
   BotConnectorGrant,
@@ -17,7 +17,7 @@ import type {
 import { useClient } from "../../host/HostProvider.tsx";
 import { useBotToolsSupported } from "../../host/botToolsCapability.ts";
 import { useWebT } from "../../i18n/index.ts";
-import { Button, INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
+import { Button, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import { ConnectorBrandChip } from "../connectors/ConnectorBrandChip.tsx";
 import { useConnectorsSnapshot } from "../connectors/connectorsStore.ts";
 import { BotCard, FieldLabel, InlineError, Note, fieldStyle, useCardCommand } from "./ui.tsx";
@@ -239,151 +239,224 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
       </>}>
       {!dirty && limited(saved) ? <div data-tools-limited="" style={text(13, INK, 500)}>{tr("settings.bot.tools.limitedNote", { name: bot.name })}</div> : null}
       {installedConnectors.length > 0 ? (
-        <div data-bot-connector-scopes="" style={{ display: "flex", flexDirection: "column", gap: 10, paddingBottom: 6 }}>
+        <div data-bot-connector-scopes="" style={{ display: "flex", flexDirection: "column", gap: 8, paddingBottom: 6 }}>
           <div style={text(12, MUTED, 600)}>{tr("settings.connectors.botScopesTitle")}</div>
-          {installedConnectors.map((conn) => {
-            const grant = activeConnectors.connectors[conn.id];
-            const level = grant?.access ?? activeConnectors.defaultAccess;
-            return (
-              <div
-                key={conn.id}
-                data-bot-connector-row={conn.id}
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "1px solid var(--border)",
-                }}
-              >
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 140px" }}>
-                    <ConnectorBrandChip connectorId={conn.id} presetId={conn.catalogPresetId} size="sm" />
-                    <span
-                      style={{
-                        ...text(13, INK, 500),
-                        minWidth: 0,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {conn.displayName}
-                    </span>
-                  </span>
-                  <div role="radiogroup" aria-label={conn.displayName} style={{ display: "flex", flexShrink: 0, gap: 4 }}>
-                    {ACCESS_LEVELS.map((opt) => {
-                      const active = level === opt;
-                      return (
-                        <button
-                          key={opt}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          disabled={!editable || cmd.busy}
-                          data-bot-connector-access={`${conn.id}:${opt}`}
-                          onClick={() => updateConnectorGrant(conn.id, { access: opt })}
-                          style={{
-                            height: 26,
-                            maxWidth: 112,
-                            padding: "0 8px",
-                            borderRadius: 6,
-                            fontSize: 12,
-                            fontWeight: active ? 600 : 500,
-                            border: "1px solid var(--border)",
-                            background: active ? "var(--foreground)" : "transparent",
-                            color: active ? "var(--background)" : "var(--muted-foreground)",
-                            cursor: !editable || cmd.busy ? "default" : "pointer",
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {accessLabel(opt)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                {level !== "off" && conn.accounts.length > 0 ? (
-                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                    <span style={{ ...text(12, MUTED), whiteSpace: "nowrap" }}>
-                      {tr("settings.connectors.allowedAccountsLabel")}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!editable || cmd.busy}
-                      data-bot-connector-account-all={conn.id}
-                      aria-pressed={grant?.allowedAccounts === undefined}
-                      onClick={() => updateConnectorGrant(conn.id, { allowedAccounts: null })}
-                      style={{
-                        height: 24,
-                        maxWidth: 136,
-                        padding: "0 8px",
-                        borderRadius: 999,
-                        fontSize: 12,
-                        border: "1px solid var(--border)",
-                        background: grant?.allowedAccounts === undefined ? "var(--foreground)" : "transparent",
-                        color: grant?.allowedAccounts === undefined ? "var(--background)" : "var(--muted-foreground)",
-                        cursor: !editable || cmd.busy ? "default" : "pointer",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        flexShrink: 0,
-                      }}
-                    >
-                      {tr("settings.connectors.allAccounts")}
-                    </button>
-                    {conn.accounts.map((acct) => {
-                      const selected =
-                        grant?.allowedAccounts === undefined ||
-                        grant.allowedAccounts.includes(acct.id);
-                      return (
-                        <button
-                          key={acct.id}
-                          type="button"
-                          disabled={!editable || cmd.busy}
-                          data-bot-connector-account={`${conn.id}:${acct.id}`}
-                          aria-pressed={selected}
-                          onClick={() =>
-                            toggleAllowedAccount(
-                              conn.id,
-                              conn.accounts.map((a) => a.id),
-                              acct.id,
-                            )
-                          }
-                          style={{
-                            height: 24,
-                            maxWidth: 168,
-                            padding: "0 8px",
-                            borderRadius: 999,
-                            fontSize: 12,
-                            border: "1px solid var(--border)",
-                            background: selected ? "var(--muted)" : "transparent",
-                            color: selected ? "var(--foreground)" : "var(--muted-foreground)",
-                            cursor: !editable || cmd.busy ? "default" : "pointer",
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {acct.label}
-                        </button>
-                      );
-                    })}
-                    {grant?.allowedAccounts?.length === 0 ? (
-                      <span data-bot-connector-no-accounts={conn.id} style={text(12, MUTED)}>
-                        {tr("settings.connectors.noAccountsAllowed")}
+          <div
+            style={{
+              borderRadius: 10,
+              border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
+              backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
+              overflow: "hidden",
+            }}
+          >
+            {installedConnectors.map((conn, connIndex) => {
+              const grant = activeConnectors.connectors[conn.id];
+              const level = grant?.access ?? activeConnectors.defaultAccess;
+              const onRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+                if (!editable || cmd.busy) return;
+                let nextIndex: number | null = null;
+                if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                  nextIndex = (currentIndex + 1) % ACCESS_LEVELS.length;
+                } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                  nextIndex = (currentIndex - 1 + ACCESS_LEVELS.length) % ACCESS_LEVELS.length;
+                } else if (event.key === "Home") {
+                  nextIndex = 0;
+                } else if (event.key === "End") {
+                  nextIndex = ACCESS_LEVELS.length - 1;
+                }
+                if (nextIndex === null) return;
+                const nextOpt = ACCESS_LEVELS[nextIndex];
+                if (!nextOpt) return;
+                event.preventDefault();
+                updateConnectorGrant(conn.id, { access: nextOpt });
+                const group = event.currentTarget.parentElement;
+                group?.querySelector<HTMLButtonElement>(`[data-bot-connector-access="${conn.id}:${nextOpt}"]`)?.focus();
+              };
+              return (
+                <div
+                  key={conn.id}
+                  data-bot-connector-row={conn.id}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    padding: "10px 12px",
+                    borderTop: connIndex === 0 ? undefined : `1px solid ${LINE}`,
+                  }}
+                >
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 140px" }}>
+                      <ConnectorBrandChip connectorId={conn.id} presetId={conn.catalogPresetId} size="sm" />
+                      <span
+                        style={{
+                          ...text(13, INK, 600),
+                          minWidth: 0,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {conn.displayName}
                       </span>
-                    ) : null}
+                    </span>
+                    <div
+                      role="radiogroup"
+                      aria-label={conn.displayName}
+                      style={{
+                        display: "inline-flex",
+                        flexShrink: 0,
+                        gap: 2,
+                        padding: 2,
+                        borderRadius: 8,
+                        backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track, #EFF1F5))",
+                      }}
+                    >
+                      {ACCESS_LEVELS.map((opt, optIdx) => {
+                        const active = level === opt;
+                        return (
+                          <button
+                            key={opt}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            tabIndex={active ? 0 : -1}
+                            disabled={!editable || cmd.busy}
+                            data-bot-connector-access={`${conn.id}:${opt}`}
+                            onKeyDown={(ev) => onRadioKeyDown(ev, optIdx)}
+                            onClick={() => updateConnectorGrant(conn.id, { access: opt })}
+                            style={{
+                              height: 24,
+                              maxWidth: 112,
+                              padding: "0 9px",
+                              borderRadius: 6,
+                              fontSize: 12,
+                              fontWeight: active ? 600 : 500,
+                              border: "none",
+                              backgroundColor: active
+                                ? "var(--fg-primary, var(--goat2-ink, #15171B))"
+                                : "transparent",
+                              color: active
+                                ? "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))"
+                                : "var(--fg-muted, var(--goat2-muted, #363E49))",
+                              cursor: !editable || cmd.busy ? "default" : "pointer",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              flexShrink: 0,
+                            }}
+                          >
+                            {accessLabel(opt)}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                ) : null}
-              </div>
-            );
-          })}
+                  {level !== "off" && conn.accounts.length > 0 ? (
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                      <span style={{ ...text(12, MUTED), whiteSpace: "nowrap" }}>
+                        {tr("settings.connectors.allowedAccountsLabel")}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!editable || cmd.busy}
+                        data-bot-connector-account-all={conn.id}
+                        aria-pressed={grant?.allowedAccounts === undefined}
+                        onClick={() => updateConnectorGrant(conn.id, { allowedAccounts: null })}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          height: 24,
+                          maxWidth: 136,
+                          padding: "0 9px",
+                          borderRadius: 999,
+                          fontSize: 12,
+                          fontWeight: grant?.allowedAccounts === undefined ? 600 : 500,
+                          border:
+                            grant?.allowedAccounts === undefined
+                              ? "1px solid transparent"
+                              : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
+                          backgroundColor:
+                            grant?.allowedAccounts === undefined
+                              ? "var(--fg-primary, var(--goat2-ink, #15171B))"
+                              : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
+                          color:
+                            grant?.allowedAccounts === undefined
+                              ? "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))"
+                              : "var(--fg-muted, var(--goat2-muted, #363E49))",
+                          cursor: !editable || cmd.busy ? "default" : "pointer",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {tr("settings.connectors.allAccounts")}
+                      </button>
+                      {conn.accounts.map((acct) => {
+                        const selected =
+                          grant?.allowedAccounts === undefined ||
+                          grant.allowedAccounts.includes(acct.id);
+                        return (
+                          <button
+                            key={acct.id}
+                            type="button"
+                            disabled={!editable || cmd.busy}
+                            data-bot-connector-account={`${conn.id}:${acct.id}`}
+                            aria-pressed={selected}
+                            onClick={() =>
+                              toggleAllowedAccount(
+                                conn.id,
+                                conn.accounts.map((a) => a.id),
+                                acct.id,
+                              )
+                            }
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 4,
+                              height: 24,
+                              maxWidth: 168,
+                              padding: "0 9px",
+                              borderRadius: 999,
+                              fontSize: 12,
+                              fontWeight: selected ? 600 : 500,
+                              border: selected
+                                ? "1px solid transparent"
+                                : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
+                              backgroundColor: selected
+                                ? "var(--surface-row-selected, var(--goat2-surface-muted, #E0E4EB))"
+                                : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
+                              color: selected
+                                ? "var(--fg-primary, var(--goat2-ink, #15171B))"
+                                : "var(--fg-muted, var(--goat2-muted, #363E49))",
+                              cursor: !editable || cmd.busy ? "default" : "pointer",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              flexShrink: 0,
+                            }}
+                          >
+                            {selected ? (
+                              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+                                <path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                              </svg>
+                            ) : null}
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{acct.label}</span>
+                          </button>
+                        );
+                      })}
+                      {grant?.allowedAccounts?.length === 0 ? (
+                        <span data-bot-connector-no-accounts={conn.id} style={text(12, MUTED)}>
+                          {tr("settings.connectors.noAccountsAllowed")}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : null}
       {KINDS.map((kind) => {

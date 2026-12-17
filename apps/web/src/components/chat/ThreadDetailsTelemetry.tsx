@@ -129,15 +129,15 @@ function toneTextClass(tone: LoadTone): string {
 }
 
 function toneRingClass(tone: LoadTone): string {
-  if (tone === "critical") return "text-destructive animate-pulse motion-reduce:animate-none";
+  if (tone === "critical") return "text-destructive";
   if (tone === "elevated") return "text-warning";
-  return "text-foreground/75";
+  return "text-(--fg-muted)";
 }
 
 function toneBarClass(tone: LoadTone): string {
   if (tone === "critical") return "bg-destructive";
   if (tone === "elevated") return "bg-warning";
-  return "bg-foreground/70";
+  return "bg-(--fg-muted)";
 }
 
 function worstStrainedMetric(metrics: readonly HostLoadMetric[]): HostLoadMetric | null {
@@ -154,7 +154,7 @@ function worstStrainedMetric(metrics: readonly HostLoadMetric[]): HostLoadMetric
 }
 
 function MicroRing({ percent, tone, size = 14 }: { readonly percent: number; readonly tone: LoadTone; readonly size?: number }) {
-  const strokeWidth = 2.1;
+  const strokeWidth = 1.5;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const clamped = clampPercent(percent);
@@ -279,7 +279,7 @@ export function QuotaTelemetryCapsule({
             to="/usage"
             data-telemetry-quota=""
             aria-label={`${gt("Usage limits")}${trimmedAccount ? ` (${trimmedAccount})` : ""}: ${summary}`}
-            className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-lg bg-(--surface-code-well) px-2 py-1 text-xs transition-[background-color,color] duration-90 ease-out hover:duration-0 hover:bg-(--surface-row-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         }
       >
@@ -295,7 +295,7 @@ export function QuotaTelemetryCapsule({
             <div className="shrink-0 font-medium text-muted-foreground text-xs">{gt("Usage limits")}</div>
             {trimmedAccount ? (
               <div
-                className="min-w-0 truncate text-right text-[11px] text-muted-foreground"
+                className="min-w-0 truncate text-right text-xs text-muted-foreground"
                 data-telemetry-quota-account=""
               >
                 {trimmedAccount}
@@ -332,7 +332,7 @@ export function QuotaTelemetryCapsule({
                 </div>
                 <BreakdownBar percent={pct} tone={windowTone} />
                 {resetLabel ? (
-                  <div className="mt-0.5 text-[11px] text-muted-foreground">{resetLabel}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">{resetLabel}</div>
                 ) : null}
               </div>
             );
@@ -362,7 +362,7 @@ export function MachineLoadCapsule({
             type="button"
             data-machine-load={nodeId ?? "local"}
             aria-label={`${t("thread.machineLoad.title")}: ${summary}`}
-            className="inline-flex min-w-0 max-w-full cursor-default items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex min-w-0 max-w-full cursor-default items-center gap-1.5 rounded-lg bg-(--surface-code-well) px-2 py-1 text-xs transition-[background-color,color] duration-90 ease-out hover:duration-0 hover:bg-(--surface-row-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         }
       >

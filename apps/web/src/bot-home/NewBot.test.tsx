@@ -107,6 +107,8 @@ function makeClient(commandImpl = vi.fn().mockResolvedValue({ ok: true, value: {
   return {
     client: {
       command: commandImpl,
+      watchSettings(cb: (value: unknown) => void) { cb({ defaultExecutionMachine: "last" }); return () => {}; },
+      watchFleet(cb: (value: unknown) => void) { cb({ snapshot: { machines: [] } }); return () => {}; },
       clientSettingsCommand: vi.fn().mockResolvedValue({ ok: true, value: {} }),
       getSnapshot: () => ({ state: { cards: {}, bots: {} }, connection: "open" }),
       subscribe: () => () => {},
@@ -139,6 +141,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  localStorage.removeItem("goat2:last-execution-machine:v1");
   cleanup?.();
   cleanup = null;
   setWebLocaleForTest(null);
@@ -464,4 +467,142 @@ describe("NewBotDialog one-step creation (S2e)", () => {
     expect(host.querySelector<HTMLElement>('[data-color="goat"]')?.getAttribute("aria-pressed")).toBe("false");
     expect(host.querySelector<SVGPathElement>('[data-part="body"]')?.getAttribute("fill")).toBe("#E9782F");
   });
+});
+
+it("blocks unresolved defaults, uses the remote catalog with no local providers, and remembers only a successful create", async () => {
+  const { client, command } = makeClient(vi.fn().mockResolvedValue({ ok: true, value: { botId: "bot-new", threadId: "pilot-chat" } }));
+  const studio = { nodeId: "studio", name: "Studio" };
+  const mini = { nodeId: "mini", name: "Mini" };
+  let settings!: (value: { defaultExecutionMachine: string }) => void;
+  const watchMachineProviders = vi.fn((machine, emit) => {
+    emit(multiProviderEntries().filter(e => e.instanceId === (machine.nodeId === studio.nodeId ? "codex" : "antigravity")));
+    return () => {};
+  });
+  Object.assign(client, {
+    watchSettings(cb: typeof settings) { settings = cb; return () => {}; },
+    watchFleet(cb: (value: unknown) => void) {
+      cb({ snapshot: { machines: [studio, mini].map(machine => ({ status: { machine, state: "online", path: "direct" } })) } });
+      return () => {};
+    },
+    watchHostCapability(_field: string, emit: (value: boolean) => void) { emit(true); return () => {}; },
+    watchMachineProviders,
+    onMachineProvidersRefused: () => () => {},
+    watchMachineProviderState: () => () => {},
+  });
+  const onCreated = vi.fn();
+  const { port } = makePort([]);
+  const key = "goat2:last-execution-machine:v1";
+  localStorage.removeItem(key);
+  const host = render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+    <ProvidersProvider port={port}><NewBotDialog onClose={vi.fn()} onCreated={onCreated}
+      initial={{ name: "Pilot", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } }} /></ProvidersProvider>
+  </HostProvider>);
+  const create = () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click();
+  await act(async () => create());
+  expect(command).not.toHaveBeenCalled();
+  await act(async () => settings({ defaultExecutionMachine: "removed" }));
+  expect(host.textContent).toContain("removed is no longer in your fleet.");
+  await act(async () => create());
+  expect(command).not.toHaveBeenCalled();
+  await act(async () => settings({ defaultExecutionMachine: "studio" }));
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="Runs on"]')!;
+  expect(select.value).toBe("studio");
+  expect(watchMachineProviders).toHaveBeenCalledWith(studio, expect.any(Function));
+  await act(async () => { select.value = "mini"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(host.textContent).toContain("Gemini 3.5 Pro");
+  command.mockResolvedValueOnce({ ok: false, error: { message: "Refused" } });
+  await act(async () => create());
+  expect(localStorage.getItem(key)).toBeNull();
+  await act(async () => create());
+  expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ type: "create_bot", name: "Pilot", machine: mini,
+    modelSelection: expect.objectContaining({ instanceId: "antigravity", model: "gemini-3.5-pro" }) }));
+  expect(onCreated).toHaveBeenCalledWith("bot-new", mini, "pilot-chat");
+  expect(localStorage.getItem(key)).toBe("mini");
+  localStorage.removeItem(key);
+});
+
+function destinationDialog() {
+  const { client, command } = makeClient();
+  const studio = { nodeId: "studio", name: "Studio" };
+  const catalog = multiProviderEntries().filter(e => e.instanceId === "codex")
+    .map(entry => ({ ...entry, probe: { ...entry.probe, models: [...entry.probe.models].reverse() } }));
+  let setting = "studio";
+  let online = true;
+  let publish!: (entries: ServerProviderEntry[]) => void;
+  Object.assign(client, {
+    clientSettingsCommand: vi.fn().mockResolvedValue({ ok: true, value: {
+      defaultModelSelection: { instanceId: "codex", model: "gpt-6.1-terra" },
+    } }),
+    watchSettings(emit: (value: unknown) => void) { emit({ defaultExecutionMachine: setting }); return () => {}; },
+    watchFleet(emit: (value: unknown) => void) {
+      emit({ snapshot: { machines: [{ status: { machine: studio, state: online ? "online" : "offline", path: "direct" } }] } });
+      return () => {};
+    },
+    watchHostCapability(_field: string, emit: (value: boolean) => void) { emit(true); return () => {}; },
+    watchMachineProviders(_machine: unknown, emit: typeof publish) { publish = emit; emit(catalog); return () => {}; },
+    onMachineProvidersRefused: () => () => {},
+    watchMachineProviderState: () => () => {},
+  });
+  const { port } = makePort(catalog);
+  const show = () => render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+    <ProvidersProvider port={port}><NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} /></ProvidersProvider>
+  </HostProvider>);
+  const host = show();
+  act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, "Pilot"));
+  return { host, command, catalog, client, update: (entries: ServerProviderEntry[]) => act(() => publish(entries)),
+    reopen(next: string, available: boolean) {
+      cleanup?.();
+      setting = next;
+      online = available;
+      return show();
+    },
+  };
+}
+
+it("uses the remote catalog default even when the connected client's saved model is also listed", async () => {
+  const { host, command, client } = destinationDialog();
+  expect(client.clientSettingsCommand).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click());
+  expect(command).toHaveBeenCalledWith(expect.objectContaining({
+    machine: expect.objectContaining({ nodeId: "studio" }),
+    modelSelection: expect.objectContaining({ model: "gpt-6.1-sol" }),
+  }));
+});
+
+it("keeps a picked remote model when the catalog drops it and refuses to substitute another model", async () => {
+  const { host, command, catalog, update } = destinationDialog();
+  await act(async () => {});
+  openMoreOptions(host);
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click());
+  const row = [...document.querySelectorAll<HTMLButtonElement>("[data-model-row]")].find(item => item.textContent?.includes("GPT-6 Luna"));
+  act(() => row!.click());
+  update(catalog.map(entry => ({ ...entry, probe: { ...entry.probe, models: entry.probe.models.filter(m => m.slug !== "gpt-6-luna") } })));
+  await act(async () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click());
+  expect(command).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("gpt-6-luna");
+});
+
+it.each(["local", "remote", "offline"])("restores and revalidates an explicit %s destination after Media Studio", async kind => {
+  const api = await import("../media-gen/api.ts");
+  vi.spyOn(api, "isMediaGenApiAvailable").mockReturnValue(true);
+  vi.spyOn(api, "fetchMediaCapabilities").mockResolvedValue({ models: [] });
+  const { host, reopen } = destinationDialog();
+  const pick = (value: string) => act(() => {
+    const select = host.querySelector("select")!;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  pick("this-machine");
+  if (kind !== "local") pick("studio");
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-face-tab="generate"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-face-ai-open-settings]")!.click());
+  const restored = reopen(kind === "local" ? "studio" : "last", kind !== "offline");
+  await act(async () => {});
+  expect(restored.querySelector<HTMLInputElement>('input[aria-label="Name"]')?.value).toBe("Pilot");
+  if (kind === "offline") {
+    expect(restored.textContent).toContain("Studio is offline.");
+    expect(restored.querySelector('[aria-label="Create bot"]')?.getAttribute("aria-disabled")).toBe("true");
+  } else {
+    expect(restored.querySelector("select")?.value).toBe(kind === "local" ? "this-machine" : "studio");
+  }
 });

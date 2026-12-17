@@ -416,6 +416,22 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<BotChatTab>>")]
     pub chat_tabs: Vec<BotChatTab>,
+    /// The machine this bot starts its work on (#6216 Level 1): a machine node id, named in the
+    /// bot's session brief with the tool fields that target it. Absent (the default, and in every
+    /// profile written before it) = the bot's existing behavior. A stored id this build cannot
+    /// use reads as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::execution_machine::work_machine::serialize",
+        deserialize_with = "crate::execution_machine::work_machine::deserialize_lenient"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub default_work_machine_id: Option<String>,
 }
 
 /// [BotProfile::chat_tabs]: one more chat of a bot. Closing keeps the thread (`closedAt` set);
@@ -702,6 +718,7 @@ mod tests {
         assert!(reencoded.get("excludeSharedMemory").is_none());
 
         let isolated = BotProfile {
+            default_work_machine_id: None,
             runtime_mode: None,
             bot_id: BotId::new("bot-iso"),
             name: "Isolated".into(),

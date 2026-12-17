@@ -1,8 +1,8 @@
 // Host-owned cross-surface notification settings and mobile client presence over the GOAT 2 phone socket: the
 // session's goat2.notifications.* methods. The method names, result shapes and presence frame are
-// @goat2/client/notifications. Paired phones may read `subscribe_settings` and write ONLY
-// `{ notifications, goatBotAlerts }` via `update_settings` when holding `settings:write`
-// (crates/goat2-host-ws/src/ws/phone.rs).
+// @goat2/client/notifications. Only fields allowed by the paired host's phone policy are forwarded
+// (crates/goat2-host-ws/src/ws/phone_policy.rs).
+import { encodeDefaultExecutionMachine, parseDefaultExecutionMachine } from "@goat2/client";
 import {
   DEFAULT_HOST_NOTIFICATION_SETTINGS,
   GOAT2_NOTIFICATIONS_METHODS,
@@ -15,6 +15,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import type { HostFrame } from "./frames.ts";
 import type { Goat2Wire } from "./threadRegistry.ts";
 
 const presenceSeqByWire = new WeakMap<object, number>();
@@ -23,6 +24,19 @@ function nextPresenceSeq(wire: object): number {
   const next = (presenceSeqByWire.get(wire) ?? 0) + 1;
   presenceSeqByWire.set(wire, next);
   return next;
+}
+
+/** Both live routing and command readback must distinguish an old host from a failed read. */
+export function executionSettingsFromFrame(frame: Extract<HostFrame, { type: "settings" }>, canWrite: boolean) {
+  const issue = frame.settingsReadIssue;
+  if (issue != null && issue.kind !== "mcp_servers") {
+    return { canWrite: false, executionMachineReadFailed: true as const };
+  }
+  const value = frame.settings.defaultExecutionMachine;
+  return {
+    canWrite: canWrite && issue == null,
+    ...(value !== undefined ? { defaultExecutionMachine: value } : {}),
+  };
 }
 
 export function readGoat2NotificationSettings(
@@ -59,7 +73,7 @@ export function readGoat2NotificationSettings(
       notifications: frame.settings.notifications ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,
       goatBotAlerts: frame.settings.goatBotAlerts,
       promptSuggestions: frame.settings.promptSuggestions ?? true,
-      canWrite,
+      ...executionSettingsFromFrame(frame, canWrite),
     };
     return result;
   }).pipe(
@@ -84,7 +98,8 @@ export function updateGoat2NotificationSettings(
     if (
       patch.notifications === undefined &&
       patch.goatBotAlerts === undefined &&
-      patch.promptSuggestions === undefined
+      patch.promptSuggestions === undefined &&
+      patch.defaultExecutionMachine === undefined
     ) {
       const result: Goat2NotificationSettingsUpdateResult = {
         ok: false,
@@ -92,12 +107,36 @@ export function updateGoat2NotificationSettings(
       };
       return result;
     }
+    const choice = patch.defaultExecutionMachine === undefined
+      ? undefined
+      : parseDefaultExecutionMachine(patch.defaultExecutionMachine);
+    if (choice === null) {
+      return { ok: false as const, message: "Choose a valid default machine." };
+    }
     yield* wire.command({
       type: "update_settings",
       ...(patch.notifications !== undefined ? { notifications: patch.notifications } : {}),
       ...(patch.goatBotAlerts !== undefined ? { goatBotAlerts: patch.goatBotAlerts } : {}),
       ...(patch.promptSuggestions !== undefined ? { promptSuggestions: patch.promptSuggestions } : {}),
+      ...(choice !== undefined
+        ? { defaultExecutionMachine: encodeDefaultExecutionMachine(choice) }
+        : {}),
     });
+    if (patch.defaultExecutionMachine !== undefined) {
+      // An older destination can acknowledge the patch while dropping the key.
+      const saved = yield* readGoat2NotificationSettings(wire);
+      if (!saved.ok) return saved;
+      if (saved.executionMachineReadFailed) {
+        return { ok: false as const, message: "The computer could not read its settings." };
+      }
+      if (saved.defaultExecutionMachine === undefined) {
+        return { ok: false as const, message: "Update this computer to choose a default machine." };
+      }
+      if (saved.defaultExecutionMachine !== patch.defaultExecutionMachine) {
+        return { ok: false as const, message: "The computer did not save the default machine." };
+      }
+      return saved;
+    }
     const result: Goat2NotificationSettingsUpdateResult = {
       ok: true,
       notifications: patch.notifications ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,

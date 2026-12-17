@@ -19,8 +19,30 @@ export function SheetCloseButton(props: SheetCloseButtonProps) {
 
 export function SheetHeader(props: SheetHeaderProps) {
   const confirmation = props.confirm;
+  const dismissButton = props.onCancel ? (
+    <SheetCloseButton
+      onCancel={props.onCancel}
+      accessibilityLabel={props.accessibilityLabel}
+      disabled={props.dismissDisabled}
+    />
+  ) : props.onClose ? (
+    <SheetCloseButton
+      onClose={props.onClose}
+      accessibilityLabel={props.accessibilityLabel}
+      disabled={props.dismissDisabled}
+    />
+  ) : null;
+  const backButton = props.onBack ? (
+    <IconButton
+      icon="arrow.left"
+      accessibilityLabel={props.backAccessibilityLabel ?? props.backLabel ?? "Back"}
+      tintColorClassName="accent-header-foreground"
+      onPress={props.onBack}
+    />
+  ) : null;
+  const trailingClose = backButton ? dismissButton : null;
   const trailing =
-    props.trailing || confirmation ? (
+    props.trailing || confirmation || trailingClose ? (
       <View className="flex-row items-center gap-2">
         {props.trailing}
         {confirmation ? (
@@ -32,23 +54,18 @@ export function SheetHeader(props: SheetHeaderProps) {
             onPress={confirmation.onPress}
           />
         ) : null}
+        {trailingClose}
       </View>
     ) : undefined;
 
   return (
     <AndroidScreenHeader
       embedded={props.presentation === "inline"}
-      title={props.title}
+      title={props.title || props.backLabel || ""}
       subtitle={props.subtitle}
-      leading={
-        <SheetCloseButton
-          {...(props.onCancel ? { onCancel: props.onCancel } : { onClose: props.onClose })}
-          accessibilityLabel={props.accessibilityLabel}
-          disabled={props.dismissDisabled}
-        />
-      }
+      leading={backButton ?? dismissButton ?? undefined}
       trailing={trailing}
-      hideBottomBorder
+      hideBottomBorder={!props.showBottomBorder}
     />
   );
 }

@@ -260,12 +260,12 @@ export function ThreadDetailsPrRows(props: ThreadDetailsPrRowsProps) {
       >
         <PrStateGlyph state={row.state} />
         <span className="min-w-0 flex-1 truncate text-left">
-          <span className="font-mono text-xs text-muted-foreground">#{row.number}</span>
-          {row.title ? <span className="ml-1.5 text-foreground/85">{row.title}</span> : null}
+          <span className="font-mono text-xs tabular-nums text-(--fg-muted)">#{row.number}</span>
+          {row.title ? <span className="ml-1.5 text-(--fg-primary)">{row.title}</span> : null}
         </span>
         <span
           data-pr-state={row.state}
-          className="shrink-0 rounded-md border border-border/70 px-1.5 py-px text-[10px] font-medium text-muted-foreground"
+          className="shrink-0 rounded-md bg-(--surface-code-well) px-1.5 py-0.5 text-xs font-medium text-(--fg-muted)"
         >
           {stateBadgeLabel(row.state)}
         </span>

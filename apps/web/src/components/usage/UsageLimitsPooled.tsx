@@ -31,7 +31,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PaceIcon, ResetCredits, ZeroSpendCap, barColor } from "./UsageLimits";
 
 const ORIGIN_BADGE = {
-  pool: { label: "Shared pool", variant: "info" },
+  pool: { label: "Shared pool", variant: "secondary" },
   login: { label: "Direct login", variant: "secondary" },
   proxy: { label: "Proxy", variant: "outline" },
 } as const;
@@ -128,7 +128,7 @@ function StatusCell({ row, now }: { readonly row: LimitBoardRow; readonly now: n
   const badge = STATUS_BADGE[row.status];
   return (
     <div className="flex flex-col items-start gap-0.5">
-      <Badge variant={badge.variant}>{badge.label}</Badge>
+      <Badge variant={badge.variant} className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">{badge.label}</Badge>
       {row.status === "blocked" ? (
         <span className="text-muted-foreground tabular-nums">
           {row.releaseAt === null
@@ -250,10 +250,10 @@ function LimitGroup({
 }) {
   const origin = ORIGIN_BADGE[group.kind];
   return (
-    <div className="overflow-hidden rounded-xl border bg-card">
+    <div className="overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 pb-1">
-        <Badge variant={origin.variant}>{origin.label}</Badge>
-        <h3 className="text-sm font-medium text-foreground">{group.title}</h3>
+        <Badge variant={origin.variant} className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">{origin.label}</Badge>
+        <h3 className="text-sm font-semibold text-foreground">{group.title}</h3>
         {group.detail ? (
           <span className="text-xs text-muted-foreground">{group.detail}</span>
         ) : null}
@@ -296,7 +296,7 @@ function LimitSection({
   return (
     <section aria-label={`${label} limits`} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <ProviderInstanceIcon
             driverKind={section.driver}
             displayName={label}
@@ -306,7 +306,7 @@ function LimitSection({
           />
           {label}
         </h2>
-        <Badge variant={VERDICT_BADGE[section.verdict.tone]}>{section.verdict.text}</Badge>
+        <Badge variant={VERDICT_BADGE[section.verdict.tone]} className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">{section.verdict.text}</Badge>
       </div>
       {section.groups.map((group) => (
         <LimitGroup key={group.key} group={group} color={barColor(section.driver)} now={now} />
@@ -351,14 +351,14 @@ export function UsageLimitsPooled({
       {externalLinks.map((link) => (
         <section
           key={link.url}
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4"
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
             {link.url === CHATGPT_USAGE_URL ? (
               <OpenAI className="size-5 shrink-0" aria-hidden="true" />
             ) : null}
             <div className="min-w-0 space-y-1">
-              <h2 className="text-sm font-medium">{link.label}</h2>
+              <h2 className="text-sm font-semibold">{link.label}</h2>
               <p className="text-xs break-words text-muted-foreground">
                 {link.accounts.join(", ")}
               </p>

@@ -5138,6 +5138,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
     peer_a
         .host
         .command(ClientFrame::UpdateBot {
+            default_work_machine_id: None,
             runtime_mode: None,
             machine: None,
             capabilities: Some(Caps::INCOGNITO_CAPABILITIES),

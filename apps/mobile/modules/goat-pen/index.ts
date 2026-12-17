@@ -1,4 +1,5 @@
 import { requireNativeModule, requireOptionalNativeModule } from "expo";
+import { MAX_ACTIVE_SOCKETS, isMachineSocketCapEnforced } from "./socketCap";
 
 export type SocketPurpose = "machine" | "pairing";
 
@@ -539,7 +540,7 @@ export function getPenErrorCloseCode(error: unknown): number | null {
 export const newIdentity = () => native.newIdentity();
 export function noisePubFromKey(noiseKey: string) { checkKey(noiseKey, 32); return native.noisePubFromKey(noiseKey); }
 export function signPubFromKey(noiseKey: string) { checkKey(noiseKey, 32); return native.signPubFromKey(noiseKey); }
-export const MAX_ACTIVE_SOCKETS = 2;
+export { MAX_ACTIVE_SOCKETS, isMachineSocketCapEnforced, setEnforceMachineSocketCap } from "./socketCap";
 export const MAX_PAIRING_SOCKETS = 1;
 export const MAX_QUEUED_CHARS = 8 * 1024 * 1024;
 export const BACKPRESSURE_CHUNK_BYTES = 64 * 1024;
@@ -700,15 +701,6 @@ export function pairRequest(id: string, method: "GET" | "POST", path: string, bo
   return native.pairRequest(id, method, path, body, timeoutMs);
 }
 export const closePairing = (id: string) => native.closePairing(id);
-let enforceMachineSocketCap = process.env.EXPO_PUBLIC_GOAT_MOBILE_HYBRID_SOCKET_CAP === "1";
-
-export function isMachineSocketCapEnforced(): boolean {
-  return enforceMachineSocketCap;
-}
-
-export function setEnforceMachineSocketCap(enabled: boolean): void {
-  enforceMachineSocketCap = enabled;
-}
 
 const MAX_HTTP_FETCH_BYTES = 256 * 1024 * 1024;
 const HTTP_HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -907,7 +899,7 @@ export function openSocket(options: SocketOptions) {
   const cap = purpose === "pairing" ? MAX_PAIRING_SOCKETS : MAX_ACTIVE_SOCKETS;
   // One racer may stand beside a full machine pool (cap + 1 in all); a pairing socket never races.
   const limit = racer && purpose === "machine" ? cap + 1 : cap;
-  const shouldEnforceLimit = purpose === "pairing" || enforceMachineSocketCap;
+  const shouldEnforceLimit = purpose === "pairing" || isMachineSocketCapEnforced();
   if (shouldEnforceLimit && activePool.size + inFlightPool.size >= limit) {
     throw new RangeError(
       purpose === "pairing"

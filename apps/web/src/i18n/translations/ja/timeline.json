@@ -43,6 +43,7 @@
   "timeline.toast.runCommandFailed": "コマンドを実行できませんでした",
   "timeline.undecodableOne": "このスレッドの 1 件の項目を表示できませんでした。",
   "timeline.undecodableOther": "このスレッドの {count} 件の項目を表示できませんでした。",
+  "timeline.workCommandDirectory": "{directory} で",
   "timeline.working": "作業中...",
   "timeline.workingFor": "{duration} 作業中"
 }

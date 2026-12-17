@@ -186,7 +186,7 @@ fn build_with_handoff_options_and_range(
         (!notes_text.is_empty()).then(|| section(SESSION_PREFIX_HEADINGS[1], &notes_text));
     let external_boundary =
         crate::bot::capabilities::is_external_boundary(host, &bot.session_thread_id);
-    let parts = Parts {
+    let mut parts = Parts {
         identity: identity_section(bot),
         standing: session_rules_for(external_boundary, bot.final_confirm),
         notes: notes_text,
@@ -203,6 +203,7 @@ fn build_with_handoff_options_and_range(
     let record = SessionRecord {
         engine_ref: None,
         identity: parts.identity.clone(),
+        default_work_machine_id: bot.default_work_machine_id.clone(),
         rules: Some(rules_fingerprint()),
         standing_notes: snap.standing,
         exclude_shared_memory: bot.exclude_shared_memory,
@@ -220,6 +221,16 @@ fn build_with_handoff_options_and_range(
         started_at: crate::util::now_rfc3339(),
         notes_section,
     };
+    // Add guidance only to the rendered session, after recording the stable identity.
+    if let Some(id) = bot
+        .default_work_machine_id
+        .as_deref()
+        .filter(|id| goat2_contracts::execution_machine::is_machine_node_id(id))
+    {
+        parts
+            .identity
+            .push_str(&default_work_machine_section(host, id));
+    }
     let (text, range) = frozen_prefix_with_message_range(&parts);
     (text, record, range)
 }

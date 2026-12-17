@@ -361,6 +361,7 @@ pub(super) async fn host_status(
                         remote_board: true,
                         // Settings > Bots & Channels for another machine (its bots and Slack channel).
                         remote_bots: true,
+                        execution_machine_defaults: true,
                         // Settings > Security & System > Secrets for another machine (its vault).
                         remote_secrets: true,
                         // R2 remote parity S4: Settings > Storage cleanup feed and Delete now for another machine.
@@ -411,6 +412,7 @@ pub(super) async fn host_status(
                         codex_hooks: host.codex_hooks_served(),
                         board_ws: host.board().is_some(),
                         board_ws_v2: host.board().is_some(),
+                        board_resolve: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.

@@ -362,7 +362,7 @@ it("isolates pinned cards per thread in previewSessionStackStore and restores pe
   };
 
   await act(async () => root.render(<PreviewSessionCards {...props} threadId="thread-a" cards={[cardA]} />));
-  expect(container.querySelector('[data-status-tone="waiting"]')?.className).toContain("bg-amber-500");
+  expect(container.querySelector('[data-status-tone="waiting"]')?.className).toContain("bg-warning");
   expect(container.querySelector('[data-handoff-reason]')?.textContent).toContain("Approve sign-in prompt in Notes");
   expect(container.querySelector('[data-card-app-icon="desktop"]')).not.toBeNull();
 
@@ -375,7 +375,15 @@ it("isolates pinned cards per thread in previewSessionStackStore and restores pe
   expect(container.querySelectorAll("article")).toHaveLength(1);
   expect(container.textContent).toContain("Calculator");
   expect(container.textContent).not.toContain("Notes");
-  expect(container.querySelector('[data-status-tone="working"]')?.className).toContain("bg-emerald-500");
+  const workingDot = container.querySelector<HTMLElement>('[data-status-tone="working"]');
+  expect(workingDot?.className).toContain("border-foreground");
+  expect(workingDot?.className).toContain("motion-safe:animate-status-pulse");
+  expect(workingDot?.className).not.toContain("bg-emerald-500");
+  expect(workingDot?.style.animationPlayState).toBe("var(--visible-animation-state, paused)");
+  const stopBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
+  expect(stopBtn?.className).toContain("hover:bg-destructive");
+  expect(stopBtn?.className).toContain("hover:text-primary-foreground");
+  expect(stopBtn?.className).not.toContain("hover:text-foreground");
 
   // Returning to thread-a after turn ends preserves cardA in dimmed stopped state.
   await act(async () => root.render(<PreviewSessionCards {...props} threadId="thread-a" cards={[]} />));

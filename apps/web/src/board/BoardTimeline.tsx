@@ -29,7 +29,7 @@ export function BoardTimeline({ view, channel = "all", members, frozenSeq, highl
   readonly nameOf: (author: BoardEvent["author"]) => AuthorDisplay | string;
 }) {
   const t = useWebT();
-  const aliases = new Map((members ?? view.members).map(member => [member.memberId, resolveMemberAlias(member)]));
+  const aliases = new Map([...view.formerMembers, ...(members ?? view.members)].map(member => [member.memberId, resolveMemberAlias(member)]));
   const events = channel === "all" ? view.events : view.events.filter(event => eventChannel(event) === channel);
   const archived = view.channels.some(row => row.name === channel && row.archived);
   const newSeq = firstNewSeq(events, frozenSeq);

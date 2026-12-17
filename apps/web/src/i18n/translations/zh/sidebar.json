@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "清除会话",
   "sidebar.menu.copyThreadLink": "线程链接",
   "sidebar.menu.more": "更多",
+  "sidebar.menu.move": "移动",
   "sidebar.menu.newChatOnBranch": "在 {branch} 上新聊天",
   "sidebar.move.dropTop": "拖放到此处移至顶层",
   "sidebar.move.failed": "无法移动线程",

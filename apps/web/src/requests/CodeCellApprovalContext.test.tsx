@@ -123,6 +123,9 @@ describe("CodeCellApprovalContext", () => {
     expect(highlighted).toHaveLength(1);
     expect(highlighted[0]!.getAttribute("data-script-line")).toBe("4");
     expect(highlighted[0]!.textContent).toContain("worktree.remove");
+    // Recessed Precision INV-02: no 2px left warning accent stripe; uses tonal container + top warning badge.
+    expect(highlighted[0]!.style.borderLeft).toBe("");
+    expect(dom.querySelector("[data-code-cell-warning-badge]")).not.toBeNull();
 
     // Collapse and re-expand without re-fetching.
     await act(async () => {

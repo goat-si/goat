@@ -10,11 +10,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use goat2_board::store::{BoardStore, PostOutcome, TombstoneOutcome};
 use goat2_contracts::{
-    BoardAckInput, BoardAckResult, BoardChannelInput, BoardChannelResult, BoardErrorCode, BoardId,
-    BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMembersInput,
-    BoardMembersResult, BoardPlanReadInput, BoardPlanReadResult, BoardPlanUpdateInput,
-    BoardPlanUpdateResult, BoardPostInput, BoardPostResult, BoardReadInput, BoardReadResult,
-    BoardSummary, BoardWaitInput, BoardWaitResult,
+    BoardAckInput, BoardAckResult, BoardChannelInput, BoardChannelResult, BoardDeliveryReceipt,
+    BoardErrorCode, BoardId, BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult,
+    BoardMembersInput, BoardMembersResult, BoardPlanReadInput, BoardPlanReadResult,
+    BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput, BoardPostResult, BoardReadInput,
+    BoardReadResult, BoardSummary, BoardWaitInput, BoardWaitResult,
 };
 
 use super::{BoardAttachments, BoardCaller, BoardService, BoardServiceError, BoardServiceResult};
@@ -23,6 +23,10 @@ use super::{BoardAttachments, BoardCaller, BoardService, BoardServiceError, Boar
 /// recovered from the store's pending lists, so implementations need not retry inline.
 pub trait BoardEffects: Send + Sync + 'static {
     fn channels_changed(&self, _board_id: &BoardId) {}
+    /// An acknowledgement committed (a member's read or resolved receipt, or the person's resolve):
+    /// live views push it as a `receipt` update. Best effort; a reload reads it back
+    /// (`BoardReadResult::resolved_receipts`).
+    fn receipt_committed(&self, _board_id: &BoardId, _receipt: &BoardDeliveryReceipt) {}
     /// A new (not replayed) post committed: hand `outcome.deliveries` to the recipients' mailboxes, wake
     /// `outcome.woken` threads and, when `outcome.wake_owner`, the owner.
     fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome);
@@ -174,7 +178,13 @@ impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
         input: BoardAckInput,
     ) -> BoardServiceResult<BoardAckResult> {
         let caller = caller.clone();
-        self.run(move |store| store.ack(&caller, &input)).await
+        let effects = self.effects.clone();
+        self.run(move |store| {
+            let result = store.ack(&caller, &input)?;
+            effects.receipt_committed(&input.board_id, &result.receipt);
+            Ok(result)
+        })
+        .await
     }
 
     async fn channel(

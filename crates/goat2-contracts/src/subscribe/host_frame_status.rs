@@ -60,6 +60,16 @@ macro_rules! host_frame_status {
                 seq: u64,
                 machines: Vec<crate::FleetMachineSummary>,
                 alert_count: u32,
+                /// The fleet's Home (Hub) machine node id once the control record has set Home
+                /// (`FleetSnapshot.home.nodeId`, #6216); absent when there is none. Null is invalid.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                home_node_id: Option<String>,
             },
             /// Incremental delta for a compact fleet summary subscription; never stored.
             FleetDelta {
@@ -82,6 +92,16 @@ macro_rules! host_frame_status {
                 #[ts(optional)]
                 #[schemars(with = "u32")]
                 alert_count: Option<u32>,
+                /// Home (Hub) changed (#6216): a node id when it is set or moved, null when it was
+                /// cleared; absent when it did not change.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nullable"
+                )]
+                #[ts(optional, as = "Option<Option<String>>")]
+                #[schemars(with = "Option<String>")]
+                home_node_id: Option<Option<String>>,
             },
             /// Every machine's provider limits for `subscribe_fleet_usage`, sent once on subscribe (lane
             /// goat2_p6_fleet_usage); never stored. Machines sorted by node id.
@@ -304,6 +324,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_bots: bool,
+                /// This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`
+                /// (#6216): `update_settings` and `update_bot` apply those fields. Clients show those
+                /// controls only for a host that says so; an older host ignores the fields.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                execution_machine_defaults: bool,
                 /// This host also routes `list_secrets`, `create_secret`, `rotate_secret` and `revoke_secret` with
                 /// `machine` to the named Pen peer (Settings > Security & System > Secrets for another machine).
                 /// Clients send `machine` only when this is true.
@@ -466,6 +492,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 board_ws_v2: bool,
+                /// The person may resolve a board's Needs-you item with `board_action` `ack`
+                /// (capability [crate::BOARD_RESOLVE_CAPABILITY]); a board read by the person carries
+                /// `resolvedReceipts`. Omitted when false, which is also what a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                board_resolve: bool,
                 /// This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
                 /// `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
                 /// its board here, and relays that peer's `board_update` frames with the same `machine`.

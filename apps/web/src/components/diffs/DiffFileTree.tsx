@@ -238,10 +238,10 @@ function DiffFileTreeContent({
   return (
     <div data-glass-layer className="flex min-h-0 flex-1 flex-col bg-background">
       <div
-        className="flex h-10 min-h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2 text-xs text-muted-foreground in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent"
+        className="flex h-10 min-h-10 shrink-0 items-center gap-1 border-b border-border bg-code px-2 text-[length:max(12px,0.75rem)] text-muted-foreground in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent in-data-[preview-panel-mode=inline]:bg-transparent"
         data-surface-subheader
       >
-        <span className="px-1 font-medium text-foreground">Files</span>
+        <span className="px-1 font-semibold text-foreground">Files</span>
         <span className="ml-auto tabular-nums">
           {normalizedQuery ? `${matchingFileCount} / ${entries.length}` : entries.length}
         </span>

@@ -14,6 +14,7 @@ import type {
   McpServerInput,
 } from "@goat2/contracts-rs";
 import { Fragment, useRef, useState } from "react";
+import { HintTooltip } from "./HintTooltip.tsx";
 import { useWebLocale, useWebT } from "./i18n/index.ts";
 import {
   SettingsPageContainer,
@@ -265,8 +266,18 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   const [editing, setEditing] = useState<{ readonly name?: string } | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [expandedServers, setExpandedServers] = useState<ReadonlySet<string>>(() => new Set());
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const toggleServerDetails = (name: string) => {
+    setExpandedServers((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
 
   const saveServer = async (name: string, input: McpServerInput): Promise<boolean> => {
     if (!isLive || pending) return false;
@@ -362,73 +373,53 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
             ).length;
             const secretSummary = formatSecretCount(server.transport, secretCount);
             const sdkBadges = supportedSdkBadges(server.transport, locale);
+            const isExpanded = expandedServers.has(name);
             return (
               <Fragment key={name}>
                 <SettingsRow
                   title={name}
                   description={
-                    <span className="block">
-                      <span>
-                        {server.transport === "stdio"
-                          ? t("settings.skillsMcp.dialog.transportStdio")
-                          : t("settings.skillsMcp.dialog.transportHttp")}{" "}
-                        {secretSummary ? `· ${secretSummary}` : ""}
-                      </span>
-                      <CardPreview text={server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)} />
-                      <span>
-                        {t("settings.skillsMcp.agentsSeeAs", {
-                          providerName: goatMcpProviderName(name),
-                        })}
-                      </span>
-                      <span
-                        data-mcp-sdk-badges={server.transport}
-                        aria-label={t("settings.skillsMcp.sdkSupportLabel")}
-                        className="mt-1.5 flex flex-wrap items-center gap-1"
-                      >
-                        <span className="sr-only">{t("settings.skillsMcp.sdkSupportLabel")}:</span>
-                        {sdkBadges.map((badge) => (
-                          <Badge key={badge.id} variant="outline" data-mcp-sdk-badge={badge.id}>
-                            {badge.label}
-                          </Badge>
-                        ))}
-                      </span>
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                      <span>{server.transport === "stdio" ? t("settings.skillsMcp.dialog.transportStdio") : t("settings.skillsMcp.dialog.transportHttp")}</span>
+                      {secretSummary ? <><span aria-hidden="true">·</span><span>{secretSummary}</span></> : null}
+                      <span aria-hidden="true">·</span>
+                      <span>{t("settings.skillsMcp.agentsSeeAs", { providerName: goatMcpProviderName(name) })}</span>
                     </span>
                   }
                   control={
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <Switch
                         aria-label={t("settings.skillsMcp.enableItemAria", { name })}
                         checked={server.enabled}
                         disabled={pending || readIssue}
-                        onCheckedChange={(enabled) =>
-                          void saveServer(name, toggleConfigToInput(server, Boolean(enabled)))
-                        }
+                        onCheckedChange={(enabled) => void saveServer(name, toggleConfigToInput(server, Boolean(enabled)))}
                       />
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={pending || readIssue}
-                        onClick={() => {
-                          setError(null);
-                          setEditing({ name });
-                        }}
-                      >
+                      <Button size="xs" variant="ghost" data-mcp-server-details-toggle={name} aria-expanded={isExpanded} onClick={() => toggleServerDetails(name)}>
+                        {isExpanded ? t("codexHooks.modal.hideDetails") : t("settings.machines.details")}
+                      </Button>
+                      <Button size="xs" variant="ghost" disabled={pending || readIssue} onClick={() => { setError(null); setEditing({ name }); }}>
                         {t("settings.skillsMcp.action.edit")}
                       </Button>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={pending || readIssue}
-                        onClick={() => {
-                          setError(null);
-                          setRemoving(name);
-                        }}
-                      >
+                      <Button size="xs" variant="ghost" disabled={pending || readIssue} onClick={() => { setError(null); setRemoving(name); }}>
                         {t("settings.skillsMcp.action.remove")}
                       </Button>
                     </div>
                   }
-                />
+                >
+                  {isExpanded ? (
+                    <div data-mcp-server-details={name} className="mt-2 mb-2 space-y-2 rounded-lg bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
+                      <div className="font-mono text-xs text-foreground">
+                        <CardPreview text={server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)} />
+                      </div>
+                      <div data-mcp-sdk-badges={server.transport} aria-label={t("settings.skillsMcp.sdkSupportLabel")} className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-medium text-muted-foreground">{t("settings.skillsMcp.sdkSupportLabel")}:</span>
+                        {sdkBadges.map((badge) => (
+                          <span key={badge.id} data-mcp-sdk-badge={badge.id} className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{badge.label}</span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </SettingsRow>
                 {server.transport === "stdio" ? (
                   <SettingsRow
                     title={t("settings.skillsMcp.lazyStartTitle")}
@@ -844,13 +835,16 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
           <SettingsRow
             title={t("settings.skillsMcp.skillsFolderTitle")}
             description={
-              <span>
-                {t("settings.skillsMcp.skillsFolderPrefix")} <code>$goat:&lt;folder-name&gt;</code>.
-                <br />
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span>
+                  {t("settings.skillsMcp.skillsFolderPrefix")} <code>$goat:&lt;folder-name&gt;</code>.
+                </span>
                 {folder ? (
-                  <code>{folder}</code>
+                  <HintTooltip label={folder}>
+                    <code className="block min-w-0 truncate font-mono text-xs text-muted-foreground">{folder}</code>
+                  </HintTooltip>
                 ) : (
-                  t("settings.skillsMcp.skillsFolderRescanHint")
+                  <span>{t("settings.skillsMcp.skillsFolderRescanHint")}</span>
                 )}
               </span>
             }
@@ -891,7 +885,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
                   />
                   <Button
                     size="xs"
-                    variant="outline"
+                    variant="ghost"
                     disabled={busy}
                     onClick={() => setRemoving(skill)}
                   >

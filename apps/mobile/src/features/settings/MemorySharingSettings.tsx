@@ -44,7 +44,7 @@ const Action = (props: {
   onPress: () => void;
   disabled?: boolean;
   tone?: "danger";
-}) => <SettingsActionRow icon="brain" {...props} />;
+}) => <SettingsActionRow {...props} />;
 const decodeHubAddress = Schema.decodeUnknownSync(MemoryHubEndpoint);
 const loopbackAddress = (value: string) => {
   try {

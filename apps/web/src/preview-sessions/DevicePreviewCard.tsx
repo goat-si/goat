@@ -122,7 +122,7 @@ export function DeviceSessionInfoButton({
                   data-card-session-info="device"
                   aria-label={accessibleLabel}
                   onClick={(event) => event.stopPropagation()}
-                  className="pointer-events-auto absolute top-2 left-2 flex size-6 shrink-0 items-center justify-center rounded-full bg-black/70 text-white/95 shadow-sm ring-1 ring-inset ring-white/15 backdrop-blur-md transition-colors outline-none hover:bg-black/85 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                  className="pointer-events-auto absolute top-2 left-2 flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-popover text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 outline-none hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 />
               }
             />
@@ -133,7 +133,7 @@ export function DeviceSessionInfoButton({
             <span
               aria-hidden="true"
               data-browser-engine-remote-dot=""
-              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-sky-400 ring-1 ring-black/70"
+              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-foreground ring-1 ring-popover"
             />
           ) : null}
         </TooltipTrigger>

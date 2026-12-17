@@ -146,7 +146,7 @@ describe("AttentionStrip hold note", () => {
   it("shows one line while held and Resume releases it", async () => {
     const { store, stop } = await loadedStore("open");
     const onResume = vi.fn();
-    const props = { items: [], store, nameOf: () => "", onJump: vi.fn(), onSteer: vi.fn(), onResume };
+    const props = { items: [], store, nameOf: () => "", presenceOf: () => "unknown" as const, onJump: vi.fn(), onSteer: vi.fn(), onResume, canResolve: true, resolve: { pending: new Set<string>(), error: null }, onResolve: vi.fn() };
     const { host, root } = render(createElement(AttentionStrip, { ...props, held: true }));
     expect(host.querySelector("[data-board-held-note]")?.textContent).toContain("Sending is on hold. Your draft is saved.");
     act(() => (host.querySelector("[data-board-held-note] button") as HTMLButtonElement).click());
@@ -154,6 +154,32 @@ describe("AttentionStrip hold note", () => {
     act(() => root.render(createElement(AttentionStrip, { ...props, held: false })));
     expect(host.querySelector("[data-board-held-note]")).toBeNull();
     expect(host.querySelector("[data-board-calm]")).not.toBeNull();
+    stop();
+  });
+
+  it("offers Resolve on every item, Quick steer only to members still on the board, and Clear all for stale items", async () => {
+    const { store, stop } = await loadedStore("open");
+    const item = (seq: number, memberId: string, stale: boolean) => ({
+      rootEventId: "e" + seq, reason: "blocked" as const, count: 1, eventIds: ["e" + seq], staleEventIds: stale ? ["e" + seq] : [], stale, held: false,
+      event: { boardId, epoch: "ep", seq, eventId: "e" + seq, author: { kind: "member" as const, memberId }, kind: "blocked" as const, text: "need a key", to: [], rootEventId: "e" + seq, hop: 0, membershipGeneration: 1, urgent: false, attachmentIds: [], provenance: { kind: "trusted" as const }, createdAt: "2026-01-01T00:00:00Z" },
+    });
+    const onResolve = vi.fn();
+    const live = item(3, "live", false), gone = item(2, "gone", true);
+    const { host } = render(createElement(AttentionStrip, {
+      items: [live, gone], held: false, store, nameOf: (author: { kind: string; memberId?: string }) => author.memberId === "gone" ? "Release lane" : "Docs lane",
+      presenceOf: (author: { kind: string; memberId?: string }) => (author.memberId === "gone" ? "departed" : "active"),
+      onJump: vi.fn(), onSteer: vi.fn(), onResume: vi.fn(), canResolve: true, resolve: { pending: new Set<string>(), error: null }, onResolve,
+    }));
+    expect(host.querySelector("[data-board-steer-open=live]")).not.toBeNull();
+    expect(host.querySelector(".board-section__pill")?.textContent).toBe("1");
+    act(() => (host.querySelector("[data-board-attention-stale-toggle]") as HTMLButtonElement).click());
+    expect(host.querySelector("[data-board-steer-open=gone]")).toBeNull();
+    expect(host.querySelector("[data-board-attention-stale=departed]")?.textContent).toBe("Left the board");
+    expect(host.textContent).toContain("Release lane");
+    act(() => (host.querySelector("[data-board-resolve=e3]") as HTMLButtonElement).click());
+    expect(onResolve).toHaveBeenLastCalledWith([live], "all");
+    act(() => (host.querySelector("[data-board-clear-stale]") as HTMLButtonElement).click());
+    expect(onResolve).toHaveBeenLastCalledWith([gone], "stale");
     stop();
   });
 });

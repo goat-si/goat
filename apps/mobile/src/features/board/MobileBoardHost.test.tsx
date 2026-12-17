@@ -55,7 +55,8 @@ describe("MobileBoardHost", () => {
     const view = mount();
     expect(view.probe()).toBe("none");
     expect(openBoard(key)).toBe(false);
-    mock.state = { status: "ready", patch: { summary: { attentionCount: 2, activeCount: 3, readOnly: false, tombstoned: false }, members: [] } };
+    const ask = (n: number) => ({ rootEventId: "r" + n, highest: "ask", firstSeq: n, latestSeq: n, entries: [{ eventId: "e" + n, seq: n, kind: "ask", author: { type: "member", memberId: "m" } }] });
+    mock.state = { status: "ready", patch: { summary: { attentionCount: 2, activeCount: 3, readOnly: false, tombstoned: false }, members: [{ memberId: "m", threadKey: "t", active: true }], events: [], attention: [ask(1), ask(2)] } };
     view.render();
     expect(view.probe()).toBe("2/3");
     // No strip: until something opens the Board the host renders nothing at all.
@@ -68,7 +69,7 @@ describe("MobileBoardHost", () => {
     view.render();
     expect(view.container.querySelector("section progress")).not.toBeNull();
     expect(view.probe()).toBe("none");
-    mock.state = { status: "ready", patch: { summary: { attentionCount: 0, activeCount: 1, readOnly: false, tombstoned: false }, members: [] } };
+    mock.state = { status: "ready", patch: { summary: { attentionCount: 0, activeCount: 1, readOnly: false, tombstoned: false }, members: [], events: [], attention: [] } };
     view.render();
     expect(view.container.querySelector("section")?.textContent).toContain("split");
     // A board that is gone closes the sheet.
@@ -96,7 +97,7 @@ describe("MobileBoardHost", () => {
 });
 
 it("clears a channel filter before sending an outcome jump to the timeline", () => {
-  mock.state = { status: "ready", patch: { summary: { epoch: "e" }, members: [], events: [{ seq: 2, channel: "release" }] } };
+  mock.state = { status: "ready", patch: { summary: { epoch: "e" }, members: [], events: [{ seq: 2, channel: "release" }], attention: [] } };
   const view = mount();
   act(() => void openBoard(key));
   const actions = view.container.querySelectorAll("button");

@@ -3,7 +3,7 @@
 @import "./appearance/liquidGlass.css";
 
 @font-face {
-  font-family: "Pretendard";
+  font-family: "GOAT Brand Pretendard";
   src: url("./assets/fonts/Pretendard-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
@@ -14,9 +14,6 @@
 @custom-variant light (&:not(.dark, .dark *));
 /* Window Controls Overlay: active when Electron exposes native titlebar control geometry. */
 @custom-variant wco (&:is(.wco, .wco *));
-/* Beta "New design" (Settings -> Beta) sets data-redesign on <html>. The variant adds no
-   specificity, so it loses to dark:, hover: and other variants on the same property. */
-@custom-variant redesign (&:where([data-redesign] *));
 
 /* Secondary hovering pointers reveal sidebar actions on touch-primary devices. */
 @custom-variant any-hover {
@@ -176,8 +173,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
    default stacks are mirrored in `appearanceFonts.ts`. */
 @theme {
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
-  --font-brand: "Pretendard", sans-serif;
+    -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo",
+    "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
+  --font-brand: "GOAT Brand Pretendard", "Pretendard", sans-serif;
   --font-mono:
     ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   /* Named stacking layers (z-drawer, z-modal, ...); see the layer order note on --z-sheet. */
@@ -203,27 +201,27 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
 
 @theme inline {
   --z-index-sheet: var(--z-sheet);
-  /* Two steps below Tailwind's text-xs (12px) for dense UI: metadata rows,
-     badges, counters, keyboard hints and diagnostics tables. 2xs is 11px,
-     3xs is 10px. Provider icon overlays use 4xs (8px) and 5xs (7px) to fit
-     their smaller badges. Registered with tailwind-merge in
-     lib/utils.ts so cn() treats them as font sizes, not colours. */
-  --text-2xs: 0.6875rem;
-  --text-2xs--line-height: calc(1 / 0.6875);
-  --text-3xs: 0.625rem;
-  --text-3xs--line-height: calc(0.875 / 0.625);
+  /* Recessed Precision 12px hard reading floor (INV-07): clamp reading tokens with max(12px, ...)
+     so 12px/14px/16px root font sizes never render sub-12px copy. 4xs/5xs remain strictly for
+     non-reading 12px icon-corner indicator badges. Registered with tailwind-merge in lib/utils.ts. */
+  --text-sm: max(12px, 0.875rem);
+  --text-xs: max(12px, 0.75rem);
+  --text-2xs: max(12px, 0.75rem);
+  --text-2xs--line-height: calc(1 / 0.75);
+  --text-3xs: max(12px, 0.75rem);
+  --text-3xs--line-height: calc(1 / 0.75);
   --text-4xs: 0.5rem;
   --text-4xs--line-height: 1;
   --text-5xs: 0.4375rem;
   --text-5xs--line-height: 1;
   /* Work-log rows (tool calls, their group summaries, thinking and reasoning): a
      half step under text-sm so the activity stays quieter than the conversation. */
-  --text-work-log: 0.78125rem;
+  --text-work-log: max(12px, 0.78125rem);
   --text-work-log--line-height: 1.625;
   /* Composer footer labels. A container scales them with
      --composer-control-text-scale (the expanded footer uses 0.8). */
-  --text-composer-control: calc(var(--text-base) * var(--composer-control-text-scale, 1));
-  --text-composer-control-sm: calc(var(--text-sm) * var(--composer-control-text-scale, 1));
+  --text-composer-control: max(12px, calc(var(--text-base) * var(--composer-control-text-scale, 1)));
+  --text-composer-control-sm: max(12px, calc(var(--text-sm) * var(--composer-control-text-scale, 1)));
   /* Motion. drawer is the decelerating curve for surfaces that slide or pop in
      (composer context, pills). */
   --inset-shadow-control-highlight: 0 1px rgb(255 255 255 / 16%);
@@ -456,26 +454,23 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
   }
 }
 
+/* Opaque-default overlay utilities (INV-06): Liquid Glass translucency & backdrop blur activate
+   strictly via explicit opt-in rules in unscoped popup/popupPolish.css and appearance/liquidGlass.css. */
 @utility surface-glass {
-  background: color-mix(in srgb, var(--background) var(--glass-surface-opacity), transparent);
-  -webkit-backdrop-filter: blur(var(--glass-surface-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-surface-blur)) saturate(var(--glass-saturation));
-
-  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--background) !important;
-  }
+  background: var(--surface-well, var(--background));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 @utility alert-glass {
   --alert-glass-tint: transparent;
-  background:
-    linear-gradient(
-      color-mix(in srgb, var(--alert-glass-tint) 4%, transparent),
-      color-mix(in srgb, var(--alert-glass-tint) 4%, transparent)
-    ),
-    color-mix(in srgb, var(--background) var(--glass-surface-opacity), transparent) !important;
-  -webkit-backdrop-filter: blur(var(--glass-surface-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-surface-blur)) saturate(var(--glass-saturation));
+  background: color-mix(
+    in srgb,
+    var(--alert-glass-tint) 4%,
+    var(--surface-popover, var(--background))
+  );
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 
   &[data-variant="error"] {
     --alert-glass-tint: var(--destructive);
@@ -491,10 +486,6 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
 
   &[data-variant="warning"] {
     --alert-glass-tint: var(--warning);
-  }
-
-  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--background) !important;
   }
 }
 
@@ -518,47 +509,36 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
 }
 
 @utility dialog-glass {
-  background: color-mix(in srgb, var(--background) var(--glass-surface-opacity), transparent);
-  -webkit-backdrop-filter: blur(var(--glass-surface-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-surface-blur)) saturate(var(--glass-saturation));
-  border-color: color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
+  background: var(--surface-popover, var(--popover));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: var(--border-subtle, color-mix(in srgb, var(--contrast-foreground) 10%, transparent));
   box-shadow: 0 24px 64px -24px rgb(0 0 0 / 65%);
 
   @variant dark {
-    border-color: color-mix(in srgb, var(--color-white) 8%, transparent);
+    border-color: var(--border-subtle, color-mix(in srgb, var(--color-white) 8%, transparent));
     box-shadow:
       inset 0 1px rgb(255 255 255 / 4%),
       0 24px 72px -20px rgb(0 0 0 / 90%);
   }
-
-  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--popover) !important;
-  }
 }
 
 @utility dialog-backdrop {
-  background: color-mix(in srgb, var(--background) 60%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: rgb(21 23 27 / 24%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 
   @variant dark {
-    background: color-mix(in srgb, var(--background) 64%, transparent);
+    background: rgb(0 0 0 / 52%);
   }
 }
 
 @utility dropdown-glass {
-  background: color-mix(
-    in srgb,
-    var(--popover) 18%,
-    color-mix(in srgb, var(--popover) var(--glass-surface-opacity), transparent)
-  );
-  -webkit-backdrop-filter: blur(var(--glass-surface-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-surface-blur)) saturate(var(--glass-saturation));
-  border: 1px solid color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
-
-  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--popover) !important;
-  }
+  background: var(--surface-popover, var(--popover));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: var(--hairline-width, 1px) solid
+    var(--border-subtle, color-mix(in srgb, var(--contrast-foreground) 10%, transparent));
 }
 
 @utility topbar-scroll-fade {
@@ -707,37 +687,6 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
       color-mix(in srgb, var(--stage-fade) 96%, transparent) 85%,
       var(--stage-fade) 93%
     );
-  }
-}
-
-@keyframes live-tool-shine {
-  0% {
-    background-position:
-      -4.5rem 0,
-      0 0;
-  }
-  /* One sweep, then the highlight rests off the edge: a 4s cadence like Codex. */
-  55%,
-  100% {
-    background-position:
-      calc(100% + 4.5rem) 0,
-      0 0;
-  }
-}
-
-@utility live-tool-shine {
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    color: transparent;
-    background-image:
-      linear-gradient(to right, transparent, var(--contrast-foreground), transparent),
-      linear-gradient(var(--contrast-secondary-label), var(--contrast-secondary-label));
-    background-size:
-      4.5rem 100%,
-      100% 100%;
-    background-repeat: no-repeat;
-    background-clip: text;
-    animation: live-tool-shine 4s steps(30) infinite;
-    animation-play-state: var(--visible-animation-state, paused);
   }
 }
 
@@ -1212,9 +1161,7 @@ html[data-glass-solid] {
     border-radius: 9999px;
     background: var(--background);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--contrast-foreground) 12%, transparent);
-    transition:
-      transform 120ms ease,
-      box-shadow 120ms ease;
+    transition: transform 120ms ease;
   }
 
   .settings-slider::-moz-range-thumb {
@@ -1224,9 +1171,7 @@ html[data-glass-solid] {
     border-radius: 9999px;
     background: var(--background);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--contrast-foreground) 12%, transparent);
-    transition:
-      transform 120ms ease,
-      box-shadow 120ms ease;
+    transition: transform 120ms ease;
   }
 
   .settings-slider:hover::-webkit-slider-thumb {
@@ -1347,14 +1292,14 @@ html[data-glass-solid] {
   /* Ink on paper in light; dark raises it to a matte OLED pill below. */
   --goat-person-message: var(--foreground);
   --goat-person-message-foreground: var(--background);
-  /* Single-layer tactile composer surface on the pure carbon well. */
-  --goat-composer-fill: #ffffff;
-  --goat-hairline: rgb(0 0 0 / 9.2%);
+  /* Single-layer tactile composer surface on the Recessed Precision well (DESIGN.md §2.1-§2.2). */
+  --goat-composer-fill: #fdfdfe;
+  --goat-hairline: rgb(21 23 27 / 0.09);
   --radius: 0.5rem;
-  /* Pure carbon neutral ink palette (PRD §4.1-4.2). Every blue in the default look
+  /* Recessed Precision neutral ink palette (DESIGN.md §2.1-§2.2). Every blue in the default look
      (links, focus, info, updates, unread) is this one token. */
-  --blue: #0169cc;
-  --background: #ffffff;
+  --blue: #115ea6;
+  --background: #fbfcfd;
   --app-chrome-background: var(--background);
   --toolbar-background: var(--app-chrome-background);
   --toolbar-foreground: var(--foreground);
@@ -1362,36 +1307,36 @@ html[data-glass-solid] {
   --toolbar-control: var(--popover);
   --toolbar-control-foreground: var(--foreground);
   --toolbar-control-hover: var(--accent);
-  --surface-raised: color-mix(in srgb, var(--card) 20%, transparent);
-  --foreground: #111215;
-  --card: var(--color-white);
+  --surface-raised: #fdfdfe;
+  --foreground: #15171b;
+  --card: #eff1f5;
   --card-foreground: var(--foreground);
-  --popover: var(--color-white);
+  --popover: #ffffff;
   --popover-foreground: var(--foreground);
   --primary: var(--foreground);
-  --primary-foreground: var(--color-white);
-  --secondary: #f7f7f8;
+  --primary-foreground: #ffffff;
+  --secondary: #eff1f5;
   --secondary-foreground: var(--foreground);
-  --muted: #f7f7f8;
-  --muted-foreground: #595d66;
-  --placeholder: #6b707a;
-  --secondary-label: #6b707a;
-  --icon-muted: #595d66;
-  --message-surface: #f4f4f5;
+  --muted: #eff1f5;
+  --muted-foreground: #363e49;
+  --placeholder: #555e6b;
+  --secondary-label: #555e6b;
+  --icon-muted: #555e6b;
+  --message-surface: #eff1f5;
   --message-foreground: var(--foreground);
   --message-action: var(--primary);
   --message-action-foreground: var(--primary-foreground);
   --message-action-hover: color-mix(in srgb, var(--primary) 90%, var(--background));
-  --accent: rgb(0 0 0 / 3.8%);
-  --accent-opaque: #f3f3f4;
+  --accent: #eaecf0;
+  --accent-opaque: #eaecf0;
   --accent-foreground: var(--foreground);
-  --error: var(--color-red-500);
-  --error-foreground: var(--color-red-700);
+  --error: #b51d2b;
+  --error-foreground: #b51d2b;
   --tool-error-icon: var(--error);
   --error-surface: color-mix(in srgb, var(--error) 8%, transparent);
   --destructive: var(--error);
-  --border: rgb(0 0 0 / 6.8%);
-  --input: #d8dadf;
+  --border: rgb(21 23 27 / 0.10);
+  --input: #cfd4dc;
   --ring: var(--blue);
   --destructive-foreground: var(--error-foreground);
   --info: var(--blue);
@@ -1400,11 +1345,11 @@ html[data-glass-solid] {
   --guest: var(--color-fuchsia-500);
   --guest-foreground: var(--color-fuchsia-600);
   --guest-surface: color-mix(in srgb, var(--guest) 14%, var(--message-surface));
-  --success: var(--color-emerald-500);
-  --success-foreground: var(--color-emerald-700);
+  --success: #0f6d43;
+  --success-foreground: #0f6d43;
   --merged-foreground: var(--color-violet-700);
-  --warning: var(--color-amber-500);
-  --warning-foreground: var(--color-amber-700);
+  --warning: #9a4708;
+  --warning-foreground: #9a4708;
   --warning-surface: color-mix(in srgb, var(--warning) 8%, transparent);
   /* Fleet machine heat (FleetGraph): warm, hot, and burning, plus the ember
      highlight its flames fade into. */
@@ -1415,17 +1360,17 @@ html[data-glass-solid] {
   --update: var(--blue);
   --update-foreground: var(--update);
   --update-surface: color-mix(in srgb, var(--update) 12%, transparent);
-  /* Pure carbon light sidebar surface (#FAFAFA) one step off the #FFFFFF well. */
-  --sidebar: #fafafa;
+  /* Recessed Precision light sidebar surface (#F6F6F8) unified with --surface-sidebar. */
+  --sidebar: #f6f6f8;
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: color-mix(in srgb, var(--color-black) 3.8%, var(--sidebar));
-  --sidebar-row-hover: rgb(0 0 0 / 3.8%);
-  --sidebar-row-active: #efeff0;
-  --sidebar-row-selected: #efeff0;
+  --sidebar-control-surface: #eff1f5;
+  --sidebar-row-hover: #eaecf0;
+  --sidebar-row-active: #ffffff;
+  --sidebar-row-selected: #e0e4eb;
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
-  --code-background: #f7f7f8;
+  --code-background: #f5f6f8;
   --code-foreground: var(--foreground);
   --terminal-background: var(--background);
   --terminal-foreground: var(--foreground);
@@ -1434,148 +1379,113 @@ html[data-glass-solid] {
 
   @variant dark {
     color-scheme: dark;
-    --blue: #339cff;
-    --goat-composer-fill: #1f252f;
-    --goat-hairline: rgb(255 255 255 / 9.5%);
-    /* Slate dark matte user bubble (#1f252f) with crisp hairline rim. */
-    --goat-person-message: #1f252f;
+    --blue: #83c1ff;
+    --goat-composer-fill: #2b2e35;
+    --goat-hairline: rgb(255 255 255 / 0.10);
+    /* Recessed Precision dark matte user bubble (#24262c) with crisp hairline rim. */
+    --goat-person-message: #24262c;
     --goat-person-message-foreground: var(--foreground);
-    /* Soft slate-charcoal well (#171b22) with crisp lifted tactile surfaces. */
-    --background: #171b22;
-    --surface-raised: #1f252f;
-    --foreground: #f1f2f4;
-    --card: #1f252f;
+    /* Recessed Precision dark well (#16171a) with lifted composer (#2b2e35) & 100% opaque overlay (#363940). */
+    --background: #16171a;
+    --surface-raised: #2b2e35;
+    --foreground: #f1f2f5;
+    --card: #24262c;
     --card-foreground: var(--foreground);
-    --popover: #272d38;
+    --popover: #363940;
     --popover-foreground: var(--foreground);
     --primary: var(--foreground);
-    --primary-foreground: #111215;
-    --secondary: --alpha(var(--color-white) / 5%);
+    --primary-foreground: #15171b;
+    --secondary: #24262c;
     --secondary-foreground: var(--foreground);
-    --muted: --alpha(var(--color-white) / 5%);
-    --muted-foreground: #9ea3b0;
-    --placeholder: #8e919c;
-    --secondary-label: #8e919c;
-    --icon-muted: #9ea3b0;
-    --accent: rgb(255 255 255 / 4.5%);
+    --muted: #24262c;
+    --muted-foreground: #bcc2cf;
+    --placeholder: #9ba3b3;
+    --secondary-label: #9ba3b3;
+    --icon-muted: #9ba3b3;
+    --accent: #1c1e23;
     /* --accent over the background as one colour, for surfaces that cannot stack. */
-    --accent-opaque: #21252c;
+    --accent-opaque: #24262c;
     --accent-foreground: var(--foreground);
-    --message-surface: #1f252f;
-    --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
-    --error-foreground: var(--color-red-400);
-    --tool-error-icon: #fca5a5;
+    --message-surface: #24262c;
+    --error: #ff7b86;
+    --error-foreground: #ff7b86;
+    --tool-error-icon: #ff7b86;
     --error-surface: color-mix(in srgb, var(--error) 16%, transparent);
-    --border: rgb(255 255 255 / 7.2%);
-    --input: rgb(255 255 255 / 12%);
+    --border: rgb(255 255 255 / 0.11);
+    --input: rgb(255 255 255 / 14%);
     --ring: var(--blue);
     --guest-foreground: var(--color-fuchsia-300);
-    --success-foreground: var(--color-emerald-400);
+    --success: #6ee7b7;
+    --success-foreground: #6ee7b7;
     --merged-foreground: var(--color-violet-400);
-    --warning-foreground: var(--color-amber-400);
+    --warning: #fcd34d;
+    --warning-foreground: #fcd34d;
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
     --heat-warm: var(--color-amber-400);
     --heat-hot: var(--color-orange-400);
     --heat-burning: var(--color-red-500);
     --heat-ember: var(--color-amber-200);
     --update-surface: color-mix(in srgb, var(--update) 18%, transparent);
-    --sidebar: #11151c;
-    --sidebar-control-surface: #1f252f;
-    --sidebar-row-hover: rgb(255 255 255 / 4.5%);
-    --sidebar-row-active: rgb(255 255 255 / 6.8%);
-    --sidebar-row-selected: rgb(255 255 255 / 6.8%);
+    --sidebar: #101013;
+    --sidebar-control-surface: #24262c;
+    --sidebar-row-hover: #1c1e23;
+    --sidebar-row-active: #2c3038;
+    --sidebar-row-selected: #23262d;
     --chrome-divider: var(--sidebar-border);
-    /* Unified slate code well (#1f252f). */
-    --code-background: #1f252f;
+    /* Recessed dark code well (#101114). */
+    --code-background: #101114;
     --terminal-cursor: rgb(180 203 255);
     --terminal-selection-background: rgb(180 203 255 / 25%);
   }
 }
 
-/* Keep both sidebar implementations (default and legacy) on the same pure carbon / OLED hierarchy. */
+/* Keep both sidebar implementations (default and legacy) on the canonical Recessed Precision hierarchy. */
 [data-app-sidebar] {
-  --background: #ffffff;
-  --foreground: #111215;
-  --card: var(--color-white);
+  --background: #f6f6f8;
+  --foreground: #15171b;
+  --card: #f6f6f8;
   --card-foreground: var(--foreground);
-  --accent: rgb(0 0 0 / 3.8%);
-  --accent-opaque: #f3f3f4;
+  --accent: #eaecf0;
+  --accent-opaque: #eaecf0;
   --accent-foreground: var(--foreground);
-  --muted: #f4f4f5;
-  --muted-foreground: #595d66;
-  --border: rgb(0 0 0 / 6.8%);
-  --input: #d8dadf;
-  --sidebar: #fafafa;
+  --muted: #eff1f5;
+  --muted-foreground: #363e49;
+  --border: rgb(21 23 27 / 0.10);
+  --input: #cfd4dc;
+  --sidebar: #f6f6f8;
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: color-mix(in srgb, var(--color-black) 3.8%, var(--sidebar));
-  --sidebar-row-hover: rgb(0 0 0 / 3.8%);
-  --sidebar-row-active: #efeff0;
-  --sidebar-row-selected: #efeff0;
+  --sidebar-control-surface: #eff1f5;
+  --sidebar-row-hover: #eaecf0;
+  --sidebar-row-active: #ffffff;
+  --sidebar-row-selected: #e0e4eb;
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
   /* The panel's outer edge against the main canvas. */
   border-color: var(--color-chrome-divider);
 
   @variant dark {
-    /* Slate dark sidebar (#11151c) paired with the #171b22 well. */
-    --background: #11151c;
-    --foreground: #f1f2f4;
-    --card: #11151c;
+    /* Recessed Precision dark sidebar (#101013) paired with the #16171a well. */
+    --background: #101013;
+    --foreground: #f1f2f5;
+    --card: #101013;
     --card-foreground: var(--foreground);
-    --accent: #272d38;
+    --accent: #363940;
     --accent-opaque: var(--accent);
     --accent-foreground: var(--foreground);
-    --muted: #1f252f;
-    --muted-foreground: #9ea3b0;
-    --border: rgb(255 255 255 / 7.2%);
-    --input: rgb(255 255 255 / 12%);
+    --muted: #24262c;
+    --muted-foreground: #bcc2cf;
+    --border: rgb(255 255 255 / 0.11);
+    --input: rgb(255 255 255 / 14%);
     --sidebar: var(--card);
     --sidebar-foreground: var(--foreground);
     --sidebar-muted-foreground: var(--muted-foreground);
     --sidebar-control-surface: var(--muted);
-    --sidebar-row-hover: rgb(255 255 255 / 4.5%);
-    --sidebar-row-active: rgb(255 255 255 / 6.8%);
-    --sidebar-row-selected: rgb(255 255 255 / 6.8%);
+    --sidebar-row-hover: #1c1e23;
+    --sidebar-row-active: #2c3038;
+    --sidebar-row-selected: #23262d;
     --sidebar-border: var(--border);
     --chrome-divider: var(--sidebar-border);
-  }
-}
-
-/* New design: modified files get a muted blue so added and deleted files lead. Built from the
-   info token, which themes do not override, so it stays blue in every theme. */
-html[data-redesign] {
-  --diff-modified-icon: color-mix(in srgb, var(--info-foreground) 50%, var(--muted-foreground));
-}
-
-html.dark[data-redesign] {
-  /* On black a gray mix stays as bright as the blue, so dim with transparency instead. */
-  --diff-modified-icon: color-mix(in srgb, var(--info-foreground) 65%, transparent);
-  --diff-added-icon: var(--success-foreground);
-}
-
-/* Blue-orange already spends blue on additions. */
-html[data-redesign][data-diff-color-scheme="blue-orange"] {
-  --diff-modified-icon: var(--muted-foreground);
-  --diff-added-icon: initial;
-}
-
-html.dark[data-redesign][data-diff-color-scheme="blue-orange"] {
-  --diff-modified-icon: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
-}
-
-/* New design: sections in the provider detail pane sit flat in its card instead of nesting
-   cards inside it. Headings and row dividers still separate them. */
-[data-redesign] [data-provider-detail] [data-slot="settings-group"] {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-}
-
-/* New design: a diff header's copy button shows on file hover or focus. */
-@media (hover: hover) {
-  [data-redesign] diffs-container:not(:hover) [data-diff-copy-path]:not(:focus-within) {
-    opacity: 0;
   }
 }
 
@@ -1713,7 +1623,7 @@ html[data-theme-token-probe] *::after {
   background: var(--popover);
   box-shadow: 0 4px 16px rgb(0 0 0 / 24%);
   color: var(--contrast-popover-foreground);
-  font-size: 0.6875rem;
+  font-size: max(12px, 0.75rem);
   font-weight: 600;
   line-height: 1rem;
   text-overflow: ellipsis;
@@ -1997,13 +1907,6 @@ body {
   padding: 0;
 }
 
-/* New design: sidebar row metadata sits a step below read titles (75% white). */
-[data-redesign] [data-app-sidebar] {
-  @variant dark {
-    --secondary-label: #8f8f8f;
-  }
-}
-
 /* Lighter default icon stroke. In the base layer so stroke-* utilities still win; any
    CSS beats lucide's stroke-width="2" attribute. */
 @layer base {
@@ -2039,30 +1942,11 @@ body {
   --desktop-window-right-resize-inset: 6px;
 }
 
-/* App-chrome grain. Baked into each surface's own background (behind
-   content) rather than a fixed overlay on top: a full-viewport overlay
-   forces the compositor to re-blend every frame any animation produces,
-   which multiplied idle GPU cost. The overlay's 0.035 opacity lives in the
-   SVG rect instead. Surfaces that float over the body (e.g. the inset main
-   card) must opt in via the surface-grain utility, or they lose the
-   grain's subtle brightening and stand out against the body. */
+/* Recessed Precision (Phase 02): default paper-grain noise removed to eliminate resting GPU filter cost
+   and keep neutral surfaces crisp. .surface-grain stays a no-op utility when --surface-grain is none. */
 :root {
-  --surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
-  --surface-grain-size: 256px 256px;
-}
-
-/* The live GOAT Chat texture is a 128px grayscale tile with a constant 7/255
-   alpha. Keep our procedural texture cheap while matching that scale and
-   strength for the branded preset. */
-html[data-theme-id="goat-chat"] {
-  --surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 128 128' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.02745'/%3E%3C/svg%3E");
-  --surface-grain-size: 128px 128px;
-}
-
-body {
-  background-image: var(--surface-grain);
-  background-repeat: repeat;
-  background-size: var(--surface-grain-size);
+  --surface-grain: none;
+  --surface-grain-size: auto;
 }
 
 pre,
@@ -2424,8 +2308,10 @@ code {
 }
 
 :is(.chat-markdown, .composer-tiptap) blockquote {
-  border-inline-start: 2px solid color-mix(in srgb, currentcolor 35%, transparent);
-  padding-inline-start: 0.8rem;
+  border: var(--hairline-width, 1px) solid var(--border-subtle, var(--contrast-border));
+  border-radius: 10px;
+  background: var(--surface-code-well, color-mix(in srgb, currentcolor 4%, transparent));
+  padding: 0.65rem 0.9rem;
   color: inherit;
 }
 
@@ -2460,7 +2346,7 @@ code {
   border-top: 1px solid var(--contrast-border);
   padding-top: 0.75rem;
   color: var(--contrast-muted-foreground);
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
 }
 
 .chat-markdown section[data-footnotes] ol {
@@ -2479,7 +2365,7 @@ code {
   justify-content: center;
   border-radius: 0.25rem;
   text-decoration: none;
-  font-size: 0.6875rem;
+  font-size: max(12px, 0.75rem);
   font-weight: 600;
 }
 
@@ -2584,16 +2470,7 @@ code {
   border-collapse: collapse;
   overflow-wrap: normal;
   word-break: normal;
-  font-size: 0.75rem;
-}
-
-/* New design: tables sit one step under 15px prose instead of three. */
-[data-redesign] .chat-markdown table {
-  font-size: 0.875rem;
-}
-
-[data-redesign] .chat-markdown :is(td, th) {
-  text-wrap: pretty;
+  font-size: max(12px, 0.75rem);
 }
 
 /* Top-aligned so wrapped rows share a first line, and the outer columns sit
@@ -3010,27 +2887,29 @@ code {
         center / 18px 18px;
     mask-image: radial-gradient(ellipse at center, black 35%, transparent 80%);
   }
-  .fleet-graph .fleet-flow {
-    animation: fleet-flow 1.1s steps(33) infinite;
-  }
-  .fleet-graph .fleet-orbit {
-    animation: fleet-flow 12s steps(360) infinite;
-  }
   .fleet-graph .fleet-spin,
   .fleet-graph .fleet-breathe,
   .fleet-graph .fleet-ring {
     transform-box: fill-box;
     transform-origin: center;
   }
-  .fleet-graph .fleet-spin {
-    animation: fleet-spin 18s steps(540) infinite;
-  }
-  /* Breathe and ring run only while work is live or needs you, so they keep their easing. */
-  .fleet-graph .fleet-breathe {
-    animation: fleet-breathe 3.2s ease-in-out infinite;
-  }
-  .fleet-graph .fleet-ring {
-    animation: fleet-ring 1.8s ease-out infinite;
+  @media (prefers-reduced-motion: no-preference) {
+    .fleet-graph:not([data-paused]) svg:not([data-paused]) .fleet-flow {
+      animation: fleet-flow 1.1s steps(33) infinite;
+    }
+    .fleet-graph:not([data-paused]) svg:not([data-paused]) .fleet-orbit {
+      animation: fleet-flow 12s steps(360) infinite;
+    }
+    .fleet-graph:not([data-paused]) svg:not([data-paused]) .fleet-spin {
+      animation: fleet-spin 18s steps(540) infinite;
+    }
+    /* Breathe and ring run only while work is live or needs you and the graph is visible/active. */
+    .fleet-graph:not([data-paused]) svg:not([data-paused]) .fleet-breathe {
+      animation: fleet-breathe 3.2s ease-in-out infinite;
+    }
+    .fleet-graph:not([data-paused]) svg:not([data-paused]) .fleet-ring {
+      animation: fleet-ring 1.8s ease-out infinite;
+    }
   }
   /* Machine heat (HeatLayer): a still glow when hot; a flickering crown of
      flames and two embers when burning. These HTML boxes animate only

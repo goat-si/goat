@@ -1,5 +1,6 @@
 import type * as PenModule from "@goat/mobile-pen-native";
-import { loadExpo, loadPenNative } from "../native/lazyNativeModules";
+import { MAX_ACTIVE_SOCKETS, isMachineSocketCapEnforced } from "@goat/mobile-pen-native/socketCap";
+import { loadExpo } from "../native/lazyNativeModules";
 
 /**
  * Stage 4 TypeScript adapter over the `GoatPenRs` native module's sync-only Rust Pen transport.
@@ -90,6 +91,8 @@ export interface RustPenNativeModule {
   readonly penForgetNodeRelayWinner: (nodeId: string) => void;
   readonly penForgetDirectAddrs: (nodeId: string) => void;
   readonly penClearDirectAddrs: () => void;
+  /** The relays compiled into this build's channel (goat2-client-ffi pen_compiled_relays); absent before L1-E. */
+  readonly penCompiledRelays?: () => string[];
   readonly addListener: (
     eventName:
       | "onPenSocketOpen"
@@ -119,6 +122,8 @@ export type RustPenSocketAdapter = Pick<
 > & {
   readonly offerSchemaBinary: (socketId: string, reqId: string) => Promise<void>;
   readonly sendSchemaBinary: (socketId: string, text: string) => Promise<void>;
+  /** This build's compiled relay list from Rust; null on an older GoatPenRs without the export; throws when broken. */
+  readonly compiledRelays: () => readonly string[] | null;
   readonly disposeForTests: () => void;
 };
 
@@ -242,6 +247,21 @@ export interface CreateRustPenAdapterOptions {
   readonly machineSocketLimit?: () => number | null;
   readonly openWatchdogGraceMs?: number;
   readonly closeSettlementGraceMs?: number;
+}
+
+/**
+ * The Rust compiled relay list (single-line URLs; empty when the build has none, which callers refuse as before). Null
+ * only when this GoatPenRs predates the export: the caller then reads the list the way an older build did. An export
+ * that is there but throws or answers something else is a broken Rust build: this throws, so the Rust dial fails before
+ * it activates and nothing falls back to Go.
+ */
+export function readCompiledRelays(native: Pick<RustPenNativeModule, "penCompiledRelays">): readonly string[] | null {
+  if (typeof native.penCompiledRelays !== "function") return null;
+  const list: unknown = native.penCompiledRelays();
+  if (Array.isArray(list) && list.every((line) => typeof line === "string" && line.trim() !== "" && !/[\r\n]/.test(line))) {
+    return [...(list as string[])];
+  }
+  throw new Error("Rust Pen relay list is unusable");
 }
 
 /**
@@ -580,6 +600,10 @@ export function createRustPenAdapter(
       native.penForgetNodeRelayWinner(nodeId);
     },
 
+    compiledRelays() {
+      return readCompiledRelays(native);
+    },
+
     onSocketMessage(socketId, listener) {
       const slot = slotsBySocketId.get(socketId);
       if (slot !== undefined) {
@@ -671,11 +695,10 @@ export async function resolveRustPenAdapter(): Promise<RustPenSocketAdapter | nu
       cachedAdapter = null;
       return null;
     }
-    const pen = await loadPenNative();
-    // Two opens can finish loading Expo together. Only one adapter owns the event subscriptions.
-    if (cachedAdapter !== undefined) return cachedAdapter;
+    // Two opens can finish loading Expo together. Only one adapter owns the event subscriptions. The socket cap is read
+    // from its Go-free module: resolving the Rust transport never loads the Go-linked GoatPen module.
     cachedAdapter = createRustPenAdapter(mod, {
-      machineSocketLimit: () => pen.isMachineSocketCapEnforced() ? pen.MAX_ACTIVE_SOCKETS : null,
+      machineSocketLimit: () => isMachineSocketCapEnforced() ? MAX_ACTIVE_SOCKETS : null,
     });
     return cachedAdapter;
   } catch {

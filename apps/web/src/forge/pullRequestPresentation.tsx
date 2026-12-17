@@ -329,7 +329,7 @@ export function PullRequestDiffStat({
   readonly className?: string;
 }) {
   return (
-    <span className={cn("inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums", className)}>
+    <span className={cn("inline-flex shrink-0 items-center gap-1 font-mono text-[length:max(12px,0.75rem)] tabular-nums", className)}>
       <span className="text-diff-addition">+{additions}</span>
       <span className="text-diff-deletion">-{deletions}</span>
     </span>
@@ -397,7 +397,7 @@ export function PullRequestChecksList({
                 </Tooltip>
                 {/* GitHub marks a check the base branch requires; absent means unknown, so nothing is shown. */}
                 {check.required === true ? (
-                  <Badge variant="outline" size="sm" data-pr-check-required="">
+                  <Badge variant="outline" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]" data-pr-check-required="">
                     {t("pullRequest.checkRequired")}
                   </Badge>
                 ) : null}
@@ -428,7 +428,7 @@ export function PullRequestChecksList({
                   </Button>
                   {logs[safeCheckUrl]?.open ? (
                     logs[safeCheckUrl]?.state === "done" && logs[safeCheckUrl]?.log ? (
-                      <pre className="max-h-56 overflow-auto whitespace-pre rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-2xs leading-relaxed">{logs[safeCheckUrl]?.log}</pre>
+                      <pre className="max-h-56 overflow-auto whitespace-pre rounded-lg border border-border bg-code p-2 font-mono text-[length:max(12px,0.75rem)] leading-relaxed">{logs[safeCheckUrl]?.log}</pre>
                     ) : (
                       <p className="text-muted-foreground text-xs">{logs[safeCheckUrl]?.state === "loading" ? t("threadPr.logLoading") : logs[safeCheckUrl]?.state === "error" ? t("threadPr.logError") : t("threadPr.noLog")}</p>
                     )

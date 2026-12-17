@@ -109,7 +109,17 @@ export type HostFrame = { "type": "project_clones", subId: string, clones: Array
 /**
  * True when the artifact was deleted. Omitted when false.
  */
-deleted?: boolean, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "fleet_usage", subId: string, seq: number, machines: Array<FleetMachineUsage>, } | { "type": "fleet_usage_delta", subId: string, seq: number, updated?: Array<FleetMachineUsage>, removed?: Array<string>, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
+deleted?: boolean, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number,
+/**
+ * The fleet's Home (Hub) machine node id once the control record has set Home
+ * (`FleetSnapshot.home.nodeId`, #6216); absent when there is none. Null is invalid.
+ */
+homeNodeId?: string, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number,
+/**
+ * Home (Hub) changed (#6216): a node id when it is set or moved, null when it was
+ * cleared; absent when it did not change.
+ */
+homeNodeId?: string | null, } | { "type": "fleet_usage", subId: string, seq: number, machines: Array<FleetMachineUsage>, } | { "type": "fleet_usage_delta", subId: string, seq: number, updated?: Array<FleetMachineUsage>, removed?: Array<string>, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
 /**
  * The frame contract level this host serves ([crate::HOST_CONTRACTS_VERSION]); omitted by a host
  * before it (and when 0), which clients read as 0.
@@ -279,6 +289,12 @@ remoteMemory?: boolean,
  */
 remoteBots?: boolean,
 /**
+ * This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`
+ * (#6216): `update_settings` and `update_bot` apply those fields. Clients show those
+ * controls only for a host that says so; an older host ignores the fields.
+ */
+executionMachineDefaults?: boolean,
+/**
  * This host also routes `list_secrets`, `create_secret`, `rotate_secret` and `revoke_secret` with
  * `machine` to the named Pen peer (Settings > Security & System > Secrets for another machine).
  * Clients send `machine` only when this is true.
@@ -440,6 +456,12 @@ boardWs?: boolean,
  * This host accepts v2 board subscriptions with channel updates.
  */
 boardWsV2?: boolean,
+/**
+ * The person may resolve a board's Needs-you item with `board_action` `ack`
+ * (capability [crate::BOARD_RESOLVE_CAPABILITY]); a board read by the person carries
+ * `resolvedReceipts`. Omitted when false, which is also what a host before this field sends.
+ */
+boardResolve?: boolean,
 /**
  * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
  * `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows

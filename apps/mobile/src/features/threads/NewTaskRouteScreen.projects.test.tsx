@@ -24,6 +24,7 @@ function flatten(style: unknown): Record<string, unknown> {
 }
 
 const harness = vi.hoisted(() => ({
+  defaultTarget: "env-lidge" as string | null,
   platform: { OS: "ios" as "ios" | "android" },
   appBarProps: null as null | Record<string, unknown>,
   selectDetail: (() => {}) as (route: unknown) => void,
@@ -193,6 +194,16 @@ vi.mock("../prompt-links/usePromptLinkResolver", () => ({ usePromptLinkResolver:
 vi.mock("../sharing/IncomingShareProvider", () => ({
   useIncomingShare: () => ({ getShare: () => null, releaseShareReservation: async () => {} }),
 }));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionMachine: () => ({
+    primary: "env-mac",
+    machines: [],
+    environmentId: harness.defaultTarget,
+    resolution: harness.defaultTarget
+      ? { kind: "remote", name: "lidge" }
+      : { kind: "unavailable", name: "lidge", reason: "offline" },
+  }),
+}));
 vi.mock("./new-task-flow-provider", () => ({
   useNewTaskFlow: () => ({
     projectScopes: harness.scopes,
@@ -302,6 +313,7 @@ async function search(text: string) {
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  harness.defaultTarget = "env-lidge";
   harness.platform.OS = "ios";
   harness.appBarProps = null;
   harness.projects = PROJECTS;
@@ -617,4 +629,15 @@ it("selects a typed folder on a fleet machine", async () => {
   await act(async () => button!.click());
   await act(async () => harness.prompts[0].onConfirm("/srv/work"));
   expect(selected).toMatchObject([{ params: { draft: { environmentId: studio, projectId: "goat2-folder:/srv/work" } } }]);
+});
+
+it("opens the first project picker on the resolved machine before a draft exists", async () => {
+  await renderWith({ defaultMachine: "1" });
+  expect(container.textContent).toContain("Start in the default folder on lidge");
+});
+it("blocks the initial project picker when the default is offline", async () => {
+  harness.defaultTarget = null;
+  await renderWith({ defaultMachine: "1" });
+  expect(container.textContent).toContain("lidge is offline.");
+  expect(container.querySelector('button[aria-label="No project"]')).toBeNull();
 });

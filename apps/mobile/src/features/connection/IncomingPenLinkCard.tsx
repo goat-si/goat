@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { decodeMobilePenPairQr, loadPenRelays } from "../../connection/penRelays";
+import { decodeMobilePenPairQr } from "../../connection/penRelays";
+import { penPairingServices } from "../../connection/penPairingServices";
 import { useSafeGT } from "../../i18n/safeGT";
 import type { PenPairingDeepLink } from "./penPairingLink";
 
@@ -19,7 +20,7 @@ export function IncomingPenLinkCard({ link, disabled, onConfirm, onCancel }: {
   useEffect(() => {
     let current = true;
     if (payload) {
-      void loadPenRelays().then((compiledRelays) => {
+      void penPairingServices().loadPairingRelays().then((compiledRelays) => {
         if (!current) return;
         const qr = decodeMobilePenPairQr(payload, { compiledRelays, nowSeconds: Math.floor(Date.now() / 1000) });
         qr.secret.fill(0);

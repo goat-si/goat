@@ -98,7 +98,9 @@ const penNative = vi.hoisted(() => ({
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
 }));
 vi.mock("@goat/mobile-pen-native", () => penNative);
+vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   AppState: fixture.appState,
   Platform: { OS: "android" },
   useWindowDimensions: () => ({ width: fixture.width, height: 800 }),
@@ -204,8 +206,13 @@ vi.mock("../cloud/connectOnboarding", () => ({
 }));
 vi.mock("./GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 vi.mock("./MobileBotRosterView", () => ({ MobileHomeSegments: () => null }));
+vi.mock("./MobileBotCreationForm", () => ({ RosterNewBotSheet: () => null }));
 vi.mock("./MobileBotEditSheet", () => ({ MobileBotEditSheet: () => null }));
 vi.mock("./useMobileBotPreview", () => ({ useMobileBotPreview: () => null }));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionMachine: () => ({ primary: "env", environmentId: "env" }),
+  useExecutionCatalog: () => ({ machines: [] }),
+}));
 vi.mock("./useMobileBotManage", () => ({ useMobileBotManage: () => ({}) }));
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: () => ({

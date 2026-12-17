@@ -603,7 +603,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
             {!ready ? (
               <div
                 data-visual-skeleton="true"
-                className="absolute inset-0 flex items-center justify-center rounded-[var(--radius)] border border-border bg-muted/40 text-xs text-muted-foreground"
+                className="absolute inset-0 flex items-center justify-center rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--muted)) text-xs text-muted-foreground"
               >
                 {t("chat.visualRenderingTitle", { title: displayTitle })}
               </div>
@@ -635,7 +635,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
           type="button"
           data-visual-dehydrated="true"
           onClick={() => lru.touch(props.id)}
-          className="flex w-full flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-border bg-muted/30 px-4 text-center text-xs text-muted-foreground hover:bg-muted/50"
+          className="flex w-full flex-col items-center justify-center gap-1 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--muted)) px-4 text-center text-xs text-muted-foreground hover:bg-(--surface-row-hover,var(--muted))"
           style={{ height }}
         >
           <span className="font-medium text-foreground">{displayTitle}</span>
@@ -644,7 +644,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       )}
 
       {bounded.truncated ? (
-        <div className="mt-1 text-[11px] text-muted-foreground">
+        <div className="mt-1 text-xs text-muted-foreground">
           {t("chat.visualTruncated")}
         </div>
       ) : null}
@@ -653,7 +653,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
         <div
           role="status"
           data-visual-error-banner="true"
-          className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius)] border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+          className="mt-1.5 flex items-center justify-between gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--card)) px-2.5 py-1.5 text-xs text-foreground"
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />

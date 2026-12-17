@@ -62,6 +62,9 @@ vi.mock("./penRelays", () => ({
   dialPenRelays: (allowed: readonly string[], relays: readonly string[]) =>
     relays.filter((relay) => allowed.includes(relay)),
 }));
+// Whether this process made a Go dial (the Go-free native shell records it): only then can Go hold tunnel sessions.
+const shellState = vi.hoisted(() => ({ goUsed: true }));
+vi.mock("./penShell", () => ({ loadPenShell: async () => ({ goTransportUsed: () => shellState.goUsed }) }));
 
 vi.mock("expo-file-system", () => {
   class Directory {
@@ -154,6 +157,7 @@ vi.mock("./environment-owned-data-cleanup", () => ({ layerEnvironmentOwnedDataCl
 vi.mock("../lib/runtime", () => ({ runtime: {} }));
 
 import { fetchMobileAccountStatus } from "../features/settings/goat2AccountClient";
+import { setPenHttpMediaNativeForTests } from "./penHttpMediaBackend";
 import {
   openPenSpeech,
   extractPenRequestPath,
@@ -174,6 +178,7 @@ import {
   peekPenAssetCache,
   retirePenOwnerMedia,
   promotePenAssetFetch,
+  evictNativePenTunnelSessions,
   resetPenHttpAfterResume,
   resetPenMediaCacheForTests,
   resolvePenMediaStreamUrl,
@@ -197,6 +202,8 @@ const penTarget = {
 
 beforeEach(() => {
   setPenHttpTunnelEnabled(null);
+  // These tests run Go: a binary without GoatPenRs.HttpMedia (penHttpTunnel.rustSwitch.test.ts covers Rust).
+  setPenHttpMediaNativeForTests(null);
   resetPenMediaCacheForTests();
   mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
   mocks.allowedRelays.mockReset().mockResolvedValue(["wss://relay.example"]);
@@ -1269,6 +1276,20 @@ describe("Pen HTTP after resume", () => {
     mocks.evictPenTunnelSessions.mockClear();
     expect(resetPenHttpAfterResume({ startedBeforeMs: Date.now() })).toBe(0);
     await vi.waitFor(() => expect(mocks.evictPenTunnelSessions).toHaveBeenCalledOnce());
+  });
+
+  it("evicts nothing and loads no Go when this process never made a Go dial", async () => {
+    mocks.evictPenTunnelSessions.mockClear();
+    shellState.goUsed = false;
+    try {
+      // No request is in flight: a zero cutoff resets the same state without reading the clock.
+      expect(resetPenHttpAfterResume({ startedBeforeMs: 0 })).toBe(0);
+      // The eviction's own promise: it settles once the Go-use check answered (no timer involved).
+      await evictNativePenTunnelSessions();
+      expect(mocks.evictPenTunnelSessions).not.toHaveBeenCalled();
+    } finally {
+      shellState.goUsed = true;
+    }
   });
 
   it("forgets loopback media-proxy URLs so the next play registers a fresh route", async () => {

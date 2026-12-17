@@ -24,6 +24,9 @@ vi.mock("react-native", () => ({
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
   ),
+  ScrollView: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
   Pressable: (props: {
     children?: ReactNode;
     accessibilityLabel?: string;
@@ -33,6 +36,9 @@ vi.mock("react-native", () => ({
       {props.children}
     </button>
   ),
+}));
+vi.mock("../../lib/backHandler", () => ({
+  useHardwareBack: () => {},
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <span data-testid="spinner" />,
@@ -412,5 +418,71 @@ describe("HostMemoryBrowser readable labels and reader", () => {
     } finally {
       mocks.locale = "en";
     }
+  });
+
+  it("pins folder and reader back buttons outside ScrollView and drops late read results after Back", async () => {
+    mocks.loadSnapshot.mockResolvedValue(
+      AsyncResult.success({
+        available: true,
+        status: null,
+        files: [
+          {
+            path: "projects/goat2.md",
+            kind: "project",
+            bytes: 512,
+            revision: "rev-2",
+            updatedAt: "2026-12-01T12:00:00.000Z",
+            synced: true,
+            virtualMerged: false,
+            hasConflict: false,
+          },
+        ],
+      }),
+    );
+    const pendingRead = Promise.withResolvers<unknown>();
+    mocks.readFile.mockReturnValueOnce(pendingRead.promise);
+
+    const { host, unmount } = await renderBrowser();
+    const folderBtn = host.querySelector<HTMLButtonElement>('button[aria-label="projects"]');
+    expect(folderBtn).not.toBeNull();
+    await act(async () => folderBtn!.click());
+
+    const folderHeader = host.querySelector('[data-testid="host-memory-folder-pinned-header"]');
+    const browserScroll = host.querySelector('[data-testid="host-memory-browser-scroll"]');
+    const folderBack = host.querySelector<HTMLButtonElement>('button[aria-label="Back to all memory folders"]');
+    expect(folderHeader?.contains(folderBack!)).toBe(true);
+    expect(browserScroll?.contains(folderBack!)).toBe(false);
+
+    const fileBtn = host.querySelector<HTMLButtonElement>('button[aria-label*="projects/goat2.md"]');
+    expect(fileBtn).not.toBeNull();
+    await act(async () => fileBtn!.click());
+
+    const readerHeader = host.querySelector('[data-testid="host-memory-reader-pinned-header"]');
+    const readerScroll = host.querySelector('[data-testid="host-memory-reader-scroll"]');
+    const readerBack = host.querySelector<HTMLButtonElement>('button[aria-label="Back to memory list"]');
+    expect(readerHeader?.contains(readerBack!)).toBe(true);
+    expect(readerScroll?.contains(readerBack!)).toBe(false);
+
+    // Go back while read is still in-flight; resolving afterwards must not reopen the reader.
+    await act(async () => readerBack!.click());
+    expect(host.querySelector('[data-testid="host-memory-reader"]')).toBeNull();
+
+    await act(async () => {
+      pendingRead.resolve(
+        AsyncResult.success({
+          path: "projects/goat2.md",
+          kind: "project",
+          content: "# Late body",
+          revision: "rev-2",
+          bytes: 512,
+          updatedAt: "2026-12-01T12:00:00.000Z",
+          synced: true,
+          virtualMerged: false,
+          conflicts: [],
+        }),
+      );
+    });
+    expect(host.querySelector('[data-testid="host-memory-reader"]')).toBeNull();
+    unmount();
   });
 });

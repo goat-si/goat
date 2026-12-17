@@ -86,6 +86,9 @@ pub const BOARD_PLAN_MAX_OUTCOMES: usize = 64;
 pub const BOARD_WS_CAPABILITY: &str = "board_ws/1";
 /// Channel updates require this capability and a subscription with v2 enabled.
 pub const BOARD_WS_V2_CAPABILITY: &str = "board_ws/2";
+/// The person may resolve a Needs-you item (`board_action` `ack` with `resolved`) and the person's
+/// board reads carry `resolvedReceipts`: `phone_hello.hello.capabilities` and `host_status.boardResolve`.
+pub const BOARD_RESOLVE_CAPABILITY: &str = "board_resolve/1";
 pub const BOARD_DEFAULT_CHANNEL: &str = "main";
 pub const BOARD_MAX_CHANNELS: usize = 64;
 pub const BOARD_READ_COMPACT_MAX_BYTES: usize = 6 * 1024;
@@ -607,6 +610,11 @@ pub struct BoardReadResult {
     #[ts(optional, as = "Option<Vec<u64>>")]
     #[schemars(with = "Vec<u64>")]
     pub unavailable_seqs: Vec<u64>,
+    /// Resolved receipts of the returned events, on the person's reads only (never on a thread's or a
+    /// `compact` read): what a reloaded client needs so an item someone resolved does not ask again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<BoardDeliveryReceipt>>")]
+    pub resolved_receipts: Vec<BoardDeliveryReceipt>,
 }
 
 /// `board.post`.

@@ -1,0 +1,44 @@
+[package]
+name = "goat2-pen-proto"
+version = "0.0.0"
+description = "Pen 2 protocol for the Rust Pen host (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): the Phase 1 facade over the phone transport's identity, noise, wire, stream and login modules, plus the host-only protocol modules."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer 1 in Phase 1: a facade over the layer-0 phone transport (D3). After gate X-1 it becomes layer 0 and
+# goat2-mobile-transport lists it in same_layer_deps.
+[package.metadata.goat2]
+layer = 1
+
+# Every dependency lanes P1-A and P1-B need is declared here by P1-0, so Cargo.lock changes once; a later one is a
+# coordinator-approved exception (blueprint "P1-0 scaffold").
+[dependencies]
+# The facade (D3). default-features = false keeps the standalone QUIC stack (quinn) out, as in goat2-client-ffi.
+goat2-mobile-transport = { path = "../goat2-mobile-transport", default-features = false }
+base64.workspace = true
+blake2 = { version = "0.10.6", default-features = false }
+data-encoding = "2"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["fast", "zeroize"] }
+getrandom = "0.4"
+hmac.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2.6"
+thiserror.workspace = true
+# Mesh owner and login URL rules and Unicode category checks (pen/internal/mesh/owner.go, record.go).
+unicode-general-category.workspace = true
+url.workspace = true
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+# Live tests against Go children (the cmd/initiator fixture): scrub_host_runtime_env (AGENTS.md self-hosting rule).
+goat2-engine-api.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

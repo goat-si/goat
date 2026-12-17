@@ -59,10 +59,11 @@ export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachin
 /**
  * Mutable backing store for the fleet summary/delta subscription reducer.
  * `byNode` holds the wire summaries; `machineByNode` and `machines` cache their projection, so a delta projects only
- * the machines it names and every other machine keeps its `FleetMachine` object. The reducer owns all four fields:
+ * the machines it names and every other machine keeps its `FleetMachine` object. The reducer owns these fields:
  * a caller reads them and never writes them.
  */
 export interface FleetSummaryState {
+  homeNodeId: string | null;
   readonly byNode: Map<string, FleetMachineSummary>;
   /** The projected `FleetMachine` of each summary in `byNode`, by `machine.nodeId`. */
   readonly machineByNode: Map<string, FleetMachine>;
@@ -74,20 +75,22 @@ export interface FleetSummaryState {
 
 /** Creates an empty fleet summary/delta reducer state. */
 export function createFleetSummaryState(): FleetSummaryState {
-  return { byNode: new Map(), machineByNode: new Map(), nodeIds: [], machines: [] };
+  return { homeNodeId: null, byNode: new Map(), machineByNode: new Map(), nodeIds: [], machines: [] };
 }
 
 /** Frames consumed by `applyFleetSummaryFrame`. */
 export type FleetSummaryFrame =
-  | { readonly type: "fleet_summary"; readonly machines: ReadonlyArray<FleetMachineSummary> }
+  | { readonly type: "fleet_summary"; readonly machines: ReadonlyArray<FleetMachineSummary>; readonly homeNodeId?: string }
   | {
       readonly type: "fleet_delta";
+      readonly homeNodeId?: string | null;
       readonly updated?: ReadonlyArray<FleetMachineSummary> | undefined;
       readonly removed?: ReadonlyArray<string> | undefined;
     };
 
 /** Result of applying a `fleet_summary` or `fleet_delta` frame. */
 export interface FleetSummaryTransition {
+  readonly homeNodeId: string | null;
   /** True only for `fleet_summary` (never for `fleet_delta`): marks the summary feed as answered. */
   readonly answered: boolean;
   /** Current fleet sorted by `machine.nodeId` in code-unit order, matching the host's list. */
@@ -140,6 +143,7 @@ export function applyFleetSummaryFrame(
 ): FleetSummaryTransition | null {
   if (frame.type === "fleet_summary") {
     const summaryFrame = frame as Extract<FleetSummaryFrame, { readonly type: "fleet_summary" }>;
+    state.homeNodeId = summaryFrame.homeNodeId ?? null;
     state.byNode.clear();
     state.machineByNode.clear();
     for (const machine of summaryFrame.machines) {
@@ -149,10 +153,11 @@ export function applyFleetSummaryFrame(
     for (const [nodeId, machine] of state.byNode) {
       state.machineByNode.set(nodeId, fleetMachineOfSummary(machine));
     }
-    return { answered: true, machines: publishSortedFleet(state) };
+    return { answered: true, homeNodeId: state.homeNodeId, machines: publishSortedFleet(state) };
   }
   if (frame.type === "fleet_delta") {
     const deltaFrame = frame as Extract<FleetSummaryFrame, { readonly type: "fleet_delta" }>;
+    if (deltaFrame.homeNodeId !== undefined) state.homeNodeId = deltaFrame.homeNodeId;
     let added = false;
     let removedAny = false;
     for (const machine of deltaFrame.updated ?? []) {
@@ -167,6 +172,7 @@ export function applyFleetSummaryFrame(
     }
     return {
       answered: false,
+      homeNodeId: state.homeNodeId,
       machines: added ? publishSortedFleet(state) : publishSameOrderFleet(state, removedAny),
     };
   }

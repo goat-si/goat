@@ -7,15 +7,17 @@ const mocks = vi.hoisted(() => ({
   getRandomBytes: vi.fn(),
 }));
 
-vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => ({ exchange: mocks.nativeExchange }),
-}));
 vi.mock("expo-apple-authentication", () => ({
   AppleAuthenticationScope: { EMAIL: 1 },
   signInAsync: mocks.signIn,
 }));
 vi.mock("../../native/lazyNativeModules", () => ({
   loadCrypto: async () => ({ getRandomBytes: mocks.getRandomBytes }),
+  // The pairing group's routing (penPairingServices) finds GoatPenAppleSignIn through Expo; GoatPenRs is absent here.
+  loadExpo: async () => ({
+    requireOptionalNativeModule: (name: string) => (name === "GoatPenAppleSignIn" ? { exchange: mocks.nativeExchange } : null),
+  }),
+  loadPenNative: async () => { throw new Error("GoatPen is not loaded by Apple sign-in"); },
 }));
 
 beforeEach(() => {

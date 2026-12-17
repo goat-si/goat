@@ -109,6 +109,13 @@ pub struct BotUpdateArgs {
     /// its own thread's mode; a person approves every `bot.update` either way.
     #[serde(default)]
     pub runtime_mode: Option<RuntimeMode>,
+    /// Missing leaves the destination untouched, null clears it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::execution_machine::work_machine::deserialize_patch"
+    )]
+    pub default_work_machine_id: Option<Option<String>>,
     pub client_request_id: String,
 }
 
@@ -121,6 +128,7 @@ impl BotUpdateArgs {
             && self.default_model_selection.is_none()
             && self.instructions.is_none()
             && self.runtime_mode.is_none()
+            && self.default_work_machine_id.is_none()
     }
 }
 
@@ -295,11 +303,25 @@ pub fn bot_update_gate_target(args: &BotUpdateArgs) -> String {
     if let Some(keyed) = keyed.as_deref() {
         parts.push(keyed);
     }
+    // Bind the exact change to approval. Only a patch touching the destination adds
+    // a part, so older approvals keep their digest. An empty id is reserved for clear.
+    let machine = args
+        .default_work_machine_id
+        .as_ref()
+        .map(|id| format!("defaultWorkMachineId={}", id.as_deref().unwrap_or_default()));
+    if let Some(field) = machine.as_deref() {
+        parts.push(field);
+    }
     let digest = crate::util::stable_id(&parts);
-    match mode {
+    let mut target = match mode {
         Some(mode) => format!("{bot_id}:{digest}@{mode}"),
         None => format!("{bot_id}:{digest}"),
+    };
+    if let Some(field) = machine {
+        target.push('#');
+        target.push_str(&field);
     }
+    target
 }
 
 // ------------------------------------------------------------------ Shared Validation Helpers
@@ -439,7 +461,16 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 55] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 56] = [
+    SettingSchemaSpec {
+        key: "defaultExecutionMachine",
+        value_type: "string",
+        description: "Where new work starts (last, hub, or a machine node id).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("It decides where the person's new work runs. A person chooses it."),
+    },
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -986,3 +1017,39 @@ pub fn validate_schema_keys(keys: &[String]) -> Result<(), SurfaceResult> {
 #[cfg(test)]
 #[path = "control_extended_tests.rs"]
 mod skill_set_enabled_tests;
+
+#[test]
+fn bot_update_machine_approval_binds_absent_clear_and_each_destination() {
+    let original = serde_json::json!({"botId":"worker","clientRequestId":"change","name":"Helper"});
+    let target = |value| bot_update_gate_target(&serde_json::from_value(value).unwrap());
+    let legacy = crate::util::stable_id(&[
+        "bot.update",
+        "worker",
+        "change",
+        "1",
+        "Helper",
+        "0",
+        "",
+        "",
+        "",
+        "0",
+        "",
+    ]);
+    let mut targets = std::collections::HashSet::new();
+    assert_eq!(target(original.clone()), format!("worker:{legacy}"));
+    targets.insert(target(original.clone()));
+    for value in [
+        serde_json::json!("desk-a"),
+        serde_json::json!("desk-b"),
+        Value::Null,
+    ] {
+        let mut patch = original.clone();
+        patch["defaultWorkMachineId"] = value;
+        let full = target(patch.clone());
+        let (digest, _) = full.split_once('#').unwrap();
+        assert!(targets.insert(digest.to_owned()));
+        patch.as_object_mut().unwrap().remove("name");
+        let args: BotUpdateArgs = serde_json::from_value(patch).unwrap();
+        assert!(!args.is_empty_patch());
+    }
+}

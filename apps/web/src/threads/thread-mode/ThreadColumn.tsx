@@ -69,7 +69,8 @@ import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
 import { usePreCompactForkControl, useQueueCasControl } from "../../composer/useQueueControl.ts";
 import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
-import { joinStartedThread, pendingTopSectionForStart } from "../../newThreadDraft.ts";
+import { recordLastExecutionMachine } from "../../lastExecutionMachine.ts";
+import { joinStartedThread, pendingTopSectionForStart, readNewThreadDraft } from "../../newThreadDraft.ts";
 import { NewThreadSectionSlot } from "../../sidebar/NewThreadSectionSlot.tsx";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
@@ -412,7 +413,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   };
   const submit = async (options?: { readonly alternateModifier?: boolean }) => {
     // An opening thread keeps what was typed: nothing goes out (nor starts a new thread) before its card is here.
-    if (busy.current || openingThread) return;
+    if (busy.current || openingThread || (!card && newTarget.blocked)) return;
     const snapshot = composer.snapshotForSend();
     if (!editing) {
       const unsupportedRemote = remoteThreadContextUnsupportedError(
@@ -532,17 +533,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     const r = await client.startThread(body);
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
+      recordLastExecutionMachine(newTarget.machine?.nodeId ?? null);
+      joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
+      if (newTarget.generation !== readNewThreadDraft().generation) return;
       if (text) composer.recordSent(text);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       if (mounted.current) setNewSelection(null);
       resetNewThreadWorkspace();
-      joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
       if (newTarget.machine) {
         shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
         // The wait runs outside the busy section: the composer is free again as soon as the start is accepted.
-        void waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current)
-          .then((remoteKey) => { if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); } });
+        void openRemoteStart(r.value.threadId, newTarget.machine);
       }
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
@@ -550,10 +552,15 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       composer.restoreAfterFailedSend(snapshot);
     }
   };
+  const openRemoteStart = (threadId: string, machine: MachineRef) => waitForRemoteThread(
+    () => client.getSnapshot().state.cards, threadId, machine, () => mounted.current,
+    key => { replaceNextPlace(); onStarted(key); },
+  );
   const queued = handoff.queued;
   // MUX-3 (Cmd+J on a New chat): start the chat without a first message, with the draft's model, folder, project and
   // machine, so the terminal can use its folder. Resolves with the new thread's key, or null when it did not start.
   const startForTerminal = async (): Promise<string | null> => {
+    if (newTarget.blocked) return null;
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return null; }
     const body = { type: "start_thread" as const, kind: "user" as const, title: webT("mux.newChatTerminal.title", undefined, locale), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
@@ -564,16 +571,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (mounted.current) setError(r.error?.message ?? webT("mux.quickTerminal.failed", undefined, locale));
       return null;
     }
+    recordLastExecutionMachine(newTarget.machine?.nodeId ?? null);
     joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
-    if (!mounted.current) return null;
+    if (!mounted.current || newTarget.generation !== readNewThreadDraft().generation) return null;
     setNewSelection(null);
     resetNewThreadWorkspace();
     if (newTarget.machine) {
-      const remoteKey = await waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current);
-      if (!remoteKey || !mounted.current) return null;
-      replaceNextPlace();
-      onStarted(remoteKey);
-      return remoteKey;
+      return openRemoteStart(r.value.threadId, newTarget.machine);
     }
     replaceNextPlace();
     onStarted(r.value.threadId);
@@ -627,7 +631,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         }}
       />
     ) : null;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !uploads.sendInFlight) && !submitting && openingThread === null && (card !== null || !startPending);
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !uploads.sendInFlight) && !submitting && openingThread === null && (card !== null || (!startPending && !newTarget.blocked));
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;

@@ -27,7 +27,7 @@
   "part": "Frame",
   "find": "'#E2E2E2'",
   "nth": 1,
-  "replace": "'var(--shell-rim)'"
+  "replace": "'var(--well-rim-top)'"
  },
  {
   "part": "Main",
@@ -159,7 +159,7 @@
   "part": "RailMainBot",
   "find": "'#F3F3F3'",
   "nth": 0,
-  "replace": "'var(--goat2-surface-muted, #F3F3F3)'"
+  "replace": "'var(--surface-row-selected)'"
  },
  {
   "part": "RailBadge",
@@ -495,7 +495,7 @@
   "part": "BotRowNeedsSelected",
   "find": "'#E8E8E8'",
   "nth": 0,
-  "replace": "'var(--goat2-selected-strong, #E8E8E8)'"
+  "replace": "'var(--surface-row-active)'"
  },
  {
   "part": "BotRowNeedsSelected",
@@ -555,7 +555,7 @@
   "part": "RowDotSelected",
   "find": "'#E8E8E8 0px 0px 0px 2px'",
   "nth": 0,
-  "replace": "'var(--goat2-selected-strong, #E8E8E8) 0px 0px 0px 2px'"
+  "replace": "'var(--surface-row-active) 0px 0px 0px 2px'"
  },
  {
   "part": "RoutineLine",

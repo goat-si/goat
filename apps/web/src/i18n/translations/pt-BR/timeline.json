@@ -43,6 +43,7 @@
   "timeline.toast.runCommandFailed": "Não foi possível executar o comando",
   "timeline.undecodableOne": "Não foi possível mostrar 1 item desta conversa.",
   "timeline.undecodableOther": "Não foi possível mostrar {count} itens desta conversa.",
+  "timeline.workCommandDirectory": "em {directory}",
   "timeline.working": "Trabalhando...",
   "timeline.workingFor": "Trabalhando há {duration}"
 }

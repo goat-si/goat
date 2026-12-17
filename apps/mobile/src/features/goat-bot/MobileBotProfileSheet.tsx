@@ -41,6 +41,7 @@ export function MobileBotProfileSheet(props: {
   readonly onClose: () => void;
   /** More fields after the profile, such as a new bot's model. */
   readonly children?: ReactNode;
+  readonly machineRow?: ReactNode;
   /** One of those fields changed, so a save goes through with no profile change. */
   readonly extraChanged?: boolean;
   /** The server stores a member's colour; absent or false shows no swatches and sends none. */
@@ -264,6 +265,7 @@ export function MobileBotProfileSheet(props: {
                 ? gt("The bot gets its own conversation.")
                 : gt("Changes reach the bot when it starts its next conversation session.")}
             </Text>
+            {props.machineRow}
             <Text className="text-foreground">{gt("Name")}</Text>
             <TextInput
               ref={nameRef}

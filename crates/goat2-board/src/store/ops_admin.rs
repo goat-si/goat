@@ -353,9 +353,13 @@ impl BoardHandle {
         principal: &AuthenticatedPrincipal,
         input: &BoardAckInput,
         updated_at: String,
+        stats: &StatsCounters,
     ) -> BoardResult<BoardAckResult> {
         self.ensure_writable()?;
         let caller = self.resolve(principal)?;
+        if caller.author == BoardPrincipal::Person {
+            return self.person_resolve(input, updated_at, stats);
+        }
         let Some(member_id) = caller.member_id().cloned() else {
             return Err(BoardError::Forbidden(
                 "only a member thread acknowledges".into(),
@@ -367,6 +371,58 @@ impl BoardHandle {
             ));
         }
         let receipt = self.advance_receipt(&input.event_id, &member_id, input.state, updated_at)?;
+        Ok(BoardAckResult { receipt })
+    }
+
+    /// The person clears an item that asks for them. Recorded once per event as the person's
+    /// resolution, shown as the owner membership's resolved receipt: the owner thread's person speaks
+    /// for it on its own board. It never touches a member's delivery.
+    fn person_resolve(
+        &mut self,
+        input: &BoardAckInput,
+        updated_at: String,
+        stats: &StatsCounters,
+    ) -> BoardResult<BoardAckResult> {
+        if input.state != goat2_contracts::BoardDeliveryState::Resolved {
+            return Err(BoardError::InvalidInput(
+                "the person can only resolve an item".into(),
+            ));
+        }
+        let Some(owner) = self.owner_member.clone() else {
+            return Err(BoardError::InvalidInput(
+                "this board has no owner to resolve for".into(),
+            ));
+        };
+        let not_found = || BoardError::InvalidInput("no such item on this board".into());
+        let index = self
+            .state
+            .events
+            .get(&input.event_id)
+            .ok_or_else(not_found)?;
+        if let Some(done) = &index.person_resolved {
+            return Ok(BoardAckResult {
+                receipt: done.clone(),
+            });
+        }
+        let event = self.event_at(index.seq, stats)?.ok_or_else(not_found)?;
+        let asks = matches!(
+            event.kind,
+            BoardEventKind::Ask | BoardEventKind::Blocked | BoardEventKind::Emergency
+        ) || event.urgent;
+        if !asks || event.author == BoardPrincipal::Person {
+            return Err(BoardError::InvalidInput(
+                "only an item that needs you can be resolved".into(),
+            ));
+        }
+        let receipt = BoardDeliveryReceipt {
+            event_id: input.event_id.clone(),
+            member_id: owner,
+            state: goat2_contracts::BoardDeliveryState::Resolved,
+            updated_at,
+        };
+        self.commit(RecordBody::PersonResolved {
+            receipt: receipt.clone(),
+        })?;
         Ok(BoardAckResult { receipt })
     }
 

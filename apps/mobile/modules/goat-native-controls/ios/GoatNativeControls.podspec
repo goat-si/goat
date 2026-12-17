@@ -12,6 +12,9 @@ Pod::Spec.new do |s|
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
+  # Swift 5 language mode like the app target and the other app pods: PenLANDiscovery (moved here from GoatPenNative,
+  # which pins 5.9) predates Swift 6's strict Sendable checks.
+  s.swift_version = '5.9'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
   }

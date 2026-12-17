@@ -133,7 +133,7 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
       aria-label={findLabel}
       data-browser-find-bar=""
       onKeyDown={handleContainerKeyDown}
-      className="pointer-events-auto absolute top-2 right-3 z-45 flex items-center gap-1 rounded-lg bg-background/95 px-2 py-1 text-foreground shadow-md backdrop-blur-sm"
+      className="pointer-events-auto absolute top-2 right-3 z-45 flex items-center gap-1 rounded-xl bg-popover px-2 py-1 text-popover-foreground shadow-md ring-1 ring-border"
     >
       <SearchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       <input
@@ -146,13 +146,13 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
         placeholder={t("browser.find.placeholder")}
         aria-label={findLabel}
         data-browser-find-input=""
-        className="h-6 w-44 min-w-0 rounded-sm bg-transparent px-1 text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="h-6 w-44 min-w-0 rounded-lg bg-transparent px-1 text-[length:max(12px,0.75rem)] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
       />
       {countLabel !== null ? (
         <span
           data-browser-find-count=""
           aria-live="polite"
-          className="shrink-0 px-1 text-[11px] font-medium tabular-nums text-muted-foreground"
+          className="shrink-0 px-1 text-[length:max(12px,0.75rem)] font-medium tabular-nums text-muted-foreground"
         >
           {countLabel}
         </span>

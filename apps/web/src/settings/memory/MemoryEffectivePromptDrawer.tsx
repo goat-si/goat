@@ -76,6 +76,17 @@ export function MemoryEffectivePromptDrawer({
   const scopeSelectId = useId();
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const [showRaw, setShowRaw] = useState(false);
+  const [showMeta, setShowMeta] = useState(false);
+  const [disclosureScope, setDisclosureScope] = useState<{ readonly open: boolean; readonly botId: string | null }>(() => ({
+    open,
+    botId: selectedBotId,
+  }));
+  if (disclosureScope.open !== open || disclosureScope.botId !== selectedBotId) {
+    setDisclosureScope({ open, botId: selectedBotId });
+    setShowMeta(false);
+    setShowRaw(false);
+  }
+  const matchingPreview = preview && (preview.botId ?? null) === (selectedBotId ?? null) ? preview : null;
 
   // oxlint-disable-next-line goat/react-effect-budget -- Manage keyboard focus entry, Tab trap, Escape dismissal, and focus restore while the effective prompt preview drawer is open.
   useEffect(() => {
@@ -123,8 +134,8 @@ export function MemoryEffectivePromptDrawer({
           boxSizing: "border-box",
           width: "min(520px, 100vw)",
           height: "100%",
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          border: "1px solid var(--goat2-border, #ECECEC)",
+          backgroundColor: "var(--surface-popover, var(--goat2-surface, #FFFFFF))",
+          border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
           boxShadow: "-8px 0 28px rgba(0, 0, 0, 0.12)",
           display: "flex",
           flexDirection: "column",
@@ -236,7 +247,7 @@ export function MemoryEffectivePromptDrawer({
             </div>
           ) : null}
 
-          {loading && !preview ? (
+          {loading && !matchingPreview ? (
             <div
               data-memory-prompt-loading=""
               style={{ display: "flex", flexDirection: "column", gap: 10 }}
@@ -248,73 +259,61 @@ export function MemoryEffectivePromptDrawer({
             </div>
           ) : null}
 
-          {preview ? (
+          {matchingPreview ? (
             <>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  flexWrap: "wrap",
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "1px solid var(--goat2-border, #ECECEC)",
-                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                }}
-              >
-                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  {preview.l1Hash.length > 0 ? (
-                    <>
-                      <span style={text(12, FAINT, 600)}>
-                        {webT("settings.memory.prompt.hashLabel")}
-                      </span>
-                      <code
-                        data-memory-prompt-hash=""
-                        style={{
-                          ...text(12, INK, 600),
-                          fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                          fontVariantNumeric: "tabular-nums",
-                        }}
-                      >
-                        {preview.l1Hash}
-                      </code>
-                    </>
-                  ) : (
+              {(matchingPreview.excludeSharedMemory || matchingPreview.l1Hash.length === 0) ? (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  {matchingPreview.l1Hash.length === 0 ? (
                     <span
                       data-memory-prompt-estimate=""
                       style={text(12, MUTED, 600)}
                     >
                       {webT("settings.memory.prompt.localEstimate")}
                     </span>
-                  )}
+                  ) : <span />}
+                  {matchingPreview.excludeSharedMemory ? (
+                    <span
+                      data-memory-prompt-isolated-badge=""
+                      style={{
+                        backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F5F6F8))",
+                        borderRadius: 6,
+                        padding: "2px 8px",
+                        ...text(12, INK, 600),
+                      }}
+                    >
+                      {webT("settings.memory.prompt.isolatedBadge")}
+                    </span>
+                  ) : null}
                 </div>
-                {preview.excludeSharedMemory ? (
-                  <span
-                    data-memory-prompt-isolated-badge=""
-                    style={{
-                      backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                      border: "1px solid var(--goat2-border-strong, #DADADA)",
-                      borderRadius: 999,
-                      padding: "1px 8px",
-                      ...text(12, INK, 600),
-                    }}
-                  >
-                    {webT("settings.memory.prompt.isolatedBadge")}
-                  </span>
-                ) : null}
-              </div>
+              ) : null}
 
               <div
                 data-memory-prompt-slots=""
-                style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                style={{
+                  borderRadius: 10,
+                  border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
+                  backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
+                  overflow: "hidden",
+                }}
               >
-                {preview.slots.map((slot) => {
+                {matchingPreview.slots.map((slot, index) => {
                   const pct = slotPercent(slot);
                   const isTaxonomy = slot.slot === "taxonomy" || slot.path === "TAXONOMY.md";
                   const exclusionReason = isTaxonomy
                     ? webT("settings.memory.prompt.taxonomyReason")
                     : promptReason(slot.reason);
+                  const activeBot = matchingPreview.botId
+                    ? bots.find((b) => b.botId === matchingPreview.botId)
+                    : undefined;
+                  const botLabel = slot.slot === "bot" ? (activeBot?.name ?? matchingPreview.botId ?? null) : null;
                   return (
                     <div
                       key={`${slot.slot}:${slot.path ?? ""}`}
@@ -324,9 +323,7 @@ export function MemoryEffectivePromptDrawer({
                         flexDirection: "column",
                         gap: 6,
                         padding: "10px 12px",
-                        borderRadius: 10,
-                        border: "1px solid var(--goat2-border, #ECECEC)",
-                        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                        borderTop: index === 0 ? undefined : `1px solid ${LINE}`,
                       }}
                     >
                       <div
@@ -338,17 +335,10 @@ export function MemoryEffectivePromptDrawer({
                           flexWrap: "wrap",
                         }}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
                           <span style={text(13, INK, 600)}>{slotDisplayName(slot)}</span>
-                          {slot.path ? (
-                            <code
-                              style={{
-                                ...text(12, MUTED),
-                                fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                              }}
-                            >
-                              {slot.path}
-                            </code>
+                          {botLabel ? (
+                            <span style={text(12, MUTED)}>· {botLabel}</span>
                           ) : null}
                         </div>
                         {slot.included ? (
@@ -369,11 +359,7 @@ export function MemoryEffectivePromptDrawer({
                           <span
                             data-memory-slot-excluded={slot.slot}
                             style={{
-                              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                              border: "1px solid var(--goat2-border, #ECECEC)",
-                              borderRadius: 999,
-                              padding: "0 7px",
-                              ...text(12, MUTED, 600),
+                              ...text(12, FAINT, 600),
                               whiteSpace: "nowrap",
                             }}
                           >
@@ -389,7 +375,7 @@ export function MemoryEffectivePromptDrawer({
                             height: 5,
                             width: "100%",
                             borderRadius: 999,
-                            backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+                            backgroundColor: "var(--surface-bevel-outer, var(--goat2-surface-muted, #EFF1F5))",
                             overflow: "hidden",
                           }}
                         >
@@ -413,8 +399,8 @@ export function MemoryEffectivePromptDrawer({
                             display: "flex",
                             alignItems: "flex-start",
                             gap: 6,
-                            color: "var(--goat2-danger, #D83A3A)",
-                            ...text(12, "var(--goat2-danger, #D83A3A)", 500),
+                            color: "var(--goat2-danger, #B51D2B)",
+                            ...text(12, "var(--goat2-danger, #B51D2B)", 500),
                             fontVariantNumeric: "tabular-nums",
                           }}
                         >
@@ -436,6 +422,103 @@ export function MemoryEffectivePromptDrawer({
                   );
                 })}
               </div>
+
+              {(matchingPreview.l1Hash.length > 0 || matchingPreview.slots.some((slot) => Boolean(slot.path))) ? (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    paddingTop: 6,
+                    borderTop: `1px solid ${LINE}`,
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="memory-tree-btn"
+                    aria-expanded={showMeta}
+                    data-memory-prompt-meta-toggle=""
+                    onClick={() => setShowMeta((openMeta) => !openMeta)}
+                    style={{
+                      all: "unset",
+                      boxSizing: "border-box",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "6px 8px",
+                      borderRadius: 8,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Chevron open={showMeta} />
+                    <span style={text(12, INK, 500)}>
+                      {showMeta
+                        ? webT("settings.memory.history.hideMeta")
+                        : webT("settings.memory.history.showMeta")}
+                    </span>
+                  </button>
+                  {showMeta ? (
+                    <dl
+                      data-memory-prompt-meta=""
+                      style={{
+                        margin: 0,
+                        padding: "10px 12px",
+                        borderRadius: 8,
+                        border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
+                        backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
+                        display: "grid",
+                        gridTemplateColumns: "minmax(100px, auto) 1fr",
+                        gap: "6px 12px",
+                        ...text(12, MUTED),
+                      }}
+                    >
+                      {matchingPreview.l1Hash.length > 0 ? (
+                        <>
+                          <dt style={text(12, FAINT, 600)}>
+                            {webT("settings.memory.prompt.hashLabel")}
+                          </dt>
+                          <dd style={{ margin: 0 }}>
+                            <code
+                              data-memory-prompt-hash=""
+                              style={{
+                                ...text(12, INK, 600),
+                                fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                                fontVariantNumeric: "tabular-nums",
+                                overflowWrap: "anywhere",
+                              }}
+                            >
+                              {matchingPreview.l1Hash}
+                            </code>
+                          </dd>
+                        </>
+                      ) : null}
+                      {matchingPreview.slots
+                        .filter((slot) => Boolean(slot.path))
+                        .map((slot) => (
+                          <div
+                            key={`meta:${slot.slot}:${slot.path ?? ""}`}
+                            style={{ display: "contents" }}
+                          >
+                            <dt style={text(12, FAINT)}>{slotDisplayName(slot)}</dt>
+                            <dd style={{ margin: 0 }}>
+                              <code
+                                data-memory-slot-path={slot.slot}
+                                style={{
+                                  ...text(12, MUTED),
+                                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                                  overflowWrap: "anywhere",
+                                  wordBreak: "normal",
+                                }}
+                              >
+                                {slot.path}
+                              </code>
+                            </dd>
+                          </div>
+                        ))}
+                    </dl>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div
                 style={{
@@ -486,7 +569,7 @@ export function MemoryEffectivePromptDrawer({
                       overflowWrap: "anywhere",
                     }}
                   >
-                    {preview.rendered}
+                    {matchingPreview.rendered}
                   </pre>
                 ) : null}
               </div>

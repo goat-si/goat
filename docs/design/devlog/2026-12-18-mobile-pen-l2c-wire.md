@@ -273,6 +273,18 @@ NOT RUN: CI (no labels, per the lane brief).
 - 2026-12-18 lead: the Rust path keeps the core's nodeId-checked pin; the JS API takes the nodeId on both backends.
 - 2026-12-18 lead: Rust handles never fail over to Go mid-life; latch retires and zeroizes them, new handles go to Go.
 
+- 2026-12-18 lead: merged `origin/goat2` `74bac6ae2b` (L2-B-wire #6272, L2-A-wire #6273, #6279, #6280, #6284) into the branch
+  with one merge commit. Conflicts kept both sides: `crates/goat2-client-ffi/src/lib.rs` (`pen_http_media_ffi`,
+  `pen_pairing_ffi`, `pen_sleep_ffi`), `SmokeMain.swift` and `generate-bindings.sh` (PairingSmoke and SleepSmoke),
+  `Cargo.lock` (now identical to goat2's). The auto-merged FFI `Cargo.toml` declared `zeroize` twice (L2-A added it too); the
+  duplicate is gone. `GoatPenRsModule` keeps Pairing's `OnDestroy` teardown and Sleep's owner lines.
+  `freezeGuard.test.ts`: with static class functions now matched, the Pairing and HttpMedia classes surfaced 58 entries
+  no guard had reviewed. They are recorded from their code: HttpMedia's sync calls as constant-time reads, flags and cancels
+  on the JS thread; Pairing's and HttpMedia's Promise calls under a new `HANDOFF` reason, accepted on Expo's shared queue
+  only for an entry that hands its Promise and work to its own queue or a Rust runtime (the guard checks each such entry's
+  closure takes a Promise). A Promise parameter alone does not classify an entry: `goat-native-controls` `openFile` takes one
+  and stays a known P2.
+
 ## Review log
 
 - 2026-12-18 Astra 6.3 (high/default) plan review round 1 at `9fa9ba4dc2`: FAIL with 3 P1. Fixed above: (1) pull, ACK and

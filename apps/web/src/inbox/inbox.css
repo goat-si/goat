@@ -8,7 +8,7 @@
   height: 100%;
   width: 100%;
   overflow: hidden;
-  font-family: "SF Pro", system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
 }
 
 /* Standalone split wrapper when V1InboxScreen renders both sidebar and detail well */
@@ -20,7 +20,7 @@
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background-color: var(--surface-sidebar, #F8F8F9);
+  background-color: var(--surface-sidebar);
 }
 
 .goat2-inbox-split-sidebar {
@@ -30,8 +30,8 @@
   width: clamp(232px, 28%, 312px);
   min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
-  background-color: var(--surface-sidebar, #F8F8F9);
+  border-right: 1px solid var(--border-subtle);
+  background-color: var(--surface-sidebar);
   padding: 6px 8px 8px;
 }
 
@@ -41,7 +41,7 @@
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  background-color: var(--surface-well, #FFFFFF);
+  background-color: var(--surface-well);
   overflow: hidden;
 }
 
@@ -67,7 +67,7 @@
   min-height: 0;
   min-width: 0;
   height: 100%;
-  font-family: "SF Pro", system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
 }
 
 .goat2-inbox-search-row {
@@ -86,9 +86,9 @@
   padding: 0 8px;
   border-radius: 6px;
   background: transparent;
-  color: var(--goat2-muted, #595D66);
+  color: var(--goat2-muted, var(--fg-secondary));
   box-sizing: border-box;
-  transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
 }
 
 .goat2-inbox-search:hover {
@@ -470,26 +470,26 @@
   min-height: 76px;
   resize: vertical;
   border-radius: 10px;
-  border: 1px solid var(--goat2-input-border, #D8DADF);
-  background-color: var(--goat2-surface-subtle, #F7F7F8);
-  color: var(--goat2-ink, #111215);
+  border: 1px solid var(--goat2-input-border, var(--border-strong));
+  background-color: var(--surface-code-well);
+  color: var(--goat2-ink, var(--fg-primary));
   padding: 10px 12px;
   font-family: inherit;
   font-size: 13px;
   line-height: 18px;
   box-sizing: border-box;
   outline: none;
-  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .goat2-inbox-textarea::placeholder {
-  color: var(--goat2-faint, #6B707A);
+  color: var(--goat2-faint, var(--fg-faint));
 }
 
 .goat2-inbox-textarea:focus {
-  background-color: var(--surface-well, #FFFFFF);
-  border-color: var(--goat2-focus-ring, #0169CC);
-  box-shadow: 0 0 0 2px rgb(1 105 204 / 14%);
+  background-color: var(--surface-well);
+  border-color: var(--goat2-focus-ring, var(--signal-needs));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--signal-needs) 18%, transparent);
 }
 
 .goat2-inbox-code-well {

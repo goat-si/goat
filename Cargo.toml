@@ -36,6 +36,12 @@ goat2-memory = { path = "crates/goat2-memory" }
 goat2-mesh = { path = "crates/goat2-mesh" }
 goat2-mobile-transport = { path = "crates/goat2-mobile-transport" }
 goat2-parity = { path = "crates/goat2-parity" }
+# The Rust Pen host, daemon and relay, opt-in beside Go goat2-pen (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md).
+goat2-pen-cli = { path = "crates/goat2-pen-cli" }
+goat2-pen-discovery = { path = "crates/goat2-pen-discovery" }
+goat2-pen-net = { path = "crates/goat2-pen-net" }
+goat2-pen-proto = { path = "crates/goat2-pen-proto" }
+goat2-pen-store = { path = "crates/goat2-pen-store" }
 goat2-phone = { path = "crates/goat2-phone" }
 goat2-repo-map = { path = "crates/goat2-repo-map" }
 goat2-sandbox = { path = "crates/goat2-sandbox" }

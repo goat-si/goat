@@ -6,6 +6,7 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useMachineOpenState } from "../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { observeVisibleAnimation } from "../lib/visibleAnimation";
 import { useProviderEntries } from "../providers/context.tsx";
 import { renderProviderGlyph } from "../components/chat/ProviderInstanceIcon";
 import { XIcon } from "../components/solar";
@@ -13,7 +14,7 @@ import { formatElapsedDurationLabel, formatRelativeTimeLabel } from "../timestam
 import { machineLoadPercent } from "./hostMetrics";
 import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 
-const FONT = '"SF Pro", system-ui, sans-serif';
+const FONT = 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif)';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
@@ -242,11 +243,12 @@ function ChevronRightGlyph() {
 function RunningSpinnerGlyph({ color = RUNNING }: { readonly color?: string }) {
   return (
     <svg
+      ref={observeVisibleAnimation}
       width="13"
       height="13"
       viewBox="0 0 16 16"
       aria-hidden
-      className="animate-spin motion-reduce:animate-none"
+      className="motion-safe:visible-animate-spin"
       style={{ flexShrink: 0, color }}
     >
       <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.75" />

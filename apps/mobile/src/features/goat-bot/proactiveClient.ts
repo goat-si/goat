@@ -1,5 +1,6 @@
 import { mobilePoolObserver } from "./mobilePoolOwner";
 import {
+  readHostStatusFlags,
   buildProactiveActionFrame,
   DEFAULT_PROACTIVE_BOT_SETTINGS,
   extractProactiveStatusFromFrame,
@@ -154,6 +155,7 @@ export type ProactiveCommandResponse<T = ProactiveActionResult> =
   | { readonly ok: false; readonly code: string; readonly message: string };
 
 interface TrackedSocket {
+  executionMachineDefaults?: boolean;
   readonly socket: Socket.WebSocketLike;
   environmentId: string | null;
   settings?: ProactiveBotSettings;
@@ -384,7 +386,17 @@ export function attachMobileProactiveSocket(
       tracked.scopes = scopes;
       pool.hello(id);
     },
-    status: pool.status,
+    status(frame) {
+      pool.status(frame);
+      const supported = readHostStatusFlags(
+        frame,
+        frame ? "status" : "reset",
+      ).executionMachineDefaults;
+      if (tracked.executionMachineDefaults === supported) return;
+      tracked.executionMachineDefaults = supported;
+      const id = tracked.environmentId;
+      if (id && appliedSockets.get(id) === tracked) refreshEnvSnapshot(id);
+    },
     botPreview: pool.botPreview,
     apply() {
       const id = tracked.environmentId;
@@ -401,6 +413,14 @@ export function attachMobileProactiveSocket(
   socket.addEventListener("message", onMessage);
   socket.addEventListener("close", onClose);
   return onClose;
+}
+
+/** Only the currently applied direct socket can grant bot work-machine editing. */
+export function useExecutionMachineDefaultsSupported(environmentId: EnvironmentId) {
+  return useSyncExternalStore(
+    subscribe,
+    () => appliedSocket(environmentId)?.executionMachineDefaults === true,
+  );
 }
 
 export function hasActiveProactiveSocket(environmentId: EnvironmentId | null): boolean {

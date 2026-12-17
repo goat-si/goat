@@ -10,7 +10,7 @@ import {
 type GithubAlertPresentation = {
   label: string;
   Icon: typeof InfoIcon;
-  borderClassName: string;
+  surfaceClassName: string;
   titleClassName: string;
 };
 
@@ -18,37 +18,37 @@ const PRESENTATIONS: Record<string, GithubAlertPresentation> = {
   insight: {
     label: "Insight",
     Icon: StarIcon,
-    borderClassName: "border-info",
-    titleClassName: "text-info",
+    surfaceClassName: "border-(--border-subtle) bg-(--surface-code-well)",
+    titleClassName: "text-info-foreground",
   },
   note: {
     label: "Note",
     Icon: InfoIcon,
-    borderClassName: "border-info/70",
+    surfaceClassName: "border-(--border-subtle) bg-(--surface-code-well)",
     titleClassName: "text-info-foreground",
   },
   tip: {
     label: "Tip",
     Icon: LightbulbIcon,
-    borderClassName: "border-success/70",
+    surfaceClassName: "border-(--border-subtle) bg-(--surface-code-well)",
     titleClassName: "text-success-foreground",
   },
   important: {
     label: "Important",
     Icon: MessageSquareWarningIcon,
-    borderClassName: "border-purple-500/70",
-    titleClassName: "text-purple-600 dark:text-purple-400",
+    surfaceClassName: "border-(--border-subtle) bg-(--surface-code-well)",
+    titleClassName: "text-foreground",
   },
   warning: {
     label: "Warning",
     Icon: TriangleAlertIcon,
-    borderClassName: "border-warning/70",
+    surfaceClassName: "border-warning/28 bg-(--surface-code-well)",
     titleClassName: "text-warning-foreground",
   },
   caution: {
     label: "Caution",
     Icon: OctagonAlertIcon,
-    borderClassName: "border-destructive/70",
+    surfaceClassName: "border-destructive/28 bg-(--surface-code-well)",
     titleClassName: "text-destructive-foreground",
   },
 };

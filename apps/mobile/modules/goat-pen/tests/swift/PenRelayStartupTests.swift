@@ -3,11 +3,20 @@ import Foundation
 @main
 struct PenRelayStartupTests {
   static func main() {
+    preloadOnlyWithoutRust()
     deferredAndOnce()
     emptyThenRetry()
     demandDuringLaunch()
     measure()
     print("PenRelayStartup tests passed")
+  }
+
+  /// A build that links goat-pen-rs (Info.plist GoatPenRsLinked) makes no Go call at launch (mobile Pen L1-E).
+  static func preloadOnlyWithoutRust() {
+    precondition(PenRelayStartup.shouldPreloadGoRelays(nil))
+    precondition(PenRelayStartup.shouldPreloadGoRelays([:]))
+    precondition(PenRelayStartup.shouldPreloadGoRelays(["GoatPenRsLinked": false]))
+    precondition(!PenRelayStartup.shouldPreloadGoRelays(["GoatPenRsLinked": true]))
   }
 
   static func deferredAndOnce() {

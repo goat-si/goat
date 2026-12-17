@@ -216,7 +216,8 @@ pub async fn serve_rpc(
 }
 
 /// When this host starts serving its Pen peers: once this machine's Pen links know their members (at most two
-/// minutes), the supervised link is picked up again (its forward restarted). Runs once per host.
+/// minutes), the supervised link is picked up again (its forward restarted). Runs once per host. The wait holds the
+/// host (and with it its store), so the host's shutdown ends it at once: a restarted host can reopen its data folder.
 pub fn restore_when_ready(host: Arc<dyn WsHost>) {
     let Some(supervisor) = host.opencodex_child_link() else {
         return;
@@ -228,13 +229,20 @@ pub fn restore_when_ready(host: Arc<dyn WsHost>) {
         return;
     };
     runtime.spawn(async move {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
-        while tokio::time::Instant::now() < deadline
-            && host
-                .pen_links()
-                .is_none_or(|links| links.bound_members().is_empty())
-        {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let ready = async {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+            while tokio::time::Instant::now() < deadline
+                && host
+                    .pen_links()
+                    .is_none_or(|links| links.bound_members().is_empty())
+            {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = supervisor.closed() => return,
+            () = ready => {}
         }
         let check: Arc<dyn OwnerCheck> = Arc::new(HostOwnerCheck { host });
         supervisor.restore_once(&programs, check).await;

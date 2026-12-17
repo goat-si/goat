@@ -120,6 +120,6 @@ describe("contextChipAccent", () => {
 
   it("keeps an accent that already reads everywhere", () => {
     const theme = getMobileThemeVariables("goat-code", "dark");
-    expect(contextChipAccent("#00b07a", theme, theme["--color-md-body"])).toBe("#00b07a");
+    expect(contextChipAccent("#00b87f", theme, theme["--color-md-body"])).toBe("#00b87f");
   });
 });

@@ -207,7 +207,7 @@ function DialogPresentation(props: DialogPresentationProps) {
         }}
         tonalElevation={0}
         colors={{
-          containerColor: colors["--color-card"],
+          containerColor: colors["--color-popover"],
           titleContentColor: colors["--color-foreground"],
           textContentColor: colors["--color-foreground-secondary"],
         }}

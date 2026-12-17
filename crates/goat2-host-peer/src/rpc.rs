@@ -133,6 +133,23 @@ pub fn child_link_off_socket() -> SurfaceResult {
 }
 
 impl PeerRpcBody {
+    /// Build a replica for this receiver. Version 1 closes the profile to unknown fields,
+    /// so omit the work machine unless the receiver explicitly supports it.
+    pub fn pool_replica_push(
+        source: &goat2_contracts::pool_replica::PoolReplica,
+        capabilities: &[String],
+    ) -> Option<Self> {
+        let has = |name: &str| capabilities.iter().any(|cap| cap == name);
+        if !has(crate::peer::MESH_CAP_POOL_REPLICA) {
+            return None;
+        }
+        let mut replica = Box::new(source.clone());
+        if !has(crate::peer::MESH_CAP_POOL_REPLICA_WORK_MACHINE) {
+            replica.profile.default_work_machine_id = None;
+        }
+        Some(Self::PoolReplicaPush { replica })
+    }
+
     /// An agent-origin operation that changes something on the receiving machine (starts, sends
     /// to, stops or interrupts a thread, answers a decision, delivers a report). From the Pool's
     /// main bot such a request carries [PeerRpcRequest::brain_fence] and the receiver checks it

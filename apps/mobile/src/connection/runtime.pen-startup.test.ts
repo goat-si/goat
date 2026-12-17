@@ -12,6 +12,10 @@ async function launch(backend: "go" | "rust", options: {
   markerFailure?: boolean;
   rollingBack?: boolean;
   measureOpen?: () => void;
+  /** GoatPenRs answers pen_compiled_relays (L1-E); absent on an older Rust build. */
+  rustRelays?: string[];
+  /** The launch's hint claim (#6227): "rust" claimed the Rust store, "go" claimed none, undefined never ran. */
+  hintOwner?: "rust" | "go";
 } = {}) {
   vi.resetModules();
   const calls: string[] = [];
@@ -49,7 +53,12 @@ async function launch(backend: "go" | "rust", options: {
     penSendSchemaBinary: vi.fn(), penCloseSocket: vi.fn(), penSocketPath: vi.fn(),
     penForgetDirectAddrs: vi.fn(), penClearDirectAddrs: vi.fn(),
     penForgetRelayWinners: vi.fn(), penForgetNodeRelayWinner: vi.fn(),
+    ...(options.rustRelays ? { penCompiledRelays: vi.fn(() => options.rustRelays!) } : {}),
   };
+  if (options.hintOwner !== undefined) {
+    (globalThis as { __GOAT_PEN_DIRECT_HINT_OWNER__?: unknown }).__GOAT_PEN_DIRECT_HINT_OWNER__ =
+      options.hintOwner === "rust" ? rust : null;
+  }
   vi.doMock("expo", () => ({
     requireNativeModule: () => native,
     requireOptionalNativeModule: (name: string) => name === "GoatPenRs" && !options.unlinked ? rust : null,
@@ -88,6 +97,7 @@ async function launch(backend: "go" | "rust", options: {
 }
 
 async function resetLaunch() {
+  delete (globalThis as { __GOAT_PEN_DIRECT_HINT_OWNER__?: unknown }).__GOAT_PEN_DIRECT_HINT_OWNER__;
   (await import("./penTransportBridge")).resetRustPenAdapterCacheForTests();
   (await import("./penTransportSwitch")).resetPenTransportSwitchForTests();
   vi.doUnmock("expo");
@@ -168,6 +178,66 @@ describe("first Pen dial through the compiled relay list", () => {
     await vi.dynamicImportSettled();
     expect(socket.readyState).toBe(3);
     expect(calls).toEqual(["key", "async"]);
+  });
+});
+
+
+// L1-E with #6227 N2: one relay provider per launch. The Rust machine dial asks the module it dials with; every other
+// caller (pairing, HTTP, QR) asks the launch's provider, which is Rust only when the launch claimed the Rust hint store.
+describe("compiled relay list provider (L1-E)", () => {
+  it("a Rust launch that claimed the hint store never asks Go for the list", async () => {
+    const { native, rust, dial, calls } = await launch("rust", { rustRelays: compiled, hintOwner: "rust" });
+    const socket = dial();
+    await vi.waitFor(() => expect(socket.readyState).toBe(3));
+    expect(calls).toEqual(["key", "marker", "rust"]);
+    expect(rust.penOpenSocket).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ relays: compiled }));
+    expect(await (await import("./penRelays")).loadPenRelays()).toEqual(compiled);
+    expect(native.peekAllowedRelays).not.toHaveBeenCalled();
+    expect(native.allowedRelays).not.toHaveBeenCalled();
+  });
+
+  it("a failed hint claim keeps other callers on Go while the Rust socket reads Rust's list", async () => {
+    const { native, rust, dial } = await launch("rust", { rustRelays: compiled, hintOwner: "go" });
+    const socket = dial();
+    await vi.waitFor(() => expect(socket.readyState).toBe(3));
+    expect(rust.penOpenSocket).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ relays: compiled }));
+    expect(native.peekAllowedRelays).not.toHaveBeenCalled();
+    expect(await (await import("./penRelays")).loadPenRelays()).toEqual(compiled);
+    expect(native.peekAllowedRelays).toHaveBeenCalledOnce();
+  });
+
+
+  it("a broken Rust relay export fails the Rust dial before activation and never reads Go", async () => {
+    const { native, rust, dial, calls } = await launch("rust", { rustRelays: compiled, hintOwner: "rust" });
+    rust.penCompiledRelays!.mockImplementation(() => { throw new Error("bad export"); });
+    const socket = dial();
+    await vi.waitFor(() => expect(socket.readyState).toBe(3));
+    expect(socket.failure).toMatchObject({ message: "bad export" });
+    expect(calls).toEqual(["key"]);
+    expect(rust.penOpenSocket).not.toHaveBeenCalled();
+    await expect((await import("./penRelays")).loadPenRelays()).rejects.toThrow("bad export");
+    expect(native.peekAllowedRelays).not.toHaveBeenCalled();
+    expect(native.allowedRelays).not.toHaveBeenCalled();
+  });
+
+  it("a malformed Rust relay answer fails the same way", async () => {
+    const { native, rust, dial, calls } = await launch("rust", { rustRelays: compiled, hintOwner: "rust" });
+    rust.penCompiledRelays!.mockImplementation(() => ["https://relay.example\nhttps://other.example"]);
+    const socket = dial();
+    await vi.waitFor(() => expect(socket.readyState).toBe(3));
+    expect(socket.failure).toMatchObject({ message: "Rust Pen relay list is unusable" });
+    expect(calls).toEqual(["key"]);
+    expect(native.peekAllowedRelays).not.toHaveBeenCalled();
+    expect(native.allowedRelays).not.toHaveBeenCalled();
+  });
+
+  it("a Go launch with Rust linked keeps Go's list for the socket and every caller", async () => {
+    const { native, rust, dial } = await launch("go", { rustRelays: ["https://other.example"], hintOwner: "go" });
+    const socket = dial();
+    await vi.waitFor(() => expect(socket.readyState).toBe(3));
+    expect(native.openSocket).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ relays: compiled }));
+    expect(rust.penCompiledRelays).not.toHaveBeenCalled();
+    expect(await (await import("./penRelays")).loadPenRelays()).toEqual(compiled);
   });
 });
 

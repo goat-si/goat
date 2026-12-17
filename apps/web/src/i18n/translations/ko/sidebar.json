@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "세션 초기화",
   "sidebar.menu.copyThreadLink": "스레드 링크",
   "sidebar.menu.more": "더 보기",
+  "sidebar.menu.move": "이동",
   "sidebar.menu.newChatOnBranch": "{branch}에서 새 대화",
   "sidebar.move.dropTop": "여기에 놓아 최상위로 빼기",
   "sidebar.move.failed": "스레드를 이동할 수 없습니다",

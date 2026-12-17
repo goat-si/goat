@@ -77,11 +77,11 @@ export function DiffCommentAnnotation({
     return (
       <div
         data-diff-comment-annotation
-        className="group/comment flex min-w-0 items-start gap-2.5 border-s-2 border-primary/55 bg-primary/[0.045] px-3 py-2.5 font-sans text-foreground selection:bg-primary selection:text-primary-foreground"
+        className="group/comment mx-2 my-1.5 flex min-w-0 items-start gap-2.5 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2.5 font-sans text-foreground selection:bg-primary selection:text-primary-foreground"
         contentEditable={false}
         onPointerDown={(event) => event.stopPropagation()}
       >
-        <MessageCircle className="size-3.5 h-5 shrink-0 text-primary/70" aria-hidden="true" />
+        <MessageCircle className="size-3.5 h-5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <p
           className="min-w-0 flex-1 whitespace-pre-wrap text-sm leading-5"
           dir={textDirection(displayedText)}
@@ -160,7 +160,7 @@ export function DiffCommentAnnotation({
       ) : null}
       <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
         {submitDisabledReason ? null : (
-          <span className="mr-auto text-3xs text-muted-foreground/70">⌘/Ctrl Enter to send</span>
+          <span className="mr-auto text-xs text-muted-foreground">⌘/Ctrl Enter to send</span>
         )}
         {speech ? <CommentSpeechControls speech={speech} /> : null}
         <Button variant="ghost-muted" size="xs" onClick={onCancel}>

@@ -169,3 +169,25 @@ it("a write started from a menu opened before the computer went offline sends no
   expect(rpc.inputs).toHaveLength(1);
   await act(async () => root.unmount());
 });
+
+it("sets and clears the work machine and reports a host that ignored the field", async () => {
+  setupOffline();
+  let manage: ReturnType<typeof useMobileBotManage> | null = null;
+  function Probe() {
+    manage = useMobileBotManage(scout.environmentId);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  rpc.result = { _tag: "Success", value: { bot: { ...scout, defaultWorkMachineId: "lab" } } };
+  expect(await manage!.update(scout, { defaultWorkMachineId: "lab" })).toBeNull();
+  expect(await manage!.update(scout, { defaultWorkMachineId: null })).toContain("Update");
+  rpc.result = { _tag: "Success", value: { bot: scout } };
+  expect(await manage!.update(scout, { defaultWorkMachineId: null })).toBeNull();
+  expect(await manage!.update(scout, { defaultWorkMachineId: "lab" })).toContain("Update");
+  expect(rpc.inputs.slice(-2)).toEqual([
+    { botId: "scout", defaultWorkMachineId: null },
+    { botId: "scout", defaultWorkMachineId: "lab" },
+  ]);
+  await act(async () => root.unmount());
+});

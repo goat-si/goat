@@ -606,6 +606,14 @@ fn paired_phones_read_and_act_on_boards_by_scope() {
         json!({"type": "board_action", "reqId": "j", "clientRequestId": "j",
         "action": {"action": "join_thread", "boardId": "brd_thr_a", "threadId": "thr_b"}}),
     );
+    let resolve = frame(
+        json!({"type": "board_action", "reqId": "a", "clientRequestId": "a",
+        "action": {"action": "ack", "input": {"boardId": "brd_thr_a", "eventId": "bev_1", "state": "resolved"}}}),
+    );
+    assert_eq!(
+        phone_frame_policy(&resolve),
+        PhoneFramePolicy::Scope("orchestration:operate")
+    );
     assert_eq!(
         phone_frame_policy(&subscribe),
         PhoneFramePolicy::Scope("orchestration:read")
@@ -644,6 +652,7 @@ fn paired_phones_read_and_act_on_boards_by_scope() {
     assert!(phone_frame_allowed_for_scopes(&read, &reader));
     assert!(!phone_frame_allowed_for_scopes(&post, &reader));
     assert!(!phone_frame_allowed_for_scopes(&join, &reader));
+    assert!(!phone_frame_allowed_for_scopes(&resolve, &reader));
     // Desktop-only frames stay desktop-only.
     let fleet_pivot = frame(
         json!({"type": "fleet_update_check", "reqId": "f", "clientRequestId": "f",
@@ -776,6 +785,148 @@ async fn channels_precede_events_only_on_v2_watches() {
             assert!(seen.iter().any(
                 |f| is_update(f, "channels") && f["update"]["channels"][0]["archived"] == true
             ));
+        }
+    }
+}
+
+fn blocked_input(board: &BoardId, text: &str, key: &str) -> BoardPostInput {
+    serde_json::from_value(json!({
+        "boardId": board, "kind": "blocked", "text": text, "clientRequestId": key
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_person_resolves_a_needs_you_item_and_watchers_and_reloads_see_it() {
+    let h = harness().await;
+    let owner = thread(&h, "owner").await;
+    let board = BoardId::for_owner(&owner);
+    create_board(&h, &owner).await;
+    let mut status_ws = connect(&h).await;
+    let mut status_seen = Vec::new();
+    send(
+        &mut status_ws,
+        json!({"type": "subscribe_host_status", "subId": "hs"}),
+    )
+    .await;
+    let status = until(&mut status_ws, &mut status_seen, "host_status", |f| {
+        f["type"] == "host_status"
+    })
+    .await;
+    assert_eq!(status["boardResolve"], true, "{status}");
+
+    let blocked = h
+        .host
+        .board()
+        .service()
+        .post(
+            &BoardCaller::personal_thread(owner.clone()),
+            blocked_input(&board, "need the staging key", "b1"),
+        )
+        .await
+        .unwrap()
+        .event;
+    // A watcher (another window) subscribed before the resolve.
+    let mut watcher = connect(&h).await;
+    let mut watched = Vec::new();
+    let sub = ask(
+        &mut watcher,
+        &mut watched,
+        json!({"type": "subscribe_board", "reqId": "sub", "boardId": board}),
+    )
+    .await;
+    assert_eq!(sub["ok"], true, "{sub}");
+
+    let mut ws = connect(&h).await;
+    let mut seen = Vec::new();
+    let read_only = ask(&mut ws, &mut seen, json!({"type": "board_action", "reqId": "r0", "clientRequestId": "r0",
+        "action": {"action": "ack", "input": {"boardId": board, "eventId": blocked.event_id, "state": "read"}}})).await;
+    assert_eq!(read_only["ok"], false, "{read_only}");
+    assert_eq!(read_only["error"]["reason"], "invalid_input", "{read_only}");
+    let resolved = ask(&mut ws, &mut seen, json!({"type": "board_action", "reqId": "r1", "clientRequestId": "r1",
+        "action": {"action": "ack", "input": {"boardId": board, "eventId": blocked.event_id, "state": "resolved"}}})).await;
+    assert_eq!(resolved["ok"], true, "{resolved}");
+    let receipt = &resolved["value"]["boardAction"]["result"]["receipt"];
+    assert_eq!(receipt["state"], "resolved", "{resolved}");
+
+    let pushed = until(&mut watcher, &mut watched, "receipt", |f| {
+        is_update(f, "receipt")
+    })
+    .await;
+    assert_eq!(
+        pushed["update"]["receipt"]["eventId"],
+        blocked.event_id.as_str(),
+        "{pushed}"
+    );
+    assert_eq!(pushed["update"]["receipt"]["state"], "resolved", "{pushed}");
+
+    // A reload (a fresh read by the person) carries the resolution.
+    let read = ask(
+        &mut ws,
+        &mut seen,
+        json!({"type": "board_action", "reqId": "rd", "clientRequestId": "rd",
+        "action": {"action": "read", "input": {"boardId": board}}}),
+    )
+    .await;
+    let receipts = &read["value"]["boardAction"]["result"]["resolvedReceipts"];
+    assert_eq!(receipts[0]["eventId"], blocked.event_id.as_str(), "{read}");
+    assert_eq!(receipts[0]["state"], "resolved", "{read}");
+}
+
+#[tokio::test]
+async fn a_watcher_always_gets_the_event_before_its_receipt() {
+    let h = harness().await;
+    let owner = thread(&h, "owner").await;
+    let board = BoardId::for_owner(&owner);
+    create_board(&h, &owner).await;
+    let mut watcher = connect(&h).await;
+    let mut watched = Vec::new();
+    let sub = ask(
+        &mut watcher,
+        &mut watched,
+        json!({"type": "subscribe_board", "reqId": "sub", "boardId": board}),
+    )
+    .await;
+    assert_eq!(sub["ok"], true, "{sub}");
+    let service = h.host.board().service();
+    let mut last = String::new();
+    // Each post is resolved right away, so a receipt often lands while the watcher is mid catch-up.
+    for i in 0..20 {
+        let event = service
+            .post(
+                &BoardCaller::personal_thread(owner.clone()),
+                blocked_input(&board, "blocked", &format!("b{i}")),
+            )
+            .await
+            .unwrap()
+            .event;
+        let input = serde_json::from_value(json!({
+            "boardId": board, "eventId": event.event_id, "state": "resolved"
+        }))
+        .unwrap();
+        service.ack(&BoardCaller::Person, input).await.unwrap();
+        last = event.event_id.as_str().to_owned();
+    }
+    until(&mut watcher, &mut watched, "the last receipt", |f| {
+        is_update(f, "receipt") && f["update"]["receipt"]["eventId"] == last.as_str()
+    })
+    .await;
+    let mut sent = std::collections::HashSet::new();
+    for frame in &watched {
+        if is_update(frame, "event") {
+            sent.insert(
+                frame["update"]["event"]["eventId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        if is_update(frame, "receipt") {
+            let id = frame["update"]["receipt"]["eventId"].as_str().unwrap();
+            assert!(
+                sent.contains(id),
+                "receipt for {id} came before its event: {watched:?}"
+            );
         }
     }
 }

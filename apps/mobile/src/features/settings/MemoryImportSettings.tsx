@@ -53,7 +53,7 @@ const Copy = ({ children }: { children: React.ReactNode }) => (
   <Text className="p-3 text-sm text-foreground-muted">{children}</Text>
 );
 const Action = (props: { label: string; disabled?: boolean; onPress: () => void }) => (
-  <SettingsActionRow icon="brain" {...props} />
+  <SettingsActionRow {...props} />
 );
 
 /** Mount/reconnect/foreground only recover status. Applying always requires two deliberate actions. */

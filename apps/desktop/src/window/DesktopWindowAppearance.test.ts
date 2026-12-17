@@ -32,11 +32,11 @@ afterEach(() => {
 
 describe("getInitialWindowBackgroundColor", () => {
   it("paints GOAT 2's shell background (--goat2-bg) by default", () => {
-    assert.equal(DEFAULT_DARK_WINDOW_BACKGROUND, "#0E1117");
-    assert.equal(DEFAULT_LIGHT_WINDOW_BACKGROUND, "#F5F5F5");
-    assert.equal(getInitialWindowBackgroundColor(true), "#0E1117");
-    assert.equal(getInitialWindowBackgroundColor(false), "#F5F5F5");
-    assert.equal(getInitialWindowBackgroundColor(true, null), "#0E1117");
+    assert.equal(DEFAULT_DARK_WINDOW_BACKGROUND, "#0B0B0D");
+    assert.equal(DEFAULT_LIGHT_WINDOW_BACKGROUND, "#F1F2F4");
+    assert.equal(getInitialWindowBackgroundColor(true), "#0B0B0D");
+    assert.equal(getInitialWindowBackgroundColor(false), "#F1F2F4");
+    assert.equal(getInitialWindowBackgroundColor(true, null), "#0B0B0D");
   });
 
   it("paints the kept palette background while the OS look is the one it was kept under", () => {
@@ -45,10 +45,10 @@ describe("getInitialWindowBackgroundColor", () => {
   });
 
   it("falls back to the default when the OS look changed or the kept colour is malformed", () => {
-    assert.equal(getInitialWindowBackgroundColor(false, { color: "#202631", dark: true }), "#F5F5F5");
-    assert.equal(getInitialWindowBackgroundColor(true, { color: "#fdf6e3", dark: false }), "#0E1117");
-    assert.equal(getInitialWindowBackgroundColor(true, { color: "red", dark: true }), "#0E1117");
-    assert.equal(getInitialWindowBackgroundColor(true, { color: "#20263", dark: true }), "#0E1117");
+    assert.equal(getInitialWindowBackgroundColor(false, { color: "#202631", dark: true }), "#F1F2F4");
+    assert.equal(getInitialWindowBackgroundColor(true, { color: "#fdf6e3", dark: false }), "#0B0B0D");
+    assert.equal(getInitialWindowBackgroundColor(true, { color: "red", dark: true }), "#0B0B0D");
+    assert.equal(getInitialWindowBackgroundColor(true, { color: "#20263", dark: true }), "#0B0B0D");
   });
 });
 

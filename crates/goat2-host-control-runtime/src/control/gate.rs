@@ -104,7 +104,32 @@ impl GatePolicy {
                 }
                 // #4407: a runtime mode rides after the digest (`<digest>@<mode>`) so the card
                 // names the approval policy the person grants the bot.
-                let mode = match digest.split_once('@') {
+                // The digest binds this display suffix. A valid node id is never empty.
+                let (with_mode, machine_detail) = match digest.split_once("#defaultWorkMachineId=")
+                {
+                    None => (digest, String::new()),
+                    Some((base, "")) => (
+                        base,
+                        " It clears the bot's default work machine.".to_owned(),
+                    ),
+                    Some((base, id))
+                        if goat2_contracts::execution_machine::is_machine_node_id(id) =>
+                    {
+                        (
+                            base,
+                            format!(" It sets the bot's default work machine to '{id}'."),
+                        )
+                    }
+                    Some(_) => {
+                        return Err(SurfaceResult::err(
+                            ErrorCode::InvalidRequest,
+                            "invalid_request",
+                            "bot.update names an invalid default work machine.",
+                            false,
+                        ));
+                    }
+                };
+                let mode = match with_mode.split_once('@') {
                     Some((_, mode)) => {
                         match serde_json::from_value::<goat2_contracts::RuntimeMode>(
                             serde_json::Value::String(mode.to_owned()),
@@ -138,7 +163,7 @@ impl GatePolicy {
                     allow_session: false,
                     summary: "Allow this agent to update bot configuration?".to_owned(),
                     detail: format!(
-                        "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, instructions, or runtime mode changes).{mode_detail} Approve only if you verified the requested changes."
+                        "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, instructions, or runtime mode changes).{mode_detail}{machine_detail} Approve only if you verified the requested changes."
                     ),
                     handoff_title: format!(
                         "Updating bot '{bot_id}' always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
@@ -839,6 +864,42 @@ mod view_tests {
             summary: String::new(),
             detail: String::new(),
             handoff_title: String::new(),
+        }
+    }
+
+    #[test]
+    fn approving_one_work_machine_never_approves_another_or_clear() {
+        use goat2_host_ports::mcp::control_extended::bot_update_gate_target;
+        use serde_json::json;
+        let thread = fixture::thread();
+        let for_machine = |id: Option<&str>| {
+            let args = serde_json::from_value(json!({
+                "botId":"helper","clientRequestId":"same-key",
+                "runtimeMode":"auto","defaultWorkMachineId":id,
+            }))
+            .unwrap();
+            GatePolicy::for_call("bot.update", Some(&bot_update_gate_target(&args))).unwrap()
+        };
+        let approved = for_machine(Some("desk-a"));
+        assert!(approved.detail.contains("desk-a") && approved.detail.contains("runtime mode"));
+        let ask = |run: &RunId| request_id_for_scope(&thread, run, &approved.scope);
+        let (mut history, run) = fixture::gate_history(&ask, Always::Never, Live::Declined, 0);
+        let Some(LogEvent::RequestResolved(answer)) =
+            history.last_mut().and_then(|chunk| chunk.last_mut())
+        else {
+            panic!("missing decision")
+        };
+        answer.outcome = RequestOutcome::Accept;
+        let events = history.iter().flatten().collect::<Vec<_>>();
+        assert_eq!(
+            standing_in(&events, &thread, &run, &approved, None),
+            Standing::Allowed
+        );
+        for next in [Some("desk-b"), None] {
+            assert!(matches!(
+                standing_in(&events, &thread, &run, &for_machine(next), None),
+                Standing::Ask(_)
+            ));
         }
     }
 

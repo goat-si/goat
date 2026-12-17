@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "Limpar sessão",
   "sidebar.menu.copyThreadLink": "Link da thread",
   "sidebar.menu.more": "Mais",
+  "sidebar.menu.move": "Mover",
   "sidebar.menu.newChatOnBranch": "Nova conversa em {branch}",
   "sidebar.move.dropTop": "Solte aqui para mover para o nível superior",
   "sidebar.move.failed": "Não foi possível mover a conversa",

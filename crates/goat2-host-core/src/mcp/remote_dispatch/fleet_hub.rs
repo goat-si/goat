@@ -4,7 +4,9 @@
 
 use super::*;
 use goat2_fleet::admission::DrainState;
-use goat2_host_peer::peer::{MESH_CAP_BOARD, MESH_CAP_BOARD_V2, MESH_CAP_FLEET_HUB};
+use goat2_host_peer::peer::{
+    MESH_CAP_BOARD, MESH_CAP_BOARD_RESOLVE, MESH_CAP_BOARD_V2, MESH_CAP_FLEET_HUB,
+};
 use goat2_host_peer::rpc::{hub_reply_bounded as bounded, hub_text as text, valid_hub_request};
 
 const DENIED: &str = "Fleet Hub authorization unavailable";
@@ -412,7 +414,10 @@ pub async fn fleet_hub_rpc(host: &Host, device_id: &str, request: Value) -> HubR
             if !grant.verified(host).await {
                 return Err(DENIED);
             }
-            let boards = client.supports(MESH_CAP_BOARD) && client.supports(MESH_CAP_BOARD_V2);
+            // A Hub whose board store predates a journal record kind would open the copy read-only.
+            let boards = client.supports(MESH_CAP_BOARD)
+                && client.supports(MESH_CAP_BOARD_V2)
+                && client.supports(MESH_CAP_BOARD_RESOLVE);
             let body = PeerRpcBody::FleetHub {
                 v: 1,
                 scope: grant.scope.clone(),

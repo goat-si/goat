@@ -208,7 +208,7 @@ export declare const V1CommandPalette: ComponentType<{
   readonly openProjectFolder: (workspaceRoot: string, options?: { readonly createIfMissing: boolean; readonly title: string }, machine?: import("@goat2/contracts-rs").MachineRef) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly openThread: (threadId: string) => void;
-  readonly openNewThread: () => void;
+  readonly openNewThread: (intent?: import("./newThreadDraft.ts").NewThreadIntent) => void;
   readonly openBot: (botId: string) => void;
   readonly stepBot?: (direction: 1 | -1) => void;
   readonly projectsUnavailable: () => string | null;
@@ -253,6 +253,8 @@ export declare function setRemoteNewThreadOptions(machine: import("@goat2/contra
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
 export declare function useNewThreadTarget(): {
+  readonly blocked: boolean;
+  readonly generation: number;
   readonly machine: import("@goat2/contracts-rs").MachineRef | null; readonly selectionMachineKey: string; readonly providers: import("@goat2/contracts-rs").ServerProviderEntry[] | null;
   readonly cwd: string | undefined;
   /** start_thread's projectId (C5-22): the chosen host project; undefined for "No project". */

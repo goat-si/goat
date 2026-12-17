@@ -10,12 +10,15 @@ import {
   type HtmlRenderTheme,
 } from "@goat2/client/html-render";
 import {
-  BUILT_IN_THEMES,
   getThemeColorsForAppearance,
   type ThemeAppearance,
   type ThemeColors,
 } from "@goat2/client/theme-palettes";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../lib/themePaletteColors.ts";
+import {
+  BUILT_IN_THEMES,
+  GOAT_DARK_THEME_COLORS,
+  GOAT_LIGHT_THEME_COLORS,
+} from "../lib/themePaletteColors.ts";
 import { useTheme } from "./useTheme";
 import { useAppearancePaletteState } from "../appearanceHostSync.ts";
 import {
@@ -147,6 +150,7 @@ function resolveEffectiveColors(
         ...base,
         canvas: pickSafe(overrides, "canvas", base.canvas),
         surface: pickSafe(overrides, "surface", base.surface),
+        surfaceRaised: pickSafe(overrides, "surfaceRaised", base.surfaceRaised),
         surfaceOverlay: pickSafe(overrides, "surfaceOverlay", base.surfaceOverlay),
         text: pickSafe(overrides, "text", base.text),
         muted: pickSafe(overrides, "muted", base.muted),

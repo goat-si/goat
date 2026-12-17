@@ -1,0 +1,46 @@
+[package]
+name = "goat2-pen-cli"
+version = "0.0.0"
+description = "The goat2-pen-rust and goat2-dev-pen-rust command line for the Rust Pen host (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md) and its differential harness against Go goat2-pen."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Binaries (lane P1-C): src/bin/goat2-pen-rust.rs and src/bin/goat2-dev-pen-rust.rs, discovered by file name. Never
+# goat2-pen-rs, the phone library's package name.
+
+# Layer 4 (goat2-pen-node and goat2-pen-relay join at layer 3 in P2-0 and P3-0). Never a goat2-host* dependency (D10).
+[package.metadata.goat2]
+layer = 4
+
+# Every dependency lane P1-C needs is declared here by P1-0, so Cargo.lock changes once.
+[dependencies]
+goat2-pen-discovery.workspace = true
+goat2-pen-net.workspace = true
+goat2-pen-proto.workspace = true
+goat2-pen-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The control socket is AF_UNIX on every OS; tokio has none on Windows (as crates/goat2-mesh/src/pen/control_windows.rs).
+socket2 = { version = "0.6", features = ["all"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+# Signals, the inherited ready descriptor and process groups.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# Console control, the inherited ready handle and the control socket's user DACL.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_Threading"] }
+
+[dev-dependencies]
+# The differential harness (D8): Go oracle children with scrub_host_runtime_env and fresh scratch homes.
+goat2-engine-api.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

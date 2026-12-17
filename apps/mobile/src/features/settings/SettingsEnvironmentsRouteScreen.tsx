@@ -32,6 +32,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { OnboardingDiagnosticsBanner } from "../../components/ui/OnboardingDiagnosticsBanner";
 import { selectHubEnvironmentId } from "../connection/hubEnvironment";
 import { useStoredHubEnvironment } from "../connection/useStoredHubEnvironment";
+import { HostExecutionMachineSetting } from "./HostExecutionMachineSetting";
 import { HubAccessNotice } from "./HubAccessNotice";
 import { useConnectionsReady } from "../../state/workspace";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -281,6 +282,7 @@ export function SettingsEnvironmentsRouteScreen() {
           </Pressable>
         </View>
       ) : null}
+      <HostExecutionMachineSetting />
       <PullRequestRoutingSettings />
     </View>
   );

@@ -167,7 +167,7 @@ export function PullRequestActionToolbar(props: {
               >
                 {(open) => (
                   <IconButton
-                    icon="sparkles"
+                    icon="wrench"
                     accessibilityLabel={`${shortLabel} agent actions`}
                     disabled={agent.disabled}
                     onPress={open}
@@ -239,7 +239,7 @@ export function PullRequestActionToolbar(props: {
   const agentControl = showAgentControls ? (
     <Toolbar.Menu
       identifier="pull-request-agent"
-      icon="sparkles"
+      icon="wrench"
       title="AI helpers"
       accessibilityLabel={`${shortLabel} agent actions`}
       disabled={agent.disabled}

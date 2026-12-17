@@ -12,6 +12,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PenRelayStartupTest {
+  /** A build that links goat-pen-rs (manifest si.goat.pen.rs_linked) makes no Go call at launch (mobile Pen L1-E). */
+  @Test fun preloadsGoRelaysOnlyWithoutTheRustLibrary() {
+    assertTrue(shouldPreloadGoRelays(null))
+    assertTrue(shouldPreloadGoRelays("false"))
+    assertTrue(!shouldPreloadGoRelays("true"))
+  }
+
   @Test fun activityRecreationDoesNotRescheduleOrMutateTheChannelList() {
     var reads = 0
     val startup = PenRelayStartup { reads++; "second\n\nfirst\n" }

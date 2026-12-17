@@ -24,6 +24,10 @@ pub struct EventIndex {
     #[serde(default)]
     pub fast_path: bool,
     pub receipts: HashMap<BoardMemberId, BoardDeliveryReceipt>,
+    /// The person resolved this event (shown to clients as the owner membership's resolved receipt).
+    /// Never part of [Self::receipts]: deliveries, pending work and wait graphs ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_resolved: Option<BoardDeliveryReceipt>,
 }
 
 /// Indexes change only after the corresponding journal record has been committed.
@@ -180,6 +184,7 @@ impl BoardState {
                 urgent: event.urgent,
                 fast_path: crate::wake::fast_path(&event),
                 receipts: HashMap::new(),
+                person_resolved: None,
             });
         self.recent_events.push_back(event);
         if self.recent_events.len() > RECENT_EVENTS_CAPACITY {
@@ -209,6 +214,30 @@ impl BoardState {
                 .insert(member.thread_key.clone(), member.member_id.clone());
         }
         self.members.insert(member.member_id.clone(), member);
+    }
+
+    /// Record the person's resolution of an event; the first one stands.
+    pub fn apply_person_resolution(&mut self, receipt: BoardDeliveryReceipt) {
+        if let Some(event) = self.events.get_mut(&receipt.event_id)
+            && event.person_resolved.is_none()
+        {
+            event.person_resolved = Some(receipt);
+        }
+    }
+
+    /// The resolved receipts of one event: its members' and the person's.
+    pub fn resolved_receipts(&self, event_id: &BoardEventId) -> Vec<BoardDeliveryReceipt> {
+        let Some(event) = self.events.get(event_id) else {
+            return Vec::new();
+        };
+        let mut out: Vec<BoardDeliveryReceipt> = (event.receipts.values())
+            .filter(|receipt| receipt.state == BoardDeliveryState::Resolved)
+            .chain(event.person_resolved.iter())
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.member_id.cmp(&b.member_id));
+        out.dedup_by(|a, b| a.member_id == b.member_id);
+        out
     }
 
     /// Apply a receipt without allowing a replay to move the delivery backwards.

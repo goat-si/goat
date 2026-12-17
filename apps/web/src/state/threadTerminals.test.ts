@@ -1,5 +1,6 @@
 import { ThreadId } from "@goat2/contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as lastMachine from "../lastExecutionMachine.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
@@ -114,6 +115,7 @@ const summary = (threadId: ThreadId, terminalId: string) =>
 
 it("keeps a terminal opened while a release and re-acquire restarted the list, and applies that list", async () => {
   const { client, sent, emit, removeHost } = host();
+  const remember = vi.spyOn(lastMachine, "recordLastExecutionMachine");
   const threadId = ThreadId.make("t-relist-open");
   const registry = threadTerminals(client, threadId);
   const answer = (frame: ClientFrame | undefined, value: unknown) =>
@@ -132,8 +134,10 @@ it("keeps a terminal opened while a release and re-acquire restarted the list, a
     await microtasks();
     release = registry.acquire();
     expect(lists()).toHaveLength(2);
+    expect(remember).not.toHaveBeenCalled();
     answer(open, { threadId, terminal: summary(threadId, "t2") });
     await launched;
+    expect(remember).toHaveBeenCalledExactlyOnceWith(null);
     expect(placed).toEqual(["t2"]);
     // The list was taken before the host had t2; the registry still lists both and counts the list result.
     answer(lists()[1], { terminals: [summary(threadId, "t1")] });
@@ -141,6 +145,7 @@ it("keeps a terminal opened while a release and re-acquire restarted the list, a
     expect(registry.getState().summaries?.map(({ terminalId }) => terminalId)).toEqual(["t1", "t2"]);
     expect(registry.getState().listRevision).toBe(1);
   } finally {
+    remember.mockRestore();
     release();
     await microtasks();
     removeHost();

@@ -1,11 +1,17 @@
 /**
- * The app's icon vocabulary. Every glyph is Solar Linear (Solar by 480 Design, CC BY 4.0),
- * bundled offline through solar.generated.ts. Import icons from here; to add one, map a
- * name to a Solar Linear glyph below and run `node apps/web/scripts/generate-solar-icons.ts`.
+ * The app's icon vocabulary. Most glyphs are Solar Linear (Solar by 480 Design, CC BY 4.0)
+ * bundled offline through solar.generated.ts, with Recessed Precision geometric replacements
+ * in nodes.ts for terminal, bot, thought/memory, and facet icons.
  */
 import { createElement, type ReactElement, type ReactNode, type SVGProps } from "react";
 
 import type { IconNode } from "./iconNode";
+import {
+  BOT_GEOMETRIC_NODE,
+  BRAIN_GEOMETRIC_NODE,
+  SPARKLES_GEOMETRIC_NODE,
+  TERMINAL_PROMPT_NODE,
+} from "./nodes";
 import * as solar from "./solar.generated";
 
 export interface IconProps extends SVGProps<SVGSVGElement> {
@@ -92,10 +98,10 @@ export const BlocksIcon = /* @__PURE__ */ solarIcon(solar.blocks, "BlocksIcon");
 export const BookOpenIcon = /* @__PURE__ */ solarIcon(solar.book, "BookOpenIcon");
 export const BoldIcon = /* @__PURE__ */ solarIcon(solar.textBold, "BoldIcon");
 export const BookmarkIcon = /* @__PURE__ */ solarIcon(solar.bookmark, "BookmarkIcon");
-export const BotIcon = /* @__PURE__ */ solarIcon(solar.ghost, "BotIcon");
+export const BotIcon = /* @__PURE__ */ solarIcon(BOT_GEOMETRIC_NODE, "BotIcon");
 export const BoxIcon = /* @__PURE__ */ solarIcon(solar.box, "BoxIcon");
 export const BrowserIcon = /* @__PURE__ */ solarIcon(solar.windowFrame, "BrowserIcon");
-export const BrainIcon = /* @__PURE__ */ solarIcon(solar.brain, "BrainIcon");
+export const BrainIcon = /* @__PURE__ */ solarIcon(BRAIN_GEOMETRIC_NODE, "BrainIcon");
 export const BugIcon = /* @__PURE__ */ solarIcon(solar.bug, "BugIcon");
 export const CalendarArrowDownIcon = /* @__PURE__ */ solarIcon(
   solar.sortFromTopToBottom,
@@ -290,7 +296,7 @@ export const RadioTowerIcon = /* @__PURE__ */ solarIcon(solar.station, "RadioTow
 export const RedoIcon = /* @__PURE__ */ solarIcon(solar.undoRight, "RedoIcon");
 export const ReplyIcon = /* @__PURE__ */ solarIcon(solar.undoLeft, "ReplyIcon");
 export const RefreshCwIcon = /* @__PURE__ */ solarIcon(solar.refresh, "RefreshCwIcon");
-export const RocketIcon = /* @__PURE__ */ solarIcon(solar.rocket, "RocketIcon");
+export const RocketIcon = /* @__PURE__ */ solarIcon(solar.squareArrowRightUp, "RocketIcon");
 export const RotateCcwIcon = /* @__PURE__ */ solarIcon(solar.restart, "RotateCcwIcon");
 export const RotateCwIcon = /* @__PURE__ */ solarIcon(solar.refresh, "RotateCwIcon");
 export const RouteIcon = /* @__PURE__ */ solarIcon(solar.route, "RouteIcon");
@@ -319,7 +325,7 @@ export const SlidersHorizontalIcon = /* @__PURE__ */ solarIcon(
 export const SmartphoneIcon = /* @__PURE__ */ solarIcon(solar.smartphone, "SmartphoneIcon");
 export const SmilePlusIcon = /* @__PURE__ */ solarIcon(solar.smileCircle, "SmilePlusIcon");
 export const SnapShotIcon = /* @__PURE__ */ solarIcon(solar.objectScan, "SnapShotIcon");
-export const SparklesIcon = /* @__PURE__ */ solarIcon(solar.stars, "SparklesIcon");
+export const SparklesIcon = /* @__PURE__ */ solarIcon(SPARKLES_GEOMETRIC_NODE, "SparklesIcon");
 export const SquareIcon = /* @__PURE__ */ solarIcon(solar.stop, "SquareIcon");
 export const SquareCodeIcon = /* @__PURE__ */ solarIcon(solar.codeSquare, "SquareCodeIcon");
 export const SquareMenuIcon = /* @__PURE__ */ solarIcon(solar.hamburgerMenu, "SquareMenuIcon");
@@ -336,7 +342,7 @@ export const StarIcon = /* @__PURE__ */ solarIcon(solar.star, "StarIcon");
 export const SunIcon = /* @__PURE__ */ solarIcon(solar.sun, "SunIcon");
 export const TagIcon = /* @__PURE__ */ solarIcon(solar.tag, "TagIcon");
 export const TargetIcon = /* @__PURE__ */ solarIcon(solar.target, "TargetIcon");
-export const TerminalIcon = /* @__PURE__ */ solarIcon(solar.command, "TerminalIcon");
+export const TerminalIcon = /* @__PURE__ */ solarIcon(TERMINAL_PROMPT_NODE, "TerminalIcon");
 export const TextIcon = /* @__PURE__ */ solarIcon(solar.text, "TextIcon");
 export const TextSearchIcon = /* @__PURE__ */ solarIcon(solar.fileSearch, "TextSearchIcon");
 export const TextWrapIcon = /* @__PURE__ */ solarIcon(solar.listArrowDown, "TextWrapIcon");

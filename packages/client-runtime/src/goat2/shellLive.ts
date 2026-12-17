@@ -1,8 +1,8 @@
 // Helpers of the live shell (shellMethod.ts) kept apart so that file stays small: value equality for project rows,
 // one per-flush index of remote machines' cards and inbox items, and the throttle of the persisted baseline.
 import type { OrchestrationProjectShell } from "@goat2/contracts";
-import { createPersistThrottle, HostClientCore, type CacheSnapshot, type CacheStorage, type ProjectsFeed, type HostAccessRefusal, type HostConnectionState } from "@goat2/client";
-import type { DecisionItem, ThreadCard, HostFrame, Project } from "@goat2/contracts-rs";
+import { createPersistThrottle, HostClientCore, type CacheSnapshot, type CacheStorage, type FleetFeed, type ProjectsFeed, type HostAccessRefusal, type HostConnectionState } from "@goat2/client";
+import type { DecisionItem, ThreadCard, HostFrame, HostSettings, Project } from "@goat2/contracts-rs";
 import { DateTime } from "effect";
 
 import { makeLauncherOwnerIndex, type LauncherOwnerIndex, type LocalLauncherIds } from "./launcherOwner.ts";
@@ -188,6 +188,30 @@ export class SessionHostClient extends HostClientCore {
   readonly storageScope: string | null;
   private readonly display: { projects: readonly Project[] };
   private retired = false;
+  // #6216: the shared feeds replay history for display. Only a wire publication on the current
+  // subscription, never a watcher replay, confirms a fleet or settings value for routing new work.
+  private fleetReceivedOn: string | null = null;
+  private settingsReceivedOn: string | null = null;
+
+  protected override publishFleet(feed: FleetFeed) {
+    this.fleetReceivedOn = feed.snapshot && !feed.unavailable ? this.fleetSubId : null;
+    super.publishFleet(feed);
+  }
+
+  protected override notifySettingsWatchers(settings: HostSettings | null) {
+    this.settingsReceivedOn = settings ? this.settingsSubId : null;
+    super.notifySettingsWatchers(settings);
+  }
+
+  /** True until the current fleet subscription has delivered its own snapshot. */
+  get fleetAwaitingSnapshot() {
+    return !this.fleetSubId || this.fleetReceivedOn !== this.fleetSubId;
+  }
+
+  /** True until the current settings subscription has delivered its own settings. */
+  get settingsAwaitingSnapshot() {
+    return !this.settingsSubId || this.settingsReceivedOn !== this.settingsSubId;
+  }
 
   get sidebarProjects() { return this.lastProjects?.projects ?? this.display.projects; }
 
@@ -220,6 +244,7 @@ export class SessionHostClient extends HostClientCore {
   protected override onState(state: HostConnectionState) {
     if (this.retired) return;
     if (state !== "open") this.lastInbox = null;
+    this.fleetReceivedOn = this.settingsReceivedOn = null;
     super.onState(state);
   }
 

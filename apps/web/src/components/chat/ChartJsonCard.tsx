@@ -87,7 +87,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
         ref={containerRef}
         data-chart-json="true"
         data-chart-skeleton="true"
-        className="my-2 flex w-full items-center justify-center rounded-[var(--radius)] border border-border bg-muted/30 text-xs text-muted-foreground"
+        className="my-2 flex w-full items-center justify-center rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--muted)) text-xs text-muted-foreground"
         style={{ contain: "layout style", height: SKELETON_HEIGHT_PX }}
       >
         {title?.trim() ? t("chart.renderingNamed", { title: title.trim() }) : t("chart.renderingDefault")}
@@ -129,7 +129,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
       data-chart-json="true"
       data-chart-type={activeSpec.type}
       data-chart-orientation={activeSpec.orientation}
-      className="my-2 w-full min-w-0 rounded-[var(--radius)] border border-border bg-card p-3 text-card-foreground"
+      className="my-2 w-full min-w-0 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--card)) p-3 text-foreground tabular-nums"
       style={{ contain: "layout style" }}
     >
       <div className="mb-1.5 flex items-start justify-between gap-2">
@@ -145,7 +145,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {!isFinal ? (
-            <span className="text-[11px] text-muted-foreground">{t("chart.streaming")}</span>
+            <span className="text-xs text-muted-foreground">{t("chart.streaming")}</span>
           ) : (
             <Button
               type="button"
@@ -201,8 +201,8 @@ export const ChartJsonCard = memo(function ChartJsonCard({
                 aria-pressed={!isHidden}
                 onClick={() => toggleLegendIndex(entry.index)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded border border-border px-2 py-0.5 text-[11px] transition-opacity",
-                  isHidden ? "opacity-40 line-through" : "opacity-100 hover:bg-muted/50",
+                  "inline-flex items-center gap-1.5 rounded-md border-0 bg-(--surface-row-hover,var(--muted)) px-2 py-0.5 text-[12px] transition-opacity",
+                  isHidden ? "opacity-40 line-through" : "opacity-100 hover:bg-(--surface-row-selected,var(--accent))",
                 )}
               >
                 <span
@@ -247,7 +247,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
             x={layout.plotArea.x - 8}
             y={tick.pos + 3.5}
             textAnchor="end"
-            fontSize={11}
+            fontSize={12}
             fill="var(--muted-foreground)"
           >
             {tick.label}
@@ -261,7 +261,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
             x={tick.pos}
             y={layout.plotArea.y + layout.plotArea.height + 16}
             textAnchor="middle"
-            fontSize={11}
+            fontSize={12}
             fill="var(--muted-foreground)"
           >
             {tick.label}
@@ -288,7 +288,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
                   x={bar.valueLabelX}
                   y={bar.valueLabelY}
                   textAnchor={bar.valueLabelAnchor}
-                  fontSize={10}
+                  fontSize={12}
                   fill="var(--muted-foreground)"
                 >
                   {bar.formattedValue}
@@ -408,7 +408,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
       </svg>
 
       {activeSpec.footer ? (
-        <div className="mt-1.5 text-[11px] text-muted-foreground">{activeSpec.footer}</div>
+        <div className="mt-1.5 text-[12px] text-muted-foreground">{activeSpec.footer}</div>
       ) : null}
     </div>
   );

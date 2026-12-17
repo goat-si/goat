@@ -268,3 +268,8 @@ Newest at the bottom.
   this machine or another. OS grants, per-app admission, auditing, privacy and stop controls are unchanged. The owner
   cannot tell an agent's settings write relayed by another GOAT 2 host from a person's, so an older sending host is not
   held to this.
+
+## 2026-12-17
+
+- **Recessed Precision Phase 01–02 token canon supersedes the 2026-12-06 OLED deep-black & 96px merge-fade baseline** (owner, 2026-12-17; [DESIGN.md](../DESIGN.md), [Phase 01 devlog](design/devlog/2026-12-17-recessed-precision-phase01-canon-and-baseline.md), [Phase 02 devlog](design/devlog/2026-12-17-recessed-precision-phase02-tokens-and-palettes.md)).
+  Desktop/Web standardizes on Recessed Precision neutral surfaces: Light Shell `#F1F2F4` -> Sidebar `#F6F6F8` -> Canvas `#FBFCFD` (Code Well `#F5F6F8`, Surface `#EFF1F5`, Composer `#FDFDFE`, 100% Opaque Overlay `#FFFFFF`, Ink `#15171B`/`#363E49`/`#555E6B`) and Dark Shell `#0B0B0D` -> Sidebar `#101013` -> Canvas `#16171A` (Recessed Code Well `#101114`, Surface `#24262C`, Composer `#2B2E35`, 100% Opaque Overlay `#363940`, Ink `#F1F2F5`/`#BCC2CF`/`#9BA3B3`), flush-dock `0px` margin with left-only `14px` seams and zero `96px` bottom merge-fade overlay, optical `0.5px` retina hairline tokens (`@media (resolution >= 1.5x)`), Korean sans fallbacks without bold-only `@font-face` hijacking, and zero `<feTurbulence>` paper grain. Web/desktop palettes live in `apps/web/src/lib/themePaletteColors.ts` while `@goat2/client/theme-palettes` stays untouched for `apps/mobile` until Phase 15. `DEFAULT_INTERFACE_FONT_SIZE` stays `16` until Phases 16–17 clear sub-`12px` `rem`-scaled utilities under `INV-07`.

@@ -6,14 +6,15 @@ import * as Crypto from "expo-crypto";
 import * as Device from "expo-device";
 import * as Application from "expo-application";
 import { Platform } from "react-native";
-import { loadPenNative } from "../native/lazyNativeModules";
 import { nativeSecretStore, secureStore } from "../persistence/namespaced-secure-store";
 import { appAtomRegistry } from "../state/atom-registry";
 import { connectionAtomRuntime } from "./runtime";
 import { requestMobilePeerConnection } from "./one-hop-demand-instance";
 import { readPhoneHello } from "@goat2/client/phone-hello";
 import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
+import { penPairingServices } from "./penPairingServices";
 import { PenSocket } from "./penSocket";
+import { loadPenShell } from "./penShell";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
 const registerPen = createRuntimeCommand(connectionAtomRuntime, {
@@ -45,11 +46,23 @@ async function readMachineIdentity(machine: PenIdentityTarget) {
   finally { socket.close(1000, ""); }
 }
 
+/** The identity read on the pairing group's backend: GoatPen's PenSocket, or Rust's first frame (L2-A-wire). */
+async function readMachineIdentityRouted(machine: PenIdentityTarget) {
+  const noiseKey = await nativeSecretStore.getItemAsync(machine.phoneKeyRef);
+  if (noiseKey === null) throw new Error("stored Pen key is missing");
+  return penPairingServices().readFirstFrame(
+    { nodeId: machine.nodeId, noisePub: machine.noisePub, relays: [...machine.relays], direct: [...(machine.direct ?? [])],
+      noiseKey, service: "goat2", timeoutMs: 15_000, requestId: Crypto.randomUUID() },
+    (socket) => readPhoneHello(socket),
+    () => readMachineIdentity(machine),
+  );
+}
+
 /** Call once for a pairing UI controller; views are delivered to the caller. */
 export async function createMobilePenPairing(show: (view: PairingView) => void) {
-  const native = await loadPenNative();
+  const services = penPairingServices();
   return createPenPairing({
-    native, storage: secureStore,
+    native: services.pairingNative, relays: services.loadPairingRelays, storage: secureStore,
     // The raw keychain: platform.ts reads a machine's phoneKeyRef with nativeSecretStore.getItemAsync.
     phoneKeys: {
       getItem: (ref) => nativeSecretStore.getItemAsync(ref),
@@ -66,7 +79,7 @@ export async function createMobilePenPairing(show: (view: PairingView) => void) 
     clock: { now: Date.now, setTimer: (ms, fn) => { const timer = setTimeout(fn, ms); return { cancel: () => clearTimeout(timer) }; } },
     device: { name: Device.deviceName ?? "Phone", platform: Platform.OS, appVersion: Application.nativeApplicationVersion ?? "unknown" },
     show, requestId: Crypto.randomUUID,
-    readIdentity: readMachineIdentity,
+    readIdentity: readMachineIdentityRouted,
   });
 }
 export { PenPairingBusyError };
@@ -77,10 +90,10 @@ export function subscribePenNetworkPath(
 ): () => void {
   let disposed = false;
   let subscription: { remove: () => void } | null = null;
-  void loadPenNative()
-    .then((native) => {
-      if (disposed || typeof native.addNetworkPathListener !== "function") return;
-      subscription = native.addNetworkPathListener(listener);
+  void loadPenShell()
+    .then((shell) => {
+      if (disposed) return;
+      subscription = shell.addNetworkPathListener(listener);
     })
     .catch(() => undefined);
   return () => {

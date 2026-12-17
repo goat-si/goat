@@ -398,14 +398,14 @@ describe("Settings › Appearance", () => {
     });
     expect(groveBtn.getAttribute("aria-checked")).toBe("true");
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
-    expect(document.documentElement.style.getPropertyValue("--background")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--background")).toBe("#f9fcfa");
     // Real GOAT 2 shell chrome --goat2-* variables are updated too.
-    expect(document.documentElement.style.getPropertyValue("--goat2-bg")).toContain("oklch(");
-    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toContain("oklch(");
-    expect(document.documentElement.style.getPropertyValue("--goat2-sidebar")).toContain("oklch(");
-    expect(document.documentElement.style.getPropertyValue("--goat2-ink")).toContain("oklch(");
-    expect(document.documentElement.style.getPropertyValue("--goat2-accent-blue")).toContain("oklch(");
-    expect(document.documentElement.style.getPropertyValue("--goat2-focus-ring")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-bg")).toBe("#f1f2f4");
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("#f9fcfa");
+    expect(document.documentElement.style.getPropertyValue("--goat2-sidebar")).toBe("#f6f6f8");
+    expect(document.documentElement.style.getPropertyValue("--goat2-ink")).toBe("#15171b");
+    expect(document.documentElement.style.getPropertyValue("--goat2-accent-blue")).toBe("#126847");
+    expect(document.documentElement.style.getPropertyValue("--goat2-focus-ring")).toBe("#126847");
     expect(localStorage.getItem(ACTIVE_THEME_PALETTE_STORAGE_KEY)).toBe("grove");
 
     const resetBtn = container.querySelector<HTMLButtonElement>(
@@ -550,12 +550,12 @@ describe("Settings › Appearance", () => {
 
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
     const lightBg = document.documentElement.style.getPropertyValue("--background");
-    expect(lightBg).toContain("oklch(");
+    expect(lightBg).toBe("#f9fcfa");
 
     // Switching OS appearance to dark updates the palette variant automatically while settings is closed.
     media.setMatches(true);
     const darkBg = document.documentElement.style.getPropertyValue("--background");
-    expect(darkBg).toContain("oklch(");
+    expect(darkBg).toBe("#141916");
     expect(darkBg).not.toBe(lightBg);
 
     // Simulate reload with a dark-only imported custom theme stored in localStorage.
@@ -773,7 +773,7 @@ describe("Settings › Appearance", () => {
     expect(getThemeMode()).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("ocean");
-    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("#14181d");
     expect(document.documentElement.style.getPropertyValue("--goat2-machine-color")).toBe("#0169cc");
     expect(getThemeSnapshot().themeHalves).toEqual({ light: "ocean", dark: "ocean" });
     expect(container.querySelector('button[data-palette-option="env-cobalt"]')).not.toBeNull();

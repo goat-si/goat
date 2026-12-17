@@ -1,4 +1,8 @@
-import type { ThemeAppearance } from "./themePalettes.js";
+import {
+  GOAT_DARK_THEME_COLORS,
+  GOAT_LIGHT_THEME_COLORS,
+  type ThemeAppearance,
+} from "./themePalettes.ts";
 
 export type ThemePreviewColors = Readonly<{
   canvas: string;
@@ -9,14 +13,14 @@ export type ThemePreviewColors = Readonly<{
 export const STANDARD_THEME_PREVIEW_COLORS: Readonly<Record<ThemeAppearance, ThemePreviewColors>> =
   {
     light: {
-      canvas: "#fcfcfc",
-      accent: "#f4f4f5",
-      messageAction: "#4f46e5",
+      canvas: GOAT_LIGHT_THEME_COLORS.canvas,
+      accent: GOAT_LIGHT_THEME_COLORS.accent,
+      messageAction: GOAT_LIGHT_THEME_COLORS.messageAction,
     },
     dark: {
-      canvas: "#0a0a0a",
-      accent: "#1c1c1f",
-      messageAction: "#8b9cff",
+      canvas: GOAT_DARK_THEME_COLORS.canvas,
+      accent: GOAT_DARK_THEME_COLORS.accent,
+      messageAction: GOAT_DARK_THEME_COLORS.messageAction,
     },
   };
 
@@ -100,10 +104,13 @@ function parseOklab(value: string): Oklab | null {
   }
 
   const hex = HEX_PATTERN.exec(value);
-  if (!hex) return null;
-  const red = srgbToLinear(Number.parseInt(hex[1]!, 16) / 255);
-  const green = srgbToLinear(Number.parseInt(hex[2]!, 16) / 255);
-  const blue = srgbToLinear(Number.parseInt(hex[3]!, 16) / 255);
+  const rHex = hex?.[1];
+  const gHex = hex?.[2];
+  const bHex = hex?.[3];
+  if (rHex === undefined || gHex === undefined || bHex === undefined) return null;
+  const red = srgbToLinear(Number.parseInt(rHex, 16) / 255);
+  const green = srgbToLinear(Number.parseInt(gHex, 16) / 255);
+  const blue = srgbToLinear(Number.parseInt(bHex, 16) / 255);
   const lRoot = Math.cbrt(0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue);
   const mRoot = Math.cbrt(0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue);
   const sRoot = Math.cbrt(0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue);
@@ -130,7 +137,7 @@ function oklabToHex(color: Oklab): string {
 }
 
 export function mixThemePreviewBase(colors: ThemePreviewColors, mode: ThemeAppearance): string {
-  const spec = THEME_PREVIEW_RENDER_SPECS[mode]!;
+  const spec = THEME_PREVIEW_RENDER_SPECS[mode];
   const canvas = parseOklab(colors.canvas);
   const target = parseOklab(spec.baseTarget);
   if (!canvas || !target) return colors.canvas;

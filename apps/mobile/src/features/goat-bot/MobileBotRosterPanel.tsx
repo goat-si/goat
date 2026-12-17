@@ -1,3 +1,5 @@
+import { useExecutionMachine } from "../../state/execution-machine/useExecutionMachine";
+import { RosterNewBotSheet } from "./MobileBotCreationForm";
 import { mainBotChat } from "./mobilePoolOwner";
 import { MobileBotTemplateSheet } from "./MobileBotTemplateSheet";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -75,7 +77,9 @@ export function MobileBotRoster(props: {
   const mainReadable = useComputerReadable(botRef?.environmentId ?? null, false, poolRoute?.owner);
   const rosterReadable = useComputerReadable(roster.environmentId, false, poolRoute?.owner);
   const mainName = goatBotName(roster.groups.main);
-  const manage = useMobileBotManage(roster.environmentId, mainName);
+  const host = useExecutionMachine();
+  const manage = useMobileBotManage(roster.environmentId, mainName, host.primary);
+  const [newBotOn, setNewBotOn] = useState<EnvironmentId | null>(null);
   // A sheet or menu belongs to the roster computer it was opened on.
   const [editing, setEditing] = useState<{
     readonly profile: BotProfile;
@@ -83,6 +87,8 @@ export function MobileBotRoster(props: {
   } | null>(null);
   // The sheet holds the bot's profile: it closes for good once the roster leaves its computer or
   // that computer may not be read.
+  if (newBotOn !== null && (newBotOn !== roster.environmentId || !rosterReadable))
+    setNewBotOn(null);
   if (editing !== null && (editing.environmentId !== roster.environmentId || !rosterReadable))
     setEditing(null);
   // A row's action menu (a native alert, or Android's anchored menu): open from the long press
@@ -366,13 +372,43 @@ export function MobileBotRoster(props: {
   }
   return (
     <View className="flex-1">
+      {newBotOn !== null && newBotOn === environmentId && rosterReadable ? (
+        <RosterNewBotSheet
+          takenNames={listed ?? []}
+          onClose={() => setNewBotOn(null)}
+          openIfStillHere={(target) => {
+            const tapped = whereNow(navigation);
+            const open = openIfStillHere();
+            return (bot) => {
+              if (target === newBotOn) open(bot, target);
+              else if (
+                AppState.currentState === "active" &&
+                whereNow(navigation) === tapped &&
+                mount.current.environmentId === newBotOn &&
+                readableNow() &&
+                isComputerReadable(registry, target)
+              )
+                navigation.navigate("Thread", {
+                  environmentId: target,
+                  threadId: bot.sessionThreadId,
+                });
+            };
+          }}
+        />
+      ) : null}
       {supportsTemplates && templateHost !== null && templateHost === environmentId && (
         <MobileBotTemplateSheet
           key={templateHost}
-          createBot={manage.createTemplate}
           canCreate={() => manage.canCreate && readableNow()}
           close={() => setTemplateHost(null)}
-          openBot={(bot) => onOpenBot({ kind: "member", profile: bot })}
+          openBot={(bot) =>
+            bot.environmentId === environmentId
+              ? onOpenBot({ kind: "member", profile: bot })
+              : navigation.navigate("Thread", {
+                  environmentId: bot.environmentId,
+                  threadId: bot.sessionThreadId,
+                })
+          }
         />
       )}
       {sharing !== null && (
@@ -418,8 +454,9 @@ export function MobileBotRoster(props: {
                     }
                   : {}),
                 onNewBot: () => {
-                  if (readableNow() && environmentId !== null && listed !== null)
-                    startNewBot(environmentId, listed, create, openIfStillHere(), mount, uuidv4);
+                  if (!readableNow() || environmentId === null || listed === null) return;
+                  if (host.environmentId !== environmentId || !host.isCurrent()) setNewBotOn(environmentId);
+                  else startNewBot(environmentId, listed, create, openIfStillHere(), mount, uuidv4);
                 },
                 onLongPressBot: (entry) => {
                   if (readableNow()) askAbout(entry);

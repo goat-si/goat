@@ -154,7 +154,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
       <CodeModeSection e={e} />
-      <CodexHooksSection e={e} />
+      <CodexHooksSection key={`hooks:${e.instanceId}`} e={e} />
       <Section title={tr("providers.detail.runsOn")}>
         <Row label={runsOnLabel}>
           <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
@@ -772,9 +772,9 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   });
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
-      <LinkButton onClick={onToggle} expanded={open}>
-        {/* A long program path wraps the summary, never the label. */}
-        <Chevron open={open} /><span style={{ ...text(13, INK, 500), flexShrink: 0, whiteSpace: "nowrap" }}>{tr("providers.details.title")}</span><span style={{ ...text(12, FAINT), minWidth: 0, overflowWrap: "anywhere" }}>{summary}</span>
+      <LinkButton onClick={onToggle} expanded={open} title={summary}>
+        {/* Truncate long program paths to a single line; full summary stays in HintTooltip and expanded rows. */}
+        <Chevron open={open} /><span style={{ ...text(13, INK, 500), flexShrink: 0, whiteSpace: "nowrap" }}>{tr("providers.details.title")}</span><span style={{ ...text(12, FAINT), flex: "1 1 0%", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{summary}</span>
       </LinkButton>
       {open ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingLeft: 22 }}>

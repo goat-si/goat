@@ -1,4 +1,4 @@
-package expo.modules.goatpen
+package expo.modules.goatnativecontrols
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

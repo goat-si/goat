@@ -14,7 +14,6 @@ function hasKnownIcon(item: { readonly icon?: string | undefined; readonly check
 function createIconSpacer(): HTMLSpanElement {
   const spacer = document.createElement("span");
   spacer.className = ICON_CLASS;
-  spacer.style.cssText = "display:inline-block;width:0.875rem;height:0.875rem;flex-shrink:0;";
   spacer.setAttribute("aria-hidden", "true");
   spacer.dataset.contextMenuIconSlot = "true";
   return spacer;
@@ -35,7 +34,7 @@ function createIconElement(name: string, tone: "neutral" | "destructive"): SVGSV
     "class",
     tone === "destructive" ? ICON_CLASS : `${ICON_CLASS} text-muted-foreground`,
   );
-  svg.style.cssText = "width:0.875rem;height:0.875rem;flex-shrink:0;";
+  svg.dataset.slot = "menu-item-icon";
   for (const [tag, attrs] of paths) {
     const child = document.createElementNS(SVG_NS, tag);
     for (const [key, value] of Object.entries(attrs)) {
@@ -222,7 +221,9 @@ export function showContextMenuFallback<T extends string>(
 
     const closeMenusFromLevel = (level: number) => {
       while (menuStack.length > level) {
-        submenuTriggerStack.pop()?.setAttribute("aria-expanded", "false");
+        const trigger = submenuTriggerStack.pop();
+        trigger?.setAttribute("aria-expanded", "false");
+        trigger?.removeAttribute("data-popup-open");
         menuStack.pop()?.remove();
       }
     };
@@ -238,11 +239,10 @@ export function showContextMenuFallback<T extends string>(
 
       const menu = document.createElement("div");
       menu.className =
-        "dropdown-glass fixed z-context-menu min-w-32 max-w-sm overflow-hidden rounded-lg bg-clip-padding text-popover-foreground outline-none";
-      menu.style.cssText =
-        "position:fixed;z-index:10000;min-width:8rem;max-width:24rem;overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
+        "dropdown-glass fixed z-context-menu min-w-40 max-w-sm overflow-hidden rounded-xl bg-clip-padding text-popover-foreground shadow-(--shadow-popover) outline-none";
       menu.style.left = `${preferredLeft}px`;
       menu.style.top = `${preferredTop}px`;
+      menu.dataset.slot = level === 0 ? "menu-popup" : "menu-sub-content";
       menu.dataset.level = String(level);
       menu.dataset.contextMenu = "true";
       menu.setAttribute("role", "menu");
@@ -252,16 +252,14 @@ export function showContextMenuFallback<T extends string>(
       const inner = document.createElement("div");
       inner.className =
         "max-h-[calc(100vh-0.5rem)] min-w-0 max-w-sm overflow-y-auto overflow-x-hidden p-1";
-      inner.style.cssText =
-        "max-height:calc(100vh - 0.5rem);min-width:0;max-width:24rem;overflow-x:hidden;overflow-y:auto;padding:0.25rem;";
+      inner.dataset.slot = "menu-content";
 
       const reserveIconSlot = entries.some((entry) => entry.header !== true && hasKnownIcon(entry));
       for (const item of entries) {
         if (item.separatorBefore === true && inner.children.length > 0) {
           const separator = document.createElement("div");
-          separator.className = "mx-2 my-1 h-px bg-border";
-          separator.style.cssText =
-            "height:1px;margin:0.25rem 0.5rem;background:var(--contrast-border);";
+          separator.className = "mx-1.5 my-1 h-px bg-border";
+          separator.dataset.slot = "menu-separator";
           separator.dataset.contextMenuSeparator = "true";
           separator.setAttribute("role", "separator");
           inner.appendChild(separator);
@@ -270,6 +268,7 @@ export function showContextMenuFallback<T extends string>(
         if (item.header === true) {
           const header = document.createElement("div");
           header.className = "px-2 py-1.5 font-medium text-muted-foreground text-xs";
+          header.dataset.slot = "menu-label";
           header.textContent = item.label;
           inner.appendChild(header);
           continue;
@@ -278,6 +277,7 @@ export function showContextMenuFallback<T extends string>(
         const hasChildren = Array.isArray(item.children) && item.children.length > 0;
         const isLeafDestructive =
           !hasChildren && (item.destructive === true || item.id === ("delete" as T));
+        const isRadio = typeof item.checked === "boolean";
 
         const button = document.createElement("button");
         button.type = "button";
@@ -286,27 +286,29 @@ export function showContextMenuFallback<T extends string>(
         button.tabIndex = -1;
         button.setAttribute("role", "menuitem");
         button.setAttribute("aria-disabled", String(isDisabled));
+        button.dataset.slot = hasChildren
+          ? "menu-sub-trigger"
+          : isRadio
+            ? "menu-radio-item"
+            : "menu-item";
+        button.dataset.variant = isLeafDestructive ? "destructive" : "default";
+        if (isDisabled) {
+          button.setAttribute("data-disabled", "");
+        }
         const rowBase =
-          "flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1 text-left outline-none transition-colors sm:min-h-7 sm:text-sm min-h-8 text-base";
+          "flex w-full cursor-default select-none items-center gap-2 rounded-lg px-2 py-1 text-left outline-none min-h-8 text-base sm:min-h-7 sm:text-[13px]";
         button.className = isDisabled
           ? `${rowBase} pointer-events-none cursor-not-allowed text-muted-foreground opacity-64`
           : isLeafDestructive
             ? `${rowBase} text-destructive-foreground hover:bg-destructive/10 hover:text-destructive-foreground`
             : `${rowBase} text-foreground hover:bg-accent hover:text-accent-foreground`;
-        button.style.cssText =
-          "display:flex;width:100%;min-height:1.75rem;align-items:center;gap:0.5rem;border:0;border-radius:var(--radius-sm);background:transparent;padding:0.25rem 0.5rem;color:var(--contrast-foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:0.875rem;line-height:1.25rem;text-align:left;cursor:default;";
-        if (isLeafDestructive) {
-          button.style.color = "var(--destructive-foreground)";
-        }
-        if (isDisabled) {
-          button.style.color = "var(--contrast-muted-foreground)";
-          button.style.opacity = "0.64";
-          button.style.pointerEvents = "none";
-        }
 
-        if (typeof item.checked === "boolean") {
+        if (isRadio) {
           button.setAttribute("role", "menuitemradio");
           button.setAttribute("aria-checked", item.checked ? "true" : "false");
+          if (item.checked) {
+            button.setAttribute("data-checked", "");
+          }
           const check = item.checked ? createIconElement("check", "neutral") : null;
           button.appendChild(check ?? createIconSpacer());
         } else {
@@ -323,6 +325,7 @@ export function showContextMenuFallback<T extends string>(
 
         const label = document.createElement("span");
         label.className = "min-w-0 flex-1 truncate";
+        label.dataset.slot = "menu-item-label";
         label.textContent = item.label;
         button.appendChild(label);
 
@@ -330,9 +333,10 @@ export function showContextMenuFallback<T extends string>(
           // The comma gives screen readers a pause between label and detail.
           button.setAttribute("aria-label", `${item.label}, ${item.detail}`);
           const detail = document.createElement("span");
-          detail.className = "ms-auto shrink-0 ps-4 text-muted-foreground text-xs";
-          detail.style.cssText =
-            "margin-inline-start:auto;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-muted-foreground);font-size:0.75rem;";
+          detail.dataset.slot = isDisabled ? "menu-item-detail" : "menu-shortcut";
+          detail.className = isDisabled
+            ? "ms-auto shrink-0 ps-3 text-muted-foreground text-xs"
+            : "ms-auto shrink-0 font-medium font-sans text-secondary-label text-xs tracking-widest";
           detail.textContent = item.detail;
           button.appendChild(detail);
         }
@@ -347,45 +351,15 @@ export function showContextMenuFallback<T extends string>(
               `-me-0.5 ms-auto ${ICON_CLASS} text-muted-foreground opacity-80`,
             );
             chevron.setAttribute("aria-hidden", "true");
+            delete chevron.dataset.slot;
             chevron.dataset.contextMenuChevron = "true";
             button.appendChild(chevron);
           }
         }
 
         if (!isDisabled) {
-          let isHovered = false;
-          let isFocused = false;
-          const updateHighlight = () => {
-            const isHighlighted = isHovered || isFocused;
-            button.style.background = isHighlighted
-              ? isLeafDestructive
-                ? "color-mix(in srgb, var(--destructive) 10%, transparent)"
-                : "var(--accent)"
-              : "transparent";
-            button.style.color = isHighlighted
-              ? isLeafDestructive
-                ? "var(--destructive-foreground)"
-                : "var(--contrast-accent-foreground)"
-              : isLeafDestructive
-                ? "var(--destructive-foreground)"
-                : "var(--contrast-foreground)";
-          };
           button.addEventListener("mouseenter", () => {
             button.focus({ preventScroll: true });
-            isHovered = true;
-            updateHighlight();
-          });
-          button.addEventListener("mouseleave", () => {
-            isHovered = false;
-            updateHighlight();
-          });
-          button.addEventListener("focus", () => {
-            isFocused = true;
-            updateHighlight();
-          });
-          button.addEventListener("blur", () => {
-            isFocused = false;
-            updateHighlight();
           });
 
           if (hasChildren) {
@@ -396,6 +370,7 @@ export function showContextMenuFallback<T extends string>(
               const nextTop = rect.top;
               openMenu(item.children, nextLeft, nextTop, level + 1, button);
               button.setAttribute("aria-expanded", "true");
+              button.setAttribute("data-popup-open", "");
 
               const childMenu = menuStack[level + 1];
               if (!childMenu) {

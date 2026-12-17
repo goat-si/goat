@@ -414,6 +414,18 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub prompt_suggestions: bool,
+    /// Where a new thread, bot or terminal starts when a person opens one (#6216; persisted in
+    /// settings.json): `"last"` (default: the machine that client last started new work on),
+    /// `"hub"` (the fleet's Home machine) or a machine node id. A person's setting; clients resolve
+    /// it and never start work on a Hub or pinned machine that cannot take it without asking.
+    /// [crate::execution_machine].
+    #[serde(
+        default = "crate::execution_machine::default_execution_machine",
+        with = "crate::execution_machine::setting"
+    )]
+    #[ts(as = "Option<String>", optional)]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub default_execution_machine: String,
     /// Whether agents may use browser tabs on this host (default true; persisted in settings.json;
     /// v1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A
     /// person's setting: when false, every agent tab call is refused `browser_disabled` before
@@ -686,6 +698,7 @@ impl Default for HostSettings {
             cua_strict_input_guards: true,
             final_confirm: false,
             prompt_suggestions: true,
+            default_execution_machine: crate::execution_machine::default_execution_machine(),
             enable_agent_browser_access: true,
             blocked_browser_hosts: Vec::new(),
             show_agent_cursor: true,
@@ -797,6 +810,11 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         final_confirm: bool,
         #[serde(default = "default_true")]
         prompt_suggestions: bool,
+        #[serde(
+            default = "crate::execution_machine::default_execution_machine",
+            deserialize_with = "crate::execution_machine::setting::deserialize_lenient"
+        )]
+        default_execution_machine: String,
         #[serde(default = "default_true")]
         enable_agent_browser_access: bool,
         #[serde(
@@ -894,6 +912,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cua_strict_input_guards: f.cua_strict_input_guards,
         final_confirm: f.final_confirm,
         prompt_suggestions: f.prompt_suggestions,
+        default_execution_machine: f.default_execution_machine,
         enable_agent_browser_access: f.enable_agent_browser_access,
         blocked_browser_hosts: f.blocked_browser_hosts,
         show_agent_cursor: f.show_agent_cursor,

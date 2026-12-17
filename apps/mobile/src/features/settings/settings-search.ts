@@ -19,6 +19,7 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsEnvironments: [
     "machines",
+    "default machine",
     "environments",
     "servers",
     "connections",

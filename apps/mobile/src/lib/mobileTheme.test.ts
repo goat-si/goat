@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
+import { BUILT_IN_THEME_IDS, MOBILE_THEME_IDS } from "@goat2/shared/themePalettes";
 import {
-  BUILT_IN_THEME_IDS,
-  BUILT_IN_THEMES,
-  GOAT_CHAT_THEME,
-  GOAT_LIGHT_THEME_COLORS,
-  GOAT_DARK_THEME_COLORS,
-  MOBILE_THEME_IDS,
-  getThemeColorsForAppearance,
-} from "@goat2/shared/themePalettes";
+  getMobileBuiltInThemeColors,
+  MOBILE_BUILT_IN_THEMES,
+  MOBILE_GOAT_CHAT_THEME,
+  MOBILE_GOAT_DARK_THEME_COLORS,
+  MOBILE_GOAT_LIGHT_THEME_COLORS,
+} from "./mobileThemePaletteColors";
 import {
   readDefaultMobileThemeVariables,
   readGeneratedMobileThemeVariables,
@@ -62,7 +61,7 @@ describe("mobile themes", () => {
     (appearance) => {
       const variables = createMobileThemeVariables(
         {
-          ...GOAT_LIGHT_THEME_COLORS,
+          ...MOBILE_GOAT_LIGHT_THEME_COLORS,
           text: "#ffffff",
           canvas: "#000000",
           mutedForeground: "#000000",
@@ -91,7 +90,7 @@ describe("mobile themes", () => {
   );
 
   it("declares every runtime theme variable in the static stylesheet", () => {
-    const generatedVariables = createMobileThemeVariables(GOAT_CHAT_THEME.colors, "light");
+    const generatedVariables = createMobileThemeVariables(MOBILE_GOAT_CHAT_THEME.colors, "light");
     expect(Object.keys(readDefaultMobileThemeVariables("light")).sort()).toEqual(
       Object.keys(generatedVariables).sort(),
     );
@@ -100,18 +99,19 @@ describe("mobile themes", () => {
     );
   });
 
-  it.each(MOBILE_THEME_IDS)("uses the web color roles for %s in both appearances", (themeId) => {
+  it.each(MOBILE_THEME_IDS)("uses the Recessed Precision color roles for %s in both appearances", (themeId) => {
     for (const appearance of ["light", "dark"] as const) {
-      const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === themeId);
+      const theme = MOBILE_BUILT_IN_THEMES.find((candidate) => candidate.id === themeId);
       const colors = theme
-        ? getThemeColorsForAppearance(theme, appearance)!
+        ? getMobileBuiltInThemeColors(theme, appearance)
         : appearance === "dark"
-          ? GOAT_DARK_THEME_COLORS
-          : GOAT_LIGHT_THEME_COLORS;
+          ? MOBILE_GOAT_DARK_THEME_COLORS
+          : MOBILE_GOAT_LIGHT_THEME_COLORS;
       const variables =
         themeId === DEFAULT_MOBILE_THEME_ID
           ? readDefaultMobileThemeVariables(appearance)
           : getMobileThemeVariables(themeId, appearance);
+      expect(variables["--color-sheet-solid"]).toBe(appearance === "dark" ? "#0b0b0d" : "#f1f2f4");
       expect(variables["--color-screen"]).toBe(themeColorToNativeColor(colors.canvas));
       expect(variables["--color-thread-canvas"]).toBe(variables["--color-screen"]);
       expect(variables["--color-drawer"]).toBe(themeColorToNativeColor(colors.sidebar));
@@ -119,8 +119,11 @@ describe("mobile themes", () => {
         themeColorToNativeColor(colors.sidebarRowHover),
       );
       expect(variables["--color-card"]).toBe(themeColorToNativeColor(colors.surface));
+      expect(variables["--color-card-alt"]).toBe(themeColorToNativeColor(colors.surfaceRaised));
+      expect(variables["--color-popover"]).toBe(appearance === "dark" ? "#363940" : "#ffffff");
+      expect(variables["--color-glass-fallback"]).toBe(variables["--color-popover"]);
       expect(variables["--color-composer-surface"]).toBe(
-        themeColorWithAlpha(variables["--color-grouped-card"], appearance === "dark" ? 0.9 : 0.94),
+        themeColorToNativeColor(colors.surfaceRaised),
       );
       expect(variables["--color-thread-selected"]).toBe(
         themeColorToNativeColor(colors.sidebarRowActive),
@@ -128,21 +131,25 @@ describe("mobile themes", () => {
       expect(variables["--color-thread-selected-foreground"]).toBe(
         themeColorToNativeColor(colors.sidebarForeground),
       );
-      expect(variables["--color-primary"]).toBe(appearance === "dark" ? "#ececec" : "#0d0d0d");
+      expect(variables["--color-primary"]).toBe(appearance === "dark" ? "#f1f2f5" : "#15171b");
       expect(variables["--color-primary-foreground"]).toBe(
-        appearance === "dark" ? "#0d0d0d" : "#ffffff",
+        appearance === "dark" ? "#15171b" : "#ffffff",
       );
       expect(variables["--color-status-online"]).toBe(
-        appearance === "dark" ? "#34d399" : "#059669",
+        appearance === "dark" ? "#6ee7b7" : "#0f6d43",
       );
       expect(
         contrastRatio(variables["--color-attention"], variables["--color-screen"]),
       ).toBeGreaterThanOrEqual(4.5);
-      if (themeId !== DEFAULT_MOBILE_THEME_ID) {
-        expect(variables["--color-user-bubble"]).toBe(
-          themeColorToNativeColor(colors.messageSurface),
-        );
-      }
+      expect(variables["--color-user-bubble"]).toBe(
+        themeColorToNativeColor(colors.messageSurface),
+      );
+      expect(
+        contrastRatio(variables["--color-foreground"], variables["--color-popover"]),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(variables["--color-foreground-muted"], variables["--color-popover"]),
+      ).toBeGreaterThanOrEqual(4.5);
       expect(
         contrastRatio(variables["--color-foreground"], variables["--color-screen"]),
       ).toBeGreaterThanOrEqual(4.5);
@@ -276,6 +283,21 @@ describe("mobile themes", () => {
     expect(themeColorToNativeColor("oklch(1 0 0)")).toBe("#ffffff");
     expect(themeColorToNativeColor("oklch(0 0 0)")).toBe("#000000");
     expect(themeColorToNativeColor("#123456")).toBe("#123456");
+  });
+
+  it("flattens 4-digit hex (#RGBA), 8-digit hex (#RRGGBBAA), and rgba host overrides into opaque popover and composer tokens", () => {
+    expect(flattenThemeColor("#fff8", "#16171a")).toBe("#929394");
+    const vars = createMobileThemeVariables(
+      {
+        ...MOBILE_GOAT_DARK_THEME_COLORS,
+        surfaceOverlay: "#fff8",
+        surfaceRaised: "rgba(43, 46, 53, 0.85)",
+      },
+      "dark",
+    );
+    expect(vars["--color-popover"]).toMatch(/^#[\da-f]{6}$/);
+    expect(vars["--color-glass-fallback"]).toBe(vars["--color-popover"]);
+    expect(vars["--color-composer-surface"]).toMatch(/^#[\da-f]{6}$/);
   });
 
   it("keeps placeholders and selected-row labels readable on their mobile surfaces", () => {

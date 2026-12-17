@@ -7,6 +7,7 @@ import {
 import { createContext, useContext, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
 import { middleTruncateAttachmentName } from "../composerInlineChip";
 
@@ -143,7 +144,15 @@ function AudioChip(props: AudioPreviewProps) {
             });
         }}
       >
-        <Icon aria-hidden className={loading && props.src ? "animate-spin" : undefined} />
+        {loading && props.src ? (
+          <LoaderCircleIcon
+            ref={observeVisibleAnimation}
+            aria-hidden
+            className="motion-safe:visible-animate-spin"
+          />
+        ) : (
+          <Icon aria-hidden />
+        )}
       </ContextChipAction>
       <ContextChipLabel className="max-w-72">
         {open ? (
@@ -159,7 +168,7 @@ function AudioChip(props: AudioPreviewProps) {
           middleTruncateAttachmentName(props.name)
         )}
       </ContextChipLabel>
-      <span dir="ltr" className="shrink-0 text-3xs text-current">
+      <span dir="ltr" className="shrink-0 text-[length:max(12px,0.75rem)] tabular-nums text-current">
         {props.failed
           ? "Unavailable"
           : loading

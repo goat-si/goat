@@ -24,7 +24,7 @@ use super::journal::{self, JournalHeader, Recovery};
 use super::layout::BoardLayout;
 use super::records::{
     FORMAT_VERSION, IdempotencyEntry, OFFSET_STRIDE, PlanFile, Record, RecordBody, SNAPSHOT_EVERY,
-    Snapshot,
+    SNAPSHOT_PERSON_RESOLVED_VERSION, Snapshot,
 };
 use super::snapshot;
 
@@ -394,6 +394,9 @@ impl BoardHandle {
         match &record.body {
             RecordBody::Event { .. } => self.apply_event(&record.body, offset),
             RecordBody::Receipt { receipt } => self.state.apply_receipt(receipt.clone()),
+            RecordBody::PersonResolved { receipt } => {
+                self.state.apply_person_resolution(receipt.clone())
+            }
             RecordBody::WaiterParked { waiter } => {
                 self.state.park_waiter(waiter.clone());
                 // A new wait replaces the member's older one.
@@ -613,8 +616,14 @@ impl BoardHandle {
         self.state.released_aliases.retain(|_, at| {
             self.last_at_ms.saturating_sub(*at) < crate::limits::IDEMPOTENCY_WINDOW_MS
         });
+        // A board with a person resolution writes a snapshot older stores refuse (see the constant).
+        let v = if (self.state.events.values()).any(|event| event.person_resolved.is_some()) {
+            SNAPSHOT_PERSON_RESOLVED_VERSION
+        } else {
+            FORMAT_VERSION
+        };
         let snapshot = Snapshot {
-            v: FORMAT_VERSION,
+            v,
             journal_id: self.header.journal_id.clone(),
             epoch: self.header.epoch.clone(),
             applied_pos: self.next_pos - 1,
@@ -657,6 +666,11 @@ impl BoardHandle {
     fn sync_plan_file(&mut self) -> BoardResult<()> {
         if self.layout.plan.exists() {
             match snapshot::read::<PlanFile>(&self.layout.plan) {
+                // The shared reader also accepts snapshot v2; plan.json itself is still only v1.
+                Ok(file) if file.v > FORMAT_VERSION => {
+                    self.read_only = Some(ReadOnlyReason::FutureFormat);
+                    return Ok(());
+                }
                 Ok(file) if file.plan == self.plan => return Ok(()),
                 Err(BoardError::ReadOnly(ReadOnlyReason::FutureFormat)) => {
                     self.read_only = Some(ReadOnlyReason::FutureFormat);

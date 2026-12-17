@@ -1,18 +1,31 @@
 import {
-  BUILT_IN_THEMES,
   deriveSemanticColors,
   normalizeThemeId,
-  GOAT_CHAT_THEME,
-  GOAT_LIGHT_THEME_COLORS,
-  GOAT_DARK_THEME_COLORS,
-  getThemeColorsForAppearance,
   MOBILE_DEFAULT_THEME_ID,
   MOBILE_THEME_IDS as SHARED_MOBILE_THEME_IDS,
   type MobileThemeId as SharedMobileThemeId,
   type ThemeAppearance,
   type ThemeColors,
 } from "@goat2/shared/themePalettes";
-import { STANDARD_THEME_PREVIEW_COLORS, type ThemePreviewColors } from "@goat2/shared/themePreview";
+import type { ThemePreviewColors } from "@goat2/shared/themePreview";
+
+import {
+  getMobileBuiltInThemeColors,
+  MOBILE_BUILT_IN_THEMES,
+  MOBILE_GOAT_CHAT_THEME,
+  MOBILE_GOAT_DARK_THEME_COLORS,
+  MOBILE_GOAT_LIGHT_THEME_COLORS,
+  MOBILE_STANDARD_THEME_PREVIEW_COLORS,
+  VELVET_SPHERE_MATERIAL,
+} from "./mobileThemePaletteColors.ts";
+
+export {
+  MOBILE_BUILT_IN_THEMES,
+  MOBILE_GOAT_CHAT_THEME,
+  MOBILE_GOAT_DARK_THEME_COLORS,
+  MOBILE_GOAT_LIGHT_THEME_COLORS,
+  VELVET_SPHERE_MATERIAL,
+};
 
 export const DEFAULT_MOBILE_THEME_ID = MOBILE_DEFAULT_THEME_ID;
 export const MOBILE_THEME_IDS = [...SHARED_MOBILE_THEME_IDS, "material-you"] as const;
@@ -27,7 +40,7 @@ export const MOBILE_THEME_OPTIONS: ReadonlyArray<{
 }> = [
   { id: DEFAULT_MOBILE_THEME_ID, label: "GOAT" },
   { id: "material-you", label: "Material You" },
-  ...BUILT_IN_THEMES.map((theme) => ({ id: theme.id as MobileThemeId, label: theme.label })),
+  ...MOBILE_BUILT_IN_THEMES.map((theme) => ({ id: theme.id as MobileThemeId, label: theme.label })),
 ];
 
 export type MobileThemeVariable = keyof ReturnType<typeof createMobileThemeVariables>;
@@ -148,19 +161,26 @@ function rgbChannels(color: string): readonly [number, number, number] | null {
   return [Number.parseInt(red, 16), Number.parseInt(green, 16), Number.parseInt(blue, 16)];
 }
 
-/** Native chips require opaque hex; flatten translucent roles. */
+/** Native chips and opaque overlays require opaque hex; flatten translucent roles (#RGBA, #RRGGBBAA, rgba). */
 export function flattenThemeColor(color: string, surface: string): string {
-  const alphaHex = /^#([\da-f]{6})([\da-f]{2})$/i.exec(color);
+  const trimmed = color.trim();
+  const shortAlphaHex = /^#([\da-f])([\da-f])([\da-f])([\da-f])$/i.exec(trimmed);
+  if (shortAlphaHex) {
+    const r = Number.parseInt(shortAlphaHex[1]! + shortAlphaHex[1]!, 16);
+    const g = Number.parseInt(shortAlphaHex[2]! + shortAlphaHex[2]!, 16);
+    const b = Number.parseInt(shortAlphaHex[3]! + shortAlphaHex[3]!, 16);
+    const a = Number.parseInt(shortAlphaHex[4]! + shortAlphaHex[4]!, 16) / 255;
+    return flattenThemeColor(`rgba(${r}, ${g}, ${b}, ${a})`, surface);
+  }
+  const alphaHex = /^#([\da-f]{6})([\da-f]{2})$/i.exec(trimmed);
   if (alphaHex) {
-    const channels = rgbChannels(color)!;
+    const channels = rgbChannels(trimmed)!;
     return flattenThemeColor(
       `rgba(${channels[0]}, ${channels[1]}, ${channels[2]}, ${Number.parseInt(alphaHex[2]!, 16) / 255})`,
       surface,
     );
   }
-  const match = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)$/i.exec(
-    color.trim(),
-  );
+  const match = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)$/i.exec(trimmed);
   if (!match) return color;
   const alpha = match[4] === undefined ? 1 : Number(match[4]);
   const behind = rgbChannels(surface) ?? [0, 0, 0];
@@ -324,26 +344,32 @@ export function createMobileThemeVariables(
   _prominentAction?: readonly [string, string],
 ) {
   const c = nativeColors(colors);
+  const baseBackdrop = appearance === "dark" ? "#0b0b0d" : "#fbfcfd";
+  const opaqueCanvas = flattenThemeColor(c.canvas, baseBackdrop);
+  const opaqueChrome = flattenThemeColor(c.chrome, opaqueCanvas);
+  const opaqueSurfaceRaised = flattenThemeColor(c.surfaceRaised, opaqueCanvas);
+  const opaqueOverlay = flattenThemeColor(c.surfaceOverlay, opaqueCanvas);
   const semantic = deriveSemanticColors(colors, appearance);
   const prSurfaceAlpha = appearance === "dark" ? 0.16 : 0.12;
-  const groupedCard = themeColorToNativeColor(groupedCardColor);
+  const groupedCard = flattenThemeColor(themeColorToNativeColor(groupedCardColor), opaqueChrome);
   const textSurfaces = [
-    c.canvas,
+    opaqueCanvas,
     c.surface,
-    c.surfaceRaised,
-    c.chrome,
+    opaqueSurfaceRaised,
+    opaqueOverlay,
+    opaqueChrome,
     c.sidebar,
     c.secondary,
     groupedCard,
   ];
-  // FE-COLOR-RESTRAINT-01: keep primary controls neutral ink across every mobile theme.
-  const neutralPrimary = appearance === "dark" ? "#ececec" : "#0d0d0d";
-  const neutralPrimaryForeground = appearance === "dark" ? "#0d0d0d" : "#ffffff";
+  // FE-COLOR-RESTRAINT-01: Recessed Precision neutral ink primaries (DESIGN.md §2.2).
+  const neutralPrimary = appearance === "dark" ? "#f1f2f5" : "#15171b";
+  const neutralPrimaryForeground = appearance === "dark" ? "#15171b" : "#ffffff";
   const attention = themeColorWithContrast(
-    appearance === "dark" ? "#fbbf24" : "#b45309",
+    appearance === "dark" ? "#fcd34d" : "#9a4708",
     textSurfaces,
   );
-  const statusOnline = appearance === "dark" ? "#34d399" : "#059669";
+  const statusOnline = appearance === "dark" ? "#6ee7b7" : "#0f6d43";
   return {
     "--color-pr-open": semantic.prOpen,
     "--color-pr-open-surface": themeColorWithAlpha(semantic.prOpen, prSurfaceAlpha),
@@ -373,14 +399,15 @@ export function createMobileThemeVariables(
         ? themeColorWithContrast(semantic.goatPersonMessage, c.canvas, 1.5)
         : semantic.goatPersonMessage,
     "--color-goat-person-message-foreground": semantic.goatPersonMessageForeground,
-    "--color-screen": c.canvas,
-    "--color-sheet": withAlpha(c.chrome, 0.98),
-    "--color-sheet-solid": c.chrome,
+    "--color-screen": opaqueCanvas,
+    "--color-sheet": opaqueChrome,
+    "--color-sheet-solid": opaqueChrome,
     "--color-card": c.surface,
     "--color-grouped-card": groupedCard,
-    "--color-card-alt": c.surfaceRaised,
+    "--color-card-alt": opaqueSurfaceRaised,
+    "--color-popover": opaqueOverlay,
     "--color-card-translucent": withAlpha(c.surface, 0.8),
-    "--color-thread-canvas": c.canvas,
+    "--color-thread-canvas": opaqueCanvas,
     "--color-thread-selected": c.sidebarRowActive,
     "--color-thread-selected-foreground": c.sidebarForeground,
     "--color-thread-selected-foreground-muted": themeColorWithContrast(
@@ -389,14 +416,11 @@ export function createMobileThemeVariables(
     ),
     "--color-thread-hover": c.sidebarRowHover,
     "--color-row-hover": c.toolbarControlHover,
-    "--color-composer-panel": themeColorWithAlpha(c.canvas, appearance === "dark" ? 0.92 : 0.88),
-    "--color-composer-surface": themeColorWithAlpha(
-      groupedCard,
-      appearance === "dark" ? 0.9 : 0.94,
-    ),
+    "--color-composer-panel": opaqueCanvas,
+    "--color-composer-surface": opaqueSurfaceRaised,
     "--color-composer-border": themeColorWithAlpha(
       c.border,
-      groupedCard === c.surface ? (appearance === "dark" ? 0.46 : 0.54) : 0.8,
+      groupedCard === c.surface ? (appearance === "dark" ? 0.68 : 0.72) : 0.85,
     ),
     "--color-foreground": c.text,
     "--color-foreground-secondary": themeColorWithContrast(c.textMuted, textSurfaces),
@@ -445,12 +469,12 @@ export function createMobileThemeVariables(
     "--color-icon": c.text,
     "--color-icon-muted": c.iconMuted,
     "--color-icon-subtle": c.secondaryLabel,
-    "--color-header": withAlpha(c.toolbar, 0.97),
+    "--color-header": c.toolbar,
     "--color-header-foreground": c.toolbarForeground,
     "--color-header-border": c.toolbarBorder,
-    "--color-glass-surface": withAlpha(c.surfaceOverlay, 0.74),
-    "--color-glass-fallback": themeColorWithAlpha(groupedCard, appearance === "dark" ? 0.9 : 0.94),
-    "--color-glass-tint": withAlpha(c.surfaceOverlay, 0.22),
+    "--color-glass-surface": withAlpha(opaqueOverlay, 0.74),
+    "--color-glass-fallback": opaqueOverlay,
+    "--color-glass-tint": withAlpha(opaqueOverlay, 0.22),
     "--color-status-bar": c.canvas,
     "--color-md-body": c.text,
     "--color-md-strong": c.text,
@@ -484,7 +508,7 @@ export function createMobileThemeVariables(
 }
 
 export const MOBILE_THEME_VARIABLE_NAMES = Object.keys(
-  createMobileThemeVariables(GOAT_CHAT_THEME.colors, "light"),
+  createMobileThemeVariables(MOBILE_GOAT_CHAT_THEME.colors, "light"),
 ) as ReadonlyArray<MobileThemeVariable>;
 
 export function getMobileThemeColors(
@@ -492,10 +516,13 @@ export function getMobileThemeColors(
   appearance: MobileThemeAppearance,
 ): ThemeColors {
   if (themeId === DEFAULT_MOBILE_THEME_ID) {
-    return appearance === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
+    return appearance === "dark"
+      ? MOBILE_GOAT_DARK_THEME_COLORS
+      : MOBILE_GOAT_LIGHT_THEME_COLORS;
   }
-  const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === themeId) ?? GOAT_CHAT_THEME;
-  return getThemeColorsForAppearance(theme, appearance) ?? theme.colors;
+  const theme =
+    MOBILE_BUILT_IN_THEMES.find((candidate) => candidate.id === themeId) ?? MOBILE_GOAT_CHAT_THEME;
+  return getMobileBuiltInThemeColors(theme, appearance);
 }
 
 export function getMobileThemeVariables(
@@ -504,31 +531,12 @@ export function getMobileThemeVariables(
   overrides: Partial<MobileThemeVariables> | null = null,
 ): MobileThemeVariables {
   const colors = getMobileThemeColors(themeId, appearance);
-  const groupedCard =
-    themeId === DEFAULT_MOBILE_THEME_ID
-      ? appearance === "light"
-        ? colors.toolbarControlHover
-        : colors.sidebarRowActive
-      : themeId === "goat-chat"
-        ? appearance === "light"
-          ? colors.toolbarControl
-          : colors.surface
-        : colors.muted;
-  const mobileColors =
-    themeId === DEFAULT_MOBILE_THEME_ID
-      ? {
-          ...colors,
-          messageSurface: flattenThemeColor(
-            themeColorWithAlpha(
-              appearance === "dark" ? colors.sidebarRowActive : colors.border,
-              0.3,
-            ),
-            colors.messageSurface,
-          ),
-        }
-      : colors;
+  // 5-step Recessed Precision surface scale (DESIGN.md §2.1 & §10.2):
+  // Light grouped cards lift onto surfaceRaised (#fdfdfe) above the #f1f2f4 chrome floor;
+  // Dark grouped cards step onto surface (#24262c) above the #0b0b0d chrome floor.
+  const groupedCard = appearance === "light" ? colors.surfaceRaised : colors.surface;
   const baseVariables = createMobileThemeVariables(
-    mobileColors,
+    colors,
     appearance,
     groupedCard,
     themeId === "goat-chat" && appearance === "dark"
@@ -546,9 +554,10 @@ export function getMobileThemePreviewColors(
   appearance: MobileThemeAppearance,
 ): ThemePreviewColors {
   if (themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you")
-    return STANDARD_THEME_PREVIEW_COLORS[appearance];
-  const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === themeId) ?? GOAT_CHAT_THEME;
-  const colors = getThemeColorsForAppearance(theme, appearance) ?? theme.colors;
+    return MOBILE_STANDARD_THEME_PREVIEW_COLORS[appearance];
+  const theme =
+    MOBILE_BUILT_IN_THEMES.find((candidate) => candidate.id === themeId) ?? MOBILE_GOAT_CHAT_THEME;
+  const colors = getMobileBuiltInThemeColors(theme, appearance);
   return {
     canvas: themeColorToNativeColor(colors.canvas),
     accent: themeColorToNativeColor(colors.accent),
@@ -559,11 +568,11 @@ export function getMobileThemePreviewColors(
 /** WCAG AA (>= 4.5:1) fallback text tokens for sandboxed Live Visual WebViews. */
 export const LIVE_VISUAL_CONTRAST_FALLBACKS = {
   light: {
-    mutedForeground: "#525258",
-    foreground: "#0d0d0d",
+    mutedForeground: "#555e6b",
+    foreground: "#15171b",
   },
   dark: {
-    mutedForeground: "#b4b4bc",
-    foreground: "#ececec",
+    mutedForeground: "#9ba3b3",
+    foreground: "#f1f2f5",
   },
 } as const;

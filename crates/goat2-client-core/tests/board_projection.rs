@@ -30,7 +30,10 @@ fn event(seq: u64, kind: BoardEventKind) -> BoardEventRecord {
         epoch: EPOCH.into(),
         seq,
         event_id: format!("bev_{seq}"),
-        author: BoardAuthor::Person,
+        // A worker that never joined in the fixture: attention is what members post, never the person.
+        author: BoardAuthor::Member {
+            member_id: "bmb_worker".into(),
+        },
         kind,
         text: format!("event {seq}"),
         to: Vec::new(),
@@ -1127,4 +1130,30 @@ fn same_channel_outcomes_do_not_share_explicit_posts_or_replay_stale_lists() {
             .unwrap()
             .has_no_rows()
     );
+}
+
+#[test]
+fn the_persons_posts_never_ask_and_done_or_decision_replies_settle_like_the_web() {
+    let mut own = event(1, BoardEventKind::Ask);
+    own.author = BoardAuthor::Person;
+    let events = vec![
+        own,
+        event(2, BoardEventKind::Blocked),
+        event(3, BoardEventKind::Ask),
+    ];
+    let (mut projector, _) = attached(events, 3);
+    let full = projector.full_patch(&scope()).expect("attached");
+    assert_eq!(
+        full.summary.attention_count, 2,
+        "the person's own ask is not counted"
+    );
+    projector
+        .apply(&scope(), ev(reply(4, BoardEventKind::Done, 2, 2)))
+        .expect("done");
+    projector
+        .apply(&scope(), ev(reply(5, BoardEventKind::DecisionRef, 3, 3)))
+        .expect("decision");
+    let full = projector.full_patch(&scope()).expect("attached");
+    assert!(full.attention.is_empty(), "{:?}", full.attention);
+    assert_eq!(full.summary.attention_count, 0);
 }
