@@ -52,8 +52,8 @@ impl std::fmt::Debug for PenServiceDial {
     }
 }
 
-/// An open pairing stream (the Go bridge's `pair` answer).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// An open pairing stream (the Go bridge's `pair` answer). `Debug` names the stream only.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenPairingOpened {
     pub pairing_id: String,
     pub code: String,
@@ -61,11 +61,28 @@ pub struct PenPairingOpened {
     pub handshake_hash_b64: String,
 }
 
-/// One answer on a pairing stream.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// One answer on a pairing stream. `Debug` shows the status and the body's length only.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenPairingResponse {
     pub status: u16,
     pub body: String,
+}
+
+impl std::fmt::Debug for PenPairingOpened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PenPairingOpened")
+            .field("pairing_id", &self.pairing_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PenPairingResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PenPairingResponse")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 /// A phone identity derived from its noise key (`pen/mobile` `phoneFromNoiseKey`). `noise_key_b64` is set only

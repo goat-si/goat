@@ -9,7 +9,6 @@ import expo.modules.goatpenrs.core.defaultPenPairingConfig
 import expo.modules.goatpenrs.core.penPairingIdentityFromNoiseKey
 import expo.modules.goatpenrs.core.penPairingNewIdentity
 import expo.modules.kotlin.Promise
-import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.ModuleDefinitionBuilder
 import java.util.WeakHashMap
 import java.util.concurrent.ExecutorService
@@ -291,19 +290,16 @@ private fun GoatPenRsModule.pairingCall(promise: Promise, body: (GoatPenPairingB
   }
 }
 
-private fun syncCall(body: () -> Any?): Any? = try {
-  body()
-} catch (failure: GoatPenPairingFailure) {
-  throw CodedException(failure.code, failure.message, null)
-}
-
 /** GoatPenRs.Pairing: this group's static functions. Each takes one options object. */
 internal fun GoatPenRsModule.pairingDefinition(builder: ModuleDefinitionBuilder) = with(builder) {
   Class(PAIRING_SERVICE_GROUP.jsName) {
     StaticFunction("version") { PAIRING_SERVICE_GROUP.rustVersion }
-    StaticFunction("newIdentity") { syncCall { GoatPenPairingBridge.newIdentity() } }
-    StaticFunction("identityFromNoiseKey") { o: Map<String, Any?> -> syncCall { GoatPenPairingBridge.identity(o) } }
-    StaticFunction("compiledRelays") { syncCall { pairingBridge().compiledRelays() } }
+    // Promise-based like the rest, so a failure keeps its code.
+    StaticAsyncFunction("newIdentity") { p: Promise -> pairingCall(p) { GoatPenPairingBridge.newIdentity() } }
+    StaticAsyncFunction("identityFromNoiseKey").AsyncBody { o: Map<String, Any?>, p: Promise ->
+      pairingCall(p) { GoatPenPairingBridge.identity(o) }
+    }
+    StaticAsyncFunction("compiledRelays") { p: Promise -> pairingCall(p) { it.compiledRelays() } }
     StaticAsyncFunction("pairOpen").AsyncBody { o: Map<String, Any?>, p: Promise -> pairingCall(p) { it.pairOpen(o) } }
     StaticAsyncFunction("pairRequest").AsyncBody { o: Map<String, Any?>, p: Promise -> pairingCall(p) { it.pairRequest(o) } }
     StaticAsyncFunction("pairClose").AsyncBody { o: Map<String, Any?>, p: Promise ->

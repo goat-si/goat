@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 vi.mock("react-native", () => ({ AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) } }));
 
 import { createMemoryKvBackend, type HotShellKvStore } from "../persistence/hot-shell-store";
+import { readPhoneHello } from "@goat2/client/phone-hello";
 import {
   PEN_SERVICES_STORAGE_KEY,
+  subscribePenServicesCounters,
   penServicesCounters,
   penServicesLaunch,
   resetPenServicesSwitchForTests,
@@ -38,9 +40,9 @@ function fakeRust(version = 1) {
   const events = new Map<string, Set<(event: Record<string, unknown>) => void>>();
   const native = {
     version: vi.fn(() => version),
-    newIdentity: vi.fn(() => ({ noiseKey: KEY, noisePub: "NP", signPub: "SP", nodeId: "n" })),
-    identityFromNoiseKey: vi.fn(() => ({ noisePub: "NP", signPub: "SP", nodeId: "n" })),
-    compiledRelays: vi.fn(() => ["https://relay.example"]),
+    newIdentity: vi.fn(async () => ({ noiseKey: KEY, noisePub: "NP", signPub: "SP", nodeId: "n" })),
+    identityFromNoiseKey: vi.fn(async () => ({ noisePub: "NP", signPub: "SP", nodeId: "n" })),
+    compiledRelays: vi.fn(async () => ["https://relay.example"]),
     pairOpen: vi.fn(async () => ({ pairingId: "pp-1", code: "123456", sas: "S", handshakeHash: "H" })),
     pairRequest: vi.fn(async () => ({ status: 202, body: "" })),
     pairClose: vi.fn(async () => undefined),
@@ -248,7 +250,7 @@ describe("penPairingServices", () => {
 
   it("treats a missing native function as a fault", async () => {
     const w = world();
-    (w.rust.native as Partial<PairingRustNative>).pollDeviceToken = undefined;
+    (w.rust.native as unknown as Partial<PairingRustNative>).pollDeviceToken = undefined;
     await expect(w.services.pollMobileDeviceToken({ noiseKey: KEY, deviceCode: "d" })).rejects.toBeInstanceOf(TypeError);
     expect(storedPairing(w.kv).latchedAtMs).not.toBeNull();
   });
@@ -391,6 +393,130 @@ describe("penPairingServices", () => {
   });
 });
 
+describe("penPairingServices review regressions (L2-A-wire code review round 1)", () => {
+  beforeEach(() => resetPenServicesSwitchForTests());
+  afterEach(() => resetPenServicesSwitchForTests());
+
+  async function lateSubscribe(w: World, between: () => unknown, settle: (d: ReturnType<typeof deferred<string>>) => void) {
+    const sub = deferred<string>();
+    w.rust.native.subscribeAccountRoom.mockReturnValueOnce(sub.promise);
+    const pending = w.services.accountBridge.subscribeAccountRoom(ROOM);
+    await vi.waitFor(() => expect(w.rust.native.subscribeAccountRoom).toHaveBeenCalled());
+    await between();
+    settle(sub);
+    const room = await pending;
+    const ended: string[] = [];
+    w.services.accountBridge.onAccountRoomEnded(room, (e) => ended.push(e.roomId));
+    return { room, ended };
+  }
+
+  it("asks for a restart when a subscribe resolves after a background and an active edge", async () => {
+    const w = world();
+    const { room, ended } = await lateSubscribe(w, () => { w.setAppState("background"); w.setAppState("active"); }, (d) => d.resolve("ar-late"));
+    expect(ended).toEqual([room]);
+    expect(w.rust.native.stopAccountRoom).toHaveBeenCalledWith({ roomId: "ar-late" });
+  });
+
+  it("keeps the handle and asks for a restart when a subscribe rejects after a reload restored", async () => {
+    const w = world();
+    const { room, ended } = await lateSubscribe(w, () => retirePenServicesForReload().restore(), (d) => d.reject(new Error("net")));
+    expect(ended).toEqual([room]);
+  });
+
+  it("asks for a restart when a subscribe resolves after an unrelated fault latched the group", async () => {
+    const w = world();
+    const { room, ended } = await lateSubscribe(w, async () => {
+      w.rust.native.fetchAccountRoomKey.mockRejectedValueOnce(fault());
+      await w.services.fetchAccountRoomKey(NODE).catch(() => undefined);
+    }, (d) => d.resolve("ar-x"));
+    expect(ended).toEqual([room]);
+  });
+
+  it("retries a Rust room stop that failed, with the same id", async () => {
+    const w = world();
+    const room = await w.services.accountBridge.subscribeAccountRoom(ROOM);
+    w.rust.native.stopAccountRoom.mockRejectedValueOnce(new Error("busy"));
+    await expect(w.services.accountBridge.stopAccountRoom(room)).rejects.toThrow("busy");
+    await w.services.accountBridge.stopAccountRoom(room);
+    expect(w.rust.native.stopAccountRoom.mock.calls).toEqual([[{ roomId: "ar-1" }], [{ roomId: "ar-1" }]]);
+  });
+
+  it("retries a failed stop of a released room at the next lifecycle edge", async () => {
+    const w = world();
+    await w.services.accountBridge.subscribeAccountRoom(ROOM);
+    w.rust.native.stopAccountRoom.mockRejectedValueOnce(new Error("busy"));
+    w.setAppState("background");
+    await flush();
+    w.setAppState("active");
+    await vi.waitFor(() => expect(w.rust.native.stopAccountRoom).toHaveBeenCalledTimes(2));
+  });
+
+  it("never dispatches Rust when a switch subscriber retires the activation while the ticket is issued", async () => {
+    const w = world();
+    let once = true;
+    const off = subscribePenServicesCounters(() => {
+      if (once) { once = false; w.setAppState("background"); }
+    });
+    await expect(w.services.fetchAccountRoomKey(NODE)).rejects.toMatchObject({ code: ERR_PEN_STALE });
+    off();
+    expect(w.rust.native.fetchAccountRoomKey).not.toHaveBeenCalled();
+  });
+
+  it("does not publish a room whose activation retired while its subscribe settled", async () => {
+    const w = world();
+    const sub = deferred<string>();
+    w.rust.native.subscribeAccountRoom.mockReturnValueOnce(sub.promise);
+    const room = await (async () => {
+      const pending = w.services.accountBridge.subscribeAccountRoom(ROOM);
+      await vi.waitFor(() => expect(w.rust.native.subscribeAccountRoom).toHaveBeenCalled());
+      // The success settlement notifies counters: retire right there.
+      const off = subscribePenServicesCounters((_, c) => { if (c.success === 1) w.setAppState("background"); });
+      sub.resolve("ar-1");
+      const id = await pending;
+      off();
+      return id;
+    })();
+    expect(w.rust.native.stopAccountRoom).toHaveBeenCalledWith({ roomId: "ar-1" });
+    const ended: string[] = [];
+    w.services.accountBridge.onAccountRoomEnded(room, (e) => ended.push(e.roomId));
+    w.setAppState("active");
+    expect(ended).toEqual([room]);
+  });
+
+  it("latches and fails a room back to Go when GoatPenRs room events are missing or fail to install", async () => {
+    for (const broken of ["missing", "throws"] as const) {
+      resetPenServicesSwitchForTests();
+      const w = world();
+      const removed = vi.fn();
+      const services = createPenPairingServices({
+        prepare: async () => undefined,
+        rust: () => w.rust.native,
+        rustEvents: () => broken === "missing" ? null : {
+          addListener: vi.fn((name: string) => {
+            if (name === "onPairingAccountRoomState") throw new Error("no");
+            return { remove: removed };
+          }),
+        },
+        go: async () => w.go.go as never,
+        goApple: () => null,
+        goRelays: async () => [],
+      });
+      await services.accountBridge.subscribeAccountRoom(ROOM);
+      expect(w.rust.native.subscribeAccountRoom).not.toHaveBeenCalled();
+      expect(w.go.calls).toEqual(["subscribe"]);
+      expect(storedPairing(w.kv).latchedAtMs).not.toBeNull();
+      if (broken === "throws") expect(removed).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("reports a Rust stream close that fails", async () => {
+    const w = world();
+    const opened = await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY });
+    w.rust.native.pairClose.mockRejectedValueOnce(new Error("close failed"));
+    await expect(w.services.pairingNative.closePairing(opened.pairingId)).rejects.toThrow("close failed");
+  });
+});
+
 describe("mobileCloudSession over the routed bridge", () => {
   beforeEach(() => resetPenServicesSwitchForTests());
   afterEach(() => resetPenServicesSwitchForTests());
@@ -461,7 +587,7 @@ describe("the pairing controller on Rust with GoatPen forbidden", () => {
     const items = (map: Map<string, string>) => ({ getItem: async (k: string) => map.get(k) ?? null,
       setItem: async (k: string, v: string) => { map.set(k, v); }, removeItem: async (k: string) => { map.delete(k); } });
     const targets: unknown[] = [];
-    w.rust.native.compiledRelays.mockReturnValue([relay]);
+    w.rust.native.compiledRelays.mockResolvedValue([relay]);
     w.rust.native.pairOpen.mockResolvedValue({ pairingId: "pp-1", code: "123456", sas: "S", handshakeHash: hash });
     const keys = new Map<string, string>();
     const client = createPenPairing({
@@ -477,7 +603,7 @@ describe("the pairing controller on Rust with GoatPen forbidden", () => {
         const noiseKey = keys.get(machine.phoneKeyRef)!;
         return w.services.readFirstFrame(
           { nodeId: machine.nodeId, noisePub: machine.noisePub, relays: [...machine.relays], noiseKey, service: "goat2", timeoutMs: 15_000, requestId: "r" },
-          (socket) => new Promise((resolve) => socket.addEventListener("message", (e) => resolve(JSON.parse(String(e.data))))),
+          (socket) => readPhoneHello(socket),
           async () => { throw new Error("GoatPen must not read the identity"); },
         );
       },
@@ -503,7 +629,10 @@ describe("the pairing controller on Rust with GoatPen forbidden", () => {
     w.rust.native.pairRequest
       .mockResolvedValueOnce({ status: 202, body: "" })
       .mockRejectedValueOnce(Object.assign(new Error("pairing: the pairing stream is closed"), { code: "ERR_PEN_PAIR_REQUEST" }));
-    w.rust.native.readFirstFrame.mockResolvedValueOnce(JSON.stringify({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" }));
+    w.rust.native.readFirstFrame.mockResolvedValueOnce(JSON.stringify({
+      type: "phone_hello", environmentId: "env-1", label: "Mac", phoneId: "abcdefghijklmnopqrstuvwxyz",
+      hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "2.0.0" },
+    }));
     const { client, targets } = controller(w);
     expect(await client.pair(qr)).toEqual({ tag: "paired", deviceId: null, machineNodeId: nodeId });
     expect(await client.identified()).toBe("completed");

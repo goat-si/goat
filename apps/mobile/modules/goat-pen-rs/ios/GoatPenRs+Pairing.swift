@@ -97,15 +97,12 @@ extension GoatPenRsModule {
     let group = GoatPenRsServiceGroup.pairing
     return Class(group.jsName) {
       StaticFunction("version") { group.rustVersion }
-      StaticFunction("newIdentity") { () throws -> [String: Any] in
-        try GoatPenPairingBridge.newIdentity()
+      // Promise-based like the rest, so a failure keeps its code (a sync throw reaches JS as UnexpectedException).
+      StaticAsyncFunction("newIdentity") { (p: Promise) in self.pairingCall(p) { _ in try GoatPenPairingBridge.newIdentity() } }
+      StaticAsyncFunction("identityFromNoiseKey") { (o: [String: Any], p: Promise) in
+        self.pairingCall(p) { _ in try GoatPenPairingBridge.identity(o) }
       }
-      StaticFunction("identityFromNoiseKey") { (o: [String: Any]) throws -> [String: Any] in
-        try GoatPenPairingBridge.identity(o)
-      }
-      StaticFunction("compiledRelays") { () throws -> [String] in
-        try self.pairingBridge().compiledRelays()
-      }
+      StaticAsyncFunction("compiledRelays") { (p: Promise) in self.pairingCall(p) { $0.compiledRelays() } }
       StaticAsyncFunction("pairOpen") { (o: [String: Any], p: Promise) in self.pairingCall(p) { try $0.pairOpen(o) } }
       StaticAsyncFunction("pairRequest") { (o: [String: Any], p: Promise) in self.pairingCall(p) { try $0.pairRequest(o) } }
       StaticAsyncFunction("pairClose") { (o: [String: Any], p: Promise) in self.pairingCall(p) { try $0.pairClose(o); return nil } }

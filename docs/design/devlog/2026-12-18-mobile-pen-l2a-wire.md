@@ -321,3 +321,35 @@ Tests were written with each step; failure is shown by mutation (each made the n
 
 Two guards survive their mutation because a first guard already holds: the activation check on a stream request and on
 a room event (the retirement listener releases the handle before either runs). Both stay as second guards.
+## Code review round 1 (Astra 6.3 high/default, FAIL: 4 P1, 3 P2) and the fixes
+
+The two narrowed plan P1s were confirmed CLOSED (relay list through `loadPairingRelays` at all three callers; a
+`background`/`reloading` subscribe ticket waits suspended). Fixes, each with a regression test that fails on the reviewed
+facade (`5175cc247e18`, 9 of 9 run against it) and passes after:
+
+1. P1 a subscribe that completes after an active edge, a restore or an unrelated fatal never asked for its restart: one
+   `awaitRestart` path for every stale or retired outcome (success or rejection) keeps the live virtual handle, releases the
+   native room and asks for the restart at once when eligible (buffered until the listener registers). Tests: background
+   then active, reload then restore (rejection), unrelated fault (success).
+2. P1 a failed Rust room stop lost its native id: the handle keeps a credential-free record (backend, native id) until a
+   stop succeeds, so the session's retry reaches it; a failed stop of a released or stale room joins `rustRoomsToStop`,
+   retried at every lifecycle edge, subscribe and network update. `mobileCloudSession` releases `activeRoomId` when its stop
+   fails, so its pending-stop retry (which skips the live room) reaches that room too. Tests: retry with the same id, retry at
+   the next lifecycle edge.
+3. P1 reentrant switch notifications: `routed`, `onHandle` and `startRoom` check `isPenServiceActivationCurrent` right
+   before dispatching Rust and again after the success settlement before publishing a handle (a settlement's subscriber
+   may retire it). Tests: a counters subscriber that backgrounds the app while the ticket is issued (no Rust dispatch), and
+   while the subscribe settles (room released, restart asked).
+4. P1 native setup outside the ticket: GoatPenRs event installation runs inside the subscribe's ticket; a missing emitter
+   or a throwing `addListener` is `ERR_PEN_RS_FAULT` (partial listeners removed), which latches the group and starts the room
+   on Go at once. `newIdentity`, `identityFromNoiseKey` and `compiledRelays` are promise-based on both platforms, since a
+   synchronous Swift throw reaches JS as `UnexpectedException` without the code. Test: missing and throwing emitter.
+5. P2 `closePairing` on a Rust stream awaits the native close and reports its failure (as GoatPen's close); retirement
+   releases stay best effort. Test added.
+6. P2 `PenPairingOpened` and `PenPairingResponse` `Debug` redact the code, SAS, hash and body; every secret input (noise
+   key, the dial's key via `take_dial_key`, invite secret, pairing body, device code, Apple token, code and nonce, assertion,
+   room key, entitlement, push token) goes into `Zeroizing` on the export's first line; the admission request's assertion is
+   zeroized after the call, success or not.
+7. P2 the controller test now runs the production `readPhoneHello` on a protocol-versioned `phone_hello`. The active
+   pairing screen's network observation (`penPairingPlatform.ts subscribePenNetworkPath`) still loads GoatPen until #6258's
+   shell lands; merging this branch with #6258 keeps its shell lines.

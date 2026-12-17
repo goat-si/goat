@@ -373,6 +373,8 @@ export function createMobileCloudSessionController(deps?: {
         }
       } catch (err: unknown) {
         pendingStopRoomIds.add(roomId);
+        // The stopping room is no longer the live one; its retry skips only the live room.
+        if (activeRoomId === roomId) activeRoomId = null;
         if (!firstError) {
           firstError = sanitizeMobileAuthError(err, "Failed to stop account room cleanly.");
         }

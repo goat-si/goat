@@ -47,7 +47,7 @@ use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[path = "pen_pairing_ffi_records.rs"]
 mod records;
@@ -263,12 +263,13 @@ impl PenPairingService {
     fn dial_options(
         &self,
         dial: &PenServiceDial,
+        key: &str,
     ) -> Result<(PenDialOptions, PenIdentity), PenServiceError> {
         if !one_line(&dial.node_id) {
             return Err(invalid("node id"));
         }
         let remote = decode_key_32(&dial.remote_noise_pub_b64, "machine noise key")?;
-        let identity = identity_from_key(&dial.local_noise_key_b64)?;
+        let identity = identity_from_key(key)?;
         if dial.relays.iter().any(|r| !one_line(r)) {
             return Err(invalid("relay"));
         }
@@ -351,6 +352,12 @@ impl PenPairingService {
     }
 }
 
+/// Move the phone key out of a dial into a buffer zeroized on drop.
+fn take_dial_key(mut dial: PenServiceDial) -> (PenServiceDial, Zeroizing<String>) {
+    let key = Zeroizing::new(std::mem::take(&mut dial.local_noise_key_b64));
+    (dial, key)
+}
+
 fn shutdown_runtime(rt: Runtime) {
     // Never shut a runtime down from one of its own workers (Tokio panics), and never make the caller wait on it.
     let _ = std::thread::Builder::new()
@@ -410,9 +417,11 @@ impl PenPairingService {
         dial: PenServiceDial,
         invite_secret_b64: String,
     ) -> Result<PenPairingOpened, PenServiceError> {
+        let (dial, dial_key) = take_dial_key(dial);
+        let invite_secret_b64 = Zeroizing::new(invite_secret_b64);
         self.guarded(|| {
             let secret = decode_key_32(&invite_secret_b64, "invite secret")?;
-            let (opts, identity) = self.dial_options(&dial)?;
+            let (opts, identity) = self.dial_options(&dial, &dial_key)?;
             let inner = &self.inner;
             let pair = self.block(async {
                 ServicePair::open(
@@ -455,11 +464,11 @@ impl PenPairingService {
         body: String,
         timeout_ms: u64,
     ) -> Result<PenPairingResponse, PenServiceError> {
+        let body = Zeroizing::new(body);
         self.guarded(|| {
             let method = PairMethod::parse(&method).map_err(|_| invalid("method"))?;
             let timeout = timeout_of(timeout_ms)?;
             let pair = self.pairing(&pairing_id)?;
-            let body = Zeroizing::new(body);
             let resp = self.block(async {
                 pair.request(method, &path, &body, timeout)
                     .await
@@ -490,11 +499,12 @@ impl PenPairingService {
         dial: PenServiceDial,
         ws_path: String,
     ) -> Result<bool, PenServiceError> {
+        let (dial, dial_key) = take_dial_key(dial);
         self.guarded(|| {
             if !ws_path.starts_with('/') || !one_line(&ws_path) {
                 return Err(invalid("path"));
             }
-            let (opts, identity) = self.dial_options(&dial)?;
+            let (opts, identity) = self.dial_options(&dial, &dial_key)?;
             let probe = ListedProbe {
                 service: opts.service.clone(),
                 opts,
@@ -515,12 +525,13 @@ impl PenPairingService {
         ws_path: String,
         timeout_ms: u64,
     ) -> Result<String, PenServiceError> {
+        let (dial, dial_key) = take_dial_key(dial);
         self.guarded(|| {
             if !ws_path.starts_with('/') || !one_line(&ws_path) {
                 return Err(invalid("path"));
             }
             let total = timeout_of(timeout_ms)?;
-            let (opts, identity) = self.dial_options(&dial)?;
+            let (opts, identity) = self.dial_options(&dial, &dial_key)?;
             let inner = &self.inner;
             self.block(async {
                 let read = async {
@@ -613,6 +624,7 @@ impl PenPairingService {
         device_name: String,
         timeout_ms: u64,
     ) -> Result<String, PenServiceError> {
+        let noise_key_b64 = Zeroizing::new(noise_key_b64);
         self.guarded(|| {
             let identity = identity_from_key(&noise_key_b64)?;
             let timeout = timeout_of(timeout_ms)?;
@@ -641,10 +653,11 @@ impl PenPairingService {
         device_code: String,
         timeout_ms: u64,
     ) -> Result<String, PenServiceError> {
+        let noise_key_b64 = Zeroizing::new(noise_key_b64);
+        let device_code = Zeroizing::new(device_code);
         self.guarded(|| {
             let identity = identity_from_key(&noise_key_b64)?;
             let timeout = timeout_of(timeout_ms)?;
-            let device_code = Zeroizing::new(device_code);
             let (policy, channel) = (self.login_policy(), self.channel());
             self.block(async {
                 poll_device_token(
@@ -675,13 +688,15 @@ impl PenPairingService {
         nonce: String,
         timeout_ms: u64,
     ) -> Result<String, PenServiceError> {
+        let noise_key_b64 = Zeroizing::new(noise_key_b64);
+        let (identity_token, authorization_code, nonce) = (
+            Zeroizing::new(identity_token),
+            Zeroizing::new(authorization_code),
+            Zeroizing::new(nonce),
+        );
         let out = self.guarded(|| {
             let identity = identity_from_key(&noise_key_b64).map_err(|_| apple_failure())?;
             let timeout = timeout_of(timeout_ms).map_err(|_| apple_failure())?;
-            let (identity_token, authorization_code) = (
-                Zeroizing::new(identity_token),
-                Zeroizing::new(authorization_code),
-            );
             let (policy, channel) = (self.login_policy(), self.channel());
             self.block(async {
                 sign_in_with_apple(
@@ -716,13 +731,15 @@ impl PenPairingService {
         device_name: String,
         platform: String,
     ) -> Result<String, PenServiceError> {
+        let (dial, dial_key) = take_dial_key(dial);
+        let mut assertion_json = Zeroizing::new(assertion_json);
         self.guarded(|| {
             if assertion_json.trim().is_empty() {
                 return Err(invalid("assertion"));
             }
-            let (opts, identity) = self.dial_options(&dial)?;
-            let request = AccountAdmitRequest {
-                assertion_json,
+            let (opts, identity) = self.dial_options(&dial, &dial_key)?;
+            let mut request = AccountAdmitRequest {
+                assertion_json: std::mem::take(&mut *assertion_json),
                 device_name,
                 platform,
             };
@@ -739,7 +756,9 @@ impl PenPairingService {
                 )
                 .await
                 .map_err(admit_failure)
-            })?;
+            });
+            request.assertion_json.zeroize();
+            let admitted = admitted?;
             Ok(admission_json(&admitted))
         })
     }
@@ -747,8 +766,9 @@ impl PenPairingService {
     /// `GET /api/account/room-key` over a listed session, in memory; the Go bridge's JSON
     /// (`AccountRoomKeyFetchResult`).
     pub fn fetch_account_room_key(&self, dial: PenServiceDial) -> Result<String, PenServiceError> {
+        let (dial, dial_key) = take_dial_key(dial);
         self.guarded(|| {
-            let (opts, identity) = self.dial_options(&dial)?;
+            let (opts, identity) = self.dial_options(&dial, &dial_key)?;
             let inner = &self.inner;
             self.block(async {
                 fetch_account_room_key(
@@ -779,10 +799,12 @@ impl PenPairingService {
         entitlement: String,
         events: Arc<dyn PenAccountRoomEvents>,
     ) -> Result<String, PenServiceError> {
+        let noise_key_b64 = Zeroizing::new(noise_key_b64);
+        let (room_key_b64, entitlement) =
+            (Zeroizing::new(room_key_b64), Zeroizing::new(entitlement));
         self.guarded(|| {
             let identity = identity_from_key(&noise_key_b64)?;
             let room_key = decode_room_key(&room_key_b64).map_err(|_| invalid("room key"))?;
-            let entitlement = Zeroizing::new(entitlement);
             let handle = self.handle()?;
             let room_id = self.next_id("ar");
             let listener = Arc::new(RoomEvents {
@@ -858,11 +880,11 @@ impl PenPairingService {
         entitlement: String,
         timeout_ms: u64,
     ) -> Result<PenPushRegistered, PenServiceError> {
+        let noise_key_b64 = Zeroizing::new(noise_key_b64);
+        let (push_token, entitlement) = (Zeroizing::new(push_token), Zeroizing::new(entitlement));
         self.guarded(|| {
             let identity = identity_from_key(&noise_key_b64)?;
             let timeout = timeout_of(timeout_ms)?;
-            let (push_token, entitlement) =
-                (Zeroizing::new(push_token), Zeroizing::new(entitlement));
             let policy = self.credential_policy();
             let r = self.block(async {
                 register_push_device(
@@ -899,10 +921,11 @@ impl PenPairingService {
         entitlement: String,
         timeout_ms: u64,
     ) -> Result<(), PenServiceError> {
+        let noise_key_b64 = Zeroizing::new(noise_key_b64);
+        let entitlement = Zeroizing::new(entitlement);
         self.guarded(|| {
             let identity = identity_from_key(&noise_key_b64)?;
             let timeout = timeout_of(timeout_ms)?;
-            let entitlement = Zeroizing::new(entitlement);
             let policy = self.credential_policy();
             self.block(async {
                 unregister_push_device(

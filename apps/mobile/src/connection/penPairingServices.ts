@@ -48,9 +48,9 @@ import { loadPenRelays } from "./penRelays";
 /** GoatPenRs.Pairing's functions (ios/GoatPenRs+Pairing.swift, android/.../GoatPenRsPairing.kt), one options object each. */
 export interface PairingRustNative {
   version(): number;
-  newIdentity(): { noiseKey: string; noisePub: string; signPub: string; nodeId: string };
-  identityFromNoiseKey(options: { noiseKey: string }): { noisePub: string; signPub: string; nodeId: string };
-  compiledRelays(): string[];
+  newIdentity(): Promise<{ noiseKey: string; noisePub: string; signPub: string; nodeId: string }>;
+  identityFromNoiseKey(options: { noiseKey: string }): Promise<{ noisePub: string; signPub: string; nodeId: string }>;
+  compiledRelays(): Promise<string[]>;
   pairOpen(options: Record<string, unknown>): Promise<{ pairingId: string; code: string; sas: string; handshakeHash: string }>;
   pairRequest(options: Record<string, unknown>): Promise<{ status: number; body: string }>;
   pairClose(options: { pairingId: string }): Promise<void>;
@@ -93,6 +93,11 @@ const MAX_PENDING_RUST_ROOMS = 16;
 
 function staleError(): Error {
   return Object.assign(new Error(ERR_PEN_STALE + ": the pairing service result is no longer current"), { code: ERR_PEN_STALE });
+}
+
+/** A native facility this binary should have (GoatPenRs events) is missing or failed: a fault. */
+function facilityFault(): Error {
+  return Object.assign(new Error(ERR_PEN_RS_FAULT + ": GoatPenRs pairing events are unavailable"), { code: ERR_PEN_RS_FAULT });
 }
 
 /** A Rust fault (or a function the binary lacks) must not repeat: the group latches to Go. */
@@ -178,6 +183,11 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       settlePenServiceOperation(ticket, "fatal");
       return go();
     }
+    // A switch subscriber may have retired the activation while the ticket was issued: never dispatch Rust then.
+    if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) {
+      settlePenServiceOperation(ticket, "ok");
+      throw staleError();
+    }
     let value: T;
     try {
       value = await rust(native, ticket);
@@ -185,7 +195,9 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       if (settlePenServiceOperation(ticket, outcomeOf(error)) !== "processed") throw staleError();
       throw error;
     }
-    if (settlePenServiceOperation(ticket, "ok") !== "processed") {
+    const settled = settlePenServiceOperation(ticket, "ok");
+    // A handle is published only under a current activation (the settlement itself may have retired it).
+    if (settled !== "processed" || (release && !isPenServiceActivationCurrent("pairing", ticket.activationId))) {
       try {
         await release?.(value, native);
       } catch {
@@ -201,7 +213,8 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     await deps.prepare();
     const ticket = beginPenServiceOperation("pairing");
     const native = deps.rust();
-    if (ticket.backend !== "rust" || ticket.activationId !== activation || !native) {
+    if (ticket.backend !== "rust" || ticket.activationId !== activation || !native ||
+      !isPenServiceActivationCurrent("pairing", activation)) {
       settlePenServiceOperation(ticket, ticket.backend === "rust" ? (native ? "error" : "fatal") : "ok");
       invalidate();
       throw staleError();
@@ -233,16 +246,17 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   }
 
   function onLifecycle(event: PenServiceLifecycleEvent): void {
+    retryRustRoomStops();
     if (event.kind === "restored" || event.kind === "active") {
       if (eligibleForRestart()) for (const room of rooms.values()) askRestart(room);
       return;
     }
     if (event.kind !== "retired" || event.group !== "pairing") return;
     for (const [id, stream] of [...streams]) {
-      if (stream.activation === event.activationId) releaseStream(id);
+      if (stream.activation === event.activationId) void releaseStream(id).catch(() => undefined);
     }
     for (const room of [...rooms.values()]) {
-      if (room.backend === "rust" && room.activation === event.activationId) {
+      if (!room.stopped && room.backend === "rust" && room.activation === event.activationId) {
         suspendRoom(room);
         // A fatal fault fails back to Go at once; a background or reload restart waits for the next eligible edge.
         if (event.reason === "fatal" && eligibleForRestart()) askRestart(room);
@@ -252,11 +266,12 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
 
   // ---- Pairing streams, the probe and the identity read ----
 
-  function releaseStream(id: string): void {
+  /** Close a Rust stream (idempotent): its id is forgotten at once, the native close is returned. */
+  async function releaseStream(id: string): Promise<void> {
     const stream = streams.get(id);
     if (!stream) return;
     streams.delete(id);
-    void deps.rust()?.pairClose({ pairingId: stream.nativeId }).catch(() => undefined);
+    await deps.rust()?.pairClose({ pairingId: stream.nativeId });
   }
 
   /** The calls createPenPairing makes (penPairing.ts PenPairingNative), routed. */
@@ -281,12 +296,13 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       return onHandle(
         stream.activation,
         (native) => native.pairRequest({ pairingId: stream.nativeId, method, path, body, timeoutMs }),
-        () => releaseStream(id),
+        () => void releaseStream(id).catch(() => undefined),
       );
     },
     async closePairing(id: string): Promise<void> {
       if (!id.startsWith("rs-pair-")) return (await deps.go()).closePairing(id);
-      releaseStream(id);
+      // As GoatPen's close, a failure reaches the caller (penPairing reports "could not close Pen pairing").
+      await releaseStream(id);
     },
     openSocket(options: SocketOptions): Promise<string> {
       // Pairing opens sockets only for its Checking probe; anything else stays with GoatPen.
@@ -334,7 +350,7 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   /** This build's relay list for pairing (Rust's copy of the checked-in files on a Rust ticket, Go otherwise). */
   function loadPairingRelays(): Promise<readonly string[]> {
     return routed(deps.goRelays, async (native) => {
-      const relays = native.compiledRelays();
+      const relays = await native.compiledRelays();
       if (!Array.isArray(relays) || relays.length === 0) throw new Error("this build has no Pen relay list");
       return relays;
     });
@@ -396,7 +412,7 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     return routed(
       async () => (await deps.go()).newIdentity(),
       async (native) => {
-        const id = native.newIdentity();
+        const id = await native.newIdentity();
         return { noiseKey: id.noiseKey, noisePub: id.noisePub };
       },
     );
@@ -405,14 +421,14 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   function signPubFromKey(noiseKey: string): Promise<string> {
     return routed(
       async () => (await deps.go()).signPubFromKey(noiseKey),
-      async (native) => native.identityFromNoiseKey({ noiseKey }).signPub,
+      async (native) => (await native.identityFromNoiseKey({ noiseKey })).signPub,
     );
   }
 
   function noisePubFromKey(noiseKey: string): Promise<string> {
     return routed(
       async () => (await deps.go()).noisePubFromKey(noiseKey),
-      async (native) => native.identityFromNoiseKey({ noiseKey }).noisePub,
+      async (native) => (await native.identityFromNoiseKey({ noiseKey })).noisePub,
     );
   }
 
@@ -473,19 +489,50 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     }
   }
 
+  /** GoatPenRs's room events, installed once and before the first subscribe; a missing or failing emitter is a fault. */
   function ensureRustEvents(): void {
     if (rustEventSubscriptions) return;
     const emitter = deps.rustEvents();
-    if (!emitter) return;
-    rustEventSubscriptions = (["onPairingAccountRoomPresence", "onPairingAccountRoomState", "onPairingAccountRoomError"] as const)
-      .map((name) => emitter.addListener(name, (event) => onRustEvent(name, event)));
+    if (!emitter) throw facilityFault();
+    const installed: Subscription[] = [];
+    try {
+      for (const name of ["onPairingAccountRoomPresence", "onPairingAccountRoomState", "onPairingAccountRoomError"] as const) {
+        installed.push(emitter.addListener(name, (event) => onRustEvent(name, event)));
+      }
+    } catch {
+      for (const sub of installed) sub.remove();
+      throw facilityFault();
+    }
+    rustEventSubscriptions = installed;
+  }
+
+  /** Native Rust rooms whose stop failed: retried at every lifecycle edge, subscribe and stop until one succeeds. */
+  const rustRoomsToStop = new Set<string>();
+
+  function stopRustRoom(nativeId: string): Promise<void> {
+    const native = deps.rust();
+    if (!native) {
+      rustRoomsToStop.add(nativeId);
+      return Promise.reject(new Error("GoatPenRs is unavailable"));
+    }
+    return native.stopAccountRoom({ roomId: nativeId }).then(
+      () => { rustRoomsToStop.delete(nativeId); },
+      (error: unknown) => {
+        rustRoomsToStop.add(nativeId);
+        throw error;
+      },
+    );
+  }
+
+  function retryRustRoomStops(): void {
+    for (const id of [...rustRoomsToStop]) void stopRustRoom(id).catch(() => undefined);
   }
 
   /** Release a Rust room and keep its handle suspended; its undelivered events belong to the retired activation. */
   function suspendRoom(room: Room): void {
     if (room.backend === "rust" && room.nativeId !== null) {
       roomsByRustId.delete(room.nativeId);
-      void deps.rust()?.stopAccountRoom({ roomId: room.nativeId }).catch(() => undefined);
+      void stopRustRoom(room.nativeId).catch(() => undefined);
     }
     room.backend = "none";
     room.nativeId = null;
@@ -503,51 +550,71 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     deliver(room, "ended", { roomId: room.id });
   }
 
+  /** Leave a live handle waiting for a restart, and ask for it now when the app is active and no reload is pending. */
+  function awaitRestart(room: Room): void {
+    if (room.stopped) return;
+    room.backend = "none";
+    room.nativeId = null;
+    room.activation = null;
+    room.suspended = true;
+    room.endedSent = false;
+    if (eligibleForRestart()) askRestart(room);
+  }
+
+  async function startGoRoom(room: Room, options: SubscribeAccountRoomOptions): Promise<void> {
+    const go = await deps.go();
+    const goId = await go.subscribeAccountRoom(options);
+    if (room.stopped) {
+      await go.stopAccountRoom(goId).catch(() => undefined);
+      return;
+    }
+    room.backend = "go";
+    room.nativeId = goId;
+    room.suspended = false;
+    room.goSubscriptions.push(
+      go.onAccountRoomPresence(goId, (event) => deliver(room, "presence", { ...event, roomId: room.id })),
+      go.onAccountRoomState(goId, (event) => deliver(room, "state", { ...event, roomId: room.id })),
+      go.onAccountRoomError(goId, (event) => deliver(room, "error", { ...event, roomId: room.id })),
+    );
+  }
+
   async function startRoom(room: Room, options: SubscribeAccountRoomOptions): Promise<void> {
     await deps.prepare();
+    retryRustRoomStops();
     const ticket = beginPenServiceOperation("pairing");
     if (ticket.backend !== "rust") {
       settlePenServiceOperation(ticket, "ok");
       // A Rust group that refuses only for now (background, reload) never pins this room on Go: it waits suspended.
-      if (ticket.reason === "background" || ticket.reason === "reloading") {
-        room.suspended = true;
-        return;
-      }
-      const go = await deps.go();
-      const goId = await go.subscribeAccountRoom(options);
-      if (room.stopped) {
-        await go.stopAccountRoom(goId).catch(() => undefined);
-        return;
-      }
-      room.backend = "go";
-      room.nativeId = goId;
-      room.goSubscriptions.push(
-        go.onAccountRoomPresence(goId, (event) => deliver(room, "presence", { ...event, roomId: room.id })),
-        go.onAccountRoomState(goId, (event) => deliver(room, "state", { ...event, roomId: room.id })),
-        go.onAccountRoomError(goId, (event) => deliver(room, "error", { ...event, roomId: room.id })),
-      );
-      return;
+      if (ticket.reason === "background" || ticket.reason === "reloading") return awaitRestart(room);
+      return startGoRoom(room, options);
     }
     const native = deps.rust();
     if (!native) {
       settlePenServiceOperation(ticket, "fatal");
-      throw new Error("Rust pairing services are unavailable");
+      return startGoRoom(room, options);
     }
-    ensureRustEvents();
+    if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) {
+      settlePenServiceOperation(ticket, "ok");
+      return awaitRestart(room);
+    }
     let nativeId: string;
     try {
+      ensureRustEvents();
       nativeId = await native.subscribeAccountRoom({ ...options, entitlement: options.entitlement ?? "" });
     } catch (error) {
-      if (settlePenServiceOperation(ticket, outcomeOf(error)) !== "processed") throw staleError();
+      const outcome = outcomeOf(error);
+      // Stale: the activation retired while it opened; the handle waits for a restart.
+      if (settlePenServiceOperation(ticket, outcome) !== "processed") return awaitRestart(room);
+      // A fault latched the group: fail back to Go at once.
+      if (outcome === "fatal") return startGoRoom(room, options);
       throw error;
     }
     const early = earlyRustEvents.get(nativeId) ?? [];
     earlyRustEvents.delete(nativeId);
-    if (settlePenServiceOperation(ticket, "ok") !== "processed" || room.stopped) {
-      // Stale (its activation retired while it opened) or already stopped: release it; a live handle waits suspended.
-      await native.stopAccountRoom({ roomId: nativeId }).catch(() => undefined);
-      if (!room.stopped) room.suspended = true;
-      return;
+    const settled = settlePenServiceOperation(ticket, "ok");
+    if (settled !== "processed" || !isPenServiceActivationCurrent("pairing", ticket.activationId) || room.stopped) {
+      void stopRustRoom(nativeId).catch(() => undefined);
+      return awaitRestart(room);
     }
     room.backend = "rust";
     room.nativeId = nativeId;
@@ -583,6 +650,7 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   }
 
   async function updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void> {
+    retryRustRoomStops();
     const room = rooms.get(roomId);
     if (!room || room.stopped) return;
     if (room.backend === "go" && room.nativeId !== null) {
@@ -607,7 +675,10 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     await Promise.allSettled([...rooms.keys()].map((id) => updateAccountRoomNetworkState(id, state)));
   }
 
-  /** Stop a room: no event after this is called. A Go stop that fails keeps the room so a retry with the same id works. */
+  /**
+   * Stop a room: no event after this is called. A stop the backend refuses keeps a record of the backend room (no
+   * credentials), so a retry with the same id stops it.
+   */
   async function stopAccountRoom(roomId: string): Promise<void> {
     const room = rooms.get(roomId);
     if (!room) return;
@@ -619,16 +690,12 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     for (const sub of room.goSubscriptions.splice(0)) sub.remove();
     if (room.backend === "rust" && room.nativeId !== null) {
       roomsByRustId.delete(room.nativeId);
-      const nativeId = room.nativeId;
-      room.backend = "none";
-      room.nativeId = null;
-      rooms.delete(roomId);
-      await deps.rust()?.stopAccountRoom({ roomId: nativeId });
-      return;
-    }
-    if (room.backend === "go" && room.nativeId !== null) {
+      await stopRustRoom(room.nativeId);
+    } else if (room.backend === "go" && room.nativeId !== null) {
       await (await deps.go()).stopAccountRoom(room.nativeId);
     }
+    room.backend = "none";
+    room.nativeId = null;
     rooms.delete(roomId);
   }
 
