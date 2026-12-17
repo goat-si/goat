@@ -79,6 +79,15 @@ reproduced by tests):
   proofs and the prepared one. Purges end the settlement binding, the warm in-memory Pool roster
   forgets purged computers and refuses a re-offer under another pairing, and both prepared pairing
   fingerprints join the live roster session, so a replaced pairing needs a fresh answer to act.
+- Final review of Option A (head 92c1e7d2e0: 0 P0 / 5 P1) still found disk-layer races (late
+  attach of a prepared replacement, an in-flight restore across a pairing change, delayed writes and
+  equal timestamps). Per the owner's fallback, this PR is narrowed to Option B: the Pool Home rows are
+  held in memory for the process (no disk), with every fence above, and the reconnect quiet window.
+  The live-session pairing change added in round 4 is reverted (it could leave the roster waiting);
+  old answers staying usable for actions after a re-pair is the base behaviour and is a follow-up. A
+  purge or a replaced pairing retires the settled answer for both in-memory caches by time, so the
+  same answer cannot repaint. Disk persistence of the Pool Home (one time-ordered state per computer
+  with tombstones, from commit 92c1e7d2e0) moves to a follow-up PR with the open findings above.
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -98,9 +107,10 @@ reproduced by tests):
   3dd0c7effa and 14 pass on the next head. Four more regressions for the final-review findings fail on
   4e5268ee31 and pass on the next head (18 Pool Home tests in total). Option A moved both suites to
   the single-state format and added regressions for the round-4 findings (21 tests); 12 fail with the
-  188bba9729 implementation, including the purge re-offer.
+  188bba9729 implementation, including the purge re-offer. Option B (memory only): 13 Pool Home tests;
+  11 fail with the a0d476596e implementation, 13 pass.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3363 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3355 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
@@ -109,6 +119,12 @@ reproduced by tests):
   simulator; marked READY_FOR_SIM_QA on the PR).
 
 ## Open Gaps
+
+0. Pool Home cold start before the socket connects: disk persistence follow-up (design and open race
+   findings recorded above, branch history 0b96735d05..92c1e7d2e0). Standalone Homes already restore
+   their disk summary on cold start.
+0. A live Pool answer stays usable for actions after only the prepared pairing changes, and a purge
+   does not refresh owner-qualified reads (base behaviour at a0d476596e).
 
 1. Pool main chat history and open chat tabs still wait for a live route
    (`useMobileGoatBotSession.ts` reads only with a connected, authorized main). Next: a display-only

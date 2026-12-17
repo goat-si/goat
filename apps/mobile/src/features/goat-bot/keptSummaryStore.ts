@@ -3,19 +3,17 @@ import {
   BotId,
   BotProfile,
   ChannelOpenAsk,
-  EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   type ChannelListBotsResult,
   type ChannelListOpenAsksResult,
+  type EnvironmentId,
 } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 export const KEPT_KINDS = ["bots", "asks"] as const;
 export type KeptKind = (typeof KEPT_KINDS)[number];
-/** `home` is the single Pool Home state of a computer; it is never a per-computer read. */
-export type StoredKind = KeptKind | "home";
 export const KEPT_SUMMARY_TTL = 7 * 24 * 60 * 60 * 1000;
 
 const RosterRow = Schema.Struct({
@@ -53,32 +51,6 @@ const decodeAsks = Schema.decodeUnknownOption(
   ),
 );
 
-// A computer keeps one Pool Home state under one key: its last verified roster, or a tombstone
-// that retired it. Every write is ordered by its time, so a retirement needs no pairing lookup and
-// only a newer answer replaces it.
-const HOME_SCOPE = "current";
-const PoolHomeRoster = Schema.Struct({
-  kind: Schema.Literal("home"),
-  scope: Schema.String,
-  readAt: NonNegativeInt,
-  data: Schema.Struct({ clusterId: Schema.String, bots: Bots }),
-});
-const PoolHomeTombstone = Schema.Struct({
-  kind: Schema.Literal("home"),
-  retiredAt: NonNegativeInt,
-  readAt: NonNegativeInt,
-});
-const decodePoolHome = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Union([PoolHomeRoster, PoolHomeTombstone])),
-);
-export type PoolHomeRecord = typeof PoolHomeRoster.Type;
-export type PoolHomeState = PoolHomeRecord | typeof PoolHomeTombstone.Type;
-export type PoolHomeWrite =
-  | { readonly scope: string; readonly readAt: number; readonly clusterId: string; readonly bots: ReadonlyArray<BotProfile> }
-  | { readonly retiredAt: number };
-export const isPoolHomeRecord = (state: PoolHomeState | null): state is PoolHomeRecord =>
-  state !== null && "scope" in state;
-
 interface Contents {
   bots: typeof Bots.Type;
   asks: typeof Asks.Type;
@@ -98,10 +70,10 @@ interface Storage {
   capture?: (id: EnvironmentId) => () => boolean;
   retireRosters?: (id: EnvironmentId | null) => Promise<void>;
   pruneRosters?: () => Promise<void>;
-  read: (id: EnvironmentId, kind: StoredKind, scope: string, admitted?: Promise<boolean>) => Promise<string | null>;
-  write: (id: EnvironmentId, kind: StoredKind, value: string, scope: string,
+  read: (id: EnvironmentId, kind: KeptKind, scope: string, admitted?: Promise<boolean>) => Promise<string | null>;
+  write: (id: EnvironmentId, kind: KeptKind, value: string, scope: string,
     readAt: number, current: () => boolean) => Promise<void>;
-  remove: (id: EnvironmentId, kind: StoredKind, scope: string) => Promise<void>;
+  remove: (id: EnvironmentId, kind: KeptKind, scope: string) => Promise<void>;
   markPurge: (id: EnvironmentId | null) => Promise<void>;
   deleteSummaries: (id: EnvironmentId | null) => Promise<void>;
   sweep: (expiredBefore?: number) => Promise<void>;
@@ -124,23 +96,19 @@ const decoders: { [K in KeptKind]: (raw: unknown) => Option.Option<KeptSummary<K
   asks: decodeAsks,
 };
 
-/** Display fields of the shown bots only: no purpose, instructions, threads or tabs. */
-export function rosterRows(bots: ReadonlyArray<BotProfile>): Contents["bots"] {
-  return bots
-    .filter((bot) => bot.hidden !== true && bot.state !== "deleted")
-    .map(({ botId, role, name, avatar, color, avatarImageUrl, avatarCrop }) => {
-      const path = sanitizeBotAvatarPath(avatarImageUrl);
-      return {
-        botId, role, name, avatar,
-        ...(color === undefined ? {} : { color }),
-        ...(path ? { avatarImageUrl: path } : {}),
-        ...(path && avatarCrop ? { avatarCrop } : {}),
-      };
-    });
-}
-
 export const summarize: { [K in KeptKind]: (answer: Answers[K]) => Contents[K] } = {
-  bots: ({ bots }: Answers["bots"]) => rosterRows(bots),
+  bots: ({ bots }: Answers["bots"]) =>
+    bots
+      .filter((bot) => bot.hidden !== true && bot.state !== "deleted")
+      .map(({ botId, role, name, avatar, color, avatarImageUrl, avatarCrop }) => {
+        const path = sanitizeBotAvatarPath(avatarImageUrl);
+        return {
+          botId, role, name, avatar,
+          ...(color === undefined ? {} : { color }),
+          ...(path ? { avatarImageUrl: path } : {}),
+          ...(path && avatarCrop ? { avatarCrop } : {}),
+        };
+      }),
   asks: ({ asks, total, truncated }: Answers["asks"]) => ({
     asks: asks.map(({ botId, kind, taskId, askedAt }) => ({ botId, kind, taskId, askedAt })),
     total,
@@ -374,42 +342,6 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       serialized(async () => {
         await reconcile(now);
         await recoverInvalidation(null);
-      }),
-    /** The computer's Pool Home state: its roster (unless older than `now` allows) or a tombstone. */
-    readPoolHome: (lease: ReadLease, now: number) =>
-      serialized(async (): Promise<PoolHomeState | null> => {
-        if (!isCurrent(lease)) return null;
-        await reconcile();
-        await recoverInvalidations(lease.id);
-        if (!isCurrent(lease)) return null;
-        const raw = await storage.read(lease.id, "home", HOME_SCOPE);
-        const state = raw === null ? null : Option.getOrNull(decodePoolHome(raw));
-        if (!isCurrent(lease) || state === null) return null;
-        return isPoolHomeRecord(state) && now >= state.readAt + KEPT_SUMMARY_TTL ? null : state;
-      }),
-    /**
-     * Replace the Pool Home state unless the stored one is newer, or `replaces` refuses the stored
-     * state. Decided inside the write queue, so a late write can never undo a newer one.
-     */
-    writePoolHome: (
-      lease: ReadLease,
-      next: PoolHomeWrite,
-      replaces: (stored: PoolHomeState | null) => boolean = () => true,
-    ) =>
-      serialized(async () => {
-        if (!isCurrent(lease)) return;
-        await reconcile();
-        await recoverInvalidations(lease.id);
-        if (!isCurrent(lease)) return;
-        const raw = await storage.read(lease.id, "home", HOME_SCOPE);
-        const stored = raw === null ? null : Option.getOrNull(decodePoolHome(raw));
-        const at = "retiredAt" in next ? next.retiredAt : next.readAt;
-        const storedAt = stored === null ? -1 : "retiredAt" in stored ? stored.retiredAt : stored.readAt;
-        if (storedAt > at || !replaces(stored)) return;
-        const payload = JSON.stringify("retiredAt" in next
-          ? { kind: "home", retiredAt: at, readAt: at }
-          : { kind: "home", scope: next.scope, readAt: at, data: { clusterId: next.clusterId, bots: rosterRows(next.bots) } });
-        await storage.write(lease.id, "home", payload, HOME_SCOPE, at, () => isCurrent(lease));
       }),
     pruneRosters: () => serialized(async () => { await storage.pruneRosters?.(); }),
     purge,

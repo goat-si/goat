@@ -228,9 +228,7 @@ async function phone(disk: Map<string, string>, proofs: Map<EnvironmentId, strin
 }
 
 const proofsOf = () => new Map<EnvironmentId, string>([[home, "pa"], [hub, "pb"]]);
-// Kept rosters on disk; tombstones are not.
-const kept = (disk: Map<string, string>) =>
-  [...disk].filter(([name, value]) => name.includes("|home:") && "scope" in JSON.parse(value)).map(([name]) => name);
+const kept = (disk: Map<string, string>) => [...disk.keys()].filter((name) => name.includes("|home"));
 async function settledThenDropped(disk: Map<string, string>, proofs = proofsOf()) {
   const app = await phone(disk, proofs);
   await app.connect();
@@ -238,7 +236,6 @@ async function settledThenDropped(disk: Map<string, string>, proofs = proofsOf()
   expect(app.grid.poolRoute?.sourceId).toBe(home);
   expect(app.grid.poolRoute?.environmentId).toBe(hub);
   expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-  // Two computers' pairings cannot be retired together on disk: this Home lives for the process.
   expect(kept(disk)).toEqual([]);
   await app.disconnect();
   expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
@@ -246,31 +243,7 @@ async function settledThenDropped(disk: Map<string, string>, proofs = proofsOf()
   return app;
 }
 
-// Runs first: Pool readings are process state, and later tests confirm other fleets.
-it("retires the secondary's older roster when the Hub answers through its own pairing", async () => {
-  const disk = new Map<string, string>();
-  disk.set("home-a|home:current", JSON.stringify({
-    kind: "home", scope: "pa", readAt: now - 60_000,
-    data: { clusterId: "fleet", bots: [{ botId: "main", role: "main", name: "Old", avatar: null }] },
-  }));
-  const app = await phone(disk, proofsOf());
-  try {
-    // The secondary once answered for itself; that roster paints before the socket connects.
-    expect(names(app.grid)).toEqual(["Old"]);
-    await app.connect();
-    await app.answer(full);
-    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    expect(kept(disk)).toEqual([]);
-    await app.disconnect();
-    await act(async () => refuseKeptRead(app.registry, hub, "bots"));
-    await flush();
-    expect(app.grid.bots).toEqual([]);
-  } finally {
-    await app.close();
-  }
-});
-
-it("keeps a secondary Home's roster through a drop but never writes it to disk", async () => {
+it("keeps a secondary Home's roster through a drop and never writes it to disk", async () => {
   const disk = new Map<string, string>();
   const app = await settledThenDropped(disk);
   await app.close();

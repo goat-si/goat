@@ -2,6 +2,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { HostStatus } from "@goat2/client";
 import { BotProfile, EnvironmentId, type ChannelListBotsResult } from "@goat2/contracts";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { act } from "react";
@@ -11,13 +12,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations } from "../../state/presentation";
 import { installKeptSummaryPersistence, purgeKeptSummaries } from "./keptPerComputerStore";
-import { createKeptSummaryStore, KEPT_SUMMARY_TTL } from "./keptSummaryStore";
+import { createKeptSummaryStore } from "./keptSummaryStore";
 import { mobilePoolObserver } from "./mobilePoolOwner";
 import { followKeptPerComputerCatalog, resetKeptPerComputerForTests } from "./useKeptPerComputer";
 import { useMobileBotRoster } from "./useMobileBotRoster";
 
-// Bot Home in Pool mode: the last verified roster is phone-local display data. It paints before
-// the socket connects and through drops, never authorizes an action, and leaves with the pairing.
+// Bot Home in Pool mode: the last verified roster stays on screen as display data through drops,
+// waiting routes and resumed sessions in this process. It never authorizes an action, is never
+// written to disk, and leaves with the pairing, the fleet, a purge or the account.
 const fixture = vi.hoisted(() => ({
   foreground: null as unknown as Atom.Writable<boolean>,
   listBotAtoms: new Map<string, Atom.Writable<AsyncResult.AsyncResult<ChannelListBotsResult, unknown>>>(),
@@ -197,9 +199,15 @@ async function phone(disk: Map<string, string>) {
     seen.management = useMobileBotRoster({ includeSlack: false });
     return null;
   }
-  const root = createRoot(document.createElement("div"));
+  let root = createRoot(document.createElement("div"));
   await act(async () => root.render(<RegistryContext value={registry}><Home /></RegistryContext>));
   await flush();
+  const mount = async () => {
+    root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<RegistryContext value={registry}><Home /></RegistryContext>));
+    await flush();
+    mounted = true;
+  };
   const connect = async (frame: HostStatus = status) => {
     await act(async () => {
       link("connected");
@@ -228,6 +236,10 @@ async function phone(disk: Map<string, string>) {
     await act(async () => registry.set(ownerQuery(revision), AsyncResult.success(value)));
     await flush();
   };
+  const fail = async () => {
+    await act(async () => registry.set(ownerQuery(), AsyncResult.failure(Cause.fail({ code: "unavailable" }))));
+    await flush();
+  };
   const revise = async () => {
     await act(async () => {
       for (const probe of observers) probe.status(revised);
@@ -245,29 +257,25 @@ async function phone(disk: Map<string, string>) {
     uninstall();
     registry.dispose();
   };
-  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, revise, unmount, close, link });
+  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, fail, revise, mount, unmount, close, link });
 }
 
-const state = (disk: Map<string, string>) => JSON.parse(disk.get("home:current") ?? "null");
-function seededHome(disk: Map<string, string>, readAt = now - 60_000, scope = "a") {
-  disk.set("home:current", JSON.stringify({
-    kind: "home", scope, readAt,
-    data: {
-      clusterId: "fleet",
-      bots: [
-        { botId: "main", role: "main", name: "GOAT", avatar: null },
-        { botId: "scout", role: "member", name: "Scout", avatar: null },
-        { botId: "echo", role: "member", name: "Echo", avatar: null },
-      ],
-    },
-  }));
-}
+const homeRecords = (disk: Map<string, string>) => [...disk.keys()].filter((name) => name.startsWith("home"));
+const standalone = (() => {
+  const { poolOwner: _pool, ...frame } = status;
+  return frame as HostStatus;
+})();
 
-it("paints the last verified Pool roster on cold start before the socket connects", async () => {
+it("keeps the roster through a transient drop, then says so after the quiet window", async () => {
   const disk = new Map<string, string>();
-  seededHome(disk);
   const app = await phone(disk);
   try {
+    await app.connect();
+    await app.answer(full);
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    expect(app.grid.displayOnlyRefresh).toBe(false);
+
+    await app.drop("reconnecting");
     expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
     expect(app.grid.displayOnlyRefresh).toBe(true);
     expect(app.grid.rosterPending).toBe(false);
@@ -278,86 +286,34 @@ it("paints the last verified Pool roster on cold start before the socket connect
     // Management and chat readers never see display-only rows.
     expect(app.management.bots).toEqual([]);
 
-    await app.connect();
+    // A drop the supervisor is not retrying stays quiet for the grace window, then says so.
+    await act(async () => app.link("offline"));
+    expect(app.grid.error).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(4_000); });
+    expect(app.grid.error).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    expect(app.grid.error).toBe("Could not reach the computer.");
     expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    expect(app.grid.displayOnlyRefresh).toBe(true);
-    expect(app.grid.isRosterCurrent()).toBe(false);
 
-    // A live answer that still maps Echo but leaves it out is incomplete: Echo stays.
-    await app.answer(echoDeleted);
+    // A tab switch remounts Bot Home with the rows in the same frame.
+    await app.unmount();
+    await app.mount();
     expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    expect(app.grid.displayOnlyRefresh).toBe(true);
-    // Only the verified snapshot of the revised roster removes it.
-    await app.revise();
-    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    await app.answer(echoDeleted, "2");
-    expect(names(app.grid)).toEqual(["GOAT", "Scout"]);
-    expect(app.grid.displayOnlyRefresh).toBe(false);
-    expect(app.grid.isRosterCurrent()).toBe(true);
+    expect(homeRecords(disk)).toEqual([]);
   } finally {
     await app.close();
   }
-});
-
-it.each([["expired", now - KEPT_SUMMARY_TTL - 1, "a"], ["another pairing's", now - 60_000, "b"]])(
-  "ignores an %s cache",
-  async (_name, readAt, scope) => {
-    const disk = new Map<string, string>();
-    seededHome(disk, readAt, scope);
-    const app = await phone(disk);
-    try {
-      expect(app.grid.bots).toEqual([]);
-      expect(app.grid.displayOnlyRefresh).toBe(false);
-    } finally {
-      await app.close();
-    }
-  },
-);
-
-it("keeps the roster through a transient drop and restores it in the next process", async () => {
-  const disk = new Map<string, string>();
-  const first = await phone(disk);
+  // Nothing outlives the process.
+  const next = await phone(disk);
   try {
-    await first.connect();
-    await first.answer(full);
-    expect(names(first.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    expect(state(disk)).toMatchObject({ kind: "home", scope: "a", readAt: now, data: { clusterId: "fleet" } });
-    // The display summary keeps no private profile fields.
-    expect(disk.get("home:current")).not.toContain("Private purpose");
-    expect(disk.get("home:current")).not.toContain("thread-");
-
-    await first.drop("reconnecting");
-    expect(names(first.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    expect(first.grid.displayOnlyRefresh).toBe(true);
-    expect(first.grid.rosterPending).toBe(false);
-    expect(first.grid.isRosterCurrent()).toBe(false);
-    expect(first.grid.error).toBeNull();
-    expect(first.management.bots).toEqual([]);
-
-    // A drop the supervisor is not retrying stays quiet for the grace window, then says so.
-    await act(async () => first.link("offline"));
-    expect(first.grid.error).toBeNull();
-    await act(async () => { vi.advanceTimersByTime(4_000); });
-    expect(first.grid.error).toBeNull();
-    await act(async () => { vi.advanceTimersByTime(1_500); });
-    expect(first.grid.error).toBe("Could not reach the computer.");
-    expect(names(first.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    expect(next.grid.bots).toEqual([]);
   } finally {
-    await first.close();
-  }
-  const second = await phone(disk);
-  try {
-    expect(names(second.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    expect(second.grid.displayOnlyRefresh).toBe(true);
-    expect(second.grid.isRosterCurrent()).toBe(false);
-  } finally {
-    await second.close();
+    await next.close();
   }
 });
 
 it("reconciles on foreground resume and drops a deleted bot only after the live answer", async () => {
-  const disk = new Map<string, string>();
-  const app = await phone(disk);
+  const app = await phone(new Map());
   try {
     await app.connect();
     await app.answer(full);
@@ -372,21 +328,25 @@ it("reconciles on foreground resume and drops a deleted bot only after the live 
     expect(app.grid.displayOnlyRefresh).toBe(true);
     expect(app.grid.isRosterCurrent()).toBe(false);
     expect(app.management.bots).toEqual([]);
+    // A live answer that still maps Echo but leaves it out is incomplete: Echo stays.
+    await app.answer(echoDeleted);
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    // Only the verified snapshot of the revised roster removes it.
     await app.revise();
     expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
     await app.answer(echoDeleted, "2");
     expect(names(app.grid)).toEqual(["GOAT", "Scout"]);
     expect(app.grid.displayOnlyRefresh).toBe(false);
     expect(app.grid.isRosterCurrent()).toBe(true);
-    expect(state(disk).data.bots.map((row: { name: string }) => row.name)).toEqual(["GOAT", "Scout"]);
+    await app.drop();
+    expect(names(app.grid)).toEqual(["GOAT", "Scout"]);
   } finally {
     await app.close();
   }
 });
 
-it("clears the cached roster on unpair", async () => {
-  const disk = new Map<string, string>();
-  const app = await phone(disk);
+it("clears the roster on unpair", async () => {
+  const app = await phone(new Map());
   try {
     await app.connect();
     await app.answer(full);
@@ -395,15 +355,13 @@ it("clears the cached roster on unpair", async () => {
     await act(async () => app.registry.set(catalogAtom, { isReady: true, entries: new Map() }));
     await flush();
     expect(app.grid.bots).toEqual([]);
-    expect(disk.has("home:current")).toBe(false);
   } finally {
     await app.close();
   }
 });
 
-it("clears the cached roster on sign-out or account switch", async () => {
-  const disk = new Map<string, string>();
-  const app = await phone(disk);
+it("clears the roster on sign-out or account switch", async () => {
+  const app = await phone(new Map());
   try {
     await app.connect();
     await app.answer(full);
@@ -412,47 +370,37 @@ it("clears the cached roster on sign-out or account switch", async () => {
     await act(async () => app.registry.set(app.accountAtom, "other"));
     await flush();
     expect(app.grid.bots).toEqual([]);
-    expect(disk.has("home:current")).toBe(false);
   } finally {
     await app.close();
   }
-  const next = await phone(disk);
-  try {
-    expect(next.grid.bots).toEqual([]);
-  } finally {
-    await next.close();
-  }
 });
 
-it("paints the Pool roster on cold start even when only asks were kept for the Home", async () => {
-  const disk = new Map<string, string>();
-  seededHome(disk);
-  disk.set("asks:a", JSON.stringify({ kind: "asks", scope: "a", readAt: now - 60_000, data: { asks: [], total: 0, truncated: false } }));
-  const app = await phone(disk);
+it("does not accept the same answer again after a purge, even through a failed refresh", async () => {
+  const app = await phone(new Map());
   try {
-    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    expect(app.grid.displayOnlyRefresh).toBe(true);
+    await app.connect();
+    await app.answer(full);
+    await act(async () => purgeKeptSummaries(app.registry));
+    await flush();
+    await app.fail();
+    expect(app.grid.bots).toEqual([]);
+    await app.drop();
+    expect(app.grid.bots).toEqual([]);
   } finally {
     await app.close();
   }
 });
 
 it("drops rows proven through a replaced pairing for good", async () => {
-  const disk = new Map<string, string>();
-  const app = await phone(disk);
+  const app = await phone(new Map());
   try {
     await app.connect();
     await app.answer(full);
     await app.drop();
     expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    // Secure storage now holds both the old and the new proof; only the prepared one may paint.
-    await act(async () => {
-      app.proof.scopes = ["a", "z"];
-      app.registry.set(app.pairing, "z");
-    });
+    await act(async () => app.registry.set(app.pairing, "z"));
     await flush();
     expect(app.grid.bots).toEqual([]);
-    expect(state(disk)).toMatchObject({ retiredAt: now });
     // Clearing the preparation, as a drop does, cannot show them again.
     await act(async () => app.registry.set(app.pairing, null));
     await flush();
@@ -462,40 +410,13 @@ it("drops rows proven through a replaced pairing for good", async () => {
   }
 });
 
-it("retires the kept roster when the Home leaves the Pool while Bot Home is not on screen", async () => {
-  const disk = new Map<string, string>();
-  const app = await phone(disk);
-  try {
-    await app.connect();
-    await app.answer(full);
-    expect(state(disk)).toMatchObject({ scope: "a" });
-    await app.unmount();
-    await app.drop();
-    const { poolOwner: _pool, ...standalone } = status;
-    await app.connect(standalone as HostStatus);
-    await app.drop();
-    expect(state(disk)).toMatchObject({ retiredAt: now });
-  } finally {
-    await app.close();
-  }
-  const next = await phone(disk);
-  try {
-    expect(next.grid.bots).toEqual([]);
-  } finally {
-    await next.close();
-  }
-});
 it("drops rows for good when the pairing is replaced while the live roster is on screen", async () => {
-  const disk = new Map<string, string>();
-  const app = await phone(disk);
+  const app = await phone(new Map());
   try {
     await app.connect();
     await app.answer(full);
     expect(app.grid.displayOnlyRefresh).toBe(false);
-    await act(async () => {
-      app.proof.scopes = ["a", "z"];
-      app.registry.set(app.pairing, "z");
-    });
+    await act(async () => app.registry.set(app.pairing, "z"));
     await flush();
     await act(async () => app.registry.set(app.pairing, null));
     await app.drop();
@@ -505,81 +426,17 @@ it("drops rows for good when the pairing is replaced while the live roster is on
   }
 });
 
-it("retires another fleet's record durably even while the pairing proof cannot be read", async () => {
-  const disk = new Map<string, string>();
-  const app = await phone(disk);
+it("drops the roster when the Home leaves the Pool while Bot Home is not on screen", async () => {
+  const app = await phone(new Map());
   try {
     await app.connect();
     await app.answer(full);
     await app.unmount();
     await app.drop();
-    app.proof.scopes = "unreadable";
-    const { poolOwner: _pool, ...standalone } = status;
-    await app.connect(standalone as HostStatus);
+    await app.connect(standalone);
     await app.drop();
-    // The tombstone needs no proof, so the next process restores nothing even before any status.
-    expect(state(disk)).toMatchObject({ retiredAt: now });
-  } finally {
-    await app.close();
-  }
-  const next = await phone(disk);
-  try {
-    expect(next.grid.bots).toEqual([]);
-  } finally {
-    await next.close();
-  }
-});
-
-it("keeps a removal on disk when the proof for writing the new roster cannot be read", async () => {
-  const disk = new Map<string, string>();
-  const app = await phone(disk);
-  try {
-    await app.connect();
-    await app.answer(full);
-    await act(async () => { vi.advanceTimersByTime(1_000); });
-    app.proof.scopes = "unreadable";
-    await app.revise();
-    await app.answer(echoDeleted, "2");
-    expect(names(app.grid)).toEqual(["GOAT", "Scout"]);
-    expect(state(disk)).toMatchObject({ retiredAt: now + 1_000 });
-  } finally {
-    await app.close();
-  }
-  const next = await phone(disk);
-  try {
-    expect(names(next.grid)).not.toContain("Echo");
-  } finally {
-    await next.close();
-  }
-});
-
-it("does not accept the same answer again after a purge", async () => {
-  const app = await phone(new Map());
-  try {
-    await app.connect();
-    await app.answer(full);
-    await act(async () => purgeKeptSummaries(app.registry));
-    await app.drop();
-    expect(app.grid.bots).toEqual([]);
-  } finally {
-    await app.close();
-  }
-});
-
-it("catches up on a fleet confirmed before the summary persistence was installed", async () => {
-  const disk = new Map<string, string>();
-  seededHome(disk);
-  const probe = mobilePoolObserver(hub);
-  observers.push(probe);
-  const { poolOwner: _pool, ...standalone } = status;
-  probe.hello(hub);
-  probe.status(standalone as HostStatus);
-  probe.apply();
-  const app = await phone(disk);
-  try {
-    await flush();
-    expect(state(disk)).toMatchObject({ retiredAt: now });
-    expect(app.grid.bots).toEqual([]);
+    await app.mount();
+    expect(names(app.grid)).not.toContain("Echo");
   } finally {
     await app.close();
   }
