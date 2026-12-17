@@ -21,6 +21,22 @@ const frame = (seq: number, payload: object, extra: object = {}) => JSON.stringi
 const caption = (rev: number, op: string, text: string) => ({ kind: "caption", turnId: "t1", role: "assistant", segmentId: "seg1", utteranceId: "u1", outputGeneration: "g1", rev, op, text });
 
 describe("Live v2 targets", () => {
+  const threeRoutes = { ...descriptor, transports: ["openai_webrtc", "gemini_pcm", "local_stt"], providers: ["openai", "gemini", "local"] };
+  it("keeps an explicit preference on its own provider and never switches provider by itself", () => {
+    // A browser that opted every route into v2 ("1"); the default holds OpenAI on v1 (liveVoiceV2Scope.test.ts).
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
+    const caps = parseLiveV2Capabilities(threeRoutes);
+    expect(pickLiveV2Transport("byok_realtime", caps)).toBe("openai_webrtc");
+    expect(pickLiveV2Transport("composable_pipeline", caps)).toBe("local_stt");
+    // Codex is not offered on v2 by this host: an explicit Codex preference stays on v1.
+    expect(pickLiveV2Transport("codex_webrtc_v3_byos", caps)).toBeNull();
+    expect(pickLiveV2Transport("auto", caps)).toBe("openai_webrtc");
+    expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...threeRoutes, transports: ["local_stt", "gemini_pcm"] }))).toBe("local_stt");
+    expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...threeRoutes, unavailableReason: "overloaded" }))).toBeNull();
+    expect(pickLiveV2Transport("auto", null)).toBeNull();
+    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+  });
+
   it("keeps the Codex and OpenAI routes on v1 unless this browser opted in, and never trades them for another provider", () => {
     const codexFirst = parseLiveV2Capabilities({ ...descriptor, transports: ["codex_webrtc", "openai_webrtc", "local_stt"] });
     try {

@@ -373,11 +373,19 @@ describe("VoiceSettingsMain", () => {
     expect(JSON.stringify(localStorage)).toContain("gemini_live");
     unmountRendered();
 
-    // A v2 descriptor that offers the OpenAI route enables that connection even without its v1 entry, and a
-    // descriptor the host marked unavailable offers nothing.
+    // The OpenAI route stays on v1 unless this browser opted in ("1"): by default its v2 twin enables nothing.
     resetSpeechStatusForTest();
     localStorage.clear();
     fetchSpy.mockImplementation(hostWith({ ...descriptor, transports: ["openai_webrtc"], providers: ["openai"] }));
+    const held = render(createElement(VoiceSettingsMain));
+    await flushMicrotasks();
+    expect(held.querySelector<HTMLOptionElement>('[data-voice-live-transport-select] option[value="byok_realtime"]')?.disabled).toBe(true);
+    unmountRendered();
+
+    // Opted in, a v2 descriptor that offers the OpenAI route enables that connection even without its v1 entry, and
+    // a descriptor the host marked unavailable offers nothing.
+    resetSpeechStatusForTest();
+    localStorage.setItem("goat2:live-v2", "1");
     const second = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     const secondSelect = second.querySelector<HTMLSelectElement>("[data-voice-live-transport-select]");

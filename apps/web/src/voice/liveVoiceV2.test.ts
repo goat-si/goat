@@ -68,21 +68,6 @@ describe("Live v2 negotiation", () => {
     expect(parseLiveV2Capabilities({ ...descriptor, canFly: true })).toBeNull();
   });
 
-  it("keeps an explicit preference on its own provider and never switches provider by itself", () => {
-    // A browser that opted every route into v2 ("1"); the default holds OpenAI on v1 (liveVoiceV2Scope.test.ts).
-    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
-    const caps = parseLiveV2Capabilities(descriptor);
-    expect(pickLiveV2Transport("byok_realtime", caps)).toBe("openai_webrtc");
-    expect(pickLiveV2Transport("composable_pipeline", caps)).toBe("local_stt");
-    // Codex is not offered on v2 by this host: an explicit Codex preference stays on v1.
-    expect(pickLiveV2Transport("codex_webrtc_v3_byos", caps)).toBeNull();
-    expect(pickLiveV2Transport("auto", caps)).toBe("openai_webrtc");
-    expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...descriptor, transports: ["local_stt", "gemini_pcm"] }))).toBe("local_stt");
-    expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...descriptor, unavailableReason: "overloaded" }))).toBeNull();
-    expect(pickLiveV2Transport("auto", null)).toBeNull();
-    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
-  });
-
   it("refuses a start answer for another transport", () => {
     const started = {
       sessionId: "s1",
