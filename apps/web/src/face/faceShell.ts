@@ -31,6 +31,18 @@ export function botFaceTasks(workers: ReadonlyArray<Goat2SidebarCard>): GoatBotF
   return { waiting, active, ended: waiting > 0 || active > 0 ? null : ended, activeSince };
 }
 
-export function botFaceInput(card: Goat2SidebarCard | null, workers: ReadonlyArray<Goat2SidebarCard>, waitingCount: number, reading: boolean): GoatBotFaceInput {
-  return { activity: reading ? { state: "reading" } : null, waitingCount, shell: botFaceShell(card), tasks: botFaceTasks(workers) };
+export function botFaceInput(
+  card: Goat2SidebarCard | null,
+  workers: ReadonlyArray<Goat2SidebarCard>,
+  waitingCount: number,
+  reading: boolean,
+  connecting = false,
+): GoatBotFaceInput {
+  return {
+    activity: reading ? { state: "reading" } : null,
+    waitingCount,
+    shell: botFaceShell(card),
+    tasks: botFaceTasks(workers),
+    ...(connecting ? { connecting: true } : {}),
+  };
 }

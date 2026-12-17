@@ -1,4 +1,6 @@
 import { CardPreview } from "../../CardPreview.tsx";
+import "./TimelineWorkLog.css";
+import { workEntryCommandDisplayParts } from "../../timeline/messages-timeline/workEntryLabels";
 import { useWebT } from "../../i18n/index";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations";
 import { screenRunPresentation } from "../../timeline/screenCellRow";
@@ -90,11 +92,15 @@ import {
 } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, TimelineRowTimestamp } from "./TimelineRowParts";
 import {
+  WORK_LOG_GLYPH_CLASS,
+  WorkLogMidDot,
   failedToolIconClassName,
   toolIconAcceptsTint,
   ToolActivityIconView,
 } from "./TimelineToolActivityIcon";
 import {
+  formatWorkLogDuration,
+  workEntryDurationMs,
   workToneIcon,
   workEntryRawCommand,
   buildToolCallExpandedBody,
@@ -184,6 +190,7 @@ type WorkEntryRowProps = {
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
   displayLabel?: string | undefined;
+  deduplicatedGlyph?: boolean | undefined;
   onToggleEntry?: ((collapsed: boolean) => void) | undefined;
   onContentReady?: (() => void) | undefined;
 };
@@ -392,6 +399,16 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const questionHeading = workEntry.questionAnswer
     ? getQuestionTextPreview(workEntry.questionAnswer)
     : "";
+  const commandParts =
+    !isReasoning &&
+    !questionHeading &&
+    !screenPresentation?.title &&
+    !computerUse?.summary &&
+    displayLabel === undefined &&
+    workEntry.projectedItem?.item.type !== "file_change"
+      ? workEntryCommandDisplayParts(workEntry, workspaceRoot)
+      : null;
+  const commandDirectory = commandParts?.directory ?? null;
   const previewText =
     isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
@@ -403,7 +420,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           // Like Codex: verb and file name; the tooltip keeps every full path.
           (workEntry.projectedItem?.item.type === "file_change"
             ? fileChangeRowLabel(workEntry.projectedItem.item)
-            : workEntryDisplayLabel(workEntry, workspaceRoot)));
+            : (commandParts?.text ?? workEntryDisplayLabel(workEntry, workspaceRoot))));
   const answerPreview =
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
       ? getQuestionAnswerPreview(workEntry.questionAnswer)
@@ -522,13 +539,14 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         ? "text-secondary-label/85"
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, threadTarget);
+  const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry));
   const labelClassName = cn(
-    auditLabel || answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",
+    commandDirectory || auditLabel || answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",
     "truncate",
     headingClass,
   );
   const accessiblePreview = [
-    threadLabel?.text ?? previewText,
+    threadLabel?.text ?? (commandDirectory ? `${previewText} in ${commandDirectory}` : previewText),
     answerPreview,
     toolSummary,
     auditLabel,
@@ -577,11 +595,13 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         >
           {screenMeta && !showWarningIndicator && !showDestructiveRowStyle ? (
             <ScreenRunRowIcon screenRun={screenMeta} />
+          ) : props.deduplicatedGlyph && !showWarningIndicator && !showDestructiveRowStyle ? (
+            <WorkLogMidDot />
           ) : (
             <ToolActivityIconView
               icon={entryToolIcon}
               fallbackName={entryIconName}
-              className="block size-[0.71875rem] shrink-0 stroke-2"
+              className={WORK_LOG_GLYPH_CLASS}
               muted
             />
           )}
@@ -631,6 +651,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               </span>
             )}
 
+            {commandDirectory ? (
+              <span data-work-command-dir className="work-log-dir-suffix min-w-0 shrink truncate">
+                in {commandDirectory}
+              </span>
+            ) : null}
+
             {answerPreview ? (
               <span
                 className={cn(
@@ -660,11 +686,17 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         </div>
       }
       trailing={
-        <>
+        <span className="work-log-trailing">
+          {rowDuration ? (
+            <span data-work-duration className="work-log-duration">
+              {rowDuration}
+            </span>
+          ) : null}
           {noticeMessage === null ? (
             <TimelineRowTimestamp
               createdAt={workEntry.createdAt}
               timestampFormat={timestampFormat}
+              className="me-0"
             />
           ) : null}
           {createdThread ? (
@@ -714,7 +746,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <XIcon aria-hidden className={cn("size-3 shrink-0", failedToolIconClassName)} />
           ) : null}
           {canExpandProjectedItem ? (
-            <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+            <span data-work-chevron className="work-log-chevron" aria-hidden>
               <ChevronRightIcon
                 className={cn(
                   "size-3 shrink-0 text-icon-muted transition-transform duration-200",
@@ -726,7 +758,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               />
             </span>
           ) : null}
-        </>
+        </span>
       }
     >
       <DisclosureFold open={expanded} resetKey={workEntry.id} instant={groupView !== null}>

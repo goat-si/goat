@@ -14,6 +14,7 @@ import {
   type PenHttpBackend,
   type PenHttpMediaNative,
 } from "./penHttpMediaBackend";
+import { loadPenShell } from "./penShell";
 import { loadCrypto, loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
 import {
   beginPenServiceOperation,
@@ -446,11 +447,18 @@ export const PEN_TUNNEL_EVICTION_WAIT_MS = 500;
 let latestEviction: Promise<void> = Promise.resolve();
 
 export function evictNativePenTunnelSessions(): Promise<void> {
-  // Lazily loaded, like every other native call here; a binary without the pool resolves to 0.
-  // Go always (its pool and its relay socket tunnels); Rust only when its service already runs.
-  const go = loadPenNativeModules().then(({ Pen }) =>
-    typeof Pen.evictPenTunnelSessions === "function" ? Pen.evictPenTunnelSessions() : 0,
-  );
+  // Lazily loaded, like every other native call here; a binary without the pool resolves to 0. Go holds tunnel
+  // sessions only after a Go dial in this process (the native shell records it, across JS reloads), so a launch whose
+  // machine sockets run on Rust and that made no Go request evicts nothing and never loads the Go module.
+  const go = loadPenShell()
+    .then((shell) => shell.goTransportUsed(), () => true)
+    .then((used) => (used ? loadPenNativeModules() : null))
+    .then((modules) =>
+      modules !== null && typeof modules.Pen.evictPenTunnelSessions === "function"
+        ? modules.Pen.evictPenTunnelSessions()
+        : 0,
+    );
+  // Rust HTTP (the httpMedia group) only when its service already runs in this process.
   const rust = resolvePenHttpMediaCleanup().then((native) => (native?.started() ? native.evict() : 0));
   const eviction = Promise.allSettled([go, rust]).then(() => undefined);
   latestEviction = eviction;

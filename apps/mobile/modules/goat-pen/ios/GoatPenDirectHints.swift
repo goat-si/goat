@@ -2,10 +2,16 @@ import Foundation
 import GoatNativeControls
 import GoatPen
 
-/// Registration is lazy. Only the first hint use commits the process to a writer.
+/// Registration is lazy. Only the first hint use commits the process to a writer. GoatPen installs the adapter right
+/// before its first Go hint use (ensureDirectAddrOwner), once per process.
 final class GoatPenDirectHints: NSObject, PenbridgeDirectAddrOwnerProtocol {
-  static func install() {
+  private static let installed: Void = {
+    PenGoUse.shared.note("directAddrOwner", transport: false)
     PenbridgeSetDirectAddrOwner(GoatPenDirectHints())
+  }()
+
+  static func installOnce() {
+    _ = installed
   }
 
   func cacheFilePath() -> String { PenDirectHintOwnership.shared.cacheFilePath ?? "" }

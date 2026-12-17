@@ -9,8 +9,6 @@ import { converter, parse } from "culori/fn";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { RESERVED_THEME_IDS, normalizeThemeId } from "~/lib/themePalettes.ts";
 import {
-  BUILT_IN_THEMES,
-  GOAT_CHAT_THEME,
   THEME_COLOR_ROLES,
   type ThemeAppearance,
   type ThemeColorRole,
@@ -18,7 +16,12 @@ import {
   type ThemeDefinition,
   type ThemeVariants,
 } from "@goat2/client/theme-palettes";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./lib/themePaletteColors.ts";
+import {
+  BUILT_IN_THEMES,
+  GOAT_CHAT_THEME,
+  GOAT_DARK_THEME_COLORS,
+  GOAT_LIGHT_THEME_COLORS,
+} from "./lib/themePaletteColors.ts";
 import { themeIdFromName } from "./themeIdFromName.ts";
 
 export { themeIdFromName };

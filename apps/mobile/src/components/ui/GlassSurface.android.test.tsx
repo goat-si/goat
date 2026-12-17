@@ -304,7 +304,57 @@ describe("Android glass, chip, toolbar, and segmented surface fallbacks", () => 
     const style = JSON.parse(layer?.getAttribute("data-style") ?? "{}") as {
       backgroundColor?: string;
     };
-    expect(style.backgroundColor).toBe("#e0e0e0");
+    expect(style.backgroundColor).toBe("#dddedf");
+
+    act(() => root.unmount());
+  });
+
+  it("renders 100% opaque GlassSurface on iOS by default with zero BlurView or GlassView, and enables Liquid Glass only on opt-in (INV-06)", async () => {
+    testState.platform = "ios";
+    testState.glassApiAvailable = true;
+    testState.appearance = "dark";
+    testState.themeVariables = getMobileThemeVariables("goat-code", "dark");
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(
+        <GlassSurface testID="ios-default-popover">
+          <span>Opaque default</span>
+        </GlassSurface>,
+      );
+    });
+
+    expect(testState.capturedGlassViewCalls).toBe(0);
+    expect(testState.capturedBlurViewCalls).toBe(0);
+    const layer = host.querySelector('[data-classname*="bg-glass-fallback"]') as HTMLElement | null;
+    expect(layer).not.toBeNull();
+    const layerStyle = JSON.parse(layer?.getAttribute("data-style") ?? "{}") as {
+      backgroundColor?: string;
+    };
+    expect(layerStyle.backgroundColor).toBe("#363940");
+
+    // Opt-in Liquid Glass mounts native GlassView when available, or BlurView fallback when unavailable.
+    await act(async () => {
+      root.render(
+        <GlassSurface testID="ios-optin-glass" liquidGlass>
+          <span>Liquid glass opt-in</span>
+        </GlassSurface>,
+      );
+    });
+    expect(testState.capturedGlassViewCalls).toBe(1);
+    expect(testState.capturedBlurViewCalls).toBe(0);
+
+    testState.glassApiAvailable = false;
+    await act(async () => {
+      root.render(
+        <GlassSurface testID="ios-optin-blur" liquidGlass>
+          <span>Blur fallback opt-in</span>
+        </GlassSurface>,
+      );
+    });
+    expect(testState.capturedBlurViewCalls).toBe(1);
 
     act(() => root.unmount());
   });
@@ -361,7 +411,7 @@ describe("Android glass, chip, toolbar, and segmented surface fallbacks", () => 
 
     expect(testState.capturedHorizontalToolbarColors).toEqual({
       toolbarContainerColor: "#2a2a2a",
-      toolbarContentColor: "#e1e1e1",
+      toolbarContentColor: "#e1e1e2",
     });
 
     act(() => root.unmount());

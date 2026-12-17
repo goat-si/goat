@@ -780,14 +780,14 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
 
     const threadWell = threadHost.querySelector<HTMLDivElement>("[data-main-well]");
     expect(threadWell).not.toBeNull();
-    expect(threadWell?.style.borderTopLeftRadius).toBe("14px");
-    expect(threadWell?.style.borderBottomLeftRadius).toBe("14px");
+    expect(threadWell?.style.borderTopLeftRadius).toBe("var(--well-radius)");
+    expect(threadWell?.style.borderBottomLeftRadius).toBe("var(--well-radius)");
     expect(threadWell?.style.borderTopRightRadius).toBe("");
     expect(threadWell?.style.borderBottomRightRadius).toBe("");
     expect(threadWell?.style.borderLeftWidth).toBe("1px");
     expect(threadWell?.style.borderTopWidth).toBe("1px");
     expect(threadWell?.style.borderLeftColor).toBe("var(--well-rim)");
-    expect(threadWell?.style.borderTopColor).toBe("var(--well-rim)");
+    expect(threadWell?.style.borderTopColor).toBe("var(--well-rim-top)");
     expect(threadWell?.style.top).toBe("40px");
     expect(threadWell?.style.bottom).toBe("0px");
     expect(threadWell?.style.right).toBe("0px");
@@ -795,13 +795,18 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(threadWell?.style.overflow).toBe("clip");
     expect(threadWell?.style.boxShadow).toBe("");
 
+    const chatColumn = threadHost.querySelector<HTMLDivElement>("[data-chat-column]");
+    expect(chatColumn?.style.backgroundColor).toBe("var(--surface-shell)");
+    expect(chatColumn?.style.backgroundImage).toContain("var(--surface-sidebar)");
+    expect(chatColumn?.style.backgroundPosition).toBe("left bottom");
+
     const workspaceBg = threadHost.querySelector<HTMLDivElement>("[data-workspace-bg]");
     expect(workspaceBg).not.toBeNull();
     expect(workspaceBg?.style.backgroundColor).toBe("var(--surface-sidebar)");
-    expect(workspaceBg?.style.borderTopLeftRadius).toBe("14px");
-    expect(workspaceBg?.style.borderBottomLeftRadius).toBe("14px");
+    expect(workspaceBg?.style.borderTopLeftRadius).toBe("var(--well-radius)");
+    expect(workspaceBg?.style.borderBottomLeftRadius).toBe("var(--well-radius)");
     expect(workspaceBg?.style.borderLeftColor).toBe("var(--shell-rim)");
-    expect(workspaceBg?.style.borderTopColor).toBe("var(--shell-rim)");
+    expect(workspaceBg?.style.borderTopColor).toBe("var(--well-rim-top)");
     expect(workspaceBg?.style.bottom).toBe("0px");
     expect(threadHost.querySelector("[data-bottom-merge-fade]")).toBeNull();
 
@@ -834,11 +839,12 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     const card = frameHost.querySelector<HTMLDivElement>("[data-card]");
     expect(card).not.toBeNull();
     expect(card?.style.backgroundColor).toBe("var(--surface-sidebar)");
-    expect(card?.style.borderTopLeftRadius).toBe("14px");
-    expect(card?.style.borderBottomLeftRadius).toBe("14px");
+    expect(card?.style.borderTopLeftRadius).toBe("var(--well-radius)");
+    expect(card?.style.borderBottomLeftRadius).toBe("var(--well-radius)");
     expect(card?.style.borderLeftWidth).toBe("1px");
     expect(card?.style.borderTopWidth).toBe("1px");
     expect(card?.style.borderLeftColor).toBe("var(--shell-rim)");
+    expect(card?.style.borderTopColor).toBe("var(--well-rim-top)");
 
     const sidebar = frameHost.querySelector<HTMLDivElement>("[data-sidebar]");
     expect(sidebar).not.toBeNull();
@@ -848,11 +854,12 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     const frameWell = frameHost.querySelector<HTMLDivElement>("[data-main-well]");
     expect(frameWell).not.toBeNull();
     expect(frameWell?.style.backgroundColor).toBe("var(--surface-well)");
-    expect(frameWell?.style.borderTopLeftRadius).toBe("14px");
-    expect(frameWell?.style.borderBottomLeftRadius).toBe("14px");
+    expect(frameWell?.style.borderTopLeftRadius).toBe("var(--well-radius)");
+    expect(frameWell?.style.borderBottomLeftRadius).toBe("var(--well-radius)");
     expect(frameWell?.style.borderLeftWidth).toBe("1px");
     expect(frameWell?.style.borderTopWidth).toBe("1px");
     expect(frameWell?.style.borderLeftColor).toBe("var(--well-rim)");
+    expect(frameWell?.style.borderTopColor).toBe("var(--well-rim-top)");
     expect(frameWell?.style.margin).toBe("0px");
     expect(frameWell?.style.overflow).toBe("clip");
     expect(frameWell?.style.boxShadow).toBe("");
@@ -860,6 +867,7 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
 
     const srcRoot = path.resolve(import.meta.dirname, "..");
     const appCss = fs.readFileSync(path.join(srcRoot, "app.css"), "utf8");
+    expect(appCss).toContain("--well-radius: 14px;");
     expect(appCss).not.toContain("[data-bottom-merge-fade");
     expect(appCss).toContain('[data-resizable-sidebar=""] > [data-sidebar-resize-handle=""]');
     expect(appCss).toContain("--sidebar-resize-top: 14px;");

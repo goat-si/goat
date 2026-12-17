@@ -214,7 +214,25 @@ function SelectedItemDetail({
   };
 
   const disabled = !source.connected;
-  if (!source.connected) return null;
+  // Preserve #6023 offline isolation: never render cached private request details while disconnected.
+  if (!source.connected) {
+    return (
+      <div data-inbox-detail={item.id} className="goat2-inbox-detail">
+        <div className="goat2-inbox-empty-well">
+          <div
+            role="status"
+            data-inbox-offline=""
+            className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-5 py-4 text-center"
+          >
+            <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("context.offline")}</p>
+            <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
+              {t("inbox.error.notConnected")}
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div data-inbox-detail={item.id} data-goat-view-enter="" className="goat2-inbox-detail">
@@ -261,7 +279,7 @@ function SelectedItemDetail({
           {item.routing.escalation ? (
             <div
               data-inbox-escalation=""
-              className="rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-xs text-foreground/85"
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
             >
               {t("inbox.escalatedBy", {
                 by: item.routing.escalation.by,
@@ -273,7 +291,7 @@ function SelectedItemDetail({
           {item.routing.routedTo === "parent" ? (
             <div
               data-inbox-parent-handling=""
-              className="rounded-xl border border-border/80 bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground"
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
             >
               {t("inbox.parentHandling", {
                 parent: parentTitle || t("inbox.parentFallback"),
@@ -285,7 +303,7 @@ function SelectedItemDetail({
             <div
               role="alert"
               data-inbox-error=""
-              className="rounded-xl border border-destructive/30 bg-destructive/8 px-3.5 py-2.5 text-xs text-destructive"
+              className="rounded-xl border border-[var(--goat2-danger-border,var(--signal-danger))] bg-[color-mix(in_srgb,var(--signal-danger)_8%,var(--surface-well))] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-[var(--goat2-danger,var(--signal-danger))]"
             >
               {error}
             </div>
@@ -415,8 +433,8 @@ function SelectedCardRowDetail({
       <div className="goat2-inbox-detail-scroll">
         <div className="goat2-inbox-detail-inner">
           <section className="goat2-inbox-card">
-            <p className="m-0 text-sm font-medium text-foreground">{summary}</p>
-            <p className="m-0 text-xs text-muted-foreground">
+            <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{summary}</p>
+            <p className="m-0 text-[max(12px,0.75rem)] text-muted-foreground">
               {row.outdated
                 ? t("inbox.updateRemote", { machine: row.machineName ?? "" })
                 : t("inbox.unwatchedNotice")}
@@ -491,6 +509,25 @@ export function InboxDetail({
       return <InboxDetailLoadingSkeleton />;
     }
 
+    if (!source.connected && !hasUnfilteredItems) {
+      return (
+        <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
+          <div className="goat2-inbox-empty-well">
+            <div
+              role="status"
+              data-inbox-offline=""
+              className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-5 py-4 text-center"
+            >
+              <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("context.offline")}</p>
+              <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
+                {t("inbox.error.notConnected")}
+              </p>
+            </div>
+          </div>
+        </main>
+      );
+    }
+
     if (hasUnfilteredItems && hasActiveFilter) {
       return (
         <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
@@ -500,8 +537,8 @@ export function InboxDetail({
               data-inbox-filtered-empty=""
               className="flex max-w-sm flex-col items-center gap-2 text-center"
             >
-              <p className="m-0 text-sm font-medium text-foreground">{t("inbox.filteredEmptyTitle")}</p>
-              <p className="m-0 text-xs text-muted-foreground">{t("inbox.filteredEmptyDescription")}</p>
+              <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("inbox.filteredEmptyTitle")}</p>
+              <p className="m-0 text-[max(12px,0.75rem)] text-muted-foreground">{t("inbox.filteredEmptyDescription")}</p>
               {onClearFilters ? (
                 <Button size="sm" variant="outline" onClick={onClearFilters} className="mt-2">
                   {t("inbox.clearFilters")}
@@ -517,7 +554,7 @@ export function InboxDetail({
       return (
         <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
           <div className="goat2-inbox-empty-well">
-            <p className="m-0 text-xs text-muted-foreground">{t("inbox.selectPrompt")}</p>
+            <p className="m-0 text-[max(12px,0.75rem)] text-muted-foreground">{t("inbox.selectPrompt")}</p>
           </div>
         </main>
       );
@@ -534,8 +571,8 @@ export function InboxDetail({
             <span className="inline-flex size-9 items-center justify-center rounded-full border border-border bg-muted/30 text-muted-foreground">
               <CheckIcon className="size-4" aria-hidden />
             </span>
-            <h1 className="m-0 text-sm font-semibold text-foreground">{t("inbox.emptyTitle")}</h1>
-            <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+            <h1 className="m-0 text-[max(12px,0.875rem)] font-semibold text-foreground">{t("inbox.emptyTitle")}</h1>
+            <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
               {t("inbox.emptyDescription")}
             </p>
           </div>

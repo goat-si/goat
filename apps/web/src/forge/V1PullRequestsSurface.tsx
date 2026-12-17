@@ -63,7 +63,7 @@ function PullRequestRow({
   return (
     <div
       data-pr-list-row={pr.number}
-      className="group/pr-row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60"
+      className="group/pr-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-accent/60"
     >
       <span className="relative inline-flex w-4 shrink-0 justify-center">
         <PullRequestStateGlyph state={pr.state} isDraft={pr.isDraft} />
@@ -87,8 +87,8 @@ function PullRequestRow({
           <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
             #{pr.number}
           </span>
-          <span className="min-w-0 truncate text-sm text-foreground">{pr.title}</span>
-          <span className="flex shrink-0 items-center gap-1 text-2xs">
+          <span className="min-w-0 truncate text-sm font-semibold text-foreground">{pr.title}</span>
+          <span className="flex shrink-0 items-center gap-1 text-[length:max(12px,0.75rem)]">
             {checksPresentation ? (
               <Tooltip>
                 <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
@@ -114,7 +114,7 @@ function PullRequestRow({
           ) : null}
         </span>
 
-        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-2xs text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[length:max(12px,0.75rem)] text-muted-foreground">
           {pr.author ? <span className="shrink-0 truncate">@{pr.author.login}</span> : null}
           <span className="flex min-w-0 items-center gap-1 font-mono">
             <MiddleTruncate value={pr.headBranch} />
@@ -260,9 +260,9 @@ export function V1PullRequestsSurface({
                   aria-selected={active}
                   onClick={() => setStateFilter(filter.id)}
                   className={cn(
-                    "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors",
+                    "cursor-pointer rounded-md px-2 py-1 text-[length:max(12px,0.75rem)] transition-colors duration-[90ms] ease-out hover:duration-0",
                     active
-                      ? "bg-accent font-medium text-foreground"
+                      ? "bg-accent font-semibold text-foreground"
                       : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
                   )}
                 >
@@ -293,7 +293,7 @@ export function V1PullRequestsSurface({
                 />
               }
             >
-              <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
+              <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "motion-safe:animate-spin")} />
             </TooltipTrigger>
             <TooltipPopup side="bottom">{webT("pulls.refreshAria")}</TooltipPopup>
           </Tooltip>
@@ -314,15 +314,15 @@ export function V1PullRequestsSurface({
               role="status"
               aria-label={webT("pulls.loadingAria")}
               data-pr-list-skeleton=""
-              className="space-y-2 px-2 py-2"
+              className="motion-safe:animate-skeleton space-y-2 px-2 py-2"
             >
               <span className="sr-only">{webT("pulls.loading")}</span>
               {[0, 1, 2].map((index) => (
                 <div key={index} className="flex items-center gap-2 rounded-md py-1.5">
-                  <span aria-hidden="true" className="size-4 shrink-0 animate-pulse rounded-full bg-muted" />
+                  <span aria-hidden="true" className="size-4 shrink-0 rounded-full bg-muted" />
                   <div className="min-w-0 flex-1 space-y-1">
-                    <span aria-hidden="true" className="block h-3.5 w-3/4 animate-pulse rounded bg-muted" />
-                    <span aria-hidden="true" className="block h-2.5 w-1/2 animate-pulse rounded bg-muted" />
+                    <span aria-hidden="true" className="block h-3.5 w-3/4 rounded bg-muted" />
+                    <span aria-hidden="true" className="block h-2.5 w-1/2 rounded bg-muted" />
                   </div>
                 </div>
               ))}
@@ -335,7 +335,7 @@ export function V1PullRequestsSurface({
             </p>
           ) : (
             <section aria-label={webT("pullRequest.linkedToThread")} className="space-y-1">
-              <p className="px-2 font-medium text-2xs uppercase tracking-wide text-muted-foreground">
+              <p className="px-2 font-semibold text-[length:max(12px,0.75rem)] uppercase tracking-wide text-muted-foreground">
                 {webT("pullRequest.linkedToThread")}
               </p>
               {filteredThreadPrs.map((pr) => (
@@ -349,7 +349,7 @@ export function V1PullRequestsSurface({
           )}
           <p
             data-pr-list-scope-note=""
-            className="border-t border-border/50 px-2 pt-2 text-2xs text-muted-foreground"
+            className="border-t border-border/50 px-2 pt-2 text-[length:max(12px,0.75rem)] text-muted-foreground"
           >
             {webT("pullRequest.showingLinked")}
           </p>

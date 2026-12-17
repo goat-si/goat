@@ -11,27 +11,30 @@
   }
 }
 
-@keyframes settings-skeleton-pulse {
-  0%,
-  100% {
-    opacity: 0.48;
-  }
-  50% {
-    opacity: 0.85;
-  }
-}
-
 /* GPU-composited route/tab crossfade: ends at transform: none with fill-mode: backwards so position: fixed dialogs stay viewport-anchored. */
 [data-settings-route-view],
 [data-settings-tab-panel] {
   animation: settings-panel-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
-/* Reusable UX-STATE-01 shimmer blocks for Settings loading states. */
+/* Calm static UX-STATE-01 skeleton blocks for Settings loading states (INV-10: zero per-bar infinite loops). */
 [data-settings-skeleton-bar] {
-  animation: settings-skeleton-pulse 1.5s ease-in-out infinite;
-  background-color: var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3));
+  background-color: var(--surface-code-well, var(--goat2-surface-muted));
   border-radius: 6px;
+}
+
+/* Smooth GPU-composited Toggle transitions (disabled under prefers-reduced-motion & data-reduced-motion). */
+[data-settings-toggle] {
+  transition: background-color 150ms ease;
+}
+
+[data-settings-toggle-thumb] {
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-reduced-motion="true"] [data-settings-toggle],
+html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
+  transition: none;
 }
 
 /* Navigation sidebar */
@@ -286,7 +289,9 @@
   [data-settings-page] [data-settings-disclosure],
   [data-settings-disclosure],
   [data-settings-scope-trigger],
-  [data-settings-scope-option] {
+  [data-settings-scope-option],
+  [data-settings-toggle],
+  [data-settings-toggle-thumb] {
     transition: none;
   }
   [data-settings-drilldown-row]:hover [data-settings-drilldown-chevron],

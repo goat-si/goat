@@ -109,6 +109,12 @@ it("moves one 191-child group in a 1,500-card sidebar", async () => {
     const y = source.getBoundingClientRect().top + 12;
     source.dispatchEvent(new PointerEvent("pointerdown", { button: 2, bubbles: true }));
     source.dispatchEvent(new MouseEvent("contextmenu", { clientX: 308, clientY: y, bubbles: true }));
+    const move = await vi.waitFor(() => {
+      const trigger = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.trim() === "Move");
+      expect(trigger).toBeDefined();
+      return trigger!;
+    });
+    await userEvent.hover(move);
     return vi.waitFor(() => {
       const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label));
       expect(item).toBeDefined();

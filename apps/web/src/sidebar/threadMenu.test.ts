@@ -8,7 +8,7 @@ import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { __resetSnoozeSettingsCacheForTests,
   __liveSnoozeHostForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
-import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, THREAD_MENU_MOVE_ID, threadMenuItems, withSectionItem, type ThreadMenuActions } from "./threadMenu.ts";
 import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { CONTEXT_MENU_ICONS } from "../components/solar/nodes.ts";
@@ -58,17 +58,18 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(byId(threadMenuItems(woken, NOW).items, "unsnooze")).toBeUndefined();
   });
 
-  it("groups v1's thread actions into GOAT 2's four groups (owner 2026-12-11), the host-backed ones live", () => {
+  it("groups v1's thread actions into GOAT 2's four groups (State, Work, Organise, Lifecycle) with More last in Organise", () => {
     const { items } = threadMenuItems(card(), NOW);
-    // Quick state | work with the chat (secondary actions in More) | utilities | lifecycle: 10 rows, not v1's 14-16.
+    // Without Fork or Pop out (Work empty): State (4) | Organise (Copy, More) | Lifecycle (Archive, Delete).
     expect(items.map((item) => item.id)).toEqual([
       "pin", "settle", "snooze", "rename",
-      "find", "more",
-      "copy", "clear-session",
+      "copy", "more",
       "archive", "delete",
     ]);
-    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual(["find", "copy", "archive"]);
-    expect(byId(items, "more")?.children?.map((item) => item.id)).toEqual(["regenerate-title", "mark-unread", "auto-settle", "project-settings"]);
+    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual(["copy", "archive"]);
+    expect(byId(items, "more")?.children?.map((item) => item.id)).toEqual([
+      "find", "clear-session", "regenerate-title", "mark-unread", "auto-settle", "project-settings",
+    ]);
     for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "mark-unread", "auto-settle", "copy", "project-settings", "clear-session", "archive", "delete"]) live(items, id);
     expect(byId(items, "settle")?.label).toBe("Mark done");
     // One Copy submenu (the duplicate top-level Copy thread is gone): the thread link first, then ID and path.
@@ -80,25 +81,57 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     ]);
   });
 
-  it("draws an icon the menu knows on every row at every depth, so labels align (Clear session had none)", () => {
-    const options = { fork: { canFork: true, canForkIntoWorktree: true, inWorktree: false, needsServerUpdate: false }, projectFilter: { label: "goat", isActive: false } };
-    const { items } = threadMenuItems(card({ workspace: { branch: "dev", worktreePath: null, preparation: null } }), NOW, options);
-    for (const item of items) {
-      expect(item.icon, item.id).toBeDefined();
-      expect(CONTEXT_MENU_ICONS[item.icon!], `${item.id}: ${item.icon}`).toBeDefined();
-    }
-    for (const parent of ["more", "copy"]) {
-      for (const child of byId(items, parent)?.children ?? []) {
-        expect(child.icon && CONTEXT_MENU_ICONS[child.icon], `${parent} > ${child.id}`).toBeDefined();
+  it("caps the full thread menu at 11 top-level items across 4 groups, merging all 4 move actions into Move▸ and placing Fork before Pop out", () => {
+    const bridge = { open: vi.fn(), close: vi.fn(), dock: vi.fn(), list: vi.fn() };
+    vi.stubGlobal("window", { goat2Desktop: { platform: "darwin", threadPopouts: bridge } });
+    try {
+      const options = { fork: { canFork: true, canForkIntoWorktree: true, inWorktree: false, needsServerUpdate: false }, projectFilter: { label: "goat", isActive: false } };
+      const { items: base } = threadMenuItems(card({ workspace: { branch: "dev", worktreePath: null, preparation: null } }), NOW, options);
+      let full: ReadonlyArray<ContextMenuItem<string>> = withSectionItem(base, { id: "top-menu", label: "Add to section", icon: "folder", children: [{ id: "top-new", label: "New section" }] });
+      full = withSectionItem(full, { id: "thread-section:menu", label: "Move to section", icon: "folder", children: [{ id: "thread-section:new", label: "New section" }] });
+      full = withSectionItem(full, { id: "move-under-thread", label: "Move under thread…", icon: "git-branch" });
+      full = withSectionItem(full, { id: "move-to-top-level", label: "Move to top level", icon: "arrow-up-from-line" });
+
+      // State (4) | Work (Fork, Pop out) | Organise (Move, Copy, More) | Lifecycle (Archive, Delete) = 11 rows.
+      expect(full).toHaveLength(11);
+      expect(full.map((item) => item.id)).toEqual([
+        "pin", "settle", "snooze", "rename",
+        "fork", "pop-out",
+        THREAD_MENU_MOVE_ID, "copy", "more",
+        "archive", "delete",
+      ]);
+      expect(full.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual(["fork", THREAD_MENU_MOVE_ID, "archive"]);
+      expect(byId(full, "copy")?.separatorBefore).toBe(false);
+      expect(byId(full, THREAD_MENU_MOVE_ID)?.children?.map((item) => item.id)).toEqual([
+        "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level",
+      ]);
+      expect(byId(full, "move-under-thread")?.separatorBefore).toBe(true);
+      expect(byId(full, "move-to-top-level")?.separatorBefore).toBe(false);
+
+      for (const item of full) {
+        expect(item.icon, item.id).toBeDefined();
+        expect(CONTEXT_MENU_ICONS[item.icon!], `${item.id}: ${item.icon}`).toBeDefined();
       }
+      for (const parent of [THREAD_MENU_MOVE_ID, "copy", "more"]) {
+        for (const child of byId(full, parent)?.children ?? []) {
+          expect(child.icon && CONTEXT_MENU_ICONS[child.icon], `${parent} > ${child.id}`).toBeDefined();
+        }
+      }
+      expect(byId(full, "more")?.children?.map((item) => item.id)).toEqual([
+        "find", "new-thread-on-branch", "clear-session", "regenerate-title", "mark-unread", "filter-by-project", "auto-settle", "project-settings",
+      ]);
+      expect(byId(full, "new-thread-on-branch")?.label).toBe("New chat on dev");
+      expect(byId(full, "copy")?.children?.map((item) => item.id)).toEqual(["copy-thread", "copy-thread-id", "copy-path", "copy-branch"]);
+    } finally {
+      vi.unstubAllGlobals();
     }
-    // Every v1 action stays reachable: More holds the branch chat, the project filter and auto-settle.
-    expect(items.map((item) => item.id)).toEqual(["pin", "settle", "snooze", "rename", "find", "fork", "more", "copy", "clear-session", "archive", "delete"]);
-    expect(byId(items, "more")?.children?.map((item) => item.id)).toEqual([
-      "new-thread-on-branch", "regenerate-title", "mark-unread", "filter-by-project", "auto-settle", "project-settings",
-    ]);
-    expect(byId(items, "new-thread-on-branch")?.label).toBe("New chat on dev");
-    expect(byId(items, "copy")?.children?.map((item) => item.id)).toEqual(["copy-thread", "copy-thread-id", "copy-path", "copy-branch"]);
+  });
+
+  it("anchors Move▸ before More or Lifecycle when Copy is absent (never after Delete)", () => {
+    const withoutCopy = threadMenuItems(card(), NOW).items.filter((item) => item.id !== "copy");
+    const withMove = withSectionItem(withoutCopy, { id: "move-under-thread", label: "Move under thread…", icon: "git-branch" });
+    expect(withMove.map((item) => item.id)).toEqual(["pin", "settle", "snooze", "rename", THREAD_MENU_MOVE_ID, "more", "archive", "delete"]);
+    expect(withMove.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual([THREAD_MENU_MOVE_ID, "archive"]);
   });
 
   it("disables remote host actions and their children while keeping local, archive and delete actions live", () => {

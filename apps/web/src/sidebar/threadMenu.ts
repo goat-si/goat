@@ -71,12 +71,12 @@ export const LATER_UPDATE = "Comes with a later update";
 // machine's Settings would open with another machine's project id).
 const REMOTE_ACTIONS = new Set<string>([
   "pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle",
-  "rename", "regenerate-title", "fork", "fork:current",
+  "rename", "regenerate-title", "clear-session", "fork", "fork:current",
   "fork:worktree", "project-settings",
 ]);
 const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
 /** What a host with remoteThreadCommands forwards to a remote thread (REMOTE_THREAD_OPS); the rest stays disabled. */
-const FORWARDED_ACTIONS = new Set<string>(["pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle", "rename", "regenerate-title"]);
+const FORWARDED_ACTIONS = new Set<string>(["pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle", "rename", "regenerate-title", "clear-session"]);
 const isForwardedAction = (id: string) => FORWARDED_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
 /** Created on the thread's machine by a host with remoteSideChatFork (fork_thread with machine). */
 const FORK_ACTIONS = new Set<string>(["fork", "fork:current", "fork:worktree"]);
@@ -272,23 +272,31 @@ export function threadMenuItems(
   return { items: arrangeThreadMenu([...served, clearItem, ...(popOutItem ? [popOutItem] : [])]), snoozePresets };
 }
 
+/** The id of the row menu's "Move" submenu (a container merging section + parent actions). */
+export const THREAD_MENU_MOVE_ID = "move" as ThreadActionMenuId;
 /** The id of the row menu's "More" submenu (a container: it never comes back from the menu as a pick). */
 export const THREAD_MENU_MORE_ID = "more" as ThreadActionMenuId;
 /** The desktop app's "Pop out thread" (P15), offered only where window.goat2Desktop.threadPopouts exists. */
 export const THREAD_MENU_POP_OUT_ID = "pop-out" as ThreadActionMenuId;
 
-// GOAT 2 row menu layout (owner 2026-12-11: "too T3"; replaces the 16-row v1 list and the first-class Copy thread of
-// 2026-12-10). Four groups, every row with a 14px icon: quick state, working with the chat (secondary actions in More),
-// utilities, lifecycle. An item not placed here (a later v1 action) lands in More, so nothing becomes unreachable.
+// GOAT 2 Phase 08 row menu layout (max 11 top-level items across 4 groups):
+// State (4: Pin/Unpin, Mark done/Reopen, Snooze/Wake, Rename),
+// Work (2: Fork, Pop out),
+// Organise (3: Move▸, Copy▸, More▸ always last),
+// Lifecycle (2: Archive, Delete).
+// Any item not placed here (a later v1 action) lands in More, so nothing becomes unreachable.
 const QUICK_STATE: ReadonlyArray<ReadonlyArray<string>> = [["pin", "unpin"], ["settle", "unsettle"], ["snooze", "unsnooze"], ["rename"]];
-const WORK: ReadonlyArray<ReadonlyArray<string>> = [["find"], ["fork", "fork:current"], ["pop-out"]];
-const MORE_ORDER: ReadonlyArray<string> = ["new-thread-on-branch", "regenerate-title", "mark-unread", "filter-by-project", "auto-settle", "project-settings"];
-const UTILITIES: ReadonlyArray<ReadonlyArray<string>> = [["copy"], ["clear-session"]];
+const WORK: ReadonlyArray<ReadonlyArray<string>> = [["fork", "fork:current"], ["pop-out"]];
+const ORGANISE: ReadonlyArray<ReadonlyArray<string>> = [["move"], ["copy"]];
+const MORE_ORDER: ReadonlyArray<string> = [
+  "find", "new-thread-on-branch", "clear-session", "regenerate-title",
+  "mark-unread", "filter-by-project", "auto-settle", "project-settings",
+];
 const LIFECYCLE: ReadonlyArray<ReadonlyArray<string>> = [["archive"], ["delete"]];
 const COPY_ORDER: ReadonlyArray<string> = ["copy-thread", "copy-thread-id", "copy-path", "copy-branch"];
 const COPY_ICONS: Readonly<Record<string, string>> = { "copy-thread": "link", "copy-thread-id": "hash", "copy-path": "folder", "copy-branch": "git-branch" };
 
-/** Arranges the row menu's items into GOAT 2's grouped layout (see QUICK_STATE..LIFECYCLE above). */
+/** Arranges the row menu's items into GOAT 2's 4-group layout (State, Work, Organise, Lifecycle; max 11 rows). */
 export function arrangeThreadMenu(
   items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
 ): ContextMenuItem<ThreadActionMenuId>[] {
@@ -311,7 +319,7 @@ export function arrangeThreadMenu(
     });
   const quick = group(QUICK_STATE);
   const work = group(WORK);
-  const utilities = group(UTILITIES).map((item) => (item.id === "copy" ? arrangeCopySubmenu(item) : item));
+  const organise = group(ORGANISE).map((item) => (item.id === "copy" ? arrangeCopySubmenu(item) : item));
   const lifecycle = group(LIFECYCLE);
   const moreChildren = [
     ...MORE_ORDER.flatMap((id) => {
@@ -321,14 +329,14 @@ export function arrangeThreadMenu(
     ...items.filter((item) => !placed.has(item.id)),
   ];
   if (moreChildren.length > 0) {
-    work.push({
+    organise.push({
       id: THREAD_MENU_MORE_ID,
       label: webT("sidebar.menu.more"),
       icon: "more-horizontal",
       children: moreChildren.map((item) => ({ ...item, separatorBefore: false })),
     });
   }
-  return [quick, work, utilities, lifecycle]
+  return [quick, work, organise, lifecycle]
     .filter((rows) => rows.length > 0)
     .flatMap((rows, groupIndex) =>
       rows.map((item, index) => ({ ...item, separatorBefore: groupIndex > 0 && index === 0 })),
@@ -601,14 +609,59 @@ export async function stopDelegatedChildThread(input: {
   }
 }
 
+const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level"]);
+
 /**
- * The row menu with "Move to section" (P15-6) at the end of its working-with-the-chat group, before Copy. Its pick never
- * reaches runThreadMenuPick (runThreadSectionPick takes it first), so it rides along under the menu's id type.
+ * Merges a section or hierarchy move action into the single `Move▸` submenu at the start of the Organise group
+ * (before `Copy▸` / `More▸`, never after Lifecycle). Transfers the group separator from `Copy▸`/`More▸` onto `Move▸`.
  */
-export function withSectionItem<T extends string>(items: ReadonlyArray<ContextMenuItem<T>>, item: ContextMenuItem): ReadonlyArray<ContextMenuItem<T>> {
-  const at = items.findIndex((entry) => entry.id === "copy");
-  const placed = item as ContextMenuItem<T>;
-  return at < 0 ? [...items, placed] : [...items.slice(0, at), placed, ...items.slice(at)];
+export function withSectionItem<T extends string>(
+  items: ReadonlyArray<ContextMenuItem<T>>,
+  item: ContextMenuItem,
+): ReadonlyArray<ContextMenuItem<T>> {
+  const placed = { ...item, separatorBefore: false } as ContextMenuItem<T>;
+  const existingIndex = items.findIndex((entry) => entry.id === (THREAD_MENU_MOVE_ID as string));
+  if (existingIndex >= 0) {
+    const existing = items[existingIndex];
+    if (!existing) return items;
+    const prevChildren = existing.children ?? [];
+    const needsSeparator =
+      MOVE_PARENT_IDS.has(placed.id) &&
+      prevChildren.length > 0 &&
+      prevChildren.every((child) => !MOVE_PARENT_IDS.has(child.id));
+    const nextChild: ContextMenuItem<T> = needsSeparator ? { ...placed, separatorBefore: true } : placed;
+    return items.map((entry, idx) =>
+      idx === existingIndex ? { ...existing, children: [...prevChildren, nextChild] } : entry,
+    );
+  }
+
+  const organiseAnchor = items.findIndex(
+    (entry) => entry.id === "copy" || entry.id === (THREAD_MENU_MORE_ID as string),
+  );
+  if (organiseAnchor >= 0) {
+    const anchor = items[organiseAnchor];
+    if (!anchor) return items;
+    const moveMenu: ContextMenuItem<T> = {
+      id: THREAD_MENU_MOVE_ID as unknown as T,
+      label: "Move",
+      icon: "folder-tree",
+      ...(organiseAnchor > 0 ? { separatorBefore: true } : {}),
+      children: [placed],
+    };
+    const updatedAnchor: ContextMenuItem<T> = { ...anchor, separatorBefore: false };
+    return [...items.slice(0, organiseAnchor), moveMenu, updatedAnchor, ...items.slice(organiseAnchor + 1)];
+  }
+
+  const lifecycleAnchor = items.findIndex((entry) => entry.id === "archive" || entry.id === "delete");
+  const at = lifecycleAnchor >= 0 ? lifecycleAnchor : items.length;
+  const moveMenu: ContextMenuItem<T> = {
+    id: THREAD_MENU_MOVE_ID as unknown as T,
+    label: "Move",
+    icon: "folder-tree",
+    ...(at > 0 ? { separatorBefore: true } : {}),
+    children: [placed],
+  };
+  return [...items.slice(0, at), moveMenu, ...items.slice(at)];
 }
 
 /** Local shortcuts stay available even on hosts without orchestration. */
@@ -735,6 +788,31 @@ export function openSidebarThreadMenu(input: {
         const readKey = threadKey(card.id, card.machine);
         if (input.onMarkUnread) input.onMarkUnread(readKey);
         else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: readKey }));
+      },
+      clearSession: () => {
+        if (!hostClient || hostClient.getSnapshot().connection !== "open") {
+          input.onError(webT("sidebar.toast.notConnected"));
+          return;
+        }
+        void hostClient
+          .command({
+            type: "clear_session",
+            threadId: card.id,
+            reason: card.kind === "bot" ? "bot_session_reset" : "user_clear",
+            ...(card.machine ? { machine: card.machine } : {}),
+          })
+          .then(
+            (res) => {
+              if (!res.ok) {
+                input.onError(
+                  res.error?.message ? localizeHostError(res.error.message) : webT("thread.clearSessionFailed"),
+                );
+              }
+            },
+            (err: unknown) => {
+              input.onError(err instanceof Error && err.message ? err.message : webT("thread.clearSessionFailed"));
+            },
+          );
       },
       delete: () => input.onDelete(id),
       archive: () => input.onArchive(id),

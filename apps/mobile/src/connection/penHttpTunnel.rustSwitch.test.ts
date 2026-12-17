@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   goLoads: 0,
   goCalls: [] as string[],
   relayLoads: 0,
+  goTransportUsed: true,
   getItemAsync: vi.fn(async (_key: string): Promise<string | null> => "A".repeat(43)),
   requireOptional: vi.fn((_name: string): unknown => null),
   go: {} as Record<string, ReturnType<typeof vi.fn>>,
@@ -48,6 +49,11 @@ vi.mock("./penRelays", () => ({
     return ["wss://relay.example"];
   },
   dialPenRelays: (allowed: readonly string[], relays: readonly string[]) => relays.filter((r) => allowed.includes(r)),
+}));
+
+// L1-E: Go is evicted only after a Go dial in this process (the native shell records it).
+vi.mock("./penShell", () => ({
+  loadPenShell: async () => ({ goTransportUsed: () => mocks.goTransportUsed }),
 }));
 
 vi.mock("expo-secure-store", () => ({ getItemAsync: mocks.getItemAsync }));
@@ -257,6 +263,7 @@ beforeEach(() => {
   mocks.goLoads = 0;
   mocks.goCalls.length = 0;
   mocks.relayLoads = 0;
+  mocks.goTransportUsed = true;
   mocks.files.clear();
   mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
 });
@@ -515,8 +522,12 @@ describe("cleanup across both backends", () => {
     expect(mocks.go.sweepPenOwner).toHaveBeenCalledTimes(3);
   });
 
-  it("evicts Go always and Rust only once its service runs", async () => {
+  it("evicts Go after a Go dial and Rust only once its service runs", async () => {
     const w = await launch({ configured: "rust" });
+    mocks.goTransportUsed = false;
+    await w.tunnel.evictNativePenTunnelSessions();
+    expect(mocks.goLoads).toBe(0);
+    mocks.goTransportUsed = true;
     await w.tunnel.evictNativePenTunnelSessions();
     expect(mocks.go.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
     expect(w.rust.names()).not.toContain("evict");

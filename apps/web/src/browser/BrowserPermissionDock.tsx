@@ -227,7 +227,7 @@ export function BrowserPermissionDock(props: {
       aria-label={t("browser.permissions.dockAria")}
       data-browser-permission-dock=""
       data-permission-kind={active.kind}
-      className="fixed bottom-4 left-4 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover/95 p-3 text-popover-foreground shadow-md backdrop-blur-sm"
+      className="fixed bottom-4 left-4 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-md"
     >
       <div className="flex items-start gap-2">
         <div className="mt-0.5">
@@ -235,14 +235,14 @@ export function BrowserPermissionDock(props: {
         </div>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-xs font-medium text-foreground">
+            <span className="truncate text-[length:max(12px,0.75rem)] font-semibold text-foreground">
               {t(permissionTitleKey(active))}
             </span>
             <div className="flex shrink-0 items-center gap-1">
               {pending.length > 1 ? (
                 <span
                   data-permission-queue-count=""
-                  className="text-[11px] tabular-nums text-muted-foreground"
+                  className="text-[length:max(12px,0.75rem)] tabular-nums text-muted-foreground"
                 >
                   {`1 / ${pending.length}`}
                 </span>
@@ -252,20 +252,20 @@ export function BrowserPermissionDock(props: {
                 aria-label={t("browser.permissions.dismiss")}
                 disabled={busy}
                 onClick={() => respond("dismiss")}
-                className="flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                className="flex size-5 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-accent hover:text-foreground disabled:opacity-50"
               >
                 <XIcon aria-hidden="true" className="size-3.5" />
               </button>
             </div>
           </div>
-          <p className="truncate text-xs text-muted-foreground">
+          <p className="truncate text-[length:max(12px,0.75rem)] text-muted-foreground">
             {active.origin}
           </p>
           {active.message ? (
-            <p className="text-xs leading-snug text-foreground/90">{active.message}</p>
+            <p className="text-[length:max(12px,0.75rem)] leading-snug text-foreground/90">{active.message}</p>
           ) : null}
           {secondaryDetail ? (
-            <p className="truncate font-mono text-[11px] text-muted-foreground">
+            <p className="truncate font-mono text-[length:max(12px,0.75rem)] text-muted-foreground">
               {secondaryDetail}
             </p>
           ) : null}

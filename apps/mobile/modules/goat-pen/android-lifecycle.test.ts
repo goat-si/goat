@@ -11,10 +11,13 @@ const MOBILE_BACKGROUND_PEER_RELEASE_MS = Number(
     .replaceAll("_", ""),
 );
 
-// The Android lifecycle wiring of GoatPen that plain JVM tests cannot reach (LanDiscoveryCoreTest and
+// The Android lifecycle wiring of the Pen network signals that plain JVM tests cannot reach (LanDiscoveryCoreTest and
 // BackgroundQuiesceTest cover the logic): React Native pauses JS timers with the host, so the native background marks
-// must match the JS release deadlines, and module startup must not run Go or disk work on the creating thread.
+// must match the JS release deadlines, and module startup must not run Go or disk work on the creating thread. Since
+// mobile Pen L1-E the Go-free shell (goat-native-controls PenShell and GoatPenShellModule) owns LAN discovery, the
+// network path and the marks; GoatPen forwards their legacy events and makes no Go call when Expo creates it.
 const KOTLIN = "./android/src/main/java/expo/modules/goatpen/";
+const SHELL = "../goat-native-controls/android/src/main/java/expo/modules/goatnativecontrols/";
 
 function read(relative: string): string {
   return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
@@ -34,6 +37,8 @@ function block(source: string, opener: string): string {
 
 describe("GoatPen Android lifecycle", () => {
   const module = read(KOTLIN + "GoatPenModule.kt");
+  const shell = read(SHELL + "PenShell.kt");
+  const shellModule = read(SHELL + "GoatPenShellModule.kt");
 
   it("marks the background at the JS release deadlines", () => {
     const quiesce = read("../goat-native-controls/android/src/main/java/expo/modules/goatnativecontrols/BackgroundQuiesce.kt");
@@ -44,37 +49,49 @@ describe("GoatPen Android lifecycle", () => {
   });
 
   it("arms the marks and pauses LAN discovery on host pause, and undoes both on resume", () => {
+    // One scheduler and one browser per process, driven by the shell module only.
+    expect(block(shellModule, "OnActivityEntersBackground {")).toContain("PenShell.background()");
+    expect(block(shellModule, "OnActivityEntersForeground {")).toContain("PenShell.foreground()");
+    const background = block(shell, "fun background() {");
+    expect(background).toContain("quiesce.background()");
+    expect(background).toContain("lan?.pause()");
+    const foreground = block(shell, "fun foreground() {");
+    expect(foreground).toContain("quiesce.foreground()");
+    expect(foreground).toContain("lan?.resume()");
+    expect(module).not.toContain("OnActivityEntersBackground");
+    expect(module).not.toContain("BackgroundQuiesce(");
+    // The shell's own events for new JS, GoatPen's legacy names (forwarded from the shell) for older JS.
+    expect(shellModule).toMatch(/Events\([^)]*"onPenShellBackgroundQuiesce"/);
     expect(module).toMatch(/Events\([^)]*"onBackgroundQuiesce"/);
     expect(module).toMatch(/Events\([^)]*"onLanCandidateResolved"/);
-    const background = block(module, "OnActivityEntersBackground {");
-    expect(background).toContain("backgroundQuiesce.background()");
-    expect(background).toContain("lanDiscovery?.pause()");
-    const foreground = block(module, "OnActivityEntersForeground {");
-    expect(foreground).toContain("backgroundQuiesce.foreground()");
-    expect(foreground).toContain("lanDiscovery?.resume()");
-    expect(block(module, "OnDestroy {")).toContain("backgroundQuiesce.destroy()");
+    expect(block(module, "OnCreate {")).toContain("PenShell.quiesceEvents.add");
   });
 
-  it("runs module startup off the creating thread and stops discovery only after it", () => {
+  it("runs shell startup off the creating thread, makes no Go call at module creation and never stops the shared shell", () => {
+    const start = block(shell, "fun start(context: Context) {");
+    const task = block(start, "lifecycle.execute {");
+    expect(task).toContain("discovery.startIfUsedBefore()");
+    expect(task).toContain("monitor.start {");
+    expect(shell).toMatch(/private val lifecycle = Executors\.newSingleThreadExecutor/);
+    // Expo creates GoatPen on every launch: its OnCreate subscribes to the shell and touches no Go.
     const create = block(module, "OnCreate {");
-    // Everything OnCreate does sits inside the one lifecycle task.
-    expect(create.trim().startsWith("lifecycleExecutor.execute {")).toBe(true);
-    expect(create.trim().endsWith("}")).toBe(true);
-    expect(module).toContain("private val lifecycleExecutor = Executors.newSingleThreadExecutor()");
-    const destroy = block(module, "OnDestroy {");
-    const teardown = block(destroy, "lifecycleExecutor.execute {");
-    expect(teardown).toContain("lanDiscovery?.stop()");
-    expect(teardown).toContain("networkPath?.stop()");
-    expect(destroy.indexOf("lifecycleExecutor.execute {")).toBeLessThan(destroy.indexOf("lifecycleExecutor.shutdown()"));
+    expect(create).toContain("PenShell.start(it)");
+    expect(create).not.toMatch(/Penbridge|Mobile\.|installDirectAddrOwner|GoatPenDirectHints/);
+    for (const source of [module, shellModule]) {
+      const destroy = block(source, "OnDestroy {");
+      expect(destroy).not.toMatch(/(?:lan|discovery|networkPath|monitor|PenShell)\??\.stop\(\)/);
+      expect(destroy).toMatch(/pathEvents\.remove\(path\)[^]*lanEvents\.remove\(lan\)[^]*quiesceEvents\.remove\(quiesce\)/);
+    }
   });
 
   it("feeds network changes to LAN discovery and reports its status off Expo's queue", () => {
-    expect(block(module, "networkPath?.start {")).toContain("lanDiscovery?.networkChanged(summary)");
+    expect(block(shell, "monitor.start {")).toContain("discovery.networkChanged(summary)");
     expect(block(module, 'AsyncFunction("lanDiscoveryStatus")')).toContain("offModuleQueue(promise");
+    expect(shellModule).toMatch(/AsyncFunction\("lanDiscoveryStatus"\)[^\n]*\.runOnQueue\(shellScope\)/);
   });
 
   it("reads LAN discovery's preferences and NsdManager on the discovery thread only", () => {
-    const discovery = read(KOTLIN + "PenLanDiscovery.kt");
+    const discovery = read(SHELL + "PenLanDiscovery.kt");
     expect(discovery).toMatch(/private val prefs by lazy \{ app\.getSharedPreferences/);
     expect(discovery).toMatch(/private val nsd by lazy \{/);
     expect(discovery.match(/getSharedPreferences/g)).toHaveLength(1);

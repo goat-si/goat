@@ -240,7 +240,7 @@ function UsageChartTooltip({
   return (
     <div
       ref={tooltipRef}
-      className="surface-glass pointer-events-none absolute z-10 min-w-36 max-w-full rounded-xl border border-border/50 px-2.5 py-2 text-xs shadow-lg"
+      className="pointer-events-none absolute z-10 min-w-36 max-w-full rounded-xl border border-border bg-popover px-2.5 py-2 text-[length:max(12px,0.75rem)] text-popover-foreground shadow-md"
       style={{
         left: "var(--usage-tooltip-left, 0px)",
         top: "var(--usage-tooltip-top, 0px)",
@@ -446,7 +446,7 @@ export function UsageProviderChart({
             ? scale.ticks.map((tick) => (
                 <span
                   key={tick}
-                  className="absolute right-0 -translate-y-1/2 text-3xs text-muted-foreground tabular-nums"
+                  className="absolute right-0 -translate-y-1/2 text-[length:max(12px,0.75rem)] text-muted-foreground tabular-nums"
                   style={{ top: `${(toY(tick) / VIEW_HEIGHT) * 100}%` }}
                 >
                   {tick === 0 ? "0" : format(tick)}
@@ -506,7 +506,7 @@ export function UsageProviderChart({
 
       <div
         aria-hidden
-        className="flex justify-between pl-16 text-3xs text-muted-foreground uppercase"
+        className="flex justify-between pl-16 text-[length:max(12px,0.75rem)] text-muted-foreground uppercase"
       >
         <span>{periods[0] === undefined ? "" : formatPeriod(periods[0])}</span>
         <span>

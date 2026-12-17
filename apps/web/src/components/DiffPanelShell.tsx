@@ -19,7 +19,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 export type DiffPanelMode = "inline" | "sheet" | "sidebar" | "embedded";
 
 export const DIFF_SURFACE_TOOLBAR_CLASS =
-  "@container flex h-10 min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background px-4 text-xs text-muted-foreground";
+  "@container flex h-10 min-h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-4 text-[max(12px,0.75rem)] text-muted-foreground";
 
 function getDiffPanelHeaderRowClassName(mode: DiffPanelMode) {
   const shouldUseDragRegion = isElectronRenderer() && mode !== "sheet" && mode !== "embedded";
@@ -27,8 +27,8 @@ function getDiffPanelHeaderRowClassName(mode: DiffPanelMode) {
     "flex items-center justify-between gap-2",
     mode === "embedded" ? "px-2" : "px-4",
     shouldUseDragRegion
-      ? "drag-region h-[var(--workspace-topbar-height)] border-b border-border wco:pr-(--workspace-native-controls-inset)"
-      : "flex h-10 min-h-10 shrink-0 items-center border-b border-border/60 bg-background in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent",
+      ? "drag-region h-[var(--workspace-topbar-height)] border-b border-[var(--border-subtle)] wco:pr-(--workspace-native-controls-inset)"
+      : "flex h-10 min-h-10 shrink-0 items-center border-b border-[var(--border-subtle)] bg-[var(--surface-well)] in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent",
   );
 }
 
@@ -114,9 +114,9 @@ export function DiffPanelShell(props: {
     <div
       data-glass-layer
       className={cn(
-        "flex h-full min-w-0 flex-col bg-background",
+        "flex h-full min-w-0 flex-col bg-[var(--surface-well)]",
         props.mode === "inline"
-          ? "w-[42vw] min-w-[360px] max-w-[560px] shrink-0 border-l border-border"
+          ? "w-[42vw] min-w-[360px] max-w-[560px] shrink-0 border-l border-[var(--border-subtle)]"
           : "w-full",
       )}
     >
@@ -179,7 +179,7 @@ export function DiffPanelLoadingState(props: { label: string }) {
   return (
     <div
       data-glass-layer
-      className="min-h-0 flex-1 overflow-hidden bg-background"
+      className="min-h-0 flex-1 overflow-hidden bg-[var(--surface-well)]"
       role="status"
       aria-live="polite"
       aria-label={props.label}

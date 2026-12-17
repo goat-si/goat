@@ -151,8 +151,18 @@ struct SmokeMain {
     try conversationCache()
     try boardSmoke()
     try feedReducerConformance()
+    compiledRelays()
     try wave2BatcherAndFleetSmoke()
     print("smoke: ok")
+  }
+
+  /// GoatPenRs penCompiledRelays (mobile Pen L1-E): each channel answers its checked-in list, https origins in order.
+  static func compiledRelays() {
+    for channel in [PenChannel.release, PenChannel.dev] {
+      let relays = penCompiledRelays(channel: channel)
+      expect(!relays.isEmpty, "\(channel) relay list is empty")
+      expect(relays.allSatisfy { $0.hasPrefix("https://") && !$0.contains("#") && !$0.contains(" ") }, "\(channel) relays: \(relays)")
+    }
   }
 
   /// P12-9: GoatNativeControls' reader hands raw frames to one engine per socket (GoatClientCoreSockets through

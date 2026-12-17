@@ -2,7 +2,7 @@
 // applyThemePaletteToDom). Pure: the applier and the boot cache (appearanceBootCache.ts) both read this list, so the
 // colours theme-boot.js paints before the app loads are the ones the app paints after it.
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
-import { semanticShellTokens } from "./appearancePaletteScope.ts";
+import { pickReadableForeground, semanticShellTokens } from "./appearancePaletteScope.ts";
 
 /** Every palette property and its value; undefined where the palette has no value. Callers check colour safety. */
 export function paletteDeclarations(
@@ -15,8 +15,21 @@ export function paletteDeclarations(
   const surfaceOverlay = colors["surfaceOverlay"] ?? surface;
   const text = colors["text"];
   const textMuted = colors["mutedForeground"] ?? colors["textMuted"];
+  const textFaint = colors["placeholder"] ?? colors["secondaryLabel"] ?? textMuted;
   const accent = colors["accent"];
   const accentForeground = colors["accentForeground"];
+  const primary = colors["messageAction"] ?? accent;
+  const primaryForeground = pickReadableForeground(
+    primary,
+    colors["messageActionForeground"] ?? accentForeground,
+  );
+  // Shell primary buttons paint --goat2-ink (text) as background and --goat2-primary-ink as text.
+  // Prefer messageActionForeground when messageAction matches text, else canvas, and enforce >= 4.5:1 opaque contrast.
+  const preferredOnInk =
+    colors["messageAction"] && text && colors["messageAction"].toLowerCase() === text.toLowerCase()
+      ? (colors["messageActionForeground"] ?? canvas)
+      : (canvas ?? primaryForeground);
+  const onInkPrimary = pickReadableForeground(text, preferredOnInk);
   const secondary = colors["secondary"] ?? surfaceRaised;
   const secondaryForeground = colors["secondaryForeground"] ?? text;
   const muted = colors["muted"] ?? surfaceRaised;
@@ -29,8 +42,11 @@ export function paletteDeclarations(
   const sidebarForeground = colors["sidebarForeground"] ?? text;
   const sidebarBorder = colors["sidebarBorder"] ?? border;
   const sidebarMuted = colors["sidebarControlSurface"] ?? muted ?? sidebar;
+  const rowHover = colors["sidebarRowHover"] ?? accentSurface;
+  const rowActive = colors["sidebarRowActive"] ?? colors["sidebarRowSelected"] ?? surfaceRaised;
   const rowSelected = colors["sidebarRowSelected"] ?? accentSurface ?? secondary;
-  const messageBot = colors["messageSurface"] ?? surfaceRaised ?? muted;
+  const messageBot = colors["messageSurface"] ?? surface;
+  const messageForeground = colors["messageForeground"] ?? text;
 
   return [
     // Lifted [data-v1] semantic tokens
@@ -40,12 +56,15 @@ export function paletteDeclarations(
     ["--card-foreground", text],
     ["--popover", surfaceOverlay],
     ["--popover-foreground", text],
-    ["--primary", accent],
-    ["--primary-foreground", accentForeground],
+    ["--primary", primary],
+    ["--primary-foreground", primaryForeground],
     ["--secondary", secondary],
     ["--secondary-foreground", secondaryForeground],
     ["--muted", muted],
     ["--muted-foreground", textMuted],
+    ["--placeholder", textFaint],
+    ["--secondary-label", textFaint],
+    ["--icon-muted", colors["iconMuted"] ?? textFaint],
     ["--accent", accentSurface],
     ["--accent-foreground", accentSurfaceForeground],
     ["--border", border],
@@ -54,15 +73,20 @@ export function paletteDeclarations(
     ["--sidebar", sidebar],
     ["--sidebar-foreground", sidebarForeground],
     ["--sidebar-border", sidebarBorder],
+    ["--sidebar-row-hover", rowHover],
+    ["--sidebar-row-active", rowActive],
+    ["--sidebar-row-selected", rowSelected],
+    ["--code-background", colors["codeBackground"] ?? surfaceRaised],
+    ["--code-foreground", colors["codeForeground"] ?? text],
 
     // GOAT 2 shell chrome variables (apps/web/src/app.css)
-    ["--goat2-bg", appearance === "dark" ? sidebar : canvas],
+    ["--goat2-bg", colors["chrome"] ?? (appearance === "dark" ? sidebar : canvas)],
     ["--goat2-canvas", canvas],
     ["--goat2-surface", surface],
     ["--goat2-surface-subtle", surfaceRaised],
     ["--goat2-surface-muted", muted],
     ["--goat2-popover", surfaceOverlay],
-    ["--goat2-composer", surface],
+    ["--goat2-composer", surfaceRaised],
     ["--goat2-rail", colors["chrome"] ?? sidebar],
     ["--goat2-sidebar", sidebar],
     ["--goat2-sidebar-muted", sidebarMuted],
@@ -71,14 +95,14 @@ export function paletteDeclarations(
     ["--goat2-popover-selected", rowSelected],
     ["--goat2-selected-strong", rowSelected],
     ["--goat2-seg-track", muted],
-    ["--goat2-seg-active", surface],
+    ["--goat2-seg-active", surfaceRaised],
     ["--goat2-ink", text],
     ["--goat2-ink-soft", text],
     ["--goat2-ink-body", text],
     ["--goat2-ink-secondary", secondaryForeground],
     ["--goat2-muted", textMuted],
     ["--goat2-muted-soft", textMuted],
-    ["--goat2-faint", textMuted],
+    ["--goat2-faint", textFaint],
     ["--goat2-border", border],
     ["--goat2-border-soft", border],
     ["--goat2-border-strong", sidebarBorder],
@@ -87,10 +111,10 @@ export function paletteDeclarations(
     ["--goat2-card-border", border],
     ["--goat2-accent-blue", accent],
     ["--goat2-focus-ring", focus],
-    ["--goat2-primary-ink", accentForeground],
+    ["--goat2-primary-ink", onInkPrimary],
     ["--goat2-message-bot", messageBot],
-    ["--goat2-message-user", accent],
-    ["--goat2-message-user-ink", accentForeground],
+    ["--goat2-message-user", messageBot],
+    ["--goat2-message-user-ink", messageForeground],
     ["--goat2-analysis-bg", canvas],
 
     // Legacy palette mirror tokens
@@ -107,7 +131,7 @@ export function paletteDeclarations(
 const THEME_COLOR_META_ATTRIBUTE = "data-goat2-palette";
 
 /** --goat2-bg of the default look (apps/web/src/app.css :root and html.dark), as the page reports it. */
-export const DEFAULT_THEME_COLOR: Readonly<Record<ThemeAppearance, string>> = { light: "#f5f5f5", dark: "#0e1117" };
+export const DEFAULT_THEME_COLOR: Readonly<Record<ThemeAppearance, string>> = { light: "#f1f2f4", dark: "#0b0b0d" };
 
 /** #rrggbb for channels in 0..1 (appearanceThemeImport.ts parseColorToRgba); alpha is dropped. */
 export function toHexColor(rgb: { readonly r: number; readonly g: number; readonly b: number }): string {

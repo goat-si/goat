@@ -641,7 +641,7 @@ export function PreviewSessionPicture({
                   ev.stopPropagation();
                   handleReleaseLiveControl();
                 }}
-                className="pointer-events-auto flex h-6 items-center gap-1 rounded-full bg-black/75 px-2.5 text-[11px] font-medium text-white shadow-sm ring-1 ring-inset ring-white/15 backdrop-blur-md transition-colors hover:bg-black/90 disabled:opacity-50"
+                className="pointer-events-auto flex h-6 items-center gap-1 rounded-full border border-border bg-popover px-2.5 text-[length:max(12px,0.75rem)] font-medium text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-accent hover:text-foreground disabled:opacity-50"
               >
                 {t("previewSessions.liveView.giveBack")}
               </button>
@@ -654,7 +654,7 @@ export function PreviewSessionPicture({
                   ev.stopPropagation();
                   handleTakeLiveControl();
                 }}
-                className="pointer-events-auto flex h-6 items-center gap-1 rounded-full bg-black/70 px-2.5 text-[11px] font-medium text-white/95 shadow-sm ring-1 ring-inset ring-white/15 backdrop-blur-md transition-colors hover:bg-black/85 disabled:opacity-50"
+                className="pointer-events-auto flex h-6 items-center gap-1 rounded-full border border-border bg-popover px-2.5 text-[length:max(12px,0.75rem)] font-medium text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-accent hover:text-foreground disabled:opacity-50"
               >
                 {t("previewSessions.liveView.takeControl")}
               </button>
@@ -664,14 +664,14 @@ export function PreviewSessionPicture({
         {isPinned && isStopped && (reason === "windowGone" || appClosed) ? (
           <span
             data-app-closed-badge="true"
-            className="pointer-events-none absolute top-1.5 right-1.5 rounded bg-background/85 px-2 py-0.5 text-muted-foreground text-xs"
+            className="pointer-events-none absolute top-1.5 right-1.5 rounded-lg border border-border bg-popover px-2 py-0.5 text-muted-foreground text-[length:max(12px,0.75rem)]"
           >
             {t("previewSessions.reason.appClosed")}
           </span>
         ) : stale ? (
           <span
             data-live-frame-stale="true"
-            className="pointer-events-none absolute top-1.5 right-1.5 rounded bg-background/85 px-2 py-0.5 text-muted-foreground text-xs"
+            className="pointer-events-none absolute top-1.5 right-1.5 rounded-lg border border-border bg-popover px-2 py-0.5 text-muted-foreground text-[length:max(12px,0.75rem)]"
           >
             {t("previewSessions.notUpdating")}
           </span>
@@ -713,7 +713,7 @@ export function PreviewSessionPicture({
           </div>
         </FittedScreen>
         {Math.max(deviceClock, Date.now()) - shownDevice.capturedAt > PREVIEW_FRAME_STALE_MS ? (
-          <span data-live-frame-stale="true" className="pointer-events-none absolute top-1.5 right-1.5 rounded bg-background/85 px-2 py-0.5 text-muted-foreground text-xs">{t("previewSessions.notUpdating")}</span>
+          <span data-live-frame-stale="true" className="pointer-events-none absolute top-1.5 right-1.5 rounded-lg border border-border bg-popover px-2 py-0.5 text-muted-foreground text-[length:max(12px,0.75rem)]">{t("previewSessions.notUpdating")}</span>
         ) : null}
       </div>
     );

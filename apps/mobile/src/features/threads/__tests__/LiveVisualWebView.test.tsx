@@ -1268,13 +1268,13 @@ describe("Mobile Live Visuals — Streaming Tabs, Offline Kit, Visibility Pause 
         mode: "light",
         tokens: { "--background": "#ffffff", "--card": "#ffffff", "--muted": "#f7f7f8", "--muted-foreground": "#f4f4f4" },
       });
-      expect(win.document.getElementById("goat-viz-theme")?.textContent).toContain("--muted-foreground:#525258;");
+      expect(win.document.getElementById("goat-viz-theme")?.textContent).toContain("--muted-foreground:#555e6b;");
 
       win.__goatVizApplyTheme?.({
         mode: "dark",
         tokens: { "--background": "#020203", "--card": "#0e0e10", "--muted": "#1c1c1c", "--muted-foreground": "#1c1c1c" },
       });
-      expect(win.document.getElementById("goat-viz-theme")?.textContent).toContain("--muted-foreground:#b4b4bc;");
+      expect(win.document.getElementById("goat-viz-theme")?.textContent).toContain("--muted-foreground:#9ba3b3;");
 
       win.__goatVizPatch?.({
         html: `<style>.sub{color:var(--muted);background-color:var(--muted)}.nested{color:var(--muted, rgb(120, 120, 120))}</style><p id="p1" style="color: var(--muted); background: var(--muted)">Meta</p><p id="p2" style="color: var(--muted, ${"a".repeat(200)}!">Unclosed</p>`,

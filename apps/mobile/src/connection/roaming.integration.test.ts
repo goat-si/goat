@@ -50,15 +50,22 @@ import { clearDefaultGoat2ThreadCursorStoreForTests } from "../../../../packages
 import { subscribeThreadItems } from "../../../../packages/client-runtime/src/rpc/client.ts";
 import * as RpcHttp from "../../../../packages/client-runtime/src/rpc/http.ts";
 import * as RpcSession from "../../../../packages/client-runtime/src/rpc/session.ts";
+import { Goat2MachineIdentity } from "../../../../packages/client-runtime/src/goat2/machineIdentity.ts";
 import { resetHotShellStoreForTests } from "../persistence/hot-shell-store";
 import { createOfflineRevocation } from "./offlineRevocation";
 import { resetRustPenAdapterCacheForTests } from "./penTransportBridge";
 import { roamingRustNative } from "./roaming-rust.test-support";
+import { penGoBlockedCalls, penGoBlockedReport, penNativeRequested, resetPenGoGuardForTests } from "../native/penGoGuard";
+import { readLanDiscovery, readPhoneTailnet, tryDirectNow } from "./penDirectNative";
+import { mobileGoat2MachineIdentity } from "./goat2Session";
+import { resetPenRelaysForTests } from "./penRelays";
+import { resetPenShellForTests } from "./penShell";
 import {
   createMobilePenSocket,
   layerConnectivity,
   layerWakeups,
   penSocketOpenOptions,
+  subscribePenBackgroundQuiesce,
 } from "./platform";
 
 type Network = { type: string; isConnected: boolean };
@@ -84,6 +91,12 @@ const os = vi.hoisted(() => {
     blur: events<string>(),
     network: events<Network>(),
     path: events<Path>(),
+    lan: events<{ nodeId: string }>(),
+    quiesce: events<{ elapsedMs: number }>(),
+    // Whether this process made a Go dial: GoatPen records it natively in the shell (A2); the Go dial mock sets it.
+    goUsed: false,
+    // The native Go entries the shell reports (PenGoUse): the Go dial mock records each dial, as GoatPen's node() does.
+    goEntries: [] as string[],
     state: "active",
     current: { type: "WIFI", isConnected: true },
     read: vi.fn(async (): Promise<Network> => os.current),
@@ -111,8 +124,28 @@ const pen = vi.hoisted(() => ({
   forgetRelayWinners: vi.fn(async () => {}),
 }));
 vi.mock("@goat/mobile-pen-native", () => pen);
+// The Go-free native shell (goat-native-controls GoatPenShell): the OS path, LAN and background marks.
+const shell = vi.hoisted(() => ({
+  addListener(name: string, listener: (event: never) => void) {
+    if (name === "onPenShellNetworkPath") return os.path.listen(listener as (event: Path) => void);
+    if (name === "onPenShellLanCandidate") return os.lan.listen(listener as (event: { nodeId: string }) => void);
+    if (name === "onPenShellBackgroundQuiesce") return os.quiesce.listen(listener as (event: { elapsedMs: number }) => void);
+    throw new Error("unexpected shell event " + name);
+  },
+  lanCandidates: vi.fn((_nodeId: string) => ""),
+  lanDiscoveryStatus: vi.fn(async (_nodeId: string) => ({
+    permission: "granted", browsing: false, advertised: false, resolved: false, lastResult: "",
+  })),
+  networkPathSummary: vi.fn(async () =>
+    os.platform === "android" ? "satisfied|wifi:validated:wlan0" : "satisfied|wifi|wifi:en0",
+  ),
+  localTailnet: vi.fn(async () => false),
+  goTransportUsed: vi.fn(() => os.goUsed),
+  goNativeEntries: vi.fn((): string[] => [...os.goEntries]),
+}));
 vi.mock("expo", () => ({
-  requireOptionalNativeModule: (name: string) => name === "GoatPenRs" ? os.rust?.native ?? null : null,
+  requireOptionalNativeModule: (name: string) =>
+    name === "GoatPenRs" ? os.rust?.native ?? null : name === "GoatPenShell" ? shell : null,
 }));
 vi.mock("expo-network", () => ({
   getNetworkStateAsync: os.read,
@@ -134,9 +167,11 @@ vi.mock("react-native", () => ({
   },
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0.0" } } }));
-vi.mock("expo-device", () => ({ DeviceType: { PHONE: 1 }, deviceType: 1 }));
+vi.mock("expo-device", () => ({ DeviceType: { PHONE: 1 }, deviceType: 1, deviceName: "Phone" }));
+vi.mock("expo-application", () => ({ nativeApplicationVersion: "1.0.0" }));
 vi.mock("expo-crypto", () => ({
   randomUUID: () => crypto.randomUUID(),
+  getRandomBytes: (size: number) => crypto.getRandomValues(new Uint8Array(size)),
   CryptoDigestAlgorithm: { SHA256: "SHA-256" },
   digest: async () => new ArrayBuffer(32),
 }));
@@ -190,6 +225,17 @@ const target = new Goat2PenConnectionTarget({
   phoneKeyRef: "ref",
 });
 const threadId = ThreadId.make("t-1");
+// A machine the phone holds a real record for: a Pen node id and a goat.pen.key reference to a 32-byte key, so the
+// production identity service (mobileGoat2MachineIdentity) records its session after phone_hello.
+const identified = new Goat2PenConnectionTarget({
+  environmentId: EnvironmentId.make("machine"),
+  label: "Machine",
+  connectionId: "pen:aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  noisePub: "pub",
+  relays: ["wss://relay.example"],
+  phoneKeyRef: "goat.pen.key." + "A".repeat(43),
+});
 
 const history = buildLongThreadLog({
   totalTurns: 3,
@@ -210,7 +256,11 @@ function transport(linked: boolean) {
   const revocation = createOfflineRevocation({ wipeRevoked, reinstate: async () => {} });
   const refused = vi.fn(revocation.refused);
   let through = cuts[0]!;
-  pen.openSocket.mockImplementation(async () => String(pen.openSocket.mock.calls.length));
+  pen.openSocket.mockImplementation(async () => {
+    os.goUsed = true;
+    os.goEntries.push("dial");
+    return String(pen.openSocket.mock.calls.length);
+  });
   function openHost(id: string) {
     const host = makeHostDouble({
       command: () => undefined, // the command reached the peer, the acknowledgement never comes back
@@ -321,7 +371,14 @@ const tick = (ms: number) =>
     yield* settle;
   });
 
-const setupFor = (linked: boolean) => Effect.gen(function* () {
+interface SetupOptions {
+  readonly machine?: Goat2PenConnectionTarget;
+  /** The machine identity service the session records phone_hello with (production: mobileGoat2MachineIdentity). */
+  readonly identity?: Goat2MachineIdentity["Service"];
+}
+
+const setupFor = (linked: boolean, options: SetupOptions = {}) => Effect.gen(function* () {
+  const machine = options.machine ?? target;
   const link = transport(linked);
   // Registered first so this runs after supervisor and stream finalizers.
   yield* Effect.addFinalizer(() => Effect.sync(() => {
@@ -346,6 +403,7 @@ const setupFor = (linked: boolean) => Effect.gen(function* () {
           bearerToken: Effect.succeed(Option.none()),
         }),
         RpcHttp.layerRemoteHttpClient(() => Promise.reject(new Error("unexpected HTTP"))),
+        options.identity === undefined ? Layer.empty : Layer.succeed(Goat2MachineIdentity, options.identity),
         Layer.succeed(ClientCapabilities.Goat2PenSocket, {
           open: (machine, options) =>
             createMobilePenSocket(machine, {
@@ -359,7 +417,7 @@ const setupFor = (linked: boolean) => Effect.gen(function* () {
   );
   const platform = yield* Layer.build(Layer.mergeAll(layerConnectivity, layerWakeups));
   const supervisor = yield* EnvironmentSupervisor.make(
-    { target, profile: Option.none(), enabled: true },
+    { target: machine, profile: Option.none(), enabled: true },
     { initiallyDesired: true, useFullJitterReconnectBackoff: true },
   ).pipe(Effect.provideService(Driver.ConnectionDriver, driver), Effect.provide(platform));
   const provide = Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
@@ -406,6 +464,7 @@ const setupFor = (linked: boolean) => Effect.gen(function* () {
           path: os.path.listeners.size,
           net: os.network.listeners.size,
           sent: link.writes.map((f) => f.type),
+          goBlocked: penGoBlockedCalls().map((call) => call.method),
         }),
       ).toBe(true);
     });
@@ -430,6 +489,15 @@ const builds = [
 ];
 
 afterEach(() => {
+  delete process.env.EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED;
+  resetPenGoGuardForTests();
+  // Each test is a launch: the relay list, the shell and the hint claim are per launch.
+  resetPenRelaysForTests();
+  resetPenShellForTests();
+  delete (globalThis as { __GOAT_PEN_DIRECT_HINT_OWNER__?: unknown }).__GOAT_PEN_DIRECT_HINT_OWNER__;
+  os.goUsed = false;
+  os.goEntries = [];
+  shell.localTailnet.mockResolvedValue(false);
   resetRustPenAdapterCacheForTests();
   resetHotShellStoreForTests();
   if (os.rust) expect(os.rust.listeners.size).toBe(0);
@@ -466,7 +534,8 @@ it.each(builds)("$name keeps a responsive session through a short wake and a Wi-
       yield* tick(500);
       network("CELLULAR");
       yield* tick(2_000);
-      expect(pen.forgetRelayWinners).toHaveBeenCalled();
+      // Go forgets its relay winners only where Go dialed; a Rust launch forgets its own.
+      expect(pen.forgetRelayWinners).toHaveBeenCalledTimes(h.rust ? 0 : 1);
       if (h.rust) expect(h.rust.native.penForgetRelayWinners).toHaveBeenCalled();
       expect(h.writes.slice(before).some((frame) => frame.type === "subscribe_host_status")).toBe(
         true,
@@ -688,7 +757,7 @@ it("keeps background idle work bounded during repeated path notifications", () =
       yield* settle;
       const counters = () => ({
         reads: os.read.mock.calls.length,
-        tailnet: pen.localTailnet.mock.calls.length,
+        tailnet: shell.localTailnet.mock.calls.length,
         evictions: pen.evictPenTunnelSessions.mock.calls.length,
         forgets: pen.forgetRelayWinners.mock.calls.length,
         opens: pen.openSocket.mock.calls.length,
@@ -1027,5 +1096,110 @@ it("uses a long wake delayed by eviction exactly once when the offline probe sta
       }
       yield* tick(10_000);
       expect(pen.openSocket).toHaveBeenCalledTimes(2);
+    }),
+  ));
+
+// L1-E: the Go-blocked diagnostic build (EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED=1) refuses every Go-linked GoatPen call. On a
+// Rust launch the machine socket path must never need one: cold launch with the production machine identity service
+// recording the session, a reconnect, a Wi-Fi to cellular move, a native-only VPN move, a background stay past the 30 s
+// mark (Android's native marks, JS timers standing still) and the Direct connection reads plus "Try direct". Push
+// registration and HTTP (the identity service's notePushTarget and fetchHttp) are Phase 2 services left on Go.
+it.each(["ios", "android"])("Rust with Go blocked (%s) keeps the machine socket path off Go", (platform) =>
+  run(
+    Effect.gen(function* () {
+      os.platform = platform;
+      process.env.EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED = "1";
+      // The launch claimed the Rust direct-hint store (#6227), as App does on a Rust launch.
+      const hints = {
+        claimDirectHints: () => true,
+        directHintsReady: async () => true,
+        directHintsForget: vi.fn(async (_nodeIds: readonly string[]) => {}),
+        directHintsForgetStoredBefore: vi.fn(async (_nodeIds: readonly string[], _atMs: number) => {}),
+        directHintsClear: vi.fn(async () => {}),
+        directHintsNetworkChanged: vi.fn(async () => {}),
+      };
+      (globalThis as { __GOAT_PEN_DIRECT_HINT_OWNER__?: unknown }).__GOAT_PEN_DIRECT_HINT_OWNER__ = hints;
+      const noted = Promise.withResolvers<void>();
+      const identity: Goat2MachineIdentity["Service"] = {
+        completeMachineIdentity: mobileGoat2MachineIdentity.completeMachineIdentity,
+        noteMachineSession: (nodeId, phoneKeyRef, deviceId) =>
+          mobileGoat2MachineIdentity.noteMachineSession(nodeId, phoneKeyRef, deviceId).then(noted.resolve, noted.reject),
+        isBusyError: mobileGoat2MachineIdentity.isBusyError,
+      };
+      const h = yield* setupFor(true, { machine: identified, identity });
+      yield* Effect.promise(() => noted.promise);
+      const quiesce = vi.fn();
+      const stopQuiesce = subscribePenBackgroundQuiesce(quiesce);
+      yield* settle;
+      try {
+        // A reconnect after the machine ended the socket.
+        h.advanceLog(cuts[1]!);
+        h.hosts.get("1")!.socket.close(1011, "host restarted");
+        yield* tick(1_000);
+        yield* tick(12_000);
+        yield* h.waitFor(() => h.synced() === 2);
+        // Wi-Fi to cellular.
+        h.silent.add("2");
+        h.advanceLog(cuts[2]!);
+        network("CELLULAR");
+        yield* tick(1_000);
+        yield* h.waitFor(() => h.synced() === 3);
+        // A VPN comes up on the same transport (native path only): the re-race forgets the relay winners again.
+        const forgetsBeforeVpn = hints.directHintsNetworkChanged.mock.calls.length;
+        shell.localTailnet.mockResolvedValue(true);
+        os.path.emit({ summary: "satisfied|cellular|vpn:utun4", satisfied: true });
+        yield* tick(2_000);
+        expect(hints.directHintsNetworkChanged.mock.calls.length).toBeGreaterThan(forgetsBeforeVpn);
+        // A background stay past the 30 s direct-close mark, then foreground. Android's native marks arrive while the JS
+        // clock stands still (JS timers pause with the host there); iOS has no such marks from the shell.
+        app("background");
+        yield* settle;
+        if (platform === "android") {
+          os.quiesce.emit({ elapsedMs: 10_000 });
+          os.quiesce.emit({ elapsedMs: 30_000 });
+        }
+        yield* settle;
+        yield* tick(35_000);
+        app("active");
+        yield* tick(3_000);
+        // The Direct connection section, then the person asks to try the direct path.
+        const machines = yield* Effect.promise(async () => (await import("./penPairingPlatform")).getMobilePenMachines());
+        yield* Effect.promise(() => machines.list());
+        expect(yield* Effect.promise(() => readPhoneTailnet())).toBe(true);
+        expect(yield* Effect.promise(() => readLanDiscovery(identified.nodeId))).toMatchObject({ permission: "granted" });
+        const opensBeforeTryDirect = vi.mocked(h.rust!.native.penOpenSocket).mock.calls.length;
+        const syncedBeforeTryDirect = h.synced();
+        expect(yield* Effect.promise(() => tryDirectNow(identified.nodeId))).toBe(true);
+        yield* tick(3_000);
+        yield* h.waitFor(() => h.synced() > syncedBeforeTryDirect);
+        expect(vi.mocked(h.rust!.native.penOpenSocket).mock.calls.length).toBeGreaterThan(opensBeforeTryDirect);
+        expect(yield* h.state).toMatchObject({ phase: "connected" });
+        expect(quiesce).toHaveBeenCalledTimes(platform === "android" ? 2 : 0);
+        expect(hints.directHintsNetworkChanged).toHaveBeenCalled();
+        expect(h.rust!.native.penForgetNodeRelayWinner).toHaveBeenCalledWith(identified.nodeId);
+        expect(h.rust!.native.penCompiledRelays).toHaveBeenCalled();
+        expect(penGoBlockedCalls().map((call) => call.method)).toEqual([]);
+        expect(penGoBlockedReport(shell.goNativeEntries())).toEqual({ js: [], native: [] });
+        expect(penNativeRequested()).toBe(false);
+      } finally {
+        stopQuiesce();
+      }
+    }),
+  ));
+
+// Phase 2 services still run on Go: once this process made a Go dial (a Go HTTP request, recorded natively), a Rust
+// launch's roaming forgets Go's relay winners and evicts Go's tunnels, as before L1-E; without one it touches neither.
+it.each([true, false])("Rust roaming runs Go housekeeping only after a Go dial in this process (Go used=%s)", (goUsed) =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setupFor(true);
+      os.goUsed = goUsed;
+      network("CELLULAR");
+      yield* tick(2_000);
+      expect(h.rust!.native.penForgetRelayWinners).toHaveBeenCalled();
+      expect(pen.forgetRelayWinners).toHaveBeenCalledTimes(goUsed ? 1 : 0);
+      expect(pen.evictPenTunnelSessions.mock.calls.length > 0).toBe(goUsed);
+      expect(penNativeRequested()).toBe(goUsed);
+      expect(yield* h.state).toMatchObject({ phase: "connected" });
     }),
   ));

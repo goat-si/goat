@@ -3,6 +3,7 @@ import { useWebT, webT } from "../i18n/index.ts";
 // Primary focus is ALWAYS the single blocked call and its effective arguments; the redacted full script is
 // collapsed by default and fetched on demand from the host's ephemeral blob endpoint.
 import { useState } from "react";
+import { TriangleAlertIcon } from "../components/solar/index.tsx";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
@@ -27,8 +28,10 @@ interface ScriptDisclosureState {
   readonly error: string | null;
 }
 
-const FONT = '"SF Pro", system-ui, sans-serif';
-const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+const FONT = "var(--font-sans)";
+const MONO = "var(--font-mono)";
+const WARN_SURFACE = "color-mix(in srgb, var(--signal-warning) 12%, transparent)";
+const WARN_BORDER = "color-mix(in srgb, var(--signal-warning) 28%, transparent)";
 
 /** Fetch the ephemeral redacted script for an open code-cell approval; returns null on 404/410 (already cleared) or on hosted web without loopback host HTTP. */
 export async function fetchCodeCellScript(threadId: string, blobId: string): Promise<string | null> {
@@ -171,23 +174,40 @@ export function CodeCellApprovalContext({
         display: "flex",
         flexDirection: "column",
         gap: 8,
-        padding: 10,
-        borderRadius: 10,
-        backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
-        border: "1px solid var(--goat2-border, #ECECEE)",
+        padding: 12,
+        borderRadius: 12,
+        backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle))",
+        border: "var(--hairline-width, 1px) solid var(--border-subtle, var(--goat2-border))",
         fontFamily: FONT,
-        color: "var(--goat2-ink, #0D0D0D)",
+        color: "var(--fg-primary, var(--goat2-ink))",
       }}
     >
       {/* Primary content: blocked call identity + step/line badges */}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        <span
+          aria-hidden="true"
+          data-code-cell-warning-badge=""
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 20,
+            height: 20,
+            borderRadius: 6,
+            backgroundColor: WARN_SURFACE,
+            color: "var(--signal-warning)",
+            flexShrink: 0,
+          }}
+        >
+          <TriangleAlertIcon size={12} />
+        </span>
         <code
           data-code-cell-blocked-path=""
           style={{
             fontFamily: MONO,
             fontSize: 12,
             fontWeight: 600,
-            color: "var(--goat2-ink, #0D0D0D)",
+            color: "var(--fg-primary, var(--goat2-ink))",
             overflowWrap: "anywhere",
           }}
         >
@@ -201,10 +221,10 @@ export function CodeCellApprovalContext({
             paddingInline: 6,
             paddingBlock: 1,
             borderRadius: 99,
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: 500,
-            backgroundColor: "var(--goat2-surface-muted, #EDEDEE)",
-            color: "var(--goat2-muted, #5D5D5D)",
+            backgroundColor: "var(--surface-bevel-outer, var(--goat2-surface-muted))",
+            color: "var(--fg-muted, var(--goat2-muted))",
           }}
         >
           {t("codeCell.step", { number: meta.blockedStep + 1 })}
@@ -218,10 +238,10 @@ export function CodeCellApprovalContext({
               paddingInline: 6,
               paddingBlock: 1,
               borderRadius: 99,
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: 500,
-              backgroundColor: "var(--goat2-surface-muted, #EDEDEE)",
-              color: "var(--goat2-muted, #5D5D5D)",
+              backgroundColor: "var(--surface-bevel-outer, var(--goat2-surface-muted))",
+              color: "var(--fg-muted, var(--goat2-muted))",
             }}
           >
             {t("codeCell.line", { number: meta.blockedLine })}
@@ -236,10 +256,10 @@ export function CodeCellApprovalContext({
             <span
               data-code-cell-args-label=""
               style={{
-                fontSize: 11,
+                fontSize: 12,
                 fontWeight: 500,
-                lineHeight: "15px",
-                color: "var(--goat2-muted, #5D5D5D)",
+                lineHeight: "16px",
+                color: "var(--fg-muted, var(--goat2-muted))",
               }}
             >
               {t("codeCell.effectiveArguments")}
@@ -253,10 +273,10 @@ export function CodeCellApprovalContext({
                   paddingInline: 6,
                   paddingBlock: 1,
                   borderRadius: 99,
-                  fontSize: 10,
+                  fontSize: 12,
                   fontWeight: 500,
-                  backgroundColor: "var(--goat2-banner-info-bg, #FFF7E6)",
-                  color: "var(--goat2-status-warn, #C27A0E)",
+                  backgroundColor: WARN_SURFACE,
+                  color: "var(--signal-warning)",
                 }}
               >
                 {t("codeCell.truncated")}
@@ -269,12 +289,12 @@ export function CodeCellApprovalContext({
               margin: 0,
               padding: 8,
               borderRadius: 8,
-              backgroundColor: "var(--goat2-bg, #FFFFFF)",
-              border: "1px solid var(--goat2-border, #ECECEE)",
+              backgroundColor: "var(--surface-well, var(--goat2-bg))",
+              border: "var(--hairline-width, 1px) solid var(--border-subtle, var(--goat2-border))",
               fontFamily: MONO,
               fontSize: 12,
               lineHeight: "17px",
-              color: "var(--goat2-ink, #0D0D0D)",
+              color: "var(--fg-primary, var(--goat2-ink))",
               whiteSpace: "pre-wrap",
               overflowWrap: "anywhere",
               maxHeight: 160,
@@ -290,13 +310,17 @@ export function CodeCellApprovalContext({
       <div
         data-code-cell-scope-notice=""
         style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
           fontSize: 12,
           lineHeight: "16px",
           fontWeight: 500,
-          color: "var(--goat2-status-warn, #C27A0E)",
+          color: "var(--signal-warning)",
         }}
       >
-        {t("codeCell.approvalScope")}
+        <TriangleAlertIcon aria-hidden="true" size={13} style={{ flexShrink: 0 }} />
+        <span>{t("codeCell.approvalScope")}</span>
       </div>
 
       {/* Compact summary of completed prior steps */}
@@ -307,9 +331,9 @@ export function CodeCellApprovalContext({
             display: "flex",
             flexDirection: "column",
             gap: 4,
-            fontSize: 11,
-            lineHeight: "15px",
-            color: "var(--goat2-muted, #5D5D5D)",
+            fontSize: 12,
+            lineHeight: "16px",
+            color: "var(--fg-muted, var(--goat2-muted))",
           }}
         >
           <span style={{ fontWeight: 500 }}>
@@ -327,15 +351,15 @@ export function CodeCellApprovalContext({
                   paddingInline: 6,
                   paddingBlock: 2,
                   borderRadius: 6,
-                  backgroundColor: "var(--goat2-bg, #FFFFFF)",
-                  border: "1px solid var(--goat2-border, #ECECEE)",
+                  backgroundColor: "var(--surface-well, var(--goat2-bg))",
+                  border: "var(--hairline-width, 1px) solid var(--border-subtle, var(--goat2-border))",
                   fontFamily: MONO,
-                  fontSize: 11,
+                  fontSize: 12,
                 }}
               >
                 <span>#{step.stepIndex + 1}</span>
                 <span>{step.path}</span>
-                <span style={{ color: "var(--goat2-faint, #8F8F8F)" }}>({step.status})</span>
+                <span style={{ color: "var(--fg-faint, var(--goat2-faint))" }}>({step.status})</span>
               </span>
             ))}
           </div>
@@ -359,13 +383,13 @@ export function CodeCellApprovalContext({
                 gap: 4,
                 paddingInline: 8,
                 height: 24,
-                borderRadius: 6,
+                borderRadius: 8,
                 cursor: "pointer",
                 fontSize: 12,
                 fontWeight: 500,
-                color: "var(--goat2-muted, #5D5D5D)",
-                boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset",
-                backgroundColor: "var(--goat2-bg, #FFFFFF)",
+                color: "var(--fg-muted, var(--goat2-muted))",
+                border: "var(--hairline-width, 1px) solid var(--border-bevel-inner, var(--goat2-border-strong))",
+                backgroundColor: "var(--surface-bevel-inner, var(--goat2-bg))",
               }}
             >
               {t(state.expanded ? "codeCell.hideScript" : "codeCell.showScript")}
@@ -376,27 +400,27 @@ export function CodeCellApprovalContext({
               data-code-cell-script-panel=""
               style={{
                 borderRadius: 8,
-                backgroundColor: "var(--goat2-bg, #FFFFFF)",
-                border: "1px solid var(--goat2-border, #ECECEE)",
+                backgroundColor: "var(--surface-code-well, var(--goat2-bg))",
+                border: "var(--hairline-width, 1px) solid var(--border-subtle, var(--goat2-border))",
                 maxHeight: 240,
                 overflow: "auto",
               }}
             >
               {state.loading ? (
-                <div style={{ padding: 10, fontSize: 12, color: "var(--goat2-muted, #5D5D5D)" }}>
+                <div style={{ padding: 10, fontSize: 12, color: "var(--fg-muted, var(--goat2-muted))" }}>
                   {t("codeCell.loadingScript")}
                 </div>
               ) : state.unavailable ? (
                 <div
                   data-code-cell-script-unavailable=""
-                  style={{ padding: 10, fontSize: 12, color: "var(--goat2-muted, #5D5D5D)" }}
+                  style={{ padding: 10, fontSize: 12, color: "var(--fg-muted, var(--goat2-muted))" }}
                 >
                   {t("codeCell.scriptUnavailable")}
                 </div>
               ) : state.error ? (
                 <div
                   role="alert"
-                  style={{ padding: 10, fontSize: 12, color: "var(--goat2-danger, #D83A3A)" }}
+                  style={{ padding: 10, fontSize: 12, color: "var(--signal-danger, var(--goat2-danger))" }}
                 >
                   {state.error}
                 </div>
@@ -406,8 +430,8 @@ export function CodeCellApprovalContext({
                   aria-label={t("codeCell.fullScript")}
                   style={{
                     fontFamily: MONO,
-                    fontSize: 11,
-                    lineHeight: "17px",
+                    fontSize: 12,
+                    lineHeight: "18px",
                     paddingBlock: 6,
                   }}
                 >
@@ -424,13 +448,13 @@ export function CodeCellApprovalContext({
                           alignItems: "flex-start",
                           gap: 10,
                           paddingInline: 8,
-                          paddingBlock: 1,
-                          backgroundColor: isBlockedLine
-                            ? "var(--goat2-banner-info-bg, #FFF7E6)"
-                            : "transparent",
-                          borderLeft: isBlockedLine
-                            ? "2px solid var(--goat2-status-warn, #C27A0E)"
-                            : "2px solid transparent",
+                          paddingBlock: 2,
+                          marginInline: 4,
+                          borderRadius: 6,
+                          backgroundColor: isBlockedLine ? WARN_SURFACE : "transparent",
+                          border: isBlockedLine
+                            ? `1px solid ${WARN_BORDER}`
+                            : "1px solid transparent",
                         }}
                       >
                         <span
@@ -440,8 +464,8 @@ export function CodeCellApprovalContext({
                             textAlign: "right",
                             userSelect: "none",
                             color: isBlockedLine
-                              ? "var(--goat2-status-warn, #C27A0E)"
-                              : "var(--goat2-faint, #8F8F8F)",
+                              ? "var(--signal-warning)"
+                              : "var(--fg-faint, var(--goat2-faint))",
                             fontVariantNumeric: "tabular-nums",
                             flexShrink: 0,
                           }}
@@ -452,7 +476,7 @@ export function CodeCellApprovalContext({
                           style={{
                             whiteSpace: "pre-wrap",
                             overflowWrap: "anywhere",
-                            color: "var(--goat2-ink, #0D0D0D)",
+                            color: "var(--fg-primary, var(--goat2-ink))",
                             flex: "1 1 0%",
                             minWidth: 0,
                           }}

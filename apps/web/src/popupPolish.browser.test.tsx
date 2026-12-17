@@ -9,12 +9,24 @@ import { page } from "vitest/browser";
 import { AnchoredPopup } from "./popup/AnchoredPopup.tsx";
 import { RailMorePopover } from "./sidebar/RailMorePopover.tsx";
 import { V1I18n } from "./i18n.tsx";
+import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.tsx";
+import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback.ts";
+import { installV1ContextMenuPortal } from "./contextMenuPortal.ts";
 
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
-  document.documentElement.classList.remove("dark");
-  document.documentElement.removeAttribute("data-high-contrast");
+  dismissContextMenu(false);
+  const root = document.documentElement;
+  root.classList.remove("dark");
+  root.removeAttribute("data-high-contrast");
+  root.removeAttribute("data-appearance-preset");
+  root.removeAttribute("data-liquid-glass");
+  root.removeAttribute("data-glass-solid");
+  root.removeAttribute("data-desktop-glass-opaque");
+  root.removeAttribute("data-platform");
+  root.removeAttribute("data-dark-brightness");
+  root.style.removeProperty("--dark-lift");
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -121,9 +133,20 @@ function OverlaySurfaceFixture() {
       { "data-slot": "toast-viewport" },
       createElement(
         "div",
-        { className: "dropdown-glass rounded-lg shadow-xl shadow-black/25", "data-test-toast": "" },
+        { className: "dropdown-glass rounded-xl shadow-(--shadow-popover)", "data-test-toast": "" },
         createElement("button", { type: "button", "data-slot": "toast-close" }, "×"),
       ),
+    ),
+    createElement(
+      Alert,
+      { "data-test-default-alert": "" } as Record<string, unknown>,
+      createElement(AlertTitle, null, "Workspace note"),
+      createElement(AlertDescription, null, "Opaque tonal surface."),
+    ),
+    createElement(
+      Alert,
+      { surface: "glass", variant: "warning", "data-test-glass-alert": "" } as Record<string, unknown>,
+      createElement(AlertTitle, null, "Provider degraded"),
     ),
     createElement("div", { ref: anchor, style: { position: "fixed", left: 200, top: 200, width: 40, height: 28 } }),
     createElement(AnchoredPopup, {
@@ -143,8 +166,8 @@ function OverlaySurfaceFixture() {
   );
 }
 
-describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", () => {
-  it("eliminates bevel pseudo-shadows and frosted blur across popups, menus, dialogs, tooltips, toasts, and Command Palette in Light Carbon", async () => {
+describe("GOAT 2 Recessed Precision overlays, Liquid Glass isolation & unified menus", () => {
+  it("renders 100% opaque Light overlays (#FFFFFF), zero default backdrop-filter, concentric 12/8 menu geometry, 13px rows, 12px shortcuts, and real Alert tonal surface", async () => {
     await page.viewport(1280, 800);
     document.documentElement.classList.remove("dark");
     mount(createElement(OverlaySurfaceFixture));
@@ -172,19 +195,22 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     const menuStyle = getComputedStyle(menu);
     expect(menuStyle.borderRadius).toBe("12px");
     expect(menuStyle.backdropFilter).toBe("none");
-    expect(menuStyle.backgroundColor).toMatch(/^(?:rgba?\(255,\s*255,\s*255|color\(srgb 1 1 1)/);
+    expect(menuStyle.backgroundColor).toBe("rgb(255, 255, 255)");
 
     const menuInner = menu.querySelector<HTMLElement>(":scope > div")!;
-    expect(getComputedStyle(menuInner).padding).toBe("6px");
+    expect(getComputedStyle(menuInner).padding).toBe("4px");
 
     const menuItem = document.querySelector<HTMLElement>('[data-slot="menu-item"]')!;
-    expect(getComputedStyle(menuItem).borderRadius).toBe("7px");
+    expect(getComputedStyle(menuItem).borderRadius).toBe("8px");
+    expect(getComputedStyle(menuItem).fontSize).toBe("13px");
+    expect(getComputedStyle(menuItem).minHeight).toBe("28px");
 
     const selectItem = document.querySelector<HTMLElement>('[data-slot="select-item"]')!;
-    expect(getComputedStyle(selectItem).borderRadius).toBe("7px");
+    expect(getComputedStyle(selectItem).borderRadius).toBe("8px");
+    expect(getComputedStyle(selectItem).fontSize).toBe("13px");
 
     const commandItem = document.querySelector<HTMLElement>('[data-slot="command-item"]')!;
-    expect(getComputedStyle(commandItem).borderRadius).toBe("7px");
+    expect(getComputedStyle(commandItem).borderRadius).toBe("8px");
 
     const separator = document.querySelector<HTMLElement>('[data-slot="menu-separator"]')!;
     expect(getComputedStyle(separator).height).toBe("1px");
@@ -192,10 +218,12 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     const shortcut = document.querySelector<HTMLElement>('[data-slot="menu-shortcut"]')!;
     expect(getComputedStyle(shortcut).borderTopWidth).toBe("0px");
     expect(getComputedStyle(shortcut).boxShadow).toBe("none");
+    expect(getComputedStyle(shortcut).fontSize).toBe("12px");
 
     const kbd = document.querySelector<HTMLElement>('[data-slot="kbd"]')!;
     expect(getComputedStyle(kbd).borderTopWidth).toBe("0px");
     expect(getComputedStyle(kbd).boxShadow).toBe("none");
+    expect(getComputedStyle(kbd).fontSize).toBe("12px");
 
     const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
     const dialogStyle = getComputedStyle(dialog);
@@ -219,15 +247,29 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     expect(toastStyle.backdropFilter).toBe("none");
     expect(toastStyle.backgroundColor).toBe("rgb(255, 255, 255)");
 
+    const toastClose = document.querySelector<HTMLElement>('[data-slot="toast-close"]')!;
+    expect(getComputedStyle(toastClose).backdropFilter).toBe("none");
+    expect(getComputedStyle(toastClose).backgroundColor).toBe("rgb(255, 255, 255)");
+
     const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-backdrop"]')!;
     expect(getComputedStyle(backdrop).backgroundColor).toBe("rgba(0, 0, 0, 0.24)");
+    expect(getComputedStyle(backdrop).backdropFilter).toBe("none");
+
+    const defaultAlert = document.querySelector<HTMLElement>("[data-test-default-alert]")!;
+    expect(getComputedStyle(defaultAlert).backgroundColor).toBe("rgb(245, 246, 248)");
+
+    const glassAlert = document.querySelector<HTMLElement>("[data-test-glass-alert]")!;
+    expect(getComputedStyle(glassAlert).backdropFilter).toBe("none");
+    expect(getComputedStyle(glassAlert).backgroundColor).toMatch(
+      /^(?:rgb\(\d+,\s*\d+,\s*\d+\)|color\(srgb [\d.]+ [\d.]+ [\d.]+\))$/,
+    );
 
     const modelPanel = document.querySelector<HTMLElement>("[data-model-panel]")!;
     expect(getComputedStyle(modelPanel).backgroundColor).toBe("rgb(255, 255, 255)");
     expect(getComputedStyle(modelPanel).borderRadius).toBe("12px");
   });
 
-  it("renders harmonized OLED Dark elevated carbon surfaces (#202023 / #1B1B1E / #27272B) with zero bevels and crisp RailMorePopover", async () => {
+  it("renders 100% opaque Recessed Precision Dark overlays (#363940) across brightness levels, zero backdrop-filter, and crisp RailMorePopover", async () => {
     await page.viewport(1280, 800);
     document.documentElement.classList.add("dark");
     mount(
@@ -255,42 +297,59 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     await expect.poll(() => document.querySelector("[data-rail-more-popover]")).not.toBeNull();
 
     const menu = document.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
-    expect(getComputedStyle(menu).backgroundColor).toBe("rgb(32, 32, 35)");
+    expect(getComputedStyle(menu).backgroundColor).toBe("rgb(54, 57, 64)");
     expect(getComputedStyle(menu).backdropFilter).toBe("none");
 
     const popover = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
-    expect(getComputedStyle(popover).backgroundColor).toBe("rgb(32, 32, 35)");
+    expect(getComputedStyle(popover).backgroundColor).toBe("rgb(54, 57, 64)");
     expect(getComputedStyle(popover, "::before").boxShadow).toBe("none");
 
     const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
-    expect(getComputedStyle(dialog).backgroundColor).toBe("rgb(27, 27, 30)");
+    expect(getComputedStyle(dialog).backgroundColor).toBe("rgb(54, 57, 64)");
     expect(getComputedStyle(dialog).backdropFilter).toBe("none");
 
     const palette = document.querySelector<HTMLElement>('[data-slot="command-dialog-popup"]')!;
-    expect(getComputedStyle(palette).backgroundColor).toBe("rgb(27, 27, 30)");
+    expect(getComputedStyle(palette).backgroundColor).toBe("rgb(54, 57, 64)");
     expect(getComputedStyle(palette, "::before").boxShadow).toBe("none");
 
     const tooltip = document.querySelector<HTMLElement>('[data-slot="tooltip-popup"]')!;
-    expect(getComputedStyle(tooltip).backgroundColor).toBe("rgb(39, 39, 43)");
+    expect(getComputedStyle(tooltip).backgroundColor).toBe("rgb(54, 57, 64)");
     expect(getComputedStyle(tooltip, "::before").boxShadow).toBe("none");
 
     const toast = document.querySelector<HTMLElement>("[data-test-toast]")!;
-    expect(getComputedStyle(toast).backgroundColor).toBe("rgb(32, 32, 35)");
+    expect(getComputedStyle(toast).backgroundColor).toBe("rgb(54, 57, 64)");
     expect(getComputedStyle(toast).backdropFilter).toBe("none");
 
     const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-backdrop"]')!;
     expect(getComputedStyle(backdrop).backgroundColor).toBe("rgba(0, 0, 0, 0.52)");
+    expect(getComputedStyle(backdrop).backdropFilter).toBe("none");
+
+    const defaultAlert = document.querySelector<HTMLElement>("[data-test-default-alert]")!;
+    expect(getComputedStyle(defaultAlert).backgroundColor).toBe("rgb(16, 17, 20)");
+
+    const glassAlert = document.querySelector<HTMLElement>("[data-test-glass-alert]")!;
+    expect(getComputedStyle(glassAlert).backdropFilter).toBe("none");
+    expect(getComputedStyle(glassAlert).backgroundColor).toMatch(
+      /^(?:rgb\(\d+,\s*\d+,\s*\d+\)|color\(srgb [\d.]+ [\d.]+ [\d.]+\))$/,
+    );
 
     const modelPanel = document.querySelector<HTMLElement>("[data-model-panel]")!;
-    expect(getComputedStyle(modelPanel).backgroundColor).toBe("rgb(32, 32, 35)");
+    expect(getComputedStyle(modelPanel).backgroundColor).toBe("rgb(54, 57, 64)");
 
     const railMore = document.querySelector<HTMLElement>("[data-rail-more-popover]")!;
-    expect(getComputedStyle(railMore).backgroundColor).toBe("rgb(32, 32, 35)");
+    expect(getComputedStyle(railMore).backgroundColor).toBe("rgb(54, 57, 64)");
     expect(getComputedStyle(railMore).borderRadius).toBe("12px");
 
-    // FE-COLOR-RESTRAINT-01: RailMorePopover switch uses monochrome ink, never chromatic blue.
+    // FE-COLOR-RESTRAINT-01: RailMorePopover switch uses monochrome ink (#F1F2F5), never chromatic blue.
     const railSwitch = railMore.querySelector<HTMLElement>('[data-rail-toggle="fleet"]')!;
-    expect(getComputedStyle(railSwitch).backgroundColor).toBe("rgb(241, 242, 244)");
+    expect(getComputedStyle(railSwitch).backgroundColor).toBe("rgb(241, 242, 245)");
+
+    // Dark brightness lift keeps overlays 100% opaque (alpha 255, no rgba() or / alpha channel).
+    document.documentElement.setAttribute("data-dark-brightness", "100");
+    document.documentElement.style.setProperty("--dark-lift", "100%");
+    const liftedBg = getComputedStyle(menu).backgroundColor;
+    expect(liftedBg).toMatch(/^(?:rgb\(\d+,\s*\d+,\s*\d+\)|color\(srgb [\d.]+ [\d.]+ [\d.]+\))$/);
+    expect(liftedBg).not.toBe("rgb(54, 57, 64)");
 
     // FE-TYPO-FLOOR-01: every section header and control inside RailMorePopover is >= 12px.
     for (const el of railMore.querySelectorAll<HTMLElement>("section, button, span, div")) {
@@ -301,7 +360,102 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     }
   });
 
-  it("applies GOAT 2 standalone modal grammar (.goat2-modal-backdrop/.goat2-modal-dialog) and opacity-only backdrop transitions", async () => {
+  it("isolates Liquid Glass translucency & backdrop-filter strictly behind explicit opt-in and blocks it on win32/linux/solid/high-contrast", async () => {
+    await page.viewport(1280, 800);
+    document.documentElement.classList.add("dark");
+    mount(createElement(OverlaySurfaceFixture));
+    await expect.poll(() => document.querySelector('[data-slot="menu-popup"]')).not.toBeNull();
+
+    const menu = document.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
+    const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-backdrop"]')!;
+    const glassAlert = document.querySelector<HTMLElement>("[data-test-glass-alert]")!;
+
+    // Default: zero blur, 100% opaque.
+    expect(getComputedStyle(menu).backdropFilter).toBe("none");
+    expect(getComputedStyle(backdrop).backdropFilter).toBe("none");
+    expect(getComputedStyle(glassAlert).backdropFilter).toBe("none");
+
+    // Simulated opt-in via data-appearance-preset="liquid-glass".
+    document.documentElement.setAttribute("data-appearance-preset", "liquid-glass");
+    expect(getComputedStyle(menu).backdropFilter).toContain("blur(");
+    expect(getComputedStyle(backdrop).backdropFilter).toContain("blur(");
+    expect(getComputedStyle(glassAlert).backdropFilter).toContain("blur(");
+
+    // Blocked on win32, linux, solid guard, and high-contrast.
+    for (const [attr, val] of [
+      ["data-platform", "win32"],
+      ["data-platform", "linux"],
+      ["data-glass-solid", ""],
+      ["data-desktop-glass-opaque", ""],
+      ["data-high-contrast", "true"],
+    ] as const) {
+      document.documentElement.setAttribute(attr, val);
+      expect(getComputedStyle(menu).backdropFilter, `${attr}=${val}`).toBe("none");
+      expect(getComputedStyle(backdrop).backdropFilter, `${attr}=${val}`).toBe("none");
+      expect(getComputedStyle(glassAlert).backdropFilter, `${attr}=${val}`).toBe("none");
+      document.documentElement.removeAttribute(attr);
+    }
+
+    // Simulated opt-in via data-liquid-glass="true" (and off when "false").
+    document.documentElement.removeAttribute("data-appearance-preset");
+    document.documentElement.setAttribute("data-liquid-glass", "true");
+    expect(getComputedStyle(menu).backdropFilter).toContain("blur(");
+    document.documentElement.setAttribute("data-liquid-glass", "false");
+    expect(getComputedStyle(menu).backdropFilter).toBe("none");
+  });
+
+  it("renders contextMenuFallback with unified menu-popup/menu-item slots, zero inline ad-hoc CSS, and exact Light/Dark Recessed Precision tokens", async () => {
+    await page.viewport(1280, 800);
+    installV1ContextMenuPortal();
+    document.documentElement.classList.remove("dark");
+
+    void showContextMenuFallback(
+      [
+        { id: "pin", label: "Pin thread", icon: "pin", detail: "⌘P" },
+        {
+          id: "move",
+          label: "Move",
+          icon: "folder-tree",
+          separatorBefore: true,
+          children: [{ id: "move-under-thread", label: "Move under thread…", icon: "git-branch" }],
+        },
+        { id: "delete", label: "Delete", icon: "trash", destructive: true, separatorBefore: true },
+      ],
+      { x: 120, y: 120 },
+    );
+
+    await expect.poll(() => document.querySelector('[data-context-menu="true"]')).not.toBeNull();
+    const menu = document.querySelector<HTMLElement>('[data-context-menu="true"]')!;
+    expect(menu.dataset.slot).toBe("menu-popup");
+    expect(menu.style.borderRadius).toBe("");
+    expect(menu.style.background).toBe("");
+
+    const menuStyle = getComputedStyle(menu);
+    expect(menuStyle.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(menuStyle.backdropFilter).toBe("none");
+    expect(menuStyle.borderRadius).toBe("12px");
+
+    const inner = menu.querySelector<HTMLElement>('[data-slot="menu-content"]')!;
+    expect(getComputedStyle(inner).padding).toBe("4px");
+
+    const pinBtn = menu.querySelector<HTMLButtonElement>('[data-slot="menu-item"]')!;
+    expect(pinBtn.style.background).toBe("");
+    expect(pinBtn.style.fontSize).toBe("");
+    const pinStyle = getComputedStyle(pinBtn);
+    expect(pinStyle.borderRadius).toBe("8px");
+    expect(pinStyle.fontSize).toBe("13px");
+    expect(pinBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(28);
+    expect(pinBtn.getBoundingClientRect().height).toBeLessThanOrEqual(30);
+
+    const shortcut = menu.querySelector<HTMLElement>('[data-slot="menu-shortcut"]')!;
+    expect(getComputedStyle(shortcut).fontSize).toBe("12px");
+    expect(getComputedStyle(shortcut).borderTopWidth).toBe("0px");
+
+    document.documentElement.classList.add("dark");
+    expect(getComputedStyle(menu).backgroundColor).toBe("rgb(54, 57, 64)");
+  });
+
+  it("applies GOAT 2 standalone modal grammar (.goat2-modal-backdrop/.goat2-modal-dialog) with opaque defaults", async () => {
     await page.viewport(1280, 800);
     document.documentElement.classList.remove("dark");
     mount(
@@ -324,6 +478,7 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     const standaloneDialog = document.querySelector<HTMLElement>("[data-test-standalone-dialog]")!;
     const title = standaloneDialog.querySelector<HTMLElement>(".goat2-modal-title")!;
     expect(getComputedStyle(standaloneBackdrop).backgroundColor).toBe("rgba(0, 0, 0, 0.24)");
+    expect(getComputedStyle(standaloneBackdrop).backdropFilter).toBe("none");
     expect(getComputedStyle(standaloneDialog).backgroundColor).toBe("rgb(255, 255, 255)");
     expect(getComputedStyle(standaloneDialog).borderRadius).toBe("14px");
     expect(getComputedStyle(title).fontSize).toBe("16px");
@@ -331,6 +486,6 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
 
     document.documentElement.classList.add("dark");
     expect(getComputedStyle(standaloneBackdrop).backgroundColor).toBe("rgba(0, 0, 0, 0.52)");
-    expect(getComputedStyle(standaloneDialog).backgroundColor).toBe("rgb(27, 27, 30)");
+    expect(getComputedStyle(standaloneDialog).backgroundColor).toBe("rgb(54, 57, 64)");
   });
 });

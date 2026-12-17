@@ -92,4 +92,59 @@ describe("the sidebar menu of a thread on another machine", () => {
     const settings = await pick(local, "project-settings");
     expect(settings.onOpenProjectSettings.mock.calls).toEqual([["app"]]);
   });
+
+  it("merges section and parent actions into one Move▸ submenu and dispatches clear_session via hostClient", async () => {
+    const command = vi.fn().mockResolvedValue({ ok: true });
+    let shown: ReadonlyArray<ContextMenuItem<string>> = [];
+    let chosen: Promise<string | null> = Promise.resolve(null);
+    menu.mockImplementation(((items: ReadonlyArray<ContextMenuItem<string>>) => {
+      shown = items;
+      chosen = Promise.resolve("clear-session");
+      return chosen;
+    }) as never);
+    const noop = () => {};
+    const nested = card({ organizedParentThreadId: "parent_1" } as Record<string, unknown>);
+    openSidebarThreadMenu({
+      card: nested,
+      position: { x: 0, y: 0 },
+      projectGroups: [],
+      scopeKeys: [],
+      setScopeKeys: noop,
+      hostClient: { command, getSnapshot: () => ({ connection: "open" }), remoteThreadCommands: () => true, remoteSideChatFork: () => true } as never,
+      forkingRef: { current: false },
+      onOpenThread: noop,
+      pinOrderKey: () => null,
+      onPin: noop,
+      onUnpin: noop,
+      onSettle: noop,
+      onUnsettle: noop,
+      onSnooze: noop,
+      onUnsnooze: noop,
+      onSetAutoSettle: noop,
+      onRenameStart: noop,
+      onRegenerateTitle: noop,
+      onDelete: noop,
+      onArchive: noop,
+      onError: noop,
+      onOpenProjectSettings: noop,
+      onNewTopSection: noop,
+      threadParent: { choose: noop, top: noop },
+    });
+    await chosen;
+    await Promise.resolve();
+
+    expect(shown.length).toBeLessThanOrEqual(11);
+    const move = shown.find((entry) => entry.id === "move");
+    expect(move).toBeDefined();
+    expect(move?.children?.map((entry) => entry.id)).toEqual([
+      "top-menu",
+      "move-under-thread",
+      "move-to-top-level",
+    ]);
+    expect(command).toHaveBeenCalledWith({
+      type: "clear_session",
+      threadId: "thr_1",
+      reason: "user_clear",
+    });
+  });
 });

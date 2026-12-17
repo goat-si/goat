@@ -21,6 +21,11 @@ export interface AppWindowLifecycleDeps {
   readonly onZoom: (direction: MainWindowZoomDirection) => void;
   /** Centre the traffic lights when the app page loads (a popout; the main window does it in its own load handler). */
   readonly syncButtonsOnLoad: boolean;
+  /**
+   * Returns false while a window has active translucent native vibrancy so did-change-theme-color
+   * does not repaint an opaque backing over the vibrancy layer. Defaults to syncing.
+   */
+  readonly shouldSyncBackgroundColor?: () => boolean;
 }
 
 export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppWindowLifecycleDeps): void {
@@ -40,15 +45,17 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
   contents.on("did-change-theme-color", (_event, raw) => {
     if (win.isDestroyed() || !deps.isAppUrl(contents.getURL())) return;
     // Sync the native backing backgroundColor across OSes without double-calling setTitleBarOverlay;
-    // Windows/Linux WCO overlay polarity, height (40px), and transparency are synced and deduplicated below.
-    syncWindowSurfaceAppearance(
-      {
-        isDestroyed: () => win.isDestroyed(),
-        setBackgroundColor: (color) => win.setBackgroundColor?.(color),
-      },
-      raw,
-      deps.platform,
-    );
+    // skip when native translucent vibrancy is active so opaque fills never paint over vibrancy.
+    if (deps.shouldSyncBackgroundColor?.() !== false) {
+      syncWindowSurfaceAppearance(
+        {
+          isDestroyed: () => win.isDestroyed(),
+          setBackgroundColor: (color) => win.setBackgroundColor?.(color),
+        },
+        raw,
+        deps.platform,
+      );
+    }
     if (deps.platform === "darwin") return;
     const dark = isDarkWindowBackground(raw);
     if (dark === null || dark === lastOverlayDark) return;

@@ -31,6 +31,8 @@ import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { loadPenNative } from "../native/lazyNativeModules";
+import { isPenGoBlocked, penNativeRequested, reportPenGoBlocked } from "../native/penGoGuard";
+import { loadPenShell, type PenShell } from "./penShell";
 import { appAtomRegistry } from "../state/atom-registry";
 import {
   FOREGROUND_WAKE_WATCH_INTERVAL_MS,
@@ -146,10 +148,10 @@ export function penSocketOpenOptions(
 export function subscribePenBackgroundQuiesce(listener: () => void): () => void {
   let active = true;
   let subscription: { remove(): void } | null = null;
-  void loadPenNative()
-    .then((Pen) => {
-      if (!active || typeof Pen.addBackgroundQuiesceListener !== "function") return;
-      subscription = Pen.addBackgroundQuiesceListener(() => listener());
+  void loadPenShell()
+    .then((shell) => {
+      if (!active) return;
+      subscription = shell.addBackgroundQuiesceListener(() => listener());
     })
     .catch(() => undefined);
   return () => {
@@ -179,16 +181,15 @@ function subscribeLanCandidate(nodeId: string, listener: () => void): () => void
   lanCandidateSubscriberCount += 1;
   if (lanCandidateSubscriberCount === 1) {
     const generation = ++lanCandidateGeneration;
-    void loadPenNative()
-      .then((Pen) => {
+    void loadPenShell()
+      .then((shell) => {
         if (
           lanCandidateSubscriberCount === 0 ||
-          generation !== lanCandidateGeneration ||
-          typeof Pen.addLanCandidateListener !== "function"
+          generation !== lanCandidateGeneration
         ) {
           return;
         }
-        lanCandidateNativeSubscription = Pen.addLanCandidateListener((event) => {
+        lanCandidateNativeSubscription = shell.addLanCandidateListener((event) => {
           const targets = lanCandidateSubscribers.get(event.nodeId);
           if (targets === undefined) return;
           for (const notify of [...targets]) notify();
@@ -262,7 +263,14 @@ function sameEvent(lastAtMs: number | null, nowMs: number, windowMs: number): bo
 function notifyResumeListeners(nowMs: number): void {
   if (sameEvent(lastResumeNotifyAtMs, nowMs, RESUME_NOTIFY_COALESCE_MS)) return;
   lastResumeNotifyAtMs = nowMs;
+  reportGoBlocked();
   for (const listener of [...resumeListeners]) listener();
+}
+
+/** The Go-blocked diagnostic build logs what it refused and what the native side ran on Go (penGoGuard.ts). */
+function reportGoBlocked(): void {
+  if (!isPenGoBlocked()) return;
+  void loadPenShell().then((shell) => reportPenGoBlocked(shell.goNativeEntries()), () => reportPenGoBlocked(null));
 }
 
 function notifySleepWakeListeners(nowMs: number): void {
@@ -457,13 +465,17 @@ async function runAccountRoomSync(initialState: MobileAccountRoomNetworkState): 
     while (current !== null) {
       if (current !== lastDeliveredAccountRoomState) {
         lastDeliveredAccountRoomState = current;
-        try {
-          const Pen = await loadPenNative();
-          if (typeof Pen.updateActiveAccountRoomsNetworkState === "function") {
-            await Pen.updateActiveAccountRoomsNetworkState(current);
+        // Account rooms live in the GoatPen module's JS (activeAccountRooms): none exists until something loaded it,
+        // so a launch that never asked for Go has no room to tell and loads nothing.
+        if (penNativeRequested()) {
+          try {
+            const Pen = await loadPenNative();
+            if (typeof Pen.updateActiveAccountRoomsNetworkState === "function") {
+              await Pen.updateActiveAccountRoomsNetworkState(current);
+            }
+          } catch {
+            // Best-effort native room sync.
           }
-        } catch {
-          // Best-effort native room sync.
         }
       }
       if (pendingAccountRoomOffline) {
@@ -509,12 +521,17 @@ function nativeCall<T>(call: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-async function forgetAllRelayWinners(
-  pen: Awaited<ReturnType<typeof loadPenNative>> | ReturnType<typeof loadPenNative>,
-): Promise<void> {
+/**
+ * After a network change every node's direct candidates get their head start again, in each transport that keeps relay
+ * winners: the Rust store and transport, and Go only when this process made a Go dial (the shell tracks it natively, so
+ * a JS reload keeps it), since Go holds winners and MagicDNS answers only from its own dials.
+ */
+async function forgetAllRelayWinners(shell: Promise<PenShell>): Promise<void> {
   const hints = rustPenDirectHints();
   await Promise.all([
-    nativeCall(async () => (await pen).forgetRelayWinners(), undefined),
+    nativeCall(async () => {
+      if ((await shell).goTransportUsed()) await (await loadPenNative()).forgetRelayWinners();
+    }, undefined),
     hints && nativeCall(() => hints.directHintsNetworkChanged(), undefined),
   ]);
   if (!hints && penTransportLaunch().effectiveBackend === "rust") {
@@ -532,7 +549,7 @@ function forgetAllRelayWinnersBounded(maxWaitMs: number = FORGET_RELAY_WINNERS_W
   const bound = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, maxWaitMs);
   });
-  const work = forgetAllRelayWinners(loadPenNative());
+  const work = forgetAllRelayWinners(loadPenShell());
   return Promise.race([work, bound]).finally(() => clearTimeout(timer));
 }
 
@@ -549,6 +566,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       const tracker = createNetworkPathChangeTracker<Network.NetworkStateType>();
       let reRace: MobileDirectReRace | null = null;
       const networkChanged = (info: { readonly transportChanged: boolean } = { transportChanged: true }) => {
+        reportGoBlocked();
         resetPenSocketBackoffOnNetworkChange();
         if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
           mobileSocketGovernor.onNetworkPathChanged();
@@ -597,15 +615,15 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       };
       // Part 8 TS-4: VPN and Tailscale changes (which leave expo-network's type as it was) re-race direct against relay,
       // debounced, one at a time and within a budget (directReRace.ts); a clean type change runs it at once above.
-      void loadPenNative()
-        .then((Pen) => {
+      void loadPenShell()
+        .then((shell) => {
           if (!active) return;
           reRace = startMobileDirectReRace({
             pen: {
-              addNetworkPathListener: (listener) => Pen.addNetworkPathListener(listener),
-              networkPathSummary: () => nativeCall(() => Pen.networkPathSummary(), null),
-              localTailnet: () => nativeCall(() => Pen.localTailnet(), null),
-              forgetRelayWinners: () => forgetAllRelayWinners(Pen),
+              addNetworkPathListener: (listener) => shell.addNetworkPathListener(listener),
+              networkPathSummary: () => nativeCall(() => shell.networkPathSummary(), null),
+              localTailnet: () => nativeCall(() => shell.localTailnet(), null),
+              forgetRelayWinners: () => forgetAllRelayWinners(Promise.resolve(shell)),
             },
             network: {
               current: () => Network.getNetworkStateAsync().then((state) => ({ type: String(state.type), isConnected: state.isConnected })),

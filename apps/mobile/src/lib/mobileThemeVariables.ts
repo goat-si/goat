@@ -25,15 +25,6 @@ export function getMobileThemeRuntimeVariables(
     variables[usesDefaultPalette && appearance === "light" ? "--color-row-hover" : "--color-drawer"],
     1,
   );
-  if (platform === "ios" && usesDefaultPalette && appearance === "light") {
-    return {
-      ...variables,
-      "--color-header": frame,
-      "--color-header-foreground": variables["--color-drawer-foreground"],
-      "--color-drawer": frame,
-      "--color-drawer-foreground-muted": variables["--color-foreground-muted"],
-    };
-  }
   if (platform !== "android") return variables;
 
   return {

@@ -250,7 +250,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
               type="button"
               data-visual-dehydrated="true"
               onClick={() => lru.touch(lruId)}
-              className="flex size-full flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-border bg-muted/30 px-4 text-center text-xs text-muted-foreground hover:bg-muted/50"
+              className="flex size-full flex-col items-center justify-center gap-1 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--muted)) px-4 text-center text-xs text-muted-foreground hover:bg-(--surface-row-hover,var(--muted))"
             >
               <span className="font-medium text-foreground">{title}</span>
               <span>{t("chat.visualRestore")}</span>
@@ -267,7 +267,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
         <div
           role="status"
           data-visual-error-banner="true"
-          className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius)] border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+          className="mt-1.5 flex items-center justify-between gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--card)) px-2.5 py-1.5 text-xs text-foreground"
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />

@@ -1290,7 +1290,7 @@ function TerminalSidebarGroup({
       {showHeader && (
         <button
           type="button"
-          className={`flex h-[22px] w-full cursor-pointer items-center gap-1 rounded px-1.5 text-2xs ${
+          className={`flex h-6 w-full cursor-pointer items-center gap-1 rounded px-1.5 text-[max(12px,0.75rem)] ${
             isGroupActive
               ? "bg-accent/50 text-foreground"
               : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
@@ -1299,7 +1299,7 @@ function TerminalSidebarGroup({
         >
           <GroupIcon className="size-3 shrink-0" />
           <span className="min-w-0 flex-1 truncate text-left">{groupLabel}</span>
-          <span className="text-muted-foreground/70 text-3xs tabular-nums">{terminalCount}</span>
+          <span className="text-muted-foreground/70 text-[max(12px,0.75rem)] tabular-nums">{terminalCount}</span>
         </button>
       )}
 
@@ -1314,7 +1314,7 @@ function TerminalSidebarGroup({
             <div
               key={terminalId}
               className={cn(
-                "group/tab flex h-6 w-full items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
+                "group/tab flex h-6 w-full items-center gap-0.5 rounded-md pr-2 pl-1.5 text-[max(12px,0.75rem)]",
                 isActive
                   ? "bg-accent text-foreground"
                   : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -1701,13 +1701,13 @@ export default function ThreadTerminalDrawer({
         data-glass-pane="terminal"
         data-terminal-owner={isPanel ? "right-panel" : "drawer"}
         className={cn(
-          "relative flex min-w-0 flex-col overflow-hidden bg-background",
-          isPanel ? "h-full flex-1" : "z-drawer shrink-0 border-t border-border/80",
+          "relative flex min-w-0 flex-col overflow-hidden bg-[var(--surface-code-well)]",
+          isPanel ? "h-full flex-1" : "z-drawer shrink-0 border-t border-[var(--border-subtle)]",
         )}
         style={isPanel ? undefined : { height: `var(${DRAG_HEIGHT_PROPERTY}, ${drawerHeight}px)` }}
       >
         {resizeHandle}
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-sm text-muted-foreground">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-[max(12px,0.875rem)] text-muted-foreground">
           <p>No terminal sessions for this thread yet.</p>
           <Button
             size="xs"
@@ -1730,8 +1730,8 @@ export default function ThreadTerminalDrawer({
       data-glass-pane="terminal"
       data-terminal-owner={isPanel ? "right-panel" : "drawer"}
       className={cn(
-        "relative flex min-w-0 flex-col overflow-hidden bg-background",
-        isPanel ? "h-full flex-1" : "z-drawer shrink-0 border-t border-border/80",
+        "relative flex min-w-0 flex-col overflow-hidden bg-[var(--surface-code-well)]",
+        isPanel ? "h-full flex-1" : "z-drawer shrink-0 border-t border-[var(--border-subtle)]",
       )}
       style={isPanel ? undefined : { height: `var(${DRAG_HEIGHT_PROPERTY}, ${drawerHeight}px)` }}
     >
@@ -1825,8 +1825,8 @@ export default function ThreadTerminalDrawer({
           </div>
 
           {hasTerminalSidebar && (
-            <aside className="flex w-44 min-w-44 flex-col border border-border/70 bg-muted/10">
-              <div className="box-content flex h-6 items-stretch justify-end border-b border-border/70">
+            <aside className="flex w-44 min-w-44 flex-col border border-[var(--border-subtle)] bg-[var(--surface-code-well)]">
+              <div className="box-content flex h-6 items-stretch justify-end border-b border-[var(--border-subtle)]">
                 {/* Sits above the taller touch resize handle so its buttons keep their taps. */}
                 <div className="inline-flex h-full items-stretch any-pointer-coarse:relative any-pointer-coarse:z-30">
                   <TerminalActionButton

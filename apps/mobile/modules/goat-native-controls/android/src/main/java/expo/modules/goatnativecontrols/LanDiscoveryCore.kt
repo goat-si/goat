@@ -1,4 +1,4 @@
-package expo.modules.goatpen
+package expo.modules.goatnativecontrols
 
 /**
  * LAN discovery's state and timing, free of Android types so it runs in plain JVM tests (PenLanDiscovery is the

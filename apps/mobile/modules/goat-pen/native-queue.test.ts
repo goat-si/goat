@@ -197,16 +197,26 @@ describe("native foreground relay startup", () => {
   it("installs a lazy owner before Go uses hints and leaves file opening to first use", () => {
     const swift = read("./ios/GoatPenModule.swift");
     const kotlin = read(android + "GoatPenModule.kt");
-    expect(swift).toMatch(/OnCreate \{\s*GoatPenDirectHints\.install\(\)/);
-    expect(kotlin).toMatch(/lifecycleExecutor\.execute [^]*?installDirectAddrOwner\(\)/);
+    // Expo creates GoatPen on every launch: module creation makes no Go call (mobile Pen L1-E). The owner is installed
+    // right before the first Go hint use: each dial's node and the forget/clear exports.
+    for (const source of [swift, kotlin]) {
+      // Code only: the comments there explain where the install moved.
+      const create = /OnCreate \{([^]*?)\n {4}\}/.exec(source)![1]!.replace(/\/\/.*$/gm, "");
+      expect(create).not.toMatch(/Penbridge|GoatPenDirectHints|installDirectAddrOwner|ensureDirectAddrOwner/);
+    }
+    expect(swift).toMatch(/private func node\([^]*?ensureDirectAddrOwner\(\)[^]*?PenbridgeNodeWithDirectHints/);
+    expect(swift).toMatch(/private func ensureDirectAddrOwner\(\) \{\s*GoatPenDirectHints\.installOnce\(\)/);
     expect(kotlin).toMatch(/fun target\([^]*?installDirectAddrOwner\(\)[^]*?Penbridge\.nodeWithDirectHints/);
+    expect(kotlin).toMatch(/private fun installDirectAddrOwner\(\) \{\s*val context = checkNotNull\(appContext\.reactContext\)/);
     for (const name of ["forgetDirectAddrs", "clearDirectAddrs", "forgetDirectAddrsStoredBefore"]) {
       expect(asyncFunctions(kotlin).get(name)).toContain("installDirectAddrOwner()");
+      expect(asyncFunctions(swift).get(name)).toContain("self.ensureDirectAddrOwner()");
     }
     for (const adapter of [read("./ios/GoatPenDirectHints.swift"), read(android + "GoatPenDirectHints.kt")]) {
       expect(adapter).toMatch(/[sS]etDirectAddrOwner/);
       expect(adapter).toContain("resolveForGo()");
       expect(adapter).not.toMatch(/[sS]etDirectAddrCacheFile/);
+      expect(adapter).toContain("installOnce");
     }
   });
 
@@ -220,5 +230,15 @@ describe("native foreground relay startup", () => {
       expect(module).toMatch(/Function\("peekAllowedRelays"\)[^\n]*peekPenRelays\(\)/);
       expect(asyncFunctions(module).get("allowedRelays")).toContain("penRelayStartup.read()");
     }
+  });
+
+  it("preloads Go's list at launch only in a build without the Rust library (mobile Pen L1-E)", () => {
+    expect(subscriber).toMatch(/private func schedule\(\) \{\s*guard PenRelayStartup\.shouldPreloadGoRelays\(Bundle\.main\.infoDictionary\) else \{ return \}/);
+    expect(read("./ios/PenRelayStartup.swift")).toContain('info?["GoatPenRsLinked"] as? Bool');
+    expect(activity).toMatch(/thread\([^]*?if \(!shouldPreloadGoRelays\(linkedMetaData\(app\)\)\) return@thread[^]*?work\(\)/);
+    expect(activity).toContain('RS_LINKED_META_DATA = "si.goat.pen.rs_linked"');
+    const plugin = read("../../plugins/withGoatPenRs.cjs");
+    expect(plugin).toContain('INFO_PLIST_LINKED_KEY = "GoatPenRsLinked"');
+    expect(plugin).toContain('MANIFEST_LINKED_KEY = "si.goat.pen.rs_linked"');
   });
 });

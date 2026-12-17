@@ -391,6 +391,27 @@ describe("goatBotFaceSpoken", () => {
     expect(goatBotFaceSpoken("waiting", 2)).toBe("2 waiting for you");
     expect(goatBotFaceSpoken("waiting", 0)).toBe("Waiting for you");
     expect(goatBotFaceSpoken("reading", 0)).toBe("Reading");
+    expect(goatBotFaceSpoken("connecting", 0)).toBe("Connecting");
     expect(goatBotFaceSpoken("idle", 0)).toBeNull();
+  });
+});
+
+describe("connecting state and key invalidation", () => {
+  it("shows connecting when connecting is true and no active work/waiting/failed preempts it", () => {
+    expect(goatBotFace(input({ connecting: true }), T0).state).toBe("connecting");
+    expect(goatBotFace(input({ connecting: true, waitingCount: 1 }), T0).state).toBe("waiting");
+    expect(
+      goatBotFace(
+        input({
+          connecting: true,
+          tasks: { waiting: 0, active: 1, ended: null, activeSince: T0 },
+        }),
+        T0,
+      ).state,
+    ).toBe("working");
+    const initial = advanceGoatBotFace(null, input({ connecting: false }), T0);
+    const next = advanceGoatBotFace(initial, input({ connecting: true }), T0 + FACE_HOLD_MS);
+    expect(next.hold.shown).toBe("connecting");
+    expect(next.key).not.toBe(initial.key);
   });
 });

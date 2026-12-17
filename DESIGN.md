@@ -75,7 +75,7 @@ Surface role?
 
 ### 2.1 Surface, Border & Elevation Tokens
 
-> **Canon vs. Shipped Baseline (`origin/goat2` `ec9365eff2d`):** This table locks the **Recessed Precision** Phase 01 canonical palette (reported 552/552 WCAG AA in the Roadmap v6 contrast audit, with core palette/surface/overlay pairs independently verified in Phase 01; Phase 02 migrates `packages/shared/src/themePalettes.ts` and `apps/web/src/app.css` from the pre-Phase-02 baseline `#F5F5F5/#F8F8F9/#FFFFFF` Light and `#0E1117/#11151C/#171B22` + `#1F252F`/`#272D38` Dark). All other sections of this document reference semantic token names from this table rather than duplicating hex literals.
+> **Canon vs. Shipped Baseline (`origin/goat2` `ec9365eff2d`):** This table locks the **Recessed Precision** Phase 01 canonical palette (reported 552/552 WCAG AA in the Roadmap v6 contrast audit, with core palette/surface/overlay pairs independently verified in Phase 01; Phase 02 migrates web/desktop palettes via `apps/web/src/lib/themePaletteColors.ts` and `apps/web/src/{app.css,index.css,lift-entry.css}` + `apps/web/index.html` + `apps/desktop/src/window/DesktopWindowAppearance.ts`, while keeping `@goat2/client/theme-palettes` untouched for `apps/mobile` until Phase 15). All other sections of this document reference semantic token names from this table rather than duplicating hex literals.
 
 | Semantic Token | Layer / Role | Stock Light (Recessed Precision) | Stock Dark (Recessed Precision) |
 |---|---|---|---|
@@ -92,7 +92,7 @@ Surface role?
 | `--surface-popover` (`surfaceOverlay`) | L3 100% opaque Menu / Popover / Dialog (Liquid Glass opt-in only) | `#FFFFFF` | `#363940` |
 | `--well-rim` | L1 Docked left-rounded `14px` well `1px` left hairline rim | `rgb(21 23 27 / 0.06)` | `rgb(255 255 255 / 0.065)` |
 | `--well-rim-top` | L1 Directional top highlight rim on docked well/sidebar | `rgb(21 23 27 / 0.07)` | `rgb(255 255 255 / 0.09)` |
-| `--border-subtle` | `1px` hairline divider (`0.5px` at `@media (resolution >= 1.5x)`) | `rgb(21 23 27 / 0.10)` (`0.11` @ 1.5x+) | `rgb(255 255 255 / 0.11)` |
+| `--border-subtle` | `1px` hairline divider (`--hairline-width: 0.5px` declared in Phase 02, wired in Phase 03+ at `@media (resolution >= 1.5x)`) | `rgb(21 23 27 / 0.10)` (`0.11` @ 1.5x+) | `rgb(255 255 255 / 0.11)` |
 | `--border-bevel-outer` | L2 Segmented track rim | `rgb(21 23 27 / 0.10)` | `rgb(255 255 255 / 0.11)` |
 | `--border-bevel-inner` | L2 Composer / bubble / keycap uniform 4-side rim | `rgb(21 23 27 / 0.09)` | `rgb(255 255 255 / 0.10)` |
 | `--border-strong` | Resize rail active indicator & strong rim | `rgb(21 23 27 / 0.18)` | `rgb(255 255 255 / 0.18)` |
@@ -320,7 +320,7 @@ Memory runs inside the unified `Memory & Storage` Settings surface (avoiding dup
 
 ### 8.1 Typography Scale (`14px` Desktop Base Target, `12px` Hard Floor, `FE-TYPO-FLOOR-01`, `INV-07`)
 
-> **Canon vs. Shipped Baseline (`origin/goat2` `ec9365eff2d`):** Phase 01 locks desktop UI base `14px` (chrome/menu `13px`, chat prose `15px`, hard floor `12px`, Korean bold `>= 600`; mobile composer input keeps `max(16px, 1em)` to prevent iOS auto-zoom). Currently shipped `packages/contracts/src/settingsFontSizes.ts:9,19,27` still defaults `DEFAULT_INTERFACE_FONT_SIZE = 16` (`MIN_CODE_FONT_SIZE = 10`, `MIN_TERMINAL_FONT_SIZE = 8`); Phase 02 migrates the contract defaults and font stack.
+> **Canon vs. Shipped Baseline (`origin/goat2` `ec9365eff2d`):** Phase 01 locks desktop UI base `14px` (chrome/menu `13px`, chat prose `15px`, hard floor `12px`, Korean bold `>= 600`; mobile composer input keeps `max(16px, 1em)` to prevent iOS auto-zoom). Phase 02 ships the Korean sans font stack (`"Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic"`) while intentionally keeping `packages/contracts/src/settingsFontSizes.ts:9` at `DEFAULT_INTERFACE_FONT_SIZE = 16` (`MIN_CODE_FONT_SIZE = 10`, `MIN_TERMINAL_FONT_SIZE = 8`) until Phases 16–17 eliminate sub-`12px` `rem`-scaled utilities (`text-xs` = `0.75rem`, `text-work-log` = `0.78125rem`) so `INV-07` (`>= 12px` floor) is never regressed by shrinking the root `rem`.
 
 - **Fonts:** UI `--font-sans`: `-apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", system-ui, sans-serif`; Code `--font-mono`: `ui-monospace, "SF Mono", "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace`.
 - **Hard Floor & Weights:** Never render text below **`12px`** anywhere on Desktop or Mobile (`FE-TYPO-FLOOR-01`, `INV-07`). Restrict weights to `400`, `500`, and `600` (no `700`/`800`), and use **`>= 600`** for Korean bold/emphasis (Windows Malgun Gothic collapses `500` to `400`). Use `letter-spacing: 0` on Korean body copy and `font-variant-numeric: tabular-nums` on counts, timers, quotas, and diff line numbers.
