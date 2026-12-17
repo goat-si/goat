@@ -76,9 +76,11 @@ import {
 import { AppState, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { runWithFinally } from "../../lib/asyncFinally";
+import { useHardwareBack } from "../../lib/backHandler";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenScrollView, ScreenScrollViewBottomInset } from "../../components/ui/ScreenScrollView";
+import { SheetHeader } from "../../components/ui/SheetHeader";
 import { memoryEnvironment as memory } from "../../state/memory";
 import { useProjects } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -109,6 +111,12 @@ import {
   MemoryConfirmation,
 } from "./memoryScreenParts";
 import { MemoryEditor, MemoryEditRecovery } from "./MemoryEditor";
+import {
+  MemorySubHeaderContext,
+  useMemorySubHeader,
+  type MemorySubHeader,
+  type MemorySubHeaderRegistry,
+} from "./memorySubHeaderContext";
 import { MemoryV2Screen } from "./MemoryV2Screen";
 import { claimMemoryUndo, clearQueuedMemoryUndo, memoryUndoSnapshot, releaseMemoryUndo, subscribeMemoryUndo } from "./memoryUndoQueue";
 import { memorySaveMessage } from "@goat2/client-runtime/state/memory";
@@ -139,6 +147,24 @@ export function SettingsMemoryRouteScreen({
 }: StaticScreenProps<MemoryScreenParams | undefined>) {
   const gt = useSafeGT();
   const params = route.params;
+  const [subHeaders, setSubHeaders] = useState<ReadonlyArray<{ readonly id: symbol; readonly entry: MemorySubHeader }>>([]);
+  const subHeaderRegistry = useMemo<MemorySubHeaderRegistry>(
+    () => ({
+      push: (id, entry) => {
+        setSubHeaders((prev) => [...prev.filter((item) => item.id !== id), { id, entry }]);
+      },
+      update: (id, entry) => {
+        setSubHeaders((prev) =>
+          prev.map((item) => (item.id === id ? { id, entry } : item)),
+        );
+      },
+      pop: (id) => {
+        setSubHeaders((prev) => prev.filter((item) => item.id !== id));
+      },
+    }),
+    [],
+  );
+  const activeSubHeader = subHeaders.at(-1)?.entry ?? null;
   if (!validateMemoryDestination(params))
     return (
       <SettingsScreen title={gt("Memory")}>
@@ -146,16 +172,23 @@ export function SettingsMemoryRouteScreen({
       </SettingsScreen>
     );
   return (
-    <SettingsScreen title={gt("Memory")}>
-      {params?.environmentId ? (
-        <MemoryEnvironment
-          key={JSON.stringify(params)}
-          params={params as MemoryScreenParams & { environmentId: EnvironmentId }}
-        />
-      ) : (
-        <MemoryChooser />
-      )}
-    </SettingsScreen>
+    <MemorySubHeaderContext.Provider value={subHeaderRegistry}>
+      <SettingsScreen
+        subViewHost
+        title={activeSubHeader?.title ?? gt("Memory")}
+        onBack={activeSubHeader?.onBack}
+        backAccessibilityLabel={activeSubHeader?.backLabel}
+      >
+        {params?.environmentId ? (
+          <MemoryEnvironment
+            key={JSON.stringify(params)}
+            params={params as MemoryScreenParams & { environmentId: EnvironmentId }}
+          />
+        ) : (
+          <MemoryChooser />
+        )}
+      </SettingsScreen>
+    </MemorySubHeaderContext.Provider>
   );
 }
 function MemoryChooser() {
@@ -706,7 +739,7 @@ function MemoryBrowser({
         }}
       >
         <SettingsRow
-          icon="brain"
+          icon="book"
           label={gt("Memory scope")}
           value={
             selection === "thread"
@@ -1313,6 +1346,20 @@ function MemoryDetails({
       },
     );
   }
+  const editing = Boolean(session.start && memoryEnabled);
+  const hasNativeHeader = useMemorySubHeader(
+    editing
+      ? null
+      : {
+          title: gt("Memory details"),
+          backLabel: gt("Close details"),
+          onBack: onClose,
+        },
+  );
+  useHardwareBack(!editing, () => {
+    onClose();
+    return true;
+  });
   if (session.start && memoryEnabled)
     return (
       <MemoryEditor
@@ -1329,9 +1376,8 @@ function MemoryDetails({
         }}
       />
     );
-  return (
+  const detailsBody = (
     <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
-      <Action label={gt("Close details")} onPress={onClose} />
       {notice ? <Copy>{notice}</Copy> : null}
       {session.notice ? <Copy>{session.notice}</Copy> : null}
       <MemoryEditRecovery session={session} item={item} canWrite={canWrite && memoryEnabled} />
@@ -1559,6 +1605,19 @@ function MemoryDetails({
         />
       </SettingsSection>
     </ScreenScrollView>
+  );
+  if (hasNativeHeader) return detailsBody;
+  return (
+    <View className="flex-1 bg-sheet">
+      <SheetHeader
+        presentation="inline"
+        title={gt("Memory details")}
+        onClose={onClose}
+        accessibilityLabel={gt("Close details")}
+        showBottomBorder
+      />
+      {detailsBody}
+    </View>
   );
 }
 

@@ -7,6 +7,47 @@ import * as solar from "./solar.generated";
 
 export const Box = solar.box;
 
+/** Crisp 1.5px stroke `›_` terminal prompt glyph (matching TimelineToolActivityIcon). */
+export const TERMINAL_PROMPT_NODE: IconNode = [
+  [
+    "path",
+    {
+      d: "M4.5 7.5L10 12L4.5 16.5",
+      "stroke-width": "1.5",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    },
+  ],
+  [
+    "path",
+    {
+      d: "M12.5 17H19.5",
+      "stroke-width": "1.5",
+      "stroke-linecap": "round",
+    },
+  ],
+];
+
+/** Clean 1.75px stroke geometric bot/agent head glyph (replaces solar.ghost). */
+export const BOT_GEOMETRIC_NODE: IconNode = [
+  ["rect", { x: "4", y: "7", width: "16", height: "12", rx: "3", "stroke-width": "1.75" }],
+  ["path", { d: "M12 3.5V7", "stroke-width": "1.75", "stroke-linecap": "round" }],
+  ["circle", { cx: "9.5", cy: "13", r: "1.1", fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: "14.5", cy: "13", r: "1.1", fill: "currentColor", stroke: "none" }],
+];
+
+/** Clean 1.75px stroke geometric concentric thought/memory ring + center dot (replaces solar.brain). */
+export const BRAIN_GEOMETRIC_NODE: IconNode = [
+  ["circle", { cx: "12", cy: "12", r: "8", "stroke-width": "1.75" }],
+  ["circle", { cx: "12", cy: "12", r: "2.25", fill: "currentColor", stroke: "none" }],
+];
+
+/** Clean 1.75px stroke geometric facet/diamond node (replaces solar.stars). */
+export const SPARKLES_GEOMETRIC_NODE: IconNode = [
+  ["path", { d: "M12 3.5L20.5 12L12 20.5L3.5 12Z", "stroke-width": "1.75", "stroke-linejoin": "round" }],
+  ["circle", { cx: "12", cy: "12", r: "1.75", fill: "currentColor", stroke: "none" }],
+];
+
 /** Context menu glyphs keyed by the icon names that `ContextMenuItem.icon` carries. */
 export const CONTEXT_MENU_ICONS: Readonly<Record<string, IconNode>> = {
   archive: solar.archive,

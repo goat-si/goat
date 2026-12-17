@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 
 type SheetDismissAction =
   | { readonly onCancel: () => void; readonly onClose?: never }
-  | { readonly onClose: () => void; readonly onCancel?: never };
+  | { readonly onClose: () => void; readonly onCancel?: never }
+  | { readonly onCancel?: undefined; readonly onClose?: undefined };
 
 type SheetConfirmation = {
   readonly label: string;
@@ -16,12 +17,19 @@ export type SheetHeaderProps = SheetDismissAction & {
   readonly subtitle?: string;
   readonly accessibilityLabel?: string;
   readonly dismissDisabled?: boolean;
+  readonly onBack?: () => void;
+  readonly backAccessibilityLabel?: string;
+  readonly backLabel?: string;
+  readonly showBottomBorder?: boolean;
   readonly confirm?: SheetConfirmation;
   readonly presentation?: "native" | "inline";
   readonly trailing?: ReactNode;
 };
 
-export type SheetCloseButtonProps = SheetDismissAction & {
+export type SheetCloseButtonProps = (
+  | { readonly onCancel: () => void; readonly onClose?: never }
+  | { readonly onClose: () => void; readonly onCancel?: never }
+) & {
   readonly accessibilityLabel?: string;
   readonly disabled?: boolean;
 };

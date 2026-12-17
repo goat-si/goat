@@ -879,7 +879,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     "group/sidebar-row @container/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-lg text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
       !props.isActive &&
-      "[&:not(:hover):not(:focus-within)_*]:text-secondary-label/70 redesign:[&:not(:hover):not(:focus-within)_*]:text-secondary-label",
+      "[&:not(:hover):not(:focus-within)_*]:text-secondary-label/70",
     props.isActive
       ? "bg-sidebar-row-active text-sidebar-foreground"
       : isRowSelected
@@ -957,17 +957,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           ? cn(
               "truncate",
               shouldRecede
-                ? "text-secondary-label redesign:text-foreground/75 redesign:group-hover/sidebar-row:text-foreground redesign:group-focus-visible/sidebar-row:text-foreground"
+                ? "text-secondary-label"
                 : isUnread || isWoke || status === "input" || status === "request"
                   ? "text-foreground"
                   : status === "failed"
                     ? "text-foreground/95"
-                    : "text-foreground/90 redesign:text-foreground",
+                    : "text-foreground/90",
             )
           : cn(
               "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
               shouldRecede
-                ? "text-secondary-label/70 redesign:text-secondary-label"
+                ? "text-secondary-label/70"
                 : props.isActive || isWoke || status === "input" || status === "request"
                   ? "text-foreground"
                   : isUnread
@@ -1136,8 +1136,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 {translate("sidebar.row.regeneratingTitle")}
               </span>
             ) : null}
-            {/* Shelf rows are one line; the New design gives the title the room a PR number takes. */}
-            {prBadge ? <span className="contents redesign:hidden">{prBadge}</span> : null}
+            {prBadge}
             {needsYouDot}
             {sortable?.isDragging ? (
               dragDestination
@@ -1156,8 +1155,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 >
                   {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
                     <span className="inline-flex items-center gap-1 text-xs text-info-foreground tabular-nums">
-                      {/* The clock tells a wake time from an age at a glance. */}
-                      <AlarmClockIcon aria-hidden className="hidden size-3 redesign:block" />
                       {props.snoozeWakeLabelText}
                     </span>
                   ) : isWoke ? (

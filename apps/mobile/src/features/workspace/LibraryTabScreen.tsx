@@ -457,6 +457,36 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         )}
       </View>
 
+      {!switching &&
+      !demoEnabled &&
+      segment === "memory" &&
+      activeEnvironment !== null &&
+      (!activeConnected || !phoneCapabilities.loaded || supportsHostMemory) ? (
+        <View className="flex-1">
+          <HostMemoryBrowser
+            environmentId={activeEnvironment.environmentId}
+            machineLabel={activeEnvironment.environmentLabel}
+            connected={activeConnected && phoneCapabilities.loaded}
+            supported={supportsHostMemory}
+            searchQuery={searchQuery}
+            onBrowseFiles={() => setLocalSegment("files")}
+            active={onScreen && !searchOpen}
+            bottomClearance={bottomClearance}
+            footer={
+              supportsBotNotes ? (
+                <MobileBotMemory
+                  environmentId={activeEnvironment.environmentId}
+                  connected={activeConnected}
+                  supported={true}
+                  member={false}
+                  wordings={wordings}
+                  onWordingChange={handleWordingChange}
+                />
+              ) : undefined
+            }
+          />
+        </View>
+      ) : (
       <ScrollView
         className="flex-1"
         contentContainerStyle={{ paddingBottom: bottomClearance }}
@@ -686,6 +716,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
           </View>
         )}
       </ScrollView>
+      )}
 
       {/* Library shows one machine at a time, so the shared sheet offers no All machines row; a pick here is
           Library's own and leaves the other tabs' machine filter alone. */}

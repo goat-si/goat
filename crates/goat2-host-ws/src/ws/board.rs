@@ -25,16 +25,16 @@ use std::time::Duration;
 
 use goat2_contracts::{
     AgentSurfaceErrorCode, BOARD_READ_MAX_LIMIT, BOARD_WS_MAX_SUBSCRIPTIONS, BoardChannelInput,
-    BoardChannelOp, BoardEpoch, BoardErrorBody, BoardErrorCode, BoardEvent, BoardId,
-    BoardMembersInput, BoardPlanReadInput, BoardReadInput, BoardSubscription, BoardSummary,
-    BoardSystemChange, BoardUpdate, BoardWsAction, ClientFrame, CommandError, CommandValue,
-    HostFrame,
+    BoardChannelOp, BoardDeliveryReceipt, BoardEpoch, BoardErrorBody, BoardErrorCode, BoardEvent,
+    BoardId, BoardMembersInput, BoardPlanReadInput, BoardReadInput, BoardSubscription,
+    BoardSummary, BoardSystemChange, BoardUpdate, BoardWsAction, ClientFrame, CommandError,
+    CommandValue, HostFrame,
 };
 use goat2_host_ports::board::{
     BoardCaller, BoardEffectListenerId, BoardEffects, BoardService, BoardServiceError,
     BoardServiceResult, BoardStore, HostBoardRuntime, PostOutcome, TombstoneOutcome,
 };
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use super::{Tx, send};
@@ -49,10 +49,25 @@ pub(super) const BOARD_ACTIONS_IN_FLIGHT: usize = 4;
 
 type Watched = HashMap<BoardId, Watch>;
 
+/// Receipts held per watched board for its slowest subscriber; one that falls further behind resyncs.
+const RECEIPT_BACKLOG: usize = 256;
+
 struct Watch {
     nudge: watch::Sender<u64>,
     /// The summary the tick saw last (inner None: no board yet); None before its first look.
     seen: Option<Option<BoardSummary>>,
+    /// Acknowledgements committed while watched; a subscription sends them after its catch-up.
+    receipts: broadcast::Sender<BoardDeliveryReceipt>,
+}
+
+impl Watch {
+    fn new() -> Self {
+        Self {
+            nudge: watch::channel(0).0,
+            seen: None,
+            receipts: broadcast::channel(RECEIPT_BACKLOG).0,
+        }
+    }
 }
 
 /// The router's board live view: the effect listener, the watched boards and their tick.
@@ -72,6 +87,18 @@ impl BoardEffects for Nudger {
     }
     fn post_committed(&self, board_id: &BoardId, _outcome: &PostOutcome) {
         nudge(&self.0, board_id);
+    }
+    fn receipt_committed(&self, board_id: &BoardId, receipt: &BoardDeliveryReceipt) {
+        if let Some(watched) = self.0.upgrade()
+            && let Some(watch) = watched
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(board_id)
+        {
+            // No receiver yet is fine: a subscription that starts later reads the board.
+            let _ = watch.receipts.send(receipt.clone());
+            watch.nudge.send_modify(|n| *n = n.wrapping_add(1));
+        }
     }
 
     fn tombstoned(&self, board_id: &BoardId, _outcome: &TombstoneOutcome) {
@@ -132,10 +159,7 @@ impl BoardHub {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(board_id.clone())
-            .or_insert_with(|| Watch {
-                nudge: watch::channel(0).0,
-                seen: None,
-            })
+            .or_insert_with(Watch::new)
             .nudge
             .subscribe();
         let mut ticker = self.ticker.lock().unwrap_or_else(PoisonError::into_inner);
@@ -146,6 +170,17 @@ impl BoardHub {
             )));
         }
         rx
+    }
+
+    /// The acknowledgements committed on `board_id` from now on (call after [Self::watch]).
+    fn receipts(&self, board_id: &BoardId) -> broadcast::Receiver<BoardDeliveryReceipt> {
+        self.watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(board_id.clone())
+            .or_insert_with(Watch::new)
+            .receipts
+            .subscribe()
     }
 }
 
@@ -597,6 +632,7 @@ async fn watch_board(
 ) {
     // Watch first, so nothing committed between the first read and the first wait is missed.
     let mut nudges = hub.watch(&board_id);
+    let mut receipts = hub.receipts(&board_id);
     let service = hub.runtime().service_dyn();
     let summary = match service.summary(&BoardCaller::Person, &board_id).await {
         Ok(summary) => summary,
@@ -672,13 +708,23 @@ async fn watch_board(
     if !answered {
         return;
     }
+    // Receipts taken before a catch-up and sent only after it succeeds: each one's event was
+    // committed before the receipt, so the catch-up has sent it first. Receipts committed during the
+    // catch-up wait in the channel for the next round (their nudge starts it).
+    let mut held: Vec<BoardDeliveryReceipt> = Vec::new();
     loop {
         if retired(&tx) {
             return;
         }
+        if !take_receipts(&tx, &board_id, &mut receipts, &mut held) {
+            return;
+        }
         let changed = match catch_up(&service, &tx, &board_id, &mut cursor).await {
             Step::Ended => return,
-            Step::Idle => nudges.changed().await,
+            Step::Idle => {
+                send_receipts(&tx, &board_id, held.drain(..));
+                nudges.changed().await
+            }
             Step::Retry => tokio::select! {
                 changed = nudges.changed() => changed,
                 () = tokio::time::sleep(BOARD_TICK) => Ok(()),
@@ -687,6 +733,53 @@ async fn watch_board(
         if changed.is_err() {
             return;
         }
+    }
+}
+
+/// Moves the receipts committed so far into `held` (at most [RECEIPT_BACKLOG]); false when the
+/// subscription fell too far behind to know which (it then ends with a `resync`, and the client reads
+/// the board again).
+fn take_receipts(
+    tx: &Tx,
+    board_id: &BoardId,
+    receipts: &mut broadcast::Receiver<BoardDeliveryReceipt>,
+    held: &mut Vec<BoardDeliveryReceipt>,
+) -> bool {
+    loop {
+        match receipts.try_recv() {
+            Ok(receipt) if held.len() < RECEIPT_BACKLOG => held.push(receipt),
+            Err(broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed) => {
+                return true;
+            }
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                resync(
+                    tx,
+                    board_id,
+                    BoardErrorBody::new(
+                        BoardErrorCode::CursorExpired,
+                        "live receipts fell behind; read the board again",
+                    ),
+                );
+                return false;
+            }
+        }
+    }
+}
+
+fn send_receipts(
+    tx: &Tx,
+    board_id: &BoardId,
+    receipts: impl Iterator<Item = BoardDeliveryReceipt>,
+) {
+    for receipt in receipts {
+        update(
+            tx,
+            board_id,
+            BoardUpdate::Receipt {
+                board_id: board_id.clone(),
+                receipt,
+            },
+        );
     }
 }
 

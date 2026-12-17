@@ -175,7 +175,7 @@ function CommandFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "relative flex items-center justify-between gap-2 rounded-b-[15px] bg-[var(--surface-code-well)] redesign:border-t redesign:border-[var(--border-subtle)] px-[var(--command-content-inset)] py-2.5 font-medium text-[max(12px,0.75rem)] text-muted-foreground [&_[data-slot=kbd-group]]:font-sans [&_[data-slot=kbd]]:border-0! [&_[data-slot=kbd]]:bg-foreground/[0.08] [&_[data-slot=kbd]]:text-[max(12px,0.75rem)]! [&_[data-slot=kbd]]:text-foreground [&_[data-slot=kbd]]:ring-0 [&_[data-slot=kbd]]:shadow-none!",
+        "relative flex items-center justify-between gap-2 rounded-b-[15px] bg-[var(--surface-code-well)] px-[var(--command-content-inset)] py-2.5 font-medium text-[max(12px,0.75rem)] text-muted-foreground [&_[data-slot=kbd-group]]:font-sans [&_[data-slot=kbd]]:border-0! [&_[data-slot=kbd]]:bg-foreground/[0.08] [&_[data-slot=kbd]]:text-[max(12px,0.75rem)]! [&_[data-slot=kbd]]:text-foreground [&_[data-slot=kbd]]:ring-0 [&_[data-slot=kbd]]:shadow-none!",
         className,
       )}
       data-slot="command-footer"

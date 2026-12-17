@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models"
 import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
 import type { EnvironmentId, OrchestrationV2TurnItem, ThreadId } from "@goat2/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
-import { RocketIcon, SendIcon } from "~/components/solar";
+import { ArrowUpRightIcon, SendIcon } from "~/components/solar";
 import { use, useId, useState } from "react";
 
 import { cn } from "../../lib/utils";
@@ -126,7 +126,7 @@ function TurnThreadCard(props: {
   const title = shell?.title.trim() || target.title || "Another thread";
   const openable = shell !== null && shell.deletedAt === null && place.key !== null;
   const status = shell === null ? null : cardStatus(shell);
-  const Icon = target.via === "launch" ? RocketIcon : SendIcon;
+  const Icon = target.via === "launch" ? ArrowUpRightIcon : SendIcon;
   // The label names the card; the answer line under it describes it to screen readers too.
   const detailId = useId();
   const machineName = place.machine === null ? null : place.machine.name.trim() || place.machine.nodeId;

@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "Clear session",
   "sidebar.menu.copyThreadLink": "Thread link",
   "sidebar.menu.more": "More",
+  "sidebar.menu.move": "Move",
   "sidebar.menu.newChatOnBranch": "New chat on {branch}",
   "sidebar.move.dropTop": "Drop to move to top level",
   "sidebar.move.failed": "Could not move thread",

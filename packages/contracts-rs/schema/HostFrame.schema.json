@@ -2575,6 +2575,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "resolvedReceipts": {
+          "description": "Resolved receipts of the returned events, on the person's reads only (never on a thread's or a\n`compact` read): what a reloaded client needs so an item someone resolved does not ask again.",
+          "items": {
+            "$ref": "#/$defs/BoardDeliveryReceipt"
+          },
+          "type": "array"
+        },
         "retainedFromSeq": {
           "format": "uint64",
           "maximum": 9007199254740991,
@@ -38823,6 +38830,10 @@
         },
         "artifacts": {
           "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",
+          "type": "boolean"
+        },
+        "boardResolve": {
+          "description": "The person may resolve a board's Needs-you item with `board_action` `ack`\n(capability [crate::BOARD_RESOLVE_CAPABILITY]); a board read by the person carries\n`resolvedReceipts`. Omitted when false, which is also what a host before this field sends.",
           "type": "boolean"
         },
         "boardWs": {

@@ -43,6 +43,13 @@ const platformHooks = vi.hoisted(() => ({
 }));
 
 vi.mock("@goat/mobile-pen-native", () => native);
+// The account room broadcast goes through the pairing group's routing (L2-A-wire), which tells each room on its backend.
+vi.mock("./penPairingServices", () => ({
+  penPairingServices: () => ({
+    updateActiveAccountRoomsNetworkState: (state: string) =>
+      (native.updateActiveAccountRoomsNetworkState as (value: string) => Promise<void>)(state),
+  }),
+}));
 vi.mock("expo-crypto", () => ({
   randomUUID: () => "uuid-1",
   getRandomBytes: (size: number) => new Uint8Array(size),

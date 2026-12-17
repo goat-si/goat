@@ -15,7 +15,7 @@ import { loadPenShell } from "./penShell";
 import { loadPenNative } from "../native/lazyNativeModules";
 import { penFailureOf, penPaths } from "./penPaths";
 import { resolveRustPenAdapter } from "./penTransportBridge";
-import { boundedSlotWait, freeRustHttpSlotsBeforeGoDial } from "./penPhoneSlots";
+import { freeGoHttpSlotsBeforeRustDial, freeRustHttpSlotsBeforeGoDial } from "./penPhoneSlots";
 import {
   freezePenTransportFallbackToGo,
   markPenTransportRustActivated,
@@ -168,10 +168,7 @@ export function getPenSocketReconnectDelayMs(
 
 /** A Rust socket and the Go HTTP pool: the caller checked this process made Go dials (mobile Pen L2-E). */
 function freeGoHttpSlots(noiseKey: string, nodeId: string): Promise<void> {
-  return boundedSlotWait(async () => {
-    const Pen = await loadPenNative();
-    await Pen.closeIdleTunnelSessionsForNode(noiseKey, nodeId);
-  });
+  return freeGoHttpSlotsBeforeRustDial(noiseKey, nodeId, loadPenNative);
 }
 
 /** Each machine's open machine sockets (Part 8 TS-4: a person's "Try direct connection" redials them). */

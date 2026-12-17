@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { ThreadCard } from "@goat2/contracts-rs";
+// The app's semantic tokens (--surface-popover) load before the v1 layer, as in main.tsx.
+import "../app.css";
 import { useRightPanelStore } from "../rightPanelStore";
 import { V1Boundary } from "../V1Boundary";
 import { openGoat2BrowserTab, removeGoat2BrowserTabs, useGoat2BrowserTabsStore } from "../previewStateStore";
@@ -128,9 +130,11 @@ it("opens a management-only card by keyboard within the v1 portal", async () => 
   expect(rect.width).toBeGreaterThan(200);
   expect(card.querySelector("[data-hover-preview-jump]")).toBeNull();
   const lightBackground = getComputedStyle(card).backgroundColor;
+  expect(lightBackground).not.toBe("rgba(0, 0, 0, 0)");
   await page.screenshot({ path: "../../../.vitest/spaces-light.png" });
   document.documentElement.classList.add("dark");
   await expect.poll(() => getComputedStyle(card).backgroundColor).not.toBe(lightBackground);
+  expect(getComputedStyle(card).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   await page.screenshot({ path: "../../../.vitest/spaces-dark.png" });
 });
 

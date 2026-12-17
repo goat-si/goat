@@ -91,7 +91,7 @@ export function createGoDialGuard(): GoDialGuard & { cancel(): void } {
 }
 
 /** Settles with `work`, or rejects with GoDialCancelledError as soon as the guard is cancelled. */
-function untilCancelled<T>(work: Promise<T>, guard: GoDialGuard | undefined): Promise<T> {
+export function untilCancelled<T>(work: Promise<T>, guard: GoDialGuard | undefined): Promise<T> {
   if (guard === undefined) return work;
   let stop = () => undefined as unknown;
   const cancelled = new Promise<never>((_, reject) => {
@@ -120,4 +120,16 @@ export async function dialGoAfterFreeingSlots<N, T>(
   const native = await untilCancelled(load(), guard);
   if (guard?.cancelled()) throw new GoDialCancelledError();
   return dial(native);
+}
+
+/**
+ * Before a Rust dial of `noiseKey` to `nodeId` in a process that made Go dials: frees that key's idle sessions at the
+ * node in Go's HTTP pool (Rust frees its own natively), bounded like every slot wait.
+ */
+export function freeGoHttpSlotsBeforeRustDial(
+  noiseKey: string,
+  nodeId: string,
+  load: () => Promise<{ closeIdleTunnelSessionsForNode(noiseKey: string, nodeId: string): Promise<unknown> }>,
+): Promise<void> {
+  return boundedSlotWait(async () => (await load()).closeIdleTunnelSessionsForNode(noiseKey, nodeId));
 }

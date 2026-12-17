@@ -1,4 +1,4 @@
-import type { BoardChannel, BoardChannelInput, BoardErrorBody, BoardEvent, BoardMembership, BoardPlan, BoardSubscription, BoardSummary, BoardUpdate, BoardWsAction, BoardWsActionResult, CommandError } from "@goat2/contracts-rs";
+import type { BoardChannel, BoardChannelInput, BoardDeliveryReceipt, BoardErrorBody, BoardEvent, BoardMembership, BoardPlan, BoardSubscription, BoardSummary, BoardUpdate, BoardWsAction, BoardWsActionResult, CommandError } from "@goat2/contracts-rs";
 
 export const FAKE_BOARD_OWNER_THREAD_ID = "t-copy";
 const BOARD_ID = `brd_${FAKE_BOARD_OWNER_THREAD_ID}`;
@@ -28,6 +28,8 @@ export class FakeBoards {
   ] };
   private events: BoardEvent[];
   private posts = new Map<string, { input: string; event: BoardEvent }>();
+  /** The person's resolutions (host store: the owner membership's resolved receipt per event). */
+  private resolved = new Map<string, BoardDeliveryReceipt>();
   private readonly now: () => string;
   constructor(now: () => string) {
     this.now = now;
@@ -65,6 +67,16 @@ export class FakeBoards {
     return { value: { boardId, summary: this.summary(), afterSeq: afterSeq ?? this.events.length }, updates: afterSeq === undefined ? [] : this.events.filter((e) => e.seq > afterSeq).map((event) => ({ type: "event", event })) };
   }
   unsubscribe(boardId: string) { this.subscribed.delete(boardId); }
+  /** The person resolves an item that needs them, as the host store does (crates/goat2-board ops_admin.rs person_resolve). */
+  private resolve(eventId: string, state: BoardDeliveryReceipt["state"]): Answer<BoardWsActionResult> {
+    const event = this.events.find(e => e.eventId === eventId);
+    const asks = event && (event.kind === "ask" || event.kind === "blocked" || event.kind === "emergency" || event.urgent);
+    if (state !== "resolved" || !event || !asks || event.author.kind === "person") return this.fail("invalid_input");
+    const prior = this.resolved.get(eventId);
+    const receipt: BoardDeliveryReceipt = prior ?? { eventId, memberId: "mem_1", state: "resolved", updatedAt: this.now() };
+    this.resolved.set(eventId, receipt);
+    return { value: { action: "ack", result: { receipt } }, updates: prior ? [] : [{ type: "receipt", boardId: BOARD_ID, receipt }] };
+  }
   watching(boardId: string) { return this.subscribed.has(boardId); }
   private recipient(raw: string) {
     return this.members.find(m => m.active && (raw === m.memberId || raw === "@" + m.alias || (raw === "@owner" && m.origin === "owner")));
@@ -97,7 +109,8 @@ export class FakeBoards {
     return { value: { action: "channel", result: { boardId, channelsRevision: this.channelsRevision, channels: this.channels.filter(c => input.includeArchived || !c.archived), ...(channel ? { channel } : {}) } }, updates };
   }
   action(action: BoardWsAction): Answer<BoardWsActionResult> {
-    if (action.action === "ack" || action.action === "join" || action.action === "leave") return this.fail("forbidden");
+    if (action.action === "join" || action.action === "leave") return this.fail("forbidden");
+    if (action.action === "ack") return this.resolve(action.input.eventId, action.input.state);
     if (action.action === "list_for_thread") {
       const member = this.members.find((m) => m.threadKey === action.threadId && m.active);
       return { value: { action: "list_for_thread", result: { threadId: action.threadId, boards: member ? [{ summary: this.summary(), membership: member }] : [] } }, updates: [] };
@@ -135,7 +148,8 @@ export class FakeBoards {
         const last = events.at(-1)?.seq ?? this.events.length;
         const clipped = originalCount !== events.length;
         const nextAfterSeq = afterSeq !== undefined || clipped ? last : this.events.length;
-        return { value: { action: "read", result: { boardId, epoch: EPOCH, events, ...(unavailableSeqs.length ? { unavailableSeqs } : {}), highWater: this.events.length, retainedFromSeq: 1, nextAfterSeq, more: clipped || nextAfterSeq < this.events.length } }, updates: [] };
+        const resolvedReceipts = compact ? [] : events.flatMap(event => this.resolved.get(event.eventId) ?? []);
+        return { value: { action: "read", result: { boardId, epoch: EPOCH, events, ...(unavailableSeqs.length ? { unavailableSeqs } : {}), ...(resolvedReceipts.length ? { resolvedReceipts } : {}), highWater: this.events.length, retainedFromSeq: 1, nextAfterSeq, more: clipped || nextAfterSeq < this.events.length } }, updates: [] };
       }
       case "members": return { value: { action: "members", result: { boardId, channels: this.channels.filter(c => !c.archived),
         roster: this.members.map(m => ({ ...m, channels: m.channels ?? [], status: m.status ?? "waiting", muted: !!m.muted })),

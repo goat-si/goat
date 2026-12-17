@@ -30,7 +30,13 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ["(commandParts?.text ?? workEntryDisplayLabel(workEntry, workspaceRoot))", "workEntryDisplayLabel(workEntry, workspaceRoot)"],
   ["  const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry));\n", ""],
   ["commandDirectory || auditLabel", "auditLabel"],
-  ["(commandDirectory ? `${previewText} in ${commandDirectory}` : previewText)", "previewText"],
+  [
+    `
+      (commandDirectory
+        ? \`\${previewText} \${tr("timeline.workCommandDirectory", { directory: commandDirectory })}\`
+        : previewText)`,
+    " previewText",
+  ],
   [
     `          ) : props.deduplicatedGlyph && !showWarningIndicator && !showDestructiveRowStyle ? (
             <WorkLogMidDot />
@@ -52,7 +58,7 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   [
     `            {commandDirectory ? (
               <span data-work-command-dir className="work-log-dir-suffix min-w-0 shrink truncate">
-                in {commandDirectory}
+                {tr("timeline.workCommandDirectory", { directory: commandDirectory })}
               </span>
             ) : null}
 

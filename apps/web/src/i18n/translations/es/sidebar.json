@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "Limpiar sesión",
   "sidebar.menu.copyThreadLink": "Enlace del hilo",
   "sidebar.menu.more": "Más",
+  "sidebar.menu.move": "Mover",
   "sidebar.menu.newChatOnBranch": "Nuevo chat en {branch}",
   "sidebar.move.dropTop": "Suelta aquí para mover al nivel superior",
   "sidebar.move.failed": "No se pudo mover el hilo",

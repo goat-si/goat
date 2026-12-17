@@ -48,7 +48,7 @@ export function MemoryEnvironmentEntry({
   const deviceLabel = savedConnectionsById[environmentId]?.environmentLabel ?? gt("Unknown device");
   return visible ? (
     <SettingsRow
-      icon="brain"
+      icon="book"
       label={gt("Memory · {device}", { device: deviceLabel })}
       onPress={open}
     />

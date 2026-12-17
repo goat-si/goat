@@ -57,9 +57,21 @@ pub(super) async fn act(
                 result: Box::new(result),
             }
         }
-        BoardWsAction::Ack { input } => BoardWsActionResult::Ack {
-            result: Box::new(service.ack(&person, input).await?),
-        },
+        // The person resolves a Needs-you item (the store refuses anything else from the person).
+        BoardWsAction::Ack { input } => {
+            let _write = host
+                .begin_board_write(&input.board_id)
+                .await
+                .map_err(|reason| {
+                    BoardServiceError::new(
+                        BoardErrorCode::Busy,
+                        format!("This board's Hub takes no writes now ({reason}); retry"),
+                    )
+                })?;
+            BoardWsActionResult::Ack {
+                result: Box::new(service.ack(&person, input).await?),
+            }
+        }
         BoardWsAction::Join { input } => BoardWsActionResult::Join {
             result: Box::new(service.join(&person, input).await?),
         },

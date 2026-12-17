@@ -280,6 +280,7 @@ export function GoatBotFace(props: {
             style={[
               StyleSheet.absoluteFill,
               {
+                opacity: art.eyesOpacity ?? 1,
                 transformOrigin: GOAT_BOT_EYE_LEFT_ORIGIN,
                 transform: [
                   { translateX: leftTranslateX },
@@ -298,6 +299,7 @@ export function GoatBotFace(props: {
             style={[
               StyleSheet.absoluteFill,
               {
+                opacity: art.eyesOpacity ?? 1,
                 transformOrigin: GOAT_BOT_EYE_RIGHT_ORIGIN,
                 transform: [
                   { translateX: rightTranslateX },

@@ -31,6 +31,10 @@ it("is v1's Button without standing will-change, box-shadow transition, or sub-1
     .replace(
       'h-7 gap-1.5 px-[calc(--spacing(2)-1px)] text-[max(12px,0.875rem)] sm:h-6 sm:text-[max(12px,0.75rem)]',
       'h-7 gap-1.5 px-[calc(--spacing(2)-1px)] text-sm sm:h-6 sm:text-xs',
+    )
+    .replace(
+      'data-popup-open:decoration-foreground data-popup-open:decoration-solid",',
+      'data-popup-open:decoration-foreground data-popup-open:decoration-solid redesign:no-underline redesign:hover:underline redesign:data-popup-open:underline",',
     );
   expect(createHash("sha256").update(v1).digest("hex")).toBe(V1);
 });

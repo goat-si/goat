@@ -125,10 +125,10 @@ swiftc -swift-version 6 -parse-as-library \
   "$module_dir/../goat-native-controls/ios/NativeSuspension.swift" "$module_dir/ios/GoatConversationCacheHost.swift" \
   "$module_dir/../goat-thread-feed/ios/FeedModel.swift" "$module_dir/../goat-thread-feed/ios/FeedPolicies.swift" \
   "$module_dir/ios/GoatFeedReducerBridge.swift" "$module_dir/ios/GoatBoardBridge.swift" \
-  "$module_dir/ios/GoatPenFramePipeline.swift" \
+  "$module_dir/ios/GoatPenFramePipeline.swift" "$module_dir/ios/GoatPenPairingBridge.swift" \
   "$module_dir/ios/tests/SmokeMain.swift" "$module_dir/ios/tests/ConversationCacheSmoke.swift" \
   "$module_dir/ios/tests/FeedReducerConformanceSmoke.swift" "$module_dir/ios/tests/BoardSmoke.swift" \
-  "$module_dir/ios/tests/Wave2Smoke.swift" \
+  "$module_dir/ios/tests/Wave2Smoke.swift" "$module_dir/ios/tests/PairingSmoke.swift" \
   -o "$scratch/smoke"
 DYLD_LIBRARY_PATH="$repo_root/target/debug" "$scratch/smoke"
 echo "check: Swift 6 smoke test passed"

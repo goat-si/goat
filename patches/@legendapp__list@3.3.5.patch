@@ -1591,7 +1591,7 @@ index 40e87cda8c9bc79a889e5542f29af429a24b24d4..d48d7d1bd76822f3ffdb0e8919f20625
        recycleItems,
        refreshControl: refreshControlElement ? stylePaddingTopState > 0 ? React2.cloneElement(refreshControlElement, {
 diff --git a/react-native.web.js b/react-native.web.js
-index 914d2dafaafa001c9ab6791a0a0581659295e333..bebbaca9d8bd4f601d85e608266256b142fc5fd0 100644
+index 914d2dafaafa001c9ab6791a0a0581659295e333..a292d989ee4cee876609fd41ca3ef96407e18aa5 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -2869,7 +2869,9 @@ function abortBootstrapInitialScroll(ctx) {
@@ -1666,7 +1666,19 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..bebbaca9d8bd4f601d85e608266256b1
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
-@@ -5690,9 +5713,9 @@ function sortDOMElements(container, indexByElement) {
+@@ -5674,7 +5697,10 @@ function sortDOMElements(container, indexByElement) {
+     targetPositions.set(item[0], index);
+   });
+   const currentPositions = elements.map((el) => targetPositions.get(el));
+-  const lis = findLIS(currentPositions);
++  // Chromium scrolls a focused element into view when moveBefore moves it (insertBefore blurs it),
++  // so the container holding focus stays put and the other containers move around it.
++  const focusedIndex = focusedChildIndex(elements);
++  const lis = focusedIndex < 0 ? findLIS(currentPositions) : findLISThrough(currentPositions, focusedIndex);
+   const stableIndices = new Set(lis);
+   for (let targetPos = 0; targetPos < items.length; targetPos++) {
+     const element = items[targetPos][0];
+@@ -5690,13 +5716,30 @@ function sortDOMElements(container, indexByElement) {
          }
        }
        if (nextStableElement) {
@@ -1678,8 +1690,29 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..bebbaca9d8bd4f601d85e608266256b1
        }
      }
    }
+ }
++function focusedChildIndex(elements) {
++  const active = elements[0].ownerDocument.activeElement;
++  if (!active) return -1;
++  return elements.findIndex((element) => element.contains(active));
++}
++// The longest increasing subsequence of arr that keeps the item at index `through`.
++function findLISThrough(arr, through) {
++  const pivot = arr[through];
++  const before = [];
++  const after = [];
++  for (let i = 0; i < arr.length; i++) {
++    if (i < through && arr[i] < pivot) before.push(i);
++    else if (i > through && arr[i] > pivot) after.push(i);
++  }
++  const lisOf = (indices) => indices.length === 0 ? [] : findLIS(indices.map((i) => arr[i])).map((k) => indices[k]);
++  return [...lisOf(before), through, ...lisOf(after)];
++}
+ function findLIS(arr) {
+   const n = arr.length;
+   const tails = [];
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index 95465f2ab89ce41a10553f58af83618f7310e83c..a1201ac88069f6deb9656b0c1f03061526326e5e 100644
+index 95465f2ab89ce41a10553f58af83618f7310e83c..9436a397f74c291cb40c88bde12bea83236469ce 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -2848,7 +2848,9 @@ function abortBootstrapInitialScroll(ctx) {
@@ -1754,7 +1787,19 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..a1201ac88069f6deb9656b0c1f030615
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
-@@ -5669,9 +5692,9 @@ function sortDOMElements(container, indexByElement) {
+@@ -5653,7 +5676,10 @@ function sortDOMElements(container, indexByElement) {
+     targetPositions.set(item[0], index);
+   });
+   const currentPositions = elements.map((el) => targetPositions.get(el));
+-  const lis = findLIS(currentPositions);
++  // Chromium scrolls a focused element into view when moveBefore moves it (insertBefore blurs it),
++  // so the container holding focus stays put and the other containers move around it.
++  const focusedIndex = focusedChildIndex(elements);
++  const lis = focusedIndex < 0 ? findLIS(currentPositions) : findLISThrough(currentPositions, focusedIndex);
+   const stableIndices = new Set(lis);
+   for (let targetPos = 0; targetPos < items.length; targetPos++) {
+     const element = items[targetPos][0];
+@@ -5669,13 +5695,30 @@ function sortDOMElements(container, indexByElement) {
          }
        }
        if (nextStableElement) {
@@ -1766,8 +1811,29 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..a1201ac88069f6deb9656b0c1f030615
        }
      }
    }
+ }
++function focusedChildIndex(elements) {
++  const active = elements[0].ownerDocument.activeElement;
++  if (!active) return -1;
++  return elements.findIndex((element) => element.contains(active));
++}
++// The longest increasing subsequence of arr that keeps the item at index `through`.
++function findLISThrough(arr, through) {
++  const pivot = arr[through];
++  const before = [];
++  const after = [];
++  for (let i = 0; i < arr.length; i++) {
++    if (i < through && arr[i] < pivot) before.push(i);
++    else if (i > through && arr[i] > pivot) after.push(i);
++  }
++  const lisOf = (indices) => indices.length === 0 ? [] : findLIS(indices.map((i) => arr[i])).map((k) => indices[k]);
++  return [...lisOf(before), through, ...lisOf(after)];
++}
+ function findLIS(arr) {
+   const n = arr.length;
+   const tails = [];
 diff --git a/react.js b/react.js
-index 914d2dafaafa001c9ab6791a0a0581659295e333..28c59f8e07579516178da0c41c2ba2e2c484353e 100644
+index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd499fe2bee3 100644
 --- a/react.js
 +++ b/react.js
 @@ -1908,6 +1908,10 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
@@ -2015,7 +2081,19 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..28c59f8e07579516178da0c41c2ba2e2
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
-@@ -5690,9 +5766,9 @@ function sortDOMElements(container, indexByElement) {
+@@ -5674,7 +5750,10 @@ function sortDOMElements(container, indexByElement) {
+     targetPositions.set(item[0], index);
+   });
+   const currentPositions = elements.map((el) => targetPositions.get(el));
+-  const lis = findLIS(currentPositions);
++  // Chromium scrolls a focused element into view when moveBefore moves it (insertBefore blurs it),
++  // so the container holding focus stays put and the other containers move around it.
++  const focusedIndex = focusedChildIndex(elements);
++  const lis = focusedIndex < 0 ? findLIS(currentPositions) : findLISThrough(currentPositions, focusedIndex);
+   const stableIndices = new Set(lis);
+   for (let targetPos = 0; targetPos < items.length; targetPos++) {
+     const element = items[targetPos][0];
+@@ -5690,13 +5769,30 @@ function sortDOMElements(container, indexByElement) {
          }
        }
        if (nextStableElement) {
@@ -2027,7 +2105,28 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..28c59f8e07579516178da0c41c2ba2e2
        }
      }
    }
-@@ -5734,37 +5810,55 @@ function findLIS(arr) {
+ }
++function focusedChildIndex(elements) {
++  const active = elements[0].ownerDocument.activeElement;
++  if (!active) return -1;
++  return elements.findIndex((element) => element.contains(active));
++}
++// The longest increasing subsequence of arr that keeps the item at index `through`.
++function findLISThrough(arr, through) {
++  const pivot = arr[through];
++  const before = [];
++  const after = [];
++  for (let i = 0; i < arr.length; i++) {
++    if (i < through && arr[i] < pivot) before.push(i);
++    else if (i > through && arr[i] > pivot) after.push(i);
++  }
++  const lisOf = (indices) => indices.length === 0 ? [] : findLIS(indices.map((i) => arr[i])).map((k) => indices[k]);
++  return [...lisOf(before), through, ...lisOf(after)];
++}
+ function findLIS(arr) {
+   const n = arr.length;
+   const tails = [];
+@@ -5734,37 +5830,55 @@ function findLIS(arr) {
  }
  
  // src/hooks/useDOMOrder.ts
@@ -2109,7 +2208,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..28c59f8e07579516178da0c41c2ba2e2
  }
  function useFreshDataTransitionVisibility(readyToRender, transitionEpoch) {
    const [completedTransitionEpoch, setCompletedTransitionEpoch] = React3.useState(transitionEpoch);
-@@ -6446,8 +6540,8 @@ function ScrollAdjust() {
+@@ -6446,8 +6560,8 @@ function ScrollAdjust() {
                window.getComputedStyle(contentNode)[axis.paddingEndProp]
              );
              const temporaryPaddingEnd = `${(currentPaddingEnd || 0) + pad}px`;
@@ -2119,7 +2218,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..28c59f8e07579516178da0c41c2ba2e2
              void contentNode.offsetHeight;
              scrollBy();
              if (resetPaddingRafRef.current !== void 0) {
-@@ -7122,10 +7216,16 @@ var ScrollAdjustHandler = class {
+@@ -7122,10 +7236,16 @@ var ScrollAdjustHandler = class {
        this.pendingAdjust = 0;
        if (pending !== 0) {
          let targetScroll;
@@ -2141,7 +2240,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..28c59f8e07579516178da0c41c2ba2e2
            targetScroll = clampScrollOffset(this.ctx, state.scroll + pending);
          }
 diff --git a/react.mjs b/react.mjs
-index 95465f2ab89ce41a10553f58af83618f7310e83c..c56fadf4be37d2fb4e90b4d99b24ea5cf1389cd9 100644
+index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a898be45f 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -1887,6 +1887,10 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
@@ -2389,7 +2488,19 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..c56fadf4be37d2fb4e90b4d99b24ea5c
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
-@@ -5669,9 +5745,9 @@ function sortDOMElements(container, indexByElement) {
+@@ -5653,7 +5729,10 @@ function sortDOMElements(container, indexByElement) {
+     targetPositions.set(item[0], index);
+   });
+   const currentPositions = elements.map((el) => targetPositions.get(el));
+-  const lis = findLIS(currentPositions);
++  // Chromium scrolls a focused element into view when moveBefore moves it (insertBefore blurs it),
++  // so the container holding focus stays put and the other containers move around it.
++  const focusedIndex = focusedChildIndex(elements);
++  const lis = focusedIndex < 0 ? findLIS(currentPositions) : findLISThrough(currentPositions, focusedIndex);
+   const stableIndices = new Set(lis);
+   for (let targetPos = 0; targetPos < items.length; targetPos++) {
+     const element = items[targetPos][0];
+@@ -5669,13 +5748,30 @@ function sortDOMElements(container, indexByElement) {
          }
        }
        if (nextStableElement) {
@@ -2401,7 +2512,28 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..c56fadf4be37d2fb4e90b4d99b24ea5c
        }
      }
    }
-@@ -5713,37 +5789,55 @@ function findLIS(arr) {
+ }
++function focusedChildIndex(elements) {
++  const active = elements[0].ownerDocument.activeElement;
++  if (!active) return -1;
++  return elements.findIndex((element) => element.contains(active));
++}
++// The longest increasing subsequence of arr that keeps the item at index `through`.
++function findLISThrough(arr, through) {
++  const pivot = arr[through];
++  const before = [];
++  const after = [];
++  for (let i = 0; i < arr.length; i++) {
++    if (i < through && arr[i] < pivot) before.push(i);
++    else if (i > through && arr[i] > pivot) after.push(i);
++  }
++  const lisOf = (indices) => indices.length === 0 ? [] : findLIS(indices.map((i) => arr[i])).map((k) => indices[k]);
++  return [...lisOf(before), through, ...lisOf(after)];
++}
+ function findLIS(arr) {
+   const n = arr.length;
+   const tails = [];
+@@ -5713,37 +5809,55 @@ function findLIS(arr) {
  }
  
  // src/hooks/useDOMOrder.ts
@@ -2483,7 +2615,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..c56fadf4be37d2fb4e90b4d99b24ea5c
  }
  function useFreshDataTransitionVisibility(readyToRender, transitionEpoch) {
    const [completedTransitionEpoch, setCompletedTransitionEpoch] = useState(transitionEpoch);
-@@ -6425,8 +6519,8 @@ function ScrollAdjust() {
+@@ -6425,8 +6539,8 @@ function ScrollAdjust() {
                window.getComputedStyle(contentNode)[axis.paddingEndProp]
              );
              const temporaryPaddingEnd = `${(currentPaddingEnd || 0) + pad}px`;
@@ -2493,7 +2625,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..c56fadf4be37d2fb4e90b4d99b24ea5c
              void contentNode.offsetHeight;
              scrollBy();
              if (resetPaddingRafRef.current !== void 0) {
-@@ -7101,10 +7195,16 @@ var ScrollAdjustHandler = class {
+@@ -7101,10 +7215,16 @@ var ScrollAdjustHandler = class {
        this.pendingAdjust = 0;
        if (pending !== 0) {
          let targetScroll;

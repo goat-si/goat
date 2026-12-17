@@ -17,7 +17,7 @@ import type {
   AccountPhoneAdmitResult,
   NodePresence,
 } from "@goat/mobile-pen-native";
-import { loadPenNative } from "../../native/lazyNativeModules";
+import { penPairingServices } from "../../connection/penPairingServices";
 import type { MobileAccountMeshMember, MobileAccountProvider } from "./mobileOAuth";
 import { sanitizeMobileAuthError } from "./mobileOAuth";
 
@@ -94,6 +94,8 @@ export interface MobileAccountRoomBridge {
   ): { remove(): void };
   onAccountRoomState(roomId: string, cb: (ev: { roomId: string; state: string }) => void): { remove(): void };
   onAccountRoomError(roomId: string, cb: (ev: { roomId: string; message: string }) => void): { remove(): void };
+  /** The routed bridge released the room's backend (L2-A-wire): start it again. Sent once, while the app is active. */
+  onAccountRoomEnded?(roomId: string, cb: (ev: { roomId: string }) => void): { remove(): void };
   requestAccountPhoneAdmit?(options: {
     noiseKey: string;
     requestId: string;
@@ -235,7 +237,7 @@ export function createMobileCloudSessionController(deps?: {
   const retireOwnerMedia = deps?.retireOwnerMedia;
   const loadBridge =
     deps?.loadPenBridge ??
-    (async () => (await loadPenNative()) as unknown as MobileAccountRoomBridge);
+    (async () => penPairingServices().accountBridge as unknown as MobileAccountRoomBridge);
 
   let snapshot: MobileCloudSessionSnapshot = {
     status: "signed_out",
@@ -371,6 +373,8 @@ export function createMobileCloudSessionController(deps?: {
         }
       } catch (err: unknown) {
         pendingStopRoomIds.add(roomId);
+        // The stopping room is no longer the live one; its retry skips only the live room.
+        if (activeRoomId === roomId) activeRoomId = null;
         if (!firstError) {
           firstError = sanitizeMobileAuthError(err, "Failed to stop account room cleanly.");
         }
@@ -605,6 +609,11 @@ export function createMobileCloudSessionController(deps?: {
         });
       }),
     );
+    // The fenced start rereads the keychain, stops this handle and subscribes under a fresh pairing ticket.
+    const ended = bridge.onAccountRoomEnded?.(roomId, (ev) => {
+      if (myGen === sessionGen && ev.roomId === activeRoomId) void startAccountRoomIfProvisioned().catch(() => undefined);
+    });
+    if (ended) roomSubs.push(ended);
 
     if (typeof AppState?.addEventListener === "function") {
       appStateSub = AppState.addEventListener("change", (nextState: AppStateStatus) => {

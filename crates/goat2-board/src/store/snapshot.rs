@@ -39,7 +39,7 @@ pub fn write<T: Serialize>(path: &Path, snapshot: &T) -> BoardResult<()> {
     let mut value = serde_json::to_value(snapshot).map_err(|e| BoardError::Io(e.to_string()))?;
     let object = value.as_object_mut().ok_or_else(corrupt)?;
     object.remove("digest");
-    if object.get("v").and_then(Value::as_u64) != Some(1) {
+    if !matches!(object.get("v").and_then(Value::as_u64), Some(1 | 2)) {
         return Err(corrupt());
     }
     let bytes = canonical_bytes(&value).map_err(|e| BoardError::Io(e.to_string()))?;
@@ -58,8 +58,8 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> BoardResult<T> {
     let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
     let object = value.as_object_mut().ok_or_else(corrupt)?;
     match object.get("v").and_then(Value::as_u64) {
-        Some(v) if v > 1 => return Err(BoardError::ReadOnly(ReadOnlyReason::FutureFormat)),
-        Some(1) => {}
+        Some(v) if v > 2 => return Err(BoardError::ReadOnly(ReadOnlyReason::FutureFormat)),
+        Some(1 | 2) => {}
         _ => return Err(corrupt()),
     }
     let digest = object

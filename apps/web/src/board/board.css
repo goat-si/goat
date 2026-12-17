@@ -391,6 +391,71 @@
 .board-attention__steer:focus-visible {
   opacity: 1;
 }
+.board-attention__actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: center;
+  align-items: center;
+  gap: 4px;
+}
+.board-attention__resolve {
+  opacity: 0.78;
+}
+.board-attention__item:hover .board-attention__resolve,
+.board-attention__resolve:focus-visible {
+  opacity: 1;
+}
+.board-attention__calm {
+  padding: 11px 14px;
+}
+/* Items whose authors left or finished: folded, muted, never counted as needing the person. */
+.board-attention__stale {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-code-well);
+}
+.board-attention__stale .board-attention__item {
+  background: var(--surface-code-well);
+}
+.board-attention__stale .board-attention__item:hover {
+  background: var(--surface-row-hover);
+}
+.board-attention__stale .board-attention__text {
+  color: var(--fg-muted);
+}
+.board-attention__stale-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 8px 0 0;
+}
+.board-attention__stale-head + .board-attention {
+  border-top: 1px solid var(--border-subtle);
+}
+.board-attention__stale-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 90ms ease;
+}
+.board-attention__stale-toggle:hover {
+  color: var(--fg-primary);
+}
+.board-attention__stale-toggle:focus-visible {
+  outline: 2px solid var(--goat2-accent-blue);
+  outline-offset: -2px;
+}
 .board-attention__more {
   display: flex;
   align-items: center;
@@ -953,6 +1018,7 @@
   .board-event,
   .board-attention__item,
   .board-attention__more,
+  .board-attention__stale-toggle,
   .board-outcome,
   .board-member,
   .board-section__toggle {

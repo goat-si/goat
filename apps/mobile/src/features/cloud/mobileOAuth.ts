@@ -11,7 +11,8 @@
  */
 import type * as WebBrowser from "expo-web-browser";
 import { APP_SCHEMES, MOBILE_APP_IDENTITY, PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
-import { loadCrypto, loadPenNative, loadWebBrowser } from "../../native/lazyNativeModules";
+import { loadCrypto, loadWebBrowser } from "../../native/lazyNativeModules";
+import { penPairingServices } from "../../connection/penPairingServices";
 
 export const DEFAULT_MOBILE_LOGIN_URL = "https://auth.trygoat.ai";
 export const ALLOWED_MOBILE_OAUTH_SCHEMES: ReadonlyArray<string> = APP_SCHEMES;
@@ -462,7 +463,7 @@ export async function startSignedMobileDeviceLogin(params: {
 }): Promise<MobileDeviceLoginStart> {
   const base = sanitizeLoginBaseUrl(params.loginUrl);
   const startFn =
-    params.nativeStart ?? (await loadPenNative()).startMobileDeviceLoginNative;
+    params.nativeStart ?? penPairingServices().startMobileDeviceLogin;
   const started = await startFn({
     noiseKey: params.noiseKey,
     loginUrl: base,
@@ -513,7 +514,7 @@ export async function pollSignedMobileDeviceTokenOnce(params: {
 }): Promise<MobileDeviceTokenPollOutcome> {
   const base = sanitizeLoginBaseUrl(params.loginUrl);
   const pollFn =
-    params.nativePoll ?? (await loadPenNative()).pollMobileDeviceTokenNative;
+    params.nativePoll ?? penPairingServices().pollMobileDeviceToken;
   const res = await pollFn({
     noiseKey: params.noiseKey,
     loginUrl: base,

@@ -88,6 +88,7 @@ const state = vi.hoisted(() => ({
   mainUnreadable: false,
   view: { preview: undefined as string | undefined, mainEnvironmentId: null as string | null },
 }));
+vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ getState: () => state.navState, getParent: () => undefined }),
 }));
@@ -98,6 +99,7 @@ vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Medium: "medium" },
 }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   View: ({
     children,
     accessibilityLabel,

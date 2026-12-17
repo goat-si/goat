@@ -12,7 +12,7 @@ import { MobileBoardAttention } from "./MobileBoardAttention";
 import { MobileBoardTimeline } from "./MobileBoardTimeline";
 import { MobileBoardSteer } from "./MobileBoardSteer";
 import { MobileBoardRescue } from "./MobileBoardRescue";
-import { boardReadOnly, mobileChannelForJump } from "./boardPresentation";
+import { actionableAttentionCount, boardReadOnly, mobileChannelForJump } from "./boardPresentation";
 import { publishBoardEntry } from "../../lib/threadBoardEntry";
 import { EMPTY_BOARD_STEER, type BoardSteerState } from "./boardSteerDraft";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -52,7 +52,8 @@ export function MobileBoardHost({
   const available = patch !== null || (state.status === "error" && (state.boardKnown || remoteFailure !== null));
   // An open sheet rides out a reload (retry, resync) with a spinner; it closes only when the board is gone.
   if (open && !available && state.status !== "loading") setOpen(false);
-  const needsYou = patch?.summary.attentionCount ?? 0;
+  // Items whose authors left or finished never count as needing the person (boardPresentation mobileAttention).
+  const needsYou = patch ? actionableAttentionCount(patch) : 0;
   const active = patch?.summary.activeCount ?? 0;
   const key = scopedThreadKey(environmentId, threadId);
   const boardId = controller.boardId;
@@ -61,6 +62,11 @@ export function MobileBoardHost({
   const members = nodeId ? patch?.members.map(member => ({
     ...member, threadKey: encodeRemoteMachineThreadId(nodeId, member.threadKey),
   })) : patch?.members;
+  const titles: Readonly<Record<string, string>> = Object.fromEntries(
+    shells
+      .filter((shell) => shell.environmentId === environmentId)
+      .map((shell) => [shell.id, shell.title]),
+  );
   // oxlint-disable-next-line goat/react-effect-budget -- The header menu, the composer and the feed read this entry outside the board subtree.
   useEffect(
     () => (available ? publishBoardEntry(key, { boardId, needsYou, active, open: openSheet }) : undefined),
@@ -113,6 +119,10 @@ export function MobileBoardHost({
                 <MobileBoardOverview selectedChannel={selectedChannel} onSelectChannel={selectChannel} onJump={jump} patch={patch} controller={controller} canOperate={canOperateThread} />
                 <MobileBoardAttention
                   patch={patch}
+                  members={members}
+                  titles={titles}
+                  canResolve={controller.canResolve && canOperateThread && !boardReadOnly(patch.summary)}
+                  onResolve={controller.resolve}
                   onJump={jump}
                 />
               </>
@@ -124,11 +134,7 @@ export function MobileBoardHost({
               <>
                 <MobileBoardSteer
                   key={steerKey}
-                  titles={Object.fromEntries(
-                    shells
-                      .filter((shell) => shell.environmentId === environmentId)
-                      .map((shell) => [shell.id, shell.title]),
-                  )}
+                  titles={titles}
                   members={members ?? []}
                   controller={controller}
                   disabled={boardReadOnly(patch.summary) || !canOperateThread}

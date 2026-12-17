@@ -546,7 +546,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     headingClass,
   );
   const accessiblePreview = [
-    threadLabel?.text ?? (commandDirectory ? `${previewText} in ${commandDirectory}` : previewText),
+    threadLabel?.text ??
+      (commandDirectory
+        ? `${previewText} ${tr("timeline.workCommandDirectory", { directory: commandDirectory })}`
+        : previewText),
     answerPreview,
     toolSummary,
     auditLabel,
@@ -653,7 +656,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
 
             {commandDirectory ? (
               <span data-work-command-dir className="work-log-dir-suffix min-w-0 shrink truncate">
-                in {commandDirectory}
+                {tr("timeline.workCommandDirectory", { directory: commandDirectory })}
               </span>
             ) : null}
 

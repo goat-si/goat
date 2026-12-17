@@ -197,7 +197,7 @@ import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { useToolCallVisibility } from "../../state/toolCallVisibility";
 const USAGE_LIMITS_PANEL_GAP = 12;
 const NO_BACKGROUND_TASKS = [] as const;
-const USAGE_LIMITS_PANEL_MIN_HEIGHT = 44;
+const USAGE_LIMITS_PANEL_MIN_HEIGHT = 96;
 const MemoizedThreadComposer = memo(ThreadComposer);
 // A child, so focus and app state changes do not re-render the thread body; covered stack screens stay mounted.
 function ThreadStreamHaptics(props: { readonly threadRef: ScopedThreadRef | null }) {

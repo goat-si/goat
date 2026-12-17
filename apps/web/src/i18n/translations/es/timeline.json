@@ -43,6 +43,7 @@
   "timeline.toast.runCommandFailed": "No se pudo ejecutar el comando",
   "timeline.undecodableOne": "No se pudo mostrar 1 elemento de este hilo.",
   "timeline.undecodableOther": "No se pudieron mostrar {count} elementos de este hilo.",
+  "timeline.workCommandDirectory": "en {directory}",
   "timeline.working": "Trabajando...",
   "timeline.workingFor": "Trabajando desde hace {duration}"
 }

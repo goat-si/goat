@@ -1,13 +1,11 @@
-// GOAT 2 adaptation (PERF-P0-04, docs/parity/sidebar-spinner-steps.md). v1 rotates each working row's spinner with a
-// stepped CSS animation (`visible-animate-sidebar-spin`, 16 steps in 1.6 s) aligned to the document timeline by
-// `synchronizeSidebarSpinner`. A running transform animation keeps a compositor layer (and its GPU surfaces) per spinner,
-// and a CSS custom-property animation instead recalculates style every frame. Here one timer turns every visible spinner to
-// the same angle ten times a second through its inline `rotate`: the same 16 angles in the same shared phase, painted in
-// the sidebar's own layer, with nothing scheduled while no spinner is on screen, the window is hidden or motion is reduced.
+// GOAT 2 adaptation (PERF-P0-04, INV-08, docs/parity/sidebar-spinner-steps.md). One shared timer turns every visible
+// working row's spinner at 1 Hz (1000 ms discrete 45-degree steps) through its inline `rotate`: painted in the
+// sidebar's own layer with zero compositor animation, and nothing scheduled while no spinner is on screen, the
+// window is hidden, or reduced motion is active.
 
-/** One step of the spinner: 16 steps per 1.6 s turn, as v1's `animation: spin 1.6s steps(16, end) infinite`. */
-export const SIDEBAR_SPINNER_STEP_MS = 100;
-export const SIDEBAR_SPINNER_STEPS = 16;
+/** One discrete step of the running ring at 1 Hz (8 steps of 45 deg per 8 s cycle, INV-08). */
+export const SIDEBAR_SPINNER_STEP_MS = 1000;
+export const SIDEBAR_SPINNER_STEPS = 8;
 
 interface ObservedSpinner {
   readonly element: SVGSVGElement;
@@ -20,7 +18,7 @@ let observer: IntersectionObserver | null = null;
 let reducedMotion: MediaQueryList | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
-/** The shared angle at a document time: v1's steps(16, end) from start time 0. */
+/** The shared discrete angle at a document time (1 Hz, 45 deg per step). */
 export function sidebarSpinnerAngle(nowMs: number): number {
   const step = Math.floor(Math.max(0, nowMs) / SIDEBAR_SPINNER_STEP_MS) % SIDEBAR_SPINNER_STEPS;
   return (step * 360) / SIDEBAR_SPINNER_STEPS;

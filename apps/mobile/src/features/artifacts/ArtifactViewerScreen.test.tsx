@@ -17,6 +17,13 @@ vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environmen
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.get }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => text }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: ({ title, onBack }: { title: string; onBack?: () => void }) => (
+    <header data-testid="native-app-bar" data-title={title}>
+      {onBack ? <button type="button" aria-label="Back" onClick={onBack}>Back</button> : null}
+    </header>
+  ),
+}));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => <span /> }));
 vi.mock("../../persistence/hot-shell-store", () => ({
   defaultHotShellKvStore: {
@@ -32,7 +39,17 @@ vi.mock("./useArtifactCache", async () => {
   return { useArtifactCache: () => useState(() => createArtifactCache(defaultHotShellKvStore, "env"))[0] };
 });
 vi.mock("./artifactsClient", () => ({ getArtifactCommand: {} }));
-vi.mock("./ArtifactsBrowser", () => ({ ArtifactsBrowser: (props: { initialArtifact: { title: string }; connecting?: boolean }) => <div data-testid="viewer" data-connecting={String(props.connecting === true)}>{props.initialArtifact.title}</div> }));
+vi.mock("./ArtifactsBrowser", () => ({
+  ArtifactsBrowser: (props: { initialArtifact: { title: string }; connecting?: boolean; useNativeHeader?: boolean }) => (
+    <div
+      data-testid="viewer"
+      data-connecting={String(props.connecting === true)}
+      data-native-header={String(props.useNativeHeader === true)}
+    >
+      {props.initialArtifact.title}
+    </div>
+  ),
+}));
 import type { HotShellKvStore } from "../../persistence/hot-shell-store";
 import { createArtifactCache } from "./artifactsCache";
 import { ArtifactViewerScreen } from "./ArtifactViewerScreen";
@@ -122,5 +139,26 @@ it("reports an offline machine without a cached copy as an error", async () => {
   const { host, root } = await render();
   expect(host.textContent).toContain("Could not load artifacts");
   expect(host.querySelector('[data-testid="artifact-viewer-waiting"]')).toBeNull();
+  act(() => root.unmount());
+});
+
+it("renders one native AppBar across loading and ready states and passes useNativeHeader to ArtifactsBrowser", async () => {
+  mocks.phase = "reconnecting";
+  const { host, root } = await render();
+  const loadingBar = host.querySelector('[data-testid="native-app-bar"]');
+  expect(loadingBar?.getAttribute("data-title")).toBe("Artifact");
+  expect(host.textContent).not.toContain("Back to artifacts");
+
+  mocks.get.mockResolvedValue(AsyncResult.success({ artifact: record, versions: [] }));
+  mocks.phase = "connected";
+  await act(async () => root.render(<ArtifactViewerScreen route={{ params: { environmentId: "env", machineLabel: "Mac", artifactId: "art_a" } }} />));
+  expect(host.querySelector('[data-testid="native-app-bar"]')?.getAttribute("data-title")).toBe("Plan");
+  expect(host.querySelector('[data-testid="viewer"]')?.getAttribute("data-native-header")).toBe("true");
+
+  mocks.goBack.mockReset();
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('[data-testid="native-app-bar"] button[aria-label="Back"]')?.click();
+  });
+  expect(mocks.goBack).toHaveBeenCalledOnce();
   act(() => root.unmount());
 });
