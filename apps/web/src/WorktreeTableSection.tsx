@@ -128,6 +128,13 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
       .writeText(path)
       .then(() => {
         setCopiedPath(path);
+        const copyErr = t("settings.computerUse.copyFailed");
+        setErrors((previous) => {
+          if (previous[path] !== copyErr) return previous;
+          const next = { ...previous };
+          delete next[path];
+          return next;
+        });
         if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
         copyTimerRef.current = setTimeout(() => {
           copyTimerRef.current = null;
@@ -149,8 +156,9 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
   const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
   if (state.status === "unavailable" || state.status === "loading") return null;
   const inventory = state.status === "ready" ? state.inventory : null;
-  return <SettingsSection title={t("settings.storage.worktrees.title")} headerAction={<Button size="xs" variant="outline" onClick={() => void refresh()}>{gt("Refresh")}</Button>}>
+  return <>
     <span ref={sectionCleanupRef} hidden />
+    <SettingsSection title={t("settings.storage.worktrees.title")} headerAction={<Button size="xs" variant="outline" onClick={() => void refresh()}>{gt("Refresh")}</Button>}>
     {state.status === "error" && <SettingsRow title={t("settings.storage.worktrees.loadError")} status={<span role="alert">{state.message}</span>} />}
     {inventory?.worktrees.length === 0 && <SettingsRow title={t("settings.storage.worktrees.empty")} />}
     {inventory?.worktrees.map(row => {
@@ -208,7 +216,8 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
     <AlertDialog open={cleanConfirmation !== null} onOpenChange={open => { if (!open) setCleanConfirmation(null); }}>
       <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{t("settings.storage.worktrees.cleanBuildTitle")}</AlertDialogTitle><AlertDialogDescription>{t("settings.storage.worktrees.cleanBuildDescription", { folders: cleanConfirmation ? folderList(cleanConfirmation) : "", path: cleanConfirmation?.path ?? "" })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setCleanConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (cleanConfirmation) void cleanRow(cleanConfirmation); }}>{t("settings.storage.worktrees.cleanBuildAction")}</Button></AlertDialogFooter></AlertDialogPopup>
     </AlertDialog>
-  </SettingsSection>;
+  </SettingsSection>
+  </>;
 }
 
 function ConnectedInventory({ client }: { client: HostClient }) {

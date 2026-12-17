@@ -97,25 +97,32 @@ Parallel full-access C-Gate reviews on `c836a4216f3` reported 2 P1 blockers and 
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/c5a83286` | Wave 3E lane | Web Settings Progressive Disclosure & Wall-of-Noise Cleanup | `c836a4216f3` -> C-Gate fixes commit (2026-12-18) |
+| `goat/c5a83286` | Wave 3E lane | Web Settings Progressive Disclosure & Wall-of-Noise Cleanup | `c836a4216f3` -> `c449c50dfd9` (C-Gate Round 2 PASS: Astra 0 P0 / 0 P1, Opus 0 P0 / 0 P1) -> polish commit (2026-12-18) |
 
 ## Verification Proofs
 
-Observed now on branch `goat/c5a83286` (post-C-Gate fixes, 2026-12-18):
+Observed now on branch `goat/c5a83286` (`c449c50dfd9` + WorktreeTableSection divider/copy-error polish, 2026-12-18):
 
+- **C-Gate Round 2 (Full-Access Parallel Sign-Off on `c449c50dfd9`)**:
+  - Astra (`gpt-6.3-astra`, high, `thr_ff2d1bd1192b655a079fc97de0907da9`): **C-GATE PASS** (0 P0, 0 P1, 4 P2 fix-forward).
+  - Opus (`anthropic/claude-opus-5-5`, high, `thr_610d72f7f2867c840d65295ab093c82d`): **C-GATE PASS** (0 P0, 0 P1, 3 P2 fix-forward; visual P2 `<span hidden>` inside `GroupedCard` + Astra P2 copy-error reset fixed directly in final polish commit).
 - `bash scripts/disk-preflight.sh` -> exit 0 (kache 2.4.0 daemon ok)
 - `pnpm --filter @goat2/client typecheck` -> exit 0
 - `pnpm --filter @goat2/web typecheck` -> exit 0
-- `pnpm --filter @goat2/web build` -> exit 0 (`✓ built in 7.49s`)
+- `pnpm --filter @goat2/web build` -> exit 0
 - `pnpm --filter @goat2/client exec vitest run src/codexHooks.test.ts` -> 1 file, 8/8 tests passed
-- `pnpm --filter @goat2/web exec vitest run --project unit --project unit-compiled src/codexHooks/codexHooks.test.tsx src/settings/memory/MemoryEffectivePromptDrawer.test.tsx src/settings/ComputerUseSettingsPage.test.tsx src/settings/bot/ToolsCard.test.tsx src/settings/secrets/SecretPanelsEscape.test.tsx src/settings/SecretsSettingsPage.test.tsx src/skillsMcpSettings.test.tsx src/providers/ProviderDetail.lifecycle.test.tsx` -> 9 files, 89/89 tests passed (zero duplicate-key warnings after `key={\`hooks:${e.instanceId}\`}`)
+- `pnpm --filter @goat2/web exec vitest run --project unit --project unit-compiled src/codexHooks/codexHooks.test.tsx src/settings/memory/MemoryEffectivePromptDrawer.test.tsx src/settings/ComputerUseSettingsPage.test.tsx src/settings/bot/ToolsCard.test.tsx src/settings/secrets/SecretPanelsEscape.test.tsx src/settings/SecretsSettingsPage.test.tsx src/skillsMcpSettings.test.tsx src/providers/ProviderDetail.lifecycle.test.tsx` -> 9 files, 89/89 tests passed (zero duplicate-key warnings)
 - `pnpm --filter @goat2/web exec vitest run --project browser src/WorktreeTableSection.browser.test.tsx src/CardPreviews.browser.test.tsx src/settings/secrets/SecretPanelsEscape.browser.test.tsx` -> 3 files, 24/24 Chromium browser tests passed
 - `node apps/web/scripts/check-web-flat.mjs` -> exit 0 (0 problems, Tailwind covers every class)
 - `pnpm check:i18n` -> exit 0 (9 languages, 11,614 keys, 0 missing, 0 new hard-coded UI text)
 - `pnpm check:ratchets` -> exit 0 (`file-lines-over-1000: 0/0`, `non-null-assertions: 0/0`, `native-title-tooltips: 0/0`, `loop-string-concat: 0/0`, `react-effect-hooks-justified: 394/395`, `frontend-layer-violations: 0/0`)
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> `discipline: 0 finding(s)`
 - Playwright `@2x` Light & Dark visual capture verified: `Settings > Providers > Hooks` (Before vs After collapsed `8 from plugins · Trusted` + expanded compact grouped list) and `Settings > Skills & MCP` (Before vs After).
 - `NOT RUN:` Full Rust workspace tests (zero `crates/**` touched), mobile Simulator E2E (zero `apps/mobile/**` touched), full Playwright `e2e/` matrix (handled by `ci:web` after PR opens).
 
 ## Open Gaps
 
-- Parallel C-Gate Round 2 sign-off (Astra + Opus) pending.
+- Fix-forward P2 items logged by C-Gate Round 2 (non-blocking, tracked for follow-up):
+  1. Case-sensitive non-PowerShell runner flags and versioned interpreter basenames (e.g. `python3.12`) in `codexHookCompactSummary`.
+  2. Dedicated command-copy error translation key & counted disabled-hooks ICU key (deferred until an i18n-scoped PR).
+  3. Tracking failure-reason transitions (not only `false -> true`) in `ComputerUseSettingsPage` helper details disclosure.
