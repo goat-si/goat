@@ -22,38 +22,7 @@ pub fn acp_factories(
 
 /// Parse Grok dual-slot & Private Inference settings from an instance's `config` map.
 pub fn grok_slot_config(config: &BTreeMap<String, String>) -> GrokSlotConfig {
-    let active_slot = if config
-        .get(crate::providers::settings::GROK_LEGACY_SUB)
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
-    {
-        GrokAuthSlot::LegacySub
-    } else {
-        GrokAuthSlot::Unified
-    };
-    let legacy_binary_path = config
-        .get(crate::providers::settings::GROK_LEGACY_BINARY_PATH)
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty())
-        .and_then(crate::providers::settings::expand_home);
-    let private_inference = config
-        .get(crate::providers::settings::GROK_PRIVATE_INFERENCE)
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-    let private_inference_endpoint = config
-        .get(crate::providers::settings::GROK_PRIVATE_ENDPOINT)
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned);
-    let ocx_passthrough = config
-        .get(crate::providers::settings::GROK_OCX_PASSTHROUGH)
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-    GrokSlotConfig {
-        active_slot,
-        legacy_binary_path,
-        private_inference,
-        private_inference_endpoint,
-        ocx_passthrough,
-        slot_generation: 0,
-    }
+    GrokSlotConfig::from_instance_config(config)
 }
 
 /// Live per-(dataDir, instanceId) Grok slot configs updated by `Providers::open` and
@@ -96,12 +65,7 @@ fn lookup_grok_config(data_dir: &Path, instance_id: &str) -> Option<GrokSlotConf
     {
         return Some(cfg);
     }
-    let bytes = std::fs::read(data_dir.join("provider-instances.json")).ok()?;
-    let instances: Vec<crate::providers::ProviderInstance> = serde_json::from_slice(&bytes).ok()?;
-    instances
-        .into_iter()
-        .find(|i| i.instance_id == instance_id && i.driver == GROK)
-        .map(|i| grok_slot_config(&i.config))
+    goat2_engine_acp::agents::grok_slots::persisted_slot_config(data_dir, instance_id)
 }
 
 /// Grok: `grok` on PATH unless `GOAT2_GROK_BIN` names the program (v1 `GrokSettings.binaryPath`).

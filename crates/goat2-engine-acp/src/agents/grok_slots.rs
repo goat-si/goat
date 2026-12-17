@@ -131,6 +131,78 @@ pub struct GrokSlotConfig {
 /// Callback resolving the latest [GrokSlotConfig] for an instance id without restarting the host.
 pub type GrokSlotResolver = Arc<dyn Fn(&str) -> Option<GrokSlotConfig> + Send + Sync>;
 
+/// Provider instance `config` key turning Slot B on (`"true"` = `grok-legacy-sub`).
+pub const GROK_LEGACY_SUB_CONFIG_KEY: &str = "grokLegacySub";
+/// Provider instance `config` key pinning Slot B's binary (e.g. `grok 1.0.96 [stable]`).
+pub const GROK_LEGACY_BINARY_PATH_CONFIG_KEY: &str = "grokLegacyBinaryPath";
+/// Provider instance `config` key turning Private Inference / AWS Bedrock mode on.
+pub const GROK_PRIVATE_INFERENCE_CONFIG_KEY: &str = "grokPrivateInference";
+/// Provider instance `config` key holding the Private Inference / AWS Bedrock base URL.
+pub const GROK_PRIVATE_ENDPOINT_CONFIG_KEY: &str = "grokPrivateEndpoint";
+/// Provider instance `config` key opting into the read-only `ocx` loopback passthrough.
+pub const GROK_OCX_PASSTHROUGH_CONFIG_KEY: &str = "grokOcxPassthrough";
+
+impl GrokSlotConfig {
+    /// Parse a Grok provider instance's `config` map (`provider-instances.json`). The slot
+    /// generation starts at 0; the host's live config map bumps it on slot switches.
+    pub fn from_instance_config(config: &BTreeMap<String, String>) -> Self {
+        let flag = |key: &str| {
+            config
+                .get(key)
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        };
+        let text = |key: &str| config.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+        Self {
+            active_slot: if flag(GROK_LEGACY_SUB_CONFIG_KEY) {
+                GrokAuthSlot::LegacySub
+            } else {
+                GrokAuthSlot::Unified
+            },
+            legacy_binary_path: text(GROK_LEGACY_BINARY_PATH_CONFIG_KEY).and_then(expand_home),
+            private_inference: flag(GROK_PRIVATE_INFERENCE_CONFIG_KEY),
+            private_inference_endpoint: text(GROK_PRIVATE_ENDPOINT_CONFIG_KEY).map(str::to_owned),
+            ocx_passthrough: flag(GROK_OCX_PASSTHROUGH_CONFIG_KEY),
+            slot_generation: 0,
+        }
+    }
+}
+
+/// The slot config the person saved for Grok instance `instance_id` in
+/// `<data_dir>/provider-instances.json`; None when the file or the instance is missing or unreadable
+/// (callers then use [GrokSlotConfig::default], Slot A).
+pub fn persisted_slot_config(data_dir: &Path, instance_id: &str) -> Option<GrokSlotConfig> {
+    let bytes = std::fs::read(data_dir.join("provider-instances.json")).ok()?;
+    let instances: Vec<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
+    let instance = instances.iter().find(|entry| {
+        entry.get("instanceId").and_then(serde_json::Value::as_str) == Some(instance_id)
+            && entry.get("driver").and_then(serde_json::Value::as_str) == Some("grok")
+    })?;
+    let config: BTreeMap<String, String> = instance
+        .get("config")
+        .and_then(serde_json::Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(GrokSlotConfig::from_instance_config(&config))
+}
+
+/// `~` and `~/...` name the person's home; anything else is taken as written.
+fn expand_home(value: &str) -> Option<PathBuf> {
+    if value == "~" || value.starts_with("~/") {
+        let mut path = goat2_engine_api::home::home_dir()?;
+        let rest = value[1..].trim_start_matches('/');
+        if !rest.is_empty() {
+            path.push(rest);
+        }
+        Some(path)
+    } else {
+        Some(PathBuf::from(value))
+    }
+}
+
 /// Persisted metadata stored inside a slot's isolated `GROK_HOME` (`slot-state.json`, 0600).
 /// Never stores raw secrets or refresh tokens from `~/.grok` or `~/.opencodex`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
