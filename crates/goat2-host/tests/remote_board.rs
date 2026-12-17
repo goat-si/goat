@@ -624,13 +624,19 @@ async fn the_person_resolves_a_remote_boards_item_and_the_owner_records_it() {
     // Another window resolves, so the watcher's receipt cannot be skipped while waiting for the answer.
     let mut actor = mesh.connect().await;
     let answer = ask(&mut actor, request).await;
-    assert_eq!(answer["value"]["boardAction"]["result"]["receipt"]["state"], "resolved", "{answer}");
+    assert_eq!(
+        answer["value"]["boardAction"]["result"]["receipt"]["state"], "resolved",
+        "{answer}"
+    );
     let pushed = read_until(&mut ws, |v| {
         v["type"] == "board_update" && v["update"]["type"] == "receipt"
     })
     .await;
     assert_eq!(pushed["machine"], remote_machine());
-    assert_eq!(pushed["update"]["receipt"]["eventId"], blocked.event_id.as_str());
+    assert_eq!(
+        pushed["update"]["receipt"]["eventId"],
+        blocked.event_id.as_str()
+    );
     // Recorded on the owning machine: its own reads carry it after the fact.
     let page = runtime
         .service()

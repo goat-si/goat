@@ -11,11 +11,10 @@ use async_trait::async_trait;
 use goat2_board::store::{BoardStore, PostOutcome, TombstoneOutcome};
 use goat2_contracts::{
     BoardAckInput, BoardAckResult, BoardChannelInput, BoardChannelResult, BoardDeliveryReceipt,
-    BoardErrorCode, BoardId,
-    BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMembersInput,
-    BoardMembersResult, BoardPlanReadInput, BoardPlanReadResult, BoardPlanUpdateInput,
-    BoardPlanUpdateResult, BoardPostInput, BoardPostResult, BoardReadInput, BoardReadResult,
-    BoardSummary, BoardWaitInput, BoardWaitResult,
+    BoardErrorCode, BoardId, BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult,
+    BoardMembersInput, BoardMembersResult, BoardPlanReadInput, BoardPlanReadResult,
+    BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput, BoardPostResult, BoardReadInput,
+    BoardReadResult, BoardSummary, BoardWaitInput, BoardWaitResult,
 };
 
 use super::{BoardAttachments, BoardCaller, BoardService, BoardServiceError, BoardServiceResult};

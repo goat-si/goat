@@ -804,7 +804,11 @@ async fn the_person_resolves_a_needs_you_item_and_watchers_and_reloads_see_it() 
     create_board(&h, &owner).await;
     let mut status_ws = connect(&h).await;
     let mut status_seen = Vec::new();
-    send(&mut status_ws, json!({"type": "subscribe_host_status", "subId": "hs"})).await;
+    send(
+        &mut status_ws,
+        json!({"type": "subscribe_host_status", "subId": "hs"}),
+    )
+    .await;
     let status = until(&mut status_ws, &mut status_seen, "host_status", |f| {
         f["type"] == "host_status"
     })
@@ -845,13 +849,25 @@ async fn the_person_resolves_a_needs_you_item_and_watchers_and_reloads_see_it() 
     let receipt = &resolved["value"]["boardAction"]["result"]["receipt"];
     assert_eq!(receipt["state"], "resolved", "{resolved}");
 
-    let pushed = until(&mut watcher, &mut watched, "receipt", |f| is_update(f, "receipt")).await;
-    assert_eq!(pushed["update"]["receipt"]["eventId"], blocked.event_id.as_str(), "{pushed}");
+    let pushed = until(&mut watcher, &mut watched, "receipt", |f| {
+        is_update(f, "receipt")
+    })
+    .await;
+    assert_eq!(
+        pushed["update"]["receipt"]["eventId"],
+        blocked.event_id.as_str(),
+        "{pushed}"
+    );
     assert_eq!(pushed["update"]["receipt"]["state"], "resolved", "{pushed}");
 
     // A reload (a fresh read by the person) carries the resolution.
-    let read = ask(&mut ws, &mut seen, json!({"type": "board_action", "reqId": "rd", "clientRequestId": "rd",
-        "action": {"action": "read", "input": {"boardId": board}}})).await;
+    let read = ask(
+        &mut ws,
+        &mut seen,
+        json!({"type": "board_action", "reqId": "rd", "clientRequestId": "rd",
+        "action": {"action": "read", "input": {"boardId": board}}}),
+    )
+    .await;
     let receipts = &read["value"]["boardAction"]["result"]["resolvedReceipts"];
     assert_eq!(receipts[0]["eventId"], blocked.event_id.as_str(), "{read}");
     assert_eq!(receipts[0]["state"], "resolved", "{read}");

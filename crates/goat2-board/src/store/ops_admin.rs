@@ -395,7 +395,11 @@ impl BoardHandle {
             ));
         };
         let not_found = || BoardError::InvalidInput("no such item on this board".into());
-        let index = self.state.events.get(&input.event_id).ok_or_else(not_found)?;
+        let index = self
+            .state
+            .events
+            .get(&input.event_id)
+            .ok_or_else(not_found)?;
         if let Some(done) = &index.person_resolved {
             return Ok(BoardAckResult {
                 receipt: done.clone(),

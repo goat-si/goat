@@ -71,15 +71,24 @@ fn person_resolves_a_departed_members_blocked_item_and_it_survives_restart_and_s
     let receipt = resolve(&f, &blocked.event_id).unwrap().receipt;
     assert_eq!(receipt.member_id, owner_member(&f));
     assert_eq!(receipt.state, BoardDeliveryState::Resolved);
-    assert_eq!(resolved_ids(&f.read_all(&Caller::Person)), [blocked.event_id.clone()]);
+    assert_eq!(
+        resolved_ids(&f.read_all(&Caller::Person)),
+        [blocked.event_id.clone()]
+    );
 
     // Journal tail replay.
     f.reopen();
-    assert_eq!(resolved_ids(&f.read_all(&Caller::Person)), [blocked.event_id.clone()]);
+    assert_eq!(
+        resolved_ids(&f.read_all(&Caller::Person)),
+        [blocked.event_id.clone()]
+    );
     // Snapshot replay (compaction writes a snapshot; the event is kept).
     f.store.compact(&f.board, 100).unwrap();
     f.reopen();
-    assert_eq!(resolved_ids(&f.read_all(&Caller::Person)), [blocked.event_id.clone()]);
+    assert_eq!(
+        resolved_ids(&f.read_all(&Caller::Person)),
+        [blocked.event_id.clone()]
+    );
 
     // Idempotent: the second resolve changes nothing.
     let again = resolve(&f, &blocked.event_id).unwrap().receipt;
@@ -176,9 +185,15 @@ fn a_person_resolve_never_adds_an_answer_target_even_after_restart() {
         until_answer_to: Some(ask.event_id.clone()),
     };
     // Nobody else subscribed to #bugs: the owner must not become a target through the resolve.
-    assert!(matches!(f.store.wait(&worker, &wait), Err(BoardError::InvalidInput(_))));
+    assert!(matches!(
+        f.store.wait(&worker, &wait),
+        Err(BoardError::InvalidInput(_))
+    ));
     f.reopen();
-    assert!(matches!(f.store.wait(&worker, &wait), Err(BoardError::InvalidInput(_))));
+    assert!(matches!(
+        f.store.wait(&worker, &wait),
+        Err(BoardError::InvalidInput(_))
+    ));
 }
 
 #[test]
@@ -200,7 +215,10 @@ fn only_person_reads_carry_resolved_receipts_and_agent_acks_count() {
             },
         )
         .unwrap();
-    assert_eq!(resolved_ids(&f.read_all(&Caller::Person)), [ask.event_id.clone()]);
+    assert_eq!(
+        resolved_ids(&f.read_all(&Caller::Person)),
+        [ask.event_id.clone()]
+    );
     assert!(f.read_all(&worker).resolved_receipts.is_empty());
     let compact = f
         .store

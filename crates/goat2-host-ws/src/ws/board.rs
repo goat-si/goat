@@ -25,10 +25,10 @@ use std::time::Duration;
 
 use goat2_contracts::{
     AgentSurfaceErrorCode, BOARD_READ_MAX_LIMIT, BOARD_WS_MAX_SUBSCRIPTIONS, BoardChannelInput,
-    BoardChannelOp, BoardDeliveryReceipt, BoardEpoch, BoardErrorBody, BoardErrorCode, BoardEvent, BoardId,
-    BoardMembersInput, BoardPlanReadInput, BoardReadInput, BoardSubscription, BoardSummary,
-    BoardSystemChange, BoardUpdate, BoardWsAction, ClientFrame, CommandError, CommandValue,
-    HostFrame,
+    BoardChannelOp, BoardDeliveryReceipt, BoardEpoch, BoardErrorBody, BoardErrorCode, BoardEvent,
+    BoardId, BoardMembersInput, BoardPlanReadInput, BoardReadInput, BoardSubscription,
+    BoardSummary, BoardSystemChange, BoardUpdate, BoardWsAction, ClientFrame, CommandError,
+    CommandValue, HostFrame,
 };
 use goat2_host_ports::board::{
     BoardCaller, BoardEffectListenerId, BoardEffects, BoardService, BoardServiceError,
