@@ -794,9 +794,11 @@ async fn a_close_that_lands_with_the_answer_wins() {
         let (rd, mut wr) = tokio::io::split(far);
         let mut rd = BufReader::new(rd);
         if read_request(&mut rd).await.is_some() {
-            let _ = wr
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 62\r\n\r\n{\"deviceId\":\"dev-1\",\"environmentId\":\"env-1\",\"label\":\"Studio\"}")
-                .await;
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{PAIRED}",
+                PAIRED.len()
+            );
+            let _ = wr.write_all(answer.as_bytes()).await;
         }
         std::future::pending::<()>().await;
     });

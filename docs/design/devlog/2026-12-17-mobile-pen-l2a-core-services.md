@@ -318,3 +318,18 @@ record"), unknown assertion members ignored (`token_and_assertion_shapes_are_str
 
 - The round 1 fixes brought `svc/login.rs` to 1025 lines (ratchet 135 / 134 again); its HTTPS client moved to
   `svc/login/https.rs` (re-exported), so `login.rs` is 774 lines; `pnpm check:ratchets` passes again.
+
+## Code review round 2 (Astra 6.3, continueFrom: FAIL, 1 new P1) and the fix
+
+Round 2 marked 8 of 9 round-1 items CLOSED; item 7 had a new P1:
+
+- P1 `stopped()` could wait forever: `watch::channel(false).0` dropped the only receiver, so a final `send(true)` with no
+  waiter yet failed and left the value false (tokio 1.54 `watch`). Fix: `send_replace(true)`. Test
+  `a_late_stopped_call_returns_after_the_final_callback_already_ran` (waits for the final "stopped" callback first);
+  failure-first: with `send(true)` it times out (`Elapsed`), with `send_replace` it passes.
+- P2 the close-race fixture announced `Content-Length: 62` for a 61-byte body, so it never delivered a complete answer. Fixed
+  (length from the body). Mutation now observable: both guards removed -> 10 of 20 runs fail; the biased select alone -> 0 of
+  20 (the recheck stays as a second guard).
+
+Per the lane brief (review rounds continue until 0 P0/P1) the P1 fix goes to the same reviewer for a confirmation check.
+- Load proof on the final code: both binaries, 50 runs each, `RUST_TEST_THREADS=4` + 8 busy cores: 0 failures.

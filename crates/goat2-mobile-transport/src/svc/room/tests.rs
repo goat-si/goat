@@ -1142,3 +1142,31 @@ async fn stop_returns_only_after_a_listener_call_in_flight_and_every_waiter_wake
     assert_eq!(evs.last(), Some(&Ev::State("stopped".into())), "{evs:?}");
     sub.stopped().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_stopped_call_returns_after_the_final_callback_already_ran() {
+    let peer = room_peer(
+        Script::Ready {
+            early: vec![],
+            pong_pings: true,
+        },
+        room_key(),
+    )
+    .await;
+    let rec = Arc::new(Recorder::default());
+    let sub = subscribe(&peer.url, &rec, "", RoomTimings::default());
+    rec.until("connected", |e| e.contains(&Ev::State("connected".into())))
+        .await;
+    sub.stop();
+    // The final "stopped" ran with no stopped() waiter subscribed yet.
+    rec.until("the final stopped", |e| {
+        e.contains(&Ev::State("stopped".into()))
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), sub.stopped())
+        .await
+        .expect("a stopped() call after the end returns");
+    tokio::time::timeout(Duration::from_secs(10), sub.stopped())
+        .await
+        .expect("and so does every later one");
+}

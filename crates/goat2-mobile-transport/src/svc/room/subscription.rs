@@ -579,7 +579,7 @@ async fn run_callbacks(
         listener.on_state("stopped".to_owned());
         IN_CALLBACK.with(|c| c.set(prev));
     }
-    let _ = shared.done.send(true);
+    shared.done.send_replace(true);
 }
 
 async fn emit(events: &mpsc::Sender<RoomEvent>, ev: RoomEvent) {
