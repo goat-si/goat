@@ -255,6 +255,16 @@ describe("penServicesSwitch", () => {
     expect(relaunch(h).pairing.reason).toBe("latched");
   });
 
+  it("retries a launch latch that storage refused", () => {
+    const h = harness();
+    seed(h.kv, { pairing: { ...RUST, pending: true, crashes: PEN_SERVICES_CRASH_LIMIT - 1 } });
+    withWriteFailures(h, 1);
+    expect(penServicesLaunch(h.deps).pairing).toMatchObject({ backend: "go", reason: "latched" });
+    expect(stored(h.kv).groups.pairing).toMatchObject({ pending: true, latchedAtMs: null });
+    beginPenServiceOperation("pairing");
+    expect(stored(h.kv).groups.pairing).toMatchObject({ pending: false, latchedAtMs: h.nowMs });
+  });
+
   it("counts a configured group that rolled back entirely as eligible fallback demand", () => {
     const h = harness();
     seed(h.kv, {

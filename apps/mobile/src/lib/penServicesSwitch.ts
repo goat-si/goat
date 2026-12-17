@@ -274,8 +274,10 @@ function decide(rt: Runtime, group: PenServiceGroup, stored: Stored): PenService
     const crashes = entry.crashes + 1;
     if (crashes >= PEN_SERVICES_CRASH_LIMIT) {
       const latchedAtMs = deps.now();
-      // A failed write still latches this launch; the marker counts again next launch and latches then.
-      mutate(rt, group, (latest) => ({ ...latest, pending: false, crashes, latchedAtMs }));
+      // A failed write still latches this launch and is retried on the next lifecycle event or begin.
+      if (mutate(rt, group, (latest) => ({ ...latest, pending: false, crashes, latchedAtMs })) !== "written") {
+        rt.groups[group].retry = { kind: "latch", atMs: latchedAtMs };
+      }
       return fallback("latched", configured, latchedAtMs);
     }
     if (mutate(rt, group, (latest) => ({ ...latest, pending: false, crashes })) !== "written") {
