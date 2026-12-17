@@ -37,7 +37,8 @@ export function useGoatBotSettingsSheet(input: {
   const navigation = useNavigation();
   const route = useExistingThreadSettingsRoutePresentation();
   const presentation = useThreadSettingsSheetPresentation({ editorRef: input.editorRef, isEditorFocused: false });
-  const config = useEnvironmentServerConfig(input.menu?.environmentId ?? null);
+  const hostConfig = useEnvironmentServerConfig(input.menu?.environmentId ?? null);
+  const config = input.menu?.serverConfig ?? hostConfig;
   const menu = input.menu;
   const selection = menu?.selection;
   const inherited = menu?.items.find((item) => item.id === "same" || item.id === "automatic");

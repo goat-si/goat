@@ -85,17 +85,20 @@ vi.mock("./mobilePoolOwner", async (importOriginal) => ({
     return harness.hubSnapshot.map;
   },
 }));
-vi.mock("../../state/hubBotModel", () => ({
-  useHubBotModel: (_environmentId: unknown, owner: typeof harness.hubOwner) => {
-    harness.hubSeenOwner = owner;
-    if (!owner || harness.hubProviders === null) return null;
-    const { clusterId, nodeId, generation, rosterRevision } = owner;
-    return {
-      route: { hub: { nodeId, name: nodeId }, expectedPoolOwner: { clusterId, nodeId, generation, rosterRevision } },
-      providers: harness.hubProviders,
-    };
-  },
-}));
+vi.mock("../../state/hubBotModel", async () => {
+  const { hubServerConfig } = await import("../../state/hubBotModelRoute");
+  return {
+    useHubBotModel: (_environmentId: unknown, owner: typeof harness.hubOwner, config: never) => {
+      harness.hubSeenOwner = owner;
+      if (!owner || harness.hubProviders === null) return null;
+      const { clusterId, nodeId, generation, rosterRevision } = owner;
+      return {
+        route: { hub: { nodeId, name: nodeId }, expectedPoolOwner: { clusterId, generation, rosterRevision, nodeId } },
+        serverConfig: hubServerConfig(config, harness.hubProviders),
+      };
+    },
+  };
+});
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => (atom === "updateBotPermission" ? harness.mayUpdateBot : false),
 }));
@@ -334,6 +337,8 @@ const hubProviders: ServerProvider[] = [
     models: [
       { slug: "hub-only", name: "Hub Only Model", isCustom: false, isDefault: true, capabilities: null },
       { slug: "hub-fast", name: "Hub Fast Model", isCustom: false, isDefault: false, capabilities: null },
+      // Custom on the Hub: this host's settings do not list it.
+      { slug: "hub-custom", name: "Hub Custom", isCustom: true, isDefault: false, capabilities: null },
     ],
   },
 ];
@@ -359,8 +364,10 @@ it("through a secondary, lists the Hub's own models and sends the change with th
     expect(ids.some((id) => id.startsWith("claudeAgent:"))).toBe(false);
     expect(ids).not.toContain("automatic");
     expect(ids).toContain("codex_hub:hub-fast");
-    // The settings sheet lists this host's providers, so through a secondary only the pill's list opens.
-    expect(menu.selectSelection).toBeUndefined();
+    expect(ids).toContain("codex_hub:hub-custom");
+    // The model settings sheet lists the Hub's providers too.
+    expect(menu.selectSelection).toBeTypeOf("function");
+    expect(menu.serverConfig?.providers.map((provider) => provider.instanceId)).toEqual([hubInstance]);
     await act(async () => menu.select("codex_hub:hub-fast"));
     expect(harness.updateBot).toHaveBeenLastCalledWith({
       environmentId: envId,

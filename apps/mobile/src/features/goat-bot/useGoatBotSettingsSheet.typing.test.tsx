@@ -172,3 +172,13 @@ it("ignores a delayed tap from a draft pane that was replaced", async () => {
   expect(presented().prompt).toBe("새 초안");
   expect(mocks.builds).toBe(1);
 });
+
+it("through a secondary, builds the list from the Hub's providers the menu carries instead of this host's", async () => {
+  const hub = { providers: [], settings: { providerInstances: {} } };
+  const viaHub = { ...editable, serverConfig: hub };
+  await show("", viaHub as Menu);
+  await act(() => container.querySelector("button")?.click());
+  expect(mocks.builds).toBe(1);
+  expect(presented().providerGroups[0].config).toBe(hub);
+  expect(presented().providerGroups[0].config).not.toBe(mocks.config);
+});

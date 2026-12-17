@@ -82,12 +82,13 @@ Recorded on the lane machine (Linux) on the PR head; commands and results are in
 
 - Mobile header model picker (`apps/mobile/src/features/goat-bot/useMobileGoatBotModel.ts`, edit approved by the
   coordinator; the goat-bot lane confirmed no edits there): through a secondary it uses `state/hubBotModel.ts`,
-  which requires the `hub_bot_model` phone capability and both scopes, lists the Hub's own providers read with
-  `get_machine_new_thread_options` naming the Hub (retried every 15 s after a failure) with their own
-  enablement (this host's instance settings describe this host; review round 2 P1), and saves with
-  `expectedPoolOwner`. The pill's own list is the only picker there: the settings sheet
-  (`useGoatBotSettingsSheet.ts`, another lane's) builds its choices from this host's providers, so the menu
-  omits `selectSelection` on that route (review round 2 P1). A refusal alerts with the host's words, and
+  which requires the `hub_bot_model` phone capability and both scopes, reads the Hub's providers with
+  `get_machine_new_thread_options` naming the Hub (retried every 15 s after a failure) and saves with
+  `expectedPoolOwner`. `hubServerConfig` (`state/hubBotModelRoute.ts`) puts the Hub's providers, each enabled as
+  the Hub says and with the custom models it reports, in place of this host's (review rounds 2 and 3). The menu
+  carries that config as `serverConfig`, and the model settings sheet (`useGoatBotSettingsSheet.ts`, one line;
+  PR #6181 of the goat-bot lane does not touch it, `goatBotModelPillMenu.ts` one optional field) builds its list
+  from it, so the pill opens the sheet with the Hub's models. A refusal alerts with the host's words, and
   client-runtime `refreshBots` re-reads the owner-keyed Pool roster after the change.
 
 ## Open Gaps

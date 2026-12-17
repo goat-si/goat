@@ -78,19 +78,18 @@ export function useMobileGoatBotModel(
   // Through a secondary the bot answers on the Hub: its models are the Hub's, and the change goes there.
   const readings = useSyncExternalStore(subscribePoolOwners, poolOwnerSnapshot, poolOwnerSnapshot);
   const viaHub = environmentId !== null && !localBotCommandsAllowed(environmentId);
-  const hub = useHubBotModel(environmentId, viaHub ? readings.get(environmentId)?.value?.owner : null);
+  const hub = useHubBotModel(environmentId, viaHub ? readings.get(environmentId)?.value?.owner : null, config);
   if (environmentId === null || !config || (viaHub && (hub === null || !mainBot))) return null;
-  // On the Hub its own provider entries say what is enabled: this host's instance settings describe this host.
+  // Through a secondary the picker shows the Hub's providers, as the Hub enables them.
+  const shown = hub?.serverConfig ?? config;
   const effectiveSettings =
-    hub !== null && mainBot
-      ? { ...config.settings, providerInstances: {}, goatBotModelSelection: mainBot.defaultModelSelection }
-      : supportsBotModelUpdate && mainBot !== undefined && mainBot !== null
-        ? { ...config.settings, goatBotModelSelection: mainBot.defaultModelSelection }
-        : config.settings;
+    (supportsBotModelUpdate || hub !== null) && mainBot !== undefined && mainBot !== null
+      ? { ...shown.settings, goatBotModelSelection: mainBot.defaultModelSelection }
+      : shown.settings;
   const state = deriveGoatBotModelSettings({
     settings: effectiveSettings,
-    providers: hub?.providers ?? config.providers,
-    hostProviderEnablement: hub !== null || config.environment?.capabilities?.hostProviderEnablement === true,
+    providers: shown.providers,
+    hostProviderEnablement: hub === null && config.environment?.capabilities?.hostProviderEnablement === true,
   });
   const modelAllowed = (hub !== null || (supportsBotModelUpdate ? mayUpdateBot : canWrite)) && !saving;
   function save(patch: ServerSettingsPatch): Promise<boolean> {
@@ -144,8 +143,8 @@ export function useMobileGoatBotModel(
     allowed: canWrite && !saving,
     modelAllowed,
     supportsBotModelUpdate: supportsBotModelUpdate || hub !== null,
-    /** Through a secondary the change goes to the Hub with its own model list (no settings sheet of this host). */
-    viaHub: hub !== null,
+    /** Through a secondary: the Hub's providers, for the model settings sheet too. */
+    hubServerConfig: hub?.serverConfig ?? null,
     /** Why the last change was refused, in the host's words, when it said. */
     lastProblem: () => problem.current,
     save,
@@ -194,18 +193,14 @@ export function useMobileGoatBotModelMenu() {
       : rawMenu.items,
     disabled: !model.modelAllowed,
     saving: model.saving,
-    // The settings sheet builds its choices from this host's providers; through a secondary the pill's own list
-    // (the Hub's models) is the only picker.
-    ...(model.viaHub
-      ? {}
-      : {
-          selectSelection: (selection: ModelSelection) => {
-            if (!model.modelAllowed) return;
-            void model.save({ goatBotModelSelection: selection }).then((saved) => {
-              if (!saved) failed();
-            });
-          },
-        }),
+    // Through a secondary the model settings sheet lists the Hub's providers, not this host's.
+    ...(model.hubServerConfig !== null ? { serverConfig: model.hubServerConfig } : {}),
+    selectSelection: (selection: ModelSelection) => {
+      if (!model.modelAllowed) return;
+      void model.save({ goatBotModelSelection: selection }).then((saved) => {
+        if (!saved) failed();
+      });
+    },
     select: (id: string) => {
       const patch = goatBotModelMenuPatch(model.state, id);
       if (patch === null || !model.modelAllowed) return;

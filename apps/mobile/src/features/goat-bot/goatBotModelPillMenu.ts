@@ -1,4 +1,4 @@
-import type { EnvironmentId, ModelSelection, ProviderDriverKind } from "@goat2/contracts";
+import type { EnvironmentId, ModelSelection, ProviderDriverKind, ServerConfig } from "@goat2/contracts";
 
 import type { GoatBotNextModel } from "./deferredProviderSwitch";
 import type { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
@@ -28,6 +28,8 @@ export interface GoatBotModelPillMenu {
   readonly environmentId?: EnvironmentId | null;
   readonly selection?: ModelSelection | null;
   readonly selectSelection?: (selection: ModelSelection) => void;
+  /** The providers the settings sheet lists when they are not the paired host's own (a Hub through a secondary). */
+  readonly serverConfig?: ServerConfig;
   /** The model the chat's next turn uses, when the bot has chosen one. */
   readonly next?: GoatBotNextModel | null;
 }
