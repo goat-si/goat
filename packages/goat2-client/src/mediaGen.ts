@@ -60,9 +60,11 @@ export type MediaCliAuthView = "not_installed" | "not_signed_in" | "signed_in";
 export function mediaProviderCliAuth(provider: Pick<MediaProviderStatus, "cliAuth" | "detected">): MediaCliAuthView {
   switch (provider.cliAuth) {
     case "not_installed":
+      return "not_installed";
     case "not_signed_in":
+      return "not_signed_in";
     case "signed_in":
-      return provider.cliAuth;
+      return "signed_in";
     default:
       return provider.detected ? "signed_in" : "not_signed_in";
   }
