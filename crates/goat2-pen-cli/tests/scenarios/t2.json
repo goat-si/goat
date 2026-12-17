@@ -159,7 +159,7 @@
   },
   {
     "argv": [
-      "a\u200bb\u00a0c"
+      "a\u200bb\u00a0c\u0378d\ufdd0e\udb80\udc00"
     ],
     "env": {},
     "channels": [

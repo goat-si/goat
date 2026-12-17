@@ -23,7 +23,9 @@ fn home() -> tempfile::TempDir {
 }
 #[test]
 fn checked_connections() {
-    for kind in ["go", "rust", "replace", "silent", "refuse", "extra"] {
+    for kind in [
+        "go", "rust", "replace", "silent", "refuse", "extra", "long", "eof",
+    ] {
         let dir = home();
         let path = dir.path().join("control.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -47,6 +49,16 @@ fn checked_connections() {
             } else {
                 "{\"impl\":\"rust\"}\n"
             };
+            // review r2: a status of 65,537 bytes with its LF is over Go's 64 KiB line limit
+            let long = format!(
+                "{{\"impl\":\"rust\",\"x\":\"{}\"}}\n",
+                "a".repeat(65_537 - 23)
+            );
+            let status = if kind == "long" {
+                long.as_str()
+            } else {
+                status
+            };
             let other = if kind == "replace" {
                 std::fs::remove_file(&copy).unwrap();
                 let l = UnixListener::bind(&copy).unwrap();
@@ -55,10 +67,17 @@ fn checked_connections() {
             } else {
                 None
             };
-            socket.write_all(status.as_bytes()).unwrap();
+            if kind == "long" {
+                assert_eq!(status.len(), 65_537);
+            }
+            let _ = socket.write_all(status.as_bytes());
+            if kind == "eof" {
+                // review r2: a Rust status and then the daemon's end is no Rust daemon waiting for the request
+                socket.shutdown(std::net::Shutdown::Write).unwrap();
+            }
             let mut second = String::new();
-            reader.read_line(&mut second).unwrap();
-            if kind == "go" || kind == "extra" {
+            let _ = reader.read_line(&mut second);
+            if kind == "go" || kind == "extra" || kind == "long" || kind == "eof" {
                 assert!(second.is_empty());
                 return;
             }

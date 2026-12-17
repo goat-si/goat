@@ -23,6 +23,8 @@ use tokio::sync::watch;
 /// A node as the probe sees it: what `identify` answers now, what `impl.yield` does, and every call.
 struct FakeNode {
     answer: Mutex<NodeAnswer>,
+    /// Answers given once each, before [FakeNode::answer].
+    once: Mutex<std::collections::VecDeque<NodeAnswer>>,
     /// The answer after a successful impl.yield (None: impl.yield is refused).
     after_yield: Option<NodeAnswer>,
     yields: AtomicUsize,
@@ -34,6 +36,7 @@ impl FakeNode {
     fn new(answer: NodeAnswer, after_yield: Option<NodeAnswer>) -> Arc<FakeNode> {
         Arc::new(FakeNode {
             answer: Mutex::new(answer),
+            once: Mutex::default(),
             after_yield,
             yields: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
@@ -69,7 +72,8 @@ impl HealthProbe for FakeNode {
         })
     }
     fn identify(&self) -> BoxFuture<'_, NodeAnswer> {
-        let answer = self.answer.lock().unwrap().clone();
+        let once = self.once.lock().unwrap().pop_front();
+        let answer = once.unwrap_or_else(|| self.answer.lock().unwrap().clone());
         self.probes.send_modify(|c| *c += 1);
         Box::pin(async move { answer })
     }
@@ -560,4 +564,28 @@ async fn standalone_selection_child() {
         "a Go daemon is never healthy under rust"
     );
     assert_eq!(go.await.unwrap(), IMPL_CHECK_LINE);
+}
+
+/// Review r2 finding 1: an attached Go daemon, then one Rust status, then a socket that answers nothing usable. The
+/// Rust daemon seen once keeps the node in standby with the pipe paused; no Go child is started beside it.
+#[tokio::test]
+async fn default_a_rust_daemon_seen_once_while_attached_then_silent_is_never_raced() {
+    let node = FakeNode::new(NodeAnswer::Go(status(Some("1.2.0"))), None);
+    let mut run = start(&node, PenImpl::Go, |_| {});
+    wait_for(&mut run.rx, |s| {
+        s.state == PenHealthState::Healthy && s.external
+    })
+    .await;
+    *node.once.lock().unwrap() = [NodeAnswer::Rust(status(Some("1.2.0")))].into();
+    node.set(NodeAnswer::Unverified("no answer in time".into()));
+    wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
+    node.probed(8).await;
+    assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        node.yields.load(Ordering::SeqCst),
+        0,
+        "a silent socket gets no yield"
+    );
+    assert!(rust_daemon_reported(&run.home));
+    run.sup.stop().await;
 }

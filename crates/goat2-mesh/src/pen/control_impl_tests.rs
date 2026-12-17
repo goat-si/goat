@@ -202,6 +202,15 @@ async fn the_cap_counts_the_lf_and_queued_bytes_after_a_chunk_boundary_are_a_mis
         check_impl(&mut s, IMPL_CHECK_DEADLINE).await,
         Err(ControlError::ImplMismatch)
     ));
+    // review r2: 65,537 bytes with the LF is one over Go's 64 KiB line limit (pen/internal/daemon/control.go)
+    let pad = 65_537 - r#"{"impl":"rust","x":""}"#.len() - 1;
+    let over = format!("{{\"impl\":\"rust\",\"x\":\"{}\"}}\n", "a".repeat(pad));
+    assert_eq!(over.len(), 65_537);
+    let (mut s, _h) = fake(vec![over, "{}\n".into()]);
+    assert!(matches!(
+        check_impl(&mut s, IMPL_CHECK_DEADLINE).await,
+        Err(ControlError::ImplMismatch)
+    ));
     // a line of exactly 64 KiB including its LF still passes
     let pad = 65_536 - r#"{"impl":"rust","x":""}"#.len() - 1;
     let max = format!("{{\"impl\":\"rust\",\"x\":\"{}\"}}\n", "a".repeat(pad));

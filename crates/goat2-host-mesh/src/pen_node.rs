@@ -683,10 +683,7 @@ pub async fn probe_node(node: &PenNode, implementation: PenImpl, timeout: Durati
             let probe = async {
                 let stream = match goat2_mesh::pen::connect_with(node, PenImpl::Go).await {
                     Ok((stream, _)) => stream,
-                    Err(e @ (ControlError::NoNode(_) | ControlError::Node(_))) => {
-                        return NodeAnswer::Absent(e.to_string());
-                    }
-                    Err(e) => return NodeAnswer::Unverified(e.to_string()),
+                    Err(e) => return connect_failure(node, e),
                 };
                 match query_status(stream).await {
                     Ok((status, true)) => NodeAnswer::Rust(status),
@@ -707,9 +704,9 @@ pub async fn probe_node(node: &PenNode, implementation: PenImpl, timeout: Durati
                 Ok(Ok((_, Some(status)))) => NodeAnswer::Rust(status),
                 Ok(Ok((_, None))) => NodeAnswer::Unverified("no status from the check".into()),
                 Ok(Err(ControlError::ImplMismatch)) => NodeAnswer::Go(NodeStatus::default()),
-                Ok(Err(e @ (ControlError::NoNode(_) | ControlError::Node(_)))) => {
-                    NodeAnswer::Absent(e.to_string())
-                }
+                Ok(Err(
+                    e @ (ControlError::NoNode(_) | ControlError::Node(_) | ControlError::Io(_)),
+                )) => connect_failure(node, e),
                 Ok(Err(e)) => NodeAnswer::Unverified(e.to_string()),
                 Err(_) => NodeAnswer::Unverified(ControlError::ImplUnverified.to_string()),
             }
@@ -859,6 +856,40 @@ pub fn rust_adopt_note(running: Option<&str>, bundled: Option<&str>) -> String {
         note.push_str("; it is older, restart it to update");
     }
     note
+}
+
+/// One periodic probe of an attached daemon: `Some(healthy)` to stay attached, None when the other implementation took
+/// the socket (the switch's rules decide again). A Rust daemon the default host sees is recorded at once
+/// ([goat2_mesh::pen::report_rust_daemon]), so a socket that then answers nothing usable stays that daemon's (standby,
+/// no pipe), never an absent node with a Go spawn beside it.
+pub fn attached_check(
+    implementation: PenImpl,
+    home: &Path,
+    answer: Option<NodeAnswer>,
+) -> Option<bool> {
+    match (implementation, answer) {
+        (PenImpl::Go, Some(NodeAnswer::Rust(_))) => {
+            goat2_mesh::pen::report_rust_daemon(home, true);
+            None
+        }
+        (PenImpl::Rust, Some(NodeAnswer::Go(_))) => None,
+        (_, Some(NodeAnswer::Go(_) | NodeAnswer::Rust(_))) => Some(true),
+        _ => Some(false),
+    }
+}
+
+/// A connect failure as the switch sees it: `Absent` only when it proves no daemon listens there (no socket, a socket
+/// nothing accepts on, or a fresh folder with no channel record and no socket); any other failure (a folder of the
+/// other channel, an unreadable record, a socket file of a folder without a record) is `Unverified`.
+fn connect_failure(node: &PenNode, e: ControlError) -> NodeAnswer {
+    use goat2_mesh::pen::NodeError;
+    match e {
+        ControlError::NoNode(_) => NodeAnswer::Absent(e.to_string()),
+        ControlError::Node(NodeError::NoRecord(_)) if !node.socket_path().exists() => {
+            NodeAnswer::Absent(e.to_string())
+        }
+        e => NodeAnswer::Unverified(e.to_string()),
+    }
 }
 
 /// A future the switch's probe answers with.

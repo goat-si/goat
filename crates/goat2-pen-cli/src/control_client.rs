@@ -74,7 +74,8 @@ fn line(stream: &mut Stream, deadline: Instant) -> io::Result<Vec<u8>> {
         if byte[0] == b'\n' {
             return Ok(data);
         }
-        if data.len() == 65536 {
+        // the line, its LF included, fits in 64 KiB (Go's control line limit)
+        if data.len() + 1 >= 65536 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
         }
         data.push(byte[0]);
@@ -114,8 +115,11 @@ pub fn yield_daemon(channel: Channel) -> Result<(), String> {
     let pending = stream.read(&mut extra);
     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     match pending {
-        Ok(n) if n > 0 => {
-            return Err("daemon implementation check failed: unexpected extra data".into());
+        // a Rust daemon waits for the request: queued bytes or its end both mean this is not one
+        Ok(_) => {
+            return Err(
+                "daemon implementation check failed: unexpected extra data or close".into(),
+            );
         }
         Err(e) if e.kind() != io::ErrorKind::WouldBlock => {
             return Err(format!("pending read: {e}"));

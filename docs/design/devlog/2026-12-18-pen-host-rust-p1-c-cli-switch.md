@@ -112,6 +112,27 @@ path and in the CLI, the `yield` verb, and the wire constants. The daemon side (
 `impl_unverified` gate, `impl.yield`) needs a daemon, which first exists in P2-A. It is recorded under Open Gaps for
 the coordinator to confirm.
 
+Round 2, same reviewer, read-only on `2d2fdf82dc`: the five round-1 P1s were closed (repros rerun), and three new
+P1s were found at their boundaries. All are accepted and fixed:
+
+1. P1: an attached Go daemon, then one Rust status, then a silent socket: the Rust observation was dropped on the
+   way back to the switch step, so the silent socket looked absent and a Go child was spawned. The attached probe now
+   goes through `pen_node::attached_check`, which records the Rust daemon at once; the next round's silent socket
+   stays in standby with the pipe paused. Test `default_a_rust_daemon_seen_once_while_attached_then_silent_is_never_raced`.
+2. P1: every folder error counted as absence, so a record changed to the other channel, or made unreadable, after a
+   yield led to a spawn. Only a missing socket, a socket nothing accepts on, or a fresh folder (no record and no
+   socket) is `Absent` now, on both paths; anything else is `Unverified`. Test `only_proven_absence_is_absent_on_both_paths`.
+3. P1: a status of 65,537 bytes, LF included, still passed in the host and in the CLI. The cap now counts the LF in
+   both (Go's 64 KiB control line limit). Tests in `control_impl_tests.rs` and the `long` case of
+   `tests/control.rs`.
+
+P2 and P3 were fixed forward: the CLI now refuses EOF right after the status (case `eof`), and `%q` uses Go's own
+`strconv.IsPrint` tables, generated into `crates/goat2-pen-cli/src/isprint.rs` from the oracle's Go 1.26.4. The T2
+scenario now adds U+0378, U+FDD0 and U+F0000, byte-equal on both channels.
+
+Round 3 goes past the two-round default because round 2 still found P1s and the lane's gate requires 0 P0 and 0 P1
+from this reviewer, as the Phase 0 blueprint's rounds did.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

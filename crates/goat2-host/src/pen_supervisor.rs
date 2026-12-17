@@ -467,12 +467,8 @@ async fn run_supervisor_loop(
                             }
                         }
                         () = ext_scan.next_pass() => {
-                            let answer = tokio::time::timeout(config.health_probe_timeout.max(Duration::from_millis(5)), health_probe.identify()).await;
-                            let rust = matches!(answer, Ok(NodeAnswer::Rust(_)));
-                            if rust != (config.pen_impl == goat2_mesh::pen::PenImpl::Rust) && matches!(answer, Ok(NodeAnswer::Rust(_) | NodeAnswer::Go(_))) {
-                                continue 'run; // another implementation took the socket: the switch's rules decide again
-                            }
-                            let ok = matches!(answer, Ok(NodeAnswer::Rust(_) | NodeAnswer::Go(_)));
+                            let answer = tokio::time::timeout(config.health_probe_timeout.max(Duration::from_millis(5)), health_probe.identify()).await.ok();
+                            let Some(ok) = goat2_host_mesh::pen_node::attached_check(config.pen_impl, &config.pen_home, answer) else { continue 'run }; // the other implementation took the socket
                             ext_scan.record(!ok);
                             if ok {
                                 ext_probe_failures = 0;

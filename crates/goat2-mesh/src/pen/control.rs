@@ -87,8 +87,12 @@ where
         let mut line = Vec::new();
         let mut buf = [0u8; 4096];
         loop {
-            // never read past the cap: at most one byte more than a whole line may hold
-            let room = (IMPL_CHECK_CAP + 1 - line.len()).min(buf.len());
+            // the cap counts the LF (Go's control line limit): a line that filled it without one is refused before
+            // anything more is read
+            if line.len() >= IMPL_CHECK_CAP {
+                return Err(ControlError::ImplMismatch);
+            }
+            let room = (IMPL_CHECK_CAP - line.len()).min(buf.len());
             let n = stream.read(&mut buf[..room]).await?;
             if n == 0 {
                 return Err(if line.is_empty() {
@@ -105,9 +109,6 @@ where
                 }
                 line.truncate(lf);
                 return parse_rust_status(&line);
-            }
-            if line.len() > IMPL_CHECK_CAP {
-                return Err(ControlError::ImplMismatch);
             }
         }
     };

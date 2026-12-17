@@ -92,7 +92,7 @@ fn only_rust_refuses_the_service_refresh() {
 #[cfg(unix)]
 mod socket {
     use super::*;
-    use goat2_mesh::pen::{IMPL_CHECK_LINE, IMPL_YIELD_LINE, PenImpl, PenNode};
+    use goat2_mesh::pen::{IMPL_CHECK_LINE, IMPL_YIELD_LINE, PenChannel, PenImpl, PenNode};
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::UnixListener;
 
@@ -209,6 +209,67 @@ mod socket {
             probe_node(&node, PenImpl::Go, T).await,
             NodeAnswer::Absent(_)
         ));
+    }
+
+    /// Review r2 finding 2: only a missing socket, a socket nothing accepts on, or a fresh folder (no record, no socket)
+    /// is absence. A record of the other channel, an unreadable record or a socket file in a folder whose record went
+    /// away prove nothing about the daemon there.
+    #[tokio::test]
+    async fn only_proven_absence_is_absent_on_both_paths() {
+        for implementation in [PenImpl::Go, PenImpl::Rust] {
+            // fresh: no record, no socket
+            let dir = tempfile::Builder::new()
+                .prefix("pnode")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let node = PenNode {
+                dir: dir.path().to_path_buf(),
+                channel: PenChannel::Release,
+            };
+            assert!(matches!(
+                probe_node(&node, implementation, T).await,
+                NodeAnswer::Absent(_)
+            ));
+            // a listener bound, then the record changed to the other channel
+            let _l = UnixListener::bind(node.socket_path()).unwrap();
+            std::fs::write(dir.path().join("channel"), "dev\n").unwrap();
+            assert!(
+                matches!(
+                    probe_node(&node, implementation, T).await,
+                    NodeAnswer::Unverified(_)
+                ),
+                "{implementation:?}"
+            );
+            // the record is a folder (unreadable as a record)
+            std::fs::remove_file(dir.path().join("channel")).unwrap();
+            std::fs::create_dir(dir.path().join("channel")).unwrap();
+            assert!(
+                matches!(
+                    probe_node(&node, implementation, T).await,
+                    NodeAnswer::Unverified(_)
+                ),
+                "{implementation:?}"
+            );
+            // no record but a socket file
+            std::fs::remove_dir(dir.path().join("channel")).unwrap();
+            assert!(
+                matches!(
+                    probe_node(&node, implementation, T).await,
+                    NodeAnswer::Unverified(_)
+                ),
+                "{implementation:?}"
+            );
+            // a record of this channel and a socket nothing accepts on (the listener is gone): absent
+            drop(_l);
+            std::fs::write(dir.path().join("channel"), "release\n").unwrap();
+            assert!(
+                matches!(
+                    probe_node(&node, implementation, T).await,
+                    NodeAnswer::Absent(_)
+                ),
+                "{implementation:?}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
