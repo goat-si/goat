@@ -91,6 +91,10 @@ vi.mock("../src/features/agent-awareness/notificationPermissions", () => ({
 vi.mock("../src/lib/runtime", () => ({
   runtime: { runPromise: vi.fn(async () => ({ type: "denied", canAskAgain: false })) },
 }));
+// Route verification takes the pairing group's relay list (penPairingServices, L2-A-wire); like loadPenRelays below.
+vi.mock("../src/connection/penPairingServices", () => ({
+  penPairingServices: () => ({ loadPairingRelays: async () => [] }),
+}));
 vi.mock("../src/connection/penRelays", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/connection/penRelays")>()),
   loadPenRelays: async () => [],
