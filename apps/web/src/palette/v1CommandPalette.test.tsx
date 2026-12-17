@@ -673,7 +673,7 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     });
 
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
-    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("#141916");
   });
 
   it("finds live GOAT 2 bots and settings pages in search results", async () => {

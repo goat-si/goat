@@ -6,6 +6,55 @@
 
 const SCOPE_STYLE_ID = "goat2-palette-scope";
 
+type Rgb = readonly [number, number, number];
+
+function parseOpaqueSrgb(value: string | undefined): Rgb | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(trimmed);
+  if (hex6) {
+    const h = hex6[1]!;
+    return [Number.parseInt(h.slice(0, 2), 16), Number.parseInt(h.slice(2, 4), 16), Number.parseInt(h.slice(4, 6), 16)];
+  }
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(trimmed);
+  if (hex3) {
+    const h = hex3[1]!;
+    return [Number.parseInt(h[0]! + h[0]!, 16), Number.parseInt(h[1]! + h[1]!, 16), Number.parseInt(h[2]! + h[2]!, 16)];
+  }
+  const rgbMatch = /^rgb\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})\s*\)$/i.exec(trimmed);
+  if (rgbMatch) {
+    return [Number(rgbMatch[1]), Number(rgbMatch[2]), Number(rgbMatch[3])];
+  }
+  return null;
+}
+
+function srgbLuminance(rgb: Rgb): number {
+  const linear = rgb.map((byte) => {
+    const c = Math.min(255, Math.max(0, byte)) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+}
+
+function srgbContrast(a: Rgb, b: Rgb): number {
+  const [hi, lo] = [srgbLuminance(a), srgbLuminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * Ensures a foreground token paired with `background` meets WCAG AA (>= 4.5:1) when `background` is a parseable
+ * opaque sRGB color. Non-opaque or low-contrast candidates fall back to the higher-contrast neutral ink (#15171b / #ffffff).
+ */
+export function pickReadableForeground(background: string | undefined, preferred: string | undefined): string | undefined {
+  const bg = parseOpaqueSrgb(background);
+  if (!bg) return preferred;
+  const fg = parseOpaqueSrgb(preferred);
+  if (fg && srgbContrast(bg, fg) >= 4.5) return preferred;
+  const darkInk: Rgb = [21, 23, 27];
+  const lightInk: Rgb = [255, 255, 255];
+  return srgbContrast(bg, lightInk) >= srgbContrast(bg, darkInk) ? "#ffffff" : "#15171b";
+}
+
 /** The DESIGN.md surface, ink and border tokens for a palette's resolved colors. */
 export function semanticShellTokens(colors: Readonly<Record<string, string>>): ReadonlyArray<readonly [string, string | undefined]> {
   const canvas = colors["canvas"];
@@ -14,16 +63,28 @@ export function semanticShellTokens(colors: Readonly<Record<string, string>>): R
   const sidebar = colors["sidebar"] ?? canvas;
   const text = colors["text"];
   const muted = colors["mutedForeground"] ?? colors["textMuted"];
+  const faint = colors["placeholder"] ?? colors["secondaryLabel"] ?? muted;
   const border = colors["border"];
+  const rowHover = colors["sidebarRowHover"] ?? colors["accentSurface"];
+  const rowActive = colors["sidebarRowActive"] ?? colors["sidebarRowSelected"] ?? raised;
   const selected = colors["sidebarRowSelected"] ?? colors["accentSurface"] ?? colors["secondary"] ?? raised;
+  // Shell primary buttons paint --fg-primary (text) as background and --fg-on-primary as foreground.
+  // Prefer messageActionForeground when messageAction matches text, else canvas, and enforce >= 4.5:1 opaque contrast.
+  const preferredOnPrimary =
+    colors["messageAction"] && text && colors["messageAction"].toLowerCase() === text.toLowerCase()
+      ? (colors["messageActionForeground"] ?? canvas)
+      : (canvas ?? colors["messageActionForeground"] ?? colors["accentForeground"]);
+  const onPrimary = pickReadableForeground(text, preferredOnPrimary);
   return [
     ["--surface-shell", colors["chrome"] ?? sidebar],
     ["--surface-sidebar", sidebar],
     ["--surface-well", canvas],
     ["--surface-code-well", colors["codeBackground"] ?? raised],
-    ["--surface-bevel-outer", raised],
-    ["--surface-bevel-inner", surface],
-    ["--surface-user-bubble", colors["messageSurface"] ?? raised],
+    ["--surface-bevel-outer", surface],
+    ["--surface-bevel-inner", raised],
+    ["--surface-user-bubble", colors["messageSurface"] ?? surface],
+    ["--surface-row-hover", rowHover],
+    ["--surface-row-active", rowActive],
     ["--surface-row-selected", selected],
     ["--surface-popover", colors["surfaceOverlay"] ?? surface],
     ["--border-subtle", border],
@@ -31,11 +92,14 @@ export function semanticShellTokens(colors: Readonly<Record<string, string>>): R
     ["--border-bevel-inner", border],
     ["--border-strong", colors["sidebarBorder"] ?? border],
     ["--fg-primary", text],
-    ["--fg-on-primary", colors["accentForeground"]],
+    ["--fg-on-primary", onPrimary],
     ["--fg-secondary", colors["secondaryForeground"] ?? text],
     ["--fg-muted", muted],
-    ["--fg-faint", muted],
-    ["--goat-composer-fill", surface],
+    ["--fg-faint", faint],
+    ["--signal-needs", colors["accent"]],
+    ["--signal-danger", colors["errorForeground"] ?? colors["error"]],
+    ["--signal-warning", colors["warningForeground"] ?? colors["warning"]],
+    ["--goat-composer-fill", raised],
     ["--app-chrome-background", colors["chrome"] ?? sidebar],
   ];
 }

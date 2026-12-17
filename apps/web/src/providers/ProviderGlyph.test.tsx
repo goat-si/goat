@@ -184,8 +184,8 @@ describe("ProviderGlyph automatic theme-aware fills & explicit dark overrides", 
     expect(appCss).toMatch(/html\.dark\s+\[data-goat2-provider-icon\]\s*\{\s*fill:\s*var\(--goat2-icon-dark\);?\s*\}/);
     expect(appCss).toMatch(/\[data-goat2-provider-path\]\s*\{\s*fill:\s*var\(--goat2-path-light\);?\s*\}/);
     expect(appCss).toMatch(/html\.dark\s+\[data-goat2-provider-path\]\s*\{\s*fill:\s*var\(--goat2-path-dark\);?\s*\}/);
-    expect(appCss).toContain("--goat2-popover-selected: #EFEFF0;");
-    expect(appCss).toContain("--goat2-popover-selected: #2F3540;");
+    expect(appCss).toContain("--goat2-popover-selected: #E0E4EB;");
+    expect(appCss).toContain("--goat2-popover-selected: #3C3E44;");
   });
 
   it("recolors monochrome ACP registry icons in Logo to currentColor while leaving multicolor presets untouched", () => {

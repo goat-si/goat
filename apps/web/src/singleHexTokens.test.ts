@@ -37,7 +37,7 @@ describe("single-hex :root CSS tokens (W7-3c Slice 6)", () => {
 
     // Light values.
     expect(rootBlock).toContain("--goat2-danger-strong: #DC2626;");
-    expect(rootBlock).toContain("--goat2-danger-text: #b42318;");
+    expect(rootBlock).toContain("--goat2-danger-text: #B51D2B;");
     expect(rootBlock).toContain("--goat2-status-live: var(--goat2-status-ready);");
 
     // --goat2-danger-strong has no theme overrides.
