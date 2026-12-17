@@ -397,3 +397,15 @@ NOT RUN: the Expo Swift group file and all Kotlin are not compiled here (no Expo
 lane machine); iOS simulator QA with the group on Rust (Release Hermes, `GOAT Dev iPhone`) and its PR Evidence screenshot;
 Android Gradle `:goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest`; a sign-in against the production login service.
 The coordinator runs these.
+## Second merge with goat2 (L2-B-wire #6272, P1-0 #6279, #6277)
+
+Merged `origin/goat2` `62b313f8f6` once (no rebase). Conflicts: `crates/goat2-client-ffi/src/lib.rs` keeps both modules
+(`pen_http_media_ffi`, `pen_pairing_ffi`); `Cargo.lock` keeps L2-B's `url` edge; the auto-merged
+`crates/goat2-client-ffi/Cargo.toml` declared `zeroize` twice (both lanes added it), so one entry stays with both reasons in
+its comment. L2-B's read-only `penServiceActivation()` sits beside this lane's switch exports; `SmokeMain.swift`,
+`generate-bindings.sh` and `GoatPenRsModule` keep this lane's lines (L2-B adds none there). Bindings regenerated from the merged
+library. Gates on the merged head: `cargo test --locked -p goat2-client-ffi` (134, both `pen_http_media_ffi` and `pen_pairing_ffi`),
+`svc_l2a_interop` (6), clippy `-D warnings` on both crates, `cargo fmt --all -- --check`, `generate-bindings.sh --check` (deterministic,
+`check-apple-deps` x3, Swift 6 smoke), `pnpm --filter @goat/mobile typecheck` exit 0 (#6277 fixed the base error), vitest 51
+files with 874 tests passed (`hubEnvironment` and `useRetryEnvironment` still fail to load, the same with goat2's own files),
+oxlint, `check:ratchets`, `check-discipline` (0) and `git diff --check`.
