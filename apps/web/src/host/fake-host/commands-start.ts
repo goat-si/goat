@@ -175,6 +175,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           threadId = `t-${prev.botId}-${frame.clientRequestId}`;
           const title = action.title?.trim() || prev.name;
           const card = blankCard(threadId, "bot", title, now, { botId: prev.botId, parent: null, model: selection.model, cwd: "~" });
+          if (frame.machine) card.machine = frame.machine;
           card.engine = { ...card.engine, providerInstanceId: selection.instanceId, modelSelection: selection };
           const t: FakeThread = { card, lines: [] };
           this.world.threads[threadId] = t;

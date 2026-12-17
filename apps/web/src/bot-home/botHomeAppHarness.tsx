@@ -9,7 +9,7 @@ import { preloadWorkspaceRoute } from "../app/workspaceRoutes.tsx";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
-import { demoWorld } from "../host/demoWorld.ts";
+import { demoWorld, withBotFileLinks } from "../host/demoWorld.ts";
 import { demoProviderEntries, FakeProviders } from "../host/fakeProviders.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
 import { UiStore, type UiState } from "../ui-state/uiState.ts";
@@ -83,8 +83,9 @@ export function tearDown() {
   vi.restoreAllMocks();
 }
 
-export async function mountBotHome(initial: Partial<UiState> = {}, beforeMount?: (client: HostClient) => void): Promise<Mounted> {
-  const host = new FakeHost({ ...demoWorld(), providers: new FakeProviders(demoProviderEntries(HARNESS_NOW.toISOString()), undefined, { now: () => HARNESS_NOW.toISOString(), stepMs: 2 }) });
+export async function mountBotHome(initial: Partial<UiState> = {}, beforeMount?: (client: HostClient) => void, hub?: { nodeId: string; name: string }): Promise<Mounted> {
+  const world = hub ? withBotFileLinks(demoWorld(), hub) : demoWorld();
+  const host = new FakeHost({ ...world, providers: new FakeProviders(demoProviderEntries(HARNESS_NOW.toISOString()), undefined, { now: () => HARNESS_NOW.toISOString(), stepMs: 2 }) });
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
   beforeMount?.(client);
   const store = new UiStore({ mode: "bots", botId: "reviewer", sidebarOpen: true, panelOpen: true, ...initial }, null);

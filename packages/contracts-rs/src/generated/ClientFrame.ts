@@ -694,7 +694,11 @@ machine?: MachineRef, } | { "type": "restore_bot", reqId: string, clientRequestI
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
  */
-machine?: MachineRef, } | { "type": "bot_chat_tab", reqId: string, clientRequestId: string, botId: BotId, action: BotChatTabAction, } | { "type": "reset_bot_memory", reqId: string, clientRequestId: string, botId: BotId,
+machine?: MachineRef, } | { "type": "bot_chat_tab", reqId: string, clientRequestId: string, botId: BotId, action: BotChatTabAction, machine?: MachineRef,
+/**
+ * Required when targeting a remote Hub. Both machines check the applied owner.
+ */
+expectedPoolOwner?: ExpectedPoolOwner, } | { "type": "reset_bot_memory", reqId: string, clientRequestId: string, botId: BotId,
 /**
  * Settings > Bots & Channels for another Pen-linked machine.
  */

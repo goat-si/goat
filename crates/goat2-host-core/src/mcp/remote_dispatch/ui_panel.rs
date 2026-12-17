@@ -410,7 +410,9 @@ pub async fn ui_remote_settings(
     } else if goat2_host_peer::remote_settings::is_memory_frame(&frame) {
         RemoteMachineSurface::Memory
     } else if goat2_host_peer::remote_settings::is_phone_bot_model_frame(&frame) {
-        RemoteMachineSurface::PhoneBotModel
+        RemoteMachineSurface::HubBot(goat2_host_peer::peer::MESH_CAP_UI_PHONE_BOT_MODEL)
+    } else if matches!(frame, goat2_contracts::ClientFrame::BotChatTab { .. }) {
+        RemoteMachineSurface::HubBot(goat2_host_peer::peer::MESH_CAP_UI_BOT_CHAT_TABS)
     } else if goat2_host_peer::remote_settings::is_bots_frame(&frame) {
         RemoteMachineSurface::BotsChannels
     } else if goat2_host_peer::remote_settings::is_secrets_frame(&frame) {
@@ -689,8 +691,8 @@ pub(super) enum RemoteMachineSurface {
     Memory,
     /// Settings > Bots & Channels (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS]).
     BotsChannels,
-    /// A phone's Hub bot model change ([goat2_host_peer::peer::MESH_CAP_UI_PHONE_BOT_MODEL]).
-    PhoneBotModel,
+    /// A Hub bot write requiring its own capability in addition to remote bots.
+    HubBot(&'static str),
     /// Settings > Security & System > Secrets (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS]).
     Secrets,
     ProviderFlows,
@@ -726,7 +728,7 @@ impl RemoteMachineSurface {
             Self::Memory => format!(
                 "{label} runs an older GOAT 2; update it to open its memory from this machine"
             ),
-            Self::BotsChannels | Self::PhoneBotModel => format!(
+            Self::BotsChannels | Self::HubBot(_) => format!(
                 "{label} runs an older GOAT 2; update it to set up its bots and channels from this machine"
             ),
             Self::Secrets => format!(
@@ -748,57 +750,32 @@ impl RemoteMachineSurface {
     }
 
     pub(super) fn supported(self, client: &PeerRpcClient) -> bool {
+        if !client.supports_ui_remote_settings && self != Self::ProviderFlows {
+            return false;
+        }
         match self {
-            Self::Settings => client.supports_ui_remote_settings,
-            Self::ProviderSetup => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_provider_setup
-            }
-            Self::SkillsMcp => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_skills_mcp
-            }
-            Self::SourceControl => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_source_control
-            }
-            Self::ComputerUse => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_computer_use
-            }
-            Self::Devices => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_devices
-            }
+            Self::Settings => true,
+            Self::ProviderSetup => client.supports_ui_remote_provider_setup,
+            Self::SkillsMcp => client.supports_ui_remote_skills_mcp,
+            Self::SourceControl => client.supports_ui_remote_source_control,
+            Self::ComputerUse => client.supports_ui_remote_computer_use,
+            Self::Devices => client.supports_ui_remote_devices,
             Self::PhoneRelay => {
-                client.supports_ui_remote_settings
-                    && client.supports_ui_remote_devices
-                    && client.supports_ui_remote_phone_relay
+                client.supports_ui_remote_devices && client.supports_ui_remote_phone_relay
             }
-            Self::FleetRouting => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_fleet_routing
-            }
-            Self::Memory => client.supports_ui_remote_settings && client.supports_ui_remote_memory,
-            Self::BotsChannels => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_bots
-            }
-            Self::PhoneBotModel => {
-                client.supports(goat2_host_peer::peer::MESH_CAP_UI_PHONE_BOT_MODEL)
-            }
-            Self::Secrets => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_secrets
-            }
+            Self::FleetRouting => client.supports_ui_remote_fleet_routing,
+            Self::Memory => client.supports_ui_remote_memory,
+            Self::BotsChannels => client.supports_ui_remote_bots,
+            Self::HubBot(cap) => client.supports_ui_remote_bots && client.supports(cap),
+            Self::Secrets => client.supports_ui_remote_secrets,
             Self::McpEdit => {
-                client.supports_ui_remote_settings
-                    && client.supports_ui_remote_skills_mcp
-                    && client.supports_ui_remote_mcp_edit
+                client.supports_ui_remote_skills_mcp && client.supports_ui_remote_mcp_edit
             }
-            Self::CodexHooks => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_codex_hooks
-            }
-            Self::WatchPolicy => {
-                client.supports_ui_remote_settings && client.supports_ui_watch_policy
-            }
-            Self::LiveAccess => client.supports_ui_remote_settings && client.supports_live_access,
+            Self::CodexHooks => client.supports_ui_remote_codex_hooks,
+            Self::WatchPolicy => client.supports_ui_watch_policy,
+            Self::LiveAccess => client.supports_live_access,
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
-            Self::Storage => {
-                client.supports_ui_remote_settings && client.supports_ui_remote_storage
-            }
+            Self::Storage => client.supports_ui_remote_storage,
         }
     }
 }

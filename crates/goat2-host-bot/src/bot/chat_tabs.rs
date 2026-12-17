@@ -303,6 +303,8 @@ mod tests {
         run(
             host,
             ClientFrame::BotChatTab {
+                machine: None,
+                expected_pool_owner: None,
                 req_id: format!("r-{key}"),
                 client_request_id: format!("c-{key}"),
                 bot_id: bot.clone(),

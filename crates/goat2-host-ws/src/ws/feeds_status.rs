@@ -282,6 +282,8 @@ pub(super) async fn host_status(
     let mut providers = host.watch_providers();
     let mut settings = Some(host.watch_settings());
     let mut lan = host.watch_lan_connections();
+    let mut bots = host.remote_cards().map(|cards| cards.watch_bots());
+    let mut revision = 0u32;
     let mut providers_open = true;
     type HostStatusSnapshot = (
         crate::api::HostStatusValue,
@@ -528,6 +530,7 @@ pub(super) async fn host_status(
                         },
                         bot_model_policy: host.bot_model_policy(),
                         bot_chat_tabs: true,
+                        remote_bot_revision: value.pool_main.as_ref().map(|_| revision),
                     },
                 );
                 last = Some(current);
@@ -538,6 +541,19 @@ pub(super) async fn host_status(
             change = rx.changed() => if change.is_err() { return; },
             change = providers.changed(), if providers_open => if change.is_err() { providers_open = false; },
             change = async { match &mut settings { Some(s) => s.changed().await, None => std::future::pending().await } } => if change.is_err() { settings = None; },
+            event = async { match &mut bots { Some(b) => b.recv().await, None => std::future::pending().await } } => {
+                use tokio::sync::broadcast::error::RecvError;
+                let main = last.as_ref().and_then(|s| s.0.pool_main.as_ref());
+                match event {
+                    Err(RecvError::Closed) => bots = None,
+                    Ok(peer) if main.is_none_or(|m| m.node_id != peer.node_id) => {}
+                    Err(RecvError::Lagged(_)) if main.is_none() => {}
+                    _ => {
+                        revision = revision.wrapping_add(1);
+                        last = None;
+                    }
+                }
+            }
             change = async { match &mut lan { Some(l) => l.changed().await, None => std::future::pending().await } } => if change.is_err() { lan = None; },
         }
     }

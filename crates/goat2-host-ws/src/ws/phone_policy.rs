@@ -167,6 +167,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // admitted separately (PhoneSession::frame_allowed) and served in phone_roster.rs
         // with live authority.
         ClientFrame::ListBots { .. }
+        | ClientFrame::BotChatTab { machine: Some(_), .. }
         | ClientFrame::CreateBot {
             machine: Some(_), ..
         }

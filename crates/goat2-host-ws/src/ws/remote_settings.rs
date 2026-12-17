@@ -34,6 +34,7 @@ use crate::ws::peer::{
 };
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
+pub(crate) mod chat_tabs;
 mod stream;
 use self::stream::{StreamKind, forward_settings_stream};
 
@@ -245,6 +246,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ListBots { .. }
             | ClientFrame::CreateBot { .. }
             | ClientFrame::UpdateBot { .. }
+            | ClientFrame::BotChatTab { .. }
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }
@@ -289,6 +291,20 @@ pub(in crate::ws) fn handle_ui_frame(
         clear_reused_local_sub(conn, &frame);
         return Some(frame);
     };
+    if let ClientFrame::BotChatTab { ref req_id, .. } = frame {
+        let (host, tx, id) = (host.clone(), tx.clone(), req_id.clone());
+        goat2_host_mesh::caller_authority::spawn(async move {
+            let reply = chat_tabs::relay(host, machine, frame).await;
+            send(
+                &tx,
+                match reply {
+                    Ok(value) => HostFrame::command_ok(id, value),
+                    Err(err) => HostFrame::command_err(id, err),
+                },
+            );
+        });
+        return None;
+    }
     if !crate::ws::remote_thread::is_remote(&**host, Some(&machine)) {
         clear_reused_local_sub(conn, &frame);
         return Some(frame);

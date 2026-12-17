@@ -78,6 +78,7 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "list_bots",
     "create_bot",
     "update_bot",
+    "bot_chat_tab",
     "archive_bot",
     "restore_bot",
     "delete_bot",
@@ -214,6 +215,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ListBots { machine, .. }
         | ClientFrame::CreateBot { machine, .. }
         | ClientFrame::UpdateBot { machine, .. }
+        | ClientFrame::BotChatTab { machine, .. }
         | ClientFrame::ArchiveBot { machine, .. }
         | ClientFrame::RestoreBot { machine, .. }
         | ClientFrame::DeleteBot { machine, .. }
@@ -300,6 +302,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ListBots { machine, .. }
         | ClientFrame::CreateBot { machine, .. }
         | ClientFrame::UpdateBot { machine, .. }
+        | ClientFrame::BotChatTab { machine, .. }
         | ClientFrame::ArchiveBot { machine, .. }
         | ClientFrame::RestoreBot { machine, .. }
         | ClientFrame::DeleteBot { machine, .. }
@@ -445,6 +448,7 @@ pub fn is_bots_frame(frame: &ClientFrame) -> bool {
         ClientFrame::ListBots { .. }
             | ClientFrame::CreateBot { .. }
             | ClientFrame::UpdateBot { .. }
+            | ClientFrame::BotChatTab { .. }
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }
@@ -564,6 +568,7 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RevokeSecret { .. }
             | ClientFrame::CreateBot { .. }
             | ClientFrame::UpdateBot { .. }
+            | ClientFrame::BotChatTab { .. }
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }

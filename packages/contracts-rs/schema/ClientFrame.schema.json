@@ -11557,6 +11557,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "expectedPoolOwner": {
+          "$ref": "#/$defs/ExpectedPoolOwner",
+          "description": "Required when targeting a remote Hub. Both machines check the applied owner."
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,

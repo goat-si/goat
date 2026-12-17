@@ -202,10 +202,12 @@ closed_frame!(closed_restore_bot, (String, String, BotId, Option<crate::MachineR
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.bot_id, r.machine));
-closed_frame!(closed_bot_chat_tab, (String, String, BotId, crate::BotChatTabAction), {
+closed_frame!(closed_bot_chat_tab, (String, String, BotId, crate::BotChatTabAction, Option<crate::MachineRef>, Option<Box<crate::ExpectedPoolOwner>>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId,
-    action: crate::BotChatTabAction
-}, |r: Raw| (r.req_id, r.client_request_id, r.bot_id, r.action));
+    action: crate::BotChatTabAction,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] expected_pool_owner: Option<Box<crate::ExpectedPoolOwner>>
+}, |r: Raw| (r.req_id, r.client_request_id, r.bot_id, r.action, r.machine, r.expected_pool_owner));
 closed_frame!(closed_delete_bot, (String, String, BotId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>

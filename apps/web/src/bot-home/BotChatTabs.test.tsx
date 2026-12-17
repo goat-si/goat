@@ -4,7 +4,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { rememberBotChat } from "./botChatTabs.ts";
+import { rememberedBotChat, rememberBotChat } from "./botChatTabs.ts";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 
 beforeEach(() => {
@@ -21,6 +21,19 @@ const tabs = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[dat
 const activeTab = (root: HTMLElement) => root.querySelector<HTMLElement>("[data-bot-chat-tab][aria-selected=true]")?.dataset.botChatTab ?? null;
 
 describe("bot chat tab bar", () => {
+  it("shows the Hub bot in Workspace and keeps the local chat selection separate", async () => {
+    rememberBotChat("reviewer", "local-chat");
+    const hub = { nodeId: "home", name: "Hub" };
+    const { container, host } = await mountBotHome({ botId: "reviewer" }, undefined, hub);
+    await waitFor(() => container.querySelector("[data-bot-chat-tabs]"), "the Hub tab bar");
+    await click(container.querySelector("[data-bot-chat-new]"), "New chat on Hub");
+    await waitFor(() => tabs(container).length === 2, "the second Hub tab");
+    const id = tabs(container)[1]!.dataset.botChatTab!;
+    expect(activeTab(container)).toBe(id);
+    expect(host.world.threads[id]?.card.machine).toEqual(hub);
+    expect(rememberedBotChat("reviewer")).toBe("local-chat");
+  });
+
   it("opens, switches, renames, closes and reopens a bot's chats", async () => {
     const { container, host } = await mountBotHome({ botId: "reviewer" });
     await waitFor(() => container.querySelector("[data-bot-chat-tabs]"), "the tab bar");

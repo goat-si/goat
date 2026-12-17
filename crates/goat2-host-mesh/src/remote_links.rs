@@ -506,6 +506,9 @@ fn card_frame(
     out: &mpsc::UnboundedSender<String>,
 ) -> Option<Option<SourceFrame>> {
     Some(match frame {
+        // Only invalidate the owning machine's roster. A peer profile must never
+        // enter the local bot map, even when the two main bots share an id.
+        HostFrame::BotChanged { sub_id, .. } if sub_id == SUB_ID => Some(SourceFrame::BotsChanged),
         HostFrame::CardChanged { sub_id, card } if sub_id == SUB_ID && card.machine.is_none() => {
             Some(SourceFrame::Changed(card))
         }

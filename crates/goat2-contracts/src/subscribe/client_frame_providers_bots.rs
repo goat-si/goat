@@ -476,6 +476,23 @@ macro_rules! client_frame_providers_bots {
                 client_request_id: String,
                 bot_id: BotId,
                 action: crate::BotChatTabAction,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                /// Required when targeting a remote Hub. Both machines check the applied owner.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional, as = "Option<crate::ExpectedPoolOwner>")]
+                #[schemars(with = "crate::ExpectedPoolOwner")]
+                expected_pool_owner: Option<Box<crate::ExpectedPoolOwner>>,
             },
             /// Atomically wipe a single bot's durable memory (`bots/<botId>/MEMORY.md` and
             /// bot-scoped episodic/routine memory files + FTS/vector index entries) and invalidate

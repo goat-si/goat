@@ -1,6 +1,7 @@
 // Bot chat tabs (#4246): a bot's session thread is always its first tab; its open `chatTabs` follow in order. Each tab
 // is a bot thread of the same bot with its own provider and model. These are the pure rules plus the person's active
 // tab per bot, kept in localStorage so a reload opens the same chat. Contract: BotProfile.chatTabs, bot_chat_tab.
+import { threadKey } from "../host/threadIdentity.ts";
 import { useSyncExternalStore } from "react";
 import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
 
@@ -25,9 +26,9 @@ export function hasClosedBotChat(bot: TabsOf): boolean {
 }
 
 /** The tab bar's rows. A tab's title is its thread's title; the first tab reads as the bot's name until it has one. */
-export function botChatTabRows(bot: TabsOf, cards: Readonly<Record<string, ThreadCard | undefined>>): BotChatTabRow[] {
+export function botChatTabRows(bot: TabsOf, cards: Readonly<Record<string, ThreadCard | undefined>>, machine?: ThreadCard["machine"]): BotChatTabRow[] {
   return openBotChats(bot).map((threadId, i) => {
-    const card = cards[threadId];
+    const card = cards[threadKey(threadId, machine)];
     const title = card?.title?.trim() || bot.name;
     return {
       threadId,
@@ -102,4 +103,9 @@ export function useRememberedBotChat(botId: string): string | null {
     () => rememberedBotChat(botId),
     () => null,
   );
+}
+
+export function useActiveBotChat(profile: BotProfile | undefined, machine?: ThreadCard["machine"]): string | null {
+  const remembered = useRememberedBotChat(threadKey(profile?.botId ?? "", machine));
+  return profile ? activeBotChat(profile, remembered) : null;
 }

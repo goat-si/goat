@@ -77,7 +77,7 @@ pub(super) fn phone_model_change(frame: &ClientFrame) -> bool {
         )
 }
 
-fn same_owner(owner: &PoolOwner, expected: &ExpectedPoolOwner) -> bool {
+pub(crate) fn same_owner(owner: &PoolOwner, expected: &ExpectedPoolOwner) -> bool {
     owner.node_id == expected.node_id
         && owner.cluster_id == expected.cluster_id
         && owner.generation == expected.generation
@@ -123,13 +123,13 @@ fn ready(owner: &PoolOwner, device: &str) -> bool {
     owner.v == 1 && owner.phase == PoolOwnerPhase::Ready && owner.node_id == device
 }
 
-fn local_owner(host: &dyn WsHost) -> Option<PoolOwner> {
+pub(crate) fn local_owner(host: &dyn WsHost) -> Option<PoolOwner> {
     let status = host.host_status()?;
     let owner = status.pool_owner?;
     (status.pool_main.is_none() && ready(&owner, &host.this_machine()?.node_id)).then_some(owner)
 }
 
-fn remote_owner(host: &dyn WsHost, device: &str) -> Option<(PoolOwner, PoolMainBot)> {
+pub(crate) fn remote_owner(host: &dyn WsHost, device: &str) -> Option<(PoolOwner, PoolMainBot)> {
     let status = host.host_status()?;
     let owner = status.pool_owner?;
     let main = status.pool_main?;

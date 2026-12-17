@@ -52,6 +52,7 @@ pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A card frame of the remote host's own cards (its `subscribe_cards` without `includeRemote`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceFrame {
+    BotsChanged,
     Changed(Box<ThreadCard>),
     Removed {
         thread_id: ThreadId,
@@ -534,6 +535,12 @@ async fn pump<S: CardSource>(
                 Err(_) => break,
             }
         }
+        if batch
+            .iter()
+            .any(|frame| matches!(frame, SourceFrame::BotsChanged))
+        {
+            feed.bots_changed();
+        }
         let replay = feed.apply(|p| {
             let mut out = Vec::new();
             for frame in batch {
@@ -552,6 +559,7 @@ async fn pump<S: CardSource>(
 
 fn apply(p: &mut MachineCards, frame: SourceFrame) -> Vec<CardChange> {
     match frame {
+        SourceFrame::BotsChanged => Vec::new(),
         SourceFrame::Changed(card) => p.changed(*card),
         SourceFrame::Removed {
             thread_id,

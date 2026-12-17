@@ -325,6 +325,8 @@ async fn case_b_a_main_bot_that_talked_only_in_a_chat_tab_is_archived_with_the_t
     let main = main_of(&host).unwrap();
     let opened = host
         .command(ClientFrame::BotChatTab {
+            machine: None,
+            expected_pool_owner: None,
             req_id: "r-tab".into(),
             client_request_id: "c-tab".into(),
             bot_id: main.bot_id.clone(),

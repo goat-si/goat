@@ -580,6 +580,8 @@ async fn only_open_chat_tabs_owned_by_the_selected_bot_bind() {
         .find(|b| b.archived_at.is_none())
         .unwrap();
     let tab = |action| ClientFrame::BotChatTab {
+        machine: None,
+        expected_pool_owner: None,
         bot_id: bot.bot_id.clone(),
         action,
         req_id: "req".into(),
@@ -838,6 +840,8 @@ async fn startup_context_is_limited_to_the_selected_bot_chat() {
         let thread = b
             .host
             .command(ClientFrame::BotChatTab {
+                machine: None,
+                expected_pool_owner: None,
                 bot_id: bot.bot_id.clone(),
                 action: BotChatTabAction::Open {
                     title: Some("Second chat".into()),

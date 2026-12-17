@@ -162,3 +162,18 @@ fn auto_hub_roster_and_counters_reject_ambiguous_destinations() {
     owner.v = 2;
     assert!(serde_json::to_value(owner).is_err());
 }
+
+#[test]
+fn chat_tab_target_and_owner_round_trip_without_opening_the_frame() {
+    use goat2_contracts::ClientFrame;
+    let frame = serde_json::json!({"type":"bot_chat_tab","reqId":"r","clientRequestId":"c","botId":"goat",
+        "action":{"op":"open"},"machine":{"nodeId":"home","name":"Hub"},
+        "expectedPoolOwner":{"clusterId":"pool","generation":"1","rosterRevision":"2","nodeId":"home"}});
+    let decoded = serde_json::from_value::<ClientFrame>(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), frame);
+    for field in ["machine", "expectedPoolOwner", "unknown"] {
+        let mut bad = frame.clone();
+        bad[field] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ClientFrame>(bad).is_err());
+    }
+}

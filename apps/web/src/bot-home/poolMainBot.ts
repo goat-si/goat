@@ -74,6 +74,7 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
   let route: Route | null = null;
   let key = "";
   let epoch = 0;
+  let remoteRevision: number | undefined;
   let pooled = false;
   let inFlight = false;
   let changedDuringRead = false;
@@ -131,7 +132,16 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
     const next = status ? routeFor(status) : !pooled && offline ? null : "waiting";
     if (status) pooled = next !== null;
     const nextKey = JSON.stringify(next);
-    if (key === nextKey) return;
+    const changed = remoteRevision !== status?.remoteBotRevision;
+    remoteRevision = status?.remoteBotRevision;
+    if (key === nextKey) {
+      // A profile change keeps the same route, mounted conversation and draft.
+      if (changed && route && !route.local) {
+        if (inFlight) changedDuringRead = true;
+        else read();
+      }
+      return;
+    }
     key = nextKey;
     reset();
     if (next === null || next === "waiting") return publish(next);

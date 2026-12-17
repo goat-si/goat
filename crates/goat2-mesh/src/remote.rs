@@ -185,6 +185,7 @@ pub struct RemoteCards {
     /// The machines that left most recently, indexed in O(1) for [RemoteAnswer::gone].
     left: Mutex<LeftHistory>,
     events: broadcast::Sender<RemoteEvent>,
+    bots: broadcast::Sender<Arc<MachineRef>>,
     subscriber_seq: watch::Sender<u64>,
     cap: NonZeroUsize,
     machine_cap: usize,
@@ -194,6 +195,11 @@ pub struct RemoteCards {
 }
 
 impl RemoteCards {
+    /// Roster invalidations carry the authenticated source only, never a profile.
+    pub fn watch_bots(&self) -> broadcast::Receiver<Arc<MachineRef>> {
+        self.bots.subscribe()
+    }
+
     /// A hub whose machine projections hold at most [`MAX_HOT_CARDS`] cards each, capped at
     /// [`MAX_REMOTE_MACHINES`] remote machines.
     pub fn with_default_cap() -> Arc<Self> {
@@ -222,6 +228,7 @@ impl RemoteCards {
             machines: Mutex::new(BTreeMap::new()),
             left: Mutex::new(LeftHistory::new(machine_cap)),
             events: broadcast::channel(REMOTE_EVENTS_CAPACITY).0,
+            bots: broadcast::channel(64).0,
             subscriber_seq: watch::channel(0u64).0,
             cap: card_cap,
             machine_cap,
@@ -601,6 +608,17 @@ pub struct Feed {
 }
 
 impl Feed {
+    pub(crate) fn bots_changed(&self) {
+        if self
+            .hub
+            .lock()
+            .get(&self.machine.node_id)
+            .is_some_and(|e| e.owner == self.owner)
+        {
+            let _ = self.hub.bots.send(self.machine.clone());
+        }
+    }
+
     pub(crate) fn replay_wake(&self) -> Arc<tokio::sync::Notify> {
         self.replay_wake.clone()
     }

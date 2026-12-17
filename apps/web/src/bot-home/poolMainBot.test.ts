@@ -118,6 +118,25 @@ describe("createPoolMainReader", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
+  it("refreshes Hub tabs on a peer profile change without invalidating the open chat", async () => {
+    const { transport, client } = connected();
+    const reader = createPoolMainReader(client);
+    const stop = reader.subscribe(() => {});
+    const status = { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } };
+    emitStatus(transport, { ...status, remoteBotRevision: 0 });
+    answer(transport, 0, { ok: true, bots: [profile()] });
+    await settle();
+    const first = reader.get();
+    emitStatus(transport, { ...status, remoteBotRevision: 1 });
+    expect(reader.get()).toBe(first);
+    expect(listBotsFrames(transport)).toHaveLength(2);
+    answer(transport, 1, { ok: true, bots: [profile({ chatTabs: [{ threadId: "chat" }] })] });
+    await settle();
+    expect(reader.get()?.profile.chatTabs).toEqual([{ threadId: "chat" }]);
+    expect(reader.get()?.key).toBe(first?.key);
+    stop();
+  });
+
   it("reads the Pool main's profile from its machine once host_status names it, and again after the refresh time", async () => {
     const { transport, client } = connected();
     const reader = createPoolMainReader(client);

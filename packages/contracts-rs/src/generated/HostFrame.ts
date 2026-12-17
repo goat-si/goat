@@ -162,6 +162,11 @@ botModelPolicy?: boolean,
  */
 botChatTabs?: boolean,
 /**
+ * Changes when the remote Hub publishes bot profiles. Re-read its roster
+ * without changing the active Pool owner or merging remote bots into local ones.
+ */
+remoteBotRevision?: number,
+/**
  * This host forwards `delete_thread` and `archive_thread` naming another machine to that
  * machine (a host before this field refuses the `machine` field). Omitted when false.
  */

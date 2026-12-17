@@ -182,6 +182,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 bot_chat_tabs: bool,
+                /// Changes when the remote Hub publishes bot profiles. Re-read its roster
+                /// without changing the active Pool owner or merging remote bots into local ones.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                remote_bot_revision: Option<u32>,
                 /// This host forwards `delete_thread` and `archive_thread` naming another machine to that
                 /// machine (a host before this field refuses the `machine` field). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

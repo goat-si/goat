@@ -38672,6 +38672,16 @@
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
           "type": "boolean"
         },
+        "remoteBotRevision": {
+          "description": "Changes when the remote Hub publishes bot profiles. Re-read its roster\nwithout changing the active Pool owner or merging remote bots into local ones.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "remoteBots": {
           "description": "This host also routes the bot frames (`list_bots`, `create_bot`, `update_bot`, `archive_bot`,\n`restore_bot`, `delete_bot`) and `slack_channel` with `machine` to the named Pen peer\n(Settings > Bots & Channels for another machine). Clients send `machine` only when this is true.",
           "type": "boolean"
