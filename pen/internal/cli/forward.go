@@ -26,18 +26,35 @@ import (
 // RunForward listens on 127.0.0.1:<localPort> and opens one session per connection to node:port, or, in the exact
 // form (--node and --noise), to port on exactly that node (contract "Exact dial and the ready line").
 func RunForward(args []string, stdout, stderr io.Writer) int {
-	ctx, cancel := signal.NotifyContext(context.Background(), sessionStopSignals()...)
-	defer cancel()
-	return forwardCmd(ctx, args, stdout, stderr, func(local int) (net.Listener, error) {
+	return forwardCmd(context.Background(), args, stdout, stderr, func(local int) (net.Listener, error) {
 		return net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(local)))
 	})
 }
 
-// forwardCmd is RunForward with its context and its listener (listen gets the local port) given.
+// onceString is a string flag that may be given once: a second --node or --noise is refused, never overwritten.
+type onceString struct {
+	v   string
+	set bool
+}
+
+func (o *onceString) String() string { return o.v }
+
+func (o *onceString) Set(s string) error {
+	if o.set {
+		return errors.New("given more than once")
+	}
+	o.v, o.set = s, true
+	return nil
+}
+
+// forwardCmd is RunForward with its parent context and its listener (listen gets the local port) given. The stop
+// signals end the forward once it listens; before that they end the process as they always did.
 func forwardCmd(ctx context.Context, args []string, stdout, stderr io.Writer, listen func(local int) (net.Listener, error)) int {
 	fs := newFlags("forward", stderr)
-	node := fs.String("node", "", "exact node id, with --noise: no name or prefix lookup")
-	noise := fs.String("noise", "", "the Noise key the --node member must have in this machine's view")
+	var nodeFlag, noiseFlag onceString
+	fs.Var(&nodeFlag, "node", "exact node id, with --noise: no name or prefix lookup")
+	fs.Var(&noiseFlag, "noise", "the Noise key the --node member must have in this machine's view")
+	node, noise := &nodeFlag.v, &noiseFlag.v
 	pos, err := parse(fs, args)
 	if err != nil {
 		return 2
@@ -58,7 +75,7 @@ func forwardCmd(ctx context.Context, args []string, stdout, stderr io.Writer, li
 	}
 	name, target := "", pos[1]
 	if exact {
-		if !validNodeID(*node) {
+		if !ident.ValidNodeID(*node) {
 			return fail(stderr, fmt.Errorf("bad --node %q: a node id is 26 lowercase base32 characters", *node))
 		}
 		if _, err := ident.DecodeKey(*noise); err != nil {
@@ -99,20 +116,9 @@ func forwardCmd(ctx context.Context, args []string, stdout, stderr io.Writer, li
 	if err != nil {
 		return fail(stderr, err)
 	}
+	ctx, cancel := signal.NotifyContext(ctx, sessionStopSignals()...)
+	defer cancel()
 	return runForward(ctx, ln, st, p, m, port, stdout, stderr, nil)
-}
-
-// validNodeID reports whether s has the form of a node id (ident.NodeID): 26 lowercase base32 characters.
-func validNodeID(s string) bool {
-	if len(s) != 26 {
-		return false
-	}
-	for _, c := range s {
-		if (c < 'a' || c > 'z') && (c < '2' || c > '7') {
-			return false
-		}
-	}
-	return true
 }
 
 // runForward serves ln until ctx ends, or m or this node is revoked (goat2-pen leave revokes this node);

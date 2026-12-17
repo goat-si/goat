@@ -27,8 +27,9 @@ No wire change.
   takes a bare `<port>`; a `<node>:<port>` target next to `--node` is refused. Each refusal happens before the
   command listens or dials: exit 2 for usage, 1 for the rest, as the name form's codes are.
 - `RunForward` became a thin wrapper over `forwardCmd(ctx, args, stdout, stderr, listen)` so tests supply
-  the listener; the signal context is now created before parsing instead of after listening (no observable change:
-  the process ends on those signals either way).
+  the listener; the stop signals are still registered only after the command listens, as before.
+- `--node` and `--noise` may each be given once (a second one, before or after `--`, is a usage error), so a
+  later flag can never replace the identity an earlier one named.
 - Docs: help line in `pen/main.go`; a paragraph in `pen/protocol/CONTRACT.md` section "Exact dial and the ready
   line". The Versions table is for wire changes and is not touched.
 
@@ -36,7 +37,7 @@ No wire change.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/29b25a3e` | PR-A lead (lidge) | forward exact form, tests, docs | `cc7432b5fc` + this entry (2026-12-17) |
+| `goat/29b25a3e` | PR-A lead | forward exact form, tests, docs | `cc7432b5fc`, review fixes on top (2026-12-17) |
 
 ## Verification Proofs
 
@@ -54,8 +55,14 @@ No wire change.
   malformed keys, `<node>:<port>` target, port 0, either flag alone, empty values, wrong arity) each refuse with
   the expected exit code and message, never call the listener and never dial (counting relay at 0); the name form
   still forwards by name, ssh alias, nodeId and prefix and keeps its usage line.
+- Independent review (Codex `gpt-6.3-astra`, high) of `cc7432b5fc`: APPROVE, 0 P0 / 0 P1. Fixed before the
+  push: repeated identity flags refused (P2), stop signals registered after listening again (P2), the contract's
+  revocation sentence limited to what the daemon's watch sees (P2), `ident.ValidNodeID` reused and the test
+  helper's early-exit path made race free (P3). Kept: a flag error now prints the two new flags' defaults (P3).
+  After the fixes: `go vet ./...`, `go test ./internal/cli -count=1` and `-race -run TestForward -count=3` ok.
 - NOT RUN: Windows and macOS runs of the new tests (CI `Pen (Go)` covers them when opted in).
 
 ## Open Gaps
 
-- None known for this slice. The independent review verdict is recorded on the pull request.
+- `parse` (`pen/internal/cli/common.go`) reads flags again after `--` once a positional follows it, for every
+  command that uses it; forward's identity flags are protected by the once rule, other commands are unchanged.

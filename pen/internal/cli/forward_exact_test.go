@@ -66,7 +66,8 @@ func forwardEchoes(t *testing.T, args []string, wantLocal int) string {
 	line, err := bufio.NewReader(out).ReadString('\n')
 	if err != nil {
 		ln.Close()
-		t.Fatalf("%v: no forwarding line (%v); exit %d, stderr %q", args, err, <-code, errOut.String())
+		got := <-code // the command has returned: nothing writes errOut any more
+		t.Fatalf("%v: no forwarding line (%v); exit %d, stderr %q", args, err, got, errOut.String())
 	}
 	go io.Copy(io.Discard, out)
 	c := dialTCP(t, ln.Addr().String())
@@ -143,6 +144,10 @@ func TestForwardNodeRefusesAnythingButAnExactMemberBeforeListeningOrDialing(t *t
 		{[]string{"--node", "", "--noise", "", "18080", gone + ":22"}, 2, usage},
 		{[]string{"--node", named.NodeID, "--noise", named.NoisePub, "18080"}, 2, usage},
 		{[]string{"--node", named.NodeID, "--noise", named.NoisePub, "18080", "22", "23"}, 2, usage},
+		// A second --node or --noise is refused, never taken over the first, wherever it comes.
+		{[]string{"--node", gone, "--noise", named.NoisePub, "18080", "22", "--node", named.NodeID}, 2, "given more than once"},
+		{[]string{"--node", named.NodeID, "--noise", otherKey, "--noise", named.NoisePub, "18080", "22"}, 2, "given more than once"},
+		{[]string{"--node", named.NodeID, "--noise", named.NoisePub, "--", "18080", "22", "--noise", otherKey}, 2, "given more than once"},
 	} {
 		var listened atomic.Bool
 		var out, errOut bytes.Buffer
