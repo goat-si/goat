@@ -544,3 +544,20 @@ async fn removal_6212_releases_protected_dirty_and_preserves_voter() {
     assert!(a.check_brain_fence("A", lease.fence, 0).await.unwrap().live);
     shutdown(&network, [a, b, c]).await;
 }
+
+#[tokio::test]
+async fn retry_6212_retains_lagging_established_learner() {
+    let data = tempfile::tempdir().unwrap();
+    let dirs = ["A", "B", "C"].map(|name| ControlDir::open(&data.path().join(name)).unwrap());
+    let network = Arc::new(Network::default());
+    let [a, b, c] = fleet(&network, &dirs).await;
+    network.disconnect(2);
+    assert!(a.remove_learner(3).await.unwrap());
+    assert!(a.add_learner(2, "B").await.is_err());
+    assert_eq!(
+        a.metrics_view().learners,
+        ["B"],
+        "removed established learner"
+    );
+    shutdown(&network, [a, b, c]).await;
+}

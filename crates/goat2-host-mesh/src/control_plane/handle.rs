@@ -95,7 +95,7 @@ impl RuntimeState {
 /// directory, and fail-closed lifecycle state.
 pub struct ControlPlaneHandle {
     runtime: RwLock<RuntimeState>,
-    lifecycle: tokio::sync::RwLock<()>,
+    lifecycle: Arc<tokio::sync::RwLock<()>>,
     auto_config: Option<ControlPlaneConfig>,
     dialer: SwappableRaftDialer,
     peers: Arc<PeerDirectory>,
@@ -409,9 +409,10 @@ impl ControlPlaneHandle {
     }
 
     pub async fn add_learner(&self, id: NodeId, machine: &str) -> Result<(), ControlPlaneError> {
-        let _admission = self
+        let admission = self
             .lifecycle
-            .try_read()
+            .clone()
+            .try_read_owned()
             .map_err(|_| ControlPlaneError::Inactive("control record changing"))?;
         let node = self.active_node()?;
         if node.lineage().is_auto() {
@@ -443,11 +444,18 @@ impl ControlPlaneHandle {
             }
         }
         let mut stop = self.shutdown_tx.subscribe();
-        let result = tokio::select! {
-            biased;
-            _ = stop.wait_for(|stopped| *stopped) => return Err(ControlPlaneError::Inactive("stopped")),
-            result = node.add_learner(id, machine) => result.map_err(map_propose_error),
-        };
+        // An RPC disconnect drops its waiter. Keep the lifecycle guard
+        // through catch-up and rollback, unless the host itself stops.
+        let joining = node.clone();
+        let machine = machine.to_owned();
+        let result = tokio::spawn(async move {
+            let _admission = admission;
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopped| *stopped) => Err(ControlPlaneError::Inactive("stopped")),
+                result = joining.add_learner(id, &machine) => result.map_err(map_propose_error),
+            }
+        }).await.map_err(|_| ControlPlaneError::Inactive("learner task interrupted"))?;
         // A failed join can itself have committed a rollback.
         self.refresh_membership(&node).await;
         result

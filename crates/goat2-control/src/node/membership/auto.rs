@@ -285,7 +285,8 @@ impl ControlNode {
             ));
         }
         let mut nodes = view.nodes.clone();
-        let log = if nodes.insert(id, BasicNode::new(machine)).is_none() {
+        let appended = nodes.insert(id, BasicNode::new(machine)).is_none();
+        let log = if appended {
             self.auto_append(&view, view.sets.clone(), nodes).await?
         } else {
             view.log
@@ -293,7 +294,7 @@ impl ControlNode {
         drop(gate);
         let result = self
             .raft
-            .wait(Some(std::time::Duration::from_secs(30)))
+            .wait(Some(std::time::Duration::from_secs(20)))
             .metrics(
                 |m| {
                     m.replication
@@ -312,7 +313,10 @@ impl ControlNode {
             openraft::metrics::WaitError::Timeout(..) => "learner replication timed out",
             openraft::metrics::WaitError::ShuttingDown => "control node shutting down",
         };
-        let outcome = match self.auto_remove_learner(id, Some((view.leader, log))).await {
+        let outcome = match self
+            .auto_remove_learner(id, Some((view.leader, log, appended)))
+            .await
+        {
             Ok(true) => "join rolled back".to_owned(),
             Ok(false) => "learner already absent".to_owned(),
             Err(why) => format!("join rollback refused: {why}"),
@@ -323,7 +327,7 @@ impl ControlNode {
     pub(super) async fn auto_remove_learner(
         &self,
         id: NodeId,
-        rollback: Option<(Leader, LogId)>,
+        rollback: Option<(Leader, LogId, bool)>,
     ) -> Result<bool, ProposeError> {
         // The gate serializes the final check with transfers, protected writes
         // and promotions. Never hold it across propose (Dirty takes it too).
@@ -337,20 +341,21 @@ impl ControlNode {
                 return Err(refused("voter or pending voter transition"));
             }
             let release = self.learner_release(&view, id, &node.addr).await?;
-            if let Some((leader, log)) = rollback {
+            if let Some((leader, log, appended)) = rollback {
                 // Never undo a later admission, or one that caught up while
                 // the timeout raced with a successful replication response.
                 let metrics = self.raft.metrics();
                 let current = metrics.borrow_watched();
+                // A retry can be behind an unrelated membership change.
+                // Missing leader metrics are not evidence of a failed join.
+                let progress = current
+                    .replication
+                    .as_ref()
+                    .and_then(|r| r.get(&id))
+                    .ok_or_else(|| refused("learner progress unknown"))?;
                 if view.leader != leader
                     || view.log != log
-                    || current
-                        .replication
-                        .as_ref()
-                        .and_then(|r| r.get(&id))
-                        .copied()
-                        .flatten()
-                        .is_some_and(|matched| matched.index() >= log.index())
+                    || progress.is_some_and(|matched| !appended || matched.index() >= log.index())
                 {
                     return Err(refused("membership changed or learner caught up"));
                 }

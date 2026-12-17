@@ -1603,3 +1603,36 @@ async fn policy_6212_refuses_join_before_membership() {
     );
     cp.shutdown().await;
 }
+
+#[tokio::test]
+async fn cancelled_6212_join_still_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(auto_config(&dir, "A"))
+        .await
+        .unwrap();
+    await_home(&cp, "A").await;
+    let node = cp.node().unwrap();
+    let id = ControlPlaneHandle::auto_node_id(&node.lineage().id, "B");
+    let wait = node.raft().wait(Some(Duration::from_secs(5)));
+    tokio::select! {
+        result = cp.add_learner(id, "B") => panic!("unexpected join: {result:?}"),
+        result = wait.metrics(|m| m.committed_membership_config.membership().get_node(&id).is_some(),
+            "committed learner") => { result.unwrap(); }
+    }
+    assert!(
+        node.raft()
+            .wait(Some(Duration::from_secs(28)))
+            .metrics(
+                |m| m
+                    .committed_membership_config
+                    .membership()
+                    .get_node(&id)
+                    .is_none(),
+                "rolled back"
+            )
+            .await
+            .is_ok(),
+        "cancelled join left committed learner"
+    );
+    cp.shutdown().await;
+}

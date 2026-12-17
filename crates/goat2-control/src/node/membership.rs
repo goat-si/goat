@@ -186,20 +186,51 @@ impl ControlNode {
             return self.auto_remove_learner(id, None).await;
         }
         let _gate = self.format_gate.lock().await;
-        let membership = self
+        use openraft::storage::RaftStateMachine;
+        use openraft::{EntryPayload, Membership, Precondition};
+        let read = self
             .raft
-            .metrics()
-            .borrow_watched()
-            .membership_config
-            .clone();
+            .ensure_linearizable(openraft::ReadPolicy::ReadIndex)
+            .await
+            .map_err(|e| ProposeError::NotConfirmed(e.to_string()))?;
+        let (_, membership) = self
+            .state
+            .clone()
+            .applied_state()
+            .await
+            .map_err(|e| ProposeError::NotConfirmed(e.to_string()))?;
+        let sets = membership.membership().get_joint_config();
+        if sets.len() != 1 {
+            return Err(ProposeError::NotConfirmed("joint membership".into()));
+        }
         if membership.voter_ids().any(|v| v == id) {
             return Err(ProposeError::NotConfirmed("cannot remove a voter".into()));
         }
         if membership.membership().get_node(&id).is_none() {
             return Ok(false);
         }
+        // RemoveNodes can flatten a joint configuration. Append exactly the
+        // checked voter set and fail if leadership or membership moved.
+        let nodes = membership
+            .nodes()
+            .filter(|(key, _)| **key != id)
+            .map(|(key, node)| (*key, node.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let next = Membership::new(sets.clone(), nodes)
+            .map_err(|e| ProposeError::NotConfirmed(e.to_string()))?;
         self.raft
-            .change_membership(ChangeMembers::RemoveNodes([id].into()), false)
+            .append_membership(
+                next,
+                EntryPayload::Blank,
+                [
+                    Precondition::LastMembershipLogId {
+                        last_membership_log_id: *membership.log_id(),
+                    },
+                    Precondition::CommittedLeaderId {
+                        committed_leader_id: *read.committed_leader_id(),
+                    },
+                ],
+            )
             .await?;
         Ok(true)
     }
