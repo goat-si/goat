@@ -110,15 +110,10 @@ pub fn go_to_lower_bytes(s: &[u8]) -> String {
     out
 }
 
-/// Go's `unicode.ToLower`: Unicode's simple lowercase mapping. Rust's `char::to_lowercase` adds SpecialCasing, whose
-/// only unconditional multi-character lowercase is U+0130, simply mapped to U+0069.
+/// Go's `unicode.ToLower` of the toolchain that builds goat2-pen (Go 1.26.0, Unicode 15.0.0): the pinned table in
+/// [`super::golower`].
 pub fn go_simple_lower(c: char) -> char {
-    let mut lower = c.to_lowercase();
-    match (lower.next(), lower.next()) {
-        (Some(l), None) => l,
-        _ if c == '\u{130}' => 'i',
-        _ => c,
-    }
+    super::golower::go_simple_lower(c)
 }
 
 /// Go's `strings.EqualFold(s, "localhost")` (join.go:124). Go folds by `unicode.SimpleFold`; of the letters in

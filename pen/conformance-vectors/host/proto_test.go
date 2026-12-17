@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,27 +51,76 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
-// protoCoreFile writes (with -update-host-vectors) or compares one vector file.
-func protoCoreFile(t *testing.T, name string, v any) {
+// protoCoreToolchain is the Go version pen/go.mod names ("go1.26.0"), the toolchain release and CI build goat2-pen
+// with (go-version-file: pen/go.mod), and whether this test runs on it.
+func protoCoreToolchain(t *testing.T) (string, bool) {
 	t.Helper()
-	b, err := json.MarshalIndent(v, "", "  ")
+	mod, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b = append(b, '\n')
+	m := regexp.MustCompile(`(?m)^go (\S+)\s*$`).FindSubmatch(mod)
+	if m == nil {
+		t.Fatal("pen/go.mod names no go version")
+	}
+	want := "go" + string(m[1])
+	return want, runtime.Version() == want
+}
+
+// protoCoreCompare writes data to name (with -update-host-vectors) or checks the file against it. The vectors pin the
+// Go that builds goat2-pen, so they are written only on pen/go.mod's toolchain, and compared there byte for byte. On
+// another Go, mask (when not nil) removes the parts that follow the running toolchain rather than goat2-pen's (its
+// Unicode tables, its net/url host rules) from both sides, and everything else must still be equal.
+func protoCoreCompare(t *testing.T, name string, data []byte, mask func(map[string]any) int) {
+	t.Helper()
+	want, shipping := protoCoreToolchain(t)
 	if *updateHostVectors {
-		if err := os.WriteFile(name, b, 0o644); err != nil {
+		if !shipping {
+			t.Fatalf("%s: the vectors are written by %s (pen/go.mod), not %s; run GOTOOLCHAIN=%s go test ./conformance-vectors/host -update-host-vectors", name, want, runtime.Version(), want)
+		}
+		if err := os.WriteFile(name, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
 	disk, err := os.ReadFile(name)
 	if err != nil {
-		t.Fatalf("%s: %v (run go test ./conformance-vectors/host -update-host-vectors)", name, err)
+		t.Fatalf("%s: %v (run GOTOOLCHAIN=%s go test ./conformance-vectors/host -update-host-vectors)", name, err, want)
 	}
-	if !bytes.Equal(disk, b) {
-		t.Fatalf("%s differs from what Go produces now; run go test ./conformance-vectors/host -update-host-vectors and review the diff", name)
+	if shipping || mask == nil {
+		if !bytes.Equal(disk, data) {
+			t.Fatalf("%s differs from what %s produces now; run GOTOOLCHAIN=%s go test ./conformance-vectors/host -update-host-vectors and review the diff", name, runtime.Version(), want)
+		}
+		return
 	}
+	var onDisk, now map[string]any
+	if err := json.Unmarshal(disk, &onDisk); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &now); err != nil {
+		t.Fatal(err)
+	}
+	left, right := mask(onDisk), mask(now)
+	if !reflect.DeepEqual(onDisk, now) {
+		t.Fatalf("%s differs from what %s produces now, outside the parts that follow the toolchain; the vectors are %s's: run GOTOOLCHAIN=%s go test ./conformance-vectors/host", name, runtime.Version(), want, want)
+	}
+	t.Logf("%s: running %s, not %s (pen/go.mod): compared without the toolchain-dependent parts (%d entries on disk, %d now); CI compares them byte for byte", name, runtime.Version(), want, left, right)
+}
+
+// protoCoreFile is protoCoreCompare of v as indented JSON, for vectors that do not depend on the toolchain.
+func protoCoreFile(t *testing.T, name string, v any) {
+	t.Helper()
+	protoCoreFileMasked(t, name, v, nil)
+}
+
+// protoCoreFileMasked is protoCoreCompare of v as indented JSON.
+func protoCoreFileMasked(t *testing.T, name string, v any, mask func(map[string]any) int) {
+	t.Helper()
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	protoCoreCompare(t, name, append(b, '\n'), mask)
 }
 
 func protoCoreHex(b []byte) string { return hex.EncodeToString(b) }
@@ -1546,19 +1596,17 @@ func TestProtoControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	data = append(data, '\n')
-	const path = "proto-control.json"
-	if *updateHostVectors {
-		if err = os.WriteFile(path, data, 0644); err != nil {
-			t.Fatal(err)
-		}
+	protoCoreCompare(t, "proto-control.json", data, protoCtlToolchainMask)
+}
+
+// protoCtlToolchainMask removes what follows the running toolchain's Unicode tables: the strconv.IsPrint table.
+func protoCtlToolchainMask(m map[string]any) int {
+	n := 0
+	if p, ok := m["print"].([]any); ok {
+		n = len(p)
 	}
-	expected, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(data, expected) {
-		t.Fatal("proto control vectors differ (go test ./conformance-vectors/host -update-host-vectors rewrites them)")
-	}
+	delete(m, "print")
+	return n
 }
 
 // TestProtoControlCopies checks that every protoCtl copy of an unexported daemon declaration prints, with the prefix
@@ -2164,5 +2212,74 @@ func TestProtoTokens(t *testing.T) {
 	if f.TempWebLines[0].Line == "" {
 		t.Fatal("the valid temp web line was refused")
 	}
-	protoCoreFile(t, "proto-tokens.json", f)
+	protoCoreFileMasked(t, "proto-tokens.json", f, protoTokensToolchainMask)
+}
+
+// protoTokensToolchainMask removes what follows the running toolchain rather than goat2-pen's: the Unicode version and
+// lowercase table, and every URL and token whose result depends on url.parseHost rules later Go changed (a '[' after the
+// start of the host, two or more colons outside brackets).
+func protoTokensToolchainMask(m map[string]any) int {
+	n := 0
+	if l, ok := m["lower"].([]any); ok {
+		n += len(l)
+	}
+	delete(m, "lower")
+	delete(m, "unicodeVersion")
+	keep := func(key string, sensitive func(map[string]any) bool) {
+		list, _ := m[key].([]any)
+		var kept []any
+		for _, e := range list {
+			if entry, ok := e.(map[string]any); ok && sensitive(entry) {
+				n++
+				continue
+			}
+			kept = append(kept, e)
+		}
+		m[key] = kept
+	}
+	keep("urls", func(e map[string]any) bool {
+		raw, err := hex.DecodeString(fmt.Sprint(e["url"]))
+		return err == nil && protoTokensHostRuleSensitive(raw)
+	})
+	keep("tokens", func(e map[string]any) bool {
+		token := fmt.Sprint(e["token"])
+		for _, prefix := range []string{"goat2pen1_", "goat2devpen1_"} {
+			rest, ok := strings.CutPrefix(strings.TrimSpace(token), prefix)
+			if !ok {
+				continue
+			}
+			b, err := base64.RawURLEncoding.DecodeString(rest)
+			if err != nil || len(b) < 98 {
+				return false
+			}
+			for _, relay := range bytes.Split(b[97:], []byte{'\n'}) {
+				if protoTokensHostRuleSensitive(relay) {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	return n
+}
+
+// protoTokensHostRuleSensitive reports a URL whose host has a '[' after its start or two colons outside brackets:
+// url.parseHost of Go 1.26.0 and of later Go disagree on those.
+func protoTokensHostRuleSensitive(raw []byte) bool {
+	s := string(raw)
+	i := strings.Index(s, "://")
+	if i < 0 {
+		return false
+	}
+	auth := s[i+3:]
+	if j := strings.IndexAny(auth, "/?#"); j >= 0 {
+		auth = auth[:j]
+	}
+	if j := strings.LastIndex(auth, "@"); j >= 0 {
+		auth = auth[j+1:]
+	}
+	if k := strings.LastIndex(auth, "["); k >= 0 {
+		return k > 0
+	}
+	return strings.Count(auth, ":") >= 2
 }

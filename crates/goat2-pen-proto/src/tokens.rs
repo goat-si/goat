@@ -2,6 +2,7 @@
 //! bound invite subject and mint ids ([`subject`]), service delivery and the identity lines ([`service`],
 //! [`tempweb`]) and the pairing QR writer ([`qr`]). Every rule names the Go (or contract) line it ports.
 
+pub mod golower;
 pub mod gourl;
 pub mod invite;
 pub mod qr;

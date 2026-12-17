@@ -1,5 +1,6 @@
 //! A byte-level port of Go's `net/url.Parse` (and `net/netip.ParseAddr` for bracketed hosts), as built for Pen by the
-//! Go toolchain the oracle runs (go1.27, `go 1.26.0` in `pen/go.mod`, so `urlstrictcolons=1`).
+//! Go toolchain that builds goat2-pen: Go 1.26.0, from `go 1.26.0` in `pen/go.mod` (`go-version-file` in release and CI),
+//! so `urlstrictcolons=1`.
 //!
 //! Pen's relay rules (`wire.RelayOrigin`, `mesh.relayScheme`, `login.ValidTempWebOrigin`) are defined by what Go's
 //! parser accepts and how it splits a URL, so they cannot use a WHATWG parser (the `url` crate or the facade's
@@ -388,18 +389,24 @@ fn parse_authority(
     Ok((Some(user), host))
 }
 
-/// url.go `parseHost`.
+/// url.go `parseHost` of Go 1.26.0, the toolchain `pen/go.mod` names and release and CI build goat2-pen with
+/// (`go-version-file: pen/go.mod`). Two rules differ from later Go: the last `[` starts an IP literal wherever it is,
+/// and whatever comes before it is dropped (`"a[::1]"` is `[::1]`); and a second colon outside brackets makes the port
+/// invalid for every scheme but `postgres` / `postgresql` (`urlstrictcolons=1`, the default for a `go 1.26` module).
+/// Where Go 1.26.0 would slice past itself and panic (a `]` before the last `[`), this refuses with `missing ']'`.
 fn parse_host(scheme: &[u8], host: &[u8]) -> Result<Vec<u8>, UrlErrorKind> {
     match rfind_byte(host, b'[') {
-        Some(open) if open > 0 => Err(UrlErrorKind::InvalidIpLiteral),
-        Some(_) => {
+        Some(open) => {
             let close = rfind_byte(host, b']').ok_or(UrlErrorKind::MissingBracket)?;
+            if close < open + 1 {
+                return Err(UrlErrorKind::MissingBracket);
+            }
             let colon_port = &host[close + 1..];
             if !valid_optional_port(colon_port) {
                 return Err(UrlErrorKind::InvalidPort(colon_port.to_vec()));
             }
             let colon_port = unescape(colon_port, ENCODE_HOST)?;
-            let hostname = &host[1..close];
+            let hostname = &host[open + 1..close];
             let unescaped = match find(hostname, b"%25") {
                 Some(zone) => {
                     let mut out = unescape(&hostname[..zone], ENCODE_HOST)?;
@@ -423,9 +430,9 @@ fn parse_host(scheme: &[u8], host: &[u8]) -> Result<Vec<u8>, UrlErrorKind> {
         None => {
             if let Some(first) = find_byte(host, b':') {
                 let last = rfind_byte(host, b':').unwrap_or(first);
-                // urlstrictcolons=1 (Go 1.26 default): only http and https keep the first colon, so a second one
-                // makes the "port" invalid; every other scheme splits at the last colon.
-                let split = if last != first && scheme != b"http" && scheme != b"https" {
+                // Go 1.26.0 with urlstrictcolons=1: the port starts at the first colon, so a second one makes it
+                // invalid; only postgres URLs (a host list) split at the last colon.
+                let split = if last != first && (scheme == b"postgresql" || scheme == b"postgres") {
                     last
                 } else {
                     first
@@ -726,12 +733,22 @@ mod tests {
             (&b"/x"[..], &b"q"[..], &b"f"[..])
         );
         let refusal = |raw: &[u8]| parse(raw).map(|_| ()).map_err(|e| e.to_string());
-        // urlstrictcolons: http(s) refuses a second colon, ws(s) splits at the last one.
+        // Go 1.26.0 urlstrictcolons: every scheme but postgres refuses a second colon.
         assert_eq!(
             refusal(b"https://a:b:443"),
             Err(r#"parse "https://a:b:443": invalid port ":b:443" after host"#.into())
         );
-        assert_eq!(parse(b"wss://a:b:443").unwrap().hostname(), b"a:b");
+        assert_eq!(
+            refusal(b"wss://a:b:443"),
+            Err(r#"parse "wss://a:b:443": invalid port ":b:443" after host"#.into())
+        );
+        assert_eq!(parse(b"postgres://a:b:5432").unwrap().hostname(), b"a:b");
+        // Go 1.26.0 takes the last '[' wherever it is and drops what comes before it.
+        assert_eq!(parse(b"wss://a[::1]:443").unwrap().host, b"[::1]:443");
+        assert_eq!(
+            refusal(b"wss://]x["),
+            Err(r#"parse "wss://]x[": missing ']' in host"#.into())
+        );
         assert_eq!(
             refusal(b"https://[1.2.3.4]"),
             Err(r#"parse "https://[1.2.3.4]": invalid IP-literal"#.into())

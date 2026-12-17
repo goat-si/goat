@@ -178,6 +178,29 @@ acceptance does not extend to node integration") and confirmed every other round
 All four round-2 fixes confirmed; 75 Rust tests and the Go conformance suite passed in the reviewer's run. The approval
 covers the unwired P1-A protocol lane; the X-1 blocker on using `responder` for node admission stays in force.
 
+### CI fix: Go 1.26.0 is the oracle (2026-12-18)
+
+`PR Pen (Go) (opt-in)` (run 50166090996, Go 1.26.0 from `go-version-file: pen/go.mod`) failed `TestProtoControl` and
+`TestProtoTokens`: the corpora had been written with a local Go 1.27.4. Reproduced with
+`GOTOOLCHAIN=go1.26.0 go test ./conformance-vectors/host/...`. Three toolchain behaviours differ, and release and CI
+build goat2-pen with Go 1.26.0, so the Rust port had followed the wrong Go in all three:
+
+- `strconv.IsPrint` table (Unicode 15.0.0 in 1.26.0, 17.0.0 in 1.27.4): 711 against 741 ranges.
+- `unicode.ToLower` table: 1433 against 1488 pairs; the Rust side used rustc's own `char::to_lowercase`.
+- `url.parseHost`: Go 1.26.0 applies strict colons to every scheme but `postgres` (`wss://a:b:443` is `invalid port`),
+  and takes the last `[` wherever it is; Go 1.27 is strict only for http(s) and refuses a `[` after the start
+  (`invalid IP-literal`).
+
+Fix: `gourl::parse_host` follows Go 1.26.0 (where 1.26.0 would panic on a `]` before the last `[`, Rust refuses with
+`missing ']' in host`); `control::goquote::PRINT_RANGES` and the new `tokens::golower::GO_LOWER` are Go 1.26.0's tables
+(`pq` uses the same lowercase); the vectors are regenerated with Go 1.26.0. `proto_test.go` now reads the Go version
+from `pen/go.mod`: it writes vectors only on that toolchain (`-update-host-vectors` refuses elsewhere) and compares byte
+for byte there; on another Go it leaves out only the toolchain-dependent parts (the two tables and the URLs and tokens the
+`parseHost` rules touch) and logs how many.
+
+Proof: `GOTOOLCHAIN=go1.26.0 go test -count=5 ./conformance-vectors/host/...` -> ok; `go test -count=5` on Go 1.27.4 ->
+ok (logs "compared without the toolchain-dependent parts"); `cargo test --locked -p goat2-pen-proto` -> 75 passed.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -230,9 +253,10 @@ NOT RUN: Windows and Linux runs (this lane adds no OS-specific code; the brief f
    answers `bad request`, Go ignores the member); Go `int` decoded as `i64` (64-bit platforms only).
 3. Not ported here: `PathLine` / `relayLabel` (`servicedial.go:283-306`, `DialReply` takes the path line) and
    `InstallCommand` (`InviteReply` takes the commands); P2-E and P2-B port them with the daemon.
-4. Toolchain coupling: the `net/url` port follows Go 1.27's parser with `urlstrictcolons=1` and the print and lowercase
-   tables come from Go's Unicode 17.0.0; a Go upgrade that changes either fails `proto_test.go` or the Rust vector tests
-   loudly, and the corpora are then regenerated.
+4. Toolchain coupling: the `net/url` port and the print and lowercase tables follow Go 1.26.0 (`pen/go.mod`). When
+   `pen/go.mod` moves to a newer Go, regenerate with that toolchain (`GOTOOLCHAIN=go<version> go test
+   ./conformance-vectors/host -update-host-vectors`) and update `gourl::parse_host`, `PRINT_RANGES` and `GO_LOWER` until
+   the Rust tests pass again.
 5. `proto_test.go` reaches the unexported `daemon.tempWebIdentityLine` through `go:linkname` (test-only); a rename in
    `pen/internal/daemon/identityline.go` stops the Go test from linking.
 6. Process note: the first Terra `tokens` task posted twice with `board.post` while reporting its partial result, which

@@ -190,16 +190,9 @@ fn go_to_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// `unicode.ToLower`: U+0130 is the one rune whose full lowercase mapping has two runes; Go's simple mapping gives 'i'.
+/// `unicode.ToLower` of Go 1.26.0 (the pinned table of [`crate::tokens::golower`]).
 fn go_lower_rune(c: char) -> char {
-    if c == '\u{130}' {
-        return 'i';
-    }
-    let mut lower = c.to_lowercase();
-    match (lower.next(), lower.next()) {
-        (Some(l), None) => l,
-        _ => c,
-    }
+    crate::tokens::golower::go_simple_lower(c)
 }
 
 #[cfg(test)]

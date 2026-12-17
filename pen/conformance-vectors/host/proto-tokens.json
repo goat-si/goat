@@ -1,6 +1,6 @@
 {
   "schema": "pen-proto-tokens/1",
-  "unicodeVersion": "17.0.0",
+  "unicodeVersion": "15.0.0",
   "lower": [
     [
       65,
@@ -2383,10 +2383,6 @@
       5117
     ],
     [
-      7305,
-      7306
-    ],
-    [
       7312,
       4304
     ],
@@ -4579,28 +4575,8 @@
       42954
     ],
     [
-      42955,
-      612
-    ],
-    [
-      42956,
-      42957
-    ],
-    [
-      42958,
-      42959
-    ],
-    [
       42960,
       42961
-    ],
-    [
-      42962,
-      42963
-    ],
-    [
-      42964,
-      42965
     ],
     [
       42966,
@@ -4609,14 +4585,6 @@
     [
       42968,
       42969
-    ],
-    [
-      42970,
-      42971
-    ],
-    [
-      42972,
-      411
     ],
     [
       42997,
@@ -5375,94 +5343,6 @@
       68850
     ],
     [
-      68944,
-      68976
-    ],
-    [
-      68945,
-      68977
-    ],
-    [
-      68946,
-      68978
-    ],
-    [
-      68947,
-      68979
-    ],
-    [
-      68948,
-      68980
-    ],
-    [
-      68949,
-      68981
-    ],
-    [
-      68950,
-      68982
-    ],
-    [
-      68951,
-      68983
-    ],
-    [
-      68952,
-      68984
-    ],
-    [
-      68953,
-      68985
-    ],
-    [
-      68954,
-      68986
-    ],
-    [
-      68955,
-      68987
-    ],
-    [
-      68956,
-      68988
-    ],
-    [
-      68957,
-      68989
-    ],
-    [
-      68958,
-      68990
-    ],
-    [
-      68959,
-      68991
-    ],
-    [
-      68960,
-      68992
-    ],
-    [
-      68961,
-      68993
-    ],
-    [
-      68962,
-      68994
-    ],
-    [
-      68963,
-      68995
-    ],
-    [
-      68964,
-      68996
-    ],
-    [
-      68965,
-      68997
-    ],
-    [
       71840,
       71872
     ],
@@ -5717,106 +5597,6 @@
     [
       93791,
       93823
-    ],
-    [
-      93856,
-      93883
-    ],
-    [
-      93857,
-      93884
-    ],
-    [
-      93858,
-      93885
-    ],
-    [
-      93859,
-      93886
-    ],
-    [
-      93860,
-      93887
-    ],
-    [
-      93861,
-      93888
-    ],
-    [
-      93862,
-      93889
-    ],
-    [
-      93863,
-      93890
-    ],
-    [
-      93864,
-      93891
-    ],
-    [
-      93865,
-      93892
-    ],
-    [
-      93866,
-      93893
-    ],
-    [
-      93867,
-      93894
-    ],
-    [
-      93868,
-      93895
-    ],
-    [
-      93869,
-      93896
-    ],
-    [
-      93870,
-      93897
-    ],
-    [
-      93871,
-      93898
-    ],
-    [
-      93872,
-      93899
-    ],
-    [
-      93873,
-      93900
-    ],
-    [
-      93874,
-      93901
-    ],
-    [
-      93875,
-      93902
-    ],
-    [
-      93876,
-      93903
-    ],
-    [
-      93877,
-      93904
-    ],
-    [
-      93878,
-      93905
-    ],
-    [
-      93879,
-      93906
-    ],
-    [
-      93880,
-      93907
     ],
     [
       125184,
@@ -6559,37 +6339,29 @@
     },
     {
       "url": "7773733a2f2f613a623a343433",
-      "parse": {
-        "scheme": "777373",
-        "opaque": "",
-        "user": null,
-        "host": "613a623a343433",
-        "path": "",
-        "omitHost": false,
-        "forceQuery": false,
-        "rawQuery": "",
-        "fragment": "",
-        "hostname": "613a62",
-        "port": "343433"
-      },
-      "origin": "wss://[a:b]",
-      "single": true,
-      "pair": true,
+      "parse": null,
+      "parseError": "parse \"wss://a:b:443\": invalid port \":b:443\" after host",
+      "origin": null,
+      "originError": "parse \"wss://a:b:443\": invalid port \":b:443\" after host",
+      "single": false,
+      "singleError": "parse \"wss://a:b:443\": invalid port \":b:443\" after host",
+      "pair": false,
+      "pairError": "parse \"wss://a:b:443\": invalid port \":b:443\" after host",
       "twice": false,
-      "twiceError": "duplicate relay \"wss://a:b:443\""
+      "twiceError": "parse \"wss://a:b:443\": invalid port \":b:443\" after host"
     },
     {
       "url": "77733a2f2f613a623a63",
       "parse": null,
-      "parseError": "parse \"ws://a:b:c\": invalid port \":c\" after host",
+      "parseError": "parse \"ws://a:b:c\": invalid port \":b:c\" after host",
       "origin": null,
-      "originError": "parse \"ws://a:b:c\": invalid port \":c\" after host",
+      "originError": "parse \"ws://a:b:c\": invalid port \":b:c\" after host",
       "single": false,
-      "singleError": "parse \"ws://a:b:c\": invalid port \":c\" after host",
+      "singleError": "parse \"ws://a:b:c\": invalid port \":b:c\" after host",
       "pair": false,
-      "pairError": "parse \"ws://a:b:c\": invalid port \":c\" after host",
+      "pairError": "parse \"ws://a:b:c\": invalid port \":b:c\" after host",
       "twice": false,
-      "twiceError": "parse \"ws://a:b:c\": invalid port \":c\" after host"
+      "twiceError": "parse \"ws://a:b:c\": invalid port \":b:c\" after host"
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a313a32",
@@ -6619,26 +6391,16 @@
     },
     {
       "url": "77733a2f2f3a3a312f",
-      "parse": {
-        "scheme": "7773",
-        "opaque": "",
-        "user": null,
-        "host": "3a3a31",
-        "path": "2f",
-        "omitHost": false,
-        "forceQuery": false,
-        "rawQuery": "",
-        "fragment": "",
-        "hostname": "3a",
-        "port": "31"
-      },
-      "origin": "ws://[:]:1",
+      "parse": null,
+      "parseError": "parse \"ws://::1/\": invalid port \"::1\" after host",
+      "origin": null,
+      "originError": "parse \"ws://::1/\": invalid port \"::1\" after host",
       "single": false,
-      "singleError": "relay \"ws://::1/\": plain http only for loopback hosts",
+      "singleError": "parse \"ws://::1/\": invalid port \"::1\" after host",
       "pair": false,
-      "pairError": "relay \"ws://::1/\": plain http only for loopback hosts",
+      "pairError": "parse \"ws://::1/\": invalid port \"::1\" after host",
       "twice": false,
-      "twiceError": "relay \"ws://::1/\": plain http only for loopback hosts"
+      "twiceError": "parse \"ws://::1/\": invalid port \"::1\" after host"
     },
     {
       "url": "68747470733a2f2f5b3a3a315d3a343433",
@@ -6689,16 +6451,24 @@
     },
     {
       "url": "68747470733a2f2f785b3a3a315d",
-      "parse": null,
-      "parseError": "parse \"https://x[::1]\": invalid IP-literal",
-      "origin": null,
-      "originError": "parse \"https://x[::1]\": invalid IP-literal",
-      "single": false,
-      "singleError": "parse \"https://x[::1]\": invalid IP-literal",
-      "pair": false,
-      "pairError": "parse \"https://x[::1]\": invalid IP-literal",
+      "parse": {
+        "scheme": "6874747073",
+        "opaque": "",
+        "user": null,
+        "host": "5b3a3a315d",
+        "path": "",
+        "omitHost": false,
+        "forceQuery": false,
+        "rawQuery": "",
+        "fragment": "",
+        "hostname": "3a3a31",
+        "port": ""
+      },
+      "origin": "wss://[::1]",
+      "single": true,
+      "pair": true,
       "twice": false,
-      "twiceError": "parse \"https://x[::1]\": invalid IP-literal"
+      "twiceError": "duplicate relay \"https://x[::1]\""
     },
     {
       "url": "68747470733a2f2f5b3a3a31",
@@ -13502,14 +13272,8 @@
       "name": "v2-colons",
       "channel": "release",
       "token": "goat2pen1_Ahy_76x90anv796kR8kcPa_dhLAQoOnhYpKGZAqck8JO1hRD5MdnVWLURGzDSDwWmPu1S6QzZg3cmbSv0BvJsyTG_54p5Jk-j4ZYxwmwARek4zM1aK5IljCl2y0mbC-crmh0dHBzOi8vYS5leGFtcGxlCndzczovL2E6Yjo0NDM",
-      "ok": true,
-      "signPub": "1cbfefac7dd1a9efefdea447c91c3dafdd84b010a0e9e1629286640a9c93c24e",
-      "noisePub": "d61443e4c7675562d4446cc3483c1698fbb54ba433660ddc99b4afd01bc9b324",
-      "secret": "c6ff9e29e4993e8f8658c709b00117a4e3333568ae489630a5db2d266c2f9cae",
-      "relays": [
-        "68747470733a2f2f612e6578616d706c65",
-        "7773733a2f2f613a623a343433"
-      ]
+      "ok": false,
+      "error": "invite token relays: parse \"wss://a:b:443\": invalid port \":b:443\" after host"
     },
     {
       "name": "v2-control",
@@ -14673,14 +14437,8 @@
       "name": "v2-colons",
       "channel": "dev",
       "token": "goat2devpen1_Ahy_76x90anv796kR8kcPa_dhLAQoOnhYpKGZAqck8JO1hRD5MdnVWLURGzDSDwWmPu1S6QzZg3cmbSv0BvJsyTG_54p5Jk-j4ZYxwmwARek4zM1aK5IljCl2y0mbC-crmh0dHBzOi8vYS5leGFtcGxlCndzczovL2E6Yjo0NDM",
-      "ok": true,
-      "signPub": "1cbfefac7dd1a9efefdea447c91c3dafdd84b010a0e9e1629286640a9c93c24e",
-      "noisePub": "d61443e4c7675562d4446cc3483c1698fbb54ba433660ddc99b4afd01bc9b324",
-      "secret": "c6ff9e29e4993e8f8658c709b00117a4e3333568ae489630a5db2d266c2f9cae",
-      "relays": [
-        "68747470733a2f2f612e6578616d706c65",
-        "7773733a2f2f613a623a343433"
-      ]
+      "ok": false,
+      "error": "invite token relays: parse \"wss://a:b:443\": invalid port \":b:443\" after host"
     },
     {
       "name": "v2-control",
