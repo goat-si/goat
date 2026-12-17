@@ -80,20 +80,21 @@ describe("ModelChip IME guards (W7-3c)", () => {
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("opens the composer effort slider without a native select", () => {
+  it("opens the composer effort segmented control without a native select or range slider", () => {
     const onChange = vi.fn();
     render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={onChange} label="Thread" /></ProvidersProvider>);
     const trigger = document.querySelector<HTMLButtonElement>("button[data-model-effort]");
     expect(trigger).not.toBeNull();
     expect(document.querySelector("select[data-model-effort]")).toBeNull();
     act(() => trigger!.click());
-    expect(document.querySelector('[data-effort-layer] input[type="range"]')).not.toBeNull();
+    expect(document.querySelector('[data-effort-layer] input[type="range"]')).toBeNull();
+    expect(document.querySelectorAll('[data-effort-layer] [role="radiogroup"] [role="radio"]').length).toBeGreaterThanOrEqual(2);
     act(() => document.dispatchEvent(keyDownEvent("Escape")));
     expect(document.querySelector("[data-effort-layer]")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("moves focus to the slider on open and keeps user focus across pending changes", async () => {
+  it("moves focus to the active effort radio on open and keeps user focus across pending changes", async () => {
     let setApplying!: (value: boolean) => void;
     const port = makePort(entries);
     function Harness() {
@@ -105,10 +106,11 @@ describe("ModelChip IME guards (W7-3c)", () => {
     const trigger = document.querySelector<HTMLButtonElement>("[data-model-effort]")!;
     trigger.focus();
     await act(async () => { trigger.click(); });
-    const slider = document.querySelector<HTMLInputElement>('[data-effort-layer] input[type="range"]')!;
-    expect(document.activeElement).toBe(slider);
+    const activeRadio = document.querySelector<HTMLButtonElement>('[data-effort-layer] [role="radio"][aria-checked="true"]')!;
+    expect(document.activeElement).toBe(activeRadio);
     act(() => setApplying(true));
-    expect(document.activeElement).toBe(slider);
+    expect(document.activeElement).toBe(activeRadio);
+    expect(activeRadio.getAttribute("aria-disabled")).toBe("true");
     const other = document.createElement("button");
     host.appendChild(other);
     other.focus();
@@ -381,10 +383,11 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     const signInDot = document.querySelector<HTMLElement>('[data-status-dot="sign-in"]');
     expect(signInDot?.style.backgroundColor).toBe("var(--goat2-status-info, #2F6FED)");
 
-    // EffortColumn slider thumb shadow token.
-    const effortThumb = document.querySelector<HTMLElement>('[data-effort-column] [style*="--goat2-effort-thumb"]');
-    expect(effortThumb).not.toBeNull();
-    expect(effortThumb?.style.boxShadow).toBe("var(--goat2-shadow-effort-thumb)");
+    // EffortRow segmented control replaces the vertical slider column.
+    expect(document.querySelector('[data-effort-column], [data-model-panel] input[type="range"]')).toBeNull();
+    const effortActive = document.querySelector<HTMLElement>('[data-effort-row] [role="radio"][aria-checked="true"]');
+    expect(effortActive).not.toBeNull();
+    expect(effortActive?.style.backgroundColor).toContain("--surface-row-active");
 
     // TraitSwitch thumb shadow token.
     const switchBtn = document.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Cyber Access"]');
@@ -463,15 +466,15 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
       expect(icon.style.getPropertyValue("--goat2-icon-dark")).not.toBe("");
     }
 
-    // Active rail button uses --goat2-popover-selected (distinct from #282828 --goat2-popover in dark mode).
+    // Active rail button uses tonal raised surface token.
     const activeBtn = rail?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
     expect(activeBtn).not.toBeNull();
-    expect(activeBtn?.style.backgroundColor).toBe("var(--goat2-popover-selected, #EDEDED)");
+    expect(activeBtn?.style.backgroundColor).toContain("--surface-row-active");
 
-    // Needs-you rail button keeps dimmed icon at 0.55 opacity and StatusDot at full opacity with matching ring.
+    // Needs-you rail button keeps dimmed icon at 0.55 opacity and StatusDot at full opacity with matching rail ring.
     const statusDot = rail?.querySelector<HTMLElement>("[data-status-dot]");
     expect(statusDot).not.toBeNull();
-    expect(statusDot?.style.boxShadow).toContain("var(--goat2-popover, #FFFFFF)");
+    expect(statusDot?.style.boxShadow).toContain("--surface-bevel-outer");
     const iconWrapper = statusDot?.previousElementSibling as HTMLElement | null;
     expect(iconWrapper?.style.opacity).toBe("0.55");
   });
@@ -571,7 +574,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     }
   });
 
-  it("does not hijack ArrowUp/ArrowDown when focus is on the Effort slider", () => {
+  it("does not hijack ArrowUp/ArrowDown when focus is on the Effort segmented control", () => {
     render(
       <ProvidersProvider port={makePort(entries)}>
         <ModelPicker
@@ -584,14 +587,10 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
       </ProvidersProvider>,
     );
 
-    const effortSlider = document.querySelector<HTMLElement>('[data-effort-column] input[type="range"], [data-effort-column] [role="slider"]');
-    expect(effortSlider).not.toBeNull();
-    effortSlider?.focus();
+    const effortRadio = document.querySelector<HTMLButtonElement>('[data-effort-row] [role="radio"][aria-checked="true"]')!;
+    effortRadio.focus();
     const firstRow = document.querySelector<HTMLButtonElement>("button[data-model-row]:not(:disabled)");
-    const arrowUp = keyDownEvent("ArrowUp");
-    act(() => {
-      effortSlider?.dispatchEvent(arrowUp);
-    });
+    act(() => { effortRadio.dispatchEvent(keyDownEvent("ArrowUp")); });
     expect(document.activeElement).not.toBe(firstRow);
   });
 

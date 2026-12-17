@@ -6,7 +6,7 @@ import type {
   RuntimeMode,
 } from "@goat2/contracts";
 import { createModelSelection } from "@goat2/shared/model";
-import { BotIcon, PencilRulerIcon } from "~/components/solar";
+import { CheckIcon, CodeIcon, PencilRulerIcon } from "~/components/solar";
 import { type ComponentProps, memo } from "react";
 import { cn } from "~/lib/utils";
 
@@ -71,11 +71,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
             className="text-current opacity-100"
           />
         ) : (
-          <ComposerControlIcon
-            icon={BotIcon}
-            size={size}
-            opticalSize={size === "xs" ? "default" : "large"}
-          />
+          <ComposerControlIcon icon={CodeIcon} size={size} />
         )}
         <span data-composer-control-label className="sr-only sm:not-sr-only">
           {props.interactionMode === "plan" ? "Plan" : "Build"}
@@ -115,26 +111,36 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
             />
             <SelectValue data-composer-control-label>{m(runtimeModeOption.label)}</SelectValue>
           </TooltipTrigger>
-          <SelectPopup alignItemWithTrigger={false} {...composerFloatingLayerProps}>
+          <SelectPopup alignItemWithTrigger={false} className="p-1" {...composerFloatingLayerProps}>
             {props.runtimeModeOptions.map((option) => {
               const OptionIcon = option.icon;
+              const isSelected = option.mode === props.runtimeMode;
               return (
                 <SelectItem
                   key={option.mode}
                   value={option.mode}
-                  hideIndicator
-                  className="min-w-64"
+                  className="min-w-72 rounded-lg px-2.5 py-2"
                 >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="grid min-w-0 flex-1 gap-0.5">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                        <OptionIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <div className="grid min-w-0 grid-cols-[16px_minmax(0,1fr)_16px] items-start gap-x-2.5">
+                    <OptionIcon
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-(--fg-muted)"
+                    />
+                    <div className="grid min-w-0 gap-0.5">
+                      <span className="text-[13px] font-semibold leading-[18px] text-(--fg-primary)">
                         {m(option.label)}
                       </span>
-                      <span className="text-muted-foreground text-xs leading-4">
+                      <span className="text-[12px] leading-[1.4] text-(--fg-muted)">
                         {m(option.description)}
                       </span>
                     </div>
+                    <CheckIcon
+                      aria-hidden="true"
+                      className={cn(
+                        "mt-0.5 size-4 shrink-0 text-(--fg-primary)",
+                        !isSelected && "invisible",
+                      )}
+                    />
                   </div>
                 </SelectItem>
               );

@@ -24,7 +24,6 @@ import { V1AgentProviderIcon } from "./V1AgentInlineRow";
 import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
 import { ThreadDetailsSection } from "../components/chat/ThreadDetailsSection";
 import { ThreadDetailsControl } from "../components/chat/ThreadDetailsControl";
-import { SectionHeaderStatus } from "../components/ui/collapsible-section-header";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
@@ -36,11 +35,11 @@ import {
 } from "../components/chat/threadDetailsPanelStyles";
 import {
   ArrowRightIcon,
-  BotIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
+  HistoryIcon,
+  LayersIcon,
   PlusIcon,
-  RocketIcon,
 } from "../components/solar";
 import { cn } from "../lib/utils";
 
@@ -171,7 +170,7 @@ function StatusBadgedIcon({
   icon: Icon,
   status,
 }: {
-  readonly icon: typeof RocketIcon;
+  readonly icon: typeof LayersIcon;
   readonly status: string | null;
 }) {
   const t = useWebT();
@@ -208,7 +207,7 @@ function ShowMoreRow({ hiddenCount, onShowMore }: { readonly hiddenCount: number
       type="button"
       onClick={onShowMore}
       className={cn(
-        "flex h-8 w-full cursor-pointer items-center rounded-lg text-sm font-medium text-muted-foreground/70 hover:bg-black/[0.055] hover:text-foreground/80 dark:hover:bg-white/[0.075]",
+        "flex h-8 w-full cursor-pointer items-center rounded-lg text-[13px] font-medium text-(--fg-muted) hover:bg-(--surface-row-hover) hover:text-(--fg-primary)",
         THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
       )}
     >
@@ -284,30 +283,36 @@ function LaunchedThreadGroup({
             : t("lineage.launched.expandAria", { summary: summarySuffix })
         }
         data-lineage-launched-toggle=""
-        className={cn(expanded && "bg-black/[0.035] dark:bg-white/[0.08]")}
+        className={cn(expanded && "bg-(--surface-row-hover)")}
         onClick={() => setExpanded((prev) => !prev)}
       >
-        <StatusBadgedIcon icon={RocketIcon} status={summaryDotStatus} />
-        <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
+        <StatusBadgedIcon icon={LayersIcon} status={summaryDotStatus} />
+        <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "shrink-0 whitespace-nowrap")}>
           {t("lineage.launched.title")}
         </span>
-        {waitingCount > 0 ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-2xs tabular-nums text-info">
-            <NeedsYouDot />
-            <span>{t("agents.chip.needYou", { count: waitingCount })}</span>
-          </span>
-        ) : null}
-        {runningCount > 0 ? (
-          <span className="shrink-0 text-2xs tabular-nums text-info">
-            {t("agents.chip.running", { count: runningCount })}
-          </span>
-        ) : null}
-        {failedCount > 0 ? <SectionHeaderStatus>{t("agents.summary.failed", { count: failedCount })}</SectionHeaderStatus> : null}
-        {showDoneBadge ? (
-          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-            {t("lineage.doneCount", { count: doneCount })}
-          </span>
-        ) : null}
+        <span className="flex min-w-0 flex-1 items-center justify-end gap-1.5 overflow-hidden">
+          {waitingCount > 0 ? (
+            <span className="inline-flex min-w-0 items-center gap-1 truncate text-xs tabular-nums text-info">
+              <NeedsYouDot />
+              <span className="truncate">{t("agents.chip.needYou", { count: waitingCount })}</span>
+            </span>
+          ) : null}
+          {runningCount > 0 ? (
+            <span className="min-w-0 truncate text-xs tabular-nums text-info">
+              {t("agents.chip.running", { count: runningCount })}
+            </span>
+          ) : null}
+          {failedCount > 0 ? (
+            <span className="min-w-0 truncate text-xs font-medium tabular-nums text-destructive">
+              {t("agents.summary.failed", { count: failedCount })}
+            </span>
+          ) : null}
+          {showDoneBadge ? (
+            <span className="min-w-0 truncate text-xs tabular-nums text-muted-foreground">
+              {t("lineage.doneCount", { count: doneCount })}
+            </span>
+          ) : null}
+        </span>
         <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
           {rows.length}
         </span>
@@ -335,9 +340,9 @@ function LaunchedThreadGroup({
                   aria-label={t("lineage.launched.openAria", { title: row.title })}
                   onClick={() => onOpenThread(row.threadId)}
                 >
-                  <StatusBadgedIcon icon={RocketIcon} status={row.status} />
+                  <StatusBadgedIcon icon={LayersIcon} status={row.status} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
+                    <span className="block truncate text-left text-[13px] font-medium leading-4 text-(--fg-primary)">
                       {row.title}
                     </span>
                   </span>
@@ -347,7 +352,7 @@ function LaunchedThreadGroup({
                   />
                   <span
                     className={cn(
-                      "shrink-0 text-2xs",
+                      "shrink-0 text-xs",
                       row.status === "failed" ? "text-destructive" : "text-muted-foreground",
                     )}
                   >
@@ -471,7 +476,7 @@ function AgentPeerPill({ label }: { readonly label: string | null | undefined })
   return (
     <span
       data-agent-peer-pill=""
-      className="inline-flex max-w-24 shrink-0 items-center truncate rounded-full border border-border/60 bg-muted/50 px-1.5 py-0.5 text-[10px] font-normal leading-none text-muted-foreground"
+      className="inline-flex max-w-24 shrink-0 items-center truncate rounded-md bg-(--surface-code-well) px-1.5 py-0.5 text-xs font-normal leading-4 text-(--fg-muted)"
     >
       {label}
     </span>
@@ -517,16 +522,16 @@ function ActiveAgentRow({
           <AgentPeerPill label={agent.remotePeerLabel} />
         </span>
         {agent.needsYou ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info">
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs text-info">
             <NeedsYouDot />
             <span>{t("agents.status.needsYou")}</span>
           </span>
         ) : agent.lifecycle === "running" && agent.createdAt !== null ? (
-          <span className="shrink-0 text-2xs font-normal tabular-nums text-muted-foreground">
+          <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
             <V1AgentTimeLabel startedAt={agent.createdAt} live />
           </span>
         ) : (
-          <span className="shrink-0 text-2xs text-muted-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground">
             {t(agent.lifecycle === "queued" ? "agents.status.queued" : "lineage.status.running")}
           </span>
         )}
@@ -581,14 +586,14 @@ function PreviousAgentRow({
           className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
         />
         {agent.needsYou ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info">
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs text-info">
             <NeedsYouDot />
             <span>{t("agents.status.needsYou")}</span>
           </span>
         ) : (
           <span
             className={cn(
-              "shrink-0 text-2xs",
+              "shrink-0 text-xs",
               agent.lifecycle === "failed" ? "text-destructive" : "text-muted-foreground",
             )}
           >
@@ -706,7 +711,7 @@ export function V1AgentsDetailsSection({
   const launcherCard = launchedByKey ? cards[launchedByKey] : undefined;
   const launcherTitle =
     launcherCard?.title ?? launchedBy?.title ?? launchedBy?.threadTitle ?? launchedBy?.threadId ?? "";
-  const LauncherIcon = launchedBy?.kind === "promotion" ? CornerLeftUpIcon : RocketIcon;
+  const LauncherIcon = launchedBy?.kind === "promotion" ? CornerLeftUpIcon : LayersIcon;
   const launcherLabel = webT(launchedBy?.kind === "promotion" ? "lineage.promotedFrom" : "lineage.launchedBy");
 
   const visibleActiveAgents = activeAgents.slice(0, activeVisibleCount);
@@ -737,7 +742,7 @@ export function V1AgentsDetailsSection({
             data-lineage-open-agents=""
             aria-label={webT("lineage.openAgentsAria")}
             onClick={() => openAgentAndClose()}
-            className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-muted-foreground hover:bg-black/[0.055] hover:text-foreground dark:hover:bg-white/[0.075]"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-(--fg-muted) transition-[background-color,color] duration-90 ease-out hover:duration-0 hover:bg-(--surface-row-hover) hover:text-(--fg-primary)"
           >
             {webT("agents.surfaceAria")}
           </button>
@@ -764,12 +769,12 @@ export function V1AgentsDetailsSection({
                 status={delegatedFromCard ? cardLineageStatus(delegatedFromCard) : null}
               />
               <span className="min-w-0 flex-1 text-left">
-                <span className="block text-2xs text-muted-foreground">{webT("agents.delegatedFrom")}</span>
-                <span className="block truncate text-sm font-medium leading-4 text-foreground/85">
+                <span className="block text-xs text-muted-foreground">{webT("agents.delegatedFrom")}</span>
+                <span className="block truncate text-[13px] font-medium leading-4 text-(--fg-primary)">
                   {delegatedFromTitle}
                 </span>
                 {delegatedFrom.environmentLabel ? (
-                  <span className="block truncate text-2xs text-muted-foreground">
+                  <span className="block truncate text-xs text-muted-foreground">
                     {delegatedFrom.environmentLabel}
                   </span>
                 ) : null}
@@ -798,12 +803,12 @@ export function V1AgentsDetailsSection({
             >
               <LauncherIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
               <span className="min-w-0 flex-1 text-left">
-                <span className="block text-2xs text-muted-foreground">{launcherLabel}</span>
-                <span className="block truncate text-sm font-medium leading-4 text-foreground/85">
+                <span className="block text-xs text-muted-foreground">{launcherLabel}</span>
+                <span className="block truncate text-[13px] font-medium leading-4 text-(--fg-primary)">
                   {launcherTitle}
                 </span>
                 {(launchedBy.environmentLabel ?? (launcherCard ? peerLabelOf(launcherCard) : null)) ? (
-                  <span className="block truncate text-2xs text-muted-foreground">
+                  <span className="block truncate text-xs text-muted-foreground">
                     {launchedBy.environmentLabel ?? (launcherCard ? peerLabelOf(launcherCard) : null)}
                   </span>
                 ) : null}
@@ -879,7 +884,7 @@ export function V1AgentsDetailsSection({
           aria-label={webT("lineage.previousAgents")}
           className={cn(
             THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
-            previousExpanded && "bg-black/[0.035] dark:bg-white/[0.08]",
+            previousExpanded && "bg-(--surface-row-hover)",
           )}
         >
           <ThreadDetailsControl
@@ -890,13 +895,17 @@ export function V1AgentsDetailsSection({
             data-lineage-previous-open=""
             onClick={() => openAgentAndClose()}
           >
-            <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+            <HistoryIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
             <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
               {webT("lineage.previousAgents")}
             </span>
-            {failedCount > 0 ? <SectionHeaderStatus>{webT("agents.summary.failed", { count: failedCount })}</SectionHeaderStatus> : null}
+            {failedCount > 0 ? (
+              <span className="shrink-0 text-xs font-medium tabular-nums text-destructive">
+                {webT("agents.summary.failed", { count: failedCount })}
+              </span>
+            ) : null}
             {needsYouCount > 0 ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-2xs tabular-nums text-info">
+              <span className="inline-flex shrink-0 items-center gap-1 text-xs tabular-nums text-info">
                 <NeedsYouDot />
                 <span>{webT("agents.chip.needYou", { count: needsYouCount })}</span>
               </span>
@@ -922,7 +931,7 @@ export function V1AgentsDetailsSection({
             data-lineage-previous-toggle=""
             className={cn(
               "w-auto min-w-8 gap-1 px-2",
-              previousExpanded && "!bg-black/[0.035] dark:!bg-white/[0.08]",
+              previousExpanded && "!bg-(--surface-row-hover)",
             )}
             onClick={() => setPreviousExpanded((prev) => !prev)}
           >

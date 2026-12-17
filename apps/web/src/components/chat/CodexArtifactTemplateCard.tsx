@@ -17,10 +17,10 @@ import {
   FileTextIcon,
   GlobeIcon,
   ImageIcon,
+  LayersIcon,
   MailIcon,
   MessageSquareIcon,
   PresentationIcon,
-  SparklesIcon,
   type IconComponent,
 } from "../solar";
 import { Button } from "../ui/button";
@@ -71,20 +71,20 @@ export function CodexArtifactTemplateCard(props: {
       aria-label={t("chat.templateAria", { name: props.template.displayName })}
       dir={textDirection(props.template.displayName)}
       data-chat-markdown-artifact-template=""
-      className="my-[0.65rem] flex w-full min-w-0 items-center gap-3 rounded-xl border border-border/70 bg-card/60 px-3 py-2.5 text-foreground shadow-xs"
+      className="my-[0.65rem] flex w-full min-w-0 items-center gap-3 rounded-xl border border-border/70 bg-(--surface-code-well) px-3 py-2.5 text-foreground"
       data-artifact-kind={props.template.artifactKind}
       data-markdown-copy={`${props.template.displayName} (${presentationLabel})\n\n`}
       data-skill-name={props.template.skillName}
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <span className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground shadow-xs">
+        <span className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground">
           <Icon aria-hidden="true" className="size-5" />
-          <span className="absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full border border-background bg-primary text-primary-foreground shadow-xs">
-            <SparklesIcon aria-hidden="true" className="size-2.5" />
+          <span className="absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full border border-background bg-(--fg-primary) text-(--fg-on-primary)">
+            <LayersIcon aria-hidden="true" className="size-2.5" />
           </span>
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium text-foreground">
+          <div className="truncate text-sm font-semibold text-foreground">
             {props.template.displayName}
           </div>
           <div className="truncate text-xs text-muted-foreground">
@@ -92,7 +92,7 @@ export function CodexArtifactTemplateCard(props: {
           </div>
           <div
             data-artifact-template-prompt=""
-            className="mt-0.5 truncate text-2xs text-muted-foreground/80"
+            className="mt-0.5 truncate text-xs text-muted-foreground"
           >
             {usePrompt}
           </div>
