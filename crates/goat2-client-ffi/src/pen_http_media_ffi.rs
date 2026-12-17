@@ -20,7 +20,7 @@ mod dialer;
 
 use crate::{PenChannel, PenDirectHintCache, PenPqMode};
 use base64::Engine as _;
-use dialer::{DialConfig, DialContext, DialShared, PenPoolDialer, target_key};
+use dialer::{DialConfig, DialContext, DialShared, PenPoolDialer, context_key};
 use futures_util::FutureExt as _;
 use goat2_mobile_transport::pen::identity::{
     PenIdentity, decode_key_32, encode_b64url, valid_node_id, valid_service_name,
@@ -55,6 +55,9 @@ pub const MAX_HTTP_MEDIA_REQUEST_JSON_BYTES: u64 = 176 * 1024 * 1024;
 const MAX_REQUEST_ID_LEN: usize = 128;
 const MAX_RELAYS: usize = 32;
 const MAX_DIRECT: usize = 16;
+/// Request ids cancelled before their request reached Rust (a cancel that overtook the queued start), kept so that
+/// start fails `canceled`. Ids are unique per JS runtime; the oldest are forgotten first.
+const MAX_EARLY_CANCELS: usize = 256;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -180,7 +183,10 @@ fn from_pool(e: PoolError) -> PenHttpFailure {
         PoolError::Timeout => PenHttpFailure::new(K::Timeout, None, message),
         PoolError::Dial { code, .. } => PenHttpFailure::new(K::Dial, code, message),
         PoolError::Http(_) => PenHttpFailure::new(K::Http, None, message),
-        PoolError::Invalid(_) => PenHttpFailure::new(K::Invalid, None, message),
+        // Header names and values can be quoted in these: keep only the first clause.
+        PoolError::Invalid(inner) => {
+            PenHttpFailure::new(K::Invalid, None, format!("svc: {}", redacted(&inner)))
+        }
         PoolError::TooLarge(_) => PenHttpFailure::new(K::TooLarge, None, message),
         PoolError::Io(_) => PenHttpFailure::new(K::Io, None, message),
         PoolError::Resume(_) => PenHttpFailure::new(K::Resume, None, message),
@@ -189,6 +195,15 @@ fn from_pool(e: PoolError) -> PenHttpFailure {
 
 fn from_owner(e: OwnerError) -> PenHttpFailure {
     from_pool(e.into())
+}
+
+/// The text of a refusal up to the first quote, colon or brace: the category, never a header name or value.
+fn redacted(message: &str) -> &str {
+    message
+        .split(['"', ':', '{', '`'])
+        .next()
+        .unwrap_or_default()
+        .trim()
 }
 
 /// A request that failed after its owner was retired, or after it was cancelled, failed for that reason (a body cut by a
@@ -487,7 +502,11 @@ impl MediaUpstream for PinnedUpstream {
             .clone()
             .and_then(|c| c.downcast::<DialContext>().ok());
         if let Some(c) = &ctx {
-            self.dialer.remember(target_key(&req.target), c);
+            let owner = req
+                .owner
+                .as_ref()
+                .map(|t| (t.fence().owner().name(), t.fence().generation()));
+            self.dialer.remember(context_key(&req.target, owner), c);
         }
         let fetch = self.pool.fetch(req);
         Box::pin(async move {
@@ -500,7 +519,13 @@ impl MediaUpstream for PinnedUpstream {
 
 // ---- the service ----
 
-type Ops = Arc<Mutex<HashMap<String, Cancel>>>;
+#[derive(Default)]
+struct OpTable {
+    running: HashMap<String, Cancel>,
+    early: std::collections::VecDeque<String>,
+}
+
+type Ops = Arc<Mutex<OpTable>>;
 
 /// A running request's entry in the cancel table, removed when it ends.
 struct OpGuard {
@@ -511,7 +536,7 @@ struct OpGuard {
 
 impl Drop for OpGuard {
     fn drop(&mut self) {
-        lock(&self.ops).remove(&self.id);
+        lock(&self.ops).running.remove(&self.id);
     }
 }
 
@@ -598,11 +623,19 @@ impl Inner {
         if self.shut.load(Ordering::Acquire) {
             return Err(stopped());
         }
-        if ops.contains_key(id) {
+        if let Some(i) = ops.early.iter().position(|e| e == id) {
+            ops.early.remove(i);
+            return Err(PenHttpFailure::new(
+                PenHttpFailureKind::Canceled,
+                None,
+                "svc: canceled",
+            ));
+        }
+        if ops.running.contains_key(id) {
             return Err(invalid("duplicate requestId"));
         }
         let cancel = Cancel::new();
-        ops.insert(id.to_owned(), cancel.clone());
+        ops.running.insert(id.to_owned(), cancel.clone());
         Ok(OpGuard {
             ops: Arc::clone(&self.ops),
             id: id.to_owned(),
@@ -652,7 +685,7 @@ impl PenHttpMedia {
                 dialer,
                 pool,
                 proxy: Arc::new(tokio::sync::OnceCell::new()),
-                ops: Arc::new(Mutex::new(HashMap::new())),
+                ops: Arc::new(Mutex::new(OpTable::default())),
                 panics: Arc::new(AtomicU64::new(0)),
                 callback_faults: Arc::new(AtomicU64::new(0)),
             }),
@@ -706,7 +739,10 @@ impl PenHttpMedia {
             };
             let tag = inner.tag(&p)?;
             let op = inner.begin_op(&p.request_id)?;
-            inner.dialer.remember(target_key(&p.target), &p.ctx);
+            inner.dialer.remember(
+                context_key(&p.target, p.owner.as_ref().map(|(n, g)| (n.as_str(), *g))),
+                &p.ctx,
+            );
             let pool = inner.pool.clone();
             inner.spawn(once, async move {
                 let fence = tag.as_ref().map(|t| t.fence().clone());
@@ -758,7 +794,10 @@ impl PenHttpMedia {
             };
             let tag = inner.tag(&p)?;
             let op = inner.begin_op(&p.request_id)?;
-            inner.dialer.remember(target_key(&p.target), &p.ctx);
+            inner.dialer.remember(
+                context_key(&p.target, p.owner.as_ref().map(|(n, g)| (n.as_str(), *g))),
+                &p.ctx,
+            );
             let pool = inner.pool.clone();
             inner.spawn(once, async move {
                 let fence = tag.as_ref().map(|t| t.fence().clone());
@@ -837,11 +876,22 @@ impl PenHttpMedia {
         }));
     }
 
-    /// Cancels a running fetch or upload by its request id; false when none runs.
+    /// Cancels a fetch or upload by its request id: true when it was running. A cancel that arrives before its request
+    /// (the start is queued on the native side) is remembered, so that request fails `canceled` when it starts.
     pub fn cancel(&self, request_id: String) -> bool {
         std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let cancel = lock(&self.inner.ops).get(&request_id).cloned();
-            cancel.map(|c| c.cancel()).is_some()
+            let running = {
+                let mut ops = lock(&self.inner.ops);
+                let running = ops.running.get(&request_id).cloned();
+                if running.is_none() && !ops.early.contains(&request_id) {
+                    if ops.early.len() >= MAX_EARLY_CANCELS {
+                        ops.early.pop_front();
+                    }
+                    ops.early.push_back(request_id);
+                }
+                running
+            };
+            running.map(|c| c.cancel()).is_some()
         }))
         .unwrap_or(false)
     }
@@ -887,7 +937,7 @@ impl PenHttpMedia {
             if self.inner.shut.swap(true, Ordering::AcqRel) {
                 return;
             }
-            let running: Vec<Cancel> = lock(&self.inner.ops).values().cloned().collect();
+            let running: Vec<Cancel> = lock(&self.inner.ops).running.values().cloned().collect();
             for c in running {
                 c.cancel();
             }
@@ -1012,6 +1062,49 @@ mod tests {
         );
         assert!(file_path("", "sinkPath").is_err());
         assert!(file_path("/a\nb", "sinkPath").is_err());
+    }
+
+    #[test]
+    fn a_cancel_that_overtakes_its_start_cancels_that_start_once() {
+        let s = svc();
+        assert!(!s.cancel("r1".into()));
+        let (c, rx) = completion(false);
+        s.fetch_to_sink(base().to_string(), c);
+        let f = rx.try_recv().expect("refused synchronously").unwrap_err();
+        assert_eq!(f.kind, PenHttpFailureKind::Canceled);
+        assert_eq!(
+            lock(&s.inner.ops).early.len(),
+            0,
+            "the remembered cancel is used once"
+        );
+        for i in 0..(MAX_EARLY_CANCELS + 10) {
+            s.cancel(format!("gone-{i}"));
+        }
+        assert_eq!(lock(&s.inner.ops).early.len(), MAX_EARLY_CANCELS);
+    }
+
+    #[test]
+    fn header_refusals_never_echo_a_header_name_or_value() {
+        for headers in [
+            serde_json::json!({ "X-Secret-Name": "v\nSECRETVALUE" }),
+            serde_json::json!({ "Bad SecretName": "x" }),
+            serde_json::json!({ "X-Token": 12345678 }),
+            serde_json::json!({ "Cookie": "SECRETVALUE" }),
+        ] {
+            let s = svc();
+            let mut v = base();
+            v["headers"] = headers;
+            let (c, rx) = completion(false);
+            s.fetch_to_sink(v.to_string(), c);
+            let f = rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(f.kind, PenHttpFailureKind::Invalid, "{f:?}");
+            for secret in ["SECRETVALUE", "Secret", "12345678", "Cookie"] {
+                assert!(!f.message.contains(secret), "{f:?}");
+            }
+        }
     }
 
     #[test]

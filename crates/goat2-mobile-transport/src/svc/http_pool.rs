@@ -173,6 +173,11 @@ impl DialFence {
     pub fn cancel(&self) -> &Cancel {
         &self.cancel
     }
+
+    /// The owner generation the dial is made for (none for untagged work).
+    pub fn owner(&self) -> Option<&OwnerFence> {
+        self.owner.as_ref()
+    }
 }
 
 /// Opens one Pen service stream for the pool. See the module docs for the fence contract.

@@ -7,9 +7,11 @@ import { dialPenRelays, loadPenRelays } from "./penRelays";
 import {
   goPenHttpBackend,
   isRustPenHttpFault,
+  PenHttpRustUnavailableError,
   resolvePenHttpMediaNative,
   rustPenHttpBackend,
   type PenHttpBackend,
+  type PenHttpMediaNative,
 } from "./penHttpMediaBackend";
 import { loadCrypto, loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
 import {
@@ -671,19 +673,23 @@ async function preparePenHttpRequest(
 ): Promise<PreparedPenHttp> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(signal);
-  const launchedOnRust = penServicesLaunch().httpMedia.backend === "rust";
-  const rustNative = launchedOnRust ? await resolvePenHttpMediaNative() : null;
-  const [secretStore, allowed] = await Promise.all([
-    loadSecretStore(),
-    rustNative !== null ? Promise.resolve(rustNative.compiledRelays()) : loadPenRelays(),
-  ]);
+  const secretStore = await loadSecretStore();
   throwIfAborted(signal);
   assertOwnerCurrent(fence);
   const ticket = beginPenServiceOperation("httpMedia");
   try {
     if (ticket.backend === "rust") {
       // A launch on Rust passed the version() gate; a binary whose module then fails to load is a Rust fault.
-      if (rustNative === null) throw new TypeError("GoatPenRs.HttpMedia is unavailable");
+      let rustNative: PenHttpMediaNative | null;
+      try {
+        rustNative = await resolvePenHttpMediaNative();
+      } catch {
+        rustNative = null;
+      }
+      if (rustNative === null) throw new PenHttpRustUnavailableError();
+      // begin can hand out a ticket whose activation already retired: nothing reaches Rust for it.
+      if (penServiceActivation("httpMedia") !== ticket.activationId) throw new PenServiceActivationMovedError();
+      const allowed = rustNative.compiledRelays();
       let owner: PenModule.PenOwnerTag = {};
       if (fence.retirable) {
         const ownerGen = rustNative.ownerGeneration(fence.ref);
@@ -705,7 +711,7 @@ async function preparePenHttpRequest(
         },
       };
     }
-    const { Pen } = await loadPenNativeModules();
+    const [{ Pen }, allowed] = await Promise.all([loadPenNativeModules(), loadPenRelays()]);
     throwIfAborted(signal);
     let owner: PenModule.PenOwnerTag = {};
     let mayProxy = true;
@@ -766,7 +772,15 @@ async function runPenHttpRequest<T>(
 ): Promise<{ readonly value: T; readonly prepared: PreparedPenHttp }> {
   const stale = () => (input.kind === "fetch" ? new PenHttpStreamEvictedError() : new PenServiceStaleError());
   for (let attempt = 0; ; attempt += 1) {
-    const prepared = await preparePenHttpRequest(input.target, input.timeoutMs, input.signal, input.fence);
+    let prepared: PreparedPenHttp;
+    try {
+      prepared = await preparePenHttpRequest(input.target, input.timeoutMs, input.signal, input.fence);
+    } catch (error) {
+      // Already settled by preparePenHttpRequest; nothing reached Rust.
+      if (!(error instanceof PenServiceActivationMovedError)) throw error;
+      if (attempt === 0) continue;
+      throw stale();
+    }
     let value: T | undefined;
     let failure: unknown;
     let failed = false;
@@ -1035,7 +1049,12 @@ async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule
         );
         return value;
       } catch (error) {
-        if ((tracked as InFlightPenHttpFetch | null)?.evicted === true && input.signal?.aborted !== true) {
+        // A signed-out owner wins over the resume path's eviction: it is never retried.
+        if (
+          !(error instanceof PenOwnerRetiredError) &&
+          (tracked as InFlightPenHttpFetch | null)?.evicted === true &&
+          input.signal?.aborted !== true
+        ) {
           throw new PenHttpStreamEvictedError();
         }
         throw error;

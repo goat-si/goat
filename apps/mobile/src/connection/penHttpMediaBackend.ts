@@ -40,6 +40,14 @@ export interface PenHttpBackend {
 /** The rejection code of a Rust fault (a caught panic, a runtime that did not start): the group's fatal outcome. */
 export const PEN_HTTP_RUST_INTERNAL_CODE = "ERR_PEN_HTTP_INTERNAL";
 
+/** A launch on Rust whose GoatPenRs.HttpMedia did not load: a Rust fault for the group. */
+export class PenHttpRustUnavailableError extends Error {
+  constructor() {
+    super("GoatPenRs.HttpMedia is unavailable");
+    this.name = "PenHttpRustUnavailableError";
+  }
+}
+
 const METHODS = [
   "version", "started", "compiledRelays", "ownerGeneration", "fetchToSink", "upload", "registerMediaProxyRoute",
   "unregisterMediaProxyRoute", "cancel", "evict", "commitOwnerRetirement", "sweepOwner",
@@ -55,18 +63,17 @@ function isHttpMediaNative(value: unknown): value is PenHttpMediaNative {
 let resolved: PenHttpMediaNative | null | undefined;
 let override: { readonly native: PenHttpMediaNative | null } | null = null;
 
-/** GoatPenRs.HttpMedia of this binary, or null when it is unlinked or older than this JS. Cached after the first load. */
+/**
+ * GoatPenRs.HttpMedia of this binary, or null when it is unlinked or older than this JS (cached). A load that fails is
+ * not an answer: it rejects and is tried again next time, so sign-out cleanup never mistakes it for "no Rust service".
+ */
 export async function resolvePenHttpMediaNative(): Promise<PenHttpMediaNative | null> {
   if (override) return override.native;
   if (resolved !== undefined) return resolved;
-  try {
-    const { requireOptionalNativeModule } = await loadExpo();
-    const mod = requireOptionalNativeModule<Record<string, unknown>>("GoatPenRs");
-    const group = mod?.HttpMedia;
-    resolved = isHttpMediaNative(group) ? group : null;
-  } catch {
-    resolved = null;
-  }
+  const { requireOptionalNativeModule } = await loadExpo();
+  const mod = requireOptionalNativeModule<Record<string, unknown>>("GoatPenRs");
+  const group = mod?.HttpMedia;
+  resolved = isHttpMediaNative(group) ? group : null;
   return resolved;
 }
 
@@ -110,6 +117,6 @@ export function goPenHttpBackend(Pen: typeof PenModule): PenHttpBackend {
 
 /** A Rust fault: the service group must leave Rust (settled as "fatal"). */
 export function isRustPenHttpFault(error: unknown): boolean {
-  if (error instanceof TypeError) return true;
+  if (error instanceof PenHttpRustUnavailableError) return true;
   return typeof error === "object" && error !== null && (error as { code?: unknown }).code === PEN_HTTP_RUST_INTERNAL_CODE;
 }

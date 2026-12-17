@@ -74,10 +74,12 @@ fn lock(m: &Mutex<Tables>) -> MutexGuard<'_, Tables> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The table key of a pool target.
-pub(super) fn target_key(t: &PoolTarget) -> String {
+/// The table key of a pool target and the owner generation its work is made for (as the pool's own key,
+/// `go/session_pool.go:387`): a dial finds only the context of its own owner and generation.
+pub(super) fn context_key(t: &PoolTarget, owner: Option<(&str, u64)>) -> String {
+    let (name, generation) = owner.unwrap_or(("", 0));
     format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{name}|{generation}",
         t.phone_key, t.node_id, t.node_noise_pub, t.service
     )
 }
@@ -149,11 +151,9 @@ impl DialShared {
             .count()
     }
 
-    fn register(
-        &self,
-        owner: Option<String>,
-        fence: &DialFence,
-    ) -> Result<(u64, Cancel), PoolError> {
+    /// Registers a live dial under the owner its fence names (never a context's guess).
+    fn register(&self, fence: &DialFence) -> Result<(u64, Cancel), PoolError> {
+        let owner = fence.owner().map(|f| f.owner().name().to_owned());
         let cancel = fence.cancel().child();
         let mut t = lock(&self.tables);
         // Checked under the mutex retirement takes: a retirement after this finds the dial and cancels it.
@@ -258,13 +258,19 @@ impl PoolDialer for PenPoolDialer {
     ) -> BoxFuture<'static, Result<Box<dyn PoolIo>, PoolError>> {
         let shared = Arc::clone(&self.0);
         Box::pin(async move {
+            let owner = fence
+                .owner()
+                .map(|f| (f.owner().name().to_owned(), f.generation()));
             let ctx = shared
-                .lookup(&target_key(&target))
+                .lookup(&context_key(
+                    &target,
+                    owner.as_ref().map(|(n, g)| (n.as_str(), *g)),
+                ))
                 .ok_or_else(|| PoolError::Dial {
                     code: None,
                     message: "no dial context for this machine".into(),
                 })?;
-            let (id, cancel) = shared.register(ctx.owner.clone(), &fence)?;
+            let (id, cancel) = shared.register(&fence)?;
             let _live = LiveGuard {
                 shared: Arc::clone(&shared),
                 id,
@@ -340,8 +346,8 @@ mod tests {
             Some(owners.fence("acct", generation).unwrap()),
         );
         let other = DialFence::new(Cancel::new(), None);
-        let (_, mine) = s.register(Some("acct".into()), &fence).unwrap();
-        let (_, theirs) = s.register(None, &other).unwrap();
+        let (_, mine) = s.register(&fence).unwrap();
+        let (_, theirs) = s.register(&other).unwrap();
         let next = s.retire_owner("acct", || {
             // The flag the confirmation reads is already set when the generation moves.
             assert!(mine.flag().load(Ordering::Acquire));
@@ -350,10 +356,7 @@ mod tests {
         assert_eq!(next, generation + 1);
         assert!(!theirs.is_canceled());
         // A dial of the retired generation registers no more.
-        assert_eq!(
-            s.register(Some("acct".into()), &fence).unwrap_err(),
-            PoolError::Retired
-        );
+        assert_eq!(s.register(&fence).unwrap_err(), PoolError::Retired);
     }
 
     #[test]
@@ -361,10 +364,10 @@ mod tests {
         let s = shared();
         let pool_cancel = Cancel::new();
         let fence = DialFence::new(pool_cancel.clone(), None);
-        let (_, dial) = s.register(None, &fence).unwrap();
+        let (_, dial) = s.register(&fence).unwrap();
         pool_cancel.cancel();
         assert!(dial.flag().load(Ordering::Acquire));
-        assert_eq!(s.register(None, &fence).unwrap_err(), PoolError::Canceled);
+        assert_eq!(s.register(&fence).unwrap_err(), PoolError::Canceled);
     }
 
     #[test]
@@ -392,5 +395,22 @@ mod tests {
         assert_eq!(h.direct, vec!["10.0.0.2:7000"]);
         assert_eq!(h.relays, vec!["https://r.example"]);
         assert_eq!(parse_hints("not json"), CachedHints::default());
+    }
+
+    #[test]
+    fn a_dial_finds_only_the_context_of_its_own_owner_generation() {
+        let s = shared();
+        let t = PoolTarget {
+            phone_key: "p".into(),
+            node_id: "n".into(),
+            node_noise_pub: "k".into(),
+            service: "goat2".into(),
+        };
+        let mine = ctx(Some("acct"));
+        s.remember(context_key(&t, Some(("acct", 1))), &mine);
+        assert!(s.lookup(&context_key(&t, Some(("acct", 1)))).is_some());
+        assert!(s.lookup(&context_key(&t, Some(("acct", 2)))).is_none());
+        assert!(s.lookup(&context_key(&t, Some(("other", 1)))).is_none());
+        assert!(s.lookup(&context_key(&t, None)).is_none());
     }
 }

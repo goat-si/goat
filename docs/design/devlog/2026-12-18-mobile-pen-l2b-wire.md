@@ -222,6 +222,23 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
   the same exports. Rust reports a request cut by a sweep or a cancel as `retired` / `canceled` (hyper surfaces it as an
   HTTP error). The Swift and Kotlin group files hold a process-wide host and take every value as JSON text, so they carry
   no parsing.
+- 2026-12-18 Astra 6.3 code review round 1 at 3dc21a2b80: FAIL, 4 P1. Fixed, each with a regression test:
+  - P1 a Rust relay list read before the ticket, also on a latched or background fallback: the ticket is taken first,
+    the activation is checked before the first Rust call (a ticket `begin` hands out already retired restarts once with
+    nothing sent to Rust), and the relay list comes from the ticket's backend
+    (`reads the relay list from the backend its ticket names`, `never calls Rust for a ticket whose activation retired
+    while begin handed it out`, the latch test now checks no Rust call follows).
+  - P1 a synchronous `cancel` could overtake the queued native start and be lost: Rust remembers up to 256 request ids
+    cancelled before their start, and that start fails `canceled` (`a_cancel_that_overtakes_its_start_cancels_that_start_once`).
+  - P1 dial contexts and live dials took the owner from the newest context of a target: contexts are keyed by target,
+    owner and generation as the pool's own key, and a live dial registers the owner its `DialFence` names (core accessor
+    `DialFence::owner`; `a_dial_finds_only_the_context_of_its_own_owner_generation`).
+  - P1 a failed load of the Rust module counted as "no Rust service" and could skip sign-out cleanup after a JS reload:
+    a load failure rejects and is not cached, so retirement fails closed (`fails the retirement closed when the Rust
+    module cannot be loaded`); `penHttpTunnel.test.ts` now states its binary has no Rust module.
+  - P2 taken: pool `invalid` messages keep only their first clause (`header_refusals_never_echo_a_header_name_or_value`);
+    an owner retirement wins over the resume eviction for a fetch both stopped; only `ERR_PEN_HTTP_INTERNAL` and a Rust
+    module that did not load are fatal.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |

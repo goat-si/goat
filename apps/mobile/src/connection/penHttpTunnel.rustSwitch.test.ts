@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   goCalls: [] as string[],
   relayLoads: 0,
   getItemAsync: vi.fn(async (_key: string): Promise<string | null> => "A".repeat(43)),
+  requireOptional: vi.fn((_name: string): unknown => null),
   go: {} as Record<string, ReturnType<typeof vi.fn>>,
   files: new Map<string, Uint8Array>(),
 }));
@@ -50,6 +51,7 @@ vi.mock("./penRelays", () => ({
 }));
 
 vi.mock("expo-secure-store", () => ({ getItemAsync: mocks.getItemAsync }));
+vi.mock("expo", () => ({ requireOptionalNativeModule: mocks.requireOptional }));
 vi.mock("expo-crypto", async () => {
   const { createHash } = await import("node:crypto");
   return {
@@ -156,7 +158,10 @@ function fakeRust(version = 1) {
   const native = {
     version: () => version,
     started: () => started,
-    compiledRelays: () => ["wss://relay.example"],
+    compiledRelays: () => {
+      calls.push({ name: "compiledRelays", arg: null });
+      return ["wss://relay.example"];
+    },
     ownerGeneration: (owner: string) => {
       started = true;
       calls.push({ name: "ownerGeneration", arg: owner });
@@ -443,6 +448,50 @@ describe("httpMedia on Rust", () => {
     expect(next.contentType).toBe("go");
     expect(w.sw.penServicesCounters().httpMedia).toMatchObject({ fatal: 1 });
     expect(w.sw.penServicesCounters().httpMedia.fallbackBy.latched).toBe(1);
+    // A latched group never calls Rust again, not even for its relay list.
+    const after = w.rust.calls.length;
+    await w.tunnel.uploadPenBody({ target: target(), path: "/u", bodyText: "x" });
+    expect(w.rust.calls.length).toBe(after);
+    expect(mocks.relayLoads).toBeGreaterThan(0);
+  });
+
+  it("reads the relay list from the backend its ticket names", async () => {
+    const w = await launch({ configured: "rust" });
+    background(w);
+    const result = await w.tunnel.fetchPenToSink({ target: target(), path: "/a", sinkPath: "file:///s" });
+    expect(result.contentType).toBe("go");
+    expect(w.rust.calls).toEqual([]);
+    expect(mocks.relayLoads).toBe(1);
+  });
+
+  it("never calls Rust for a ticket whose activation retired while begin handed it out", async () => {
+    const w = await launch({ configured: "rust" });
+    let retired = false;
+    w.sw.subscribePenServicesCounters(() => {
+      if (retired) return;
+      retired = true;
+      // A subscriber that retires every activation while begin notifies (an app update about to reload).
+      w.sw.retirePenServicesForReload();
+    });
+    const result = await w.tunnel.uploadPenBody({ target: target(), path: "/u", bodyText: "x" });
+    expect(retired).toBe(true);
+    expect(result.body).toBe("go");
+    expect(w.rust.calls).toEqual([]);
+    expect(mocks.go.upload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports an owner retirement, not the resume eviction, for a fetch both stopped", async () => {
+    const w = await launch({ configured: "rust" });
+    const hold = deferred<string>();
+    w.rust.pending.fetchToSink.push(() => hold.promise);
+    const running = w.tunnel.fetchPenToSink({ target: target(), path: "/a", sinkPath: "file:///s" });
+    await vi.waitFor(() => expect(w.rust.names()).toContain("fetchToSink"));
+    expect(w.tunnel.resetPenHttpAfterResume({ startedBeforeMs: Date.now() + 1_000 })).toBe(1);
+    const retirement = w.tunnel.retirePenOwnerMedia(ACCOUNT_REF);
+    hold.reject(Object.assign(new Error("canceled"), { code: "ERR_PEN_HTTP_CANCELED" }));
+    await expect(running).rejects.toBeInstanceOf(w.tunnel.PenOwnerRetiredError);
+    await retirement;
+    expect(w.rust.names().filter((n) => n === "fetchToSink")).toHaveLength(1);
   });
 });
 
@@ -475,5 +524,19 @@ describe("cleanup across both backends", () => {
     await w.tunnel.evictNativePenTunnelSessions();
     expect(w.rust.names()).toContain("evict");
     expect(mocks.go.evictPenTunnelSessions).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails the retirement closed when the Rust module cannot be loaded", async () => {
+    const w = await launch({ configured: "fallback" });
+    const backend = await import("./penHttpMediaBackend");
+    backend.setPenHttpMediaNativeForTests(undefined);
+    mocks.requireOptional.mockImplementationOnce(() => {
+      throw new Error("module registry unavailable");
+    });
+    await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
+    // Go was still retired; a later load that works finds the module (absent here) and the retirement completes.
+    expect(mocks.go.sweepPenOwner).toHaveBeenCalledWith(ACCOUNT_REF, 2);
+    mocks.requireOptional.mockReturnValueOnce({});
+    expect(await w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).toBe("committed");
   });
 });
