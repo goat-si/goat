@@ -265,7 +265,7 @@ impl GatePolicy {
                     allow_session: false,
                     summary: format!("Decommission machine '{node_id}'?"),
                     detail: format!(
-                        "The agent wants to run {path} on '{node_id}': drain it, then tear it down with {plan}. Removed data cannot be restored. Approve only if this machine should be retired."
+                        "The agent wants to run {path} on '{node_id}': drain it, then tear it down with {plan}. A plan that uninstalls it, takes it out of the mesh or forgets it first detaches its OpenCodex Child link (when this machine attached it) and revokes the OpenCodex links this machine recorded for it. Removed data cannot be restored. Approve only if this machine should be retired."
                     ),
                     handoff_title: format!(
                         "Decommissioning '{node_id}' always requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."

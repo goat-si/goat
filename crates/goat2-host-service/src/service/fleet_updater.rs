@@ -46,6 +46,7 @@ mod fleet_hub;
 mod live_backend;
 mod live_backend_feed;
 mod live_backend_guard;
+mod live_backend_home;
 mod live_backend_ops;
 mod live_backend_runtime;
 mod members;
@@ -248,6 +249,18 @@ pub trait FleetBackend: Send + Sync + 'static {
         Err("this machine cannot read OpenCodex links".to_owned())
     }
 
+    /// This machine's own OpenCodex Home links (`ocx link status --json`), for a decommission.
+    async fn local_home_links(&self) -> super::opencodex_home_links::HomeLinksRead {
+        super::opencodex_home_links::HomeLinksRead::Unreadable
+    }
+
+    /// A plain `ocx link revoke --link-id <link_id> --json` on this machine's own OpenCodex: true once it answered that
+    /// link id (OpenCodex answers a link already gone the same way).
+    async fn local_home_link_revoke(&self, link_id: &str) -> bool {
+        let _ = link_id;
+        false
+    }
+
     /// This machine as an OpenCodex Child: starts `ocx sync --json --expect-link <link_id>` and never stops it (a
     /// sync stopped midway can leave the link half applied). The receiver answers when the command ends. An outcome
     /// instead when it cannot start (no OpenCodex, or one too old to bind the sync to its link).
@@ -427,6 +440,16 @@ impl FleetUpdater {
     #[must_use]
     pub fn child_link(&self) -> &Arc<super::opencodex_child_link::ChildLinkSupervisor> {
         &self.child_link
+    }
+
+    /// This machine's own OpenCodex Home links (decommission; [FleetBackend::local_home_links]).
+    pub async fn local_home_links(&self) -> super::opencodex_home_links::HomeLinksRead {
+        self.backend.local_home_links().await
+    }
+
+    /// Revokes one link on this machine's own OpenCodex Home (decommission; [FleetBackend::local_home_link_revoke]).
+    pub async fn local_home_link_revoke(&self, link_id: &str) -> bool {
+        self.backend.local_home_link_revoke(link_id).await
     }
 
     /// Lets `opencodex_sync` ask Children over Pen for a fenced sync (P1-03.1). The first call wins.

@@ -23,6 +23,10 @@ use goat2_host_peer::rpc::{
 };
 use goat2_host_service::decommission::FinalizePlan;
 
+#[path = "fleet_decommission_opencodex.rs"]
+mod opencodex;
+use opencodex::OcFake;
+
 /// Pen and the finalizer process, faked once for both hosts: B's leave makes A's Pen see it gone.
 struct FakeHooks {
     present: AtomicBool,
@@ -35,6 +39,8 @@ struct FakeHooks {
     fail_start: AtomicBool,
     /// Hub A's Pen membership: a member that left or was revoked leaves the snapshot, as Pen reports it.
     links: Mutex<Option<Arc<PenLinks>>>,
+    /// The OpenCodex cleanup's effects (the machine's Child link, hub A's own OpenCodex) and the order of every effect.
+    oc: OcFake,
 }
 
 impl FakeHooks {
@@ -47,6 +53,7 @@ impl FakeHooks {
             finalizers: Mutex::new(Vec::new()),
             links: Mutex::new(None),
             fail_start: AtomicBool::new(false),
+            oc: OcFake::default(),
         })
     }
 
@@ -61,6 +68,7 @@ impl FakeHooks {
 #[async_trait]
 impl DecommissionHooks for FakeHooks {
     async fn pen_leave(&self, _: &Host) -> Result<(), String> {
+        self.oc.event("leave");
         self.leaves.fetch_add(1, Ordering::SeqCst);
         if !self.sticky {
             self.drop_member();
@@ -77,6 +85,7 @@ impl DecommissionHooks for FakeHooks {
         if self.fail_start.load(Ordering::SeqCst) {
             return Err("spawn refused".into());
         }
+        self.oc.event("finalizer");
         self.finalizers.lock().unwrap().push(plan.clone());
         Ok(json!({"placement": "fake"}))
     }
@@ -86,6 +95,7 @@ impl DecommissionHooks for FakeHooks {
     }
     async fn pen_revoke(&self, _: &Host, pen: &str) -> Result<(), String> {
         assert_eq!(pen, REMOTE_PEN_NODE);
+        self.oc.event("pen revoke");
         self.revokes.fetch_add(1, Ordering::SeqCst);
         self.drop_member();
         Ok(())
@@ -104,6 +114,27 @@ impl DecommissionHooks for FakeHooks {
     }
     fn ack_wait(&self) -> Duration {
         Duration::from_secs(5)
+    }
+    async fn opencodex_child_link(
+        &self,
+        host: &Host,
+        device_id: &str,
+        pen_node_id: &str,
+        request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest,
+    ) -> goat2_host_ports::control::decommission_opencodex::ChildLinkAnswer {
+        self.oc.child(host, device_id, pen_node_id, request).await
+    }
+    async fn opencodex_home_links(
+        &self,
+        _: &Host,
+    ) -> goat2_host_service::service::opencodex_home_links::HomeLinksRead {
+        self.oc.home_links().await
+    }
+    async fn opencodex_home_revoke(&self, _: &Host, link_id: &str) -> bool {
+        self.oc.home_revoke(link_id)
+    }
+    fn opencodex_budgets(&self) -> (Duration, Duration) {
+        self.oc.budgets()
     }
 }
 

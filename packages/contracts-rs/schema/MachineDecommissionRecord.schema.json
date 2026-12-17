@@ -281,6 +281,13 @@
       "description": "The machine's device id.",
       "type": "string"
     },
+    "opencodexCleanup": {
+      "description": "The plan retires the machine (uninstall, leave the mesh or forget it), so before the machine is torn down or\nleaves, the hub detaches its OpenCodex Child link (when this hub attached it) and revokes the OpenCodex Home links\nGOAT recorded for it. Absent on a record written before that step existed: such a record never runs it.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "options": {
       "$ref": "#/$defs/MachineDecommissionOptions"
     },

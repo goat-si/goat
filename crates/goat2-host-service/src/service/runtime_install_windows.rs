@@ -365,10 +365,12 @@ pub fn scoop_shim_target(shim: &Path) -> Option<PathBuf> {
 // Running native programs
 // ---------------------------------------------------------------------------------------------
 
-/// A Windows child GOAT starts: no console window (the host runs without one), no stdin.
+/// A runtime program GOAT starts directly (on Windows, and for this machine's own `ocx`): no console window (the host
+/// runs without one), no stdin, and without the host's runtime environment (its identity, ports and tokens).
 pub fn native_command(program: &Path) -> Command {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut cmd = Command::new(program);
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

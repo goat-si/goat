@@ -778,6 +778,14 @@ impl FleetBackend for LiveFleetBackend {
         }
     }
 
+    async fn local_home_links(&self) -> crate::service::opencodex_home_links::HomeLinksRead {
+        self.local_home_links_read().await
+    }
+
+    async fn local_home_link_revoke(&self, link_id: &str) -> bool {
+        self.local_home_link_revoke_run(link_id).await
+    }
+
     async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
         let (facts, login_path) = self.runtime_facts(home).await?;
         let Some(ocx) = runtime_install::installs(&facts)

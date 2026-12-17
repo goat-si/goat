@@ -14,6 +14,7 @@ pub mod fleet_updater;
 pub mod launchd;
 pub mod opencodex_child_link;
 pub mod opencodex_child_sync;
+pub mod opencodex_home_links;
 pub mod runtime_install;
 pub mod runtime_install_windows;
 pub mod runtime_providers;
