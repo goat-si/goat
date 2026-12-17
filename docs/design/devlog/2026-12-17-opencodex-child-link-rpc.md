@@ -270,3 +270,23 @@ host-mesh (same logic, covered by the host-ports test).
    cores: first attempt 9/50 failed with `busy` from the OpenCodex-home lock; a fork from a concurrent spawn holds a
    copy of the lock's descriptor until it execs. The lock is now waited for up to 2 s (`HOME_LOCK_WAIT`); then 50/50
    passed.
+## Code review r2 (REVISE at `2701bcd0ed`: r1 #3/#4 resolved, 3 new P1, 1 P2) and dispositions
+
+1. P1 `attached` written before the fence; shutdown not stopping an attach's listener. The ready forward is parked in
+   the session (`Session::pending`) while `ocx-child attach` runs; shutdown takes and stops it with the monitor, so the
+   listener is gone when shutdown returns (test asserts it before releasing the blocked attach). The `attached` record
+   is written and the monitor published in one critical section under the state lock that shutdown takes; if closed,
+   the record stays `attaching` (uncertain) and restore never restarts it. Shutdown then gives admitted operations
+   `stop_grace` to settle; an attach still inside `ocx-child attach` finishes by its own deadline and keeps no forward.
+2. P1 detach without an owner re-check. `detach` takes the owner check; after the cross-host locks and the hold, and
+   again after its forward stopped (before `ocx-child detach`), it requires the host not stopping and the owner still
+   in place; once begun, a refusal keeps the record `detaching` (uncertain). Test:
+   `a_detach_from_an_owner_that_lost_its_place_changes_nothing` (also: another host holding a lock -> `busy`).
+3. P1 lock identity. Locks are rooted in GOAT's own resolution of this user's home (`home::host_home`, stable for
+   every host of the user) and keyed by both homes `ocx-child` changes as it resolves them: `$OPENCODEX_HOME` else
+   `<HOME or USERPROFILE>/.opencodex`, and `$CODEX_HOME` else `<...>/.codex`. Both locks are held.
+4. P2 the monitor's pending start is no longer dropped by a select: `forward::start` takes the monitor's stop signal
+   and stops and reaps its own child.
+- Host-core line ratchet against the newer base (`origin/goat2` `111e7b530e`, itself at 91495 / 91495): the fleet
+  member reader's inline Pen membership scan moved to `PenLinks::bound_member_relayed` (host-mesh, same logic; the
+  two-host `fleet` tests, 22, pass), so the merged tree stays within the ratchet.
