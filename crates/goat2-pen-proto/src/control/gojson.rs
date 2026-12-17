@@ -3,6 +3,8 @@
 //! Go reference: `encoding/json/scanner.go` (max depth 10000),
 //! `encoding/json/decode.go` (unquoteBytes).
 
+use zeroize::Zeroize as _;
+
 /// JSON value retaining object order, duplicate keys, and number spelling.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -14,12 +16,18 @@ pub enum Value {
     Object(Vec<(String, Value)>),
 }
 
+/// Drops children iteratively (no recursion at any depth) and wipes every string and member name, since a control
+/// line can carry credentials (tokens, PSKs, codes).
 impl Drop for Value {
     fn drop(&mut self) {
         fn drain(value: &mut Value, pending: &mut Vec<Value>) {
             match value {
+                Value::String(text) | Value::Number(text) => text.zeroize(),
                 Value::Array(items) => pending.append(items),
-                Value::Object(items) => pending.extend(items.drain(..).map(|(_, value)| value)),
+                Value::Object(items) => pending.extend(items.drain(..).map(|(mut name, value)| {
+                    name.zeroize();
+                    value
+                })),
                 _ => {}
             }
         }
@@ -61,12 +69,38 @@ fn hex4(bytes: &[u8], i: usize) -> Result<u16, Error> {
     Ok(n)
 }
 
+/// The first UTF-8 character of bytes, looking at no more than its 4 bytes (so a long non-ASCII line costs linear
+/// time); None when it is not a complete, valid character.
+fn decode_rune(bytes: &[u8]) -> Option<char> {
+    let window = &bytes[..bytes.len().min(4)];
+    let valid = match std::str::from_utf8(window) {
+        Ok(s) => s,
+        Err(e) => std::str::from_utf8(&window[..e.valid_up_to()]).ok()?,
+    };
+    valid.chars().next()
+}
+
+/// The bytes of a string body before its closing quote (all of them when it has none).
+fn raw_len(body: &[u8]) -> usize {
+    let mut i = 0;
+    while let Some(&b) = body.get(i) {
+        match b {
+            b'"' => return i,
+            b'\\' => i += 2,
+            _ => i += 1,
+        }
+    }
+    body.len()
+}
+
 fn string(bytes: &[u8], i: &mut usize) -> Result<String, Error> {
     if bytes.get(*i) != Some(&b'"') {
         return Err(Error);
     }
     *i += 1;
-    let mut out = String::new();
+    // Sized up front so the text never moves to a larger buffer and leaves a copy behind: each input byte yields at
+    // most 3 output bytes (one invalid byte becomes U+FFFD), and the string ends at the first unescaped quote.
+    let mut out = String::with_capacity(3 * raw_len(&bytes[*i..]));
     while let Some(&b) = bytes.get(*i) {
         *i += 1;
         match b {
@@ -104,20 +138,13 @@ fn string(bytes: &[u8], i: &mut usize) -> Result<String, Error> {
             32..=127 => out.push(char::from(b)),
             _ => {
                 let start = *i - 1;
-                match std::str::from_utf8(&bytes[start..]) {
-                    Ok(s) => {
-                        let c = s.chars().next().ok_or(Error)?;
+                match decode_rune(&bytes[start..]) {
+                    Some(c) => {
                         out.push(c);
                         *i = start + c.len_utf8();
                     }
-                    Err(e) if e.valid_up_to() > 0 => {
-                        let s = std::str::from_utf8(&bytes[start..start + e.valid_up_to()])
-                            .map_err(|_| Error)?;
-                        let c = s.chars().next().ok_or(Error)?;
-                        out.push(c);
-                        *i = start + c.len_utf8();
-                    }
-                    Err(_) => out.push('\u{fffd}'),
+                    // utf8.DecodeRune's (RuneError, 1): one byte becomes U+FFFD.
+                    None => out.push('\u{fffd}'),
                 }
             }
         }

@@ -2,13 +2,30 @@
 //! (`pen/internal/daemon/identityline.go`).
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use zeroize::Zeroizing;
 
-/// Decodes a canonical 32-byte service key, `pen/internal/daemon/services.go:77-86`.
+/// Decodes a canonical 32-byte service key, `pen/internal/daemon/services.go:77-86`. The decoder's scratch copy is
+/// wiped; for a secret (a PSK, a registration key) use [`decode_secret32`], whose result is wiped too.
 pub fn decode_key32(s: &str) -> Option<[u8; 32]> {
+    decode_secret32(s).map(|k| *k)
+}
+
+/// [`decode_key32`] for a secret: the result is wiped when dropped, and so is every intermediate copy.
+pub fn decode_secret32(s: &str) -> Option<Zeroizing<[u8; 32]>> {
     if s.len() != 43 {
         return None;
     }
-    URL_SAFE_NO_PAD.decode(s).ok()?.try_into().ok()
+    let mut out = Zeroizing::new([0u8; 32]);
+    // 43 characters decode to at most 33 bytes (the decoder's bound); a canonical key fills exactly 32.
+    let mut scratch = Zeroizing::new([0u8; 33]);
+    let n = URL_SAFE_NO_PAD
+        .decode_slice(s, scratch.as_mut_slice())
+        .ok()?;
+    if n != 32 {
+        return None;
+    }
+    out.copy_from_slice(&scratch[..32]);
+    Some(out)
 }
 
 /// Checks a service invite ID, `pen/internal/daemon/identityline.go:136-142`.
@@ -48,27 +65,39 @@ pub fn parse_answer(line: &[u8]) -> Option<([u8; 32], [u8; 32])> {
     ))
 }
 
-/// Computes the delivery proof, `pen/internal/daemon/services.go:440-448`.
+/// Computes the delivery proof, `pen/internal/daemon/services.go:440-448`. The padded key and both pads are wiped.
 pub fn service_mac(key: &[u8], label: &str, parts: &[&[u8]]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
+    use sha2::{Digest, Sha256, digest::generic_array::GenericArray};
     // HMAC-SHA256 (RFC 2104): a key longer than the 64-byte block is hashed first, a shorter one is zero-padded.
-    let mut block = zeroize::Zeroizing::new([0u8; 64]);
+    let mut block = Zeroizing::new([0u8; 64]);
     if key.len() > 64 {
-        block[..32].copy_from_slice(&Sha256::digest(key));
+        let mut hashed = Sha256::new();
+        hashed.update(key);
+        hashed.finalize_into(GenericArray::from_mut_slice(&mut block[..32]));
     } else {
         block[..key.len()].copy_from_slice(key);
     }
+    let mut pad = Zeroizing::new([0u8; 64]);
+    xor_into(&mut pad, &block, 0x36);
     let mut inner = Sha256::new();
-    inner.update(block.map(|b| b ^ 0x36));
+    inner.update(pad.as_slice());
     inner.update(label.as_bytes());
     for part in parts {
         inner.update(part);
     }
     let inner = inner.finalize();
+    xor_into(&mut pad, &block, 0x5c);
     let mut outer = Sha256::new();
-    outer.update(block.map(|b| b ^ 0x5c));
+    outer.update(pad.as_slice());
     outer.update(inner);
     outer.finalize().into()
+}
+
+/// Writes the block XOR the pad byte into the pad in place, so no unwiped pad copy is made.
+fn xor_into(pad: &mut [u8; 64], block: &[u8; 64], with: u8) {
+    for (p, k) in pad.iter_mut().zip(block) {
+        *p = k ^ with;
+    }
 }
 
 /// Encodes delivery line three, `pen/internal/daemon/services.go:396-397`.

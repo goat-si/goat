@@ -51,10 +51,11 @@ pub fn request(seq: u64, token: &str) -> Result<String, NotAToken> {
 }
 
 /// A renewal line as the relay reads it (`authrefresh.go:43-48`): the sequence number (1 to 20 ASCII digits, kept as
-/// text) and the token (everything after the second ':'). `None` means the relay closes the uplink 1003
-/// (`CodeUnsupported`).
+/// text) and the token (everything after the second ':'). `None` for a text without the `auth:` prefix (not a renewal
+/// at all) or with a bad sequence number, on which the relay closes the uplink 1003 (`CodeUnsupported`).
 pub fn parse_request(text: &str) -> Option<(&str, &str)> {
-    let rest = text.strip_prefix(PREFIX).unwrap_or(text);
+    // The relay dispatches on the prefix before it parses (`relayserver.go:1821`): no prefix, no renewal.
+    let rest = text.strip_prefix(PREFIX)?;
     let (seq, token) = rest.split_once(':')?;
     if seq.is_empty() || seq.len() > MAX_SEQ_DIGITS || !seq.bytes().all(|b| b.is_ascii_digit()) {
         return None;

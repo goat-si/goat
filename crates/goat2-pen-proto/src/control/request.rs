@@ -1,7 +1,7 @@
 //! The control Request (pen/internal/daemon/control.go:22-97) decoded with encoding/json's rules and encoded as
 //! json.Marshal writes it, plus the Rust-only continue member of the switch contract.
 
-use super::godecode::{GoDecode, decode_pointer, decode_struct, go_struct};
+use super::godecode::{GoDecode, GoSlice, decode_pointer, decode_struct, go_struct};
 use super::gojson::{self, Error, Value};
 use super::strict;
 use serde::Serialize;
@@ -16,8 +16,8 @@ fn is_zero_i64(n: &i64) -> bool {
 fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
-fn is_empty_vec(v: &Option<Vec<String>>) -> bool {
-    v.as_ref().is_none_or(Vec::is_empty)
+fn is_empty_vec(v: &GoSlice<String>) -> bool {
+    v.is_empty()
 }
 fn is_empty_map(m: &Option<BTreeMap<String, i64>>) -> bool {
     m.as_ref().is_none_or(BTreeMap::is_empty)
@@ -97,7 +97,7 @@ go_struct! {
         disconnect_relay: bool => "disconnectRelay",
         /// Push device ids to drop.
         #[serde(skip_serializing_if = "is_empty_vec")]
-        push_device_ids: Option<Vec<String>> => "pushDeviceIds",
+        push_device_ids: GoSlice<String> => "pushDeviceIds",
         /// Confirmation.
         #[serde(skip_serializing_if = "is_false")]
         confirm: bool => "confirm",
@@ -117,7 +117,7 @@ go_struct! {
     /// One control request line (pen/internal/daemon/control.go:22-97). Field order and omitempty follow Go, so
     /// [super::goencode::marshal] writes what json.Marshal writes; continue is the Rust-only member of the switch
     /// contract and comes last.
-    #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+    #[derive(Clone, Default, Eq, PartialEq, Serialize)]
     pub struct Request {
         /// The op.
         op: String => "op",
@@ -169,9 +169,9 @@ go_struct! {
         /// direct.set's mode.
         #[serde(skip_serializing_if = "String::is_empty")]
         mode: String => "mode",
-        /// op relays' list (None is Go's nil slice).
+        /// op relays' list.
         #[serde(skip_serializing_if = "is_empty_vec")]
-        relays: Option<Vec<String>> => "relays",
+        relays: GoSlice<String> => "relays",
         /// service.register's port (Go int, 64-bit).
         #[serde(skip_serializing_if = "is_zero_i64")]
         port: i64 => "port",
@@ -274,6 +274,25 @@ go_struct! {
         /// Rust-only: after the status answer, read one more request on this connection (switch contract).
         #[serde(skip_serializing_if = "is_false")]
         continue_: bool => "continue",
+    }
+}
+
+/// The members whose values are credentials: Debug prints them as "<redacted>".
+pub const SECRET_MEMBERS: &[&str] = &[
+    "token",
+    "key",
+    "code",
+    "deviceCode",
+    "userCode",
+    "verifyCode",
+    "joinChallenge",
+    "signature",
+];
+
+/// Debug prints the members json.Marshal writes, with every credential ([SECRET_MEMBERS]) redacted.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        super::debug_redacted(f, "Request", self, SECRET_MEMBERS)
     }
 }
 

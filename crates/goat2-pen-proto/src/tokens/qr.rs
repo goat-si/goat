@@ -8,9 +8,10 @@ use crate::wire::{
 };
 use data_encoding::BASE32_NOPAD;
 use std::net::{IpAddr, SocketAddr};
+use zeroize::{Zeroize as _, Zeroizing};
 
-/// What a pairing QR carries.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// What a pairing QR carries. The secret is borrowed, never copied into the fields, and `Debug` leaves it out.
+#[derive(Clone, Eq, PartialEq)]
 pub struct PairingQrFields<'a> {
     /// 1, or 2 (CONTRACT v1.7) for direct addresses or no relay; see [`pairing_qr_version`].
     pub version: u8,
@@ -19,13 +20,27 @@ pub struct PairingQrFields<'a> {
     /// The node's Noise key (never all zero).
     pub server_noise_pub: [u8; 32],
     /// The invite secret `S`.
-    pub secret: [u8; 32],
+    pub secret: &'a [u8; 32],
     /// The invite's expiry, Unix seconds.
     pub expires_at: u32,
     /// 0 to 2 relay URLs, written as given (https or wss, port 443 or none, on the allowlist).
     pub relays: &'a [&'a str],
     /// 0 to 4 direct addresses (version 2 only).
     pub direct: &'a [SocketAddr],
+}
+
+impl std::fmt::Debug for PairingQrFields<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingQrFields")
+            .field("version", &self.version)
+            .field("node_id", &self.node_id)
+            .field("server_noise_pub", &self.server_noise_pub)
+            .field("secret", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .field("relays", &self.relays)
+            .field("direct", &self.direct)
+            .finish()
+    }
 }
 
 fn refused(code: &'static str, message: &'static str) -> PairingQrError {
@@ -67,10 +82,13 @@ pub fn pairing_qr_direct(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
 /// [`crate::wire::format_pairing_link`]). Refuses, with the reader's error codes, anything the reader would refuse
 /// against `compiled_relays` except expiry, plus a node id that is not canonical (`node-id`), a version 1 code with
 /// direct addresses (`direct-count`) and an IPv6 address with a scope or flow label (`direct-address`).
+///
+/// The payload carries the secret, so it is returned in a buffer wiped on drop; a refused one is wiped too, and so is
+/// the secret in the reader's own copy.
 pub fn encode_pairing_qr(
     fields: &PairingQrFields<'_>,
     compiled_relays: &[&str],
-) -> Result<Vec<u8>, PairingQrError> {
+) -> Result<Zeroizing<Vec<u8>>, PairingQrError> {
     let version = fields.version;
     if version != PAIR_QR_VERSION_V1 && version != PAIR_QR_VERSION_V2 {
         return Err(refused("version", "unknown pairing QR version"));
@@ -111,11 +129,15 @@ pub fn encode_pairing_qr(
     if fields.direct.len() > PAIR_QR_MAX_DIRECT {
         return Err(refused("direct-count", "at most four direct addresses"));
     }
-    let mut out = Vec::with_capacity(86 + 2 * 65 + 1 + PAIR_QR_MAX_DIRECT * 19);
+    // The largest code: 86 fixed bytes, two 64-byte relays with their lengths, the count and four IPv6 addresses.
+    // Nothing outgrows it, so the buffer is never reallocated (a reallocation would leave a copy of the secret).
+    let mut out = Zeroizing::new(Vec::with_capacity(
+        86 + 2 * 65 + 1 + PAIR_QR_MAX_DIRECT * 19,
+    ));
     out.push(version);
     out.extend_from_slice(&node_id);
     out.extend_from_slice(&fields.server_noise_pub);
-    out.extend_from_slice(&fields.secret);
+    out.extend_from_slice(fields.secret);
     out.extend_from_slice(&fields.expires_at.to_be_bytes());
     out.push(fields.relays.len() as u8); // reason: at most 2, checked above
     for relay in fields.relays {
@@ -145,7 +167,8 @@ pub fn encode_pairing_qr(
         }
     }
     // The reader at time 0 checks every rule but expiry.
-    let read = decode_pairing_qr(&out, compiled_relays, 0)?;
+    let mut read = decode_pairing_qr(&out, compiled_relays, 0)?;
+    read.secret.zeroize();
     let direct: Vec<String> = fields.direct.iter().map(ToString::to_string).collect();
     if read.direct != direct || read.relays.len() != fields.relays.len() {
         return Err(refused(
@@ -192,15 +215,20 @@ mod tests {
             version: 1,
             node_id: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
             server_noise_pub: [1; 32],
-            secret: [2; 32],
+            secret: &[2; 32],
             expires_at: 10,
             relays: &["https://relay.example"],
             direct: &[],
         };
+        let shown = format!("{fields:?}");
+        assert!(
+            shown.contains("<redacted>") && !shown.contains("2, 2"),
+            "the secret leaked: {shown}"
+        );
         let allow = ["https://relay.example"];
         let bytes = encode_pairing_qr(&fields, &allow).unwrap();
         assert_eq!(bytes.len(), 86 + 1 + 21);
-        let code = |r: Result<Vec<u8>, PairingQrError>| match r {
+        let code = |r: Result<Zeroizing<Vec<u8>>, PairingQrError>| match r {
             Err(PairingQrError::Rejected { code, .. }) => code,
             Ok(_) => "ok",
         };

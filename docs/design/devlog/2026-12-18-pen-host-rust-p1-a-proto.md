@@ -108,10 +108,12 @@ Verification (gate of the brief, run on the PR head):
   (`session.go:535-538`); `Admit::Refuse(code)` carries 4429 and any other code; a receive deadline closes 4408 and a
   crypto failure keeps 4400; T4 gets a rekey-off case at the payload-size boundary (`session.go:338-348`), bounded
   readiness, a scrubbed child environment and no data home (the fixture needs none).
-- P1-A-D3. Until X-1 adds the raw line to the facade, the Rust responder refuses (4400) every message 1 whose payload the
-  phone's `SessionPayload` rejects; Go would decode it and refuse at admission (4401) or, for case-variant members,
-  admit it. Only a non-conforming initiator sends such payloads (Go, the phone and the web client marshal canonical
-  JSON). Pinned in `proto-responder.json` as `divergence` entries with both outcomes; removed at X-1.
+- P1-A-D3. Until X-1 adds the raw line to the facade, non-canonical message 1 payloads differ both ways: seven that the
+  phone's `SessionPayload` rejects close 4400 in Rust and reach admission in Go, and five that Go refuses (a case-variant
+  member Go reads last, an undecodable `assertion` or `tempWebGrant`) reach admission in Rust; a case-variant `stream`
+  routes differently. Only a non-conforming initiator sends them (Go, the phone and the web client marshal canonical
+  JSON). Both lists are pinned in `proto-responder.json` / `tests/proto_responder.rs`. Consequence: a node (P2-D) must
+  not admit sessions through `responder` until X-1 gives it the raw, Go-decoded payload.
 
 ### Build notes (2026-12-18)
 
@@ -126,6 +128,32 @@ Verification (gate of the brief, run on the PR head):
   partial result (scanner, encoder, bound-op detection, iterative drop); the rest went to a native subagent of the lead's
   own model, because Terra could not finish it in two attempts (AGENTS.md: say why when another model is used).
 
+### Code review round 1 (Codex `gpt-6.3-astra`, high, default tier, on `e33d463b6e`): 0 P0, 6 P1, all accepted
+
+- P1 responder payload decoding: besides the payloads Rust refuses, some non-canonical payloads reach admission in Rust
+  and close 4400 in Go (a case-variant `V` or `Port` Go reads last, an `assertion` or `tempWebGrant` Go cannot decode),
+  and a case-variant `stream` routes differently. The frozen facade exposes no raw line, so this cannot be closed in
+  P1-A. Fixed by stating it as a blocker: P1-A-D3 and the `responder` module doc now say the difference goes both ways
+  and that P2-D must not admit sessions through this responder before X-1; `proto-responder.json` gained the seven
+  payloads, and `tests/proto_responder.rs` pins both lists (`RUST_REFUSES`, `RUST_ANSWERS`) exactly.
+- P1 secrets in `Debug` and unwiped copies: `Admit`'s PSK is `Zeroizing` and redacted; `IdentityFile` redacts and
+  wipes its keys and `node_identity::decode` wipes the parsed key strings; invite token secrets, pairing QR secrets,
+  service keys and the control credentials (`token`, `key`, `code`, `deviceCode`, `userCode`, `verifyCode`,
+  `joinChallenge`, `signature`, the invite PSK, answer-side codes and room keys) are redacted, with tests.
+- P1 repeated slice members: `GoSlice` keeps Go's backing array and logical length (`["a","b"]`, `["c"]`,
+  `[null,null]` gives `["c","b"]`), pinned by eleven new Go request lines.
+- P1 token error texts: `ParseToken`, `ValidRelayList`, `relayScheme`, `RelayOrigin` and `net/url` errors now print Go's
+  exact text, compared for every refused relay and token in `proto-tokens.json`; non-UTF-8 relay bytes are now handled as
+  Go does (U+FFFD), leaving only a token Go accepts with such a relay as a refused difference.
+- P1 reply surface: `watch.snapshot` (with the Rust `impl` marker first in every frame) and every remaining `do()` reply
+  family (`control.go:345-590`) added, generic over P1-B's mesh types, with 70 Go-generated reply vectors.
+- P1 checks that could not catch drift: `proto-pq.json` now takes the saved marker from `cli.SavePQRequire` and the note
+  from `pen/internal/cli/up.go`; `proto_vectors` checks Go's handshake timeout and 4408 against `responder`'s
+  `HANDSHAKE_TIMEOUT`, `deadline` and `timeout_close`; every successful identity case pins Go's Noise public key too.
+- P2 fixed: the Go fixture delivers frames and the close on one ordered channel; the T4 harness reaps the child without
+  holding it while waiting; holder decoding no longer recurses or clones; the scanner's UTF-8 work is linear; the renewal
+  parser requires the `auth:` prefix.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -134,8 +162,54 @@ Verification (gate of the brief, run on the PR head):
 
 ## Verification Proofs
 
-NOT RUN: everything (plan stage).
+On head `e33d463b6e` (base `62b313f8f6`), macOS arm64, Go 1.27.4, rustc 1.95:
+
+- After code review round 1 (head recorded under Active Branches): `cargo test --locked -p goat2-pen-proto` -> 72 passed,
+  0 failed; T4 load proof on an idle Mac Studio (load about 2 on 16 cores, then 4 busy loops = cores/4, `RUST_TEST_THREADS=4`):
+  `proto_go_initiator` 50 runs in a row -> `load-proof: 50 passed, 0 failed of 50` (the binary was rebuilt by the
+  concurrent control and tokens fixes during the series; the T4 test itself did not change after run 1).
+- First head: `cargo test --locked -p goat2-pen-proto` -> 66 passed, 0 failed, 0 ignored, across lib (22), `facade` (1),
+  `proto_codecs` (3), `proto_control` (12), `proto_go_initiator` (8, about 15 s), `proto_protocol_vectors` (5),
+  `proto_responder` (1), `proto_tokens` (9) and `proto_vectors` (6).
+- Existing vectors: `proto_vectors` runs `01`, `02`, `03`, `05` (every `01` transcript through `responder`);
+  `proto_protocol_vectors` runs `session`, `servicepair`, `identity`, `relay`, `stream`, `login`; `proto_tokens` runs
+  `token` and `service`.
+- T4 (`proto_go_initiator`): Go `cmd/initiator` to the Rust responder for kinds 0x01 (tcp, mesh, service), 0x03 (join,
+  service-pair) and 0x04 (account, account-phone); initiator and responder PQ prefer, require and off in every pairing,
+  including both mismatches; explained `unlisted` and `unregistered`, plain 4401 when not asked, 4401 and 4429 refusals, a
+  wrong join PSK (Go: bad message 2, 4400), a 31-byte PSK (4401); rekey dropped and PQ dropped at the payload cap;
+  66,000 records each way across the 65,536 rekey, classical and hybrid; Go and Rust handshake hashes equal.
+- Recorded mutation: `psk_mutation_is_caught_by_the_join_vector` flips PSK byte 0 in `ikpsk2Join`; the vector check fails
+  at "responder split i2r key" (`44702fb2...` against Go's `e14cc220...`) and the Go-side initiator rejects the mutated
+  message 2 with `BadMessage2` (4400).
+- New Go corpora (`proto_test.go`, all regenerate byte for byte without `-update-host-vectors`): `proto-responder.json`
+  (171 cases), `proto-pq.json`, `proto-identity.json`, `proto-challenge.json`, `proto-control.json` (318 request
+  lines, error and quote corpora, traffic, bound, holder, follow-up and reply cases, plus a check that its copies of
+  unexported daemon helpers still equal production), `proto-tokens.json` (354 relay URLs, 256 tokens, subjects, mint ids,
+  temp-web origins and lines).
+- `cargo clippy -p goat2-pen-proto --all-targets --locked -- -D warnings` -> clean; `cargo fmt --all -- --check` -> clean.
+- `cd pen && go vet ./conformance-vectors/host/... && go test -count=1 ./conformance-vectors/host/...` -> ok.
+- `python3 scripts/check-layers.py --manifests` -> `ok, 72 crates, 0 without a layer, 0 layer violations`.
+- `pnpm check:ratchets` -> exit 0 (`rust-production-unwrap-expect` 1943 / 1943 after the encode and HMAC paths were made
+  panic-free).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> `discipline: 0 finding(s)`; `git diff --check` -> clean.
+
+NOT RUN: Windows and Linux runs (this lane adds no OS-specific code; the brief forbids adding CI labels, so
+`ci:rust-test` / `ci:pen` are left to the coordinator); `cargo test --workspace` (only `goat2-pen-proto` changed).
 
 ## Open Gaps
 
-1. `assertion` / `tempWebGrant` admission waits for the post-X-1 `SessionPayload` PR (blueprint X-1).
+1. `assertion` / `tempWebGrant` admission and the seven non-canonical payloads of P1-A-D3 wait for X-1 (raw line in the
+   facade) and the post-X-1 `SessionPayload` PR; until then `Route::Client` must not admit clients (P2-H).
+2. Known, tested differences: an invite token Go accepts whose relay bytes are not UTF-8 (Rust refuses it,
+   `pen/internal/mesh/join.go:52-78`; relay checks themselves match Go); a non-boolean `continue` member (Rust-only member of the switch contract: Rust
+   answers `bad request`, Go ignores the member); Go `int` decoded as `i64` (64-bit platforms only).
+3. Not ported here: `PathLine` / `relayLabel` (`servicedial.go:283-306`, `DialReply` takes the path line) and
+   `InstallCommand` (`InviteReply` takes the commands); P2-E and P2-B port them with the daemon.
+4. Toolchain coupling: the `net/url` port follows Go 1.27's parser with `urlstrictcolons=1` and the print and lowercase
+   tables come from Go's Unicode 17.0.0; a Go upgrade that changes either fails `proto_test.go` or the Rust vector tests
+   loudly, and the corpora are then regenerated.
+5. `proto_test.go` reaches the unexported `daemon.tempWebIdentityLine` through `go:linkname` (test-only); a rename in
+   `pen/internal/daemon/identityline.go` stops the Go test from linking.
+6. Process note: the first Terra `tokens` task posted twice with `board.post` while reporting its partial result, which
+   this lane's brief does not allow; later subagents were told not to use board, origin or thread messaging.

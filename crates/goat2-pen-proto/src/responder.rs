@@ -20,11 +20,17 @@
 //! The whole handshake is bounded by [`HANDSHAKE_TIMEOUT`] from the moment the link opened; when it passes the caller
 //! closes with [`timeout_close`] (4408).
 //!
-//! Known difference (blueprint D3, X-1): message 1's payload is decoded by the phone's `SessionPayload`, which refuses
-//! payloads Go's `encoding/json` takes (case-variant or repeated members, `port` above 65535, a missing or null
-//! `stream`) and drops `assertion` and `tempWebGrant`. Such a message 1 closes 4400 here; Go would decode it and decide at
-//! admission. Go, the phone and the web client only send canonical payloads. `proto-responder.json` pins each such case
-//! with both outcomes; the difference ends when X-1 gives the facade the raw line.
+//! Known difference (blueprint D3, X-1; devlog P1-A-D3), a blocker for using this responder in a node: message 1's
+//! payload is decoded by the phone's `SessionPayload` (serde: exact member names, an error on a repeated member, typed
+//! ranges, `assertion` and `tempWebGrant` dropped), Go's with `encoding/json` (names matched case-insensitively, the last
+//! repeated member wins, `assertion` and `tempWebGrant` decoded and checked). Two kinds of non-canonical payload differ:
+//! some close 4400 here and reach admission in Go (a case-variant `stream`, a repeated member, a port outside u16, a
+//! missing or null `stream`), and some reach admission here and close 4400 in Go (a case-variant member Go reads last,
+//! such as `V`, or an `assertion` / `tempWebGrant` Go cannot decode); a case-variant `stream` also routes differently.
+//! Go, the phone and the web client only write canonical payloads, so no canonical exchange differs, and
+//! `proto-responder.json` pins every listed case. The phone facade exposes no raw line, so P1-A cannot decode the payload
+//! as Go does: lane P2-D must not admit sessions through this responder until X-1 and its `SessionPayload` change give it
+//! the raw, Go-decoded payload.
 
 pub mod route;
 
@@ -148,17 +154,43 @@ pub struct Message1 {
     hs: ResponderHandshake,
 }
 
-/// The admission decision (`session.AdmitFunc`, `session.go:441-447`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The admission decision (`session.AdmitFunc`, `session.go:441-447`). `Debug` never prints a PSK.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Admit {
     /// Admit. A join session (kind 0x03) needs its 32-byte PSK; any other length, or none, closes 4401 as Go's
     /// `SetPresharedKey` failure does. Other kinds ignore `psk`.
-    Accept { psk: Option<Vec<u8>> },
+    Accept { psk: Option<Zeroizing<Vec<u8>>> },
     /// Refuse with `code` (0 means 4401, as `relay.CodeOf` of a plain error; 4429 for a full phone slot).
     Refuse { code: u16 },
     /// Refuse with a reason an asking phone may read (`session.Refusal`): message 2 carries
     /// `{"v":1,"refused":<reason>}` only on a kind 0x01 session whose payload has `"refusal":1`; every refusal closes 4401.
     Explain { reason: String },
+}
+
+impl std::fmt::Debug for Admit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Accept { psk } => f
+                .debug_struct("Accept")
+                .field(
+                    "psk",
+                    &psk.as_ref()
+                        .map(|p| format!("<{} bytes redacted>", p.len())),
+                )
+                .finish(),
+            Self::Refuse { code } => f.debug_struct("Refuse").field("code", code).finish(),
+            Self::Explain { reason } => f.debug_struct("Explain").field("reason", reason).finish(),
+        }
+    }
+}
+
+impl Admit {
+    /// Admit a join or service pairing with its PSK, taken into wiped storage.
+    pub fn accept_with_psk(psk: &[u8]) -> Self {
+        Self::Accept {
+            psk: Some(Zeroizing::new(psk.to_vec())),
+        }
+    }
 }
 
 impl Message1 {
@@ -238,7 +270,7 @@ impl Message1 {
             Admit::Accept { psk } => psk,
         };
         let psk: Option<Zeroizing<[u8; 32]>> = if self.kind == KIND_JOIN {
-            match psk.as_deref().map(<[u8; 32]>::try_from) {
+            match psk.as_deref().map(|p| <[u8; 32]>::try_from(p.as_slice())) {
                 Some(Ok(p)) => Some(Zeroizing::new(p)),
                 _ => {
                     return Err(Close {
@@ -464,4 +496,15 @@ fn hkdf2(ck: &[u8; 32], ikm: &[u8]) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>
     let out1 = hmac_blake2s(&temp, &[&[1]]);
     let out2 = hmac_blake2s(&temp, &[out1.as_ref(), &[2]]);
     (out1, out2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Admit;
+
+    #[test]
+    fn debug_never_prints_the_psk() {
+        let shown = format!("{:?}", Admit::accept_with_psk(&[0xab; 32]));
+        assert_eq!(shown, r#"Accept { psk: Some("<32 bytes redacted>") }"#);
+    }
 }

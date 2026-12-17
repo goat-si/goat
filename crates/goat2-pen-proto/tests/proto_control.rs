@@ -2,7 +2,8 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use goat2_pen_proto::control::{
-    self, Line, Request, bound, codejoin, goencode, gojson, goquote, holder, reply, traffic,
+    self, Line, Request, answers, bound, codejoin, goencode, gojson, goquote, holder, reply,
+    snapshot, traffic,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -145,6 +146,32 @@ fn go_depth_limit_and_iterative_drop() {
 }
 
 #[test]
+fn long_non_ascii_line_on_a_small_stack() {
+    // A request line at the 64 KiB cap made of multibyte characters and invalid bytes decodes in linear time and
+    // as Go replaces bad bytes (one U+FFFD per byte).
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let unit = "\u{e9}\u{d55c}\u{1f600}";
+            let mut body = Vec::new();
+            let mut want = String::new();
+            while body.len() + unit.len() + 2 < control::REQUEST_LINE_CAP - 16 {
+                body.extend_from_slice(unit.as_bytes());
+                body.extend_from_slice(b"\xff\xe2\x82");
+                want.push_str(unit);
+                want.push_str("\u{fffd}\u{fffd}\u{fffd}");
+            }
+            let line = [br#"{"name":""#.as_slice(), &body, br#""}"#].concat();
+            assert!(line.len() > 60 * 1024 && line.len() < control::REQUEST_LINE_CAP);
+            let request = Request::decode(&line).unwrap();
+            assert_eq!(request.name, want);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn go_strings_and_order() {
     use gojson::Value;
     let value = gojson::parse(b"{\"a\":\"\\ud800\\u0041\",\"a\":\"\xff\xfe\",\"n\":1e+2}").unwrap();
@@ -280,7 +307,30 @@ fn bound_ops_as_go() {
 
 #[test]
 fn holder_ops_as_go() {
-    for case in corpus().holder {
+    // The corpus holds lines nested as deep as the 4096-byte op line cap allows: they decode on a 2 MiB stack.
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(holder_corpus)
+        .unwrap()
+        .join()
+        .unwrap();
+    let now_ns = 1_000_000_000_000_i128 * 1_000_000;
+    assert!(holder::invite_window_ok(1_000_000_000_001, now_ns));
+    assert!(holder::invite_window_ok(1_000_000_600_000, now_ns));
+    assert!(!holder::invite_window_ok(1_000_000_600_001, now_ns));
+    assert!(!holder::invite_window_ok(1_000_000_000_000, now_ns));
+}
+
+fn holder_corpus() {
+    let cases = corpus().holder;
+    assert!(
+        cases
+            .iter()
+            .filter(|case| case.hex.len() == 2 * holder::OP_LINE_CAP)
+            .count()
+            >= 6
+    );
+    for case in cases {
         let line = unhex(&case.hex);
         let context = holder::HolderContext {
             goat2: case.goat2,
@@ -322,6 +372,10 @@ fn holder_ops_as_go() {
                         expires_at_ms,
                     } => {
                         let psk: String = psk.iter().map(|b| format!("{b:02x}")).collect();
+                        assert!(
+                            !format!("{:?}", parsed.op)
+                                .contains(&format!("{:?}", &psk_bytes(&parsed.op)))
+                        );
                         got.insert("id".into(), json!(id));
                         got.insert("psk".into(), json!(psk));
                         got.insert("expiresAt".into(), json!(expires_at_ms));
@@ -334,11 +388,6 @@ fn holder_ops_as_go() {
             }
         }
     }
-    let now_ns = 1_000_000_000_000_i128 * 1_000_000;
-    assert!(holder::invite_window_ok(1_000_000_000_001, now_ns));
-    assert!(holder::invite_window_ok(1_000_000_600_000, now_ns));
-    assert!(!holder::invite_window_ok(1_000_000_600_001, now_ns));
-    assert!(!holder::invite_window_ok(1_000_000_000_000, now_ns));
 }
 
 #[test]
@@ -838,9 +887,603 @@ fn rust_replies() -> BTreeMap<&'static str, Vec<u8>> {
     ])
 }
 
+fn psk_bytes(op: &holder::HolderOp) -> Vec<u8> {
+    match op {
+        holder::HolderOp::Invite { psk, .. } => psk.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// *mesh.Card as Go encodes it (pen/internal/mesh/record.go:86-88).
+#[derive(Clone, Default, Serialize)]
+struct Card {
+    body: String,
+    sig: String,
+}
+
+fn snapshot_full() -> snapshot::Snapshot {
+    snapshot::Snapshot {
+        generation: 7,
+        mesh: "mesh".into(),
+        self_id: NODE_A.into(),
+        members: vec![
+            snapshot::SnapshotMember {
+                node_id: NODE_A.into(),
+                sign_pub: key(1),
+                noise_pub: key(2),
+                name: "host-1".into(),
+                user: "jun".into(),
+                host_keys: vec!["ssh-ed25519 AAAA".into(), "ssh-rsa <b>".into()],
+                online: true,
+            },
+            snapshot::SnapshotMember {
+                node_id: NODE_B.into(),
+                sign_pub: key(3),
+                noise_pub: key(4),
+                name: "host<2>".into(),
+                ..Default::default()
+            },
+        ],
+        revoked: vec![reply::NameRef {
+            node_id: NODE_B.into(),
+            name: "b&".into(),
+        }],
+        relays: vec![
+            snapshot::SnapshotRelay {
+                url: "wss://r".into(),
+                uplink: "up".into(),
+                source: String::new(),
+            },
+            snapshot::SnapshotRelay {
+                url: "wss://s".into(),
+                uplink: "connecting".into(),
+                source: "learned".into(),
+            },
+        ],
+        direct: "1.2.3.4:5".into(),
+        direct_error: "e<".into(),
+        direct_error_code: "c".into(),
+        direct_mode: "lan".into(),
+        lan_advice: "lan".into(),
+    }
+}
+
+fn pending_full() -> answers::Pending<Card> {
+    answers::Pending {
+        id: "ABCD EFGH".into(),
+        fingerprint: "fp".into(),
+        name: "n<".into(),
+        node_id: NODE_B.into(),
+        sign_pub: key(3),
+        email: "a@b.c".into(),
+        sub: "s".into(),
+        account_id: "acc".into(),
+        kid: "k".into(),
+        issuer: "https://l".into(),
+        assertion: "assertion-secret".into(),
+        at: 5,
+        card: Some(Card {
+            body: URL_SAFE_NO_PAD.encode(br#"{"v":1}"#),
+            sig: URL_SAFE_NO_PAD.encode([1, 2, 3]),
+        }),
+        request_id: "r".into(),
+        qr_challenge: "challenge-secret".into(),
+        qr_expires_at: 6,
+        qr_used: true,
+        verify_code: "verify-secret".into(),
+        device_os: "ios".into(),
+        observed_remote_addr: "1.2.3.4:5".into(),
+        host_fingerprint: "hf".into(),
+        mesh_id: "mesh".into(),
+        approver_node_id: NODE_A.into(),
+        acct_gen: 9,
+    }
+}
+
+fn join_full() -> answers::AccountMeshJoinStatus {
+    answers::AccountMeshJoinStatus {
+        state: "pending_approval".into(),
+        mesh_id: "m".into(),
+        target_mesh_id: "t".into(),
+        request_id: "r".into(),
+        queued_by: "q".into(),
+        fingerprint: "f".into(),
+        expires_at: 3,
+        member_count: 4,
+        reason: "why<".into(),
+        blocker: "b".into(),
+        can_retry: true,
+        requires_sign_in: true,
+        registration_pending: true,
+        qr_request_id: "qr".into(),
+        qr_challenge: "challenge-secret".into(),
+        qr_expires_at: 5,
+        qr_approver_node_id: NODE_A.into(),
+        qr_pub_key_hash: "h".into(),
+        qr_verify_code: "verify-secret".into(),
+    }
+}
+
+fn early_full() -> answers::AccountEarlyAccess {
+    answers::AccountEarlyAccess {
+        status: "active".into(),
+        relay_allowed: true,
+        tier: "pro".into(),
+        hosts_used: Some(0),
+        max_hosts: 3,
+        phones_used: Some(2),
+        max_phones: 4,
+        allow_proxy: true,
+        monthly_cap_bytes: 5,
+    }
+}
+
+fn account_full() -> answers::AccountStatus {
+    answers::AccountStatus {
+        bound: true,
+        signed_in: true,
+        mesh_id: "m".into(),
+        acct_gen: 4,
+        account_id: "a".into(),
+        sub: "s".into(),
+        login_url: "https://l".into(),
+        provider: "google".into(),
+        deleting: true,
+        identities: vec![
+            answers::AccountIdentity {
+                provider: "google".into(),
+                provider_sub: "ps".into(),
+                email: "e".into(),
+                display_name: "D<".into(),
+                verified: true,
+                linked_at: 5,
+            },
+            answers::AccountIdentity {
+                provider: "github".into(),
+                provider_sub: "x".into(),
+                ..Default::default()
+            },
+        ],
+        push_devices: vec!["d1".into(), "d2".into()],
+        uplink: "up".into(),
+        early_access: Some(early_full()),
+        mesh_join: Some(join_full()),
+        mesh_vouch: Some(answers::MeshVouchStatus {
+            vouched: 1,
+            limit_reached: 2,
+            pending: 3,
+        }),
+    }
+}
+
+fn login_full() -> answers::AccountLoginResult {
+    answers::AccountLoginResult {
+        provider: "google".into(),
+        login_url: "https://l".into(),
+        verification_uri: "https://v?a=1&b=2".into(),
+        user_code: "user-secret".into(),
+        device_code: "device-secret".into(),
+        interval: 5,
+        expires_in: 600,
+        expires_at: 7,
+        native_required: true,
+        message: "m".into(),
+        account: account_full(),
+        early_access: Some(early_full()),
+        mesh_join: Some(join_full()),
+    }
+}
+
+fn answer_replies() -> Vec<(&'static str, Vec<u8>)> {
+    use answers::*;
+    let (m1, m2) = members();
+    let push = |node_id: &str, name: &str, result: &str| PushResult {
+        node_id: node_id.into(),
+        name: name.into(),
+        result: result.into(),
+    };
+    let pushes = vec![
+        push(NODE_A, "a", "taken"),
+        push(NODE_B, "b<", "dial: refused & gone"),
+    ];
+    let view = PendingView {
+        id: "ABCD EFGH".into(),
+        fingerprint: "fp".into(),
+        name: "n<".into(),
+        node_id: NODE_B.into(),
+        email: "a@b.c".into(),
+        at: 5,
+        expires_at: 6,
+    };
+    let admit = PhoneAccountAdmitView {
+        id: "i".into(),
+        device_name: "iPhone <15>".into(),
+        platform: "ios".into(),
+        email: "e".into(),
+        code: "code-secret".into(),
+        fingerprint: "f".into(),
+        at: 1,
+        expires_at: 2,
+    };
+    let event = |revoked_at, expires_at| RevokeJwtReply {
+        event: RevocationEvent {
+            revoked_at,
+            expires_at,
+            ..Default::default()
+        },
+        kicked: 0,
+    };
+    let pending_min = Pending::<Card> {
+        id: "x".into(),
+        ..Default::default()
+    };
+    vec![
+        ("snapshot_full", snapshot_full().line(false)),
+        ("snapshot_empty", snapshot::Snapshot::default().line(false)),
+        (
+            "push",
+            line(&ResultsReply {
+                results: Some(pushes.clone()),
+            }),
+        ),
+        ("push_nil", line(&ResultsReply { results: None })),
+        (
+            "push_empty",
+            line(&ResultsReply {
+                results: Some(vec![]),
+            }),
+        ),
+        (
+            "bind",
+            line(&BindReply {
+                results: Some(pushes.clone()),
+                status: reply::Status {
+                    node_id: NODE_A.into(),
+                    ..Default::default()
+                },
+            }),
+        ),
+        (
+            "lock",
+            line(&LockReply {
+                locked: true,
+                results: None,
+            }),
+        ),
+        (
+            "approve",
+            line(&ApproveResult {
+                member: m1,
+                results: Some(pushes),
+            }),
+        ),
+        (
+            "approve_nil",
+            line(&ApproveResult {
+                member: m2,
+                results: None,
+            }),
+        ),
+        (
+            "pending",
+            line(&PendingReply {
+                pending: Some(vec![pending_full(), pending_min]),
+            }),
+        ),
+        ("pending_nil", line(&PendingReply::<Card> { pending: None })),
+        (
+            "account_pending",
+            line(&RequestsReply {
+                requests: vec![
+                    view.clone(),
+                    PendingView {
+                        id: "y".into(),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        ),
+        (
+            "account_pending_empty",
+            line(&RequestsReply::<PendingView> { requests: vec![] }),
+        ),
+        (
+            "deny",
+            line(&DeniedReply {
+                denied: pending_full(),
+            }),
+        ),
+        (
+            "account_deny",
+            line(&DeniedReply {
+                denied: view.clone(),
+            }),
+        ),
+        (
+            "pending_watch",
+            pending_watch_line(std::slice::from_ref(&view)),
+        ),
+        ("pending_watch_empty", pending_watch_line(&[])),
+        (
+            "phone_pending",
+            line(&RequestsReply {
+                requests: vec![
+                    admit.clone(),
+                    PhoneAccountAdmitView {
+                        id: "j".into(),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        ),
+        (
+            "phone_watch",
+            phone_admits_watch_line(std::slice::from_ref(&admit)),
+        ),
+        ("phone_watch_empty", phone_admits_watch_line(&[])),
+        (
+            "phone_answer",
+            line(&PhoneAccountAdmitAnswer {
+                id: "i".into(),
+                state: "accepted".into(),
+                mesh_id: "m".into(),
+                acct_gen: 3,
+                account_id: "a".into(),
+                device_name: "d".into(),
+                platform: "p".into(),
+                noise_pub: key(5),
+                email: "e".into(),
+            }),
+        ),
+        (
+            "phone_answer_min",
+            line(&PhoneAccountAdmitAnswer {
+                id: "i".into(),
+                state: "absent".into(),
+                ..Default::default()
+            }),
+        ),
+        ("account_status", line(&account_full())),
+        ("account_status_min", line(&AccountStatus::default())),
+        (
+            "account_status_nil_count",
+            line(&AccountStatus {
+                early_access: Some(AccountEarlyAccess::default()),
+                mesh_join: Some(AccountMeshJoinStatus::default()),
+                mesh_vouch: Some(MeshVouchStatus::default()),
+                ..Default::default()
+            }),
+        ),
+        ("join_refresh", line(&Some(join_full()))),
+        ("join_refresh_nil", line(&None::<AccountMeshJoinStatus>)),
+        ("account_login", line(&login_full())),
+        ("account_login_min", line(&AccountLoginResult::default())),
+        (
+            "account_logout",
+            line(&AccountLogoutResult {
+                signed_out: true,
+                had_account: true,
+                mesh_bound: true,
+                relay_mode: "account".into(),
+                account: AccountStatus {
+                    uplink: "down".into(),
+                    ..Default::default()
+                },
+            }),
+        ),
+        ("account_logout_min", line(&AccountLogoutResult::default())),
+        (
+            "early_access",
+            line(&EarlyAccessStatus {
+                redeemed: true,
+                account_id: "a".into(),
+                status: "active".into(),
+                relay_allowed: true,
+                tier: "t".into(),
+                cap_gib_per_month: Some(0),
+                cap_bytes: 1,
+                unmetered: true,
+                max_hosts: Some(2),
+                max_phones: Some(2),
+                allow_proxy: true,
+                max_rate_mib_s: 3,
+                active_hosts: Some(0),
+                active_phones: Some(2),
+                redeemed_at: 9,
+                entitlement: "e".into(),
+            }),
+        ),
+        ("early_access_min", line(&EarlyAccessStatus::default())),
+        (
+            "delete",
+            line(&DeleteAccountResult {
+                account_id: "a".into(),
+                completed: true,
+                deleted: true,
+                needs_approval: true,
+                status: "s".into(),
+                message: "m".into(),
+                error: "e<".into(),
+                steps: vec![
+                    DeleteAccountStep {
+                        step: "relay".into(),
+                        status: "ok".into(),
+                        detail: String::new(),
+                    },
+                    DeleteAccountStep {
+                        step: "push".into(),
+                        status: "failed".into(),
+                        detail: "x&y".into(),
+                    },
+                ],
+            }),
+        ),
+        ("delete_min", line(&DeleteAccountResult::default())),
+        (
+            "qr_inspect",
+            line(&AccountQrInspectResult {
+                request_id: "r".into(),
+                account_id: "a".into(),
+                device_name: "d".into(),
+                device_os: "ios".into(),
+                ip_region: "KR".into(),
+                email: "e".into(),
+                host_fingerprint: "hf".into(),
+                new_device_pub_key_hash: "h".into(),
+                new_device_sign_pub: key(6),
+                new_device_noise_pub: key(7),
+                mesh_id: "m".into(),
+                approver_node_id: NODE_A.into(),
+                qr_expires_at: 8,
+            }),
+        ),
+        ("qr_inspect_min", line(&AccountQrInspectResult::default())),
+        (
+            "temp_web_list",
+            line(&TempWebListResult {
+                sessions: vec![
+                    TempWebSession {
+                        session_id: "s".into(),
+                        grant_id: "g".into(),
+                        account_id: "a".into(),
+                        mesh_id: "m".into(),
+                        origin: "https://w".into(),
+                        web_noise_pub: key(8),
+                        approver_phone_id: "p".into(),
+                        browser_label: "Safari <17>".into(),
+                        ip_region: "KR".into(),
+                        issued_at_ms: 1,
+                        expires_at_ms: 2,
+                        idle_timeout_ms: 3,
+                        last_active_at_ms: 4,
+                    },
+                    TempWebSession {
+                        session_id: "t".into(),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        ),
+        ("temp_web_list_empty", line(&TempWebListResult::default())),
+        (
+            "temp_web_revoke",
+            line(&TempWebRevokeResult {
+                ok: true,
+                revoked: 2,
+                closed: 1,
+            }),
+        ),
+        (
+            "room_key",
+            line(&AccountRoomKeyResult {
+                account_id: "a".into(),
+                mesh_id: "m".into(),
+                epoch: 3,
+                room_key: "room-secret".into(),
+                relay_url: "wss://r".into(),
+            }),
+        ),
+        ("room_key_min", line(&AccountRoomKeyResult::default())),
+        (
+            "room_rotate",
+            line(&AccountRoomRotateResult {
+                rotated: true,
+                epoch: 4,
+            }),
+        ),
+        ("room_rotate_min", line(&AccountRoomRotateResult::default())),
+        (
+            "dashboard",
+            line(&DashboardReply {
+                url: "http://127.0.0.1:1/#t=token-secret&x".into(),
+                file: "/tmp/d.html".into(),
+                expires_at: 5,
+            }),
+        ),
+        ("dashboard_stop", line(&StoppedReply { stopped: true })),
+        (
+            "direct_set",
+            line(&DirectSetResult {
+                direct: "off".into(),
+                direct_error: "e".into(),
+                direct_error_code: "c".into(),
+                direct_mode: "off".into(),
+            }),
+        ),
+        (
+            "direct_set_min",
+            line(&DirectSetResult {
+                direct: "1.2.3.4:5".into(),
+                ..Default::default()
+            }),
+        ),
+        (
+            "revoke_jwt",
+            line(&RevokeJwtReply {
+                event: RevocationEvent {
+                    epoch: "e".into(),
+                    event_id: 3,
+                    jti: "j".into(),
+                    subject: "s".into(),
+                    node_id: NODE_A.into(),
+                    reason: "r<".into(),
+                    revoked_at: GoTime::from_unix(1_700_000_000, 123_456_789),
+                    expires_at: GoTime::from_unix(1_700_000_600, 100_000_000),
+                },
+                kicked: 2,
+            }),
+        ),
+        (
+            "revoke_jwt_min",
+            line(&event(
+                GoTime::from_unix_ms(1_700_000_000_000),
+                GoTime::ZERO,
+            )),
+        ),
+        (
+            "revoke_jwt_edges",
+            line(&event(
+                GoTime::from_unix(-1, 5),
+                GoTime::from_unix(253_402_300_799, 999_999_999),
+            )),
+        ),
+        (
+            "revoke_jwt_year_zero",
+            line(&event(
+                GoTime::from_unix(-62_162_078_400, 0),
+                GoTime::default(),
+            )),
+        ),
+        (
+            "revoke_jwt_year_10000",
+            goencode::encoder_line(&event(GoTime::from_unix(253_402_300_800, 0), GoTime::ZERO)),
+        ),
+        (
+            "revocation_status",
+            line(&RevocationStats {
+                entries: 1,
+                max_entries: 2,
+                total_recorded: 3,
+                total_evicted: 4,
+                total_rejected_full: 5,
+                total_kicked: 6,
+            }),
+        ),
+        ("revocation_status_min", line(&RevocationStats::default())),
+    ]
+}
+
 #[test]
 fn replies_as_go() {
-    let rust = rust_replies();
+    let mut rust = rust_replies();
+    let answers = answer_replies();
+    let count = answers.len();
+    rust.extend(answers);
+    assert_eq!(
+        rust.len(),
+        rust_replies().len() + count,
+        "reply names repeat"
+    );
     let corpus = corpus();
     assert_eq!(rust.len(), corpus.replies.len());
     for case in corpus.replies {
@@ -886,8 +1529,115 @@ fn rust_only_markers() {
         reply::registered_line("abc", "goat2", 1, true),
         b"{\"id\":\"abc\",\"impl\":\"rust\",\"name\":\"goat2\",\"port\":1,\"t\":\"registered\"}\n"
     );
+    // Every watch.snapshot frame carries the marker first, and is otherwise Go's frame.
+    for frame in [snapshot_full(), snapshot::Snapshot::default()] {
+        let go = frame.line(false);
+        let rust = frame.line(true);
+        let rest = go.strip_prefix(b"{").unwrap();
+        assert_eq!(rust, [b"{\"impl\":\"rust\",".as_slice(), rest].concat());
+    }
     assert_eq!(
         control::IMPL_UNVERIFIED,
         b"{\"error\":\"pen impl: unverified client\",\"code\":\"impl_unverified\"}\n"
     );
+}
+
+#[test]
+fn debug_never_prints_credentials() {
+    let line = br#"{"op":"join","token":"tok-secret","key":"key-secret","code":"code-secret","deviceCode":"dc-secret","userCode":"uc-secret","verifyCode":"vc-secret","joinChallenge":"jc-secret","signature":"sig-secret","name":"visible"}"#;
+    let request = Request::decode(line).unwrap();
+    let shown = format!("{request:?} {:?}", control::classify(line));
+    assert!(
+        shown.contains("visible") && shown.contains("<redacted>"),
+        "{shown}"
+    );
+    assert!(!shown.contains("-secret"), "{shown}");
+
+    let psk = [0x5a_u8; 32];
+    let invite = format!(
+        r#"{{"op":"service.invite","id":"{INVITE_ID}","psk":"{}","expiresAt":1700000000000}}"#,
+        URL_SAFE_NO_PAD.encode(psk)
+    );
+    let context = holder::HolderContext {
+        goat2: true,
+        account_deleting: false,
+    };
+    let parsed = holder::parse_op(invite.as_bytes(), context).unwrap();
+    assert_eq!(psk_bytes(&parsed.op), psk);
+    let shown = format!("{parsed:?}");
+    assert!(
+        shown.contains(INVITE_ID) && shown.contains("<redacted>"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("90") && !shown.contains(&URL_SAFE_NO_PAD.encode(psk)),
+        "{shown}"
+    );
+
+    let shown = [
+        format!("{:?}", pending_full()),
+        format!(
+            "{:?}",
+            answers::PendingReply {
+                pending: Some(vec![pending_full()])
+            }
+        ),
+        format!(
+            "{:?}",
+            answers::DeniedReply {
+                denied: pending_full()
+            }
+        ),
+        format!("{:?}", account_full()),
+        format!("{:?}", login_full()),
+        format!(
+            "{:?}",
+            answers::AccountLogoutResult {
+                account: account_full(),
+                ..Default::default()
+            }
+        ),
+        format!("{:?}", join_full()),
+        format!(
+            "{:?}",
+            answers::AccountRoomKeyResult {
+                room_key: "room-secret".into(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            answers::DashboardReply {
+                url: "http://x/#t=token-secret".into(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            answers::PhoneAccountAdmitView {
+                code: "code-secret".into(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            reply::InviteReply {
+                token: "tok-secret".into(),
+                command: "sh -s -- tok-secret".into(),
+                windows_command: "iwr tok-secret".into(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            reply::CodeJoinRequest {
+                code: "123-secret".into(),
+                ..Default::default()
+            }
+        ),
+    ];
+    for text in shown {
+        assert!(text.contains("<redacted>"), "{text}");
+        assert!(!text.contains("-secret"), "{text}");
+    }
 }

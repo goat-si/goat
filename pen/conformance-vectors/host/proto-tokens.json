@@ -6005,9 +6005,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"\"",
       "single": false,
+      "singleError": "relay URL empty or over 256 bytes",
       "pair": false,
-      "twice": false
+      "pairError": "relay URL empty or over 256 bytes",
+      "twice": false,
+      "twiceError": "relay URL empty or over 256 bytes"
     },
     {
       "url": "2a",
@@ -6025,9 +6029,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"\"",
       "single": false,
+      "singleError": "relay \"*\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"*\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"*\": scheme must be https or wss"
     },
     {
       "url": "68747470733a",
@@ -6045,9 +6053,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL has no host",
       "single": false,
+      "singleError": "wire: relay URL has no host",
       "pair": false,
-      "twice": false
+      "pairError": "wire: relay URL has no host",
+      "twice": false,
+      "twiceError": "wire: relay URL has no host"
     },
     {
       "url": "68747470733a2f2f",
@@ -6065,9 +6077,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL has no host",
       "single": false,
+      "singleError": "wire: relay URL has no host",
       "pair": false,
-      "twice": false
+      "pairError": "wire: relay URL has no host",
+      "twice": false,
+      "twiceError": "wire: relay URL has no host"
     },
     {
       "url": "68747470733a2f2f2f",
@@ -6085,9 +6101,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL has no host",
       "single": false,
+      "singleError": "wire: relay URL has no host",
       "pair": false,
-      "twice": false
+      "pairError": "wire: relay URL has no host",
+      "twice": false,
+      "twiceError": "wire: relay URL has no host"
     },
     {
       "url": "68747470733a2f2f2f78",
@@ -6105,9 +6125,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL has no host",
       "single": false,
+      "singleError": "wire: relay URL has no host",
       "pair": false,
-      "twice": false
+      "pairError": "wire: relay URL has no host",
+      "twice": false,
+      "twiceError": "wire: relay URL has no host"
     },
     {
       "url": "68747470733a72656c61792e6578616d706c65",
@@ -6125,9 +6149,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL has no host",
       "single": false,
+      "singleError": "wire: relay URL has no host",
       "pair": false,
-      "twice": false
+      "pairError": "wire: relay URL has no host",
+      "twice": false,
+      "twiceError": "wire: relay URL has no host"
     },
     {
       "url": "2f2f72656c61792e6578616d706c65",
@@ -6145,9 +6173,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"\"",
       "single": false,
+      "singleError": "relay \"//relay.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"//relay.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"//relay.example\": scheme must be https or wss"
     },
     {
       "url": "72656c61792e6578616d706c65",
@@ -6165,25 +6197,39 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"\"",
       "single": false,
+      "singleError": "relay \"relay.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"relay.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"relay.example\": scheme must be https or wss"
     },
     {
       "url": "3a666f6f",
       "parse": null,
+      "parseError": "parse \":foo\": missing protocol scheme",
       "origin": null,
+      "originError": "parse \":foo\": missing protocol scheme",
       "single": false,
+      "singleError": "parse \":foo\": missing protocol scheme",
       "pair": false,
-      "twice": false
+      "pairError": "parse \":foo\": missing protocol scheme",
+      "twice": false,
+      "twiceError": "parse \":foo\": missing protocol scheme"
     },
     {
       "url": "3168747470733a2f2f61",
       "parse": null,
+      "parseError": "parse \"1https://a\": first path segment in URL cannot contain colon",
       "origin": null,
+      "originError": "parse \"1https://a\": first path segment in URL cannot contain colon",
       "single": false,
+      "singleError": "parse \"1https://a\": first path segment in URL cannot contain colon",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"1https://a\": first path segment in URL cannot contain colon",
+      "twice": false,
+      "twiceError": "parse \"1https://a\": first path segment in URL cannot contain colon"
     },
     {
       "url": "613a622f63",
@@ -6201,9 +6247,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"a\"",
       "single": false,
+      "singleError": "relay \"a:b/c\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"a:b/c\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"a:b/c\": scheme must be https or wss"
     },
     {
       "url": "2f613a62",
@@ -6221,9 +6271,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"\"",
       "single": false,
+      "singleError": "relay \"/a:b\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"/a:b\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"/a:b\": scheme must be https or wss"
     },
     {
       "url": "2e2f613a62",
@@ -6241,25 +6295,39 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"\"",
       "single": false,
+      "singleError": "relay \"./a:b\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"./a:b\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"./a:b\": scheme must be https or wss"
     },
     {
       "url": "68747470733a2f2f610a",
       "parse": null,
+      "parseError": "parse \"https://a\\n\": net/url: invalid control character in URL",
       "origin": null,
+      "originError": "parse \"https://a\\n\": net/url: invalid control character in URL",
       "single": false,
+      "singleError": "parse \"https://a\\n\": net/url: invalid control character in URL",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a\\n\": net/url: invalid control character in URL",
+      "twice": false,
+      "twiceError": "parse \"https://a\\n\": net/url: invalid control character in URL"
     },
     {
       "url": "68747470733a2f2f617f",
       "parse": null,
+      "parseError": "parse \"https://a\\x7f\": net/url: invalid control character in URL",
       "origin": null,
+      "originError": "parse \"https://a\\x7f\": net/url: invalid control character in URL",
       "single": false,
+      "singleError": "parse \"https://a\\x7f\": net/url: invalid control character in URL",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a\\x7f\": net/url: invalid control character in URL",
+      "twice": false,
+      "twiceError": "parse \"https://a\\x7f\": net/url: invalid control character in URL"
     },
     {
       "url": "68747470733a2f2f61230a",
@@ -6279,15 +6347,21 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a#\\n\""
     },
     {
       "url": "68747470733a2f2f6123257a7a",
       "parse": null,
+      "parseError": "parse \"https://a#%zz\": invalid URL escape \"%zz\"",
       "origin": null,
+      "originError": "parse \"https://a#%zz\": invalid URL escape \"%zz\"",
       "single": false,
+      "singleError": "parse \"https://a#%zz\": invalid URL escape \"%zz\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a#%zz\": invalid URL escape \"%zz\"",
+      "twice": false,
+      "twiceError": "parse \"https://a#%zz\": invalid URL escape \"%zz\""
     },
     {
       "url": "68747470733a2f2f6123253431",
@@ -6307,7 +6381,8 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a#%41\""
     },
     {
       "url": "68747470733a2f2f6123",
@@ -6327,7 +6402,8 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a#\""
     },
     {
       "url": "68747470733a2f2f613f",
@@ -6347,7 +6423,8 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a?\""
     },
     {
       "url": "68747470733a2f2f613f3f",
@@ -6367,7 +6444,8 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a??\""
     },
     {
       "url": "68747470733a2f2f613f623f",
@@ -6387,7 +6465,8 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a?b?\""
     },
     {
       "url": "68747470733a2f2f612f3f",
@@ -6407,15 +6486,21 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a/?\""
     },
     {
       "url": "68747470733a2f2f612f257a7a",
       "parse": null,
+      "parseError": "parse \"https://a/%zz\": invalid URL escape \"%zz\"",
       "origin": null,
+      "originError": "parse \"https://a/%zz\": invalid URL escape \"%zz\"",
       "single": false,
+      "singleError": "parse \"https://a/%zz\": invalid URL escape \"%zz\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a/%zz\": invalid URL escape \"%zz\"",
+      "twice": false,
+      "twiceError": "parse \"https://a/%zz\": invalid URL escape \"%zz\""
     },
     {
       "url": "68747470733a2f2f612f253266",
@@ -6435,7 +6520,8 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a/%2f\""
     },
     {
       "url": "68747470733a2f2f612f6225323063",
@@ -6455,15 +6541,21 @@
       "origin": "wss://a",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a/b%20c\""
     },
     {
       "url": "68747470733a2f2f613a623a343433",
       "parse": null,
+      "parseError": "parse \"https://a:b:443\": invalid port \":b:443\" after host",
       "origin": null,
+      "originError": "parse \"https://a:b:443\": invalid port \":b:443\" after host",
       "single": false,
+      "singleError": "parse \"https://a:b:443\": invalid port \":b:443\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a:b:443\": invalid port \":b:443\" after host",
+      "twice": false,
+      "twiceError": "parse \"https://a:b:443\": invalid port \":b:443\" after host"
     },
     {
       "url": "7773733a2f2f613a623a343433",
@@ -6483,31 +6575,47 @@
       "origin": "wss://[a:b]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://a:b:443\""
     },
     {
       "url": "77733a2f2f613a623a63",
       "parse": null,
+      "parseError": "parse \"ws://a:b:c\": invalid port \":c\" after host",
       "origin": null,
+      "originError": "parse \"ws://a:b:c\": invalid port \":c\" after host",
       "single": false,
+      "singleError": "parse \"ws://a:b:c\": invalid port \":c\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"ws://a:b:c\": invalid port \":c\" after host",
+      "twice": false,
+      "twiceError": "parse \"ws://a:b:c\": invalid port \":c\" after host"
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a313a32",
       "parse": null,
+      "parseError": "parse \"http://localhost:1:2\": invalid port \":1:2\" after host",
       "origin": null,
+      "originError": "parse \"http://localhost:1:2\": invalid port \":1:2\" after host",
       "single": false,
+      "singleError": "parse \"http://localhost:1:2\": invalid port \":1:2\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"http://localhost:1:2\": invalid port \":1:2\" after host",
+      "twice": false,
+      "twiceError": "parse \"http://localhost:1:2\": invalid port \":1:2\" after host"
     },
     {
       "url": "687474703a2f2f3a3a312f",
       "parse": null,
+      "parseError": "parse \"http://::1/\": invalid port \"::1\" after host",
       "origin": null,
+      "originError": "parse \"http://::1/\": invalid port \"::1\" after host",
       "single": false,
+      "singleError": "parse \"http://::1/\": invalid port \"::1\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"http://::1/\": invalid port \"::1\" after host",
+      "twice": false,
+      "twiceError": "parse \"http://::1/\": invalid port \"::1\" after host"
     },
     {
       "url": "77733a2f2f3a3a312f",
@@ -6526,8 +6634,11 @@
       },
       "origin": "ws://[:]:1",
       "single": false,
+      "singleError": "relay \"ws://::1/\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://::1/\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://::1/\": plain http only for loopback hosts"
     },
     {
       "url": "68747470733a2f2f5b3a3a315d3a343433",
@@ -6547,47 +6658,73 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[::1]:443\""
     },
     {
       "url": "68747470733a2f2f5b3a3a315d3a78",
       "parse": null,
+      "parseError": "parse \"https://[::1]:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"https://[::1]:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"https://[::1]:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[::1]:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"https://[::1]:x\": invalid port \":x\" after host"
     },
     {
       "url": "68747470733a2f2f5b3a3a315d78",
       "parse": null,
+      "parseError": "parse \"https://[::1]x\": invalid port \"x\" after host",
       "origin": null,
+      "originError": "parse \"https://[::1]x\": invalid port \"x\" after host",
       "single": false,
+      "singleError": "parse \"https://[::1]x\": invalid port \"x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[::1]x\": invalid port \"x\" after host",
+      "twice": false,
+      "twiceError": "parse \"https://[::1]x\": invalid port \"x\" after host"
     },
     {
       "url": "68747470733a2f2f785b3a3a315d",
       "parse": null,
+      "parseError": "parse \"https://x[::1]\": invalid IP-literal",
       "origin": null,
+      "originError": "parse \"https://x[::1]\": invalid IP-literal",
       "single": false,
+      "singleError": "parse \"https://x[::1]\": invalid IP-literal",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://x[::1]\": invalid IP-literal",
+      "twice": false,
+      "twiceError": "parse \"https://x[::1]\": invalid IP-literal"
     },
     {
       "url": "68747470733a2f2f5b3a3a31",
       "parse": null,
+      "parseError": "parse \"https://[::1\": missing ']' in host",
       "origin": null,
+      "originError": "parse \"https://[::1\": missing ']' in host",
       "single": false,
+      "singleError": "parse \"https://[::1\": missing ']' in host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[::1\": missing ']' in host",
+      "twice": false,
+      "twiceError": "parse \"https://[::1\": missing ']' in host"
     },
     {
       "url": "68747470733a2f2f3a3a315d",
       "parse": null,
+      "parseError": "parse \"https://::1]\": invalid port \"::1]\" after host",
       "origin": null,
+      "originError": "parse \"https://::1]\": invalid port \"::1]\" after host",
       "single": false,
+      "singleError": "parse \"https://::1]\": invalid port \"::1]\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://::1]\": invalid port \"::1]\" after host",
+      "twice": false,
+      "twiceError": "parse \"https://::1]\": invalid port \"::1]\" after host"
     },
     {
       "url": "68747470733a2f2f686f73745d",
@@ -6607,15 +6744,21 @@
       "origin": "wss://host]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://host]\""
     },
     {
       "url": "68747470733a2f2f5b312e322e332e345d",
       "parse": null,
+      "parseError": "parse \"https://[1.2.3.4]\": invalid IP-literal",
       "origin": null,
+      "originError": "parse \"https://[1.2.3.4]\": invalid IP-literal",
       "single": false,
+      "singleError": "parse \"https://[1.2.3.4]\": invalid IP-literal",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[1.2.3.4]\": invalid IP-literal",
+      "twice": false,
+      "twiceError": "parse \"https://[1.2.3.4]\": invalid IP-literal"
     },
     {
       "url": "68747470733a2f2f5b3a3a666666663a312e322e332e345d",
@@ -6635,7 +6778,8 @@
       "origin": "wss://[::ffff:1.2.3.4]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[::ffff:1.2.3.4]\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a31253235656e305d",
@@ -6655,15 +6799,21 @@
       "origin": "wss://[fe80::1%en0]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fe80::1%25en0]\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a312532355d",
       "parse": null,
+      "parseError": "parse \"https://[fe80::1%25]\": invalid host: ParseAddr(\"fe80::1%\"): zone must be a non-empty string",
       "origin": null,
+      "originError": "parse \"https://[fe80::1%25]\": invalid host: ParseAddr(\"fe80::1%\"): zone must be a non-empty string",
       "single": false,
+      "singleError": "parse \"https://[fe80::1%25]\": invalid host: ParseAddr(\"fe80::1%\"): zone must be a non-empty string",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[fe80::1%25]\": invalid host: ParseAddr(\"fe80::1%\"): zone must be a non-empty string",
+      "twice": false,
+      "twiceError": "parse \"https://[fe80::1%25]\": invalid host: ParseAddr(\"fe80::1%\"): zone must be a non-empty string"
     },
     {
       "url": "68747470733a2f2f5b666538303a3a31253235656e253230305d",
@@ -6683,15 +6833,21 @@
       "origin": "wss://[fe80::1%en 0]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fe80::1%25en%200]\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a31253235656e253246305d",
       "parse": null,
+      "parseError": "parse \"https://[fe80::1%25en%2F0]\": invalid URL escape \"%2F\"",
       "origin": null,
+      "originError": "parse \"https://[fe80::1%25en%2F0]\": invalid URL escape \"%2F\"",
       "single": false,
+      "singleError": "parse \"https://[fe80::1%25en%2F0]\": invalid URL escape \"%2F\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[fe80::1%25en%2F0]\": invalid URL escape \"%2F\"",
+      "twice": false,
+      "twiceError": "parse \"https://[fe80::1%25en%2F0]\": invalid URL escape \"%2F\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a31253235656e2534315d",
@@ -6711,7 +6867,8 @@
       "origin": "wss://[fe80::1%ena]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fe80::1%25en%41]\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a312532352532355d",
@@ -6731,15 +6888,21 @@
       "origin": "wss://[fe80::1%%]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fe80::1%25%25]\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a3125656e305d",
       "parse": null,
+      "parseError": "parse \"https://[fe80::1%en0]\": invalid URL escape \"%en\"",
       "origin": null,
+      "originError": "parse \"https://[fe80::1%en0]\": invalid URL escape \"%en\"",
       "single": false,
+      "singleError": "parse \"https://[fe80::1%en0]\": invalid URL escape \"%en\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[fe80::1%en0]\": invalid URL escape \"%en\"",
+      "twice": false,
+      "twiceError": "parse \"https://[fe80::1%en0]\": invalid URL escape \"%en\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a31253235656e305d3a38343433",
@@ -6759,7 +6922,8 @@
       "origin": "wss://[fe80::1%en0]:8443",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fe80::1%25en0]:8443\""
     },
     {
       "url": "68747470733a2f2f5b464538303a3a31253235454e305d",
@@ -6779,7 +6943,8 @@
       "origin": "wss://[fe80::1%en0]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[FE80::1%25EN0]\""
     },
     {
       "url": "68747470733a2f2f5b3a3a312532356c6f305d",
@@ -6799,7 +6964,8 @@
       "origin": "wss://[::1%lo0]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[::1%25lo0]\""
     },
     {
       "url": "687474703a2f2f5b3a3a312532356c6f305d",
@@ -6818,24 +6984,37 @@
       },
       "origin": "ws://[::1%lo0]",
       "single": false,
+      "singleError": "relay \"http://[::1%25lo0]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://[::1%25lo0]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://[::1%25lo0]\": plain http only for loopback hosts"
     },
     {
       "url": "68747470733a2f2f5b76312e785d",
       "parse": null,
+      "parseError": "parse \"https://[v1.x]\": invalid host: ParseAddr(\"v1.x\"): unexpected character (at \"v1.x\")",
       "origin": null,
+      "originError": "parse \"https://[v1.x]\": invalid host: ParseAddr(\"v1.x\"): unexpected character (at \"v1.x\")",
       "single": false,
+      "singleError": "parse \"https://[v1.x]\": invalid host: ParseAddr(\"v1.x\"): unexpected character (at \"v1.x\")",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[v1.x]\": invalid host: ParseAddr(\"v1.x\"): unexpected character (at \"v1.x\")",
+      "twice": false,
+      "twiceError": "parse \"https://[v1.x]\": invalid host: ParseAddr(\"v1.x\"): unexpected character (at \"v1.x\")"
     },
     {
       "url": "68747470733a2f2f5b5d",
       "parse": null,
+      "parseError": "parse \"https://[]\": invalid host: ParseAddr(\"\"): unable to parse IP",
       "origin": null,
+      "originError": "parse \"https://[]\": invalid host: ParseAddr(\"\"): unable to parse IP",
       "single": false,
+      "singleError": "parse \"https://[]\": invalid host: ParseAddr(\"\"): unable to parse IP",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[]\": invalid host: ParseAddr(\"\"): unable to parse IP",
+      "twice": false,
+      "twiceError": "parse \"https://[]\": invalid host: ParseAddr(\"\"): unable to parse IP"
     },
     {
       "url": "68747470733a2f2f5b3a3a5d",
@@ -6855,7 +7034,8 @@
       "origin": "wss://[::]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[::]\""
     },
     {
       "url": "68747470733a2f2f5b303a303a303a303a303a303a303a315d",
@@ -6875,7 +7055,8 @@
       "origin": "wss://[0:0:0:0:0:0:0:1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[0:0:0:0:0:0:0:1]\""
     },
     {
       "url": "68747470733a2f2f5b313a323a333a343a353a363a373a385d",
@@ -6895,31 +7076,47 @@
       "origin": "wss://[1:2:3:4:5:6:7:8]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[1:2:3:4:5:6:7:8]\""
     },
     {
       "url": "68747470733a2f2f5b313a323a333a343a353a363a373a383a395d",
       "parse": null,
+      "parseError": "parse \"https://[1:2:3:4:5:6:7:8:9]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:8:9\"): trailing garbage after address (at \"9\")",
       "origin": null,
+      "originError": "parse \"https://[1:2:3:4:5:6:7:8:9]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:8:9\"): trailing garbage after address (at \"9\")",
       "single": false,
+      "singleError": "parse \"https://[1:2:3:4:5:6:7:8:9]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:8:9\"): trailing garbage after address (at \"9\")",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[1:2:3:4:5:6:7:8:9]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:8:9\"): trailing garbage after address (at \"9\")",
+      "twice": false,
+      "twiceError": "parse \"https://[1:2:3:4:5:6:7:8:9]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:8:9\"): trailing garbage after address (at \"9\")"
     },
     {
       "url": "68747470733a2f2f5b313a3a323a3a335d",
       "parse": null,
+      "parseError": "parse \"https://[1::2::3]\": invalid host: ParseAddr(\"1::2::3\"): multiple :: in address (at \":3\")",
       "origin": null,
+      "originError": "parse \"https://[1::2::3]\": invalid host: ParseAddr(\"1::2::3\"): multiple :: in address (at \":3\")",
       "single": false,
+      "singleError": "parse \"https://[1::2::3]\": invalid host: ParseAddr(\"1::2::3\"): multiple :: in address (at \":3\")",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[1::2::3]\": invalid host: ParseAddr(\"1::2::3\"): multiple :: in address (at \":3\")",
+      "twice": false,
+      "twiceError": "parse \"https://[1::2::3]\": invalid host: ParseAddr(\"1::2::3\"): multiple :: in address (at \":3\")"
     },
     {
       "url": "68747470733a2f2f5b31323334353a3a5d",
       "parse": null,
+      "parseError": "parse \"https://[12345::]\": invalid host: ParseAddr(\"12345::\"): each group must have 4 or less digits (at \"12345::\")",
       "origin": null,
+      "originError": "parse \"https://[12345::]\": invalid host: ParseAddr(\"12345::\"): each group must have 4 or less digits (at \"12345::\")",
       "single": false,
+      "singleError": "parse \"https://[12345::]\": invalid host: ParseAddr(\"12345::\"): each group must have 4 or less digits (at \"12345::\")",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[12345::]\": invalid host: ParseAddr(\"12345::\"): each group must have 4 or less digits (at \"12345::\")",
+      "twice": false,
+      "twiceError": "parse \"https://[12345::]\": invalid host: ParseAddr(\"12345::\"): each group must have 4 or less digits (at \"12345::\")"
     },
     {
       "url": "68747470733a2f2f5b3a3a312e322e332e345d",
@@ -6939,7 +7136,8 @@
       "origin": "wss://[::1.2.3.4]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[::1.2.3.4]\""
     },
     {
       "url": "68747470733a2f2f5b313a323a333a343a353a363a312e322e332e345d",
@@ -6959,23 +7157,34 @@
       "origin": "wss://[1:2:3:4:5:6:1.2.3.4]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[1:2:3:4:5:6:1.2.3.4]\""
     },
     {
       "url": "68747470733a2f2f5b313a323a333a343a353a363a373a312e322e332e345d",
       "parse": null,
+      "parseError": "parse \"https://[1:2:3:4:5:6:7:1.2.3.4]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:1.2.3.4\"): embedded IPv4 address must replace the final 2 fields of the address (at \"1.2.3.4\")",
       "origin": null,
+      "originError": "parse \"https://[1:2:3:4:5:6:7:1.2.3.4]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:1.2.3.4\"): embedded IPv4 address must replace the final 2 fields of the address (at \"1.2.3.4\")",
       "single": false,
+      "singleError": "parse \"https://[1:2:3:4:5:6:7:1.2.3.4]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:1.2.3.4\"): embedded IPv4 address must replace the final 2 fields of the address (at \"1.2.3.4\")",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[1:2:3:4:5:6:7:1.2.3.4]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:1.2.3.4\"): embedded IPv4 address must replace the final 2 fields of the address (at \"1.2.3.4\")",
+      "twice": false,
+      "twiceError": "parse \"https://[1:2:3:4:5:6:7:1.2.3.4]\": invalid host: ParseAddr(\"1:2:3:4:5:6:7:1.2.3.4\"): embedded IPv4 address must replace the final 2 fields of the address (at \"1.2.3.4\")"
     },
     {
       "url": "68747470733a2f2f5b3a3a30312e322e332e345d",
       "parse": null,
+      "parseError": "parse \"https://[::01.2.3.4]\": invalid host: ParseAddr(\"::01.2.3.4\"): IPv4 field has octet with leading zero",
       "origin": null,
+      "originError": "parse \"https://[::01.2.3.4]\": invalid host: ParseAddr(\"::01.2.3.4\"): IPv4 field has octet with leading zero",
       "single": false,
+      "singleError": "parse \"https://[::01.2.3.4]\": invalid host: ParseAddr(\"::01.2.3.4\"): IPv4 field has octet with leading zero",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[::01.2.3.4]\": invalid host: ParseAddr(\"::01.2.3.4\"): IPv4 field has octet with leading zero",
+      "twice": false,
+      "twiceError": "parse \"https://[::01.2.3.4]\": invalid host: ParseAddr(\"::01.2.3.4\"): IPv4 field has octet with leading zero"
     },
     {
       "url": "68747470733a2f2f5b313a323a333a343a353a363a373a3a5d",
@@ -6995,23 +7204,34 @@
       "origin": "wss://[1:2:3:4:5:6:7::]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[1:2:3:4:5:6:7::]\""
     },
     {
       "url": "68747470733a2f2f5b3a315d",
       "parse": null,
+      "parseError": "parse \"https://[:1]\": invalid host: ParseAddr(\":1\"): each colon-separated field must have at least one digit (at \":1\")",
       "origin": null,
+      "originError": "parse \"https://[:1]\": invalid host: ParseAddr(\":1\"): each colon-separated field must have at least one digit (at \":1\")",
       "single": false,
+      "singleError": "parse \"https://[:1]\": invalid host: ParseAddr(\":1\"): each colon-separated field must have at least one digit (at \":1\")",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[:1]\": invalid host: ParseAddr(\":1\"): each colon-separated field must have at least one digit (at \":1\")",
+      "twice": false,
+      "twiceError": "parse \"https://[:1]\": invalid host: ParseAddr(\":1\"): each colon-separated field must have at least one digit (at \":1\")"
     },
     {
       "url": "68747470733a2f2f5b666538303a3a31253235656e2563332561395d",
       "parse": null,
+      "parseError": "parse \"https://[fe80::1%25en%c3%a9]\": invalid URL escape \"%c3\"",
       "origin": null,
+      "originError": "parse \"https://[fe80::1%25en%c3%a9]\": invalid URL escape \"%c3\"",
       "single": false,
+      "singleError": "parse \"https://[fe80::1%25en%c3%a9]\": invalid URL escape \"%c3\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[fe80::1%25en%c3%a9]\": invalid URL escape \"%c3\"",
+      "twice": false,
+      "twiceError": "parse \"https://[fe80::1%25en%c3%a9]\": invalid URL escape \"%c3\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a31253235c3a95d",
@@ -7031,7 +7251,8 @@
       "origin": "wss://[fe80::1%é]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fe80::1%25é]\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a3125323561253343625d",
@@ -7051,15 +7272,21 @@
       "origin": "wss://[fe80::1%a\u003cb]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fe80::1%25a%3Cb]\""
     },
     {
       "url": "68747470733a2f2f5b2533313a3a315d",
       "parse": null,
+      "parseError": "parse \"https://[%31::1]\": invalid URL escape \"%31\"",
       "origin": null,
+      "originError": "parse \"https://[%31::1]\": invalid URL escape \"%31\"",
       "single": false,
+      "singleError": "parse \"https://[%31::1]\": invalid URL escape \"%31\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://[%31::1]\": invalid URL escape \"%31\"",
+      "twice": false,
+      "twiceError": "parse \"https://[%31::1]\": invalid URL escape \"%31\""
     },
     {
       "url": "68747470733a2f2f757365724072656c61792e6578616d706c65",
@@ -7083,7 +7310,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://user@relay.example\""
     },
     {
       "url": "68747470733a2f2f753a704072656c61792e6578616d706c65",
@@ -7107,7 +7335,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://u:p@relay.example\""
     },
     {
       "url": "68747470733a2f2f753a703a714072656c61792e6578616d706c65",
@@ -7131,7 +7360,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://u:p:q@relay.example\""
     },
     {
       "url": "68747470733a2f2f75404072656c61792e6578616d706c65",
@@ -7155,7 +7385,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://u@@relay.example\""
     },
     {
       "url": "68747470733a2f2f6140624072656c61792e6578616d706c65",
@@ -7179,7 +7410,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a@b@relay.example\""
     },
     {
       "url": "68747470733a2f2f75253430784072656c61792e6578616d706c65",
@@ -7203,39 +7435,60 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://u%40x@relay.example\""
     },
     {
       "url": "68747470733a2f2f75257a7a4072656c61792e6578616d706c65",
       "parse": null,
+      "parseError": "parse \"https://u%zz@relay.example\": invalid URL escape \"%zz\"",
       "origin": null,
+      "originError": "parse \"https://u%zz@relay.example\": invalid URL escape \"%zz\"",
       "single": false,
+      "singleError": "parse \"https://u%zz@relay.example\": invalid URL escape \"%zz\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://u%zz@relay.example\": invalid URL escape \"%zz\"",
+      "twice": false,
+      "twiceError": "parse \"https://u%zz@relay.example\": invalid URL escape \"%zz\""
     },
     {
       "url": "68747470733a2f2f7525324072656c61792e6578616d706c65",
       "parse": null,
+      "parseError": "parse \"https://u%2@relay.example\": invalid URL escape \"%2\"",
       "origin": null,
+      "originError": "parse \"https://u%2@relay.example\": invalid URL escape \"%2\"",
       "single": false,
+      "singleError": "parse \"https://u%2@relay.example\": invalid URL escape \"%2\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://u%2@relay.example\": invalid URL escape \"%2\"",
+      "twice": false,
+      "twiceError": "parse \"https://u%2@relay.example\": invalid URL escape \"%2\""
     },
     {
       "url": "68747470733a2f2f7520704072656c61792e6578616d706c65",
       "parse": null,
+      "parseError": "parse \"https://u p@relay.example\": net/url: invalid userinfo",
       "origin": null,
+      "originError": "parse \"https://u p@relay.example\": net/url: invalid userinfo",
       "single": false,
+      "singleError": "parse \"https://u p@relay.example\": net/url: invalid userinfo",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://u p@relay.example\": net/url: invalid userinfo",
+      "twice": false,
+      "twiceError": "parse \"https://u p@relay.example\": net/url: invalid userinfo"
     },
     {
       "url": "68747470733a2f2fc3bc4072656c61792e6578616d706c65",
       "parse": null,
+      "parseError": "parse \"https://ü@relay.example\": net/url: invalid userinfo",
       "origin": null,
+      "originError": "parse \"https://ü@relay.example\": net/url: invalid userinfo",
       "single": false,
+      "singleError": "parse \"https://ü@relay.example\": net/url: invalid userinfo",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://ü@relay.example\": net/url: invalid userinfo",
+      "twice": false,
+      "twiceError": "parse \"https://ü@relay.example\": net/url: invalid userinfo"
     },
     {
       "url": "68747470733a2f2f752f784072656c61792e6578616d706c65",
@@ -7255,7 +7508,8 @@
       "origin": "wss://u",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://u/x@relay.example\""
     },
     {
       "url": "68747470733a2f2f4072656c61792e6578616d706c65",
@@ -7279,7 +7533,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://@relay.example\""
     },
     {
       "url": "68747470733a2f2f3a4072656c61792e6578616d706c65",
@@ -7303,15 +7558,21 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://:@relay.example\""
     },
     {
       "url": "68747470733a2f2f612534312e6578616d706c65",
       "parse": null,
+      "parseError": "parse \"https://a%41.example\": invalid URL escape \"%41\"",
       "origin": null,
+      "originError": "parse \"https://a%41.example\": invalid URL escape \"%41\"",
       "single": false,
+      "singleError": "parse \"https://a%41.example\": invalid URL escape \"%41\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a%41.example\": invalid URL escape \"%41\"",
+      "twice": false,
+      "twiceError": "parse \"https://a%41.example\": invalid URL escape \"%41\""
     },
     {
       "url": "68747470733a2f2f6125323562",
@@ -7331,7 +7592,8 @@
       "origin": "wss://a%b",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a%25b\""
     },
     {
       "url": "68747470733a2f2f61256333256139",
@@ -7351,7 +7613,8 @@
       "origin": "wss://aé",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a%c3%a9\""
     },
     {
       "url": "68747470733a2f2f61256666",
@@ -7371,7 +7634,8 @@
       "origin": "wss://a�",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a%ff\""
     },
     {
       "url": "68747470733a2f2f2545322538342541412e6578616d706c65",
@@ -7391,31 +7655,47 @@
       "origin": "wss://k.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://%E2%84%AA.example\""
     },
     {
       "url": "68747470733a2f2f612532",
       "parse": null,
+      "parseError": "parse \"https://a%2\": invalid URL escape \"%2\"",
       "origin": null,
+      "originError": "parse \"https://a%2\": invalid URL escape \"%2\"",
       "single": false,
+      "singleError": "parse \"https://a%2\": invalid URL escape \"%2\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a%2\": invalid URL escape \"%2\"",
+      "twice": false,
+      "twiceError": "parse \"https://a%2\": invalid URL escape \"%2\""
     },
     {
       "url": "68747470733a2f2f6125",
       "parse": null,
+      "parseError": "parse \"https://a%\": invalid URL escape \"%\"",
       "origin": null,
+      "originError": "parse \"https://a%\": invalid URL escape \"%\"",
       "single": false,
+      "singleError": "parse \"https://a%\": invalid URL escape \"%\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a%\": invalid URL escape \"%\"",
+      "twice": false,
+      "twiceError": "parse \"https://a%\": invalid URL escape \"%\""
     },
     {
       "url": "68747470733a2f2f612062",
       "parse": null,
+      "parseError": "parse \"https://a b\": invalid character \" \" in host name",
       "origin": null,
+      "originError": "parse \"https://a b\": invalid character \" \" in host name",
       "single": false,
+      "singleError": "parse \"https://a b\": invalid character \" \" in host name",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a b\": invalid character \" \" in host name",
+      "twice": false,
+      "twiceError": "parse \"https://a b\": invalid character \" \" in host name"
     },
     {
       "url": "68747470733a2f2f613c623e",
@@ -7435,7 +7715,8 @@
       "origin": "wss://a\u003cb\u003e",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a\u003cb\u003e\""
     },
     {
       "url": "68747470733a2f2f612262",
@@ -7455,47 +7736,73 @@
       "origin": "wss://a\"b",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a\\\"b\""
     },
     {
       "url": "68747470733a2f2f617b627d",
       "parse": null,
+      "parseError": "parse \"https://a{b}\": invalid character \"{\" in host name",
       "origin": null,
+      "originError": "parse \"https://a{b}\": invalid character \"{\" in host name",
       "single": false,
+      "singleError": "parse \"https://a{b}\": invalid character \"{\" in host name",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a{b}\": invalid character \"{\" in host name",
+      "twice": false,
+      "twiceError": "parse \"https://a{b}\": invalid character \"{\" in host name"
     },
     {
       "url": "68747470733a2f2f617c62",
       "parse": null,
+      "parseError": "parse \"https://a|b\": invalid character \"|\" in host name",
       "origin": null,
+      "originError": "parse \"https://a|b\": invalid character \"|\" in host name",
       "single": false,
+      "singleError": "parse \"https://a|b\": invalid character \"|\" in host name",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a|b\": invalid character \"|\" in host name",
+      "twice": false,
+      "twiceError": "parse \"https://a|b\": invalid character \"|\" in host name"
     },
     {
       "url": "68747470733a2f2f615e62",
       "parse": null,
+      "parseError": "parse \"https://a^b\": invalid character \"^\" in host name",
       "origin": null,
+      "originError": "parse \"https://a^b\": invalid character \"^\" in host name",
       "single": false,
+      "singleError": "parse \"https://a^b\": invalid character \"^\" in host name",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a^b\": invalid character \"^\" in host name",
+      "twice": false,
+      "twiceError": "parse \"https://a^b\": invalid character \"^\" in host name"
     },
     {
       "url": "68747470733a2f2f616062",
       "parse": null,
+      "parseError": "parse \"https://a`b\": invalid character \"`\" in host name",
       "origin": null,
+      "originError": "parse \"https://a`b\": invalid character \"`\" in host name",
       "single": false,
+      "singleError": "parse \"https://a`b\": invalid character \"`\" in host name",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a`b\": invalid character \"`\" in host name",
+      "twice": false,
+      "twiceError": "parse \"https://a`b\": invalid character \"`\" in host name"
     },
     {
       "url": "68747470733a2f2f615c62",
       "parse": null,
+      "parseError": "parse \"https://a\\\\b\": invalid character \"\\\\\" in host name",
       "origin": null,
+      "originError": "parse \"https://a\\\\b\": invalid character \"\\\\\" in host name",
       "single": false,
+      "singleError": "parse \"https://a\\\\b\": invalid character \"\\\\\" in host name",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a\\\\b\": invalid character \"\\\\\" in host name",
+      "twice": false,
+      "twiceError": "parse \"https://a\\\\b\": invalid character \"\\\\\" in host name"
     },
     {
       "url": "68747470733a2f2f612124262728292a2b2c3b3d62",
@@ -7515,7 +7822,8 @@
       "origin": "wss://a!$\u0026'()*+,;=b",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a!$\u0026'()*+,;=b\""
     },
     {
       "url": "68747470733a2f2f617e625f632d642e65",
@@ -7535,7 +7843,8 @@
       "origin": "wss://a~b_c-d.e",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://a~b_c-d.e\""
     },
     {
       "url": "68747470733a2f2fff2e6578616d706c65",
@@ -7555,7 +7864,8 @@
       "origin": "wss://�.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://\\xff.example\""
     },
     {
       "url": "68747470733a2f2fc32e6578616d706c65",
@@ -7575,7 +7885,8 @@
       "origin": "wss://�.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://\\xc3.example\""
     },
     {
       "url": "68747470733a2f2feda0802e6578616d706c65",
@@ -7595,7 +7906,8 @@
       "origin": "wss://���.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://\\xed\\xa0\\x80.example\""
     },
     {
       "url": "68747470733a2f2fc4b02e6578616d706c65",
@@ -7615,7 +7927,8 @@
       "origin": "wss://i.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://İ.example\""
     },
     {
       "url": "68747470733a2f2fe284aa2e6578616d706c65",
@@ -7635,7 +7948,8 @@
       "origin": "wss://k.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://K.example\""
     },
     {
       "url": "68747470733a2f2fc3852e6578616d706c65",
@@ -7655,7 +7969,8 @@
       "origin": "wss://å.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://Å.example\""
     },
     {
       "url": "68747470733a2f2fe1ba9e2e6578616d706c65",
@@ -7675,7 +7990,8 @@
       "origin": "wss://ß.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://ẞ.example\""
     },
     {
       "url": "68747470733a2f2fcea3cea32e6578616d706c65",
@@ -7695,7 +8011,8 @@
       "origin": "wss://σσ.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://ΣΣ.example\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686fc5bf74",
@@ -7715,7 +8032,8 @@
       "origin": "ws://localhoſt",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhoſt\""
     },
     {
       "url": "687474703a2f2f4c4f43414c484fc5bf54",
@@ -7735,7 +8053,8 @@
       "origin": "ws://localhoſt",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://LOCALHOſT\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73742e",
@@ -7754,8 +8073,11 @@
       },
       "origin": "ws://localhost.",
       "single": false,
+      "singleError": "relay \"http://localhost.\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://localhost.\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://localhost.\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a38373837",
@@ -7775,7 +8097,8 @@
       "origin": "ws://localhost:8787",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:8787\""
     },
     {
       "url": "687474703a2f2f6c6f63616ce284aa686f7374",
@@ -7794,8 +8117,11 @@
       },
       "origin": "ws://localkhost",
       "single": false,
+      "singleError": "relay \"http://localKhost\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://localKhost\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://localKhost\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f3132372e302e302e31",
@@ -7815,7 +8141,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1\""
     },
     {
       "url": "687474703a2f2f3132372e31",
@@ -7834,8 +8161,11 @@
       },
       "origin": "ws://127.1",
       "single": false,
+      "singleError": "relay \"http://127.1\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://127.1\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://127.1\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f3132372e302e302e3031",
@@ -7854,8 +8184,11 @@
       },
       "origin": "ws://127.0.0.01",
       "single": false,
+      "singleError": "relay \"http://127.0.0.01\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://127.0.0.01\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://127.0.0.01\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f307837662e302e302e31",
@@ -7874,8 +8207,11 @@
       },
       "origin": "ws://0x7f.0.0.1",
       "single": false,
+      "singleError": "relay \"http://0x7f.0.0.1\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://0x7f.0.0.1\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://0x7f.0.0.1\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f3132372e3235352e3235352e3235353a31",
@@ -7895,7 +8231,8 @@
       "origin": "ws://127.255.255.255:1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.255.255.255:1\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d",
@@ -7915,7 +8252,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]\""
     },
     {
       "url": "687474703a2f2f5b3a3a666666663a3132372e302e302e315d",
@@ -7935,7 +8273,8 @@
       "origin": "ws://[::ffff:127.0.0.1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::ffff:127.0.0.1]\""
     },
     {
       "url": "687474703a2f2f5b3a3a666666663a376630303a315d",
@@ -7955,7 +8294,8 @@
       "origin": "ws://[::ffff:7f00:1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::ffff:7f00:1]\""
     },
     {
       "url": "687474703a2f2f5b303a303a3a315d",
@@ -7975,7 +8315,8 @@
       "origin": "ws://[0:0::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[0:0::1]\""
     },
     {
       "url": "687474703a2f2f5b3a3a325d",
@@ -7994,8 +8335,11 @@
       },
       "origin": "ws://[::2]",
       "single": false,
+      "singleError": "relay \"http://[::2]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://[::2]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://[::2]\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2f5b3a3a666666663a3132372e302e302e315d3a3830",
@@ -8015,7 +8359,8 @@
       "origin": "ws://[::ffff:127.0.0.1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"ws://[::ffff:127.0.0.1]:80\""
     },
     {
       "url": "687474703a2f2f5b3a3a3132372e302e302e315d",
@@ -8034,8 +8379,11 @@
       },
       "origin": "ws://[::127.0.0.1]",
       "single": false,
+      "singleError": "relay \"http://[::127.0.0.1]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://[::127.0.0.1]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://[::127.0.0.1]\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f3132362e302e302e31",
@@ -8054,8 +8402,11 @@
       },
       "origin": "ws://126.0.0.1",
       "single": false,
+      "singleError": "relay \"http://126.0.0.1\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://126.0.0.1\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://126.0.0.1\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f3132382e302e302e31",
@@ -8074,16 +8425,24 @@
       },
       "origin": "ws://128.0.0.1",
       "single": false,
+      "singleError": "relay \"http://128.0.0.1\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://128.0.0.1\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://128.0.0.1\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f6c6f63616c686f7374253265",
       "parse": null,
+      "parseError": "parse \"http://localhost%2e\": invalid URL escape \"%2e\"",
       "origin": null,
+      "originError": "parse \"http://localhost%2e\": invalid URL escape \"%2e\"",
       "single": false,
+      "singleError": "parse \"http://localhost%2e\": invalid URL escape \"%2e\"",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"http://localhost%2e\": invalid URL escape \"%2e\"",
+      "twice": false,
+      "twiceError": "parse \"http://localhost%2e\": invalid URL escape \"%2e\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653a343433",
@@ -8103,7 +8462,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example:443\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653a30343433",
@@ -8123,7 +8483,8 @@
       "origin": "wss://relay.example:0443",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example:0443\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653a",
@@ -8143,7 +8504,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example:\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653a3830",
@@ -8163,7 +8525,8 @@
       "origin": "wss://relay.example:80",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example:80\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a3830",
@@ -8182,8 +8545,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example:80\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:80\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:80\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a3434332f",
@@ -8203,7 +8569,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:443/\""
     },
     {
       "url": "77733a2f2f72656c61792e6578616d706c653a38302f783f79237a",
@@ -8222,8 +8589,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"ws://relay.example:80/x?y#z\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://relay.example:80/x?y#z\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://relay.example:80/x?y#z\": plain http only for loopback hosts"
     },
     {
       "url": "48545450533a2f2f52454c41592e4558414d504c45",
@@ -8243,7 +8613,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://RELAY.EXAMPLE\""
     },
     {
       "url": "5773533a2f2f52656c61792e4578616d706c653a343433",
@@ -8263,7 +8634,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"WsS://Relay.Example:443\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653a3939393939393939393939393939393939393939393939",
@@ -8283,31 +8655,47 @@
       "origin": "wss://relay.example:99999999999999999999999",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example:99999999999999999999999\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653a2d31",
       "parse": null,
+      "parseError": "parse \"https://relay.example:-1\": invalid port \":-1\" after host",
       "origin": null,
+      "originError": "parse \"https://relay.example:-1\": invalid port \":-1\" after host",
       "single": false,
+      "singleError": "parse \"https://relay.example:-1\": invalid port \":-1\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://relay.example:-1\": invalid port \":-1\" after host",
+      "twice": false,
+      "twiceError": "parse \"https://relay.example:-1\": invalid port \":-1\" after host"
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653a2b31",
       "parse": null,
+      "parseError": "parse \"https://relay.example:+1\": invalid port \":+1\" after host",
       "origin": null,
+      "originError": "parse \"https://relay.example:+1\": invalid port \":+1\" after host",
       "single": false,
+      "singleError": "parse \"https://relay.example:+1\": invalid port \":+1\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://relay.example:+1\": invalid port \":+1\" after host",
+      "twice": false,
+      "twiceError": "parse \"https://relay.example:+1\": invalid port \":+1\" after host"
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653a2031",
       "parse": null,
+      "parseError": "parse \"https://relay.example: 1\": invalid port \": 1\" after host",
       "origin": null,
+      "originError": "parse \"https://relay.example: 1\": invalid port \": 1\" after host",
       "single": false,
+      "singleError": "parse \"https://relay.example: 1\": invalid port \": 1\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://relay.example: 1\": invalid port \": 1\" after host",
+      "twice": false,
+      "twiceError": "parse \"https://relay.example: 1\": invalid port \": 1\" after host"
     },
     {
       "url": "68747470733a2f2f616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612e6578",
@@ -8326,8 +8714,11 @@
       },
       "origin": "wss://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ex",
       "single": false,
+      "singleError": "relay URL empty or over 256 bytes",
       "pair": false,
-      "twice": false
+      "pairError": "relay URL empty or over 256 bytes",
+      "twice": false,
+      "twiceError": "relay URL empty or over 256 bytes"
     },
     {
       "url": "68747470733a2f2f62626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262622e6578616d706c65",
@@ -8347,7 +8738,8 @@
       "origin": "wss://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example\""
     },
     {
       "url": "6674703a2f2f72656c61792e6578616d706c65",
@@ -8365,9 +8757,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://relay.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://relay.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://relay.example\": scheme must be https or wss"
     },
     {
       "url": "66696c653a2f2f2f657463",
@@ -8385,9 +8781,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"file\"",
       "single": false,
+      "singleError": "relay \"file:///etc\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"file:///etc\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"file:///etc\": scheme must be https or wss"
     },
     {
       "url": "6d61696c746f3a614062",
@@ -8405,9 +8805,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"mailto\"",
       "single": false,
+      "singleError": "relay \"mailto:a@b\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"mailto:a@b\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"mailto:a@b\": scheme must be https or wss"
     },
     {
       "url": "7773732b783a2f2f72656c61792e6578616d706c65",
@@ -8425,9 +8829,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"wss+x\"",
       "single": false,
+      "singleError": "relay \"wss+x://relay.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"wss+x://relay.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"wss+x://relay.example\": scheme must be https or wss"
     },
     {
       "url": "682d742e742b703a2f2f61",
@@ -8445,17 +8853,26 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"h-t.t+p\"",
       "single": false,
+      "singleError": "relay \"h-t.t+p://a\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"h-t.t+p://a\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"h-t.t+p://a\": scheme must be https or wss"
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c655c406576696c2e6578616d706c65",
       "parse": null,
+      "parseError": "parse \"https://relay.example\\\\@evil.example\": net/url: invalid userinfo",
       "origin": null,
+      "originError": "parse \"https://relay.example\\\\@evil.example\": net/url: invalid userinfo",
       "single": false,
+      "singleError": "parse \"https://relay.example\\\\@evil.example\": net/url: invalid userinfo",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://relay.example\\\\@evil.example\": net/url: invalid userinfo",
+      "twice": false,
+      "twiceError": "parse \"https://relay.example\\\\@evil.example\": net/url: invalid userinfo"
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c6523406576696c",
@@ -8475,7 +8892,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example#@evil\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c653f406576696c",
@@ -8495,7 +8913,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example?@evil\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c652f406576696c",
@@ -8515,7 +8934,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example/@evil\""
     },
     {
       "url": "68747470733a2f2f6576696c2e6578616d706c652532334072656c61792e6578616d706c65",
@@ -8539,7 +8959,203 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://evil.example%23@relay.example\""
+    },
+    {
+      "url": "68747470733a2f2f5b7a7a5d",
+      "parse": null,
+      "parseError": "parse \"https://[zz]\": invalid host: ParseAddr(\"zz\"): unable to parse IP",
+      "origin": null,
+      "originError": "parse \"https://[zz]\": invalid host: ParseAddr(\"zz\"): unable to parse IP",
+      "single": false,
+      "singleError": "parse \"https://[zz]\": invalid host: ParseAddr(\"zz\"): unable to parse IP",
+      "pair": false,
+      "pairError": "parse \"https://[zz]\": invalid host: ParseAddr(\"zz\"): unable to parse IP",
+      "twice": false,
+      "twiceError": "parse \"https://[zz]\": invalid host: ParseAddr(\"zz\"): unable to parse IP"
+    },
+    {
+      "url": "68747470733a2f2f5b253235656e305d",
+      "parse": null,
+      "parseError": "parse \"https://[%25en0]\": invalid host: ParseAddr(\"%en0\"): missing IPv6 address",
+      "origin": null,
+      "originError": "parse \"https://[%25en0]\": invalid host: ParseAddr(\"%en0\"): missing IPv6 address",
+      "single": false,
+      "singleError": "parse \"https://[%25en0]\": invalid host: ParseAddr(\"%en0\"): missing IPv6 address",
+      "pair": false,
+      "pairError": "parse \"https://[%25en0]\": invalid host: ParseAddr(\"%en0\"): missing IPv6 address",
+      "twice": false,
+      "twiceError": "parse \"https://[%25en0]\": invalid host: ParseAddr(\"%en0\"): missing IPv6 address"
+    },
+    {
+      "url": "68747470733a2f2f5b3a3a312e322e332e3235365d",
+      "parse": null,
+      "parseError": "parse \"https://[::1.2.3.256]\": invalid host: ParseAddr(\"::1.2.3.256\"): IPv4 field has value \u003e255",
+      "origin": null,
+      "originError": "parse \"https://[::1.2.3.256]\": invalid host: ParseAddr(\"::1.2.3.256\"): IPv4 field has value \u003e255",
+      "single": false,
+      "singleError": "parse \"https://[::1.2.3.256]\": invalid host: ParseAddr(\"::1.2.3.256\"): IPv4 field has value \u003e255",
+      "pair": false,
+      "pairError": "parse \"https://[::1.2.3.256]\": invalid host: ParseAddr(\"::1.2.3.256\"): IPv4 field has value \u003e255",
+      "twice": false,
+      "twiceError": "parse \"https://[::1.2.3.256]\": invalid host: ParseAddr(\"::1.2.3.256\"): IPv4 field has value \u003e255"
+    },
+    {
+      "url": "68747470733a2f2f5b3a3a312e322e2e335d",
+      "parse": null,
+      "parseError": "parse \"https://[::1.2..3]\": invalid host: ParseAddr(\"::1.2..3\"): IPv4 field must have at least one digit (at \".3\")",
+      "origin": null,
+      "originError": "parse \"https://[::1.2..3]\": invalid host: ParseAddr(\"::1.2..3\"): IPv4 field must have at least one digit (at \".3\")",
+      "single": false,
+      "singleError": "parse \"https://[::1.2..3]\": invalid host: ParseAddr(\"::1.2..3\"): IPv4 field must have at least one digit (at \".3\")",
+      "pair": false,
+      "pairError": "parse \"https://[::1.2..3]\": invalid host: ParseAddr(\"::1.2..3\"): IPv4 field must have at least one digit (at \".3\")",
+      "twice": false,
+      "twiceError": "parse \"https://[::1.2..3]\": invalid host: ParseAddr(\"::1.2..3\"): IPv4 field must have at least one digit (at \".3\")"
+    },
+    {
+      "url": "68747470733a2f2f5b3a3a312e322e332e342e355d",
+      "parse": null,
+      "parseError": "parse \"https://[::1.2.3.4.5]\": invalid host: ParseAddr(\"::1.2.3.4.5\"): IPv4 address too long",
+      "origin": null,
+      "originError": "parse \"https://[::1.2.3.4.5]\": invalid host: ParseAddr(\"::1.2.3.4.5\"): IPv4 address too long",
+      "single": false,
+      "singleError": "parse \"https://[::1.2.3.4.5]\": invalid host: ParseAddr(\"::1.2.3.4.5\"): IPv4 address too long",
+      "pair": false,
+      "pairError": "parse \"https://[::1.2.3.4.5]\": invalid host: ParseAddr(\"::1.2.3.4.5\"): IPv4 address too long",
+      "twice": false,
+      "twiceError": "parse \"https://[::1.2.3.4.5]\": invalid host: ParseAddr(\"::1.2.3.4.5\"): IPv4 address too long"
+    },
+    {
+      "url": "68747470733a2f2f5b3a3a312e322e332e785d",
+      "parse": null,
+      "parseError": "parse \"https://[::1.2.3.x]\": invalid host: ParseAddr(\"::1.2.3.x\"): unexpected character (at \"x\")",
+      "origin": null,
+      "originError": "parse \"https://[::1.2.3.x]\": invalid host: ParseAddr(\"::1.2.3.x\"): unexpected character (at \"x\")",
+      "single": false,
+      "singleError": "parse \"https://[::1.2.3.x]\": invalid host: ParseAddr(\"::1.2.3.x\"): unexpected character (at \"x\")",
+      "pair": false,
+      "pairError": "parse \"https://[::1.2.3.x]\": invalid host: ParseAddr(\"::1.2.3.x\"): unexpected character (at \"x\")",
+      "twice": false,
+      "twiceError": "parse \"https://[::1.2.3.x]\": invalid host: ParseAddr(\"::1.2.3.x\"): unexpected character (at \"x\")"
+    },
+    {
+      "url": "68747470733a2f2f5b3a3a312e322e335d",
+      "parse": null,
+      "parseError": "parse \"https://[::1.2.3]\": invalid host: ParseAddr(\"::1.2.3\"): IPv4 address too short",
+      "origin": null,
+      "originError": "parse \"https://[::1.2.3]\": invalid host: ParseAddr(\"::1.2.3\"): IPv4 address too short",
+      "single": false,
+      "singleError": "parse \"https://[::1.2.3]\": invalid host: ParseAddr(\"::1.2.3\"): IPv4 address too short",
+      "pair": false,
+      "pairError": "parse \"https://[::1.2.3]\": invalid host: ParseAddr(\"::1.2.3\"): IPv4 address too short",
+      "twice": false,
+      "twiceError": "parse \"https://[::1.2.3]\": invalid host: ParseAddr(\"::1.2.3\"): IPv4 address too short"
+    },
+    {
+      "url": "68747470733a2f2f5b313a3a333a343a353a363a373a383a312e322e332e345d",
+      "parse": null,
+      "parseError": "parse \"https://[1::3:4:5:6:7:8:1.2.3.4]\": invalid host: ParseAddr(\"1::3:4:5:6:7:8:1.2.3.4\"): too many hex fields to fit an embedded IPv4 at the end of the address (at \"1.2.3.4\")",
+      "origin": null,
+      "originError": "parse \"https://[1::3:4:5:6:7:8:1.2.3.4]\": invalid host: ParseAddr(\"1::3:4:5:6:7:8:1.2.3.4\"): too many hex fields to fit an embedded IPv4 at the end of the address (at \"1.2.3.4\")",
+      "single": false,
+      "singleError": "parse \"https://[1::3:4:5:6:7:8:1.2.3.4]\": invalid host: ParseAddr(\"1::3:4:5:6:7:8:1.2.3.4\"): too many hex fields to fit an embedded IPv4 at the end of the address (at \"1.2.3.4\")",
+      "pair": false,
+      "pairError": "parse \"https://[1::3:4:5:6:7:8:1.2.3.4]\": invalid host: ParseAddr(\"1::3:4:5:6:7:8:1.2.3.4\"): too many hex fields to fit an embedded IPv4 at the end of the address (at \"1.2.3.4\")",
+      "twice": false,
+      "twiceError": "parse \"https://[1::3:4:5:6:7:8:1.2.3.4]\": invalid host: ParseAddr(\"1::3:4:5:6:7:8:1.2.3.4\"): too many hex fields to fit an embedded IPv4 at the end of the address (at \"1.2.3.4\")"
+    },
+    {
+      "url": "68747470733a2f2f5b313a32783a3a5d",
+      "parse": null,
+      "parseError": "parse \"https://[1:2x::]\": invalid host: ParseAddr(\"1:2x::\"): unexpected character, want colon (at \"x::\")",
+      "origin": null,
+      "originError": "parse \"https://[1:2x::]\": invalid host: ParseAddr(\"1:2x::\"): unexpected character, want colon (at \"x::\")",
+      "single": false,
+      "singleError": "parse \"https://[1:2x::]\": invalid host: ParseAddr(\"1:2x::\"): unexpected character, want colon (at \"x::\")",
+      "pair": false,
+      "pairError": "parse \"https://[1:2x::]\": invalid host: ParseAddr(\"1:2x::\"): unexpected character, want colon (at \"x::\")",
+      "twice": false,
+      "twiceError": "parse \"https://[1:2x::]\": invalid host: ParseAddr(\"1:2x::\"): unexpected character, want colon (at \"x::\")"
+    },
+    {
+      "url": "68747470733a2f2f5b313a5d",
+      "parse": null,
+      "parseError": "parse \"https://[1:]\": invalid host: ParseAddr(\"1:\"): colon must be followed by more characters (at \":\")",
+      "origin": null,
+      "originError": "parse \"https://[1:]\": invalid host: ParseAddr(\"1:\"): colon must be followed by more characters (at \":\")",
+      "single": false,
+      "singleError": "parse \"https://[1:]\": invalid host: ParseAddr(\"1:\"): colon must be followed by more characters (at \":\")",
+      "pair": false,
+      "pairError": "parse \"https://[1:]\": invalid host: ParseAddr(\"1:\"): colon must be followed by more characters (at \":\")",
+      "twice": false,
+      "twiceError": "parse \"https://[1:]\": invalid host: ParseAddr(\"1:\"): colon must be followed by more characters (at \":\")"
+    },
+    {
+      "url": "68747470733a2f2f5b313a323a335d",
+      "parse": null,
+      "parseError": "parse \"https://[1:2:3]\": invalid host: ParseAddr(\"1:2:3\"): address string too short",
+      "origin": null,
+      "originError": "parse \"https://[1:2:3]\": invalid host: ParseAddr(\"1:2:3\"): address string too short",
+      "single": false,
+      "singleError": "parse \"https://[1:2:3]\": invalid host: ParseAddr(\"1:2:3\"): address string too short",
+      "pair": false,
+      "pairError": "parse \"https://[1:2:3]\": invalid host: ParseAddr(\"1:2:3\"): address string too short",
+      "twice": false,
+      "twiceError": "parse \"https://[1:2:3]\": invalid host: ParseAddr(\"1:2:3\"): address string too short"
+    },
+    {
+      "url": "68747470733a2f2f5b313a323a333a343a3a353a363a373a385d",
+      "parse": null,
+      "parseError": "parse \"https://[1:2:3:4::5:6:7:8]\": invalid host: ParseAddr(\"1:2:3:4::5:6:7:8\"): the :: must expand to at least one field of zeros",
+      "origin": null,
+      "originError": "parse \"https://[1:2:3:4::5:6:7:8]\": invalid host: ParseAddr(\"1:2:3:4::5:6:7:8\"): the :: must expand to at least one field of zeros",
+      "single": false,
+      "singleError": "parse \"https://[1:2:3:4::5:6:7:8]\": invalid host: ParseAddr(\"1:2:3:4::5:6:7:8\"): the :: must expand to at least one field of zeros",
+      "pair": false,
+      "pairError": "parse \"https://[1:2:3:4::5:6:7:8]\": invalid host: ParseAddr(\"1:2:3:4::5:6:7:8\"): the :: must expand to at least one field of zeros",
+      "twice": false,
+      "twiceError": "parse \"https://[1:2:3:4::5:6:7:8]\": invalid host: ParseAddr(\"1:2:3:4::5:6:7:8\"): the :: must expand to at least one field of zeros"
+    },
+    {
+      "url": "68747470733a2f2f612f25e282ac",
+      "parse": null,
+      "parseError": "parse \"https://a/%€\": invalid URL escape \"%\\xe2\\x82\"",
+      "origin": null,
+      "originError": "parse \"https://a/%€\": invalid URL escape \"%\\xe2\\x82\"",
+      "single": false,
+      "singleError": "parse \"https://a/%€\": invalid URL escape \"%\\xe2\\x82\"",
+      "pair": false,
+      "pairError": "parse \"https://a/%€\": invalid URL escape \"%\\xe2\\x82\"",
+      "twice": false,
+      "twiceError": "parse \"https://a/%€\": invalid URL escape \"%\\xe2\\x82\""
+    },
+    {
+      "url": "68747470733a2f2f612f25e282",
+      "parse": null,
+      "parseError": "parse \"https://a/%\\xe2\\x82\": invalid URL escape \"%\\xe2\\x82\"",
+      "origin": null,
+      "originError": "parse \"https://a/%\\xe2\\x82\": invalid URL escape \"%\\xe2\\x82\"",
+      "single": false,
+      "singleError": "parse \"https://a/%\\xe2\\x82\": invalid URL escape \"%\\xe2\\x82\"",
+      "pair": false,
+      "pairError": "parse \"https://a/%\\xe2\\x82\": invalid URL escape \"%\\xe2\\x82\"",
+      "twice": false,
+      "twiceError": "parse \"https://a/%\\xe2\\x82\": invalid URL escape \"%\\xe2\\x82\""
+    },
+    {
+      "url": "68747470733a2f2f61232565322538",
+      "parse": null,
+      "parseError": "parse \"https://a#%e2%8\": invalid URL escape \"%8\"",
+      "origin": null,
+      "originError": "parse \"https://a#%e2%8\": invalid URL escape \"%8\"",
+      "single": false,
+      "singleError": "parse \"https://a#%e2%8\": invalid URL escape \"%8\"",
+      "pair": false,
+      "pairError": "parse \"https://a#%e2%8\": invalid URL escape \"%8\"",
+      "twice": false,
+      "twiceError": "parse \"https://a#%e2%8\": invalid URL escape \"%8\""
     },
     {
       "url": "68747470733a2f2f72656c61792e6578616d706c65",
@@ -8559,7 +9175,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://relay.example\""
     },
     {
       "url": "68747470733a2f2f52656c61792e4558414d504c45",
@@ -8579,7 +9196,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://Relay.EXAMPLE\""
     },
     {
       "url": "68747470733a2f2f3132372e302e302e31",
@@ -8599,7 +9217,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://127.0.0.1\""
     },
     {
       "url": "68747470733a2f2f6c6f63616c686f7374",
@@ -8619,7 +9238,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://localhost\""
     },
     {
       "url": "68747470733a2f2f4c6f63616c486f7374",
@@ -8639,7 +9259,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://LocalHost\""
     },
     {
       "url": "68747470733a2f2f5b3a3a315d",
@@ -8659,7 +9280,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[::1]\""
     },
     {
       "url": "68747470733a2f2f5b666437613a313135633a613165303a3a315d",
@@ -8679,7 +9301,8 @@
       "origin": "wss://[fd7a:115c:a1e0::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fd7a:115c:a1e0::1]\""
     },
     {
       "url": "68747470733a2f2f31302e302e302e35",
@@ -8699,7 +9322,8 @@
       "origin": "wss://10.0.0.5",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://10.0.0.5\""
     },
     {
       "url": "68747470733a2f2f5b666538303a3a31253235656e305d",
@@ -8719,15 +9343,21 @@
       "origin": "wss://[fe80::1%en0]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[fe80::1%25en0]\""
     },
     {
       "url": "68747470733a2f2f613a62",
       "parse": null,
+      "parseError": "parse \"https://a:b\": invalid port \":b\" after host",
       "origin": null,
+      "originError": "parse \"https://a:b\": invalid port \":b\" after host",
       "single": false,
+      "singleError": "parse \"https://a:b\": invalid port \":b\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"https://a:b\": invalid port \":b\" after host",
+      "twice": false,
+      "twiceError": "parse \"https://a:b\": invalid port \":b\" after host"
     },
     {
       "url": "68747470733a2f2f2563332561392e6578616d706c65",
@@ -8747,7 +9377,8 @@
       "origin": "wss://é.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://%c3%a9.example\""
     },
     {
       "url": "68747470733a2f2fc3a92e6578616d706c65",
@@ -8767,7 +9398,8 @@
       "origin": "wss://é.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://é.example\""
     },
     {
       "url": "68747470733a2f2f5b3a3a666666663a31302e302e302e315d",
@@ -8787,7 +9419,8 @@
       "origin": "wss://[::ffff:10.0.0.1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"https://[::ffff:10.0.0.1]\""
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c65",
@@ -8807,7 +9440,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example\""
     },
     {
       "url": "7773733a2f2f52656c61792e4558414d504c45",
@@ -8827,7 +9461,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://Relay.EXAMPLE\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e31",
@@ -8847,7 +9482,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f7374",
@@ -8867,7 +9503,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost\""
     },
     {
       "url": "7773733a2f2f4c6f63616c486f7374",
@@ -8887,7 +9524,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://LocalHost\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d",
@@ -8907,7 +9545,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]\""
     },
     {
       "url": "7773733a2f2f5b666437613a313135633a613165303a3a315d",
@@ -8927,7 +9566,8 @@
       "origin": "wss://[fd7a:115c:a1e0::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[fd7a:115c:a1e0::1]\""
     },
     {
       "url": "7773733a2f2f31302e302e302e35",
@@ -8947,7 +9587,8 @@
       "origin": "wss://10.0.0.5",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://10.0.0.5\""
     },
     {
       "url": "7773733a2f2f5b666538303a3a31253235656e305d",
@@ -8967,15 +9608,21 @@
       "origin": "wss://[fe80::1%en0]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[fe80::1%25en0]\""
     },
     {
       "url": "7773733a2f2f613a62",
       "parse": null,
+      "parseError": "parse \"wss://a:b\": invalid port \":b\" after host",
       "origin": null,
+      "originError": "parse \"wss://a:b\": invalid port \":b\" after host",
       "single": false,
+      "singleError": "parse \"wss://a:b\": invalid port \":b\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"wss://a:b\": invalid port \":b\" after host",
+      "twice": false,
+      "twiceError": "parse \"wss://a:b\": invalid port \":b\" after host"
     },
     {
       "url": "7773733a2f2f2563332561392e6578616d706c65",
@@ -8995,7 +9642,8 @@
       "origin": "wss://é.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://%c3%a9.example\""
     },
     {
       "url": "7773733a2f2fc3a92e6578616d706c65",
@@ -9015,7 +9663,8 @@
       "origin": "wss://é.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://é.example\""
     },
     {
       "url": "7773733a2f2f5b3a3a666666663a31302e302e302e315d",
@@ -9035,7 +9684,8 @@
       "origin": "wss://[::ffff:10.0.0.1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::ffff:10.0.0.1]\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c65",
@@ -9054,8 +9704,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f52656c61792e4558414d504c45",
@@ -9074,8 +9727,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://Relay.EXAMPLE\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://Relay.EXAMPLE\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://Relay.EXAMPLE\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f3132372e302e302e31",
@@ -9095,7 +9751,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f7374",
@@ -9115,7 +9772,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost\""
     },
     {
       "url": "687474703a2f2f4c6f63616c486f7374",
@@ -9135,7 +9793,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://LocalHost\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d",
@@ -9155,7 +9814,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]\""
     },
     {
       "url": "687474703a2f2f5b666437613a313135633a613165303a3a315d",
@@ -9174,8 +9834,11 @@
       },
       "origin": "ws://[fd7a:115c:a1e0::1]",
       "single": false,
+      "singleError": "relay \"http://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f31302e302e302e35",
@@ -9194,8 +9857,11 @@
       },
       "origin": "ws://10.0.0.5",
       "single": false,
+      "singleError": "relay \"http://10.0.0.5\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://10.0.0.5\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://10.0.0.5\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f5b666538303a3a31253235656e305d",
@@ -9214,16 +9880,24 @@
       },
       "origin": "ws://[fe80::1%en0]",
       "single": false,
+      "singleError": "relay \"http://[fe80::1%25en0]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://[fe80::1%25en0]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://[fe80::1%25en0]\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f613a62",
       "parse": null,
+      "parseError": "parse \"http://a:b\": invalid port \":b\" after host",
       "origin": null,
+      "originError": "parse \"http://a:b\": invalid port \":b\" after host",
       "single": false,
+      "singleError": "parse \"http://a:b\": invalid port \":b\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"http://a:b\": invalid port \":b\" after host",
+      "twice": false,
+      "twiceError": "parse \"http://a:b\": invalid port \":b\" after host"
     },
     {
       "url": "687474703a2f2f2563332561392e6578616d706c65",
@@ -9242,8 +9916,11 @@
       },
       "origin": "ws://é.example",
       "single": false,
+      "singleError": "relay \"http://%c3%a9.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://%c3%a9.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://%c3%a9.example\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2fc3a92e6578616d706c65",
@@ -9262,8 +9939,11 @@
       },
       "origin": "ws://é.example",
       "single": false,
+      "singleError": "relay \"http://é.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://é.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://é.example\": plain http only for loopback hosts"
     },
     {
       "url": "687474703a2f2f5b3a3a666666663a31302e302e302e315d",
@@ -9282,8 +9962,11 @@
       },
       "origin": "ws://[::ffff:10.0.0.1]",
       "single": false,
+      "singleError": "relay \"http://[::ffff:10.0.0.1]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://[::ffff:10.0.0.1]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://[::ffff:10.0.0.1]\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2f72656c61792e6578616d706c65",
@@ -9302,8 +9985,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"ws://relay.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://relay.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://relay.example\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2f52656c61792e4558414d504c45",
@@ -9322,8 +10008,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"ws://Relay.EXAMPLE\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://Relay.EXAMPLE\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://Relay.EXAMPLE\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2f3132372e302e302e31",
@@ -9343,7 +10032,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"ws://127.0.0.1\""
     },
     {
       "url": "77733a2f2f6c6f63616c686f7374",
@@ -9363,7 +10053,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"ws://localhost\""
     },
     {
       "url": "77733a2f2f4c6f63616c486f7374",
@@ -9383,7 +10074,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"ws://LocalHost\""
     },
     {
       "url": "77733a2f2f5b3a3a315d",
@@ -9403,7 +10095,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"ws://[::1]\""
     },
     {
       "url": "77733a2f2f5b666437613a313135633a613165303a3a315d",
@@ -9422,8 +10115,11 @@
       },
       "origin": "ws://[fd7a:115c:a1e0::1]",
       "single": false,
+      "singleError": "relay \"ws://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2f31302e302e302e35",
@@ -9442,8 +10138,11 @@
       },
       "origin": "ws://10.0.0.5",
       "single": false,
+      "singleError": "relay \"ws://10.0.0.5\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://10.0.0.5\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://10.0.0.5\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2f5b666538303a3a31253235656e305d",
@@ -9462,16 +10161,24 @@
       },
       "origin": "ws://[fe80::1%en0]",
       "single": false,
+      "singleError": "relay \"ws://[fe80::1%25en0]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://[fe80::1%25en0]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://[fe80::1%25en0]\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2f613a62",
       "parse": null,
+      "parseError": "parse \"ws://a:b\": invalid port \":b\" after host",
       "origin": null,
+      "originError": "parse \"ws://a:b\": invalid port \":b\" after host",
       "single": false,
+      "singleError": "parse \"ws://a:b\": invalid port \":b\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"ws://a:b\": invalid port \":b\" after host",
+      "twice": false,
+      "twiceError": "parse \"ws://a:b\": invalid port \":b\" after host"
     },
     {
       "url": "77733a2f2f2563332561392e6578616d706c65",
@@ -9490,8 +10197,11 @@
       },
       "origin": "ws://é.example",
       "single": false,
+      "singleError": "relay \"ws://%c3%a9.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://%c3%a9.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://%c3%a9.example\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2fc3a92e6578616d706c65",
@@ -9510,8 +10220,11 @@
       },
       "origin": "ws://é.example",
       "single": false,
+      "singleError": "relay \"ws://é.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://é.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://é.example\": plain http only for loopback hosts"
     },
     {
       "url": "77733a2f2f5b3a3a666666663a31302e302e302e315d",
@@ -9530,8 +10243,11 @@
       },
       "origin": "ws://[::ffff:10.0.0.1]",
       "single": false,
+      "singleError": "relay \"ws://[::ffff:10.0.0.1]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ws://[::ffff:10.0.0.1]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"ws://[::ffff:10.0.0.1]\": plain http only for loopback hosts"
     },
     {
       "url": "48545450533a2f2f72656c61792e6578616d706c65",
@@ -9551,7 +10267,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://relay.example\""
     },
     {
       "url": "48545450533a2f2f52656c61792e4558414d504c45",
@@ -9571,7 +10288,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://Relay.EXAMPLE\""
     },
     {
       "url": "48545450533a2f2f3132372e302e302e31",
@@ -9591,7 +10309,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://127.0.0.1\""
     },
     {
       "url": "48545450533a2f2f6c6f63616c686f7374",
@@ -9611,7 +10330,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://localhost\""
     },
     {
       "url": "48545450533a2f2f4c6f63616c486f7374",
@@ -9631,7 +10351,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://LocalHost\""
     },
     {
       "url": "48545450533a2f2f5b3a3a315d",
@@ -9651,7 +10372,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://[::1]\""
     },
     {
       "url": "48545450533a2f2f5b666437613a313135633a613165303a3a315d",
@@ -9671,7 +10393,8 @@
       "origin": "wss://[fd7a:115c:a1e0::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://[fd7a:115c:a1e0::1]\""
     },
     {
       "url": "48545450533a2f2f31302e302e302e35",
@@ -9691,7 +10414,8 @@
       "origin": "wss://10.0.0.5",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://10.0.0.5\""
     },
     {
       "url": "48545450533a2f2f5b666538303a3a31253235656e305d",
@@ -9711,15 +10435,21 @@
       "origin": "wss://[fe80::1%en0]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://[fe80::1%25en0]\""
     },
     {
       "url": "48545450533a2f2f613a62",
       "parse": null,
+      "parseError": "parse \"HTTPS://a:b\": invalid port \":b\" after host",
       "origin": null,
+      "originError": "parse \"HTTPS://a:b\": invalid port \":b\" after host",
       "single": false,
+      "singleError": "parse \"HTTPS://a:b\": invalid port \":b\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"HTTPS://a:b\": invalid port \":b\" after host",
+      "twice": false,
+      "twiceError": "parse \"HTTPS://a:b\": invalid port \":b\" after host"
     },
     {
       "url": "48545450533a2f2f2563332561392e6578616d706c65",
@@ -9739,7 +10469,8 @@
       "origin": "wss://é.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://%c3%a9.example\""
     },
     {
       "url": "48545450533a2f2fc3a92e6578616d706c65",
@@ -9759,7 +10490,8 @@
       "origin": "wss://é.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://é.example\""
     },
     {
       "url": "48545450533a2f2f5b3a3a666666663a31302e302e302e315d",
@@ -9779,7 +10511,8 @@
       "origin": "wss://[::ffff:10.0.0.1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"HTTPS://[::ffff:10.0.0.1]\""
     },
     {
       "url": "57733a2f2f72656c61792e6578616d706c65",
@@ -9798,8 +10531,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"Ws://relay.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"Ws://relay.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"Ws://relay.example\": plain http only for loopback hosts"
     },
     {
       "url": "57733a2f2f52656c61792e4558414d504c45",
@@ -9818,8 +10554,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"Ws://Relay.EXAMPLE\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"Ws://Relay.EXAMPLE\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"Ws://Relay.EXAMPLE\": plain http only for loopback hosts"
     },
     {
       "url": "57733a2f2f3132372e302e302e31",
@@ -9839,7 +10578,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"Ws://127.0.0.1\""
     },
     {
       "url": "57733a2f2f6c6f63616c686f7374",
@@ -9859,7 +10599,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"Ws://localhost\""
     },
     {
       "url": "57733a2f2f4c6f63616c486f7374",
@@ -9879,7 +10620,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"Ws://LocalHost\""
     },
     {
       "url": "57733a2f2f5b3a3a315d",
@@ -9899,7 +10641,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"Ws://[::1]\""
     },
     {
       "url": "57733a2f2f5b666437613a313135633a613165303a3a315d",
@@ -9918,8 +10661,11 @@
       },
       "origin": "ws://[fd7a:115c:a1e0::1]",
       "single": false,
+      "singleError": "relay \"Ws://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"Ws://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"Ws://[fd7a:115c:a1e0::1]\": plain http only for loopback hosts"
     },
     {
       "url": "57733a2f2f31302e302e302e35",
@@ -9938,8 +10684,11 @@
       },
       "origin": "ws://10.0.0.5",
       "single": false,
+      "singleError": "relay \"Ws://10.0.0.5\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"Ws://10.0.0.5\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"Ws://10.0.0.5\": plain http only for loopback hosts"
     },
     {
       "url": "57733a2f2f5b666538303a3a31253235656e305d",
@@ -9958,16 +10707,24 @@
       },
       "origin": "ws://[fe80::1%en0]",
       "single": false,
+      "singleError": "relay \"Ws://[fe80::1%25en0]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"Ws://[fe80::1%25en0]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"Ws://[fe80::1%25en0]\": plain http only for loopback hosts"
     },
     {
       "url": "57733a2f2f613a62",
       "parse": null,
+      "parseError": "parse \"Ws://a:b\": invalid port \":b\" after host",
       "origin": null,
+      "originError": "parse \"Ws://a:b\": invalid port \":b\" after host",
       "single": false,
+      "singleError": "parse \"Ws://a:b\": invalid port \":b\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"Ws://a:b\": invalid port \":b\" after host",
+      "twice": false,
+      "twiceError": "parse \"Ws://a:b\": invalid port \":b\" after host"
     },
     {
       "url": "57733a2f2f2563332561392e6578616d706c65",
@@ -9986,8 +10743,11 @@
       },
       "origin": "ws://é.example",
       "single": false,
+      "singleError": "relay \"Ws://%c3%a9.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"Ws://%c3%a9.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"Ws://%c3%a9.example\": plain http only for loopback hosts"
     },
     {
       "url": "57733a2f2fc3a92e6578616d706c65",
@@ -10006,8 +10766,11 @@
       },
       "origin": "ws://é.example",
       "single": false,
+      "singleError": "relay \"Ws://é.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"Ws://é.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"Ws://é.example\": plain http only for loopback hosts"
     },
     {
       "url": "57733a2f2f5b3a3a666666663a31302e302e302e315d",
@@ -10026,8 +10789,11 @@
       },
       "origin": "ws://[::ffff:10.0.0.1]",
       "single": false,
+      "singleError": "relay \"Ws://[::ffff:10.0.0.1]\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"Ws://[::ffff:10.0.0.1]\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"Ws://[::ffff:10.0.0.1]\": plain http only for loopback hosts"
     },
     {
       "url": "6674703a2f2f72656c61792e6578616d706c65",
@@ -10045,9 +10811,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://relay.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://relay.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://relay.example\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f52656c61792e4558414d504c45",
@@ -10065,9 +10835,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://Relay.EXAMPLE\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://Relay.EXAMPLE\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://Relay.EXAMPLE\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f3132372e302e302e31",
@@ -10085,9 +10859,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://127.0.0.1\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://127.0.0.1\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://127.0.0.1\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f6c6f63616c686f7374",
@@ -10105,9 +10883,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://localhost\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://localhost\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://localhost\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f4c6f63616c486f7374",
@@ -10125,9 +10907,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://LocalHost\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://LocalHost\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://LocalHost\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f5b3a3a315d",
@@ -10145,9 +10931,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://[::1]\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://[::1]\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://[::1]\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f5b666437613a313135633a613165303a3a315d",
@@ -10165,9 +10955,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://[fd7a:115c:a1e0::1]\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://[fd7a:115c:a1e0::1]\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://[fd7a:115c:a1e0::1]\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f31302e302e302e35",
@@ -10185,9 +10979,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://10.0.0.5\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://10.0.0.5\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://10.0.0.5\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f5b666538303a3a31253235656e305d",
@@ -10205,17 +11003,26 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://[fe80::1%25en0]\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://[fe80::1%25en0]\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://[fe80::1%25en0]\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f613a62",
       "parse": null,
+      "parseError": "parse \"ftp://a:b\": invalid port \":b\" after host",
       "origin": null,
+      "originError": "parse \"ftp://a:b\": invalid port \":b\" after host",
       "single": false,
+      "singleError": "parse \"ftp://a:b\": invalid port \":b\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"ftp://a:b\": invalid port \":b\" after host",
+      "twice": false,
+      "twiceError": "parse \"ftp://a:b\": invalid port \":b\" after host"
     },
     {
       "url": "6674703a2f2f2563332561392e6578616d706c65",
@@ -10233,9 +11040,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://%c3%a9.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://%c3%a9.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://%c3%a9.example\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2fc3a92e6578616d706c65",
@@ -10253,9 +11064,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://é.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://é.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://é.example\": scheme must be https or wss"
     },
     {
       "url": "6674703a2f2f5b3a3a666666663a31302e302e302e315d",
@@ -10273,9 +11088,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"ftp\"",
       "single": false,
+      "singleError": "relay \"ftp://[::ffff:10.0.0.1]\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"ftp://[::ffff:10.0.0.1]\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"ftp://[::ffff:10.0.0.1]\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f72656c61792e6578616d706c65",
@@ -10293,9 +11112,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://relay.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://relay.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://relay.example\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f52656c61792e4558414d504c45",
@@ -10313,9 +11136,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://Relay.EXAMPLE\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://Relay.EXAMPLE\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://Relay.EXAMPLE\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f3132372e302e302e31",
@@ -10333,9 +11160,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://127.0.0.1\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://127.0.0.1\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://127.0.0.1\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f6c6f63616c686f7374",
@@ -10353,9 +11184,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://localhost\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://localhost\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://localhost\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f4c6f63616c486f7374",
@@ -10373,9 +11208,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://LocalHost\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://LocalHost\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://LocalHost\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f5b3a3a315d",
@@ -10393,9 +11232,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://[::1]\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://[::1]\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://[::1]\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f5b666437613a313135633a613165303a3a315d",
@@ -10413,9 +11256,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://[fd7a:115c:a1e0::1]\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://[fd7a:115c:a1e0::1]\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://[fd7a:115c:a1e0::1]\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f31302e302e302e35",
@@ -10433,9 +11280,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://10.0.0.5\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://10.0.0.5\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://10.0.0.5\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f5b666538303a3a31253235656e305d",
@@ -10453,17 +11304,26 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://[fe80::1%25en0]\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://[fe80::1%25en0]\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://[fe80::1%25en0]\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f613a62",
       "parse": null,
+      "parseError": "parse \"httpss://a:b\": invalid port \":b\" after host",
       "origin": null,
+      "originError": "parse \"httpss://a:b\": invalid port \":b\" after host",
       "single": false,
+      "singleError": "parse \"httpss://a:b\": invalid port \":b\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"httpss://a:b\": invalid port \":b\" after host",
+      "twice": false,
+      "twiceError": "parse \"httpss://a:b\": invalid port \":b\" after host"
     },
     {
       "url": "6874747073733a2f2f2563332561392e6578616d706c65",
@@ -10481,9 +11341,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://%c3%a9.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://%c3%a9.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://%c3%a9.example\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2fc3a92e6578616d706c65",
@@ -10501,9 +11365,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://é.example\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://é.example\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://é.example\": scheme must be https or wss"
     },
     {
       "url": "6874747073733a2f2f5b3a3a666666663a31302e302e302e315d",
@@ -10521,9 +11389,13 @@
         "port": ""
       },
       "origin": null,
+      "originError": "wire: relay URL scheme \"httpss\"",
       "single": false,
+      "singleError": "relay \"httpss://[::ffff:10.0.0.1]\": scheme must be https or wss",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"httpss://[::ffff:10.0.0.1]\": scheme must be https or wss",
+      "twice": false,
+      "twiceError": "relay \"httpss://[::ffff:10.0.0.1]\": scheme must be https or wss"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c65",
@@ -10543,7 +11415,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c65",
@@ -10562,8 +11435,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a",
@@ -10583,7 +11459,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a",
@@ -10602,8 +11479,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example:\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a343433",
@@ -10623,7 +11503,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:443\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a343433",
@@ -10642,8 +11523,11 @@
       },
       "origin": "ws://relay.example:443",
       "single": false,
+      "singleError": "relay \"http://relay.example:443\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:443\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:443\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a3830",
@@ -10663,7 +11547,8 @@
       "origin": "wss://relay.example:80",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:80\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a3830",
@@ -10682,8 +11567,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example:80\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:80\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:80\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a30",
@@ -10703,7 +11591,8 @@
       "origin": "wss://relay.example:0",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:0\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a30",
@@ -10722,8 +11611,11 @@
       },
       "origin": "ws://relay.example:0",
       "single": false,
+      "singleError": "relay \"http://relay.example:0\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:0\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:0\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a38373837",
@@ -10743,7 +11635,8 @@
       "origin": "wss://relay.example:8787",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:8787\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a38373837",
@@ -10762,8 +11655,11 @@
       },
       "origin": "ws://relay.example:8787",
       "single": false,
+      "singleError": "relay \"http://relay.example:8787\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:8787\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:8787\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a3635353336",
@@ -10783,7 +11679,8 @@
       "origin": "wss://relay.example:65536",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:65536\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a3635353336",
@@ -10802,24 +11699,37 @@
       },
       "origin": "ws://relay.example:65536",
       "single": false,
+      "singleError": "relay \"http://relay.example:65536\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:65536\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:65536\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a78",
       "parse": null,
+      "parseError": "parse \"wss://relay.example:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"wss://relay.example:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"wss://relay.example:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"wss://relay.example:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"wss://relay.example:x\": invalid port \":x\" after host"
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a78",
       "parse": null,
+      "parseError": "parse \"http://relay.example:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"http://relay.example:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"http://relay.example:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"http://relay.example:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"http://relay.example:x\": invalid port \":x\" after host"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a3434332f",
@@ -10839,7 +11749,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:443/\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a38302f",
@@ -10858,8 +11769,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example:80/\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:80/\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:80/\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a3434332f70",
@@ -10879,7 +11793,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:443/p\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a38302f70",
@@ -10898,8 +11813,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example:80/p\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:80/p\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:80/p\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a3434333f71",
@@ -10919,7 +11837,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:443?q\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a38303f71",
@@ -10938,8 +11857,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example:80?q\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:80?q\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:80?q\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f72656c61792e6578616d706c653a3434332366",
@@ -10959,7 +11881,8 @@
       "origin": "wss://relay.example",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://relay.example:443#f\""
     },
     {
       "url": "687474703a2f2f72656c61792e6578616d706c653a38302366",
@@ -10978,8 +11901,11 @@
       },
       "origin": "ws://relay.example",
       "single": false,
+      "singleError": "relay \"http://relay.example:80#f\": plain http only for loopback hosts",
       "pair": false,
-      "twice": false
+      "pairError": "relay \"http://relay.example:80#f\": plain http only for loopback hosts",
+      "twice": false,
+      "twiceError": "relay \"http://relay.example:80#f\": plain http only for loopback hosts"
     },
     {
       "url": "7773733a2f2f3132372e302e302e31",
@@ -10999,7 +11925,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e31",
@@ -11019,7 +11946,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a",
@@ -11039,7 +11967,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a",
@@ -11059,7 +11988,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a343433",
@@ -11079,7 +12009,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:443\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a343433",
@@ -11099,7 +12030,8 @@
       "origin": "ws://127.0.0.1:443",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:443\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a3830",
@@ -11119,7 +12051,8 @@
       "origin": "wss://127.0.0.1:80",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:80\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a3830",
@@ -11139,7 +12072,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:80\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a30",
@@ -11159,7 +12093,8 @@
       "origin": "wss://127.0.0.1:0",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:0\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a30",
@@ -11179,7 +12114,8 @@
       "origin": "ws://127.0.0.1:0",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:0\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a38373837",
@@ -11199,7 +12135,8 @@
       "origin": "wss://127.0.0.1:8787",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:8787\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a38373837",
@@ -11219,7 +12156,8 @@
       "origin": "ws://127.0.0.1:8787",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:8787\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a3635353336",
@@ -11239,7 +12177,8 @@
       "origin": "wss://127.0.0.1:65536",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:65536\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a3635353336",
@@ -11259,23 +12198,34 @@
       "origin": "ws://127.0.0.1:65536",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:65536\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a78",
       "parse": null,
+      "parseError": "parse \"wss://127.0.0.1:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"wss://127.0.0.1:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"wss://127.0.0.1:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"wss://127.0.0.1:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"wss://127.0.0.1:x\": invalid port \":x\" after host"
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a78",
       "parse": null,
+      "parseError": "parse \"http://127.0.0.1:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"http://127.0.0.1:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"http://127.0.0.1:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"http://127.0.0.1:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"http://127.0.0.1:x\": invalid port \":x\" after host"
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a3434332f",
@@ -11295,7 +12245,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:443/\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a38302f",
@@ -11315,7 +12266,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:80/\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a3434332f70",
@@ -11335,7 +12287,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:443/p\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a38302f70",
@@ -11355,7 +12308,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:80/p\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a3434333f71",
@@ -11375,7 +12329,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:443?q\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a38303f71",
@@ -11395,7 +12350,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:80?q\""
     },
     {
       "url": "7773733a2f2f3132372e302e302e313a3434332366",
@@ -11415,7 +12371,8 @@
       "origin": "wss://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://127.0.0.1:443#f\""
     },
     {
       "url": "687474703a2f2f3132372e302e302e313a38302366",
@@ -11435,7 +12392,8 @@
       "origin": "ws://127.0.0.1",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://127.0.0.1:80#f\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d",
@@ -11455,7 +12413,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d",
@@ -11475,7 +12434,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a",
@@ -11495,7 +12455,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a",
@@ -11515,7 +12476,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a343433",
@@ -11535,7 +12497,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:443\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a343433",
@@ -11555,7 +12518,8 @@
       "origin": "ws://[::1]:443",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:443\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a3830",
@@ -11575,7 +12539,8 @@
       "origin": "wss://[::1]:80",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:80\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a3830",
@@ -11595,7 +12560,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:80\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a30",
@@ -11615,7 +12581,8 @@
       "origin": "wss://[::1]:0",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:0\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a30",
@@ -11635,7 +12602,8 @@
       "origin": "ws://[::1]:0",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:0\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a38373837",
@@ -11655,7 +12623,8 @@
       "origin": "wss://[::1]:8787",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:8787\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a38373837",
@@ -11675,7 +12644,8 @@
       "origin": "ws://[::1]:8787",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:8787\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a3635353336",
@@ -11695,7 +12665,8 @@
       "origin": "wss://[::1]:65536",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:65536\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a3635353336",
@@ -11715,23 +12686,34 @@
       "origin": "ws://[::1]:65536",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:65536\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a78",
       "parse": null,
+      "parseError": "parse \"wss://[::1]:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"wss://[::1]:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"wss://[::1]:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"wss://[::1]:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"wss://[::1]:x\": invalid port \":x\" after host"
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a78",
       "parse": null,
+      "parseError": "parse \"http://[::1]:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"http://[::1]:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"http://[::1]:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"http://[::1]:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"http://[::1]:x\": invalid port \":x\" after host"
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a3434332f",
@@ -11751,7 +12733,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:443/\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a38302f",
@@ -11771,7 +12754,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:80/\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a3434332f70",
@@ -11791,7 +12775,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:443/p\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a38302f70",
@@ -11811,7 +12796,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:80/p\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a3434333f71",
@@ -11831,7 +12817,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:443?q\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a38303f71",
@@ -11851,7 +12838,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:80?q\""
     },
     {
       "url": "7773733a2f2f5b3a3a315d3a3434332366",
@@ -11871,7 +12859,8 @@
       "origin": "wss://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://[::1]:443#f\""
     },
     {
       "url": "687474703a2f2f5b3a3a315d3a38302366",
@@ -11891,7 +12880,8 @@
       "origin": "ws://[::1]",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://[::1]:80#f\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f7374",
@@ -11911,7 +12901,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f7374",
@@ -11931,7 +12922,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a",
@@ -11951,7 +12943,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a",
@@ -11971,7 +12964,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a343433",
@@ -11991,7 +12985,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:443\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a343433",
@@ -12011,7 +13006,8 @@
       "origin": "ws://localhost:443",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:443\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a3830",
@@ -12031,7 +13027,8 @@
       "origin": "wss://localhost:80",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:80\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a3830",
@@ -12051,7 +13048,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:80\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a30",
@@ -12071,7 +13069,8 @@
       "origin": "wss://localhost:0",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:0\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a30",
@@ -12091,7 +13090,8 @@
       "origin": "ws://localhost:0",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:0\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a38373837",
@@ -12111,7 +13111,8 @@
       "origin": "wss://localhost:8787",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:8787\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a38373837",
@@ -12131,7 +13132,8 @@
       "origin": "ws://localhost:8787",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:8787\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a3635353336",
@@ -12151,7 +13153,8 @@
       "origin": "wss://localhost:65536",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:65536\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a3635353336",
@@ -12171,23 +13174,34 @@
       "origin": "ws://localhost:65536",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:65536\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a78",
       "parse": null,
+      "parseError": "parse \"wss://localhost:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"wss://localhost:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"wss://localhost:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"wss://localhost:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"wss://localhost:x\": invalid port \":x\" after host"
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a78",
       "parse": null,
+      "parseError": "parse \"http://localhost:x\": invalid port \":x\" after host",
       "origin": null,
+      "originError": "parse \"http://localhost:x\": invalid port \":x\" after host",
       "single": false,
+      "singleError": "parse \"http://localhost:x\": invalid port \":x\" after host",
       "pair": false,
-      "twice": false
+      "pairError": "parse \"http://localhost:x\": invalid port \":x\" after host",
+      "twice": false,
+      "twiceError": "parse \"http://localhost:x\": invalid port \":x\" after host"
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a3434332f",
@@ -12207,7 +13221,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:443/\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a38302f",
@@ -12227,7 +13242,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:80/\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a3434332f70",
@@ -12247,7 +13263,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:443/p\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a38302f70",
@@ -12267,7 +13284,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:80/p\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a3434333f71",
@@ -12287,7 +13305,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:443?q\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a38303f71",
@@ -12307,7 +13326,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:80?q\""
     },
     {
       "url": "7773733a2f2f6c6f63616c686f73743a3434332366",
@@ -12327,7 +13347,8 @@
       "origin": "wss://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"wss://localhost:443#f\""
     },
     {
       "url": "687474703a2f2f6c6f63616c686f73743a38302366",
@@ -12347,7 +13368,8 @@
       "origin": "ws://localhost",
       "single": true,
       "pair": true,
-      "twice": false
+      "twice": false,
+      "twiceError": "duplicate relay \"http://localhost:80#f\""
     }
   ],
   "tokens": [
@@ -12749,6 +13771,20 @@
         "68747470733a2f2f612e6578616d706c65",
         "68747470733a2f2fc32e6578616d706c65"
       ]
+    },
+    {
+      "name": "raw-v2-not-utf8-ftp",
+      "channel": "release",
+      "token": "goat2pen1_Ahy_76x90anv796kR8kcPa_dhLAQoOnhYpKGZAqck8JO1hRD5MdnVWLURGzDSDwWmPu1S6QzZg3cmbSv0BvJsyTG_54p5Jk-j4ZYxwmwARek4zM1aK5IljCl2y0mbC-crmZ0cDovL_8KaHR0cHM6Ly9hLmV4YW1wbGU",
+      "ok": false,
+      "error": "invite token relays: relay \"ftp://\\xff\": scheme must be https or wss"
+    },
+    {
+      "name": "raw-v2-not-utf8-duplicate",
+      "channel": "release",
+      "token": "goat2pen1_Ahy_76x90anv796kR8kcPa_dhLAQoOnhYpKGZAqck8JO1hRD5MdnVWLURGzDSDwWmPu1S6QzZg3cmbSv0BvJsyTG_54p5Jk-j4ZYxwmwARek4zM1aK5IljCl2y0mbC-crmh0dHBzOi8v_y5leGFtcGxlCmh0dHBzOi8v_i5leGFtcGxl",
+      "ok": false,
+      "error": "invite token relays: duplicate relay \"https://\\xfe.example\""
     },
     {
       "name": "raw-v1-lf",
@@ -13906,6 +14942,20 @@
         "68747470733a2f2f612e6578616d706c65",
         "68747470733a2f2fc32e6578616d706c65"
       ]
+    },
+    {
+      "name": "raw-v2-not-utf8-ftp",
+      "channel": "dev",
+      "token": "goat2devpen1_Ahy_76x90anv796kR8kcPa_dhLAQoOnhYpKGZAqck8JO1hRD5MdnVWLURGzDSDwWmPu1S6QzZg3cmbSv0BvJsyTG_54p5Jk-j4ZYxwmwARek4zM1aK5IljCl2y0mbC-crmZ0cDovL_8KaHR0cHM6Ly9hLmV4YW1wbGU",
+      "ok": false,
+      "error": "invite token relays: relay \"ftp://\\xff\": scheme must be https or wss"
+    },
+    {
+      "name": "raw-v2-not-utf8-duplicate",
+      "channel": "dev",
+      "token": "goat2devpen1_Ahy_76x90anv796kR8kcPa_dhLAQoOnhYpKGZAqck8JO1hRD5MdnVWLURGzDSDwWmPu1S6QzZg3cmbSv0BvJsyTG_54p5Jk-j4ZYxwmwARek4zM1aK5IljCl2y0mbC-crmh0dHBzOi8v_y5leGFtcGxlCmh0dHBzOi8v_i5leGFtcGxl",
+      "ok": false,
+      "error": "invite token relays: duplicate relay \"https://\\xfe.example\""
     },
     {
       "name": "raw-v1-lf",

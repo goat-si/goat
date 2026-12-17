@@ -248,6 +248,13 @@ func TestProtoResponderVectors(t *testing.T) {
 		`[1]`,
 		`"mesh"`,
 		`{"v":1,"stream":"mesh"} `,
+		`{"v":1,"stream":"mesh","V":2}`,
+		`{"v":1,"stream":"mesh","Stream":"tcp","port":22}`,
+		`{"v":1,"stream":"mesh","STREAM":"nope"}`,
+		`{"v":1,"stream":"mesh","assertion":5}`,
+		`{"v":1,"stream":"mesh","assertion":{"body":"!","sig":"!"}}`,
+		`{"v":1,"stream":"mesh","tempWebGrant":"x"}`,
+		`{"v":1,"stream":"mesh","Port":"22"}`,
 	} {
 		m1 := protoRespMessage1(t, node, session.KindSession, "prefer", nil, json.RawMessage(raw))
 		cases = append(cases, protoRespRun(t, node, fmt.Sprintf("raw %d %s", i, raw), false, m1, "prefer", "accept", psk))
@@ -325,14 +332,32 @@ func TestProtoPQVectors(t *testing.T) {
 	if err := os.Remove(st.Path("pq-require")); err != nil {
 		t.Fatal(err)
 	}
+	if err := cli.SavePQRequire(st); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(st.Path("pq-require"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(st.Path("pq-require")); err != nil {
+		t.Fatal(err)
+	}
+	upSource, err := os.ReadFile(filepath.Join("..", "..", "internal", "cli", "up.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := regexp.MustCompile(`fmt\.Fprintln\(stderr, "(goat2-pen: --require-pq: [^"]*)"\)`).FindSubmatch(upSource)
+	if note == nil {
+		t.Fatal("the --require-pq note is no longer in pen/internal/cli/up.go")
+	}
 	protoCoreFile(t, "proto-pq.json", map[string]any{
 		"description":   "Lane P1-A PQ policy vectors: session.ParsePQMode for GOAT2_PEN_PQ values, cli.SavedPQRequire for marker contents, and the marker cli.SavePQRequire writes.",
 		"env":           state.Env("PQ"),
 		"absentMarker":  cli.SavedPQRequire(st),
 		"values":        values,
 		"markers":       markers,
-		"savedContents": protoCoreHex([]byte("require\n")),
-		"requireNote":   "goat2-pen: --require-pq: PQ_REQUIRED (classical sessions close 4400)",
+		"savedContents": protoCoreHex(saved),
+		"requireNote":   string(note[1]),
 	})
 }
 
@@ -340,6 +365,8 @@ func TestProtoPQVectors(t *testing.T) {
 type protoIDCase struct {
 	Body   string `json:"bodyHex"`
 	NodeID string `json:"nodeId,omitempty"`
+	// NoisePub is the loaded identity's X25519 public key (base64url), so both keys are pinned.
+	NoisePub string `json:"noisePub,omitempty"`
 	// Error is "json", "corrupt" or "badKeyLength" by Go's error text.
 	Error string `json:"error,omitempty"`
 }
@@ -377,7 +404,7 @@ func TestProtoIdentityVectors(t *testing.T) {
 		id, err := st.LoadIdentity()
 		switch {
 		case err == nil:
-			row.NodeID = id.NodeID()
+			row.NodeID, row.NoisePub = id.NodeID(), ident.B64.EncodeToString(id.NoisePub)
 		case err.Error() == "state: identity.json is corrupt":
 			row.Error = "corrupt"
 		case err.Error() == "ident: bad key length":
@@ -965,6 +992,15 @@ func protoCtlRequestLines() (lines [][]byte) {
 		`{"approvedAtMs":-0}`, `{"approvedAtMs":0}`, `{"approvedAtMs":18446744073709551616}`, `{"approvedAtMs":1e3}`, `{"ttlMs":-9223372036854775808}`,
 		`{"relays":["a","b"],"relays":[null]}`, `{"relays":["a","b"],"relays":[null,null,null]}`, `{"relays":["a"],"relays":[]}`,
 		`{"relays":["a"],"relays":null}`, `{"relays":[1]}`, `{"relays":[[]]}`, `{"relays":[]}`, `{"relays":{}}`,
+		// A later duplicate decodes into the backing array an earlier one left (decode.go array: SetLen, Grow).
+		`{"relays":["a","b"],"relays":["c"],"relays":[null,null]}`, `{"relays":["a","b","c"],"relays":["x"],"relays":[null,null,null,null]}`,
+		`{"relays":["a","b","c"],"relays":["x"],"relays":["y",null]}`, `{"relays":["a","b"],"relays":[],"relays":[null,null]}`,
+		`{"relays":["a","b"],"relays":null,"relays":[null]}`, `{"relays":["a","b"],"RELAYS":["c"],"Relays":[null,null]}`,
+		`{"relays":["a","b"],"relays":["c"],"relays":[null,1]}`, `{"relays":["a","b"],"relays":["c"],"relays":[null,null],"relays":["d",null,null]}`,
+		`{"deleteAccount":{"pushDeviceIds":["a","b"],"pushDeviceIds":["c"],"pushDeviceIds":[null,null]}}`,
+		`{"deleteAccount":{"pushDeviceIds":["a","b"]},"deleteAccount":{"pushDeviceIds":["c"]},"deleteAccount":{"pushDeviceIds":[null,null]}}`,
+		`{"deleteAccount":{"pushDeviceIds":["a","b"]},"deleteAccount":{"pushDeviceIds":[]},"deleteAccount":{"pushDeviceIds":[null]}}`,
+		`{"deleteAccount":{"pushDeviceIds":["a","b"]},"deleteAccount":null,"deleteAccount":{"pushDeviceIds":[null]}}`,
 		`{"revokePhones":{"a":1},"revokePhones":{"b":2}}`, `{"revokePhones":{"a":1},"revokePhones":null,"revokePhones":{"c":3}}`,
 		`{"revokePhones":{"a":1.5}}`, `{"revokePhones":{}}`, `{"revokePhones":{"z":null,"<":2}}`, `{"revokePhones":{"a":1,"a":2}}`,
 		`{"account":{"sub":"a"},"account":{"loginUrl":"u"}}`, `{"account":null}`, `{"account":{}}`, `{"account":{"loginKey":null}}`,
@@ -1193,7 +1229,25 @@ func protoCtlHolderLines() (cases []protoCtlHolderCase) {
 		cases = append(cases, protoCtlHolderCase{Hex: hex.EncodeToString([]byte(lines[i])), Goat2: false})
 		cases = append(cases, protoCtlHolderCase{Hex: hex.EncodeToString([]byte(lines[i])), Goat2: true, Deleting: true})
 	}
+	// Nesting as deep as a 4096-byte op line allows, in each member the decoders read back.
+	for _, s := range []string{
+		protoCtlDeep(`{"op":"service.clients","gen":1,"clients":[`, `]}`),
+		protoCtlDeep(`{"op":"service.clients","gen":`, `,"clients":[]}`),
+		protoCtlDeep(`{"op":"service.clients.vouch","gen":`, `}`),
+		protoCtlDeep(fmt.Sprintf(`{"op":"service.invite","id":"%s","psk":"%s","expiresAt":`, protoCtlInviteID, k1), `}`),
+		protoCtlDeep(`{"op":"service.invite.cancel","id":`, `}`),
+		protoCtlDeep(`{"op":"service.clients.vouch","gen":4,"x":`, `}`),
+	} {
+		cases = append(cases, protoCtlHolderCase{Hex: hex.EncodeToString([]byte(s)), Goat2: true})
+	}
 	return cases
+}
+
+// protoCtlDeep is prefix, arrays nested as deep as fits, and suffix, 4096 bytes with the LF (opLineCap).
+func protoCtlDeep(prefix, suffix string) string {
+	room := 4096 - 1 - len(prefix) - len(suffix)
+	n := room / 2
+	return prefix + strings.Repeat("[", n) + strings.Repeat("]", n) + strings.Repeat(" ", room-2*n) + suffix + "\n"
 }
 
 func protoCtlTrafficLines() []string {
@@ -1295,6 +1349,94 @@ func protoCtlReplies(t *testing.T) (out []protoCtlReplyCase) {
 	out = append(out, protoCtlReplyCase{"refusal_gen", string(protoCtlOpRefusal("service.clients", map[string]any{"gen": int64(3)}, "a client key repeats"))})
 	out = append(out, protoCtlReplyCase{"refusal_id", string(protoCtlOpRefusal("service.invite", map[string]any{"id": protoCtlInviteID}, "x<y"))})
 	out = append(out, protoCtlReplyCase{"refusal_none", string(protoCtlOpRefusal("", nil, "unknown op"))})
+	// watch.snapshot (snapshot.go): json.Marshal plus LF, which is what Encode writes.
+	add("snapshot_full", daemon.Snapshot{T: "snapshot", Gen: 7, Mesh: "mesh", Self: protoCtlNodeA,
+		Members: []daemon.SnapshotMember{{NodeID: protoCtlNodeA, SignPub: protoCtlKey(1), NoisePub: protoCtlKey(2), Name: "host-1", User: "jun",
+			HostKeys: []string{"ssh-ed25519 AAAA", "ssh-rsa <b>"}, Online: true}, {NodeID: protoCtlNodeB, SignPub: protoCtlKey(3), NoisePub: protoCtlKey(4), Name: "host<2>", HostKeys: []string{}}},
+		Revoked: []daemon.NameRef{{NodeID: protoCtlNodeB, Name: "b&"}}, Relays: []daemon.SnapshotRelay{{URL: "wss://r", Uplink: "up"}, {URL: "wss://s", Uplink: "connecting", Source: "learned"}},
+		Direct: "1.2.3.4:5", DirectError: "e<", DirectErrorCode: "c", DirectMode: "lan", LANAdvice: "lan"})
+	add("snapshot_empty", daemon.Snapshot{T: "snapshot", Members: []daemon.SnapshotMember{}, Revoked: []daemon.NameRef{}, Relays: []daemon.SnapshotRelay{}})
+	// Daemon.do's answers (control.go:345-590).
+	pushes := []daemon.PushResult{{NodeID: protoCtlNodeA, Name: "a", Result: "taken"}, {NodeID: protoCtlNodeB, Name: "b<", Result: "dial: refused & gone"}}
+	add("push", map[string]any{"results": pushes})
+	add("push_nil", map[string]any{"results": []daemon.PushResult(nil)})
+	add("push_empty", map[string]any{"results": []daemon.PushResult{}})
+	add("bind", map[string]any{"results": pushes, "status": daemon.Status{NodeID: protoCtlNodeA, Relays: []daemon.RelayState{}}})
+	add("lock", map[string]any{"results": []daemon.PushResult(nil), "locked": true})
+	add("approve", daemon.ApproveResult{Member: m1, Results: pushes})
+	add("approve_nil", daemon.ApproveResult{Member: m2})
+	pend := daemon.Pending{ID: "ABCD EFGH", Fingerprint: "fp", Name: "n<", NodeID: protoCtlNodeB, SignPub: protoCtlKey(3), Email: "a@b.c", Sub: "s",
+		AccountID: "acc", Kid: "k", Issuer: "https://l", Assertion: "assertion-secret", At: 5, Card: &mesh.Card{Body: []byte(`{"v":1}`), Sig: []byte{1, 2, 3}},
+		RequestID: "r", QRChallenge: "challenge-secret", QRExpiresAt: 6, QRUsed: true, VerifyCode: "verify-secret", DeviceOS: "ios", ObservedRemoteAddr: "1.2.3.4:5",
+		HostFingerprint: "hf", MeshID: "mesh", ApproverNodeID: protoCtlNodeA, AcctGen: 9}
+	add("pending", map[string]any{"pending": []daemon.Pending{pend, {ID: "x"}}})
+	add("pending_nil", map[string]any{"pending": []daemon.Pending(nil)})
+	view := daemon.PendingView{ID: "ABCD EFGH", Fingerprint: "fp", Name: "n<", NodeID: protoCtlNodeB, Email: "a@b.c", At: 5, ExpiresAt: 6}
+	add("account_pending", map[string]any{"requests": []daemon.PendingView{view, {ID: "y"}}})
+	add("account_pending_empty", map[string]any{"requests": []daemon.PendingView{}})
+	add("deny", map[string]any{"denied": pend})
+	add("account_deny", map[string]any{"denied": view})
+	add("pending_watch", map[string]any{"t": "account-pending", "requests": []daemon.PendingView{view}})
+	add("pending_watch_empty", map[string]any{"t": "account-pending", "requests": []daemon.PendingView{}})
+	admit := daemon.PhoneAccountAdmitView{ID: "i", DeviceName: "iPhone <15>", Platform: "ios", Email: "e", Code: "code-secret", Fingerprint: "f", At: 1, ExpiresAt: 2}
+	add("phone_pending", map[string]any{"requests": []daemon.PhoneAccountAdmitView{admit, {ID: "j"}}})
+	add("phone_watch", map[string]any{"t": "phone-account-admits", "requests": []daemon.PhoneAccountAdmitView{admit}})
+	add("phone_watch_empty", map[string]any{"t": "phone-account-admits", "requests": []daemon.PhoneAccountAdmitView{}})
+	add("phone_answer", daemon.PhoneAccountAdmitAnswer{ID: "i", State: "accepted", MeshID: "m", AcctGen: 3, AccountID: "a", DeviceName: "d", Platform: "p", NoisePub: protoCtlKey(5), Email: "e"})
+	add("phone_answer_min", daemon.PhoneAccountAdmitAnswer{ID: "i", State: "absent"})
+	zero, two := 0, 2
+	join := &daemon.AccountMeshJoinStatus{State: "pending_approval", MeshID: "m", TargetMeshID: "t", RequestID: "r", QueuedBy: "q", Fingerprint: "f", ExpiresAt: 3,
+		MemberCount: 4, Reason: "why<", Blocker: "b", CanRetry: true, RequiresSignIn: true, RegistrationPending: true, QRRequestID: "qr", QRChallenge: "challenge-secret",
+		QRExpiresAt: 5, QRApproverNodeID: protoCtlNodeA, QRPubKeyHash: "h", QRVerifyCode: "verify-secret"}
+	early := &daemon.AccountEarlyAccess{Status: "active", RelayAllowed: true, Tier: "pro", HostsUsed: &zero, MaxHosts: 3, PhonesUsed: &two, MaxPhones: 4, AllowProxy: true, MonthlyCapBytes: 5}
+	acct := daemon.AccountStatus{Bound: true, SignedIn: true, MeshID: "m", AcctGen: 4, AccountID: "a", Sub: "s", LoginURL: "https://l", Provider: "google", Deleting: true,
+		Identities:  []login.AccountIdentity{{Provider: "google", ProviderSub: "ps", Email: "e", DisplayName: "D<", Verified: true, LinkedAt: 5}, {Provider: "github", ProviderSub: "x"}},
+		PushDevices: []string{"d1", "d2"}, Uplink: "up", EarlyAccess: early, MeshJoin: join, MeshVouch: &daemon.MeshVouchStatus{Vouched: 1, LimitReached: 2, Pending: 3}}
+	add("account_status", acct)
+	add("account_status_min", daemon.AccountStatus{})
+	add("account_status_nil_count", daemon.AccountStatus{EarlyAccess: &daemon.AccountEarlyAccess{}, MeshJoin: &daemon.AccountMeshJoinStatus{}, MeshVouch: &daemon.MeshVouchStatus{}})
+	add("join_refresh", join)
+	add("join_refresh_nil", (*daemon.AccountMeshJoinStatus)(nil))
+	add("account_login", daemon.AccountLoginResult{Provider: "google", LoginURL: "https://l", VerificationURI: "https://v?a=1&b=2", UserCode: "user-secret",
+		DeviceCode: "device-secret", Interval: 5, ExpiresIn: 600, ExpiresAt: 7, NativeRequired: true, Message: "m", Account: acct, EarlyAccess: early, MeshJoin: join})
+	add("account_login_min", daemon.AccountLoginResult{})
+	add("account_logout", daemon.AccountLogoutResult{SignedOut: true, HadAccount: true, MeshBound: true, RelayMode: "account", Account: daemon.AccountStatus{Uplink: "down"}})
+	add("account_logout_min", daemon.AccountLogoutResult{})
+	add("early_access", login.EarlyAccessStatus{Redeemed: true, AccountID: "a", Status: "active", RelayAllowed: true, Tier: "t", CapGibPerMonth: &zero, CapBytes: 1,
+		Unmetered: true, MaxHosts: &two, MaxPhones: &two, AllowProxy: true, MaxRateMibS: 3, ActiveHosts: &zero, ActivePhones: &two, RedeemedAt: 9, Entitlement: "e"})
+	add("early_access_min", login.EarlyAccessStatus{})
+	add("delete", daemon.DeleteAccountResult{AccountID: "a", Completed: true, Deleted: true, NeedsApproval: true, Status: "s", Message: "m", Error: "e<",
+		Steps: []daemon.DeleteAccountStep{{Step: "relay", Status: "ok"}, {Step: "push", Status: "failed", Detail: "x&y"}}})
+	add("delete_min", daemon.DeleteAccountResult{})
+	add("qr_inspect", daemon.AccountQRInspectResult{RequestID: "r", AccountID: "a", DeviceName: "d", DeviceOS: "ios", IPRegion: "KR", Email: "e", HostFingerprint: "hf",
+		NewDevicePubKeyHash: "h", NewDeviceSignPub: protoCtlKey(6), NewDeviceNoisePub: protoCtlKey(7), MeshID: "m", ApproverNodeID: protoCtlNodeA, QRExpiresAt: 8})
+	add("qr_inspect_min", daemon.AccountQRInspectResult{})
+	add("temp_web_list", daemon.TempWebListResult{Sessions: []daemon.TempWebSession{{SessionID: "s", GrantID: "g", AccountID: "a", MeshID: "m", Origin: "https://w",
+		WebNoisePub: protoCtlKey(8), ApproverPhoneID: "p", BrowserLabel: "Safari <17>", IPRegion: "KR", IssuedAtMs: 1, ExpiresAtMs: 2, IdleTimeoutMs: 3, LastActiveAtMs: 4}, {SessionID: "t"}}})
+	add("temp_web_list_empty", daemon.TempWebListResult{Sessions: []daemon.TempWebSession{}})
+	add("temp_web_revoke", daemon.TempWebRevokeResult{OK: true, Revoked: 2, Closed: 1})
+	add("room_key", daemon.AccountRoomKeyResult{AccountID: "a", MeshID: "m", Epoch: 3, RoomKey: "room-secret", RelayURL: "wss://r"})
+	add("room_key_min", daemon.AccountRoomKeyResult{})
+	add("room_rotate", daemon.AccountRoomRotateResult{Rotated: true, Epoch: 4})
+	add("room_rotate_min", daemon.AccountRoomRotateResult{})
+	add("dashboard", daemon.DashboardReply{URL: "http://127.0.0.1:1/#t=token-secret&x", File: "/tmp/d.html", ExpiresAt: 5})
+	add("dashboard_stop", map[string]bool{"stopped": true})
+	add("direct_set", daemon.DirectSetResult{Direct: "off", DirectError: "e", DirectErrorCode: "c", DirectMode: "off"})
+	add("direct_set_min", daemon.DirectSetResult{Direct: "1.2.3.4:5"})
+	add("revoke_jwt", map[string]any{"ok": true, "kicked": 2, "event": daemon.RevocationEvent{Epoch: "e", EventID: 3, JTI: "j", Subject: "s", NodeID: protoCtlNodeA,
+		Reason: "r<", RevokedAt: time.Unix(1_700_000_000, 123_456_789).UTC(), ExpiresAt: time.Unix(1_700_000_600, 100_000_000).UTC()}})
+	add("revoke_jwt_min", map[string]any{"ok": true, "kicked": 0, "event": daemon.RevocationEvent{RevokedAt: time.UnixMilli(1_700_000_000_000).UTC()}})
+	add("revoke_jwt_edges", map[string]any{"ok": true, "kicked": 0, "event": daemon.RevocationEvent{RevokedAt: time.Unix(-1, 5).UTC(),
+		ExpiresAt: time.Date(9999, 12, 31, 23, 59, 59, 999_999_999, time.UTC)}})
+	add("revoke_jwt_year_zero", map[string]any{"ok": true, "kicked": 0, "event": daemon.RevocationEvent{RevokedAt: time.Date(0, 2, 29, 12, 0, 0, 0, time.UTC)}})
+	// A year past 9999 fails Time.MarshalJSON; json.Encoder then writes nothing (control.go:278-279).
+	var tooLate bytes.Buffer
+	if err := json.NewEncoder(&tooLate).Encode(map[string]any{"ok": true, "kicked": 0, "event": daemon.RevocationEvent{RevokedAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}}); err == nil {
+		t.Fatal("year 10000 encoded")
+	}
+	out = append(out, protoCtlReplyCase{"revoke_jwt_year_10000", tooLate.String()})
+	add("revocation_status", daemon.RevocationStats{Entries: 1, MaxEntries: 2, TotalRecorded: 3, TotalEvicted: 4, TotalRejectedFull: 5, TotalKicked: 6})
+	add("revocation_status_min", daemon.RevocationStats{})
 	add("counted", map[string]string{"t": "counted"})
 	add("stop", map[string]bool{"ok": true})
 	add("bad_request", map[string]string{"error": "bad request"})
@@ -1522,12 +1664,17 @@ type protoTokensParsed struct {
 }
 
 type protoTokensURL struct {
-	URL    string             `json:"url"`
-	Parse  *protoTokensParsed `json:"parse"`
-	Origin *string            `json:"origin"`
-	Single bool               `json:"single"`
-	Pair   bool               `json:"pair"`
-	Twice  bool               `json:"twice"`
+	URL         string             `json:"url"`
+	Parse       *protoTokensParsed `json:"parse"`
+	ParseError  string             `json:"parseError,omitempty"`
+	Origin      *string            `json:"origin"`
+	OriginError string             `json:"originError,omitempty"`
+	Single      bool               `json:"single"`
+	SingleError string             `json:"singleError,omitempty"`
+	Pair        bool               `json:"pair"`
+	PairError   string             `json:"pairError,omitempty"`
+	Twice       bool               `json:"twice"`
+	TwiceError  string             `json:"twiceError,omitempty"`
 }
 
 type protoTokensToken struct {
@@ -1638,6 +1785,10 @@ func protoTokensURLStrings() []string {
 		"https://" + strings.Repeat("b", 236) + ".example", "ftp://relay.example", "file:///etc", "mailto:a@b",
 		"wss+x://relay.example", "h-t.t+p://a", "https://relay.example\\@evil.example", "https://relay.example#@evil",
 		"https://relay.example?@evil", "https://relay.example/@evil", "https://evil.example%23@relay.example",
+		// One per netip.ParseAddr message and escape-error shape, so every Go error text has an oracle.
+		"https://[zz]", "https://[%25en0]", "https://[::1.2.3.256]", "https://[::1.2..3]", "https://[::1.2.3.4.5]",
+		"https://[::1.2.3.x]", "https://[::1.2.3]", "https://[1::3:4:5:6:7:8:1.2.3.4]", "https://[1:2x::]", "https://[1:]",
+		"https://[1:2:3]", "https://[1:2:3:4::5:6:7:8]", "https://a/%\u20ac", "https://a/%\xe2\x82", "https://a#%e2%8",
 	}
 	schemes := []string{"https", "wss", "http", "ws", "HTTPS", "Ws", "ftp", "httpss"}
 	hosts := []string{
@@ -1664,7 +1815,15 @@ func protoTokensURLStrings() []string {
 
 func protoTokensURLCase(raw string) protoTokensURL {
 	c := protoTokensURL{URL: protoCoreHex([]byte(raw))}
-	if u, err := url.Parse(raw); err == nil {
+	errText := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		return err.Error()
+	}
+	u, err := url.Parse(raw)
+	c.ParseError = errText(err)
+	if err == nil {
 		h := func(s string) string { return protoCoreHex([]byte(s)) }
 		p := &protoTokensParsed{
 			Scheme: h(u.Scheme), Opaque: h(u.Opaque), Host: h(u.Host), Path: h(u.Path), OmitHost: u.OmitHost,
@@ -1677,12 +1836,15 @@ func protoTokensURLCase(raw string) protoTokensURL {
 		}
 		c.Parse = p
 	}
-	if origin, err := wire.RelayOrigin(raw); err == nil {
+	origin, err := wire.RelayOrigin(raw)
+	c.OriginError = errText(err)
+	if err == nil {
 		c.Origin = &origin
 	}
-	c.Single = mesh.ValidRelayList([]string{raw}) == nil
-	c.Pair = mesh.ValidRelayList([]string{raw, protoTokensPairRelay}) == nil
-	c.Twice = mesh.ValidRelayList([]string{raw, raw}) == nil
+	c.SingleError = errText(mesh.ValidRelayList([]string{raw}))
+	c.PairError = errText(mesh.ValidRelayList([]string{raw, protoTokensPairRelay}))
+	c.TwiceError = errText(mesh.ValidRelayList([]string{raw, raw}))
+	c.Single, c.Pair, c.Twice = c.SingleError == "", c.PairError == "", c.TwiceError == ""
 	return c
 }
 
@@ -1769,6 +1931,8 @@ func protoTokensTokens() []protoTokensToken {
 		[2]string{"raw-v1-one-byte", protoTokensRaw(1, "x")},
 		[2]string{"raw-v1-not-utf8", protoTokensRaw(1, "https://\xff.example")},
 		[2]string{"raw-v2-not-utf8", protoTokensRaw(2, "https://a.example\nhttps://\xc3.example")},
+		[2]string{"raw-v2-not-utf8-ftp", protoTokensRaw(2, "ftp://\xff\nhttps://a.example")},
+		[2]string{"raw-v2-not-utf8-duplicate", protoTokensRaw(2, "https://\xff.example\nhttps://\xfe.example")},
 		[2]string{"raw-v1-lf", protoTokensRaw(1, "https://a.example\nhttps://b.example")},
 		[2]string{"raw-v2-single", protoTokensRaw(2, "https://a.example")},
 		[2]string{"raw-v2-crlf", protoTokensRaw(2, "https://a.example\r\nhttps://b.example")},

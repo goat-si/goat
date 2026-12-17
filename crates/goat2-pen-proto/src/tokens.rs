@@ -14,7 +14,7 @@ pub use invite::{
 };
 pub use qr::{PairingQrFields, encode_pairing_qr, pairing_qr_direct, pairing_qr_version};
 pub use service::{
-    MemberIdentity, client_identity_line, decode_key32, member_identity_line,
+    MemberIdentity, client_identity_line, decode_key32, decode_secret32, member_identity_line,
     pairing_identity_line, parse_answer, service_challenge_line, service_identity_line,
     service_mac, valid_id, valid_invite_id, valid_service_name,
 };

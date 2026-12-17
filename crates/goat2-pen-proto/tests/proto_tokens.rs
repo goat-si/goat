@@ -4,14 +4,15 @@
 //! pen/protocol/vectors/token.json and service.json are the protocol vectors; the pairing QR writer round-trips every
 //! valid code in pen/conformance-vectors/03-relay-protocol.json through the facade's reader.
 //!
-//! The one place Rust answers differently is a relay whose bytes (or unescaped host) are not UTF-8: Go goes on with
-//! U+FFFD in the origin, Rust refuses. Every such entry is asserted to be refused, never silently skipped.
+//! Every refusal is compared with Go's err.Error() text. The one place Rust answers differently is an invite token Go
+//! accepts whose relay bytes are not UTF-8: a Rust token holds its relays as strings, so it refuses with
+//! TokenError::RelayNotUtf8. Every such entry is asserted to be refused, never silently skipped.
 
 use goat2_pen_proto::tokens::gourl::{self, GoUrl};
 use goat2_pen_proto::tokens::invite::{go_simple_lower, is_loopback_host};
 use goat2_pen_proto::tokens::{
-    InviteToken, MemberIdentity, PairingQrFields, RelayError, Subject, TempWebIdentity, TokenError,
-    client_identity_line, decode_key32, encode_pairing_qr, member_identity_line,
+    InviteToken, MemberIdentity, PairingQrFields, Subject, TempWebIdentity, TokenError,
+    client_identity_line, decode_key32, decode_secret32, encode_pairing_qr, member_identity_line,
     pairing_identity_line, parse_answer, relay_origin, service_challenge_line,
     service_identity_line, service_mac, temp_web_identity_line, valid_mint_id, valid_relay_list,
     valid_temp_web_origin,
@@ -19,6 +20,7 @@ use goat2_pen_proto::tokens::{
 use goat2_pen_proto::wire::{ChannelTag, PairingQrError, decode_pairing_qr};
 use serde_json::Value;
 use std::net::SocketAddr;
+use zeroize::Zeroizing;
 
 fn read(path: &str) -> Value {
     let full = format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"));
@@ -116,55 +118,61 @@ fn parsed_matches(go: &Value, rust: &GoUrl) -> bool {
 #[test]
 fn relay_urls_match_go() {
     let v = tokens_file();
-    let pair_relay = v["pairRelay"].as_str().unwrap();
+    let pair_relay = v["pairRelay"].as_str().unwrap().as_bytes().to_vec();
     let urls = v["urls"].as_array().unwrap();
     assert!(urls.len() >= 200);
-    let (mut refused_not_utf8, mut checked) = (0, 0);
+    let (mut refusals, mut not_utf8) = (0, 0);
     for case in urls {
         let raw = hex_field(case, "url");
         let shown = String::from_utf8_lossy(&raw).into_owned();
+        // Go's err.Error() for each check, None when Go accepted.
+        let go_error = |field: &str| case[field].as_str().map(str::to_owned);
         match (&case["parse"], gourl::parse(&raw)) {
-            (Value::Null, Err(_)) => {}
+            (Value::Null, Err(e)) => assert_eq!(
+                Some(e.to_string()),
+                go_error("parseError"),
+                "url.Parse({shown:?})"
+            ),
             (go, Ok(rust)) if !go.is_null() => assert!(
                 parsed_matches(go, &rust),
                 "url.Parse({shown:?}): Go {go}, Rust {rust:?}"
             ),
             (go, rust) => panic!("url.Parse({shown:?}): Go {go}, Rust {rust:?}"),
         }
-        let Ok(text) = std::str::from_utf8(&raw) else {
-            // A Rust &str cannot hold this URL, so no relay API can be handed it.
-            refused_not_utf8 += 1;
-            continue;
+        let want_origin = match case["origin"].as_str() {
+            Some(origin) => Ok(origin.to_owned()),
+            None => Err(go_error("originError").unwrap_or_default()),
         };
-        let parses = !case["parse"].is_null();
-        let holdable = !parses || host_is_utf8(&raw);
-        if !holdable {
-            refused_not_utf8 += 1;
-            assert_eq!(relay_origin(text), Err(RelayError::NotUtf8), "{shown:?}");
-        } else {
-            assert_eq!(
-                relay_origin(text).ok().as_deref(),
-                case["origin"].as_str(),
-                "RelayOrigin({shown:?})"
-            );
-        }
+        assert_eq!(
+            relay_origin(&raw).map_err(|e| e.to_string()),
+            want_origin,
+            "RelayOrigin({shown:?})"
+        );
         for (field, list) in [
-            ("single", vec![text]),
-            ("pair", vec![text, pair_relay]),
-            ("twice", vec![text, text]),
+            ("single", vec![raw.clone()]),
+            ("pair", vec![raw.clone(), pair_relay.clone()]),
+            ("twice", vec![raw.clone(), raw.clone()]),
         ] {
-            let go = case[field].as_bool().unwrap();
+            let want = go_error(&format!("{field}Error"));
             assert_eq!(
-                valid_relay_list(&list).is_ok(),
-                go && holdable,
+                case[field].as_bool(),
+                Some(want.is_none()),
+                "{field} {shown:?}"
+            );
+            assert_eq!(
+                valid_relay_list(&list).err().map(|e| e.to_string()),
+                want,
                 "ValidRelayList {field} {shown:?}"
             );
+            refusals += usize::from(want.is_some());
         }
-        checked += 1;
+        if std::str::from_utf8(&raw).is_err() || !host_is_utf8(&raw) {
+            not_utf8 += 1;
+        }
     }
     assert!(
-        checked >= 200 && refused_not_utf8 > 0,
-        "{checked} checked, {refused_not_utf8} not UTF-8"
+        refusals >= 200 && not_utf8 > 0,
+        "{refusals} refusals, {not_utf8} not UTF-8"
     );
 }
 
@@ -188,10 +196,11 @@ fn invite_tokens_match_go() {
         let text = case["token"].as_str().unwrap();
         let rust = InviteToken::parse(ch, text);
         if !case["ok"].as_bool().unwrap() {
-            assert!(
-                rust.is_err(),
-                "{name} {ch:?}: Go refused ({}), Rust accepted",
-                case["error"]
+            // ParseToken's err.Error(), byte for byte: the control wire carries it (pen/internal/daemon/ops.go:194-196).
+            assert_eq!(
+                rust.as_ref().err().map(ToString::to_string).as_deref(),
+                case["error"].as_str(),
+                "{name} {ch:?}"
             );
             refused += 1;
             continue;
@@ -202,16 +211,12 @@ fn invite_tokens_match_go() {
             .iter()
             .map(|r| unhex(r.as_str().unwrap()))
             .collect();
-        if relays
-            .iter()
-            .any(|r| std::str::from_utf8(r).is_err() || !host_is_utf8(r))
-        {
-            assert!(
-                matches!(
-                    rust,
-                    Err(TokenError::RelayNotUtf8 | TokenError::Relay(RelayError::NotUtf8))
-                ),
-                "{name} {ch:?}: a relay that is not UTF-8 must be refused, got {rust:?}"
+        if relays.iter().any(|r| std::str::from_utf8(r).is_err()) {
+            // Go accepted it; a Rust token holds its relays as strings, so it refuses only here.
+            assert_eq!(
+                rust.as_ref().err(),
+                Some(&TokenError::RelayNotUtf8),
+                "{name} {ch:?}: a relay that is not UTF-8 must be refused"
             );
             not_utf8 += 1;
             continue;
@@ -236,7 +241,7 @@ fn invite_tokens_match_go() {
         // Token.String: Go's own encoding of an unmutated token is byte-for-byte Rust's.
         let encoded = token.encode(ch);
         if !name.starts_with("base") && !name.starts_with("raw") && !name.starts_with("prefix") {
-            assert_eq!(encoded, text, "{name} {ch:?}");
+            assert_eq!(encoded.as_str(), text, "{name} {ch:?}");
         }
         assert_eq!(
             InviteToken::parse(ch, &encoded).as_ref(),
@@ -267,7 +272,7 @@ fn protocol_token_vectors() {
             .map(|r| r.as_str().unwrap())
             .collect();
         assert_eq!(token.relays, relays);
-        assert_eq!(token.encode(ChannelTag::Release), text);
+        assert_eq!(token.encode(ChannelTag::Release).as_str(), text);
         assert!(InviteToken::parse(ChannelTag::Dev, text).is_err());
     }
     for case in v["invalid"].as_array().unwrap() {
@@ -559,7 +564,7 @@ fn written_relays(payload: &[u8]) -> Vec<String> {
         .collect()
 }
 
-fn refusal(r: Result<Vec<u8>, PairingQrError>) -> &'static str {
+fn refusal(r: Result<Zeroizing<Vec<u8>>, PairingQrError>) -> &'static str {
     match r {
         Err(PairingQrError::Rejected { code, .. }) => code,
         Ok(_) => "ok",
@@ -592,14 +597,14 @@ fn pairing_qr_writer_round_trips_the_reader_vectors() {
             version: read.version,
             node_id: &read.node_id,
             server_noise_pub: read.server_noise_pub,
-            secret: read.secret,
+            secret: &read.secret,
             expires_at: read.expires_at,
             relays: &relay_refs,
             direct: &direct,
         };
         assert_eq!(
-            encode_pairing_qr(&fields, &compiled).unwrap(),
-            payload,
+            encode_pairing_qr(&fields, &compiled).unwrap().as_slice(),
+            payload.as_slice(),
             "{name}"
         );
         assert_eq!(
@@ -619,7 +624,7 @@ fn pairing_qr_writer_round_trips_the_reader_vectors() {
         version: 2,
         node_id: &read.node_id,
         server_noise_pub: read.server_noise_pub,
-        secret: read.secret,
+        secret: &read.secret,
         expires_at: read.expires_at,
         relays: &relay_refs,
         direct: &direct,
@@ -790,4 +795,52 @@ fn v_compiled(v: &Value) -> Vec<&str> {
         .iter()
         .map(|r| r.as_str().unwrap())
         .collect()
+}
+
+/// Lane P1-A review finding P1-2 (tokens part): no Debug output shows an invite secret, a token's text, a pairing QR
+/// payload or a decoded PSK.
+#[test]
+fn secrets_stay_out_of_debug() {
+    use base64::Engine as _;
+    let secret = [0x5a; 32];
+    let secret_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret);
+    let token = InviteToken {
+        sign_pub: [1; 32],
+        noise_pub: [2; 32],
+        secret: Zeroizing::new(secret),
+        relays: vec!["https://a.example".into()],
+    };
+    let text = token.encode(ChannelTag::Release);
+    let parsed = InviteToken::parse(ChannelTag::Release, &text).unwrap();
+    assert_eq!(*parsed.secret, secret);
+    let fields = PairingQrFields {
+        version: 1,
+        node_id: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        server_noise_pub: [1; 32],
+        secret: &secret,
+        expires_at: 10,
+        relays: &["https://relay.example"],
+        direct: &[],
+    };
+    let payload = encode_pairing_qr(&fields, &["https://relay.example"]).unwrap();
+    assert_eq!(&payload[49..81], secret.as_slice());
+    let psk = decode_secret32(&secret_b64).unwrap();
+    assert_eq!(*psk, secret);
+    assert_eq!(decode_key32(&secret_b64), Some(secret));
+    for shown in [
+        format!("{token:?}"),
+        format!("{parsed:?}"),
+        format!("{text:?}"),
+        format!("{fields:?}"),
+        format!("{payload:?}"),
+        format!("{psk:?}"),
+    ] {
+        // 0x5a is 90; the keys around it are 1s and 2s.
+        assert!(
+            !shown.contains("90")
+                && !shown.contains(&secret_b64[..8])
+                && !shown.contains(&text[10..30]),
+            "a secret leaked through Debug: {shown}"
+        );
+    }
 }

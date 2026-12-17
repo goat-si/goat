@@ -176,6 +176,9 @@ impl Peer {
                 break json.to_owned();
             }
         };
+        // The child closes stderr when it exits: wait for that without holding the child, so the watchdog can still
+        // kill a child that hangs, then reap it.
+        while stderr.recv_timeout(CASE_DEADLINE).is_ok() {}
         let status = child
             .lock()
             .expect("child")
@@ -477,7 +480,7 @@ fn go_initiator_join_and_service_pair() {
                     panic!("join route")
                 };
                 assert_eq!(invite, invite_id(ChannelTag::Release, &secret));
-                Admit::Accept { psk: Some(want) }
+                Admit::accept_with_psk(&want)
             },
         );
         assert_ok(&label, &seen, &result, hybrid, NEGOTIATED_REKEY_INTERVAL, 3);
@@ -490,7 +493,7 @@ fn go_initiator_join_and_service_pair() {
     let (seen, result) = node.run(
         node.case(KIND_JOIN, "prefer", join.clone(), Some(&wrong), 1),
         PqMode::Prefer,
-        |_| Admit::Accept { psk: Some(right) },
+        |_| Admit::accept_with_psk(&right),
     );
     assert_refused("join wrong PSK", &result, close_code::CRYPTO);
     assert_eq!(result["badMessage2"], json!(true));
@@ -499,9 +502,7 @@ fn go_initiator_join_and_service_pair() {
     let (seen, result) = node.run(
         node.case(KIND_JOIN, "prefer", join, Some(&psk), 1),
         PqMode::Prefer,
-        |_| Admit::Accept {
-            psk: Some(vec![1; 31]),
-        },
+        |_| Admit::accept_with_psk(&[1; 31]),
     );
     assert_eq!(seen.closed, Some(close_code::NOT_ADMITTED));
     assert_refused("join bad PSK", &result, close_code::NOT_ADMITTED);
@@ -527,7 +528,7 @@ fn go_initiator_join_and_service_pair() {
                 route(m1.kind(), m1.payload(), Facts::default()),
                 Route::ServicePair
             );
-            Admit::Accept { psk: Some(want) }
+            Admit::accept_with_psk(&want)
         },
     );
     assert_ok(

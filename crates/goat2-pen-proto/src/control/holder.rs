@@ -5,9 +5,10 @@
 use super::godecode::{GoDecode, GoStruct};
 use super::gojson::{self, Error, Value};
 use super::strict;
-use crate::tokens::{decode_key32, valid_id, valid_invite_id};
+use crate::tokens::{decode_key32, decode_secret32, valid_id, valid_invite_id};
 use serde::Serialize;
 use std::collections::BTreeSet;
+use zeroize::Zeroizing;
 
 /// opLineCap: an op line is at most this many bytes with its LF (clientops.go:22).
 pub const OP_LINE_CAP: usize = 4096;
@@ -102,8 +103,8 @@ pub struct HolderClient {
     pub sign_pub: String,
 }
 
-/// A decoded op.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A decoded op. Debug never prints an invite's PSK.
+#[derive(Clone, Eq, PartialEq)]
 pub enum HolderOp {
     /// service.clients: a new list at gen.
     Clients {
@@ -121,8 +122,8 @@ pub enum HolderOp {
     Invite {
         /// 16 base64url characters.
         id: String,
-        /// The pairing PSK.
-        psk: [u8; 32],
+        /// The pairing PSK, wiped when dropped.
+        psk: Zeroizing<[u8; 32]>,
         /// Expiry, Unix ms (check it with [invite_window_ok]).
         expires_at_ms: i64,
     },
@@ -131,6 +132,34 @@ pub enum HolderOp {
         /// 16 base64url characters.
         id: String,
     },
+}
+
+impl std::fmt::Debug for HolderOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Clients {
+                generation,
+                clients,
+            } => f
+                .debug_struct("Clients")
+                .field("generation", generation)
+                .field("clients", clients)
+                .finish(),
+            Self::Vouch { generation } => f
+                .debug_struct("Vouch")
+                .field("generation", generation)
+                .finish(),
+            Self::Invite {
+                id, expires_at_ms, ..
+            } => f
+                .debug_struct("Invite")
+                .field("id", id)
+                .field("psk", &"<redacted>")
+                .field("expires_at_ms", expires_at_ms)
+                .finish(),
+            Self::Cancel { id } => f.debug_struct("Cancel").field("id", id).finish(),
+        }
+    }
 }
 
 impl HolderOp {
@@ -188,14 +217,22 @@ fn exact<T: GoStruct>(dst: &mut T, value: &Value) -> Result<(), Error> {
     }
 }
 
-/// A json.RawMessage member: any value, kept as parsed (null included).
+/// A json.RawMessage member: any value. The decoders read it back from the line's members ([member]), borrowed, so
+/// no subtree is copied.
 #[derive(Default)]
-struct Raw(Option<Value>);
+struct Raw;
 
 impl GoDecode for Raw {
-    fn go_decode(&mut self, value: &Value) -> Result<(), Error> {
-        self.0 = Some(value.clone());
+    fn go_decode(&mut self, _: &Value) -> Result<(), Error> {
         Ok(())
+    }
+}
+
+/// A member of an object strict decoding accepted: names are exact and distinct, so the name finds the one value.
+fn member<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
+    match value {
+        Value::Object(members) => members.iter().find(|(key, _)| key == name).map(|(_, v)| v),
+        _ => None,
     }
 }
 
@@ -211,18 +248,16 @@ impl GoStruct for OpVouch {
     }
 }
 
-/// []json.RawMessage: None is nil (a null), elements kept as parsed.
+/// []json.RawMessage: null or an array of any values (read back with [member]).
 #[derive(Default)]
-struct RawList(Option<Vec<Value>>);
+struct RawList;
 
 impl GoDecode for RawList {
     fn go_decode(&mut self, value: &Value) -> Result<(), Error> {
         match value {
-            Value::Null => self.0 = None,
-            Value::Array(items) => self.0 = Some(items.clone()),
-            _ => return Err(Error),
+            Value::Null | Value::Array(_) => Ok(()),
+            _ => Err(Error),
         }
-        Ok(())
     }
 }
 
@@ -253,14 +288,14 @@ impl GoStruct for OpClient {
 }
 
 #[derive(Default)]
-struct OpInvite(String, String, String, Raw);
+struct OpInvite(String, String, Zeroizing<String>, Raw);
 impl GoStruct for OpInvite {
     const FIELDS: &'static [&'static str] = &["op", "id", "psk", "expiresAt"];
     fn decode_field(&mut self, index: usize, value: &Value) -> Result<(), Error> {
         match index {
             0 => self.0.go_decode(value),
             1 => self.1.go_decode(value),
-            2 => self.2.go_decode(value),
+            2 => (*self.2).go_decode(value),
             _ => self.3.go_decode(value),
         }
     }
@@ -327,18 +362,18 @@ pub fn parse_op(line: &[u8], context: HolderContext) -> Result<ParsedOp, Vec<u8>
             if exact(&mut o, &value).is_err() {
                 return refuse("the op's members are not exactly op and gen");
             }
-            let Some(generation) = positive_integer(o.1.0.as_ref()) else {
+            let Some(generation) = positive_integer(member(&value, "gen")) else {
                 return refuse("gen is not an integer from 1 to 2^53-1");
             };
             HolderOp::Vouch { generation }
         }
         CLIENTS_OP => {
             let mut o = OpClients::default();
-            let list = match (exact(&mut o, &value), o.2.0) {
-                (Ok(()), Some(list)) => list,
+            let list = match (exact(&mut o, &value), member(&value, "clients")) {
+                (Ok(()), Some(Value::Array(list))) => list,
                 _ => return refuse("the op's members are not exactly op, gen and clients"),
             };
-            let Some(generation) = positive_integer(o.1.0.as_ref()) else {
+            let Some(generation) = positive_integer(member(&value, "gen")) else {
                 return refuse("gen is not an integer from 1 to 2^53-1");
             };
             if context.account_deleting && !list.is_empty() {
@@ -350,7 +385,7 @@ pub fn parse_op(line: &[u8], context: HolderContext) -> Result<ParsedOp, Vec<u8>
             let (mut ids, mut noises, mut signs) =
                 (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
             let mut clients = Vec::with_capacity(list.len());
-            for raw in &list {
+            for raw in list {
                 let Ok(client) = decode_client(raw) else {
                     return refuse("a client must have id, noisePub, and optional signPub");
                 };
@@ -391,10 +426,10 @@ pub fn parse_op(line: &[u8], context: HolderContext) -> Result<ParsedOp, Vec<u8>
             if !valid_invite_id(&o.1) {
                 return refuse("the invite id is not 16 base64url characters");
             }
-            let Some(psk) = decode_key32(&o.2) else {
+            let Some(psk) = decode_secret32(&o.2) else {
                 return refuse("the psk is not canonical base64url of 32 bytes");
             };
-            let Some(expires_at_ms) = positive_integer(o.3.0.as_ref()) else {
+            let Some(expires_at_ms) = positive_integer(member(&value, "expiresAt")) else {
                 return refuse("expiresAt is not an integer of milliseconds");
             };
             HolderOp::Invite {

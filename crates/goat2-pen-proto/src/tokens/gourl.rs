@@ -6,42 +6,82 @@
 //! `wire::relay_origin`): the two disagree on hosts with colons, percent escapes, IPv6 zones, userinfo and ports.
 //! Every function here follows `$GOROOT/src/net/url/url.go` line by line; the comments name the Go function.
 
+use crate::control::go_quote;
 use thiserror::Error;
 
-/// Why Go's `url.Parse` refuses a URL. Only the refusal matters to Pen; the variants keep Go's reasons apart.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
-pub enum UrlError {
-    /// `net/url: invalid control character in URL` (url.go `parse`).
+/// Go's `*url.Error` from `url.Parse`: `Error()` is `parse <%q url>: <reason>` (url.go `Error.Error`). The URL is
+/// the text before `#`, or the whole text when the fragment is what failed (url.go `Parse`).
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+#[error("parse {}: {kind}", go_quote(.url))]
+pub struct UrlError {
+    /// `Error.URL`.
+    pub url: Vec<u8>,
+    /// `Error.Err`.
+    pub kind: UrlErrorKind,
+}
+
+fn quote_byte(b: &u8) -> String {
+    go_quote(std::slice::from_ref(b))
+}
+
+/// Why Go's `url.Parse` refuses a URL (`url.Error.Err`), printing Go's text.
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum UrlErrorKind {
+    /// url.go `parse`.
     #[error("net/url: invalid control character in URL")]
     ControlCharacter,
-    /// `missing protocol scheme` (url.go `getScheme`).
+    /// url.go `getScheme`.
     #[error("missing protocol scheme")]
     MissingScheme,
-    /// `first path segment in URL cannot contain colon` (url.go `parse`).
+    /// url.go `parse`.
     #[error("first path segment in URL cannot contain colon")]
     ColonInFirstSegment,
-    /// `net/url: invalid userinfo` (url.go `parseAuthority`).
+    /// url.go `parseAuthority`.
     #[error("net/url: invalid userinfo")]
     InvalidUserinfo,
-    /// `invalid IP-literal` (url.go `parseHost`).
+    /// url.go `parseHost`: a `[` past the start, or an IPv4 address in brackets.
     #[error("invalid IP-literal")]
     InvalidIpLiteral,
-    /// `missing ']' in host` (url.go `parseHost`).
+    /// url.go `parseHost`.
     #[error("missing ']' in host")]
     MissingBracket,
-    /// `invalid port %q after host` (url.go `parseHost`).
-    #[error("invalid port after host")]
-    InvalidPort,
-    /// `invalid host: ParseAddr(...)` (url.go `parseHost`).
-    #[error("invalid host")]
-    InvalidHost,
-    /// `EscapeError` (url.go `unescape`).
-    #[error("invalid URL escape")]
-    InvalidEscape,
-    /// `InvalidHostError` (url.go `unescape`).
-    #[error("invalid character in host name")]
-    InvalidHostCharacter,
+    /// url.go `parseHost`: `invalid port %q after host` with the colon and what follows it.
+    #[error("invalid port {} after host", go_quote(.0))]
+    InvalidPort(Vec<u8>),
+    /// url.go `parseHost`: `invalid host: %w` around `netip.ParseAddr`'s error.
+    #[error("invalid host: {0}")]
+    InvalidHost(AddrError),
+    /// url.go `EscapeError`: the bad escape, at most 3 bytes.
+    #[error("invalid URL escape {}", go_quote(.0))]
+    InvalidEscape(Vec<u8>),
+    /// url.go `InvalidHostError`: the one ASCII byte a host may not hold.
+    #[error("invalid character {} in host name", quote_byte(.0))]
+    InvalidHostCharacter(u8),
 }
+
+/// `netip.parseAddrError` (`$GOROOT/src/net/netip/netip.go`): `ParseAddr(<%q in>): <msg>`, then ` (at <%q at>)`
+/// when `at` is not empty.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AddrError {
+    /// The whole string given to `ParseAddr`.
+    pub input: Vec<u8>,
+    /// Go's explanation.
+    pub msg: &'static str,
+    /// The unparsed rest where the failure was found, empty when Go names none.
+    pub at: Vec<u8>,
+}
+
+impl std::fmt::Display for AddrError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ParseAddr({}): {}", go_quote(&self.input), self.msg)?;
+        if !self.at.is_empty() {
+            write!(f, " (at {})", go_quote(&self.at))?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for AddrError {}
 
 /// Go's `url.Userinfo`: the unescaped user name and, when the userinfo held a colon, the password.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -152,7 +192,7 @@ fn unhex(c: u8) -> u8 {
 }
 
 /// url.go `unescape`.
-fn unescape(s: &[u8], mode: Mode) -> Result<Vec<u8>, UrlError> {
+fn unescape(s: &[u8], mode: Mode) -> Result<Vec<u8>, UrlErrorKind> {
     let mut escapes = 0usize;
     let mut has_plus = false;
     let mut i = 0;
@@ -164,16 +204,19 @@ fn unescape(s: &[u8], mode: Mode) -> Result<Vec<u8>, UrlError> {
                     || !s[i + 1].is_ascii_hexdigit()
                     || !s[i + 2].is_ascii_hexdigit()
                 {
-                    return Err(UrlError::InvalidEscape);
+                    let bad = &s[i..];
+                    return Err(UrlErrorKind::InvalidEscape(
+                        bad[..bad.len().min(3)].to_vec(),
+                    ));
                 }
                 let escape = &s[i..i + 3];
                 if mode == ENCODE_HOST && unhex(s[i + 1]) < 8 && escape != b"%25" {
-                    return Err(UrlError::InvalidEscape);
+                    return Err(UrlErrorKind::InvalidEscape(escape.to_vec()));
                 }
                 if mode == ENCODE_ZONE {
                     let v = (unhex(s[i + 1]) << 4) | unhex(s[i + 2]);
                     if escape != b"%25" && v != b' ' && should_escape(v, ENCODE_HOST) {
-                        return Err(UrlError::InvalidEscape);
+                        return Err(UrlErrorKind::InvalidEscape(escape.to_vec()));
                     }
                 }
                 i += 3;
@@ -187,7 +230,7 @@ fn unescape(s: &[u8], mode: Mode) -> Result<Vec<u8>, UrlError> {
                     && c < 0x80
                     && should_escape(c, mode)
                 {
-                    return Err(UrlError::InvalidHostCharacter);
+                    return Err(UrlErrorKind::InvalidHostCharacter(c));
                 }
                 i += 1;
             }
@@ -218,7 +261,7 @@ fn unescape(s: &[u8], mode: Mode) -> Result<Vec<u8>, UrlError> {
 }
 
 /// url.go `getScheme`: the scheme (not yet lowercased) and the rest.
-fn get_scheme(raw: &[u8]) -> Result<(&[u8], &[u8]), UrlError> {
+fn get_scheme(raw: &[u8]) -> Result<(&[u8], &[u8]), UrlErrorKind> {
     for (i, &c) in raw.iter().enumerate() {
         if c.is_ascii_alphabetic() {
             continue;
@@ -231,7 +274,7 @@ fn get_scheme(raw: &[u8]) -> Result<(&[u8], &[u8]), UrlError> {
         }
         if c == b':' {
             if i == 0 {
-                return Err(UrlError::MissingScheme);
+                return Err(UrlErrorKind::MissingScheme);
             }
             return Ok((&raw[..i], &raw[i + 1..]));
         }
@@ -252,23 +295,30 @@ fn find_byte(s: &[u8], b: u8) -> Option<usize> {
     s.iter().position(|&c| c == b)
 }
 
-/// url.go `Parse`: cuts the fragment, parses the rest, then unescapes the fragment.
+/// url.go `Parse`: cuts the fragment, parses the rest, then unescapes the fragment. An error names the text before
+/// `#`, or the whole text when the fragment failed, as Go's `url.Error` does.
 pub fn parse(raw: &[u8]) -> Result<GoUrl, UrlError> {
     let (head, fragment) = match find_byte(raw, b'#') {
         Some(i) => (&raw[..i], &raw[i + 1..]),
         None => (raw, &b""[..]),
     };
-    let mut url = parse_reference(head)?;
+    let mut url = parse_reference(head).map_err(|kind| UrlError {
+        url: head.to_vec(),
+        kind,
+    })?;
     if !fragment.is_empty() {
-        url.fragment = unescape(fragment, ENCODE_FRAGMENT)?;
+        url.fragment = unescape(fragment, ENCODE_FRAGMENT).map_err(|kind| UrlError {
+            url: raw.to_vec(),
+            kind,
+        })?;
     }
     Ok(url)
 }
 
 /// url.go `parse(rawURL, viaRequest=false)`.
-fn parse_reference(raw: &[u8]) -> Result<GoUrl, UrlError> {
+fn parse_reference(raw: &[u8]) -> Result<GoUrl, UrlErrorKind> {
     if raw.iter().any(|&b| b < b' ' || b == 0x7f) {
-        return Err(UrlError::ControlCharacter);
+        return Err(UrlErrorKind::ControlCharacter);
     }
     let mut url = GoUrl::default();
     if raw == b"*" {
@@ -291,7 +341,7 @@ fn parse_reference(raw: &[u8]) -> Result<GoUrl, UrlError> {
         }
         let segment = find_byte(rest, b'/').map_or(rest, |i| &rest[..i]);
         if segment.contains(&b':') {
-            return Err(UrlError::ColonInFirstSegment);
+            return Err(UrlErrorKind::ColonInFirstSegment);
         }
     }
     if (!url.scheme.is_empty() || !rest.starts_with(b"///")) && rest.starts_with(b"//") {
@@ -315,7 +365,7 @@ fn parse_reference(raw: &[u8]) -> Result<GoUrl, UrlError> {
 fn parse_authority(
     scheme: &[u8],
     authority: &[u8],
-) -> Result<(Option<Userinfo>, Vec<u8>), UrlError> {
+) -> Result<(Option<Userinfo>, Vec<u8>), UrlErrorKind> {
     let at = rfind_byte(authority, b'@');
     let host = parse_host(scheme, at.map_or(authority, |i| &authority[i + 1..]))?;
     let Some(at) = at else {
@@ -323,7 +373,7 @@ fn parse_authority(
     };
     let userinfo = &authority[..at];
     if !valid_userinfo(userinfo) {
-        return Err(UrlError::InvalidUserinfo);
+        return Err(UrlErrorKind::InvalidUserinfo);
     }
     let user = match find_byte(userinfo, b':') {
         None => Userinfo {
@@ -339,14 +389,14 @@ fn parse_authority(
 }
 
 /// url.go `parseHost`.
-fn parse_host(scheme: &[u8], host: &[u8]) -> Result<Vec<u8>, UrlError> {
+fn parse_host(scheme: &[u8], host: &[u8]) -> Result<Vec<u8>, UrlErrorKind> {
     match rfind_byte(host, b'[') {
-        Some(open) if open > 0 => Err(UrlError::InvalidIpLiteral),
+        Some(open) if open > 0 => Err(UrlErrorKind::InvalidIpLiteral),
         Some(_) => {
-            let close = rfind_byte(host, b']').ok_or(UrlError::MissingBracket)?;
+            let close = rfind_byte(host, b']').ok_or(UrlErrorKind::MissingBracket)?;
             let colon_port = &host[close + 1..];
             if !valid_optional_port(colon_port) {
-                return Err(UrlError::InvalidPort);
+                return Err(UrlErrorKind::InvalidPort(colon_port.to_vec()));
             }
             let colon_port = unescape(colon_port, ENCODE_HOST)?;
             let hostname = &host[1..close];
@@ -359,9 +409,9 @@ fn parse_host(scheme: &[u8], host: &[u8]) -> Result<Vec<u8>, UrlError> {
                 None => unescape(hostname, ENCODE_HOST)?,
             };
             match parse_addr(&unescaped) {
-                Some(GoAddr::V6 { .. }) => {}
-                Some(GoAddr::V4(_)) => return Err(UrlError::InvalidIpLiteral),
-                None => return Err(UrlError::InvalidHost),
+                Ok(GoAddr::V6 { .. }) => {}
+                Ok(GoAddr::V4(_)) => return Err(UrlErrorKind::InvalidIpLiteral),
+                Err(e) => return Err(UrlErrorKind::InvalidHost(e)),
             }
             let mut out = Vec::with_capacity(unescaped.len() + 2 + colon_port.len());
             out.push(b'[');
@@ -381,7 +431,7 @@ fn parse_host(scheme: &[u8], host: &[u8]) -> Result<Vec<u8>, UrlError> {
                     first
                 };
                 if !valid_optional_port(&host[split..]) {
-                    return Err(UrlError::InvalidPort);
+                    return Err(UrlErrorKind::InvalidPort(host[split..].to_vec()));
                 }
             }
             unescape(host, ENCODE_HOST)
@@ -455,56 +505,79 @@ pub enum GoAddr {
     },
 }
 
-/// `netip.ParseAddr` (`$GOROOT/src/net/netip/netip.go`): the first `.`, `:` or `%` picks the parser.
-pub fn parse_addr(s: &[u8]) -> Option<GoAddr> {
+/// `netip.ParseAddr` (`$GOROOT/src/net/netip/netip.go`): the first `.`, `:` or `%` picks the parser. Errors carry
+/// Go's `parseAddrError` text.
+pub fn parse_addr(s: &[u8]) -> Result<GoAddr, AddrError> {
     for &c in s {
         match c {
-            b'.' => return parse_ipv4_fields(s).map(GoAddr::V4),
+            b'.' => return parse_ipv4_fields(s, s).map(GoAddr::V4),
             b':' => return parse_ipv6(s),
-            b'%' => return None,
+            b'%' => return Err(addr_error(s, "missing IPv6 address", b"")),
             _ => {}
         }
     }
-    None
+    Err(addr_error(s, "unable to parse IP", b""))
 }
 
-/// netip.go `parseIPv4Fields`.
-fn parse_ipv4_fields(s: &[u8]) -> Option<[u8; 4]> {
+fn addr_error(input: &[u8], msg: &'static str, at: &[u8]) -> AddrError {
+    AddrError {
+        input: input.to_vec(),
+        msg,
+        at: at.to_vec(),
+    }
+}
+
+/// netip.go `parseIPv4Fields` over `s`, a part of `input` (the whole string, which errors name).
+fn parse_ipv4_fields(input: &[u8], s: &[u8]) -> Result<[u8; 4], AddrError> {
     let mut fields = [0u8; 4];
     let (mut val, mut pos, mut digits) = (0u32, 0usize, 0usize);
     for (i, &c) in s.iter().enumerate() {
         if c.is_ascii_digit() {
             if digits == 1 && val == 0 {
-                return None;
+                return Err(addr_error(
+                    input,
+                    "IPv4 field has octet with leading zero",
+                    b"",
+                ));
             }
             val = val * 10 + u32::from(c - b'0');
             digits += 1;
             if val > 255 {
-                return None;
+                return Err(addr_error(input, "IPv4 field has value >255", b""));
             }
         } else if c == b'.' {
-            if i == 0 || i == s.len() - 1 || s[i - 1] == b'.' || pos == 3 {
-                return None;
+            if i == 0 || i == s.len() - 1 || s[i - 1] == b'.' {
+                return Err(addr_error(
+                    input,
+                    "IPv4 field must have at least one digit",
+                    &s[i..],
+                ));
+            }
+            if pos == 3 {
+                return Err(addr_error(input, "IPv4 address too long", b""));
             }
             fields[pos] = val as u8; // reason: val <= 255, checked above
             pos += 1;
             val = 0;
             digits = 0;
         } else {
-            return None;
+            return Err(addr_error(input, "unexpected character", &s[i..]));
         }
     }
     if pos < 3 {
-        return None;
+        return Err(addr_error(input, "IPv4 address too short", b""));
     }
     fields[3] = val as u8; // reason: val <= 255, checked above
-    Some(fields)
+    Ok(fields)
 }
 
 /// netip.go `parseIPv6`.
-fn parse_ipv6(input: &[u8]) -> Option<GoAddr> {
+fn parse_ipv6(input: &[u8]) -> Result<GoAddr, AddrError> {
+    let err = |msg: &'static str, at: &[u8]| addr_error(input, msg, at);
     let (mut s, zone) = match find_byte(input, b'%') {
-        Some(i) if i + 1 == input.len() => return None,
+        Some(i) if i + 1 == input.len() => {
+            return Err(err("zone must be a non-empty string", b""));
+        }
         Some(i) => (&input[..i], &input[i + 1..]),
         None => (input, &b""[..]),
     };
@@ -514,7 +587,7 @@ fn parse_ipv6(input: &[u8]) -> Option<GoAddr> {
         ellipsis = Some(0);
         s = &s[2..];
         if s.is_empty() {
-            return Some(GoAddr::V6 {
+            return Ok(GoAddr::V6 {
                 addr: ip,
                 zone: zone.to_vec(),
             });
@@ -529,19 +602,34 @@ fn parse_ipv6(input: &[u8]) -> Option<GoAddr> {
                 break;
             };
             acc = (acc << 4) + d;
-            if off > 3 || acc > 0xffff {
-                return None;
+            if off > 3 {
+                return Err(err("each group must have 4 or less digits", s));
+            }
+            if acc > 0xffff {
+                return Err(err("IPv6 field has value >=2^16", s));
             }
             off += 1;
         }
         if off == 0 {
-            return None;
+            return Err(err(
+                "each colon-separated field must have at least one digit",
+                s,
+            ));
         }
         if off < s.len() && s[off] == b'.' {
-            if (ellipsis.is_none() && i != 12) || i + 4 > 16 {
-                return None;
+            if ellipsis.is_none() && i != 12 {
+                return Err(err(
+                    "embedded IPv4 address must replace the final 2 fields of the address",
+                    s,
+                ));
             }
-            ip[i..i + 4].copy_from_slice(&parse_ipv4_fields(s)?);
+            if i + 4 > 16 {
+                return Err(err(
+                    "too many hex fields to fit an embedded IPv4 at the end of the address",
+                    s,
+                ));
+            }
+            ip[i..i + 4].copy_from_slice(&parse_ipv4_fields(input, s)?);
             s = b"";
             i += 4;
             break;
@@ -553,13 +641,16 @@ fn parse_ipv6(input: &[u8]) -> Option<GoAddr> {
         if s.is_empty() {
             break;
         }
-        if s[0] != b':' || s.len() == 1 {
-            return None;
+        if s[0] != b':' {
+            return Err(err("unexpected character, want colon", s));
+        }
+        if s.len() == 1 {
+            return Err(err("colon must be followed by more characters", s));
         }
         s = &s[1..];
         if s[0] == b':' {
             if ellipsis.is_some() {
-                return None;
+                return Err(err("multiple :: in address", s));
             }
             ellipsis = Some(i);
             s = &s[1..];
@@ -569,19 +660,24 @@ fn parse_ipv6(input: &[u8]) -> Option<GoAddr> {
         }
     }
     if !s.is_empty() {
-        return None;
+        return Err(err("trailing garbage after address", s));
     }
     if i < 16 {
-        let e = ellipsis?;
+        let Some(e) = ellipsis else {
+            return Err(err("address string too short", b""));
+        };
         let n = 16 - i;
         for j in (e..i).rev() {
             ip[j + n] = ip[j];
         }
         ip[e..e + n].fill(0);
     } else if ellipsis.is_some() {
-        return None;
+        return Err(err(
+            "the :: must expand to at least one field of zeros",
+            b"",
+        ));
     }
-    Some(GoAddr::V6 {
+    Ok(GoAddr::V6 {
         addr: ip,
         zone: zone.to_vec(),
     })
@@ -591,8 +687,8 @@ fn parse_ipv6(input: &[u8]) -> Option<GoAddr> {
 /// 127.0.0.0/8 and `::1` are loopback.
 pub fn is_loopback_ip(s: &[u8]) -> bool {
     match parse_addr(s) {
-        Some(GoAddr::V4(v4)) => v4[0] == 127,
-        Some(GoAddr::V6 { addr, zone }) if zone.is_empty() => {
+        Ok(GoAddr::V4(v4)) => v4[0] == 127,
+        Ok(GoAddr::V6 { addr, zone }) if zone.is_empty() => {
             if addr[..10].iter().all(|&b| b == 0) && addr[10] == 0xff && addr[11] == 0xff {
                 addr[12] == 127
             } else {
@@ -629,13 +725,45 @@ mod tests {
             ),
             (&b"/x"[..], &b"q"[..], &b"f"[..])
         );
+        let refusal = |raw: &[u8]| parse(raw).map(|_| ()).map_err(|e| e.to_string());
         // urlstrictcolons: http(s) refuses a second colon, ws(s) splits at the last one.
-        assert_eq!(parse(b"https://a:b:443"), Err(UrlError::InvalidPort));
+        assert_eq!(
+            refusal(b"https://a:b:443"),
+            Err(r#"parse "https://a:b:443": invalid port ":b:443" after host"#.into())
+        );
         assert_eq!(parse(b"wss://a:b:443").unwrap().hostname(), b"a:b");
-        assert_eq!(parse(b"https://[1.2.3.4]"), Err(UrlError::InvalidIpLiteral));
-        assert_eq!(parse(b"https://a%41"), Err(UrlError::InvalidEscape));
+        assert_eq!(
+            refusal(b"https://[1.2.3.4]"),
+            Err(r#"parse "https://[1.2.3.4]": invalid IP-literal"#.into())
+        );
+        assert_eq!(
+            refusal(b"https://a%41"),
+            Err(r#"parse "https://a%41": invalid URL escape "%41""#.into())
+        );
+        assert_eq!(
+            refusal(b"https://a%e2%8"),
+            Err(r#"parse "https://a%e2%8": invalid URL escape "%8""#.into())
+        );
+        assert_eq!(
+            refusal(b"https://a#%\xe2\x82\xac"),
+            Err(r#"parse "https://a#%€": invalid URL escape "%\xe2\x82""#.into())
+        );
+        assert_eq!(
+            refusal(b"https://a b"),
+            Err(r#"parse "https://a b": invalid character " " in host name"#.into())
+        );
+        assert_eq!(
+            refusal(b"https://[1::2::3]"),
+            Err(
+                r#"parse "https://[1::2::3]": invalid host: ParseAddr("1::2::3"): multiple :: in address (at ":3")"#
+                    .into()
+            )
+        );
         assert_eq!(parse(b"https://a%c3%a9").unwrap().host, "aé".as_bytes());
-        assert_eq!(parse(b"https://a\n"), Err(UrlError::ControlCharacter));
+        assert_eq!(
+            refusal(b"https://a\n#x"),
+            Err(r#"parse "https://a\n": net/url: invalid control character in URL"#.into())
+        );
         // The control-character check runs before the fragment is cut off, on the head only.
         assert_eq!(parse(b"https://a#\n").unwrap().fragment, b"\n");
         assert!(parse(b"https:host").unwrap().opaque == b"host");
@@ -643,14 +771,28 @@ mod tests {
 
     #[test]
     fn netip_and_loopback() {
-        assert_eq!(parse_addr(b"1.2.3.4"), Some(GoAddr::V4([1, 2, 3, 4])));
-        assert_eq!(parse_addr(b"01.2.3.4"), None);
+        let refusal = |s: &[u8]| parse_addr(s).map_err(|e| e.to_string()).err();
+        assert_eq!(parse_addr(b"1.2.3.4"), Ok(GoAddr::V4([1, 2, 3, 4])));
+        assert_eq!(
+            refusal(b"01.2.3.4").as_deref(),
+            Some(r#"ParseAddr("01.2.3.4"): IPv4 field has octet with leading zero"#)
+        );
         assert_eq!(
             parse_addr(b"::ffff:1.2.3.4").map(|a| matches!(a, GoAddr::V6 { .. })),
-            Some(true)
+            Ok(true)
         );
-        assert_eq!(parse_addr(b"1::2::3"), None);
-        assert_eq!(parse_addr(b"fe80::1%"), None);
+        assert_eq!(
+            refusal(b"1::2::3").as_deref(),
+            Some(r#"ParseAddr("1::2::3"): multiple :: in address (at ":3")"#)
+        );
+        assert_eq!(
+            refusal(b"fe80::1%").as_deref(),
+            Some(r#"ParseAddr("fe80::1%"): zone must be a non-empty string"#)
+        );
+        assert_eq!(
+            refusal(b"::1.2..3").as_deref(),
+            Some(r#"ParseAddr("::1.2..3"): IPv4 field must have at least one digit (at ".3")"#)
+        );
         assert!(is_loopback_ip(b"127.9.9.9"));
         assert!(is_loopback_ip(b"::ffff:127.0.0.1"));
         assert!(is_loopback_ip(b"0:0::1"));

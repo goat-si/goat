@@ -1,8 +1,8 @@
 //! Go encoding/json Unmarshal rules for decoding a parsed [Value] into Rust fields.
 //!
 //! Go reference: encoding/json/decode.go (object, array, literalStore and indirect). A null leaves a
-//! string, bool or number unchanged and resets a pointer, slice or map; a slice decodes into its old
-//! elements; a pointer to a struct and a map keep what an earlier duplicate member put there.
+//! string, bool or number unchanged and resets a pointer, slice or map; a slice decodes into its backing
+//! array ([GoSlice]); a pointer to a struct and a map keep what an earlier duplicate member put there.
 
 use super::gojson::{Error, Value, field_matches};
 use std::collections::BTreeMap;
@@ -67,24 +67,103 @@ impl GoDecode for u64 {
     }
 }
 
-/// Go []string: None is a nil slice. Element i decodes into the old element i, so a null element
-/// keeps what an earlier duplicate member put there (decode.go array).
-impl GoDecode for Option<Vec<String>> {
+/// A Go slice as encoding/json decodes into it: nil, or a length over a backing array. A later duplicate member
+/// decodes into the same backing array (decode.go array: SetLen, then Grow, which keeps the old elements up to the
+/// old capacity), so elements beyond the length a shorter duplicate left come back when a longer one follows.
+/// An empty array makes a new empty slice and null makes it nil; both drop the backing array.
+#[derive(Clone, Default)]
+pub struct GoSlice<T> {
+    backing: Vec<T>,
+    len: Option<usize>,
+}
+
+impl<T> GoSlice<T> {
+    /// A nil slice.
+    pub fn nil() -> Self {
+        Self {
+            backing: Vec::new(),
+            len: None,
+        }
+    }
+
+    /// The elements; None is nil.
+    pub fn as_slice(&self) -> Option<&[T]> {
+        self.len.map(|len| &self.backing[..len])
+    }
+
+    /// The elements, empty for nil.
+    pub fn items(&self) -> &[T] {
+        self.as_slice().unwrap_or_default()
+    }
+
+    /// The slice is nil.
+    pub fn is_nil(&self) -> bool {
+        self.len.is_none()
+    }
+
+    /// The slice is nil or empty (Go's omitempty).
+    pub fn is_empty(&self) -> bool {
+        self.items().is_empty()
+    }
+}
+
+impl<T> From<Option<Vec<T>>> for GoSlice<T> {
+    fn from(items: Option<Vec<T>>) -> Self {
+        match items {
+            None => Self::nil(),
+            Some(backing) => Self {
+                len: Some(backing.len()),
+                backing,
+            },
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for GoSlice<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Eq> Eq for GoSlice<T> {}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for GoSlice<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+/// nil encodes as null, as json.Marshal writes a nil slice.
+impl<T: serde::Serialize> serde::Serialize for GoSlice<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
+
+impl<T: GoDecode + Default> GoDecode for GoSlice<T> {
     fn go_decode(&mut self, value: &Value) -> Result<(), Error> {
         match value {
             Value::Null => {
-                *self = None;
+                *self = Self::nil();
+                Ok(())
+            }
+            Value::Array(items) if items.is_empty() => {
+                *self = Self {
+                    backing: Vec::new(),
+                    len: Some(0),
+                };
                 Ok(())
             }
             Value::Array(items) => {
-                let old = self.take().unwrap_or_default();
-                let mut out = Vec::with_capacity(items.len());
+                // Element i decodes into backing element i: the old value when an earlier duplicate wrote it, the
+                // zero value past everything written so far.
                 for (i, item) in items.iter().enumerate() {
-                    let mut element = old.get(i).cloned().unwrap_or_default();
-                    element.go_decode(item)?;
-                    out.push(element);
+                    if i == self.backing.len() {
+                        self.backing.push(T::default());
+                    }
+                    self.len = Some(i + 1);
+                    self.backing[i].go_decode(item)?;
                 }
-                *self = Some(out);
                 Ok(())
             }
             _ => Err(Error),
@@ -212,15 +291,27 @@ mod tests {
     }
 
     #[test]
-    fn slices_reuse_old_elements_and_maps_merge() {
-        let mut list: Option<Vec<String>> = None;
+    fn slices_reuse_the_backing_array_and_maps_merge() {
+        let mut list = GoSlice::<String>::nil();
+        let strings =
+            |items: &[&str]| Some(items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
         list.go_decode(&parse(br#"["a","b"]"#).unwrap()).unwrap();
-        list.go_decode(&parse(br#"[null]"#).unwrap()).unwrap();
-        assert_eq!(list, Some(vec!["a".to_owned()]));
+        list.go_decode(&parse(br#"["c"]"#).unwrap()).unwrap();
+        assert_eq!(list.as_slice().map(<[String]>::to_vec), strings(&["c"]));
+        list.go_decode(&parse(br#"[null,null,null]"#).unwrap())
+            .unwrap();
+        assert_eq!(
+            list.as_slice().map(<[String]>::to_vec),
+            strings(&["c", "b", ""])
+        );
         list.go_decode(&parse(b"[]").unwrap()).unwrap();
-        assert_eq!(list, Some(vec![]));
+        list.go_decode(&parse(br#"[null]"#).unwrap()).unwrap();
+        assert_eq!(list.as_slice().map(<[String]>::to_vec), strings(&[""]));
+        list.go_decode(&parse(br#"["x","y"]"#).unwrap()).unwrap();
         list.go_decode(&parse(b"null").unwrap()).unwrap();
-        assert_eq!(list, None);
+        assert!(list.is_nil());
+        list.go_decode(&parse(br#"[null,null]"#).unwrap()).unwrap();
+        assert_eq!(list.as_slice().map(<[String]>::to_vec), strings(&["", ""]));
         let mut map: Option<BTreeMap<String, i64>> = None;
         map.go_decode(&parse(br#"{"a":1}"#).unwrap()).unwrap();
         map.go_decode(&parse(br#"{"b":null}"#).unwrap()).unwrap();

@@ -39,13 +39,31 @@ pub enum IdentityFileError {
     Identity(IdentityError),
 }
 
-/// The file's members in Go's field order (`state.go:276-279`), as `json.Marshal` writes them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// The file's members in Go's field order (`state.go:276-279`), as `json.Marshal` writes them. Both are private keys:
+/// `Debug` redacts them and dropping the value wipes them.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct IdentityFile {
     #[serde(rename = "signSeed")]
     pub sign_seed: String,
     #[serde(rename = "noisePriv")]
     pub noise_priv: String,
+}
+
+impl std::fmt::Debug for IdentityFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdentityFile")
+            .field("sign_seed", &"<redacted>")
+            .field("noise_priv", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for IdentityFile {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.sign_seed.zeroize();
+        self.noise_priv.zeroize();
+    }
 }
 
 impl IdentityFile {
@@ -63,23 +81,38 @@ pub fn decode(bytes: &[u8]) -> Result<PenIdentity, IdentityFileError> {
     let (sign_seed, noise_priv) = members(bytes)?;
     let seed = go_raw_url_decode(&sign_seed).ok_or(IdentityFileError::Corrupt)?;
     let noise = go_raw_url_decode(&noise_priv).ok_or(IdentityFileError::Corrupt)?;
-    let (Ok(seed), Ok(noise)) = (
-        <[u8; 32]>::try_from(seed.as_slice()),
-        <[u8; 32]>::try_from(noise.as_slice()),
-    ) else {
+    if seed.len() != 32 || noise.len() != 32 {
         return Err(IdentityFileError::BadKeyLength);
-    };
-    let seed = Zeroizing::new(seed);
-    let noise = Zeroizing::new(noise);
-    PenIdentity::from_seeds(*seed, *noise).map_err(IdentityFileError::Identity)
+    }
+    let mut seed32 = Zeroizing::new([0u8; 32]);
+    let mut noise32 = Zeroizing::new([0u8; 32]);
+    seed32.copy_from_slice(&seed);
+    noise32.copy_from_slice(&noise);
+    // from_seeds takes the keys by value (the frozen facade API); its own copies are wiped by PenIdentity.
+    PenIdentity::from_seeds(*seed32, *noise32).map_err(IdentityFileError::Identity)
 }
 
 /// The two string members as `json.Unmarshal` into `identityFile` leaves them.
 fn members(bytes: &[u8]) -> Result<(Zeroizing<String>, Zeroizing<String>), IdentityFileError> {
-    let value = gojson::parse(bytes).map_err(|_| IdentityFileError::Json)?;
+    let mut value = gojson::parse(bytes).map_err(|_| IdentityFileError::Json)?;
+    let result = read_members(&value);
+    // The parsed tree holds the key text too: wipe every top-level string before it is dropped.
+    if let Value::Object(entries) = &mut value {
+        for (_, member) in entries.iter_mut() {
+            if let Value::String(text) = member {
+                zeroize::Zeroize::zeroize(text);
+            }
+        }
+    }
+    result
+}
+
+fn read_members(
+    value: &Value,
+) -> Result<(Zeroizing<String>, Zeroizing<String>), IdentityFileError> {
     let mut sign_seed = Zeroizing::new(String::new());
     let mut noise_priv = Zeroizing::new(String::new());
-    let entries = match &value {
+    let entries = match value {
         Value::Null => return Ok((sign_seed, noise_priv)),
         Value::Object(entries) => entries,
         _ => return Err(IdentityFileError::Json),
@@ -188,6 +221,17 @@ mod tests {
                 &NOISE[..40]
             )),
             Err(IdentityFileError::BadKeyLength)
+        );
+    }
+
+    #[test]
+    fn debug_never_prints_the_keys() {
+        let id =
+            decode(format!(r#"{{"signSeed":"{SEED}","noisePriv":"{NOISE}"}}"#).as_bytes()).unwrap();
+        let shown = format!("{:?}", IdentityFile::from_identity(&id));
+        assert_eq!(
+            shown,
+            r#"IdentityFile { sign_seed: "<redacted>", noise_priv: "<redacted>" }"#
         );
     }
 

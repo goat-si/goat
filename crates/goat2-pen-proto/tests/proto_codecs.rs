@@ -86,12 +86,17 @@ fn identity_file_matches_go() {
         let body = unhex(s(row, "bodyHex"));
         let got = node_identity::decode(&body);
         match (row.get("nodeId"), row.get("error").and_then(Value::as_str)) {
-            (Some(id), None) => assert_eq!(
-                got.as_ref().map(PenIdentity::node_id).ok().as_deref(),
-                id.as_str(),
-                "{}",
-                String::from_utf8_lossy(&body)
-            ),
+            (Some(id), None) => {
+                let loaded =
+                    got.unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&body)));
+                assert_eq!(Some(loaded.node_id().as_str()), id.as_str());
+                assert_eq!(
+                    loaded.noise_pub_b64(),
+                    s(row, "noisePub"),
+                    "{}",
+                    String::from_utf8_lossy(&body)
+                );
+            }
             (None, Some(err)) => {
                 let want = match err {
                     "json" => IdentityFileError::Json,

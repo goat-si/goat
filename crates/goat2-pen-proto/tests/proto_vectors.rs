@@ -288,8 +288,9 @@ fn verify_transcript(
     let answer = m1
         .answer_with(
             resp,
-            Admit::Accept {
-                psk: psk.map(|p| p.to_vec()),
+            match psk {
+                Some(p) => Admit::accept_with_psk(&p),
+                None => Admit::Accept { psk: None },
             },
             re,
             mlkem_seed,
@@ -1132,7 +1133,15 @@ fn conformance_03_relay_protocol() {
     assert_eq!(f.schema, "pen-conformance/1");
     assert_eq!(f.ack_every, ACK_EVERY);
     assert_eq!(f.max_ack, MAX_ACK);
-    assert_eq!(f.timeouts_ms["handshakeTimeoutMs"], 10_000);
+    // The responder's own deadline and timeout close, against Go's values.
+    assert_eq!(
+        u128::from(f.timeouts_ms["handshakeTimeoutMs"]),
+        responder::HANDSHAKE_TIMEOUT.as_millis()
+    );
+    let opened = std::time::Instant::now();
+    let bound = responder::deadline(opened) - opened;
+    assert_eq!(bound, responder::HANDSHAKE_TIMEOUT);
+    assert_eq!(responder::timeout_close().code, f.close_codes["timeout"]);
     assert_eq!(f.timeouts_ms["dialRaceTimeoutMs"], 15_000);
     assert_eq!(f.timeouts_ms["pingIntervalMs"], 30_000);
     assert_eq!(f.timeouts_ms["inboundSilenceWatchdogMs"], 60_000);
@@ -1505,7 +1514,7 @@ fn psk_mutation_is_caught_by_the_join_vector() {
         .unwrap()
         .answer_with(
             &resp,
-            Admit::Accept { psk: Some(psk) },
+            Admit::accept_with_psk(&psk),
             unhex_32(&tr.responder_ephemeral_priv),
             None,
         )

@@ -58,40 +58,48 @@ type result struct {
 
 const closeMark = 0xFFFFFFFF
 
-// pipeConn is a relay.Conn over the framed stdio.
+// pipeConn is a relay.Conn over the framed stdio. Frames and the close arrive on one channel in the order they were
+// read, so a close never overtakes the frame before it (an explained refusal is message 2 and then the close).
 type pipeConn struct {
 	w      *bufio.Writer
 	wmu    sync.Mutex
-	frames chan []byte
-	closed chan uint16
+	events chan event
+	// closed is the close code once Recv has returned it; every later Recv returns it again.
+	closed uint16
+}
+
+// event is one frame, or the close (code set) that ends the stream.
+type event struct {
+	data []byte
+	code uint16
 }
 
 func newPipeConn(r io.Reader, w io.Writer) *pipeConn {
-	c := &pipeConn{w: bufio.NewWriter(w), frames: make(chan []byte, 1), closed: make(chan uint16, 1)}
+	c := &pipeConn{w: bufio.NewWriter(w), events: make(chan event, 16)}
 	go func() {
 		br := bufio.NewReader(r)
 		var head [4]byte
 		for {
 			if _, err := io.ReadFull(br, head[:]); err != nil {
-				c.closed <- 1006
+				c.events <- event{code: 1006}
 				return
 			}
 			n := binary.BigEndian.Uint32(head[:])
 			if n == closeMark {
 				var code [2]byte
 				if _, err := io.ReadFull(br, code[:]); err != nil {
-					c.closed <- 1006
+					c.events <- event{code: 1006}
 					return
 				}
-				c.closed <- binary.BigEndian.Uint16(code[:])
+				c.events <- event{code: binary.BigEndian.Uint16(code[:])}
 				return
 			}
 			b := make([]byte, n)
 			if _, err := io.ReadFull(br, b); err != nil {
-				c.closed <- 1006
+				c.events <- event{code: 1006}
 				return
 			}
-			c.frames <- b
+			c.events <- event{data: b}
 		}
 	}()
 	return c
@@ -116,12 +124,16 @@ func (c *pipeConn) Send(p []byte) error {
 }
 
 func (c *pipeConn) Recv(ctx context.Context) ([]byte, error) {
+	if c.closed != 0 {
+		return nil, &relay.CloseError{Code: c.closed}
+	}
 	select {
-	case b := <-c.frames:
-		return b, nil
-	case code := <-c.closed:
-		c.closed <- code
-		return nil, &relay.CloseError{Code: code}
+	case e := <-c.events:
+		if e.code != 0 {
+			c.closed = e.code
+			return nil, &relay.CloseError{Code: e.code}
+		}
+		return e.data, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

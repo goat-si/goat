@@ -221,9 +221,7 @@ fn session_json_through_the_responder() {
                 resp.noise_pub(),
             );
             assert_eq!(hex(psk.as_ref()), s(&v, "joinPsk"));
-            Admit::Accept {
-                psk: Some(psk.to_vec()),
-            }
+            Admit::accept_with_psk(psk.as_ref())
         },
     );
     assert_eq!(est.kind, KIND_JOIN);
@@ -260,9 +258,7 @@ fn servicepair_json_through_the_responder() {
                 name,
             );
             assert_eq!(hex(psk.as_ref()), s(&v, "psk"));
-            Admit::Accept {
-                psk: Some(psk.to_vec()),
-            }
+            Admit::accept_with_psk(psk.as_ref())
         },
     );
     let sas = pair_sas(&est.session.handshake_hash);
