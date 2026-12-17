@@ -65,23 +65,39 @@ pub(super) async fn relay(
         .await
 }
 
-pub(crate) async fn authorize(
-    host: &dyn WsHost,
+/// Keep the authenticated grant live across the command and any waits for the
+/// bot lock or Hub writer. Even a cached reply must pass the final check.
+pub(crate) async fn serve<F, Fut>(
+    host: &goat2_host_core::core::Host,
     peer: &str,
-    frame: &ClientFrame,
-) -> Result<(), CommandError> {
+    frame: ClientFrame,
+    apply: F,
+) -> Result<serde_json::Value, CommandError>
+where
+    F: FnOnce(ClientFrame) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, CommandError>>,
+{
     let device = host.peer_device_id(peer).ok_or_else(denied)?;
-    FleetHubGrant::for_device(host, &device)
+    let grant = FleetHubGrant::for_device(host, &device)
         .await
+        .ok_or_else(denied)?;
+    let owner = local_owner(host)
+        .filter(|owner| mapped(&frame, owner))
         .ok_or_else(denied)?;
     if host
         .pen_links()
         .and_then(|l| l.resolve_bound_device(&device))
         .as_deref()
         != Some(peer)
-        || !local_owner(host).is_some_and(|owner| mapped(frame, &owner))
     {
         return Err(denied());
     }
-    Ok(())
+    let check = host.clone();
+    let live = grant.clone();
+    let authority = CallerAuthority::new(move || live.current(&check));
+    let reply = authority.scope(apply(frame)).await;
+    if !grant.verified(host).await || local_owner(host).as_ref() != Some(&owner) {
+        return Err(denied());
+    }
+    reply
 }

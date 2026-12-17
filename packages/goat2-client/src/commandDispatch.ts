@@ -237,7 +237,7 @@ export type SubscribeThreadFrame = Extract<ClientFrame, { type: "subscribe_threa
  * the subId when the subscribe carries a cursor (its thread_caught_up checks the replay rule). keep: the view resumes from
  * its cursor as it stands (a remote view retried after its machine was unreachable keeps its lines on screen).
  */
-export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { readonly keep?: boolean }): { readonly view: ThreadView; readonly resumed: string | null; readonly frame: SubscribeThreadFrame | null } {
+export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { readonly keep?: boolean; readonly owner?: MachineRef }): { readonly view: ThreadView; readonly resumed: string | null; readonly frame: SubscribeThreadFrame | null } {
   if (!view.subId) return { view, resumed: null, frame: null };
   const card = cards[view.threadId];
   const finished = card !== undefined && !card.activeRunId && card.latestRunOutcome != null;
@@ -247,7 +247,10 @@ export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { 
   const next: ThreadView = options?.keep !== true && card?.forkedFrom && base.inherited === undefined ? { ...base, inheritedStatus: "loading" } : base;
   const resumed = next.cursor ? view.subId : null;
   const parts = threadKeyParts(next.threadId);
-  const machine = parts ? cards[next.threadId]?.machine : undefined;
+  // A verified roster can name the owner before a cold card has replayed.
+  // Only that exact machine may supply the missing subscription target.
+  const owner = options?.owner;
+  const machine = parts ? cards[next.threadId]?.machine ?? (owner?.nodeId === parts.nodeId ? owner : undefined) : undefined;
   if (parts && !machine) return { view: { ...next, subscriptionError: REMOTE_MACHINE_UNAVAILABLE }, resumed, frame: null };
   // Replay in batches (up to 128 lines a frame): one store update per batch instead of one per line. A fresh replay
   // leaves out the work of settled turns before the latest (foldSettledTurns, Perf-R6a); thread_caught_up names each

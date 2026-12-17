@@ -395,7 +395,8 @@ pub(super) fn spawn_change_or_send_task(
     answered: tokio::sync::watch::Sender<Option<CommandReply>>,
     task: std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send>>,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    // The detached command still acts for the caller after waiting for admission.
+    goat2_host_mesh::caller_authority::spawn(async move {
         let _change_fence = change_fence;
         let mut finish = FinishInFlight {
             host: &owned_host,

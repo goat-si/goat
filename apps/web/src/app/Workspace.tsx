@@ -14,8 +14,8 @@ import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, 
 import { useClient, useHostContext, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
-import { BotChatTabs } from "../bot-home/BotChatTabs.tsx";
-import { rememberBotChat, useActiveBotChat } from "../bot-home/botChatTabs.ts";
+import { useBotChatSelection } from "../bot-home/BotChatTabs.tsx";
+import { rememberBotChat } from "../bot-home/botChatTabs.ts";
 import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
 import { hiddenProps } from "../ui-state/hiddenControl.ts";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
@@ -30,7 +30,7 @@ import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
-import { botSessionCard, botThreadKey } from "../host/cardSelectors.ts";
+import { botThreadKey } from "../host/cardSelectors.ts";
 import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 import type { InspectorTab } from "../feature-sdk/slots.ts";
@@ -192,20 +192,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     }
   }, [settingsPath, settingsSearch, settingsHash]);
   const { main, selectedBot } = usePoolSelection(rows, ui.botId, poolMain, setUi);
-  const chatMachine = selectedBot?.card?.machine;
-  const selectedProfile = selectedBot?.poolProfile ?? (selectedBot && !chatMachine ? hostBots[selectedBot.botId] : undefined);
-  const activeChat = useActiveBotChat(selectedProfile, chatMachine);
-  const tabCard = useHostSelector(
-    (s) => (activeChat && selectedProfile && activeChat !== selectedProfile.sessionThreadId ? botSessionCard(s.state.cards, { ...selectedProfile, sessionThreadId: activeChat }, chatMachine) : null),
-    Object.is,
-  );
-  const bot: BotRowData | null = selectedBot?.poolProfile && !selectedBot.card
-    ? null
-    : selectedBot && tabCard
-      ? { ...selectedBot, threadId: tabCard.id, card: tabCard, tabThreadId: tabCard.id }
-      : selectedBot;
-  const chatTarget = chatMachine && bot?.expectedPoolOwner ? { machine: chatMachine, expectedPoolOwner: bot.expectedPoolOwner } : undefined;
-  const showBotChatTabs = Boolean(selectedProfile && (!chatMachine || chatTarget) && !selectedProfile.archivedAt && (client.botChatTabs() || (selectedProfile.chatTabs?.length ?? 0) > 0));
+  const { bot, tabs: chatTabs, pending: pendingChat } = useBotChatSelection(selectedBot, hostBots);
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);
@@ -651,8 +638,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </div>
     </>
   );
-  const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} rowRef={setBotPanelRow} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs key={JSON.stringify([bot.botId, bot.poolKey])} bot={selectedProfile} target={chatTarget} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChatRoute key={JSON.stringify([bot.poolKey, bot.botId, botPanelThreadId])} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: bot.botId, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
+  const mainArea = pendingChat
+    ? <P.Main chat={<>{chatTabs}{pendingChat}</>} panel={null} />
+    : bot
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} rowRef={setBotPanelRow} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{chatTabs}<BotChatRoute key={JSON.stringify([bot.poolKey, bot.botId, botPanelThreadId])} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: bot.botId, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} /></div>} panel={botRightPanel} />
     : <P.Main chat={poolMain && connection === "open" ? <div role="status">{webT("context.cannotAccept")}</div> : <Disconnected />} panel={null} />;
 
@@ -830,7 +819,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         rows={rows} cards={cards} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />} />
     </Suspense>;
   } else {
-    showsDisconnected = !bot;
+    showsDisconnected = !bot && !pendingChat;
     screen = (
       <>
         <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />

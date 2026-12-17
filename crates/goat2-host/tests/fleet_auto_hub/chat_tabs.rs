@@ -158,6 +158,35 @@ async fn secondary_chat_tabs_follow_the_applied_hub() {
     assert_eq!(reopened["value"]["threadId"], id, "{reopened}");
     next_revision(&mut observer, revision).await;
     assert!(roster().await.chat_tabs[0].closed_at.is_none());
+    // Hold the Hub lifecycle lock until the authorized command is queued behind us.
+    // The waiting command holds another reference while acquiring this bot’s mutex.
+    use goat2_host_core::bot::commands::lock_bot_lifecycle;
+    // Use this fixture's unique member, since all main bots share a lock key.
+    let member = &b.planner.as_ref().unwrap().bot_id;
+    let hold = lock_bot_lifecycle(member).await;
+    let lock = tokio::sync::OwnedMutexGuard::mutex(&hold).clone();
+    let count = Arc::strong_count(&lock);
+    let mut edit = open("queued");
+    edit["botId"] = json!(member);
+    let queued = command(&mut ws, edit);
+    let downgrade = async {
+        wait("Hub chat waiting for the lifecycle lock", || {
+            Arc::strong_count(&lock) > count
+        })
+        .await;
+        second
+            .access
+            .set_member_role(first.access.self_id(), PeerRole::Worker);
+        drop(hold);
+    };
+    let (answer, ()) = tokio::join!(queued, downgrade);
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(answer.get("value").is_none());
+    drop(lock_bot_lifecycle(member).await);
+    assert!(b.host.bot(member).unwrap().chat_tabs.is_empty());
+    second
+        .access
+        .set_member_role(first.access.self_id(), PeerRole::Peer);
     second.access.revoke_member(first.access.self_id());
     assert_eq!(command(&mut ws, open("revoked")).await["ok"], false);
     assert_eq!(b.host.bot(main).unwrap().chat_tabs.len(), 1);

@@ -240,6 +240,10 @@ pub(super) async fn execute_6(
                     .ok_or_else(|| command_error(Reason::NotAvailable, "Hub unavailable"))?;
                 send_owner::check_forwarded_owner(host, &local.node_id, &owner)?;
             }
+            // Peer permissions may have changed while acquiring the bot lock and Hub writer.
+            if !goat2_host_mesh::caller_authority::still_allowed() {
+                return Err(command_error(Reason::NotAllowed, "Hub chat access ended").into());
+            }
             crate::bot::chat_tabs::bot_chat_tab(host, &bot_id, action)
                 .await
                 .map_err(Refused::from)

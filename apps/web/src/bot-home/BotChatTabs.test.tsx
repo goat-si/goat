@@ -2,8 +2,9 @@
 // Bot chat tabs in the bot view (#4246) over the demo FakeHost: open a chat (bot default model), switch, rename,
 // close and reopen; the bot without tabs keeps its single session thread.
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import { poolMainReaderFor } from "./poolMainBot.ts";
 import { rememberedBotChat, rememberBotChat } from "./botChatTabs.ts";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 
@@ -32,6 +33,31 @@ describe("bot chat tab bar", () => {
     expect(activeTab(container)).toBe(id);
     expect(host.world.threads[id]?.card.machine).toEqual(hub);
     expect(rememberedBotChat("reviewer")).toBe("local-chat");
+  });
+
+  it("pins a cold Hub tab and keeps the session composer out until its card arrives", async () => {
+    const hub = { nodeId: "remote", name: "Hub" };
+    const { container, host, client } = await mountBotHome({ botId: "reviewer" }, undefined, hub);
+    await waitFor(() => activeTab(container) === "t-reviewer", "the Hub session");
+    const id = "cold-tab";
+    const index = host.world.bots.findIndex((b) => b.botId === "reviewer");
+    host.world.bots[index] = { ...host.world.bots[index]!, chatTabs: [{ threadId: id }] };
+    host.world.threads[id] = { card: { ...host.world.threads["t-reviewer"]!.card, id }, lines: [] };
+    const send = vi.spyOn(host, "send");
+    await act(async () => poolMainReaderFor(client).refresh());
+    await waitFor(() => tabs(container).length === 2, "the Hub roster with a cold tab");
+    await click(tabs(container)[1]!, "the cold tab");
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "subscribe_thread", threadId: id, machine: expect.objectContaining({ nodeId: hub.nodeId }),
+    }));
+    expect(container.querySelector("[data-goat2-composer]")).toBeNull();
+    expect(activeTab(container)).toBe(id);
+    await act(async () => {
+      await client.command({ type: "rename_thread", threadId: id, machine: hub, title: "Recovered" });
+    });
+    await waitFor(() => tabs(container)[1]?.textContent?.includes("Recovered"), "the replayed card");
+    await waitFor(() => container.querySelector("[data-goat2-composer]"), "the recovered tab composer");
+    expect(activeTab(container)).toBe(id);
   });
 
   it("opens, switches, renames, closes and reopens a bot's chats", async () => {

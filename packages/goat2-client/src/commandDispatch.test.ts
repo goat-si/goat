@@ -128,6 +128,12 @@ describe("planThreadSubscribe", () => {
     expect(plan.resumed).toBe("s1");
   });
 
+  it("pins an omitted card only on the machine matching the scoped key", () => {
+    const view = emptyThread(remoteKey, "cold");
+    expect(planThreadSubscribe(view, {}, { owner: studio }).frame).toMatchObject({ threadId: "t1", machine: studio });
+    expect(planThreadSubscribe(view, {}, { owner: { ...studio, nodeId: "other" } }).frame).toBeNull();
+  });
+
   it("starts a finished thread without a question over, and waits for a remote card's machine", () => {
     const finished = { ...cards, local: card("local", { latestRunOutcome: "completed" }) };
     const view = { ...emptyThread("local", "s2"), cursor: "c9" as never, lines: [{ type: "run.finished" } as never] };

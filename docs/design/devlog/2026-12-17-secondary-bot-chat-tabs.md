@@ -48,3 +48,27 @@ settings and grant checks for the same route.
   15 WebSocket integration tests passed. All-target Clippy passed with warnings
   denied for the affected contract, bot, socket, peer, mesh, core and dispatch
   libraries.
+
+## Review corrections
+
+The first review at `aaa3486c6b` found two gaps.
+
+- A Hub accepted a queued write after the sender became a worker. A two-host
+  regression holds the member bot's lifecycle lock, waits for the command to
+  acquire a reference to it, then changes the sender's role. The original
+  command succeeded. Checking only at reply time hid the answer but still
+  changed the saved profile. The detached command must retain the caller's
+  authority through admission and check it immediately before mutation.
+  The Hub verifies the grant and owner again before releasing a reply.
+- An open tab outside the card cache selected the session instead. The new
+  regression failed on the missing subscription. The pending chat now pins
+  the thread through a scoped subscription. The client accepts the verified
+  owner only for a matching machine key. The composer stays hidden until the
+  correct card arrives. All 2,540 shared client tests, 50 focused Web units
+  and four browser tests passed. The three browser scenarios passed serially
+  after a parallel model-picker test exceeded its startup timeout.
+- After propagating authority through the detached task, both cases in
+  `cargo test -p goat2-host --test fleet_auto_hub chat_tabs` passed. The
+  downgraded sender received no profile and the Hub member had no new tab.
+  Web and shared client typechecks, lint, bundle and layer checks passed.
+  The rerun measured 91,478 host core lines against the unchanged 91,495 limit.

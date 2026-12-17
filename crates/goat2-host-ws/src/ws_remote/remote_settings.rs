@@ -963,8 +963,9 @@ pub(crate) async fn execute_peer_settings_frame(
             // channel as the person's own commands. Slack tokens typed at home are stored here only
             // (write-only: the settings reply carries no token); every string of a reply is filtered.
             own @ ClientFrame::BotChatTab { .. } => {
-                crate::ws::remote_settings::chat_tabs::authorize(host, peer_node_id, &own).await?;
-                run_filtered(host, &filter, own).await
+                crate::ws::remote_settings::chat_tabs::serve(host, peer_node_id, own, |frame| {
+                    run_filtered(host, &filter, frame)
+                }).await
             }
             own @ ClientFrame::UpdateBot { .. } => {
                 use crate::ws::phone::roster;

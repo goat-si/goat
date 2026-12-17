@@ -473,9 +473,9 @@ export function withThreadMeta(derived: DerivedThread, caughtUp: boolean, hasOld
 }
 
 /** Subscribe to a thread while mounted; returns its derived view. */
-export function useThread(threadId: string | null): ThreadResult {
+export function useThread(threadId: string | null, owner?: MachineRef): ThreadResult {
   const { client } = useHostContext();
-  useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
+  useEffect(() => (threadId ? client.watchThread(threadId, owner) : undefined), [client, threadId, owner]);
   // A machine-scoped key whose card has not arrived (a child or link of a thread on another machine) still names its
   // machine: hold interest in it so the host links that machine and the card can arrive (owner bug 2026-12-04).
   const remoteMachine = useCardsSelector(

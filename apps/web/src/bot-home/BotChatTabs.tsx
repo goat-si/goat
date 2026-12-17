@@ -2,12 +2,13 @@
 // one (a person's title). The active chat is remembered per bot (botChatTabs.ts) and follows open and reopen.
 import { useState } from "react";
 import type { BotProfile, ExpectedPoolOwner, MachineRef } from "@goat2/contracts-rs";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { botSessionCard, type BotRowData } from "../host/cardSelectors.ts";
+import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
 import { BotChatTabBar } from "./BotChatTabBar.tsx";
-import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat } from "./botChatTabs.ts";
+import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat, useActiveBotChat } from "./botChatTabs.ts";
 
 type Action =
   | { readonly op: "open" }
@@ -70,4 +71,34 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
       {error ? <div role="alert" className="bct-error">{error}</div> : null}
     </>
   );
+}
+
+// Subscribing by scoped key pins a cold remote card for replay. Never mount
+// the session composer while the requested conversation is still unverified.
+function PendingHubChat({ id, machine }: { id: string; machine: MachineRef }) {
+  const webT = useWebT();
+  useThread(id, machine);
+  const view = useThreadView(id);
+  return <div role="status">{view?.subscriptionError ?? webT("app.loading")}</div>;
+}
+
+export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>) {
+  const client = useClient();
+  const machine = selected?.card?.machine;
+  const profile = selected?.poolProfile ?? (selected && !machine ? localBots[selected.botId] : undefined);
+  const active = useActiveBotChat(profile, machine);
+  const extra = profile && active !== profile.sessionThreadId ? active : null;
+  const card = useHostSelector(
+    (s) => extra && profile ? botSessionCard(s.state.cards, { ...profile, sessionThreadId: extra }, machine) : null,
+    Object.is,
+  );
+  const target = machine && selected?.expectedPoolOwner ? { machine, expectedPoolOwner: selected.expectedPoolOwner } : undefined;
+  const pending = target && extra && !card ? <PendingHubChat id={threadKey(extra, machine)} machine={target.machine} /> : null;
+  const bot = pending || (selected?.poolProfile && !selected.card) ? null
+    : selected && card ? { ...selected, threadId: card.id, card, tabThreadId: card.id } : selected;
+  const show = profile && (!machine || target) && !profile.archivedAt && (client.botChatTabs() || (profile.chatTabs?.length ?? 0) > 0);
+  const tabs = show && profile && active
+    ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
+    : null;
+  return { bot, tabs, pending };
 }

@@ -24,7 +24,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     storageOutdated: remoteStorageOutdatedError,
   };
 
-  protected subscribeThreadView(view: ThreadView, options?: { readonly keep?: boolean }): ThreadView {
+  protected subscribeThreadView(view: ThreadView, options?: { readonly keep?: boolean; readonly owner?: MachineRef }): ThreadView {
     const plan = planThreadSubscribe(view, this.snapshot.state.cards, options);
     if (plan.resumed !== null) this.resumedSubs.add(plan.resumed);
     if (plan.frame) this.send(plan.frame);

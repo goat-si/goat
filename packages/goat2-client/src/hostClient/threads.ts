@@ -21,14 +21,14 @@ export abstract class HostClientThreads extends HostClientCommands {
   }
 
   /** Subscribe to a thread while at least one view shows it. */
-  watchThread(threadId: string): () => void {
+  watchThread(threadId: string, owner?: MachineRef): () => void {
     const first = acquireThreadWatch(this.watched, threadId);
     this.closedThreads = this.closedThreads.filter((id) => id !== threadId);
     if (first) {
       const subId = `thread-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
       let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null, subscriptionErrorCode: null } : emptyThread(threadId, subId);
-      if (this.snapshot.connection === "open") view = this.subscribeThreadView(view);
+      if (this.snapshot.connection === "open") view = this.subscribeThreadView(view, owner ? { owner } : undefined);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
     }
     return () => {
