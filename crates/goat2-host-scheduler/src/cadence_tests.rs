@@ -1433,7 +1433,7 @@ async fn releasing_a_claim_leaves_a_routine_changed_since_the_claim_alone() {
                 .await?;
             assert_eq!(
                 svc.pause_tasks_for_thread(thread.as_str()).unwrap(),
-                [id.clone()]
+                std::slice::from_ref(&id)
             );
             release("Hub acknowledgment lost");
             Err("Hub acknowledgment lost".into())
