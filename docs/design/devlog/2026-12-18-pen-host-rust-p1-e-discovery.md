@@ -123,3 +123,18 @@ taken before the push (the resend test asserts at least three sends; each TLS ca
 bound). Open P2s, fix forward: a concurrent `stop` and restart of one `Advertiser` could let an earlier start clear a
 later run's mark (a generation counter would close it); a pending send can delay shutdown by its own duration; the
 invalid UTF-8 label bytes noted above.
+
+## CI fix: Go-version-independent vectors (2026-12-18)
+
+`PR Pen (Go) (opt-in)` on `585deed00e` (run 50158608419, Go 1.26.0 from `pen/go.mod`) failed
+`TestDiscoveryMDNSVectors`: `discovery-mdns.json differs`. Observed cause: the lane machine wrote the vectors with Go
+1.27.4, and `encoding/json` writes a string's invalid UTF-8 bytes differently by version (the escape `\ufffd` with Go
+1.26.0, the raw U+FFFD character with Go 1.27.4). `GOTOOLCHAIN=go1.26.0` regeneration changed exactly the 63 lines whose
+strings came from malformed packets (`Bad\xffName`, fuzzed labels and TXT). Fix: the Go test turns every string it
+writes into valid UTF-8 itself (`discoveryText`: one U+FFFD per invalid byte, TXT keys taken in raw key order), so
+`encoding/json` never sees invalid UTF-8. The vector files are unchanged byte for byte, and Go 1.26.0 and Go 1.27.4
+now write the same bytes. The run's earlier `PR Fast Gate` failure (run 50158262919) was its Fast jobs being
+`cancelled` when the labelled run superseded it.
+
+- `GOTOOLCHAIN=go1.26.0 go test -count=5 ./conformance-vectors/host/...` and the same with Go 1.27.4: ok.
+- The CI job's commands with Go 1.26.0 in `pen/`: `gofmt -l .` empty, `go vet ./...` ok, `go test -count=1 ./...` ok.

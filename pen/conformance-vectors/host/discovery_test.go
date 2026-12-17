@@ -28,9 +28,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/net/ipv4"
@@ -71,6 +73,24 @@ func discoveryCheckVector(t *testing.T, file string, v any) {
 
 // ---- mDNS records and messages as JSON ----
 
+// discoveryText is s as text in the same bytes on every Go version: each byte that does not start a valid UTF-8
+// sequence becomes one U+FFFD, as ranging over the string reads it. encoding/json writes such a byte as the escape
+// \ufffd up to Go 1.26 and as the raw character from Go 1.27 on, so no string reaches it invalid.
+func discoveryText(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return string([]rune(s))
+}
+
+func discoveryTexts(ss []string) []string {
+	out := []string{}
+	for _, s := range ss {
+		out = append(out, discoveryText(s))
+	}
+	return out
+}
+
 type discoveryRecord struct {
 	Instance string            `json:"instance"`
 	Node     string            `json:"node"`
@@ -86,14 +106,21 @@ type discoveryRecord struct {
 
 func discoveryRecordOut(r mdns.Record) discoveryRecord {
 	out := discoveryRecord{
-		Instance: r.Instance, Node: r.NodeID, Mesh: r.MeshID, Host: r.HostName, Port: r.Port, Ver: r.Version,
-		Caps: append([]string{}, r.Caps...), Addrs: []string{}, TXT: map[string]string{}, TTL: r.TTL,
+		Instance: discoveryText(r.Instance), Node: discoveryText(r.NodeID), Mesh: discoveryText(r.MeshID),
+		Host: discoveryText(r.HostName), Port: r.Port, Ver: discoveryText(r.Version), Caps: discoveryTexts(r.Caps),
+		Addrs: []string{}, TXT: map[string]string{}, TTL: r.TTL,
 	}
 	for _, a := range r.Addresses {
 		out.Addrs = append(out.Addrs, a.String())
 	}
-	for k, v := range r.TXT {
-		out.TXT[k] = v
+	// In raw key order, so two raw keys that read as the same text always leave the same value.
+	keys := make([]string, 0, len(r.TXT))
+	for k := range r.TXT {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out.TXT[discoveryText(k)] = discoveryText(r.TXT[k])
 	}
 	return out
 }
@@ -161,10 +188,10 @@ type discoveryMessage struct {
 func discoveryRRsOut(rrs []mdns.ResourceRecord) []discoveryRR {
 	out := []discoveryRR{}
 	for _, rr := range rrs {
-		d := discoveryRR{Name: rr.Name, Type: rr.Type, Class: rr.Class, TTL: rr.TTL, RData: hex.EncodeToString(rr.RData),
-			Target: rr.Target, TXT: []string{}}
+		d := discoveryRR{Name: discoveryText(rr.Name), Type: rr.Type, Class: rr.Class, TTL: rr.TTL,
+			RData: hex.EncodeToString(rr.RData), Target: discoveryText(rr.Target), TXT: []string{}}
 		if rr.SRV != nil {
-			d.SRV = &discoverySRV{rr.SRV.Priority, rr.SRV.Weight, rr.SRV.Port, rr.SRV.Target}
+			d.SRV = &discoverySRV{rr.SRV.Priority, rr.SRV.Weight, rr.SRV.Port, discoveryText(rr.SRV.Target)}
 		}
 		for _, s := range rr.TXT {
 			d.TXT = append(d.TXT, hex.EncodeToString([]byte(s)))
@@ -185,7 +212,7 @@ func discoveryMessageOut(m *mdns.Message) *discoveryMessage {
 		Authorities: discoveryRRsOut(m.Authorities), Additionals: discoveryRRsOut(m.Additionals),
 	}
 	for _, q := range m.Questions {
-		out.Questions = append(out.Questions, discoveryQuestion{q.Name, q.Type, q.Class})
+		out.Questions = append(out.Questions, discoveryQuestion{discoveryText(q.Name), q.Type, q.Class})
 	}
 	return out
 }
@@ -507,7 +534,7 @@ func TestDiscoveryMDNSVectors(t *testing.T) {
 		"checked by crates/goat2-pen-discovery/tests/discovery_vectors.rs."}
 	for _, s := range []string{"", ".", " ", "  Foo.Local  ", "a", "A.B.", "_PEN._tcp.local", "\u212A.local", "\u0130x",
 		"ÄÖ.local", "x..y", "x\xffY", "\u00a0pad\u2003"} {
-		f.Normalize = append(f.Normalize, discoveryStringVector{In: s, Out: mdns.NormalizeName(s)})
+		f.Normalize = append(f.Normalize, discoveryStringVector{In: discoveryText(s), Out: discoveryText(mdns.NormalizeName(s))})
 	}
 	for _, c := range [][2]string{{"node-a", ""}, {"Node-A", "_pen._tcp.local"}, {"", "_pen._tcp.local."},
 		{"x._pen._tcp.local", "_pen._tcp.local."}, {"X._PEN._TCP.LOCAL.", "_pen._tcp.local."}, {" spaced. ", "_Svc._udp"},
