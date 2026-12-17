@@ -201,6 +201,68 @@ origin/goat2 HEAD`; `git diff --check`; Astra 6.3 plan and code review 0 P0 / 0 
 
 NOT RUN (planned, coordinator): iOS simulator QA, Android Gradle compile/unit tests and a device run.
 
+## Implementation (as built, after both plan rounds)
+
+Where the build differs from the Plan text above, this section wins.
+
+- Owners and calls (`crates/goat2-client-ffi/src/pen_sleep_ffi.rs`): every handle export and `pen_sleep_post_json` take the
+  native `owner`; `lookup` checks the owner is open and is the handle's owner under the registry lock (another owner's
+  handle is `UnknownHandle`). Post races the owner's cancel; pull and ACK race the handle's cancel (a child of the owner's).
+  At most 4 relay calls (pull, ACK, post) wait per owner (`MAX_SLEEP_RELAY_CALLS_PER_OWNER`); a fifth is refused at once,
+  so native threads blocked on the relay stay bounded. The runtime-id sweep of the first plan is gone.
+- N1 undo by operation token (`crates/goat2-mobile-transport/src/svc/sleep.rs`, `svc/sleep/relay.rs`):
+  `enqueue_tracked` returns an enqueue sequence and `withdraw(seq)` removes exactly that entry; `drain_reserved` /
+  `settle_drain(token, commit)` reinsert a rollback by sequence; every `accept_relay_batch` has a `delivery` id that
+  `release_delivery(id)` matches, so a newer lease of the same digest is never released. Exports: `pen_sleep_enqueue` (returns
+  the sequence), `pen_sleep_withdraw`, `pen_sleep_drain` (`{token, json}`), `pen_sleep_settle_drain`, `pen_sleep_pull_json`
+  (`{delivery, json}`), `pen_sleep_release_delivery`.
+- Native queues: every `GoatPenRs.Sleep` call is a `StaticAsyncFunction` on the group's own queue, never Expo's shared queue
+  (the freeze audit rule): local calls on a serial control queue (Swift `DispatchQueue`, Kotlin single-thread
+  `CoroutineScope`), pull/ACK/post on an I/O queue (Swift concurrent `DispatchQueue`, Kotlin fixed pool of 4). `stop` is on
+  the control queue, so a blocked pull never delays it, and its cancel ends the pull with `ERR_PEN_SLEEP_STOPPED`.
+- `apps/mobile/src/freezeGuard.test.ts`: its entry regex missed `StaticFunction`/`StaticAsyncFunction` (no word boundary inside
+  the name), so class functions were never reviewed. It now matches them; the four groups' `version()` (sync constant) and
+  every Sleep call are recorded with their queue and why they cannot stall it.
+- JS (`apps/mobile/src/connection/penSleepIngress.ts`): stale trust changes retire the handle (`stale-trust`, later calls
+  reject `ERR_PEN_SLEEP_STALE`); undo runs only for a `stale` settlement. Native modules load through the lazy loaders
+  (`loadExpo`, `loadPenNative`), so the module adds nothing to app start.
+- The relay client tests live in the FFI crate (`crates/goat2-client-ffi/tests/pen_sleep_ffi.rs`) against a loopback fake
+  relay with one thread per connection; the core token tests are `crates/goat2-mobile-transport/tests/svc_l2c_sleep_reserve.rs`.
+
+## Verification
+
+Gates on `b5e14f759d` (all exit 0):
+
+- `cargo test --locked -p goat2-mobile-transport`: 246 passed, 0 failed (14 suites, `svc_l2c_sleep_reserve` 10).
+- `cargo test --locked -p goat2-client-ffi`: 121 passed, 0 failed (15 suites, `pen_sleep_ffi` 15, `bindgen` unchanged and green).
+- `cargo clippy -p goat2-client-ffi -p goat2-mobile-transport --all-targets --locked -- -D warnings`: ok. `cargo fmt --all -- --check`: ok.
+- `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: Apple FFI dependency check passed on aarch64-apple-ios,
+  -ios-sim and -darwin; deterministic; Swift 6 smoke passed (`ios/tests/SleepSmoke.swift` runs before `smoke: ok`).
+- vitest (8 files, 265 tests): `penSleepIngress.test.ts` (12), `penServicesSwitch.test.ts`, `serviceGroups.test.ts`,
+  `goat-pen/index.test.ts`, `goat-pen/native-queue.test.ts`, `freezeGuard.test.ts`, `startupModuleGraph.test.ts`,
+  `hermesRuntimeSafety.test.ts`.
+- `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets` (rust-file-lines-over-1000 at 129 / 134),
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings), `git diff --check origin/goat2`: ok.
+
+Fail-first evidence by mutation (each applied alone, the named test run red, then restored):
+
+| mutation | red test |
+|---|---|
+| drain rollback pushes to the front (no sequence merge) | svc_l2c_sleep_reserve overlapping_drains_rolled_back_out_of_order_keep_the_enqueue_order |
+| `release_delivery` ignores the delivery id | svc_l2c_sleep_reserve releasing_a_stale_delivery_leaves_a_newer_lease_of_the_same_digest_alone |
+| FFI `lookup` ignores the handle's owner | pen_sleep_ffi owners_isolate_handles_and_closing_one_stops_them_all |
+| FFI `register` accepts a closed owner | pen_sleep_ffi owners_isolate_handles_and_closing_one_stops_them_all |
+| no relay-call cap per owner | pen_sleep_ffi an_owner_has_at_most_four_relay_calls_waiting |
+| JS stale drain not rolled back | penSleepIngress rolls back a drain whose result went stale ... |
+| JS stale pin / requireAuth(false) not retired | penSleepIngress retires a handle whose pin or requireAuth(false) went stale ... |
+| JS processed fatal does not stop Rust handles | penSleepIngress latches on a fatal Rust fault ... |
+| freeze guard regex without `Static` | (inverse) the extended guard listed 38 unreviewed Sleep and `version()` entries until they were recorded |
+
+NOT RUN: Swift compile of `GoatPenRs+Sleep.swift` / `GoatPenRsModule.swift` inside the Expo pod and the iOS simulator (needs
+an Xcode app build; coordinator Mac QA queue). NOT RUN: Kotlin compile and Android unit tests (`./gradlew :goat-pen-rs:compileDebugKotlin
+:goat-pen-rs:testDebugUnitTest`; no kotlinc or Android SDK here; coordinator). NOT RUN: a device run against a live relay.
+NOT RUN: CI (no labels, per the lane brief).
+
 ## Decisions
 
 - 2026-12-18 lead: relay HTTP runs in Rust inside `goat2-mobile-transport` (reusing the L2-A HTTPS client) to keep Go's
