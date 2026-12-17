@@ -72,6 +72,16 @@ internal fun GoatPenRsModule.httpMediaDefinition(builder: ModuleDefinitionBuilde
       GoatPenRsHttpMediaHost.ensure(module.httpMediaChannel()).cancel(requestId)
     }
     StaticFunction("evict") { GoatPenRsHttpMediaHost.existing()?.evict()?.toDouble() ?: 0.0 }
+    // Before a Go socket or pairing dial (L2-E): this key's idle Rust sessions at the node give their phone slots back.
+    // Only a running service has any; resolves {"closed":false} without starting one.
+    StaticAsyncFunction("closeIdleForNode") { requestJson: String, promise: Promise ->
+      val service = GoatPenRsHttpMediaHost.existing()
+      if (service == null) {
+        promise.resolve("{\"closed\":false}")
+      } else {
+        service.closeIdleForNode(requestJson, GoatPenRsHttpMediaCompletion(promise))
+      }
+    }
     // -1: no Rust service in this process, so nothing of the owner runs on Rust.
     StaticFunction("commitOwnerRetirement") { owner: String ->
       GoatPenRsHttpMediaHost.existing()?.commitOwnerRetirement(owner)?.toDouble() ?: -1.0

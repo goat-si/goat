@@ -26,8 +26,8 @@ use goat2_mobile_transport::pen::wire::ChannelTag;
 use goat2_mobile_transport::svc::http_pool::{
     DialFence, PoolDialer, PoolError, PoolIo, PoolTarget,
 };
-use goat2_mobile_transport::svc::{BoxFuture, Cancel};
 use goat2_mobile_transport::svc::tunnel_v2::Tunnels;
+use goat2_mobile_transport::svc::{BoxFuture, Cancel};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};

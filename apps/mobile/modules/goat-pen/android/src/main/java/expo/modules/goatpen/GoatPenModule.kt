@@ -275,6 +275,14 @@ class GoatPenModule : Module() {
     AsyncFunction("evictPenTunnelSessions") { promise: Promise ->
       offModuleQueue(promise, "ERR_PEN_EVICT") { Penbridge.evictTunnelSessions().toInt() }
     }
+    // Before a Rust socket's dial when this process made Go dials (mobile Pen L2-E): this key's idle Go HTTP sessions at
+    // the node give their phone slots back. Marks no Go transport use of its own.
+    AsyncFunction("closeIdleTunnelSessionsForNode") { noiseKey: String, nodeId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_EVICT") {
+        Penbridge.closeIdleTunnelSessionsForNode(makeIdentity(decode(noiseKey)).noisePub(), nodeId)
+        null
+      }
+    }
     // Owner generations of a retirable phone key (sign-out): a Go map read and an atomic load or increment, and a sweep
     // that closes the retired generation's work without waiting for it.
     AsyncFunction("penOwnerGeneration") { owner: String, promise: Promise ->

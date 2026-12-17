@@ -11,11 +11,13 @@ mod pen_go_support;
 use goat2_client_ffi::pen_http_media_ffi::{
     PenHttpCompletion, PenHttpFailure, PenHttpMedia, PenHttpMediaConfig,
 };
-use goat2_client_ffi::zstd_bridge::{ClientWsZstdMode, encode_z1_envelope};
+use goat2_client_ffi::zstd_bridge::{
+    ClientWsZstdMode, Z1_TAG_ZSTD_DICT, Z1_TAG_ZSTD_RAW, encode_z1_envelope,
+};
 use goat2_client_ffi::{
     PenChannel, PenCloseEvent, PenIdentityKeys, PenListenerError, PenOpenOptions, PenPathKind,
-    PenPqMode, PenSocketListener, PenTransportConfig, PenTransportManager, pen_new_identity,
-    pen_forget_paths, pen_retire_tunnels,
+    PenPqMode, PenSocketListener, PenTransportConfig, PenTransportManager, pen_forget_paths,
+    pen_new_identity, pen_retire_tunnels,
 };
 use pen_go_support::{
     EchoService, GatedProxy, Node, NodeOptions, Registration, Relay, Root, greet, poll_until,
@@ -26,6 +28,13 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const WAIT: Duration = Duration::from_secs(20);
+
+/// Held by the tests that retire the process's tunnels or count them, so they never see each other's retirements.
+static PROCESS_TUNNELS: Mutex<()> = Mutex::new(());
+
+fn process_tunnels() -> std::sync::MutexGuard<'static, ()> {
+    PROCESS_TUNNELS.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Debug)]
 enum Ev {
@@ -115,7 +124,9 @@ fn open(
 
 impl Sock {
     fn next(&self) -> Ev {
-        self.rx.recv_timeout(WAIT).expect("a socket event within 20 s")
+        self.rx
+            .recv_timeout(WAIT)
+            .expect("a socket event within 20 s")
     }
     fn opened(&self) -> PenPathKind {
         match self.next() {
@@ -139,7 +150,8 @@ impl Sock {
         }
     }
     fn echo(&self, mgr: &PenTransportManager, text: &str) {
-        mgr.send_text(self.id.clone(), text.to_owned()).expect("send");
+        mgr.send_text(self.id.clone(), text.to_owned())
+            .expect("send");
         assert_eq!(self.text().len(), text.len(), "echo");
     }
 }
@@ -192,6 +204,7 @@ fn world(tunnel: bool) -> World {
 
 #[test]
 fn relay_legs_ride_one_tunnel_once_the_relay_offers_it() {
+    let _tunnels = process_tunnels();
     let mut w = world(true);
     let p = phone();
     list(&mut w.reg, &[&p]);
@@ -201,7 +214,7 @@ fn relay_legs_ride_one_tunnel_once_the_relay_offers_it() {
     assert_eq!(first.opened(), PenPathKind::Relay);
     first.echo(&mgr, "over a v1 socket");
     poll_until("the probe to find the relay's tunnel", || {
-        (mgr.tunnel_stats().tunnel_upgrades == 1).then_some(())
+        mgr.relay_tunnel_supported(&w.relay.url()).then_some(())
     });
     // Two more sessions, then one after the retirement: four in all, the key's phone slots (contract "Phone slots").
     let socks: Vec<Sock> = (0..2)
@@ -235,6 +248,7 @@ fn relay_legs_ride_one_tunnel_once_the_relay_offers_it() {
 
 #[test]
 fn a_relay_without_tunnels_keeps_a_v1_socket_per_session() {
+    let _tunnels = process_tunnels();
     let mut w = world(false);
     let p = phone();
     list(&mut w.reg, &[&p]);
@@ -305,6 +319,8 @@ fn a_race_that_ends_after_a_path_change_records_no_relay_winner() {
 /// first handshake message (the node's answer at the handshake stage, as a relay forwards it).
 struct FakeRelay {
     url: String,
+    /// Sockets it closed with its code.
+    closed: Arc<AtomicUsize>,
     _rt: tokio::runtime::Runtime,
 }
 
@@ -322,8 +338,11 @@ impl FakeRelay {
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
             .unwrap();
         let addr = listener.local_addr().unwrap();
+        let closed = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&closed);
         rt.spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
+                let counted = Arc::clone(&counted);
                 tokio::spawn(async move {
                     let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
                         return;
@@ -336,6 +355,7 @@ impl FakeRelay {
                                     reason: "ERR_PEN_UNLISTED: spoofed".into(),
                                 })))
                                 .await;
+                            counted.fetch_add(1, Ordering::AcqRel);
                             return;
                         }
                     }
@@ -344,6 +364,7 @@ impl FakeRelay {
         });
         Self {
             url: format!("http://{addr}"),
+            closed,
             _rt: rt,
         }
     }
@@ -360,9 +381,20 @@ fn a_4429_on_one_relay_leaves_the_race_to_the_next() {
     list(&mut w.reg, &[&p]);
     let busy = FakeRelay::closing(4429);
     let mgr = PenTransportManager::new(ws_config()).unwrap();
-    let s = open(&mgr, &p, &w.node, vec![busy.url.clone(), w.relay.url()], Vec::new());
+    let s = open(
+        &mgr,
+        &p,
+        &w.node,
+        vec![busy.url.clone(), w.relay.url()],
+        Vec::new(),
+    );
     assert_eq!(s.opened(), PenPathKind::Relay);
     assert_eq!(mgr.socket_relay(&s.id), Some(w.relay.url()));
+    assert_eq!(
+        busy.closed.load(Ordering::Acquire),
+        1,
+        "the busy relay answered 4429 in this race"
+    );
     s.echo(&mgr, "won on the next relay");
     mgr.shutdown();
 }
@@ -380,7 +412,10 @@ fn every_relay_failing_reports_the_handshake_4429_before_4404_on_ws_and_http() {
     assert_eq!(ev.code, 4429, "{ev:?}");
     let said = format!("{ev:?}");
     assert!(said.contains("(4429)"), "Go's busy words: {said}");
-    assert!(!said.contains("ERR_PEN_UNLISTED"), "a relay's reason is never kept: {said}");
+    assert!(
+        !said.contains("ERR_PEN_UNLISTED"),
+        "a relay's reason is never kept: {said}"
+    );
     mgr.shutdown();
 
     let http = PenHttpMedia::new(http_config());
@@ -614,10 +649,19 @@ fn a_socket_frees_its_keys_idle_http_sessions_at_the_node_before_it_dials() {
         let log = w.service.log();
         log.iter().any(|l| l == "open 3").then_some(log)
     });
-    let closed_a = log.iter().position(|l| l == "closed 1").expect("A's idle stream closed");
+    let closed_a = log
+        .iter()
+        .position(|l| l == "closed 1")
+        .expect("A's idle stream closed");
     let opened_ws = log.iter().position(|l| l == "open 3").unwrap();
-    assert!(closed_a < opened_ws, "A's slot went back before the socket's stream: {log:?}");
-    assert!(!log.iter().any(|l| l == "closed 2"), "B's stream stays: {log:?}");
+    assert!(
+        closed_a < opened_ws,
+        "A's slot went back before the socket's stream: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l == "closed 2"),
+        "B's stream stays: {log:?}"
+    );
     mgr.shutdown();
     http.shutdown();
 }
@@ -658,6 +702,7 @@ fn at_four_slots_a_socket_takes_the_idle_http_slot_instead_of_replacing_a_socket
 
 #[test]
 fn http_dials_ride_their_own_tunnel_and_outlive_a_ws_manager_shutdown() {
+    let _tunnels = process_tunnels();
     let mut w = http_world(true);
     let p = phone();
     list(&mut w.reg, &[&p]);
@@ -665,7 +710,7 @@ fn http_dials_ride_their_own_tunnel_and_outlive_a_ws_manager_shutdown() {
     let sink = w.dir.path().join("ok");
     fetch(&http, &p, &w.node, vec![w.relay.url()], &sink, "/ok").expect("first fetch");
     poll_until("the HTTP service's probe", || {
-        (http.tunnel_stats().tunnel_upgrades == 1).then_some(())
+        http.relay_tunnel_supported(&w.relay.url()).then_some(())
     });
     // A WebSocket manager has tunnels of its own; shutting it down leaves the HTTP service's alone.
     let mgr = PenTransportManager::new(ws_config()).unwrap();
@@ -677,7 +722,11 @@ fn http_dials_ride_their_own_tunnel_and_outlive_a_ws_manager_shutdown() {
     http.evict();
     fetch(&http, &p, &w.node, vec![w.relay.url()], &sink, "/ok").expect("fetch over the tunnel");
     let st = http.tunnel_stats();
-    assert_eq!((st.socket_upgrades, st.tunnel_upgrades, st.tunnel_sessions), (1, 2, 1), "{st:?}");
+    assert_eq!(
+        (st.socket_upgrades, st.tunnel_upgrades, st.tunnel_sessions),
+        (1, 2, 1),
+        "{st:?}"
+    );
     http.shutdown();
 }
 
@@ -687,7 +736,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-const Z1_TEXT: &str = r#"{"type":"thread.event","payload":{"text":"compressed hello, compressed hello, compressed hello, compressed hello"}}"#;
+/// An allowlisted frame long enough to be compressed in both modes (`zstd_bridge` encodes others as identity).
+fn z1_text() -> String {
+    serde_json::json!({"type": "page", "lines": vec!["mobile thread"; 200]}).to_string()
+}
 
 #[test]
 fn a_granted_z1_frame_arrives_as_text_and_an_ungranted_one_closes_1003() {
@@ -699,18 +751,27 @@ fn a_granted_z1_frame_arrives_as_text_and_an_ungranted_one_closes_1003() {
     s.opened();
     mgr.offer_client_ws_zstd(s.id.clone(), "z-1".into(), false)
         .expect("offer queued");
-    assert!(s.text().contains("transport_negotiated"), "the grant reaches the app too");
-    for mode in [ClientWsZstdMode::Dict, ClientWsZstdMode::Raw] {
-        let frame = encode_z1_envelope(Z1_TEXT, mode).unwrap();
-        mgr.send_text(s.id.clone(), format!("bin:{}", hex(&frame))).unwrap();
-        assert_eq!(s.text(), Z1_TEXT, "{mode:?}");
+    assert!(
+        s.text().contains("transport_negotiated"),
+        "the grant reaches the app too"
+    );
+    let text = z1_text();
+    for (mode, tag) in [
+        (ClientWsZstdMode::Dict, Z1_TAG_ZSTD_DICT),
+        (ClientWsZstdMode::Raw, Z1_TAG_ZSTD_RAW),
+    ] {
+        let frame = encode_z1_envelope(&text, mode).unwrap();
+        assert_eq!(frame[2], tag, "a compressed frame");
+        mgr.send_text(s.id.clone(), format!("bin:{}", hex(&frame)))
+            .unwrap();
+        assert_eq!(s.text(), text, "{mode:?}");
     }
 
     let plain = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
     plain.opened();
-    let frame = encode_z1_envelope(Z1_TEXT, ClientWsZstdMode::Dict).unwrap();
-    mgr.send_text(plain.id.clone(), format!("bin:{}", hex(&frame))).unwrap();
+    let frame = encode_z1_envelope(&z1_text(), ClientWsZstdMode::Dict).unwrap();
+    mgr.send_text(plain.id.clone(), format!("bin:{}", hex(&frame)))
+        .unwrap();
     assert_eq!(plain.closed().code, 1003);
     mgr.shutdown();
 }
-

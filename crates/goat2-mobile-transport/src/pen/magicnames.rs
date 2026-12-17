@@ -91,7 +91,11 @@ struct InflightGuard {
 impl Drop for InflightGuard {
     fn drop(&mut self) {
         let mut st = lock(&self.state);
-        if st.inflight.get(&self.name).is_some_and(|f| f.token == self.token) {
+        if st
+            .inflight
+            .get(&self.name)
+            .is_some_and(|f| f.token == self.token)
+        {
             st.inflight.remove(&self.name);
         }
     }
@@ -318,7 +322,10 @@ mod tests {
         w.cache.clear();
         w.gate.notify_waiters();
         let _ = done.wait_for(|d| *d).await;
-        assert!(!w.cache.fresh("a.tail1.ts.net"), "an answer from the old path");
+        assert!(
+            !w.cache.fresh("a.tail1.ts.net"),
+            "an answer from the old path"
+        );
         // The clear also forgot the lookup in flight: a dial after it starts its own.
         let _ = w.cache.refresh("a.tail1.ts.net");
         assert_eq!(lock(&w.cache.state).inflight.len(), 1);
@@ -332,8 +339,14 @@ mod tests {
             w.cache.candidates(&name(&format!("n{i}")), true).await;
         }
         assert_eq!(w.cache.len(), MAX_MAGIC_NAMES);
-        assert!(!w.cache.fresh("n0.tail1.ts.net"), "the oldest answers made room");
-        assert!(w.cache.fresh(&format!("n{}.tail1.ts.net", MAX_MAGIC_NAMES + 2)));
+        assert!(
+            !w.cache.fresh("n0.tail1.ts.net"),
+            "the oldest answers made room"
+        );
+        assert!(
+            w.cache
+                .fresh(&format!("n{}.tail1.ts.net", MAX_MAGIC_NAMES + 2))
+        );
     }
 
     #[test]
@@ -354,4 +367,3 @@ mod tests {
         assert!(rt2.block_on(done.wait_for(|d| *d)).is_err());
     }
 }
-

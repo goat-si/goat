@@ -283,6 +283,77 @@ async fn an_abandoned_close_idle_wait_still_frees_the_slots() {
     .await;
 }
 
+/// L2-E: a socket or pairing dial on another service's runtime frees the node's idle sessions. That runtime may shut down
+/// while a close is still running; the close runs on the session's runtime, so the slot still comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_idle_from_a_runtime_that_shuts_down_still_frees_the_slot() {
+    let (pool, dialer, mut hosts) = test_pool(None);
+    let t = target();
+    let shutdown = Arc::new(Gate::default());
+    *dialer.shutdown_gate.lock().unwrap() = Arc::clone(&shutdown);
+    let p = pool.clone();
+    let t2 = t.clone();
+    let req = tokio::spawn(async move {
+        let mut r = p
+            .request(&t2, None, &get("/ok"), &Cancel::new())
+            .await
+            .unwrap();
+        while r.body.chunk().await.is_some() {}
+    });
+    let mut host = hosts.recv().await.unwrap();
+    read_head(&mut host).await;
+    host.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        .await
+        .unwrap();
+    req.await.unwrap();
+    eventually("the session to go idle", || {
+        pool.node_stats(&t, None).idle == 1
+    })
+    .await;
+    // Another runtime asks for the close, gives up its wait and is shut down while the close stalls in its shutdown.
+    let p = pool.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(1),
+                p.close_idle_for_node("phone", "node"),
+            )
+            .await;
+        });
+        drop(rt);
+    })
+    .join()
+    .unwrap();
+    eventually("the close to be in its shutdown", || {
+        shutdown.polled.load(Ordering::SeqCst)
+    })
+    .await;
+    shutdown.open();
+    eventually("the slot to come back", || {
+        pool.node_stats(&t, None).live == 0
+    })
+    .await;
+    // The key dials again.
+    let p = pool.clone();
+    let req = tokio::spawn(async move {
+        let mut r = p
+            .request(&target(), None, &get("/ok"), &Cancel::new())
+            .await
+            .unwrap();
+        while r.body.chunk().await.is_some() {}
+    });
+    let mut host = hosts.recv().await.unwrap();
+    read_head(&mut host).await;
+    host.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        .await
+        .unwrap();
+    req.await.unwrap();
+}
+
 #[tokio::test]
 async fn a_retirement_between_dispatch_and_the_first_write_sends_nothing() {
     let owners = OwnerRegistry::new();

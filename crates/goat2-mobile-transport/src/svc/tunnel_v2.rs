@@ -46,6 +46,7 @@ mod conn;
 mod link;
 
 pub use conn::{ClientSocket, RelayConn, RelayIo, RelayQueueLimit, RelayRecv, relay_io};
+pub use link::WriteGate;
 use link::{Inbox, InboxRx, Link, LinkEvent, UpgradeError, Ws, inbox, upgrade};
 
 /// Largest payload of one session message (a Noise record, or one write of [RelayIo]).
@@ -620,11 +621,21 @@ impl TunnelSock {
                     }
                 };
                 if frame.frame_type == FRAME_CLOSE {
-                    let inbox = lock(&self.state).streams.remove(&frame.sid);
-                    if let Some(inbox) = inbox {
-                        inbox.end(TunnelError::Closed(
-                            frame.close_code().unwrap_or(close_code::NORMAL),
-                        ));
+                    // The session's end is published before its SID leaves the table: a send that finds the SID gone
+                    // reads this code, never the tunnel's.
+                    let ended = {
+                        let mut st = lock(&self.state);
+                        match st.streams.remove(&frame.sid) {
+                            Some(inbox) => {
+                                inbox.end(TunnelError::Closed(
+                                    frame.close_code().unwrap_or(close_code::NORMAL),
+                                ));
+                                true
+                            }
+                            None => false,
+                        }
+                    };
+                    if ended {
                         self.arm_idle_if_empty();
                     }
                     return true;
@@ -843,15 +854,24 @@ impl TunnelStream {
     }
 
     pub async fn send(&self, payload: Vec<u8>) -> Result<(), TunnelError> {
-        self.send_inner(payload, false).await
+        self.send_inner(payload, false, None).await
     }
 
-    /// [Self::send] that returns once the frame was written to the tunnel's socket.
-    pub async fn send_flushed(&self, payload: Vec<u8>) -> Result<(), TunnelError> {
-        self.send_inner(payload, true).await
+    /// [Self::send] that returns once the frame was written to the tunnel's socket; `gate` as [RelayConn::send_flushed].
+    pub async fn send_flushed(
+        &self,
+        payload: Vec<u8>,
+        gate: Option<WriteGate>,
+    ) -> Result<(), TunnelError> {
+        self.send_inner(payload, true, gate).await
     }
 
-    async fn send_inner(&self, payload: Vec<u8>, flushed: bool) -> Result<(), TunnelError> {
+    async fn send_inner(
+        &self,
+        payload: Vec<u8>,
+        flushed: bool,
+        gate: Option<WriteGate>,
+    ) -> Result<(), TunnelError> {
         if payload.len() > MAX_SESSION_MESSAGE {
             return Err(TunnelError::MessageTooLarge);
         }
@@ -869,7 +889,7 @@ impl TunnelStream {
         let len = payload.len() + HEADER_LEN;
         let msg = Message::Binary(MuxFrame::data(self.sid, payload).encode().into());
         let sent = if flushed {
-            link.send_data_flushed(msg, len).await
+            link.send_data_flushed(msg, len, gate).await
         } else {
             link.send_data(msg, len).await
         };
@@ -898,7 +918,7 @@ impl TunnelStream {
     }
 
     fn close_now(&mut self, code: u16) {
-        let _ = self.close_reported(code);
+        drop(self.close_reported(code));
     }
 
     /// Ends this session and returns once its CLOSE frame was written to the tunnel's socket, or the tunnel ended, or

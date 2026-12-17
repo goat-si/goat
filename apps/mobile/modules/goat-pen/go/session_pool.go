@@ -666,7 +666,19 @@ func (p *sessionPool) sweepOwner(owner *penOwner, below int64) int {
 // node still counts that slot when the dial reaches it, that path answers 4429 (busy) while the race keeps its other
 // paths, and an open that fails anyway is retried by the app's reconnect backoff, as any refused open is.
 func (p *sessionPool) closeIdleForNode(id *mobile.Identity, node *mobile.Node) {
-	prefix := id.NoisePub() + "|" + node.NodeID() + "|"
+	p.closeIdleForKeyNode(id.NoisePub(), node.NodeID())
+}
+
+// CloseIdleTunnelSessionsForNode is closeIdleForNode for the phone key whose Noise public key is noisePub: a dial on
+// the phone's Rust transport that needs a phone slot of its own (a socket) calls it first when this process also made
+// Go dials, so this key's idle Go HTTP sessions at nodeID give their slots back (mobile Pen L2-E). Other keys' sessions
+// stay.
+func CloseIdleTunnelSessionsForNode(noisePub, nodeID string) {
+	tunnelPool.closeIdleForKeyNode(noisePub, nodeID)
+}
+
+func (p *sessionPool) closeIdleForKeyNode(noisePub, nodeID string) {
+	prefix := noisePub + "|" + nodeID + "|"
 	var closing []idleClose
 	p.mu.Lock()
 	for key, np := range p.nodes {

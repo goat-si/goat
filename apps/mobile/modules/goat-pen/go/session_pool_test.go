@@ -979,6 +979,34 @@ func (s *stuckStream) Close() error {
 	return nil
 }
 
+// A Rust socket's dial frees its key's idle Go HTTP sessions at the node through the export (mobile Pen L2-E); another
+// key's idle session at the same node stays.
+func TestCloseIdleTunnelSessionsForNodeClosesOnlyThatKeysSessions(t *testing.T) {
+	h := newFakeTunnelHost(t, echoPathHandler)
+	useRetainingTestPool(t, h, tunnelPoolBusyGrace, tunnelPoolIdleTimeout)
+	idA, node := testPeers(t)
+	idB, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []*mobile.Identity{idA, idB} {
+		if _, _, err := fetchText(t, id, node, "/k"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if open, _ := h.openStats(); open != 2 {
+		t.Fatalf("open sessions = %d, want one idle per key", open)
+	}
+	CloseIdleTunnelSessionsForNode(idA.NoisePub(), node.NodeID())
+	waitFor(t, "key A's idle session to close at the host", func() bool { return h.closedConns() >= 1 })
+	if got := h.closedConns(); got != 1 {
+		t.Fatalf("closed = %d, want only key A's idle session", got)
+	}
+	if open, _ := h.openStats(); open != 1 {
+		t.Fatalf("open sessions = %d, want key B's", open)
+	}
+}
+
 // A WebSocket, pairing or media dial frees the node's idle HTTP sessions first; one whose close never answers must not
 // hold that dial (the phone reconnecting after a background stay) for the close handshake's timeouts.
 func TestCloseIdleForNodeDoesNotWaitForAStuckClose(t *testing.T) {

@@ -178,6 +178,8 @@ public final class GoatPenRsModule: Module {
 
     AsyncFunction("directHintsNetworkChanged") { () throws in
       self.existingTransport()?.forgetRelayWinners()
+      // Every Rust dialer and the MagicDNS names, with or without a transport this launch.
+      penForgetPaths()
       try GoatPenRustHintProvider.claimed().noteNetworkChanged()
     }.runOnQueue(GoatPenRustHintProvider.queue)
 
@@ -320,6 +322,12 @@ public final class GoatPenRsModule: Module {
       return true
     }
 
+    Function("penOfferClientWsZstd") { (socketId: String, reqId: String, includeSchemaBinary: Bool) throws -> Bool in
+      try self.ensureTransport().offerClientWsZstd(
+        socketId: socketId, reqId: reqId, includeSchemaBinary: includeSchemaBinary)
+      return true
+    }
+
     Function("penSendSchemaBinary") { (socketId: String, text: String) throws -> Bool in
       try self.ensureTransport().sendSchemaBinary(socketId: socketId, text: text)
       return true
@@ -336,6 +344,16 @@ public final class GoatPenRsModule: Module {
 
     Function("penForgetRelayWinners") { () in
       self.existingTransport()?.forgetRelayWinners()
+      penForgetPaths()
+    }
+
+    // Process-wide path signals (L2-E): no transport or service is created for them.
+    Function("penForgetPaths") { () in
+      penForgetPaths()
+    }
+
+    Function("penRetireTunnels") { () -> Int in
+      Int(penRetireTunnels())
     }
 
     Function("penForgetNodeRelayWinner") { (nodeId: String) in

@@ -85,6 +85,15 @@ extension GoatPenRsModule {
       StaticFunction("evict") { () -> Double in
         Double(host.existing()?.evict() ?? 0)
       }
+      // Before a Go socket or pairing dial (L2-E): this key's idle Rust sessions at the node give their phone slots back.
+      // Only a running service has any; resolves {"closed":false} without starting one.
+      StaticAsyncFunction("closeIdleForNode") { (requestJson: String, promise: Promise) in
+        guard let service = host.existing() else {
+          promise.resolve(#"{"closed":false}"#)
+          return
+        }
+        service.closeIdleForNode(requestJson: requestJson, completion: GoatPenRsHttpMediaCompletion(promise))
+      }
       // -1: no Rust service in this process, so nothing of the owner runs on Rust.
       StaticFunction("commitOwnerRetirement") { (owner: String) -> Double in
         guard let service = host.existing() else { return -1 }

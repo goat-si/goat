@@ -44,7 +44,9 @@ use crate::pen::wire::{
     allowed_relays, close_code, effective_relay_close_code, fallback_relays_for, websocket_url,
 };
 use crate::svc::Cancel;
-use crate::svc::tunnel_v2::{RelayConn, RelayQueueLimit, RelayRecv, TunnelError, Tunnels};
+use crate::svc::tunnel_v2::{
+    RelayConn, RelayQueueLimit, RelayRecv, TunnelError, Tunnels, WriteGate,
+};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -201,8 +203,7 @@ impl PenClientError {
 }
 
 /// Go's words for a 4429 (`pen/mobile/mobile.go` `explain`): the app reads "(4429)" as busy (`penPaths.ts`).
-pub const BUSY_MESSAGE: &str =
-    "the node is busy (4429): a relay or node cap, such as this phone's session slots, is full; try again";
+pub const BUSY_MESSAGE: &str = "the node is busy (4429): a relay or node cap, such as this phone's session slots, is full; try again";
 
 /// The error of a relay session that ended with the (effective) close code `code`. A relay's close reason text is
 /// never kept: an untrusted relay must not spoof an authenticated refusal (Go `pen/internal/relay/socket.go:164-174`).
@@ -323,6 +324,20 @@ enum LinkRx {
     Relay(RelayRecv),
 }
 
+type FlushAck = oneshot::Sender<Result<(), PenClientError>>;
+
+/// The socket writer's gate for a relay leg's flushed record: true while the dial still waits for its answer.
+fn ack_gate(ack: &Arc<std::sync::Mutex<Option<FlushAck>>>) -> WriteGate {
+    let waiting = Arc::clone(ack);
+    Arc::new(move || {
+        waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|a| !a.is_closed())
+    })
+}
+
 enum OuterWrite {
     Binary {
         data: Vec<u8>,
@@ -361,12 +376,19 @@ impl OuterLink {
                         if ack.as_ref().is_some_and(|a| a.is_closed()) {
                             continue;
                         }
-                        let sent = if ack.is_some() {
-                            conn.send_flushed(data).await
-                        } else {
-                            conn.send(data).await
-                        }
-                        .map_err(|e| relay_conn_error(&e));
+                        let (sent, ack) = match ack {
+                            Some(ack) => {
+                                // The socket writer asks right before the write whether the dial still waits for
+                                // it: a dial dropped (cancelled, timed out, its owner retired) while this record
+                                // queued behind other sessions' writes sends nothing.
+                                let ack = Arc::new(std::sync::Mutex::new(Some(ack)));
+                                let sent = conn.send_flushed(data, Some(ack_gate(&ack))).await;
+                                let ack = ack.lock().unwrap_or_else(|e| e.into_inner()).take();
+                                (sent, ack)
+                            }
+                            None => (conn.send(data).await, None),
+                        };
+                        let sent = sent.map_err(|e| relay_conn_error(&e));
                         let failed = sent.is_err();
                         if let Some(ack) = ack {
                             let _ = ack.send(sent);
@@ -956,10 +978,22 @@ pub async fn dial_session_over(
         canceled_flag,
         async {
             if pairing {
-                crate::svc::http_pool::close_idle_everywhere(&identity.noise_pub_b64(), &opts.node_id)
-                    .await;
+                crate::svc::http_pool::close_idle_everywhere(
+                    &identity.noise_pub_b64(),
+                    &opts.node_id,
+                )
+                .await;
             }
-            dial_session_inner(opts, identity, winners, cached, canceled_flag, spec, tunnels).await
+            dial_session_inner(
+                opts,
+                identity,
+                winners,
+                cached,
+                canceled_flag,
+                spec,
+                tunnels,
+            )
+            .await
         },
     )
     .await
@@ -1029,19 +1063,22 @@ pub async fn dial_pen_session_cached_over(
         tunnels,
     )
     .await?;
-    // A race from before a path change says nothing about the direct paths of the new one.
-    if let (WinningPathKind::Relay, Some(cache), true) = (
-        dialed.path,
-        direct_cache,
-        dialed.generation == path_generation(),
-    ) {
+    // A race from before a path change says nothing about the direct paths of the new one (checked under the cache's
+    // lock).
+    if let (WinningPathKind::Relay, Some(cache)) = (dialed.path, direct_cache) {
         let urls: Vec<String> = dialed
             .raced
             .iter()
             .filter_map(|a| a.parse::<SocketAddr>().ok())
             .map(|a| direct_ws_url(a, &opts.node_id))
             .collect();
-        cache.drop_raced(&opts.node_id, opts.remote_noise_pub, started, &urls);
+        cache.drop_raced(
+            &opts.node_id,
+            opts.remote_noise_pub,
+            started,
+            &urls,
+            dialed.generation,
+        );
     }
     Ok(dialed)
 }
@@ -1208,17 +1245,33 @@ async fn dial_session_inner(
         control: is_ctrl,
         generation,
     };
-    let first_attempt =
-        run_race_once(candidates, opts, identity, winners, &hs, canceled_flag, &legs).await;
+    let first_attempt = run_race_once(
+        candidates,
+        opts,
+        identity,
+        winners,
+        &hs,
+        canceled_flag,
+        &legs,
+    )
+    .await;
 
     let result = match first_attempt {
         Ok(res) => Ok(res),
         Err(RaceInternalError::DirectConfirmFailed) if !relay_urls.is_empty() => {
             // Direct winner failed during Confirm(): retry relay-only.
             let relay_only = plan_candidates(&[], &relay_urls, &fallback_urls);
-            run_race_once(relay_only, opts, identity, winners, &hs, canceled_flag, &legs)
-                .await
-                .map_err(RaceInternalError::into_client_error)
+            run_race_once(
+                relay_only,
+                opts,
+                identity,
+                winners,
+                &hs,
+                canceled_flag,
+                &legs,
+            )
+            .await
+            .map_err(RaceInternalError::into_client_error)
         }
         Err(other) => Err(other.into_client_error()),
     };
@@ -1246,18 +1299,24 @@ pub async fn refresh_direct_addrs(
     identity: &PenIdentity,
     path: WinningPathKind,
     winners: &RelayWinnerCache,
+    generation: u64,
 ) {
     let node = &opts.node_id;
     let key = opts.remote_noise_pub;
-    let generation = path_generation();
-    if !cache.begin_refresh(node, key, epoch, path == WinningPathKind::Direct) {
+    // `generation` is the one the dial this refresh follows started under: a refresh after a path change asks nothing,
+    // and an answer fetched across one is dropped (both checked under the cache's lock).
+    if !cache.begin_refresh(
+        node,
+        key,
+        epoch,
+        path == WinningPathKind::Direct,
+        generation,
+    ) {
         return;
     }
     let (direct, relays) = cache.hints(node, key);
     if let Some((direct, offered)) =
         fetch_direct_answer(opts, identity, &CachedHints { direct, relays }, winners).await
-        // An answer fetched across a path change is dropped like the race it followed; the next dial asks again.
-        && path_generation() == generation
     {
         cache.store_if_current(
             node,
@@ -1265,6 +1324,7 @@ pub async fn refresh_direct_addrs(
             epoch,
             direct,
             allowed_relays(opts.channel, &offered),
+            generation,
         );
     }
 }
@@ -1725,8 +1785,8 @@ async fn run_race_once(
                 link.raise_queue_cap();
                 // A race that ended after a network path change says nothing about the new path (Go records no path
                 // from the previous network, `pathrace.go:497-505`).
-                if has_direct && path_generation() == legs.generation {
-                    winners.note_winner(&opts.node_id, !is_direct);
+                if has_direct {
+                    winners.note_winner_at(&opts.node_id, !is_direct, legs.generation);
                 }
                 let path_kind = if is_direct {
                     WinningPathKind::Direct
@@ -1985,6 +2045,8 @@ pub struct SocketNegotiationState {
     schema_binary_granted: bool,
     zstd_mode: ZstdGrantMode,
     s2_acks: S2AckTracker,
+    /// The outstanding zstd offer set `offered_caps` (it also offered SchemaBinary).
+    offer_set_caps: bool,
 }
 
 impl SocketNegotiationState {
@@ -2031,6 +2093,7 @@ impl SocketNegotiationState {
             ));
         }
         let mut offer = Vec::new();
+        self.offer_set_caps = include_schema_binary;
         if include_schema_binary {
             offer.push(CODEC_SCHEMA_BINARY_V1);
             offer.push(FLOW_CREDIT_WINDOW_V1);
@@ -2170,6 +2233,9 @@ impl SocketNegotiationState {
             self.offered_req_id = None;
             self.offered_zstd = false;
             self.offered_zstd_dict = false;
+            if std::mem::take(&mut self.offer_set_caps) {
+                self.offered_caps = None;
+            }
         }
     }
 
@@ -2954,12 +3020,36 @@ mod recovery_tests {
     }
 
     #[test]
+    fn a_relay_legs_write_gate_closes_when_its_dial_stops_waiting() {
+        let (tx, rx) = oneshot::channel::<Result<(), PenClientError>>();
+        let ack = Arc::new(std::sync::Mutex::new(Some(tx)));
+        let gate = ack_gate(&ack);
+        assert!(gate(), "the dial waits");
+        drop(rx);
+        assert!(
+            !gate(),
+            "the dial was dropped: the socket writer must not write"
+        );
+        let (tx, _rx) = oneshot::channel::<Result<(), PenClientError>>();
+        let ack = Arc::new(std::sync::Mutex::new(Some(tx)));
+        let gate = ack_gate(&ack);
+        ack.lock().unwrap().take();
+        assert!(!gate(), "answered already");
+    }
+
+    #[test]
     fn a_withdrawn_zstd_offer_can_be_made_again() {
         let mut neg = SocketNegotiationState::default();
         neg.record_zstd_offer("a".into(), false).unwrap();
-        assert!(neg.record_zstd_offer("b".into(), false).is_err(), "one offer at a time");
+        assert!(
+            neg.record_zstd_offer("b".into(), false).is_err(),
+            "one offer at a time"
+        );
         neg.withdraw_offer("other");
-        assert!(neg.record_zstd_offer("b".into(), false).is_err(), "only its own id withdraws it");
+        assert!(
+            neg.record_zstd_offer("b".into(), false).is_err(),
+            "only its own id withdraws it"
+        );
         neg.withdraw_offer("a");
         neg.record_zstd_offer("b".into(), false).unwrap();
     }

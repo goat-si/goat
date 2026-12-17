@@ -200,7 +200,12 @@ struct Outgoing {
     _permit: Option<OwnedSemaphorePermit>,
     /// Told whether the write finished (a flushed send waits for it).
     done: Option<tokio::sync::oneshot::Sender<bool>>,
+    /// Whether the frame should still go out, checked right before the write (the dial that queued it is alive).
+    gate: Option<WriteGate>,
 }
+
+/// Checked by the socket writer right before it writes a flushed frame: false drops the frame.
+pub type WriteGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A running WebSocket: one writer task and one reader task. Every frame (OPEN, DATA, CLOSE, the socket's close) goes
 /// through one FIFO, so a session's CLOSE never overtakes its OPEN or DATA; session data waits for room in a 1 MiB
@@ -267,24 +272,32 @@ impl Link {
                     _ = ctrl_w.notify.notified() => {
                         let st = std::mem::take(&mut *lock(&ctrl_w.state));
                         if st.pong {
-                            batch.push(Outgoing { msg: Message::Text("pong".into()), _permit: None, done: None });
+                            batch.push(Outgoing { msg: Message::Text("pong".into()), _permit: None, done: None, gate: None });
                         }
                         if let Some(a) = st.ack {
-                            batch.push(Outgoing { msg: Message::Text(a.into()), _permit: None, done: None });
+                            batch.push(Outgoing { msg: Message::Text(a.into()), _permit: None, done: None, gate: None });
                         }
                         if st.ping {
-                            batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None, done: None });
+                            batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None, done: None, gate: None });
                         }
                     }
-                    _ = ping.tick() => batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None, done: None }),
+                    _ = ping.tick() => batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None, done: None, gate: None }),
                     o = fifo_rx.recv() => match o { Some(o) => batch.push(o), None => break 'run },
                 }
                 for o in batch {
-                    let Outgoing { msg, _permit, done } = o;
+                    let Outgoing {
+                        msg,
+                        _permit,
+                        done,
+                        gate,
+                    } = o;
                     // A flushed frame whose sender stopped waiting (its dial was abandoned while the frame queued behind
                     // other sessions' writes) is dropped here, before it reaches the socket. A write already started
                     // finishes.
-                    if _permit.is_some() && done.as_ref().is_some_and(|d| d.is_closed()) {
+                    if _permit.is_some()
+                        && (done.as_ref().is_some_and(|d| d.is_closed())
+                            || gate.as_ref().is_some_and(|g| !g()))
+                    {
                         continue;
                     }
                     let closing = matches!(msg, Message::Close(_));
@@ -373,14 +386,20 @@ impl Link {
 
     /// Queues one frame of session data in order, waiting while the socket's write window is full.
     pub(crate) async fn send_data(&self, msg: Message, len: usize) -> Result<(), ()> {
-        self.queue_data(msg, len, None).await
+        self.queue_data(msg, len, None, None).await
     }
 
     /// [Self::send_data] that returns once the frame was written to the socket (Go's tunnel `Send` writes before it
     /// returns, `pen/internal/relay/tunnel.go:592-607`): a handshake confirmation counts only once it left.
-    pub(crate) async fn send_data_flushed(&self, msg: Message, len: usize) -> Result<(), ()> {
+    /// `gate`, when given, is asked right before the write: false drops the frame (the dial that queued it ended).
+    pub(crate) async fn send_data_flushed(
+        &self,
+        msg: Message,
+        len: usize,
+        gate: Option<WriteGate>,
+    ) -> Result<(), ()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.queue_data(msg, len, Some(tx)).await?;
+        self.queue_data(msg, len, Some(tx), gate).await?;
         match rx.await {
             Ok(true) => Ok(()),
             _ => Err(()),
@@ -392,6 +411,7 @@ impl Link {
         msg: Message,
         len: usize,
         done: Option<tokio::sync::oneshot::Sender<bool>>,
+        gate: Option<WriteGate>,
     ) -> Result<(), ()> {
         // Every queued frame costs its overhead too, so many small sends cannot queue without bound.
         let permits = u32::try_from((len + MESSAGE_COST).min(WRITE_WINDOW)).map_err(|_| ())?;
@@ -405,6 +425,7 @@ impl Link {
                 msg,
                 _permit: Some(permit),
                 done,
+                gate,
             })
             .map_err(|_| ())
     }
@@ -416,6 +437,7 @@ impl Link {
                 msg,
                 _permit: None,
                 done: None,
+                gate: None,
             })
             .is_ok()
     }
@@ -428,6 +450,7 @@ impl Link {
             msg,
             _permit: None,
             done: Some(tx),
+            gate: None,
         });
         rx
     }
@@ -440,7 +463,7 @@ impl Link {
 
     /// Closes the socket with `code` after the frames already queued.
     pub(crate) fn close(&self, code: u16) {
-        let _ = self.close_reported(code);
+        drop(self.close_reported(code));
     }
 
     /// [Self::close] that reports when the close frame was written.
@@ -494,16 +517,40 @@ mod tests {
         let link = Link::start(ws, &TunnelConfig::default(), |_| true);
         // Queued (the writer has not run on this thread yet), then abandoned: its dial was dropped.
         let abandoned = link
-            .send_data_flushed(Message::Binary(vec![1].into()), 1)
+            .send_data_flushed(Message::Binary(vec![1].into()), 1, None)
             .now_or_never();
         assert!(abandoned.is_none(), "still queued");
-        link.send_data_flushed(Message::Binary(vec![2].into()), 1)
+        link.send_data_flushed(Message::Binary(vec![2].into()), 1, None)
             .await
             .expect("written");
-        assert_eq!(seen.recv().await.unwrap(), vec![2], "the abandoned frame was skipped");
+        assert_eq!(
+            seen.recv().await.unwrap(),
+            vec![2],
+            "the abandoned frame was skipped"
+        );
         // A plain send (no waiter) is never skipped.
-        link.send_data(Message::Binary(vec![3].into()), 1).await.unwrap();
+        link.send_data(Message::Binary(vec![3].into()), 1)
+            .await
+            .unwrap();
         assert_eq!(seen.recv().await.unwrap(), vec![3]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_flushed_frame_whose_gate_closed_is_dropped_at_the_writer() {
+        let (ws, mut seen) = peer().await;
+        let link = Link::start(ws, &TunnelConfig::default(), |_| true);
+        let closed: WriteGate = Arc::new(|| false);
+        assert!(
+            link.send_data_flushed(Message::Binary(vec![1].into()), 1, Some(closed))
+                .await
+                .is_err(),
+            "dropped, not written"
+        );
+        let open: WriteGate = Arc::new(|| true);
+        link.send_data_flushed(Message::Binary(vec![2].into()), 1, Some(open))
+            .await
+            .expect("written");
+        assert_eq!(seen.recv().await.unwrap(), vec![2]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -512,7 +559,7 @@ mod tests {
         let link = Link::start(ws, &TunnelConfig::default(), |_| true);
         link.stop.cancel();
         assert!(
-            link.send_data_flushed(Message::Binary(vec![1].into()), 1)
+            link.send_data_flushed(Message::Binary(vec![1].into()), 1, None)
                 .await
                 .is_err()
         );

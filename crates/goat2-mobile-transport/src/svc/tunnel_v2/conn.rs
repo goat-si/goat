@@ -53,24 +53,47 @@ impl ClientSocket {
     }
 
     pub async fn send(&self, payload: Vec<u8>) -> Result<(), TunnelError> {
-        self.send_inner(payload, false).await
+        self.send_inner(payload, false, None).await
     }
 
-    async fn send_inner(&self, payload: Vec<u8>, flushed: bool) -> Result<(), TunnelError> {
+    async fn send_inner(
+        &self,
+        payload: Vec<u8>,
+        flushed: bool,
+        gate: Option<WriteGate>,
+    ) -> Result<(), TunnelError> {
         if payload.len() > MAX_SESSION_MESSAGE {
             return Err(TunnelError::MessageTooLarge);
         }
-        if self.closed || self.link.stop.is_canceled() {
-            return Err(TunnelError::Closed(close_code::ABNORMAL));
+        if self.closed {
+            return Err(TunnelError::Closed(close_code::NORMAL));
+        }
+        if self.link.stop.is_canceled() {
+            return Err(self.ended_with().await);
         }
         let len = payload.len();
         let msg = Message::Binary(payload.into());
         let sent = if flushed {
-            self.link.send_data_flushed(msg, len).await
+            self.link.send_data_flushed(msg, len, gate).await
         } else {
             self.link.send_data(msg, len).await
         };
-        sent.map_err(|_| TunnelError::Closed(close_code::ABNORMAL))
+        match sent {
+            Ok(()) => Ok(()),
+            Err(()) => Err(self.ended_with().await),
+        }
+    }
+
+    /// How the socket ended, for a send that failed: the relay's close code once the reader saw it (the socket's end is
+    /// bounded by the link), else 1006 (Go `socket.go:589-599` reports the peer's close the same way).
+    async fn ended_with(&self) -> TunnelError {
+        if let Some(t) = self.rx.terminal() {
+            return t;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.link.stop.canceled()).await;
+        self.rx
+            .terminal()
+            .unwrap_or(TunnelError::Closed(close_code::ABNORMAL))
     }
 
     pub async fn recv(&mut self) -> Result<Vec<u8>, TunnelError> {
@@ -126,11 +149,16 @@ impl RelayConn {
         }
     }
 
-    /// Sends one session message and returns once it was written to the socket.
-    pub async fn send_flushed(&self, payload: Vec<u8>) -> Result<(), TunnelError> {
+    /// Sends one session message and returns once it was written to the socket. `gate`, when given, is asked right
+    /// before the write: false drops the message (the dial that sent it ended while it waited for the socket).
+    pub async fn send_flushed(
+        &self,
+        payload: Vec<u8>,
+        gate: Option<WriteGate>,
+    ) -> Result<(), TunnelError> {
         match self {
-            Self::Tunnel(s) => s.send_flushed(payload).await,
-            Self::Socket(s) => s.send_inner(payload, true).await,
+            Self::Tunnel(s) => s.send_flushed(payload, gate).await,
+            Self::Socket(s) => s.send_inner(payload, true, gate).await,
         }
     }
 
@@ -289,5 +317,96 @@ impl AsyncWrite for RelayIo {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A loopback "relay": a `/v1/client` socket is closed with `code` after its first message; a `/v2/tunnel` answers
+    /// `ping` with `pong` and closes every session it is asked to open with `code` (a node's busy answer).
+    #[allow(
+        clippy::result_large_err,
+        reason = "tungstenite's header callback type returns its own error response"
+    )]
+    async fn relay(code: u16) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let path = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+                    let p = std::sync::Arc::clone(&path);
+                    let cb =
+                        move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                              resp| {
+                            *p.lock().unwrap() = req.uri().path().to_owned();
+                            Ok(resp)
+                        };
+                    let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(tcp, cb).await else {
+                        return;
+                    };
+                    let tunnel = path.lock().unwrap().starts_with("/v2/tunnel/");
+                    while let Some(Ok(m)) = ws.next().await {
+                        let reply = match m {
+                            Message::Text(t) if &*t == "ping" => Message::Text("pong".into()),
+                            Message::Binary(b) if tunnel => match MuxFrame::decode(&b) {
+                                Ok(f) if f.frame_type == crate::pen::wire::FRAME_OPEN => {
+                                    Message::Binary(MuxFrame::close(f.sid, code).encode().into())
+                                }
+                                _ => continue,
+                            },
+                            Message::Binary(_) => Message::Close(Some(CloseFrame {
+                                code: CloseCode::from(code),
+                                reason: "".into(),
+                            })),
+                            _ => continue,
+                        };
+                        if ws.send(reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn a_v1_socket_reports_the_relays_close_code_to_a_later_send() {
+        let url = relay(close_code::CAPS).await;
+        let tunnels = Tunnels::default();
+        let mut s = tunnels
+            .socket(&url, "n", false, &Cancel::new())
+            .await
+            .expect("socket");
+        s.send(vec![1]).await.expect("first message");
+        assert_eq!(s.recv().await, Err(TunnelError::Closed(close_code::CAPS)));
+        assert_eq!(
+            s.send(vec![2]).await,
+            Err(TunnelError::Closed(close_code::CAPS)),
+            "the relay's code, not 1006"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_session_reports_its_own_close_code_to_a_later_send() {
+        let url = relay(close_code::CAPS).await;
+        let tunnels = Tunnels::default();
+        assert_eq!(
+            tunnels.probe(&url, "n", false).await,
+            ProbeOutcome::Supported
+        );
+        let mut s = tunnels
+            .open(&url, "n", false, &Cancel::new())
+            .await
+            .expect("session");
+        assert_eq!(s.recv().await, Err(TunnelError::Closed(close_code::CAPS)));
+        assert_eq!(
+            s.send(vec![1]).await,
+            Err(TunnelError::Closed(close_code::CAPS)),
+            "the session's code, not the tunnel's"
+        );
     }
 }

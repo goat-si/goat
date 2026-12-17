@@ -16,7 +16,10 @@ fn a_path_change_reaches_every_winner_set_and_every_tunnel_set() {
     assert_eq!(path_generation(), before + 1);
     assert!(!ws.relay_won_last("node-a"));
     assert!(!http.relay_won_last("node-a"));
-    assert!(!kept.relay_won_last("node-a"), "a snapshot is of the old path too");
+    assert!(
+        !kept.relay_won_last("node-a"),
+        "a snapshot is of the old path too"
+    );
     // Wins after the change are kept as before.
     http.note_winner("node-b", true);
     assert!(http.relay_won_last("node-b"));
@@ -24,5 +27,17 @@ fn a_path_change_reaches_every_winner_set_and_every_tunnel_set() {
     let sets: Vec<Tunnels> = (0..3).map(|_| Tunnels::default()).collect();
     assert!(retire_process_tunnels() >= sets.len());
     drop(sets);
-}
 
+    // A race of the old path that finishes after the change records nothing and erases no newer winner.
+    let old = path_generation();
+    forget_paths();
+    let new = path_generation();
+    ws.note_winner_at("node-c", true, new);
+    ws.note_winner_at("node-c", false, old);
+    assert!(ws.relay_won_last("node-c"), "the new path's winner stays");
+    ws.note_winner_at("node-d", true, old);
+    assert!(
+        !ws.relay_won_last("node-d"),
+        "an old path's winner is not recorded"
+    );
+}

@@ -133,6 +133,13 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     try mgr.sendSchemaBinary(socketId: socketId, text: text)
   }
 
+  public func offerClientWsZstd(socketId: String, reqId: String, includeSchemaBinary: Bool) throws {
+    guard let mgr = existingManager() else {
+      throw PenTransportError.SocketNotFound(socketId: socketId)
+    }
+    try mgr.offerClientWsZstd(socketId: socketId, reqId: reqId, includeSchemaBinary: includeSchemaBinary)
+  }
+
   public func closeSocket(socketId: String, code: UInt16, reason: String) throws -> Bool {
     guard let mgr = existingManager() else { return false }
     return try mgr.closeSocket(socketId: socketId, code: code, reason: reason)

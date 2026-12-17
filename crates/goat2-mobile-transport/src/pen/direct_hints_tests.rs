@@ -454,4 +454,3 @@ fn a_network_change_fences_the_reports_and_refreshes_of_older_dials() {
     s.observe_shared(&fresh, N, KEY, PHONE, "relay", "10.0.0.1:8", false);
     assert!(s.snapshot(&s.dial_token(N), N, KEY).0.is_empty());
 }
-

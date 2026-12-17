@@ -108,6 +108,11 @@ class GoatPenTransportBridge(
     mgr.sendSchemaBinary(socketId, text)
   }
 
+  fun offerClientWsZstd(socketId: String, reqId: String, includeSchemaBinary: Boolean) {
+    val mgr = existingManager() ?: throw PenTransportException.SocketNotFound(socketId)
+    mgr.offerClientWsZstd(socketId, reqId, includeSchemaBinary)
+  }
+
   fun closeSocket(socketId: String, code: UShort, reason: String): Boolean {
     val mgr = existingManager() ?: return false
     return mgr.closeSocket(socketId, code, reason)

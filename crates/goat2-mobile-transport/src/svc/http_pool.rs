@@ -978,7 +978,10 @@ impl PoolInner {
         for (key, s) in closing {
             let me = Arc::clone(self);
             let done = done_tx.clone();
-            tokio::spawn(async move {
+            // On the session's own runtime: the caller (a socket or pairing dial on another service's runtime) may stop
+            // before the close returns, and the slot must still come back to the pool.
+            let rt = s.rt.clone();
+            rt.spawn(async move {
                 s.close(me.cfg.close_bound).await;
                 me.closed(&key);
                 let _ = done.send(());
@@ -999,7 +1002,8 @@ impl PoolInner {
 
 /// Every [HttpPool] of the process (weakly), for [close_idle_everywhere].
 fn process_pools() -> &'static Mutex<Vec<std::sync::Weak<PoolInner>>> {
-    static ALL: std::sync::OnceLock<Mutex<Vec<std::sync::Weak<PoolInner>>>> = std::sync::OnceLock::new();
+    static ALL: std::sync::OnceLock<Mutex<Vec<std::sync::Weak<PoolInner>>>> =
+        std::sync::OnceLock::new();
     ALL.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -1014,7 +1018,12 @@ pub async fn close_idle_everywhere(phone_key: &str, node_id: &str) -> usize {
         .map(|inner| HttpPool { inner })
         .collect();
     let n = pools.len();
-    futures_util::future::join_all(pools.iter().map(|p| p.close_idle_for_node(phone_key, node_id))).await;
+    futures_util::future::join_all(
+        pools
+            .iter()
+            .map(|p| p.close_idle_for_node(phone_key, node_id)),
+    )
+    .await;
     n
 }
 

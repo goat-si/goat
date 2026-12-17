@@ -417,7 +417,12 @@ impl InboundBinaryProcessor for Z1Processor {
         true
     }
 
-    fn process(&self, _socket_id: &str, mode: ZstdGrantMode, payload: &[u8]) -> InboundBinaryOutcome {
+    fn process(
+        &self,
+        _socket_id: &str,
+        mode: ZstdGrantMode,
+        payload: &[u8],
+    ) -> InboundBinaryOutcome {
         use crate::zstd_bridge::{BridgeError, ClientWsZstdMode, decode_z1};
         let mode = match mode {
             ZstdGrantMode::Off => ClientWsZstdMode::Off,
@@ -641,6 +646,11 @@ impl PenTransportManager {
         self.inner.tunnels.stats()
     }
 
+    /// Rust-only: whether this manager's probe found that `relay_url` offers tunnels (its pong came back).
+    pub fn relay_tunnel_supported(&self, relay_url: &str) -> bool {
+        self.inner.tunnels.supported(relay_url)
+    }
+
     /// Rust-only: whether a relay won this manager's last race with direct candidates to `node_id` (tests).
     pub fn relay_won_last(&self, node_id: &str) -> bool {
         self.inner.winners.relay_won_last(node_id)
@@ -709,7 +719,11 @@ impl PenTransportManager {
         guard_ffi(None, || {
             config.validate()?;
             Ok(Arc::new(Self {
-                inner: Arc::new(ManagerInner::build(config, Some(Arc::new(Z1Processor)), None)),
+                inner: Arc::new(ManagerInner::build(
+                    config,
+                    Some(Arc::new(Z1Processor)),
+                    None,
+                )),
             }))
         })
     }
@@ -1514,7 +1528,8 @@ async fn run_socket_lifecycle(
             // upgrade with a stream error: report the close the splice saw instead.
             let err = match err {
                 PenClientError::Canceled | PenClientError::Timeout => err,
-                other => match tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, &mut outer_close_rx).await {
+                other => match tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, &mut outer_close_rx).await
+                {
                     Ok(Ok(Some(code))) if is_relay_answer(code) => relay_answer_error(code),
                     _ => other,
                 },
@@ -1555,8 +1570,16 @@ async fn run_socket_lifecycle(
         }
         None => {
             tokio::spawn(async move {
-                refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path, &winners)
-                    .await;
+                refresh_direct_addrs(
+                    &cache,
+                    epoch,
+                    &dial_opts,
+                    &identity,
+                    winning_path,
+                    &winners,
+                    dial_generation,
+                )
+                .await;
             });
         }
     }
@@ -2028,7 +2051,8 @@ mod tests {
     #[test]
     fn z1_frames_decode_only_under_their_grant() {
         use crate::zstd_bridge::{ClientWsZstdMode, encode_z1_envelope};
-        let text = r#"{"type":"x","payload":"hello hello hello hello hello hello hello hello hello"}"#;
+        let text =
+            r#"{"type":"x","payload":"hello hello hello hello hello hello hello hello hello"}"#;
         let frame = encode_z1_envelope(text, ClientWsZstdMode::Dict).unwrap();
         assert_eq!(
             Z1Processor.process("s", ZstdGrantMode::Dict, &frame),
@@ -2039,14 +2063,23 @@ mod tests {
         dict[2] = crate::zstd_bridge::Z1_TAG_ZSTD_DICT;
         let refused = Z1Processor.process("s", ZstdGrantMode::Raw, &dict);
         assert!(
-            matches!(refused, InboundBinaryOutcome::Reject { close_code: 1003, .. }),
+            matches!(
+                refused,
+                InboundBinaryOutcome::Reject {
+                    close_code: 1003,
+                    ..
+                }
+            ),
             "{refused:?}"
         );
         let mut bad = frame.clone();
         bad[3] = 0xff;
         assert!(matches!(
             Z1Processor.process("s", ZstdGrantMode::Dict, &bad),
-            InboundBinaryOutcome::Reject { close_code: 1002, .. }
+            InboundBinaryOutcome::Reject {
+                close_code: 1002,
+                ..
+            }
         ));
     }
 

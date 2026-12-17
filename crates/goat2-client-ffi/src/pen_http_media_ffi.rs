@@ -725,6 +725,12 @@ impl PenHttpMedia {
         self.inner.dialer.tunnels.stats()
     }
 
+    /// Whether this service's probe found that `relay_url` offers tunnels (tests).
+    #[doc(hidden)]
+    pub fn relay_tunnel_supported(&self, relay_url: &str) -> bool {
+        self.inner.dialer.tunnels.supported(relay_url)
+    }
+
     /// Idle pooled sessions right now (tests and diagnostics).
     #[doc(hidden)]
     pub fn idle_sessions(&self) -> usize {
@@ -936,14 +942,20 @@ impl PenHttpMedia {
     /// Before a dial that needs a phone slot of its own on another transport (a Go socket or pairing): closes the idle
     /// sessions that the request's phone key holds at its node in every Rust pool of the process, and completes with
     /// `{"closed":true}` once they closed or the close-idle wait passed. Request JSON: `{noiseKey, nodeId}`.
-    pub fn close_idle_for_node(&self, request_json: String, completion: Arc<dyn PenHttpCompletion>) {
+    pub fn close_idle_for_node(
+        &self,
+        request_json: String,
+        completion: Arc<dyn PenHttpCompletion>,
+    ) {
         let inner = &self.inner;
         inner.run(completion, |once| {
             let req: CloseIdleFields = parse(request_json)?;
             let mut key = decode_key_32(&req.noise_key).map_err(|_| invalid("invalid noiseKey"))?;
             let identity = PenIdentity::from_phone_noise_key(key);
             key.zeroize();
-            let phone_key = identity.map_err(|_| invalid("invalid noiseKey"))?.noise_pub_b64();
+            let phone_key = identity
+                .map_err(|_| invalid("invalid noiseKey"))?
+                .noise_pub_b64();
             if !valid_node_id(&req.node_id) {
                 return Err(invalid("invalid nodeId"));
             }

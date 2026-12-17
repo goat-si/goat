@@ -9,7 +9,9 @@ import expo.modules.goatpenrs.core.decodeClientWsZstd
 import expo.modules.goatpenrs.core.defaultPenTransportConfig
 import expo.modules.goatpenrs.core.penCompiledRelays
 import expo.modules.goatpenrs.core.penDirectHintCacheOpen
+import expo.modules.goatpenrs.core.penForgetPaths
 import expo.modules.goatpenrs.core.penNewIdentity
+import expo.modules.goatpenrs.core.penRetireTunnels
 import expo.modules.goatthreadfeed.FeedReducerRegistry
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -174,6 +176,8 @@ class GoatPenRsModule : Module() {
 
     AsyncFunction("directHintsNetworkChanged") {
       existingTransport()?.forgetRelayWinners()
+      // Every Rust dialer and the MagicDNS names, with or without a transport this launch.
+      penForgetPaths()
       GoatPenRustHintProvider.claimed().noteNetworkChanged()
     }.runOnQueue(GoatPenRustHintProvider.queue)
 
@@ -291,6 +295,11 @@ class GoatPenRsModule : Module() {
       true
     }
 
+    Function("penOfferClientWsZstd") { socketId: String, reqId: String, includeSchemaBinary: Boolean ->
+      ensureTransport().offerClientWsZstd(socketId, reqId, includeSchemaBinary)
+      true
+    }
+
     Function("penSendSchemaBinary") { socketId: String, text: String ->
       ensureTransport().sendSchemaBinary(socketId, text)
       true
@@ -307,6 +316,16 @@ class GoatPenRsModule : Module() {
 
     Function("penForgetRelayWinners") {
       existingTransport()?.forgetRelayWinners()
+      penForgetPaths()
+    }
+
+    // Process-wide path signals (L2-E): no transport or service is created for them.
+    Function("penForgetPaths") {
+      penForgetPaths()
+    }
+
+    Function("penRetireTunnels") {
+      penRetireTunnels().toInt()
     }
 
     Function("penForgetNodeRelayWinner") { nodeId: String ->
