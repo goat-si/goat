@@ -17,7 +17,7 @@ import type {
   LiveVoiceTransportKind,
 } from "@goat2/contracts-rs";
 import type { LiveTimeline, LiveTimelineEvent } from "@goat2/client/live-transcript";
-import { isLiveV2CodexEnabled, isLiveV2Enabled, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
+import { isLiveV2Enabled, isLiveV2OptedIn, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { cutAssistantOutputWithRamp, resumeAssistantOutput } from "./liveVoiceAudioMeter.ts";
 import { openLiveVoiceSocket, postLiveVoiceStart, trackLiveVoiceRelease } from "./liveVoiceCapabilities.ts";
 import { createLivePcmPlayer, type LivePcmPlayer } from "./liveVoicePcm.ts";
@@ -29,6 +29,7 @@ export const LIVE_V2_SERVER_MAX_BYTES = 256 * 1024;
 export const LIVE_V2_CLIENT_MAX_BYTES = 32 * 1024;
 export const LIVE_V2_PCM_SAMPLE_RATE_HZ = 16_000;
 const RESYNC_RETRY_MS = 3_000;
+const LIVE_V2_SWITCH_WATCH_MS = 2_000;
 
 const TRANSPORTS: readonly LiveV2Transport[] = ["codex_webrtc", "openai_webrtc", "gemini_pcm", "local_stt"];
 const PROVIDERS = ["codex", "openai", "gemini", "local"];
@@ -110,10 +111,18 @@ export function liveV1KindForV2(transport: LiveV2Transport): LiveVoiceTransportK
   return V2_TO_V1[transport];
 }
 
+/** Routes that stay on v1 unless this browser opted in ("1"): see isLiveV2OptedIn. */
+const V1_UNLESS_OPTED_IN: readonly LiveV2Transport[] = ["codex_webrtc", "openai_webrtc"];
+
+/** Whether a v2 session of this transport may be started or kept now: read again at every step of a start. */
+export function isLiveV2TransportAllowed(transport: LiveV2Transport): boolean {
+  return isLiveV2Enabled() && (!V1_UNLESS_OPTED_IN.includes(transport) || isLiveV2OptedIn());
+}
+
 /**
  * The v2 transport to use, or null to stay on v1. An explicit preference maps to its v2 twin and never to a
- * different provider; "auto" keeps the v1 order and never picks Gemini. Codex stays on v1 (the same provider)
- * unless this browser opted in (isLiveV2CodexEnabled).
+ * different provider; "auto" keeps the v1 order and never picks Gemini. Codex and OpenAI stay on v1 (the same
+ * provider) unless this browser opted in.
  */
 export function pickLiveV2Transport(
   preference: LiveVoiceTransportPreference,
@@ -126,7 +135,7 @@ export function pickLiveV2Transport(
         ? PREFERENCE_TO_V2[preference]
         : null
       : (AUTO_ORDER.find((transport) => descriptor.transports.includes(transport)) ?? null);
-  return picked === "codex_webrtc" && !isLiveV2CodexEnabled() ? null : picked;
+  return picked !== null && isLiveV2TransportAllowed(picked) ? picked : null;
 }
 
 /** A name the host's target resolver takes (http.rs target_kind): not empty, no surrounding space, no colon. */
@@ -351,15 +360,18 @@ export interface LiveV2ChannelDeps {
   readonly getTimeline: () => LiveTimeline;
   readonly now: () => number;
   readonly onEffect: (effect: LiveV2Effect) => void;
+  /** A scope change finished and what it held went out: events that waited elsewhere may follow now. */
+  readonly onScopeSettled?: (() => void) | undefined;
 }
 
 type ControlKind = LiveV2ClientFrame["kind"];
 type ControlArgs<K extends ControlKind> = Extract<LiveV2ClientFrame, { kind: K }>["args"];
 /**
  * What happened to one control: the socket took it, it waits for the host to finish a scope change (the
- * channel reports its fate later), the socket is not open, or no socket could ever carry it.
+ * channel reports its fate later), the socket is not open, no socket could ever carry it, or it is a work proposal
+ * this session may not make (another target, or a read-only session).
  */
-export type LiveV2Delivery = "sent" | "held" | "closed" | "too_large";
+export type LiveV2Delivery = "sent" | "held" | "closed" | "too_large" | "refused";
 
 const MAX_TRACKED_OUTPUTS = 256;
 /** Controls kept while the host moves the session to another target. */
@@ -480,13 +492,21 @@ export class LiveV2Channel {
     for (const lost of this.#held.splice(0)) lost.settled?.(false);
   }
 
-  /** The host acknowledged the move: a newer pending target goes next, otherwise what was held goes out in order. */
-  #finishSwitch(): void {
+  /**
+   * The host acknowledged the move: a newer pending target goes next, otherwise what was held goes out in order.
+   * False when the next move could not be sent: the session is then bound to neither target the person chose.
+   */
+  #finishSwitch(): boolean {
     const done = this.#switch;
-    if (!done) return;
+    if (!done) return true;
     this.#switch = null;
     this.#target = done.target;
-    if (done.next !== null && done.next !== done.target && this.#beginSwitch(done.next)) return;
+    if (done.next !== null && done.next !== done.target) {
+      if (this.#beginSwitch(done.next)) return true;
+      this.abandonScopeSwitch();
+      this.#deps.onEffect({ kind: "scope_refused" });
+      return false;
+    }
     for (const held of this.#held.splice(0)) {
       // Approvals and jobs belong to the scope they were shown in; the host cleared them with the move. A tool
       // proposal for another target would be refused. Neither is sent to the new scope.
@@ -500,6 +520,8 @@ export class LiveV2Channel {
       const result = stale ? "closed" : this.#send(held.kind, held.args as ControlArgs<ControlKind>, held.clientEventId);
       held.settled?.(result === "sent");
     }
+    this.#deps.onScopeSettled?.();
+    return true;
   }
 
   /** Handles one text message from the socket. Returns whether the reducer accepted it. */
@@ -527,8 +549,9 @@ export class LiveV2Channel {
     if (after.needsResync && !this.#terminal) this.#requestResync(after.seq);
     if (!accepted) return false;
     this.#scopeRevision = after.scopeRevision;
-    if (this.#switch && after.scopeRevision > this.#switch.from) this.#finishSwitch();
-    else if (this.#switch && payload.kind === "error" && after.scopeRevision === this.#switch.from && SCOPE_REFUSALS.includes(payload.code)) {
+    if (this.#switch && after.scopeRevision > this.#switch.from) {
+      if (!this.#finishSwitch()) return true;
+    } else if (this.#switch && payload.kind === "error" && after.scopeRevision === this.#switch.from && SCOPE_REFUSALS.includes(payload.code)) {
       // An error at the old revision while a move waits: the host refused the move (or a control sent just
       // before it). Either way the session cannot be trusted to follow the screen; the caller starts a new one
       // and this error raises no notice of its own.
@@ -628,6 +651,9 @@ export class LiveV2Channel {
    * is held ("held") and settled reports later, once, whether it reached the host. Otherwise settled is not called.
    */
   deliver<K extends ControlKind>(kind: K, args: ControlArgs<K>, settled?: (delivered: boolean) => void): LiveV2Delivery {
+    // A proposal is checked against the session's own answer, also when it waited for the socket to open.
+    const proposal = kind === "provider_event" && (args as LiveV2ProviderEvent).type === "tool_proposal" ? (args as { targetRef: string }).targetRef : null;
+    if (proposal !== null && !this.canPropose(proposal)) return "refused";
     const clientEventId = this.#nextEventId();
     if (!this.#switch) return this.#send(kind, args, clientEventId);
     if (this.#terminal) return "closed";
@@ -647,69 +673,6 @@ export class LiveV2Channel {
 
 /** Error codes with which the host answers a select_scope it will not carry out. */
 const SCOPE_REFUSALS: readonly string[] = ["not_allowed", "invalid_frame", "scope_changed"];
-
-const MAX_QUEUED_PROVIDER_EVENTS = 64;
-
-interface QueuedProviderEvent {
-  readonly event: LiveV2ProviderEvent;
-  readonly settled: ((delivered: boolean) => void) | undefined;
-}
-
-/** Whether any session's frame could carry this event: its size with the smallest possible envelope. */
-function fitsLiveV2ClientFrame(event: LiveV2ProviderEvent): boolean {
-  return encodeLiveV2ClientFrame({ kind: "provider_event", sessionId: "s", epoch: "e", scopeRevision: 0, clientEventId: "c", args: event }) !== null;
-}
-
-/**
- * Provider events of the OpenAI route on their way to the host. The provider's channel can open before the
- * host's event socket does; events wait here (bounded) instead of being lost, and go out in order once it opens.
- * Waiting is not delivery: settled reports, exactly once, whether the host's socket took the event (true) or the
- * event was lost (false: too large, the queue is full, or the session ended first).
- */
-export class LiveV2ProviderQueue {
-  readonly #waiting: QueuedProviderEvent[] = [];
-
-  /** Sends now, or keeps the event for the socket. False when it could be neither sent nor kept. */
-  send(channel: LiveV2Channel | null, event: LiveV2ProviderEvent, settled?: (delivered: boolean) => void): boolean {
-    if (channel) {
-      // Order is the host's record: nothing overtakes an event that still waits.
-      this.flush(channel);
-      if (this.#waiting.length === 0) {
-        const result = channel.deliver("provider_event", event, settled);
-        if (result === "held") return true;
-        if (result !== "closed") {
-          settled?.(result === "sent");
-          return result === "sent";
-        }
-      }
-    }
-    // An event no socket can carry is refused here; kept, it would hold back every event behind it.
-    if (channel?.terminal || this.#waiting.length >= MAX_QUEUED_PROVIDER_EVENTS || !fitsLiveV2ClientFrame(event)) {
-      settled?.(false);
-      return false;
-    }
-    this.#waiting.push({ event, settled });
-    return true;
-  }
-
-  /** Sends what waits, in order. An event this session cannot carry is dropped (and reported), never retried. */
-  flush(channel: LiveV2Channel): void {
-    while (this.#waiting.length > 0) {
-      const next = this.#waiting[0];
-      if (next === undefined) return;
-      const result = channel.deliver("provider_event", next.event, next.settled);
-      // The socket is not open: the events keep waiting until it is, or until the session ends (clear).
-      if (result === "closed") return;
-      this.#waiting.shift();
-      if (result !== "held") next.settled?.(result === "sent");
-    }
-  }
-
-  /** The session ended: whatever still waits was never delivered. */
-  clear(): void {
-    for (const lost of this.#waiting.splice(0)) lost.settled?.(false);
-  }
-}
 
 export interface LiveV2SessionDeps {
   readonly base: string;
@@ -766,12 +729,14 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
   // The switch may be turned off while the microphone or the peer is being opened, or while a busy host is
   // asked again: nothing is posted from then on, and a session the host still created is let go.
   const switchedOff = () => new LiveVoiceStartError("transport_unavailable", "Live v2 is switched off in this browser.");
-  if (!isLiveV2Enabled()) throw switchedOff();
+  // Read at every step: the kill switch, or the opt-in of a route held on v1, can change while a start is under way.
+  const allowed = () => isLiveV2TransportAllowed(deps.transport);
+  if (!allowed()) throw switchedOff();
   const response = await postLiveVoiceStart(deps.base + "/api/speech/live/v2/sessions", deps.headers, JSON.stringify(deps.start), {
     releasedAtMs: deps.releasedAtMs,
-    isCurrent: () => deps.isCurrent() && isLiveV2Enabled(),
+    isCurrent: () => deps.isCurrent() && allowed(),
   });
-  if (!isLiveV2Enabled()) {
+  if (!allowed()) {
     const orphan = response.ok ? parseLiveV2Started(await response.json().catch(() => null), deps.transport) : null;
     if (orphan) void trackLiveVoiceRelease(releaseLiveV2Session(deps, orphan.sessionId));
     if (!deps.isCurrent()) return null;
@@ -811,10 +776,15 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     }
     // With the switch off nothing travels on this wire in either direction, and the call is ended.
     const live = () => {
-      if (isLiveV2Enabled()) return true;
+      if (allowed()) return true;
       deps.onSwitchedOff();
       return false;
     };
+    // A call with no traffic (nobody speaking) still ends soon after the switch turns it off.
+    const watch = setInterval(() => {
+      if (!deps.isCurrent() || socket.readyState !== WebSocket.OPEN) clearInterval(watch);
+      else live();
+    }, LIVE_V2_SWITCH_WATCH_MS);
     const channel = new LiveV2Channel({ ...started, targetRef: deps.start.targetRef }, {
       ...deps.channel,
       send: (text) => {
@@ -833,6 +803,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
       else if (msg.data instanceof ArrayBuffer) deps.onAudio(msg.data);
     };
     socket.onclose = () => {
+      clearInterval(watch);
       if (deps.isCurrent()) deps.onSocketClosed();
     };
     const sendAudio = (frame: Uint8Array) => {

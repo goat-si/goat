@@ -24,13 +24,13 @@ import {
   encodeLiveV2ClientFrame,
   LIVE_V2_SERVER_MAX_BYTES,
   LiveV2Channel,
-  LiveV2ProviderQueue,
   liveV2TargetRef,
   parseLiveV2Capabilities,
   parseLiveV2Started,
   pickLiveV2Transport,
   type LiveV2Effect,
 } from "./liveVoiceV2.ts";
+import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 
 const descriptor = {
   transports: ["openai_webrtc", "gemini_pcm", "local_stt"],
@@ -69,6 +69,8 @@ describe("Live v2 negotiation", () => {
   });
 
   it("keeps an explicit preference on its own provider and never switches provider by itself", () => {
+    // A browser that opted every route into v2 ("1"); the default holds OpenAI on v1 (liveVoiceV2Scope.test.ts).
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
     const caps = parseLiveV2Capabilities(descriptor);
     expect(pickLiveV2Transport("byok_realtime", caps)).toBe("openai_webrtc");
     expect(pickLiveV2Transport("composable_pipeline", caps)).toBe("local_stt");
@@ -78,6 +80,7 @@ describe("Live v2 negotiation", () => {
     expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...descriptor, transports: ["local_stt", "gemini_pcm"] }))).toBe("local_stt");
     expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...descriptor, unavailableReason: "overloaded" }))).toBeNull();
     expect(pickLiveV2Transport("auto", null)).toBeNull();
+    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
   });
 
   it("refuses a start answer for another transport", () => {
@@ -282,11 +285,12 @@ describe("Live v2 review regressions", () => {
     expect(pickLiveV2Transport("gemini_live", parseLiveV2Capabilities({ ...descriptor, transports: ["local_stt"] }))).toBeNull();
   });
 
-  function channelWith(effects: LiveV2Effect[]) {
+  /** A session bound to thread:a; workScopes [] is a read-only session (a phone, a peer). */
+  function channelWith(effects: LiveV2Effect[], workScopes: string[] = ["thread"]) {
     let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 1 });
     const sent: string[] = [];
     const ch = new LiveV2Channel(
-      { sessionId: "s1", epoch: "e1", scopeRevision: 1 },
+      { sessionId: "s1", epoch: "e1", scopeRevision: 1, targetRef: "thread:a", acceptedFeatures: { canType: false, canSaveSummary: false, workScopes: workScopes as never, playbackFeedback: false, observations: ["thread"] } },
       { send: (text) => (sent.push(text), true), dispatch: (event) => (timeline = reduceLiveTimeline(timeline, event)), getTimeline: () => timeline, now: () => 0, onEffect: (effect) => effects.push(effect) },
     );
     return { ch, sent };
@@ -456,6 +460,14 @@ describe("Live v2 review regressions", () => {
     lost.flush(ch);
     lost.clear();
     expect(settled.filter(([id]) => id === "c3")).toHaveLength(1);
+    // A read-only session (no work scopes in its start answer): a proposal that waited for its socket is refused
+    // there, reported as not delivered, and never sent.
+    const readOnly = channelWith(effects, []);
+    const early = new LiveV2ProviderQueue();
+    early.send(null, proposal("c4"), (delivered) => settled.push(["c4", delivered]));
+    early.flush(readOnly.ch);
+    expect(settled.at(-1)).toEqual(["c4", false]);
+    expect(readOnly.sent).toEqual([]);
   });
 
   it("refuses an event no socket can carry instead of letting it hold back the events behind it", () => {
@@ -650,7 +662,11 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     expect(liveV2DescriptorOf(getLiveVoiceCapabilitiesSnapshot())).toEqual(liveV2);
   });
 
-  it("posts no v2 start when the kill switch is set while the call is still being set up", async () => {
+  it.each([
+    ["the kill switch is set", "0"],
+    ["the opt-in of a route held on v1 is withdrawn", null],
+  ])("posts no v2 start when %s while the call is still being set up", async (_case, switchValue) => {
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1"); // OpenAI runs on v2 only for a browser that opted in
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
     let openMicrophone: () => void = () => {};
     const track = { stop: vi.fn(), enabled: true };
@@ -683,7 +699,8 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
       const starting = startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
       for (let i = 0; i < 3; i += 1) await flushPromises();
       expect(getLiveVoiceSnapshot()).toMatchObject({ state: "connecting", protocol: 2 });
-      localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
+      if (switchValue === null) localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+      else localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, switchValue);
       openMicrophone();
       await starting;
       expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions"))).toBe(false);

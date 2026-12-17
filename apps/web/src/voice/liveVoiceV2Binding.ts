@@ -12,11 +12,24 @@ function botSessionThreadOf(botId: string | null | undefined): string | null {
   return source?.client.getSnapshot().state.bots[botId]?.sessionThreadId ?? null;
 }
 
-/** A Bot Live call names its bot and, for a chat tab, that tab; a Thread Live call names its thread. */
+/**
+ * Whether the host resolves "thread:<id>" for this thread: only a user or worker thread (scope.rs `target`); a bot's
+ * chat needs its bot target. A thread this page does not know is left to the host.
+ */
+function threadTargetable(threadId: string): boolean {
+  const source = resolveLiveVoiceContextSource({ mode: "thread_live", threadId, botId: null, botName: null });
+  const kind = source?.client.getSnapshot().state.cards[threadId]?.kind;
+  return kind === undefined || kind === "user" || kind === "worker";
+}
+
+/**
+ * A Bot Live call names its bot and, for a chat tab, that tab; a Thread Live call names its thread. Null keeps the
+ * call on v1, and a follow to such a thread restarts the call instead of moving the v2 session.
+ */
 export function liveV2TargetOf(input: StartLiveVoiceInput): string | null {
-  return input.mode === "bot_live"
-    ? liveV2TargetRef("bot_live", input.threadId ?? null, input.botId ?? null, botSessionThreadOf(input.botId))
-    : liveV2TargetRef(input.mode, input.threadId ?? input.scopeKey, null);
+  if (input.mode === "bot_live") return liveV2TargetRef("bot_live", input.threadId ?? null, input.botId ?? null, botSessionThreadOf(input.botId));
+  const threadId = input.threadId ?? input.scopeKey;
+  return threadTargetable(threadId) ? liveV2TargetRef(input.mode, threadId, null) : null;
 }
 
 /**

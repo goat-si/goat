@@ -6,7 +6,7 @@ import { createLiveToolApprovals, createLiveWebRtcOffer, wireByokDataChannel, ty
 import { getLiveActivity, getLiveTimelineItems, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity } from "./liveVoiceTimeline.ts";
 import type { LiveVoiceToolCard } from "./liveVoiceContext.ts";
 import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
-import { DEFAULT_LIVE_VOICE_PREFERENCES, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
+import { DEFAULT_LIVE_VOICE_PREFERENCES, LIVE_V2_SWITCH_STORAGE_KEY, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import { getLiveVoiceSnapshot, registerLiveVoiceWorkspaceBridge, sendLiveVoiceTypedInput, startLiveVoiceSession, stopLiveVoiceSession, triggerLiveVoiceBargeIn } from "./liveVoiceSession.ts";
 
 function harness(options: { readonly forward?: boolean | "held" | "unbound" } = {}) {
@@ -374,13 +374,15 @@ const capabilitiesWith = (transport: string) => ({
   maxConcurrentSessions: 4,
 });
 
-describe("a v2 OpenAI call before the host's event socket is open", () => {
+describe("a v2 OpenAI call before the host's event socket is open (a browser that opted in)", () => {
   let dcOnMessage: ((ev: MessageEvent) => void) | null = null;
   let sentDc: string[] = [];
   const fireDc = (payload: Record<string, unknown>) => dcOnMessage?.({ data: JSON.stringify(payload) } as MessageEvent);
 
   beforeEach(() => {
     localStorage.clear();
+    // The OpenAI route stays on v1 unless the browser opted in with "1".
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
     resetLiveVoiceCapabilitiesForTest();
     (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
     sentDc = [];
@@ -471,7 +473,7 @@ describe("a v2 OpenAI call before the host's event socket is open", () => {
   const typed = "이 말은 호스트를 거쳐야 해";
   let unregister: () => void = () => {};
 
-  const card = (id: string) => ({ id, kind: "coding", title: "Thread " + id, status: "idle", lastActivityAt: "2026-12-14T00:00:00Z" });
+  const card = (id: string, kind = "user") => ({ id, kind, title: "Thread " + id, status: "idle", lastActivityAt: "2026-12-14T00:00:00Z" });
   const targets: string[] = [];
 
   /**
@@ -482,7 +484,7 @@ describe("a v2 OpenAI call before the host's event socket is open", () => {
     HeldSocket.instances = [];
     targets.length = 0;
     vi.stubGlobal("WebSocket", HeldSocket);
-    const cards = { "thr-1": card("thr-1"), "bot-session": card("bot-session"), "thr-9": card("thr-9") };
+    const cards = { "thr-1": card("thr-1"), "bot-session": card("bot-session", "bot"), "thr-9": card("thr-9") };
     const bots = { main: { botId: "main", sessionThreadId: "bot-session" } };
     // One turn of the bound thread that this page has loaded: on v2 the host seeds it, so this page must not.
     const threads = { "thr-1": { lines: [{ type: "item.completed", item: { type: "user_message", text: "Earlier turn about the release" } }] } };
@@ -583,6 +585,21 @@ describe("a v2 OpenAI call before the host's event socket is open", () => {
       expect(refused).toHaveLength(1);
       expect(refused[0]).toContain("not_available_in_this_call");
       expect(refused[0]).toContain("only to the thread it is bound to");
+    } finally {
+      unregister();
+    }
+  });
+
+  it("answers a request the host would refuse for its length at once, without sending it", async () => {
+    try {
+      const { starting, socket } = await startUntilSocket();
+      socket.open();
+      await starting;
+      fireDc({ type: "response.function_call_arguments.done", call_id: "call-long", name: "steer_current_thread", arguments: JSON.stringify({ text: "step\\n".repeat(6) + "x".repeat(250) }) });
+      expect(socket.controls().some((control) => control.kind === "provider_event" && control.args["type"] === "tool_proposal")).toBe(false);
+      const outputs = sentDc.filter((raw) => raw.includes("call-long") && raw.includes("function_call_output"));
+      expect(outputs).toHaveLength(1);
+      expect(outputs[0]).toContain("request_too_long");
     } finally {
       unregister();
     }

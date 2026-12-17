@@ -166,6 +166,9 @@ function str(value: unknown): string {
 const V2_BOT_LIVE_NOTE =
   " In this call delegate_to_thread can only send to this bot's own chat; to get another thread worked on, ask the bot there and it will delegate.";
 const V2_UNBOUND_DETAIL = "This call can send only to the thread it is bound to, and only when it is allowed to send there.";
+const V2_PROPOSAL_DETAIL = "Keep the request to at most 240 characters and five lines.";
+/** The host refuses a longer request (dispatch.rs prepare: 240 characters, five lines, no carriage return). */
+const fitsV2Proposal = (text: string) => [...text].length <= 240 && text.split("\n").length <= 5 && !text.includes("\r");
 
 export function wireByokDataChannel(
   dataChannel: RTCDataChannel,
@@ -272,6 +275,10 @@ export function wireByokDataChannel(
         const targetRef = callbacks.targetRefFor(outcome.pending.threadId);
         if (targetRef === null) {
           sendByokToolOutput(dataChannel, callId, JSON.stringify({ ok: false, error: "not_available_in_this_call", detail: V2_UNBOUND_DETAIL }));
+          return;
+        }
+        if (!fitsV2Proposal(outcome.pending.text)) {
+          sendByokToolOutput(dataChannel, callId, JSON.stringify({ ok: false, error: "request_too_long", detail: V2_PROPOSAL_DETAIL }));
           return;
         }
         // v2: the host owns approval; nothing is sent here. The model hears "waiting for approval" only once the

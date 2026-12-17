@@ -94,12 +94,12 @@ import {
 import {
   applyLiveV2Effect,
   connectLiveV2,
-  LiveV2ProviderQueue,
   liveV1KindForV2,
   pickLiveV2Transport,
   type LiveV2Channel,
   type LiveV2Effect,
 } from "./liveVoiceV2.ts";
+import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 import { createLiveV2ScopeSwitchWatch, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
 
 registerLiveVoiceEndpointResetHook(() => {
@@ -175,9 +175,8 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   approvals.declineAll();
   bindingSerial += 1;
   const targetRef = liveV2TargetOf({ scopeKey: threadId, mode: "thread_live", threadId });
-  // The screen must not name a target the host is not bound to: a session that is still connecting (its start
-  // names the old thread), a v2 host that cannot be told, and Gemini (the host ends it on a move) all restart. On
-  // v2 the channel holds every control until the host acknowledges the new scope revision.
+  // The screen never names a target the host is not bound to: a connecting session, a target v2 cannot name and Gemini
+  // (ended by the host on a move) restart. On v2 the channel holds every control until the host acknowledges the move.
   const movable = snap.state !== "connecting" && snap.v2Transport !== "gemini_pcm";
   const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.selectScope(targetRef)));
   if (!told) {
@@ -259,6 +258,7 @@ function detachSessionMedia(): void {
     }
     activeSocket = null;
   }
+  activeV2?.abandonScopeSwitch(); // what a move held is settled as lost, once
   activeV2 = null;
   activePcm?.close();
   activePcm = null;
@@ -746,7 +746,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
       rolloverLiveTimeline({ sessionId: started.sessionId, epoch: started.epoch, scopeRevision: started.scopeRevision });
       patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2 });
     },
-    channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect },
+    channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect, onScopeSettled: () => activeV2 && providerQueue.flush(activeV2) },
     onSocketClosed: () => handleSocketClosed(gen),
     onSwitchedOff: () => {
       if (gen !== activeGeneration) return;
