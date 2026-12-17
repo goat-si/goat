@@ -96,11 +96,11 @@ import {
   connectLiveV2,
   LiveV2ProviderQueue,
   liveV1KindForV2,
-  liveV2TargetRef,
   pickLiveV2Transport,
   type LiveV2Channel,
   type LiveV2Effect,
 } from "./liveVoiceV2.ts";
+import { createLiveV2ScopeSwitchWatch, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
 
 registerLiveVoiceEndpointResetHook(() => {
   // Endpoint changed: tear down any active/connecting Live Voice call immediately.
@@ -174,42 +174,28 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   if (snap.activeThreadId === threadId) return false;
   approvals.declineAll();
   bindingSerial += 1;
-  const targetRef = liveV2TargetRef("thread_live", threadId, null);
+  const targetRef = liveV2TargetOf({ scopeKey: threadId, mode: "thread_live", threadId });
   // The screen must not name a target the host is not bound to: a session that is still connecting (its start
-  // names the old thread), a v2 host that cannot be told, and Gemini (the host ends it on a move) all restart.
+  // names the old thread), a v2 host that cannot be told, and Gemini (the host ends it on a move) all restart. On
+  // v2 the channel holds every control until the host acknowledges the new scope revision.
   const movable = snap.state !== "connecting" && snap.v2Transport !== "gemini_pcm";
-  // On v2 the channel holds every control until the host acknowledges the new scope revision.
   const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.selectScope(targetRef)));
   if (!told) {
     void switchLiveVoiceTarget({ scopeKey: threadId, mode: "thread_live", threadId, contextLabel: label ?? undefined, targetMode: "follow" });
     return true;
   }
-  if (activeV2?.switching) watchScopeSwitch(activeV2);
+  if (activeV2?.switching) scopeSwitchWatch.watch(activeV2);
   patchLiveVoiceSnapshot({ activeThreadId: threadId, contextLabel: label ?? snap.contextLabel });
   addLiveMarker("target_changed", label ?? undefined);
   return true;
 }
 
-/** The host answers a move within its own 10 s resolve bound (v2.rs RPC_TIMEOUT); this one waits a little longer. */
-const SCOPE_SWITCH_TIMEOUT_MS = 12_000;
-let scopeSwitchTimer: ReturnType<typeof setTimeout> | null = null;
-
-function watchScopeSwitch(channel: LiveV2Channel): void {
-  if (scopeSwitchTimer !== null) clearTimeout(scopeSwitchTimer);
-  scopeSwitchTimer = setTimeout(() => {
-    scopeSwitchTimer = null;
-    if (activeV2 !== channel || !channel.switching) return;
-    channel.abandonScopeSwitch();
-    restartOnScreenTarget();
-  }, SCOPE_SWITCH_TIMEOUT_MS);
-}
-
 /** The host is not bound to the target the screen names: a new session starts on it, and the transcript stays. */
 function restartOnScreenTarget(): void {
-  const snap = getLiveVoiceSnapshot();
-  const input = liveVoiceInputOf(snap);
-  if (input && isLiveVoiceSessionActive(snap)) void switchLiveVoiceTarget(input);
+  const input = liveVoiceInputOf(getLiveVoiceSnapshot());
+  if (input && isLiveVoiceSessionActive()) void switchLiveVoiceTarget(input);
 }
+const scopeSwitchWatch = createLiveV2ScopeSwitchWatch(() => activeV2, restartOnScreenTarget);
 
 function applyMicMute(): void {
   for (const track of activeMicStream?.getAudioTracks() ?? []) track.enabled = !micMuted;
@@ -250,8 +236,8 @@ function removeLifecycleListeners(): void {
 function detachSessionMedia(): void {
   if (reconnectTimer !== null) clearTimeout(reconnectTimer);
   if (retryTimer !== null) clearTimeout(retryTimer);
-  if (scopeSwitchTimer !== null) clearTimeout(scopeSwitchTimer);
-  reconnectTimer = retryTimer = scopeSwitchTimer = null;
+  scopeSwitchWatch.clear();
+  reconnectTimer = retryTimer = null;
   providerQueue.clear();
   stopMediaStream(activeMicStream);
   activeMicStream = null;
@@ -627,27 +613,10 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
     ...(v2
       ? {
           forward: (event, settled) => providerQueue.send(activeV2, event, settled),
-          targetRefFor: v2ProposalTarget,
+          targetRefFor: (threadId: string) => liveV2ProposalTarget(getLiveVoiceSnapshot(), activeV2, threadId),
         }
       : {}),
   });
-}
-
-/**
- * The target a v2 write proposal for this thread names, or null when the host would refuse it: the host takes a
- * proposal only for the target the session is bound to (Thread Live: the bound thread; Bot Live: the bot's own
- * chat, never another thread) and only when the session may propose work there.
- */
-function v2ProposalTarget(threadId: string): string | null {
-  const snap = getLiveVoiceSnapshot();
-  const input = liveVoiceInputOf(snap);
-  if (!input) return null;
-  const bound = snap.mode === "bot_live" ? (snap.activeThreadId ?? botSessionThreadOf(snap.activeBotId)) : snap.activeThreadId;
-  if (bound !== threadId) return null;
-  const targetRef = v2TargetOf(input);
-  if (targetRef === null) return null;
-  // Until the host's socket is open the session's features are not on this page yet; the host decides then.
-  return activeV2 === null || activeV2.canPropose(targetRef) ? targetRef : null;
 }
 
 async function openWebRtc(gen: number): Promise<string | undefined> {
@@ -760,14 +729,12 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     wsAuthQuery: () => fetchLiveVoiceWsAuthQuery(base),
     isCurrent: () => gen === activeGeneration,
     transport,
-    targetRef: v2TargetOf(input),
+    targetRef: liveV2TargetOf(input),
     voice,
     locale: voiceLocale(readVoicePreferences()),
     openWebRtc: () => openWebRtc(gen),
     wireProviderChannel: () => {
-      // On v2 the host seeds the bound thread's sanitized history into the provider session itself
-      // (realtime/v2/startup.rs, byok.rs sideband): this page adds only its workspace header (the first item),
-      // never the turns again, or the model would hear every turn twice.
+      // The host seeds the thread's history itself (v2/startup.rs, byok.rs sideband): only the workspace header goes here.
       const source = resolveLiveVoiceContextSource({ mode: input.mode, threadId: input.threadId ?? null, botId: input.botId ?? null, botName: input.botName ?? null });
       if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, source ? buildLiveVoiceInitialItems(source).slice(0, 1) : [], true);
     },
@@ -800,19 +767,6 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
   });
 }
 
-/** The default session thread of a bot on this host, when the workspace has its profile. */
-function botSessionThreadOf(botId: string | null | undefined): string | null {
-  if (!botId) return null;
-  const source = resolveLiveVoiceContextSource({ mode: "bot_live", threadId: null, botId, botName: null });
-  return source?.client.getSnapshot().state.bots[botId]?.sessionThreadId ?? null;
-}
-
-/** A Bot Live call names its bot and, for a chat tab, that tab; a Thread Live call names its thread. */
-const v2TargetOf = (input: StartLiveVoiceInput) =>
-  input.mode === "bot_live"
-    ? liveV2TargetRef("bot_live", input.threadId ?? null, input.botId ?? null, botSessionThreadOf(input.botId))
-    : liveV2TargetRef(input.mode, input.threadId ?? input.scopeKey, null);
-
 /** Connects one session of the call. The snapshot already says what the person sees (connecting, reconnecting, switching). */
 async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect" | "switch"): Promise<void> {
   const gen = ++activeGeneration;
@@ -828,7 +782,7 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
     if (gen !== activeGeneration) return;
     const caps = latest.phase === "loaded" ? latest.capabilities : null;
     // A target the v2 wire cannot name stays on v1.
-    const v2Transport = v2TargetOf(input) === null ? null : pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? liveV2DescriptorOf(latest) : null);
+    const v2Transport = liveV2TargetOf(input) === null ? null : pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? liveV2DescriptorOf(latest) : null);
     // Gemini exists only on the v2 wire: a host that does not offer it gets no silent substitute.
     if (prefs.liveTransport === "gemini_live" && v2Transport !== "gemini_pcm") return failLiveVoiceCall("transport_unavailable", null);
     if (caps && !v2Transport && !caps.transports.some((entry) => entry.available)) {

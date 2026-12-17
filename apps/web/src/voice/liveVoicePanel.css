@@ -90,6 +90,12 @@
 .goat2-live-header-spacer {
   flex: 1;
 }
+/* The header's target and quick menus (portaled). Tailwind does not scan the Live files (v1-lift-manifest.json), so
+   their width lives here; unlayered, it wins over the menu's own utility widths and still fits small windows. */
+.goat2-live-menu {
+  min-width: min(240px, calc(100vw - 2rem));
+  max-width: min(320px, calc(100vw - 2rem));
+}
 .goat2-live-context {
   display: inline-flex;
   min-width: 0;

@@ -84,7 +84,7 @@ export function LiveHeader({ snap, visualState, active, onOpenVoiceSettings }: L
             <span className="goat2-live-context-label">{label}</span>
             <LiveIcon name="chevronDown" size={14} />
           </MenuTrigger>
-          <MenuPopup align="start" className="min-w-[240px] max-w-[320px]">
+          <MenuPopup align="start" className="goat2-live-menu">
             <MenuRadioGroup value={targetValue} onValueChange={(value) => pickTarget(String(value))}>
               <MenuRadioItem value="follow" disabled={!openThreadId} data-live-target="follow">
                 {t("liveVoiceOrb.targetFollow")}
@@ -114,7 +114,7 @@ export function LiveHeader({ snap, visualState, active, onOpenVoiceSettings }: L
           <MenuTrigger className="goat2-live-icon-btn" data-live-voice-menu="" aria-label={t("liveVoiceOrb.moreAria")}>
             <LiveIcon name="more" />
           </MenuTrigger>
-          <MenuPopup align="end" className="min-w-[240px] max-w-[320px]">
+          <MenuPopup align="end" className="goat2-live-menu">
             <MenuSub>
               <MenuSubTrigger>{t("liveVoiceOrb.menuVoice")}</MenuSubTrigger>
               <MenuSubPopup>
