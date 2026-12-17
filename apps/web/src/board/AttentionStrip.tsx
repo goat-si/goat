@@ -70,7 +70,6 @@ function AttentionRow({ item, stale, props, extra }: { readonly item: ShownAtten
           </span>
           <span
             className={display.isFallbackId ? "board-attention__author board-attention__author--id" : "board-attention__author"}
-            title={display.rawTitle}
             data-raw-id={display.rawTitle}
           >
             {display.label}

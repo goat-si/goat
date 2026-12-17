@@ -73,21 +73,21 @@ fn person_resolves_a_departed_members_blocked_item_and_it_survives_restart_and_s
     assert_eq!(receipt.state, BoardDeliveryState::Resolved);
     assert_eq!(
         resolved_ids(&f.read_all(&Caller::Person)),
-        [blocked.event_id.clone()]
+        std::slice::from_ref(&blocked.event_id)
     );
 
     // Journal tail replay.
     f.reopen();
     assert_eq!(
         resolved_ids(&f.read_all(&Caller::Person)),
-        [blocked.event_id.clone()]
+        std::slice::from_ref(&blocked.event_id)
     );
     // Snapshot replay (compaction writes a snapshot; the event is kept).
     f.store.compact(&f.board, 100).unwrap();
     f.reopen();
     assert_eq!(
         resolved_ids(&f.read_all(&Caller::Person)),
-        [blocked.event_id.clone()]
+        std::slice::from_ref(&blocked.event_id)
     );
 
     // Idempotent: the second resolve changes nothing.
@@ -217,7 +217,7 @@ fn only_person_reads_carry_resolved_receipts_and_agent_acks_count() {
         .unwrap();
     assert_eq!(
         resolved_ids(&f.read_all(&Caller::Person)),
-        [ask.event_id.clone()]
+        std::slice::from_ref(&ask.event_id)
     );
     assert!(f.read_all(&worker).resolved_receipts.is_empty());
     let compact = f
