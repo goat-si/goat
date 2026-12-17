@@ -615,6 +615,455 @@ fn uid() -> u32 {
 #[cfg(test)]
 #[path = "pen_node_impl_tests.rs"]
 mod impl_tests;
+/// The first line of `<binary> version` when it is a comparable version (None: no answer within 2 s, a failure, or
+/// an unversioned build such as `pen dev`). Run once per supervisor (moved out of goat2-host's supervisor).
+pub async fn bundled_version(binary: &Path) -> Option<String> {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.no_console_window();
+    cmd.arg("version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(2), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    compare_versions(&ver, &ver).map(|_| ver)
+}
+
+// GOAT_PEN_IMPL: what answers on the node's control socket, and what the supervisor does about it (Phase 0 blueprint
+// docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Supervisor and service loop when rust is selected"
+// and "On the default path").
+
+pub use goat2_mesh::pen::NodeStatus;
+use goat2_mesh::pen::{ControlError, PenImpl, PenNode};
+
+/// What answered on a node's control socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeAnswer {
+    /// A daemon without the Rust marker: Go (on the Rust path, one that failed the check).
+    Go(NodeStatus),
+    /// A Rust daemon: its `status` carried `impl` (default path), or it passed the check (Rust path).
+    Rust(NodeStatus),
+    /// Nothing answers: no socket, nothing accepts, or (default path) no usable status, as before the switch.
+    Absent(String),
+    /// Rust path only: a socket that did not pass or fail the check (no answer in time, or another error).
+    Unverified(String),
+}
+
+/// The prefix of a Rust daemon's `status` (`impl` is its first member), recognised in a reply over the probe's cap.
+const RUST_STATUS_PREFIX: &[u8] = b"{\"impl\":\"rust\"";
+/// The probe reads at most this much of a `status` reply (crates/goat2-host/src/pen_supervisor/probe.rs before P1-C).
+const STATUS_CAP: usize = 64 * 1024;
+
+/// One status probe within `timeout`. Default (Go): today's `{"op":"status"}` request with its 64 KiB cap and error
+/// texts; a reply whose `impl` is anything but go, or a reply over the cap that starts with `{"impl":"rust"`, is
+/// [NodeAnswer::Rust]; every failure is [NodeAnswer::Absent] (a node that is not alive, as before). Rust: the
+/// same-connection check and its compact status, sending nothing else; a Go daemon is [NodeAnswer::Go], no socket is
+/// [NodeAnswer::Absent], and no answer in time or any other failure is [NodeAnswer::Unverified].
+pub async fn probe_node(node: &PenNode, implementation: PenImpl, timeout: Duration) -> NodeAnswer {
+    match implementation {
+        PenImpl::Go => match tokio::time::timeout(timeout, query_status(node)).await {
+            Ok(Ok((status, true))) => NodeAnswer::Rust(status),
+            Ok(Ok((status, false))) => NodeAnswer::Go(status),
+            Ok(Err(e)) => NodeAnswer::Absent(e),
+            Err(_) => NodeAnswer::Absent("control socket probe timed out".to_owned()),
+        },
+        PenImpl::Rust => {
+            match tokio::time::timeout(timeout, goat2_mesh::pen::connect_with(node, PenImpl::Rust))
+                .await
+            {
+                Ok(Ok((_, Some(status)))) => NodeAnswer::Rust(status),
+                Ok(Ok((_, None))) => NodeAnswer::Unverified("no status from the check".into()),
+                Ok(Err(ControlError::ImplMismatch)) => NodeAnswer::Go(NodeStatus::default()),
+                Ok(Err(e @ (ControlError::NoNode(_) | ControlError::Node(_)))) => {
+                    NodeAnswer::Absent(e.to_string())
+                }
+                Ok(Err(e)) => NodeAnswer::Unverified(e.to_string()),
+                Err(_) => NodeAnswer::Unverified(ControlError::ImplUnverified.to_string()),
+            }
+        }
+    }
+}
+
+/// The default path's status request (moved from goat2-host's ControlSocketProbe, texts kept): the status and whether
+/// it carries the Rust marker.
+async fn query_status(node: &PenNode) -> Result<(NodeStatus, bool), String> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    let (mut stream, _) = goat2_mesh::pen::connect_with(node, PenImpl::Go)
+        .await
+        .map_err(|err| err.to_string())?;
+    stream
+        .write_all(b"{\"op\":\"status\"}\n")
+        .await
+        .map_err(|err| format!("control socket probe write failed: {err}"))?;
+    stream
+        .flush()
+        .await
+        .map_err(|err| format!("control socket probe flush failed: {err}"))?;
+    let mut reader = BufReader::new(stream).take(STATUS_CAP as u64);
+    let mut line = Vec::new();
+    let n = reader
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|err| format!("control socket probe read failed: {err}"))?;
+    if n == 0 {
+        return Err("control socket closed before status reply".to_owned());
+    }
+    // a Rust daemon with many sessions can pass the cap: its first bytes still say what it is (no competing spawn)
+    if line.len() >= STATUS_CAP
+        && line.last() != Some(&b'\n')
+        && line.starts_with(RUST_STATUS_PREFIX)
+    {
+        return Ok((NodeStatus::default(), true));
+    }
+    let line = String::from_utf8(line).map_err(|_| {
+        "control socket probe read failed: stream did not contain valid UTF-8".to_owned()
+    })?;
+    let value: serde_json::Value = serde_json::from_str(line.trim())
+        .map_err(|err| format!("control socket status reply invalid JSON: {err}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "control socket status reply is not a JSON object".to_owned())?;
+    for key in ["err", "error"] {
+        if let Some(msg) = obj.get(key).and_then(serde_json::Value::as_str)
+            && !msg.trim().is_empty()
+        {
+            return Err(format!("control socket status error: {msg}"));
+        }
+    }
+    let status = NodeStatus {
+        version: obj
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned),
+        pid: obj
+            .get("pid")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok()),
+        features: obj
+            .get("features")
+            .and_then(|f| serde_json::from_value::<Vec<String>>(f.clone()).ok()),
+    };
+    Ok((status, goat2_mesh::pen::marked_rust(&value)))
+}
+
+/// Sends the Rust-only `impl.yield` (served to any client, no check) and reads its answer within `timeout`: the daemon
+/// stops without writing the `down` marker. A refusal or a socket that closes before answering is an error; a Go
+/// daemon answers `unknown op`, an error too.
+pub async fn yield_node(node: &PenNode, timeout: Duration) -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    let send = async {
+        let (mut stream, _) = goat2_mesh::pen::connect_with(node, PenImpl::Go)
+            .await
+            .map_err(|e| e.to_string())?;
+        stream
+            .write_all(goat2_mesh::pen::IMPL_YIELD_LINE)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut line = Vec::new();
+        BufReader::new(stream)
+            .take(STATUS_CAP as u64)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|e| e.to_string())?;
+        let answer: serde_json::Value =
+            serde_json::from_slice(&line).map_err(|_| "no answer to impl.yield".to_owned())?;
+        match answer.get("error").and_then(|e| e.as_str()) {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(()),
+        }
+    };
+    tokio::time::timeout(timeout, send)
+        .await
+        .map_err(|_| "no answer to impl.yield in time".to_owned())?
+}
+
+/// What the `GOAT_PEN_IMPL=rust` supervisor does with a node (rows 2 to 7 of the precedence; row 1, no Rust
+/// executable, never starts a supervisor).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RustRule {
+    /// Row 3: a Rust daemon passed the check; adopt it (no catch-up, no replacement).
+    Adopt(NodeStatus),
+    /// Row 7: nothing answers, no marker, no Go service: start `goat2-pen-rust up --foreground --service ...`.
+    Spawn,
+    /// Rows 2, 4, 5 and 6: no spawn, no stop, no registration; the reason goes to diagnostics, and the rules run
+    /// again on the probe interval.
+    Standby(String),
+}
+
+/// The precedence of the `rust` supervisor; the first match wins. `go_service` is asked only when nothing answers.
+pub fn rust_rule(stop_marker: bool, answer: NodeAnswer, go_service: bool) -> RustRule {
+    if stop_marker {
+        return RustRule::Standby("the Pen node was stopped (down or left marker)".into());
+    }
+    match answer {
+        NodeAnswer::Rust(status) => RustRule::Adopt(status),
+        NodeAnswer::Go(_) => RustRule::Standby(goat2_mesh::pen::IMPL_MISMATCH_GO.into()),
+        NodeAnswer::Unverified(why) => RustRule::Standby(format!(
+            "pen impl rust requested: the daemon on the control socket did not pass the implementation check ({why})"
+        )),
+        NodeAnswer::Absent(_) if go_service => RustRule::Standby(
+            "pen impl mismatch: rust requested, a Go goat2-pen service is installed for this node; run the opt-in on a scratch data home or remove the Go service first".into(),
+        ),
+        NodeAnswer::Absent(_) => RustRule::Spawn,
+    }
+}
+
+/// The note for an adopted Rust daemon older than the Rust executable the host found (None: in step or not
+/// comparable). The host never restarts it (D6); the operator does.
+pub fn rust_adopt_note(running: Option<&str>, bundled: Option<&str>) -> Option<String> {
+    let (running, bundled) = (running?, bundled?);
+    (compare_versions(running, bundled)? == Ordering::Less).then(|| {
+        format!("the goat2-pen-rust daemon runs {running} while the host found {bundled}; restart it to update")
+    })
+}
+
+/// A future the switch's probe answers with.
+pub type ProbeFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// The host supervisor's probe, as the switch step and the catch-up helpers below ask it (goat2-host adapts its
+/// HealthProbe to it).
+pub trait SwitchProbe: Send + Sync {
+    /// What answers on the control socket ([probe_node] for the real probe).
+    fn identify(&self) -> ProbeFuture<'_, NodeAnswer>;
+    /// Sends the Rust-only `impl.yield` ([yield_node] for the real probe).
+    fn yield_rust(&self) -> ProbeFuture<'_, Result<(), String>>;
+    /// Ends an unmanaged node with `pid` without marking it down.
+    fn stop_external(&self, pid: Option<u32>) -> ProbeFuture<'_, Result<(), String>>;
+}
+
+/// A callback that receives one report (diagnostics), Debug for the configs that carry it.
+#[derive(Clone)]
+pub struct Report<T>(pub std::sync::Arc<dyn Fn(T) + Send + Sync>);
+
+impl<T> std::fmt::Debug for Report<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Report(..)")
+    }
+}
+
+/// What the supervisor knows when it runs one switch step.
+pub struct SwitchContext<'a> {
+    pub implementation: PenImpl,
+    /// The node's folder (the key of [goat2_mesh::pen::report_rust_daemon]).
+    pub pen_home: &'a Path,
+    pub probe_timeout: Duration,
+    /// How long a yielded Rust daemon may take to go away (the supervisor's graceful stop time).
+    pub graceful: Duration,
+    /// The version of the executable the host found (for the adopted Rust daemon's note).
+    pub bundled: Option<&'a str>,
+    /// GOAT_PEN_IMPL problems for diagnostics (None: none).
+    pub report: &'a (dyn Fn(Option<String>) + Sync),
+}
+
+/// What the supervisor does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchStep {
+    /// Attach to the daemon that answered (as for any external node before the switch).
+    Attach(NodeStatus),
+    /// Go on as if nothing answered (the stop marker and service checks, then a spawn).
+    Spawn,
+    /// Stay stopped, start nothing, and run the step again after one probe interval.
+    Standby,
+}
+
+/// One switch step for what answered (Phase 0 blueprint): with `rust` the precedence of [rust_rule] (`go_service` is
+/// awaited only when nothing answers); by default a Go daemon is attached as before, and a Rust one is sent
+/// `impl.yield` (whatever its version) and then treated as absent once it went away within `graceful`, or left in
+/// standby with a diagnostic when it does not go. While the default host knows of a Rust daemon, no pipe is started
+/// for this node ([goat2_mesh::pen::rust_daemon_reported]).
+pub async fn switch_step(
+    cx: &SwitchContext<'_>,
+    probe: &dyn SwitchProbe,
+    answer: NodeAnswer,
+    stop_marker: bool,
+    go_service: impl std::future::Future<Output = bool>,
+) -> SwitchStep {
+    let report = cx.report;
+    if cx.implementation == PenImpl::Rust {
+        let service = matches!(answer, NodeAnswer::Absent(_)) && go_service.await;
+        return match rust_rule(stop_marker, answer, service) {
+            RustRule::Adopt(status) => {
+                report(rust_adopt_note(status.version.as_deref(), cx.bundled));
+                SwitchStep::Attach(status)
+            }
+            RustRule::Spawn => {
+                report(None);
+                SwitchStep::Spawn
+            }
+            RustRule::Standby(why) => {
+                report(Some(why));
+                SwitchStep::Standby
+            }
+        };
+    }
+    let rust = matches!(answer, NodeAnswer::Rust(_));
+    goat2_mesh::pen::report_rust_daemon(cx.pen_home, rust);
+    match answer {
+        NodeAnswer::Go(status) => return SwitchStep::Attach(status),
+        NodeAnswer::Rust(_) => {}
+        NodeAnswer::Absent(_) | NodeAnswer::Unverified(_) => return SwitchStep::Spawn,
+    }
+    let probe_timeout = cx.probe_timeout.max(Duration::from_millis(5));
+    let deadline = tokio::time::Instant::now() + cx.graceful;
+    let mut res = tokio::time::timeout(probe_timeout, probe.yield_rust())
+        .await
+        .map_err(|_| "impl.yield timed out".to_owned())
+        .and_then(|r| r);
+    while res.is_ok()
+        && matches!(
+            tokio::time::timeout(probe_timeout, probe.identify()).await,
+            Ok(NodeAnswer::Rust(_))
+        )
+    {
+        if tokio::time::Instant::now() >= deadline {
+            res = Err("it still answers after impl.yield".into());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    goat2_mesh::pen::report_rust_daemon(cx.pen_home, res.is_err());
+    match res {
+        Ok(()) => {
+            report(None);
+            SwitchStep::Spawn
+        }
+        Err(e) => {
+            report(Some(format!(
+                "a goat2-pen-rust daemon runs this node and did not yield ({e}); run goat2-pen-rust yield"
+            )));
+            SwitchStep::Standby
+        }
+    }
+}
+
+/// What `GOAT_PEN_IMPL` means for this host's Pen at start, with its diagnostics reporter.
+pub struct ImplStart {
+    /// Row 1: `rust` was selected and its executable is not on this machine. Pen stays off for this host: no service
+    /// loop, no supervisor, no adoption, no Go instead (D5).
+    pub pen_off: bool,
+    /// Reports GOAT_PEN_IMPL problems into diagnostics with the selection and the resolved executable (D10).
+    pub report: Option<Report<Option<String>>>,
+}
+
+/// Reads this process's selection, resolves its executable, says an ignored value or a missing Rust executable once
+/// in diagnostics (and the log), and answers whether Pen stays off.
+pub fn impl_start(
+    channel: PenChannel,
+    diagnostics: Option<&goat2_host_diagnostics::HostDiagnostics>,
+) -> ImplStart {
+    impl_start_with(
+        goat2_mesh::pen::impl_selection(),
+        channel,
+        diagnostics,
+        |s| crate::pen_links::pen_binary_for(channel, s),
+    )
+}
+
+/// [impl_start] for an explicit selection and executable lookup (tests answer for them).
+pub fn impl_start_with(
+    selection: &goat2_mesh::pen::ImplSelection,
+    channel: PenChannel,
+    diagnostics: Option<&goat2_host_diagnostics::HostDiagnostics>,
+    find: impl FnOnce(&goat2_mesh::pen::ImplSelection) -> Option<PathBuf>,
+) -> ImplStart {
+    use goat2_host_diagnostics::host_diagnostics::PenImplReport;
+    let binary = find(selection);
+    let pen_off = selection.is_rust() && binary.is_none();
+    let missing = pen_off.then(|| goat2_mesh::pen::rust_binary_missing(channel));
+    if let Some(warning) = selection.warning() {
+        tracing::warn!(%warning, "GOAT_PEN_IMPL ignored");
+    }
+    if let Some(missing) = &missing {
+        tracing::warn!(%missing, "Pen stays off for this host");
+    }
+    let report = diagnostics.cloned().map(|d| {
+        let (selected, ignored) = (selection.requested.as_str(), selection.ignored.clone());
+        Report(std::sync::Arc::new(move |problem: Option<String>| {
+            d.report_pen_impl(PenImplReport::of(
+                selected,
+                ignored.as_deref(),
+                binary.as_deref(),
+                problem,
+            ))
+        })
+            as std::sync::Arc<dyn Fn(Option<String>) + Send + Sync>)
+    });
+    if let Some(r) = &report {
+        (r.0)(missing);
+    }
+    ImplStart { pen_off, report }
+}
+
+/// A restarted service node is up once a node other than `old_pid` answers status, within 20 s.
+pub struct ProbeReady<'a> {
+    pub probe: &'a dyn SwitchProbe,
+    pub timeout: Duration,
+    pub old_pid: Option<u32>,
+}
+
+impl NodeReady for ProbeReady<'_> {
+    fn wait_ready<'b>(&'b self) -> ProbeFuture<'b, bool> {
+        Box::pin(async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::time::Instant::now() < deadline {
+                let answer = tokio::time::timeout(self.timeout, self.probe.identify()).await;
+                if let Ok(NodeAnswer::Go(s) | NodeAnswer::Rust(s)) = answer
+                    && (s.pid.is_none() || s.pid != self.old_pid)
+                {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            false
+        })
+    }
+}
+
+/// Stops a node no service manager runs, so the supervisor starts the bundled goat2-pen; an error when it still
+/// answers after `graceful`.
+pub async fn stop_unmanaged(
+    probe: &dyn SwitchProbe,
+    pid: Option<u32>,
+    probe_timeout: Duration,
+    graceful: Duration,
+) -> Result<String, String> {
+    probe.stop_external(pid).await?;
+    let deadline = std::time::Instant::now() + graceful;
+    let alive = || async {
+        matches!(
+            tokio::time::timeout(
+                probe_timeout.max(Duration::from_millis(5)),
+                probe.identify()
+            )
+            .await,
+            Ok(NodeAnswer::Go(_) | NodeAnswer::Rust(_))
+        )
+    };
+    while alive().await {
+        if std::time::Instant::now() >= deadline {
+            return Err("the node still answers after it was asked to stop".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok("stopped it".into())
+}
+
 #[cfg(test)]
 #[path = "pen_node_tests.rs"]
 mod tests;

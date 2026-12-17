@@ -63,9 +63,9 @@ pub enum ControlError {
     ImplRefused,
 }
 
-/// What a Rust daemon's compact `status` said on the check (`impl` was `rust`).
+/// What a daemon's `status` said: a Rust daemon's compact answer to the check, or a probe's reading of any node.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RustStatus {
+pub struct NodeStatus {
     pub version: Option<String>,
     pub pid: Option<u32>,
     pub features: Option<Vec<String>>,
@@ -76,7 +76,7 @@ pub struct RustStatus {
 /// `"impl":"rust"`. A Go daemon (no `impl`, or any other value), a line over 64 KiB and bytes after the line's LF are
 /// [ControlError::ImplMismatch]; no answer in time is [ControlError::ImplUnverified]. Reads never go past the line, so
 /// the connection is ready for the request the Rust daemon waits for.
-pub async fn check_impl<S>(stream: &mut S, deadline: Duration) -> Result<RustStatus, ControlError>
+pub async fn check_impl<S>(stream: &mut S, deadline: Duration) -> Result<NodeStatus, ControlError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -113,14 +113,14 @@ where
         .map_err(|_| ControlError::ImplUnverified)?
 }
 
-fn parse_rust_status(line: &[u8]) -> Result<RustStatus, ControlError> {
+fn parse_rust_status(line: &[u8]) -> Result<NodeStatus, ControlError> {
     let Ok(serde_json::Value::Object(o)) = serde_json::from_slice::<serde_json::Value>(line) else {
         return Err(ControlError::ImplMismatch);
     };
     if o.get("impl").and_then(|v| v.as_str()) != Some(PenImpl::Rust.as_str()) {
         return Err(ControlError::ImplMismatch);
     }
-    Ok(RustStatus {
+    Ok(NodeStatus {
         version: o
             .get("version")
             .and_then(|v| v.as_str())
@@ -152,7 +152,7 @@ pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
 pub async fn connect_with(
     node: &PenNode,
     implementation: PenImpl,
-) -> Result<(ControlStream, Option<RustStatus>), ControlError> {
+) -> Result<(ControlStream, Option<NodeStatus>), ControlError> {
     let mut stream = open_socket(node).await?;
     match implementation {
         PenImpl::Go => Ok((stream, None)),

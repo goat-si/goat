@@ -42,7 +42,7 @@ async fn a_rust_daemon_passes_and_the_request_follows_on_the_same_connection() {
     let status = check_impl(&mut s, IMPL_CHECK_DEADLINE).await.unwrap();
     assert_eq!(
         status,
-        RustStatus {
+        NodeStatus {
             version: Some("pen dev".into()),
             pid: Some(7),
             features: Some(vec!["service.dial/1".into()]),

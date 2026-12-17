@@ -88,3 +88,200 @@ fn only_rust_refuses_the_service_refresh() {
     );
     assert!(refresh_refused(&ImplSelection::RUST).is_some());
 }
+
+#[cfg(unix)]
+mod socket {
+    use super::*;
+    use goat2_mesh::pen::{IMPL_CHECK_LINE, IMPL_YIELD_LINE, PenImpl, PenNode};
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::UnixListener;
+
+    fn scratch() -> (tempfile::TempDir, PenNode) {
+        let dir = tempfile::Builder::new()
+            .prefix("pnode")
+            .tempdir_in("/tmp")
+            .unwrap();
+        std::fs::write(dir.path().join("channel"), "release\n").unwrap();
+        let node = PenNode {
+            dir: dir.path().to_path_buf(),
+            channel: PenChannel::Release,
+        };
+        (dir, node)
+    }
+
+    /// One connection: reads one line, answers §answer§ (raw), records everything until the client hangs up.
+    fn daemon(node: &PenNode, answer: Vec<u8>) -> tokio::task::JoinHandle<Vec<u8>> {
+        let listener = UnixListener::bind(node.socket_path()).unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut r = BufReader::new(stream);
+            let mut seen = Vec::new();
+            r.read_until(b'\n', &mut seen).await.unwrap();
+            let _ = r.get_mut().write_all(&answer).await;
+            let _ = r.get_mut().shutdown().await;
+            let _ = r.read_to_end(&mut seen).await;
+            seen
+        })
+    }
+
+    const T: Duration = Duration::from_secs(2);
+
+    #[tokio::test]
+    async fn the_default_probe_reads_go_and_tells_a_marked_rust_status() {
+        let (_d, node) = scratch();
+        let seen = daemon(
+            &node,
+            br#"{"nodeId":"n","version":"1.2.0","pid":9,"features":["service.dial/1"]}
+"#
+            .to_vec(),
+        );
+        let answer = probe_node(&node, PenImpl::Go, T).await;
+        assert_eq!(
+            answer,
+            NodeAnswer::Go(NodeStatus {
+                version: Some("1.2.0".into()),
+                pid: Some(9),
+                features: Some(vec!["service.dial/1".into()]),
+            })
+        );
+        assert_eq!(
+            seen.await.unwrap(),
+            b"{\"op\":\"status\"}\n",
+            "the request is today's, alone"
+        );
+        let (_d, node) = scratch();
+        let _seen = daemon(
+            &node,
+            br#"{"impl":"rust","version":"pen dev","pid":5}
+"#
+            .to_vec(),
+        );
+        assert!(
+            matches!(probe_node(&node, PenImpl::Go, T).await, NodeAnswer::Rust(s) if s.pid == Some(5))
+        );
+    }
+
+    /// A Rust status over the 64 KiB cap is still a Rust daemon (no competing spawn); a Go one fails as before.
+    #[tokio::test]
+    async fn a_status_over_the_cap_is_rust_only_with_the_rust_prefix() {
+        let filler = "x".repeat(70 * 1024);
+        let (_d, node) = scratch();
+        let _seen = daemon(
+            &node,
+            format!("{{\"impl\":\"rust\",\"sessions\":\"{filler}\"}}\n").into_bytes(),
+        );
+        assert!(matches!(
+            probe_node(&node, PenImpl::Go, T).await,
+            NodeAnswer::Rust(_)
+        ));
+        let (_d, node) = scratch();
+        let _seen = daemon(
+            &node,
+            format!("{{\"nodeId\":\"n\",\"sessions\":\"{filler}\"}}\n").into_bytes(),
+        );
+        match probe_node(&node, PenImpl::Go, T).await {
+            NodeAnswer::Absent(e) => assert!(
+                e.starts_with("control socket status reply invalid JSON"),
+                "{e}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_rust_probe_sends_a_go_daemon_only_the_check() {
+        let (_d, node) = scratch();
+        let seen = daemon(
+            &node,
+            b"{\"nodeId\":\"n\",\"version\":\"1.2.0\"}\n".to_vec(),
+        );
+        assert_eq!(
+            probe_node(&node, PenImpl::Rust, T).await,
+            NodeAnswer::Go(NodeStatus::default())
+        );
+        assert_eq!(seen.await.unwrap(), IMPL_CHECK_LINE);
+        let (_d, node) = scratch();
+        assert!(matches!(
+            probe_node(&node, PenImpl::Rust, T).await,
+            NodeAnswer::Absent(_)
+        ));
+        assert!(matches!(
+            probe_node(&node, PenImpl::Go, T).await,
+            NodeAnswer::Absent(_)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_rust_probe_of_a_silent_socket_is_unverified() {
+        let (_d, node) = scratch();
+        let listener = UnixListener::bind(node.socket_path()).unwrap();
+        let held = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let _ = BufReader::new(s).read_to_end(&mut seen).await;
+            seen
+        });
+        assert!(matches!(
+            probe_node(&node, PenImpl::Rust, Duration::from_secs(5)).await,
+            NodeAnswer::Unverified(_)
+        ));
+        assert_eq!(held.await.unwrap(), IMPL_CHECK_LINE);
+    }
+
+    #[tokio::test]
+    async fn yield_sends_impl_yield_alone_and_reads_its_answer() {
+        let (_d, node) = scratch();
+        let seen = daemon(&node, b"{\"t\":\"yielding\"}\n".to_vec());
+        assert_eq!(yield_node(&node, T).await, Ok(()));
+        assert_eq!(seen.await.unwrap(), IMPL_YIELD_LINE);
+        // Go does not know it; a refusal or a close is an error, never a success
+        for answer in [&b"{\"error\":\"unknown op \\\"impl.yield\\\"\"}\n"[..], b""] {
+            let (_d, node) = scratch();
+            let _seen = daemon(&node, answer.to_vec());
+            assert!(yield_node(&node, T).await.is_err());
+        }
+    }
+}
+
+/// Row 1: §rust§ without its executable keeps Pen off and says so; the default never is, and an ignored value is said.
+#[tokio::test]
+async fn row1_rust_without_its_executable_keeps_pen_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = goat2_host_diagnostics::HostDiagnostics::open(dir.path().to_path_buf(), "env".into())
+        .unwrap();
+    let start = impl_start_with(&ImplSelection::RUST, PenChannel::Release, Some(&d), |_| {
+        None
+    });
+    assert!(start.pen_off);
+    let snap = d
+        .collect_snapshot(Default::default(), None, None, None, None)
+        .await;
+    let report = snap.pen_impl.unwrap();
+    assert_eq!(report.selected, "rust");
+    assert_eq!(
+        report.problem,
+        Some(goat2_mesh::pen::rust_binary_missing(PenChannel::Release))
+    );
+
+    let found = std::path::PathBuf::from("/x/goat2-pen-rust");
+    let start = impl_start_with(&ImplSelection::RUST, PenChannel::Release, None, |_| {
+        Some(found.clone())
+    });
+    assert!(!start.pen_off);
+    // the default with no executable is not off here (no supervisor starts, as before), and reports nothing
+    let d2 = goat2_host_diagnostics::HostDiagnostics::open(dir.path().to_path_buf(), "env".into())
+        .unwrap();
+    let start = impl_start_with(&ImplSelection::GO, PenChannel::Release, Some(&d2), |_| None);
+    assert!(!start.pen_off);
+    let snap = d2
+        .collect_snapshot(Default::default(), None, None, None, None)
+        .await;
+    assert!(snap.pen_impl.is_none());
+    let ignored = ImplSelection::from_value(Some("Rust".as_ref()));
+    let start = impl_start_with(&ignored, PenChannel::Release, Some(&d2), |_| None);
+    assert!(!start.pen_off);
+    let snap = d2
+        .collect_snapshot(Default::default(), None, None, None, None)
+        .await;
+    assert_eq!(snap.pen_impl.unwrap().ignored.as_deref(), Some("Rust"));
+}
