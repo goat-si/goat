@@ -66,10 +66,9 @@ impl ProgressClock for MonotonicProgressClock {
 /// Reentrancy-safe FIFO dispatcher separating callback delivery from the transfer state mutex.
 ///
 /// Updates are enqueued while the state mutex is held (establishing a total order), and drained
-/// after the state mutex is released. Only one thread drains at a time (`draining: bool`); if a
-/// concurrent caller or a re-entrant callback pushes another update while a drain is active, the
-/// active drainer delivers it before returning, guaranteeing strict FIFO ordering with zero
-/// deadlock.
+/// after the state mutex is released. Only one thread owns `draining = true` at a time; normal
+/// exit clears `draining` atomically under the mutex and disarms the unwind guard so a second
+/// drainer can never have its ownership cleared by the first drainer's drop.
 pub(super) struct ProgressDispatcher {
     callback: Option<Arc<dyn MediaProgressCallback>>,
     state: Mutex<DispatchState>,
@@ -113,15 +112,24 @@ impl ProgressDispatcher {
             st.draining = true;
         }
 
-        // Guard ensures `draining` is cleared even on unexpected unwind.
-        struct DrainGuard<'a>(&'a Mutex<DispatchState>);
+        // Unwind-only guard: disarmed atomically under the mutex on normal empty-queue exit so
+        // `draining` is cleared at most once per ownership acquisition.
+        struct DrainGuard<'a> {
+            state: &'a Mutex<DispatchState>,
+            armed: bool,
+        }
         impl Drop for DrainGuard<'_> {
             fn drop(&mut self) {
-                let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-                st.draining = false;
+                if self.armed {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.draining = false;
+                }
             }
         }
-        let _guard = DrainGuard(&self.state);
+        let mut guard = DrainGuard {
+            state: &self.state,
+            armed: true,
+        };
 
         loop {
             let next = {
@@ -130,6 +138,7 @@ impl ProgressDispatcher {
                     Some(u) => u,
                     None => {
                         st.draining = false;
+                        guard.armed = false;
                         return;
                     }
                 }

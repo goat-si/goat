@@ -1,15 +1,15 @@
 //! OPT-15 zero-copy streaming media spill sink (`MediaSpillSink`).
 //!
 //! Payloads `<= spill_threshold_bytes` (default 64 KiB) stay in a bounded inline buffer;
-//! payloads exceeding the threshold automatically spill into a private `.spill-stage` directory
-//! pinned via kernel directory descriptors, releasing the inline buffer to keep mobile RAM
-//! bounded. On `finalize()`, the sink verifies the persisted file descriptor's length and SHA-256
-//! digest directly from disk and binds that exact file identity (`dev, ino`) across `renameat`
-//! publication. Errors, cancellation, and `Drop` deterministically unlink only our identity-matched
-//! staging file.
+//! payloads exceeding the threshold automatically spill into a verified owner-only `.spill-stage`
+//! directory pinned via kernel directory descriptors, releasing the inline buffer to keep mobile
+//! RAM bounded. On `finalize()`, the sink seals the staged file read-only (`0o400`), authenticates
+//! persisted bytes and SHA-256 directly from disk, publishes atomically via `renameat`, re-verifies
+//! both the published descriptor's content/identity and the returned receipt path via a strict
+//! no-follow walk from `/`, and rolls back on any verification failure.
 
 use std::fs::File;
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,8 +17,11 @@ use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
-use super::spill_dirfd::{DirFd, FileIdentity, file_identity};
-use super::spill_path::{PinnedCacheRoot, encode_hex_lower, normalize_expected_sha256};
+use super::spill_dirfd::{DirFd, FileIdentity, seal_staged_file, verify_sealed_fd};
+use super::spill_path::{
+    PinnedCacheRoot, SPILL_IO_BUF_BYTES, encode_hex_lower, normalize_expected_sha256,
+    verify_fd_content,
+};
 use super::spill_progress::{
     DEFAULT_PROGRESS_MIN_BYTES, DEFAULT_PROGRESS_MIN_INTERVAL_MS, MediaProgressCallback,
     MediaProgressUpdate, MonotonicProgressClock, ProgressClock, ProgressDispatcher,
@@ -29,9 +32,6 @@ use super::spill_types::{
     MEDIA_SPILL_MAX_CHUNK_BYTES, MEDIA_SPILL_THRESHOLD_BYTES, MediaSpillError, MediaSpillReceipt,
     MediaSpillSinkConfig, MediaSpillState, validate_transfer_id,
 };
-
-/// Bounded disk I/O buffer size (64 KiB) for both writing and persisted-FD SHA-256 verification.
-const SPILL_IO_BUF_BYTES: usize = 64 * 1024;
 
 enum Storage {
     Inline(Vec<u8>),
@@ -73,8 +73,6 @@ impl SinkInner {
         }
     }
 
-    /// Drops any open handle and unlinks the staged file inside `.spill-stage` if its kernel
-    /// identity still matches ours.
     fn cleanup_storage(&mut self) {
         let prev = std::mem::replace(&mut self.storage, Storage::Closed);
         if let Storage::Spilled {
@@ -88,7 +86,6 @@ impl SinkInner {
         }
     }
 
-    /// Centralized terminal failure transition so no failed operation can leave the sink `Active`.
     fn fail(&mut self, err: MediaSpillError) -> MediaSpillError {
         self.cleanup_storage();
         self.state = MediaSpillState::Failed;
@@ -155,7 +152,6 @@ impl SinkInner {
                 max: self.max_bytes,
             }));
         }
-
         if chunk.is_empty() {
             return Ok(None);
         }
@@ -241,12 +237,8 @@ impl SinkInner {
                 temp_name,
                 identity,
             } => {
-                let res = self.verify_and_publish_staged(
-                    &mut writer,
-                    &temp_name,
-                    identity,
-                    &stream_digest,
-                );
+                let res =
+                    self.seal_verify_and_publish(&mut writer, &temp_name, identity, &stream_digest);
                 match res {
                     Ok(()) => {
                         drop(writer);
@@ -280,14 +272,16 @@ impl SinkInner {
         }
     }
 
-    /// Flushes, syncs, verifies persisted length & SHA-256 directly through the held staging file
-    /// descriptor, and binds that verified inode across atomic `renameat` publication.
-    fn verify_and_publish_staged(
+    /// Seals the staged file read-only (`0o400`), authenticates persisted length & SHA-256 through
+    /// the held FD, publishes via `renameat`, re-verifies the published FD's identity + SHA-256
+    /// (catching even same-length concurrent mutation), and confirms `display_target_path` still
+    /// walks cleanly from `/` to the exact committed inode — rolling back on any failure.
+    fn seal_verify_and_publish(
         &self,
         writer: &mut BufWriter<File>,
         temp_name: &str,
         identity: FileIdentity,
-        expected_stream_digest: &str,
+        expected_digest: &str,
     ) -> Result<(), MediaSpillError> {
         writer.flush().map_err(|e| MediaSpillError::Io {
             reason: format!("flush staging file: {}", e.kind()),
@@ -297,7 +291,7 @@ impl SinkInner {
             reason: format!("sync staging file: {}", e.kind()),
         })?;
 
-        let (fd_id, fd_len) = file_identity(file)?;
+        let (fd_id, fd_len) = seal_staged_file(file)?;
         if fd_id != identity {
             return Err(MediaSpillError::PathEscape {
                 reason: "staging file identity mismatch".into(),
@@ -309,36 +303,35 @@ impl SinkInner {
                 actual: fd_len,
             });
         }
+        verify_fd_content(file, self.bytes_written, expected_digest)?;
 
-        // Authenticate the persisted bytes on disk through the exact open descriptor before rename.
-        let (persisted_len, persisted_digest) = hash_persisted_fd(file)?;
-        if persisted_len != self.bytes_written {
-            return Err(MediaSpillError::SizeMismatch {
-                expected: self.bytes_written,
-                actual: persisted_len,
-            });
-        }
-        if persisted_digest != expected_stream_digest {
-            return Err(MediaSpillError::DigestMismatch {
-                expected: expected_stream_digest.to_owned(),
-                actual: persisted_digest,
-            });
-        }
-
-        // Keep `file` open across `renameat` and post-rename identity check so the inode cannot be
-        // reused mid-publication.
-        self.root.publish_staged_file(
+        let (mut published_file, pub_len) = self.root.publish_staged_file(
             temp_name,
             identity,
             &self.target_parent,
             &self.target_name,
         )?;
-        let (post_id, post_len) = file_identity(file)?;
-        if post_id != identity || post_len != self.bytes_written {
-            return Err(MediaSpillError::DigestMismatch {
-                expected: expected_stream_digest.to_owned(),
-                actual: "modified-during-publish".into(),
-            });
+        let post_check = (|| -> Result<(), MediaSpillError> {
+            let (pub_id, sealed_len) = verify_sealed_fd(&published_file)?;
+            if pub_id != identity
+                || pub_len != self.bytes_written
+                || sealed_len != self.bytes_written
+            {
+                return Err(MediaSpillError::PathEscape {
+                    reason: "published file identity or size drifted".into(),
+                });
+            }
+            verify_fd_content(&mut published_file, self.bytes_written, expected_digest)?;
+            self.root
+                .verify_receipt_path(&self.display_target_path, identity)?;
+            Ok(())
+        })();
+        if let Err(err) = post_check {
+            drop(published_file);
+            // Roll back our published inode so no stale or unverified file remains exposed.
+            self.target_parent
+                .unlink_if_identity_matches(&self.target_name, identity);
+            return Err(err);
         }
         Ok(())
     }
@@ -361,27 +354,6 @@ impl Drop for SinkInner {
     fn drop(&mut self) {
         self.cleanup_storage();
     }
-}
-
-fn hash_persisted_fd(file: &mut File) -> Result<(u64, String), MediaSpillError> {
-    file.seek(SeekFrom::Start(0))
-        .map_err(|e| MediaSpillError::Io {
-            reason: format!("seek staging file for verification: {}", e.kind()),
-        })?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; SPILL_IO_BUF_BYTES];
-    let mut total = 0u64;
-    loop {
-        let n = file.read(&mut buf).map_err(|e| MediaSpillError::Io {
-            reason: format!("read staging file for verification: {}", e.kind()),
-        })?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total = total.saturating_add(n as u64);
-    }
-    Ok((total, encode_hex_lower(&hasher.finalize())))
 }
 
 /// Zero-copy streaming media sink that spills payloads > 64 KiB to a pinned cache root.
@@ -514,7 +486,7 @@ impl MediaSpillSink {
         }
     }
 
-    /// Authenticates persisted bytes & SHA-256 digest and atomically publishes spilled payloads.
+    /// Seals, authenticates persisted bytes & SHA-256, publishes atomically, and verifies receipt.
     pub fn finalize(&self) -> Result<MediaSpillReceipt, MediaSpillError> {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
             let receipt = {
@@ -567,7 +539,6 @@ impl MediaSpillSink {
         .unwrap_or(false)
     }
 
-    /// Current inline buffer size in bytes (drops to `0` as soon as the sink spills to disk).
     pub fn in_memory_bytes(&self) -> u64 {
         std::panic::catch_unwind(AssertUnwindSafe(|| {
             self.inner.lock().map(|g| g.in_memory_bytes()).unwrap_or(0)

@@ -1,12 +1,12 @@
-//! Descriptor-pinned directory operations (`DirFd`) with `O_NOFOLLOW` / `*at` kernel confinement.
+//! Descriptor-pinned directory operations (`DirFd`) with `O_NOFOLLOW` / `O_NONBLOCK` / `*at`
+//! kernel confinement.
 //!
-//! On Unix (Linux, Android, macOS, iOS), every directory walk, temp file creation, identity probe,
-//! atomic rename, and cleanup executes relative to pinned kernel `OwnedFd` directory descriptors
-//! using `openat` / `mkdirat` / `renameat` / `unlinkat`, eliminating pathname-resolution TOCTOU
-//! races even if an attacker replaces `cache_root` or any ancestor directory concurrently.
+//! On Unix (Linux, Android, macOS, iOS), every root walk, subdirectory walk, staging creation,
+//! ownership/mode check, read-only seal, non-blocking identity probe, atomic `renameat`, and
+//! cleanup executes relative to pinned kernel `OwnedFd` descriptors. Non-Unix targets explicitly
+//! fail closed rather than silently degrading confinement guarantees.
 
 use std::fs::File;
-use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use super::spill_types::MediaSpillError;
@@ -23,9 +23,23 @@ pub(super) struct FileIdentity {
 mod unix_impl {
     use super::*;
     use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::io::{self, ErrorKind};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "android", target_pointer_width = "32")
+    ))]
+    pub(super) type ModeT = u16;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "android", target_pointer_width = "32")
+    )))]
+    pub(super) type ModeT = u32;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(super) mod flags {
@@ -33,6 +47,7 @@ mod unix_impl {
         pub const AT_FDCWD: c_int = -2;
         pub const O_RDONLY: c_int = 0x0000;
         pub const O_RDWR: c_int = 0x0002;
+        pub const O_NONBLOCK: c_int = 0x0004;
         pub const O_CREAT: c_int = 0x0200;
         pub const O_EXCL: c_int = 0x0800;
         pub const O_NOFOLLOW: c_int = 0x0100;
@@ -50,6 +65,7 @@ mod unix_impl {
         pub const O_RDWR: c_int = 2;
         pub const O_CREAT: c_int = 0o100;
         pub const O_EXCL: c_int = 0o200;
+        pub const O_NONBLOCK: c_int = 0o4000;
         pub const O_CLOEXEC: c_int = 0o2_000_000;
         pub const ELOOP: c_int = 40;
         pub const ENOTDIR: c_int = 20;
@@ -65,7 +81,7 @@ mod unix_impl {
 
     unsafe extern "C" {
         fn openat(dirfd: c_int, pathname: *const c_char, flags: c_int, ...) -> c_int;
-        fn mkdirat(dirfd: c_int, pathname: *const c_char, mode: c_uint) -> c_int;
+        fn mkdirat(dirfd: c_int, pathname: *const c_char, mode: ModeT) -> c_int;
         fn unlinkat(dirfd: c_int, pathname: *const c_char, flags: c_int) -> c_int;
         fn renameat(
             olddirfd: c_int,
@@ -73,6 +89,13 @@ mod unix_impl {
             newdirfd: c_int,
             newpath: *const c_char,
         ) -> c_int;
+        fn fchmod(fd: c_int, mode: ModeT) -> c_int;
+        fn geteuid() -> u32;
+    }
+
+    fn current_euid() -> u32 {
+        // SAFETY: `geteuid()` takes no arguments and always succeeds.
+        unsafe { geteuid() }
     }
 
     fn to_cstring(s: &std::ffi::OsStr) -> Result<CString, MediaSpillError> {
@@ -107,8 +130,11 @@ mod unix_impl {
         cpath: &CString,
         what: &str,
     ) -> Result<OwnedFd, MediaSpillError> {
-        let open_flags =
-            flags::O_RDONLY | flags::O_DIRECTORY | flags::O_NOFOLLOW | flags::O_CLOEXEC;
+        let open_flags = flags::O_RDONLY
+            | flags::O_DIRECTORY
+            | flags::O_NOFOLLOW
+            | flags::O_NONBLOCK
+            | flags::O_CLOEXEC;
         // SAFETY: `dirfd` is AT_FDCWD or a valid open directory fd; `cpath` is NUL-terminated.
         let raw = unsafe { openat(dirfd, cpath.as_ptr(), open_flags) };
         if raw >= 0 {
@@ -117,10 +143,11 @@ mod unix_impl {
         }
         let err = io::Error::last_os_error();
         // On Linux, `openat(..., O_DIRECTORY | O_NOFOLLOW)` on a symlink returns `ENOTDIR` rather
-        // than `ELOOP`. Re-probe without `O_DIRECTORY` to distinguish a symlink (`PathEscape`)
-        // from a regular file (`InvalidPath`).
+        // than `ELOOP`. Re-probe with `O_NONBLOCK | O_NOFOLLOW` (never blocking on FIFOs) to
+        // distinguish a symlink (`PathEscape`) from a regular/special file (`InvalidPath`).
         if err.raw_os_error() == Some(flags::ENOTDIR) {
-            let probe_flags = flags::O_RDONLY | flags::O_NOFOLLOW | flags::O_CLOEXEC;
+            let probe_flags =
+                flags::O_RDONLY | flags::O_NOFOLLOW | flags::O_NONBLOCK | flags::O_CLOEXEC;
             // SAFETY: `dirfd` is AT_FDCWD or a valid open directory fd; `cpath` is NUL-terminated.
             let probe = unsafe { openat(dirfd, cpath.as_ptr(), probe_flags) };
             if probe < 0 {
@@ -144,10 +171,11 @@ mod unix_impl {
     }
 
     impl DirFd {
-        pub fn open_root(path: &Path) -> Result<Self, MediaSpillError> {
-            let cpath = to_cstring(path.as_os_str())?;
+        /// Opens the trusted filesystem root `/` as the anchor for no-follow component walks.
+        pub fn open_fs_root() -> Result<Self, MediaSpillError> {
+            let slash = to_cstring(std::ffi::OsStr::new("/"))?;
             Ok(Self {
-                fd: open_dir_nofollow(flags::AT_FDCWD, &cpath, "open cache root")?,
+                fd: open_dir_nofollow(flags::AT_FDCWD, &slash, "open filesystem root")?,
             })
         }
 
@@ -160,16 +188,38 @@ mod unix_impl {
 
         pub fn mkdir_and_open_dir_at(&self, name: &str) -> Result<Self, MediaSpillError> {
             let cname = to_cstring(std::ffi::OsStr::new(name))?;
+            let mode: ModeT = 0o700;
             // SAFETY: `self.fd` is a valid open directory fd and `cname` is NUL-terminated.
-            let rc = unsafe { mkdirat(self.fd.as_raw_fd(), cname.as_ptr(), 0o700) };
+            let rc = unsafe { mkdirat(self.fd.as_raw_fd(), cname.as_ptr(), mode) };
             if rc < 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() != ErrorKind::AlreadyExists {
                     return Err(map_open_err(err, "create subdirectory"));
                 }
             }
-            // Re-open with O_DIRECTORY | O_NOFOLLOW to reject symlinks or non-directory races.
             self.open_dir_at(name)
+        }
+
+        /// Verifies that this directory is owned by the current effective UID and has no group or
+        /// world permissions (`mode & 0o077 == 0`), enforcing an exclusive staging boundary.
+        pub fn verify_owner_only_dir(&self) -> Result<(), MediaSpillError> {
+            let dot = self.open_dir_at(".")?;
+            let meta = File::from(dot.fd)
+                .metadata()
+                .map_err(|e| MediaSpillError::Io {
+                    reason: format!("stat staging directory: {}", e.kind()),
+                })?;
+            if !meta.file_type().is_dir() {
+                return Err(MediaSpillError::PathEscape {
+                    reason: "staging boundary is not a directory".into(),
+                });
+            }
+            if meta.uid() != current_euid() || (meta.mode() & 0o077) != 0 {
+                return Err(MediaSpillError::PathEscape {
+                    reason: "staging directory has unsafe ownership or permissions".into(),
+                });
+            }
+            Ok(())
         }
 
         pub fn create_exclusive_rw_file_at(
@@ -182,6 +232,7 @@ mod unix_impl {
                 | flags::O_EXCL
                 | flags::O_NOFOLLOW
                 | flags::O_CLOEXEC;
+            // C variadic argument promotion promotes `mode_t` to `c_uint`.
             let mode: c_uint = 0o600;
             // SAFETY: `self.fd` is a valid open directory fd; variadic `mode` matches POSIX openat.
             let raw = unsafe { openat(self.fd.as_raw_fd(), cname.as_ptr(), open_flags, mode) };
@@ -197,9 +248,13 @@ mod unix_impl {
             let meta = file.metadata().map_err(|e| MediaSpillError::Io {
                 reason: format!("stat staging file: {}", e.kind()),
             })?;
-            if !meta.file_type().is_file() {
+            if !meta.file_type().is_file()
+                || meta.uid() != current_euid()
+                || (meta.mode() & 0o077) != 0
+                || meta.nlink() != 1
+            {
                 return Err(MediaSpillError::PathEscape {
-                    reason: "staging entry is not a regular file".into(),
+                    reason: "staging file failed owner/mode/regular-file check".into(),
                 });
             }
             Ok(Some((
@@ -211,12 +266,15 @@ mod unix_impl {
             )))
         }
 
+        /// Opens `name` inside `self` with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` (so
+        /// FIFOs never block) and validates that the opened descriptor is a regular file.
         pub fn open_readonly_file_at(
             &self,
             name: &str,
         ) -> Result<(File, u64, FileIdentity), MediaSpillError> {
             let cname = to_cstring(std::ffi::OsStr::new(name))?;
-            let open_flags = flags::O_RDONLY | flags::O_NOFOLLOW | flags::O_CLOEXEC;
+            let open_flags =
+                flags::O_RDONLY | flags::O_NOFOLLOW | flags::O_NONBLOCK | flags::O_CLOEXEC;
             // SAFETY: `self.fd` is a valid open directory fd and `cname` is NUL-terminated.
             let raw = unsafe { openat(self.fd.as_raw_fd(), cname.as_ptr(), open_flags) };
             if raw < 0 {
@@ -242,32 +300,31 @@ mod unix_impl {
             ))
         }
 
-        /// Probes `name` inside `self` with `O_NOFOLLOW` to confirm it is either absent or a
-        /// regular file (rejecting symlinks and directories).
+        /// Probes `name` inside `self` non-blockingly with `O_NOFOLLOW` to confirm it is either
+        /// absent or a regular file (rejecting symlinks, FIFOs, and directories).
         pub fn verify_publish_slot(&self, name: &str) -> Result<(), MediaSpillError> {
             match self.open_readonly_file_at(name) {
-                Ok((_file, _len, _id)) => Ok(()),
-                Err(MediaSpillError::NotFound { .. }) => Ok(()),
+                Ok(_) | Err(MediaSpillError::NotFound { .. }) => Ok(()),
                 Err(err) => Err(err),
             }
         }
 
-        /// Confirms `name` inside `self` still resolves (with `O_NOFOLLOW`) to `expected`.
-        pub fn verify_entry_identity(
+        /// Confirms `name` inside `self` resolves (non-blockingly, `O_NOFOLLOW`) to `expected`,
+        /// returning the opened read-only descriptor.
+        pub fn open_verified_entry(
             &self,
             name: &str,
             expected: FileIdentity,
-        ) -> Result<(), MediaSpillError> {
-            let (_file, _len, actual) = self.open_readonly_file_at(name)?;
+        ) -> Result<(File, u64), MediaSpillError> {
+            let (file, len, actual) = self.open_readonly_file_at(name)?;
             if actual != expected {
                 return Err(MediaSpillError::PathEscape {
                     reason: "pinned file identity changed concurrently".into(),
                 });
             }
-            Ok(())
+            Ok((file, len))
         }
 
-        /// Atomically renames `old_name` in `self` to `new_name` in `dest_dir`.
         pub fn rename_at(
             &self,
             old_name: &str,
@@ -291,30 +348,8 @@ mod unix_impl {
             Ok(())
         }
 
-        /// Confirms `self`'s kernel identity `(dev, ino)` matches `path`.
-        pub fn matches_path(&self, path: &Path) -> Result<bool, MediaSpillError> {
-            let other = Self::open_root(path)?;
-            let my_meta = {
-                // SAFETY: BorrowedFd is non-owning; duplicate via openat(".") to stat safely.
-                let dot = self.open_dir_at(".")?;
-                File::from(dot.fd)
-                    .metadata()
-                    .map_err(|e| MediaSpillError::Io {
-                        reason: format!("stat root fd: {}", e.kind()),
-                    })?
-            };
-            let other_meta = File::from(other.fd)
-                .metadata()
-                .map_err(|e| MediaSpillError::Io {
-                    reason: format!("stat canonical root: {}", e.kind()),
-                })?;
-            Ok(my_meta.dev() == other_meta.dev() && my_meta.ino() == other_meta.ino())
-        }
-
-        /// Unlinks `name` inside `self` only if its current `O_NOFOLLOW` identity still matches
-        /// `expected`, preventing deletion of a substituted foreign entry.
         pub fn unlink_if_identity_matches(&self, name: &str, expected: FileIdentity) {
-            if self.verify_entry_identity(name, expected).is_err() {
+            if self.open_verified_entry(name, expected).is_err() {
                 return;
             }
             if let Ok(cname) = to_cstring(std::ffi::OsStr::new(name)) {
@@ -324,13 +359,34 @@ mod unix_impl {
         }
     }
 
-    pub fn file_identity(file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
+    /// Seals `file` read-only (`0o400`) via `fchmod` and verifies owner, mode, and `nlink == 1`.
+    pub fn seal_staged_file(file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
+        let mode: ModeT = 0o400;
+        // SAFETY: `file` holds a valid open file descriptor.
+        let rc = unsafe { fchmod(file.as_raw_fd(), mode) };
+        if rc < 0 {
+            return Err(MediaSpillError::Io {
+                reason: format!(
+                    "seal staging file permissions: {}",
+                    io::Error::last_os_error().kind()
+                ),
+            });
+        }
+        verify_sealed_fd(file)
+    }
+
+    /// Verifies that `file` is an owner-only, single-link (`nlink == 1`) regular file.
+    pub fn verify_sealed_fd(file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
         let meta = file.metadata().map_err(|e| MediaSpillError::Io {
             reason: format!("stat file descriptor: {}", e.kind()),
         })?;
-        if !meta.file_type().is_file() {
+        if !meta.file_type().is_file()
+            || meta.uid() != current_euid()
+            || (meta.mode() & 0o077) != 0
+            || meta.nlink() != 1
+        {
             return Err(MediaSpillError::PathEscape {
-                reason: "file descriptor is not a regular file".into(),
+                reason: "staged file failed sealed regular-file invariants".into(),
             });
         }
         Ok((
@@ -342,15 +398,55 @@ mod unix_impl {
         ))
     }
 
+    /// Walks an absolute `path` strictly from `/` using `O_NOFOLLOW | O_NONBLOCK` and verifies
+    /// that the final regular file has identity `expected`.
+    pub fn verify_absolute_path_identity(
+        path: &Path,
+        expected: FileIdentity,
+    ) -> Result<(), MediaSpillError> {
+        use std::path::Component;
+        let mut parts = Vec::new();
+        for comp in path.components() {
+            match comp {
+                Component::RootDir => {}
+                Component::Normal(seg) => {
+                    let s = seg.to_str().ok_or_else(|| MediaSpillError::InvalidPath {
+                        reason: "non-UTF-8 path segment".into(),
+                    })?;
+                    parts.push(s);
+                }
+                _ => {
+                    return Err(MediaSpillError::PathEscape {
+                        reason: "published path contains non-normal component".into(),
+                    });
+                }
+            }
+        }
+        let Some((leaf, parents)) = parts.split_last() else {
+            return Err(MediaSpillError::InvalidPath {
+                reason: "empty published path".into(),
+            });
+        };
+        let mut cur = DirFd::open_fs_root()?;
+        for seg in parents {
+            cur = cur.open_dir_at(seg)?;
+        }
+        let (_file, _len) = cur.open_verified_entry(leaf, expected)?;
+        Ok(())
+    }
+
     #[cfg(test)]
     mod tests {
-        use super::flags;
+        use super::{ModeT, flags};
+        use std::any::TypeId;
 
         #[test]
-        fn unix_open_flags_match_platform_libc_exactly() {
+        fn unix_open_flags_and_mode_t_match_platform_libc_exactly() {
+            assert_eq!(TypeId::of::<ModeT>(), TypeId::of::<libc::mode_t>());
             assert_eq!(flags::AT_FDCWD, libc::AT_FDCWD);
             assert_eq!(flags::O_RDONLY, libc::O_RDONLY);
             assert_eq!(flags::O_RDWR, libc::O_RDWR);
+            assert_eq!(flags::O_NONBLOCK, libc::O_NONBLOCK);
             assert_eq!(flags::O_CREAT, libc::O_CREAT);
             assert_eq!(flags::O_EXCL, libc::O_EXCL);
             assert_eq!(flags::O_NOFOLLOW, libc::O_NOFOLLOW);
@@ -363,164 +459,86 @@ mod unix_impl {
 }
 
 #[cfg(unix)]
-pub(super) use unix_impl::{DirFd, file_identity};
+pub(super) use unix_impl::{
+    DirFd, seal_staged_file, verify_absolute_path_identity, verify_sealed_fd,
+};
 
 #[cfg(not(unix))]
-mod fallback_impl {
+mod unsupported_impl {
     use super::*;
-    use std::fs::OpenOptions;
-    use std::path::PathBuf;
 
     #[derive(Debug)]
-    pub struct DirFd {
-        path: PathBuf,
+    pub struct DirFd;
+
+    fn unsupported() -> MediaSpillError {
+        MediaSpillError::InvalidConfig {
+            reason: "OPT-15 descriptor-pinned media spill requires a Unix platform".into(),
+        }
     }
 
     impl DirFd {
-        pub fn open_root(path: &Path) -> Result<Self, MediaSpillError> {
-            let meta = std::fs::symlink_metadata(path).map_err(|e| {
-                if e.kind() == ErrorKind::NotFound {
-                    MediaSpillError::NotFound {
-                        reason: "open cache root: not found".into(),
-                    }
-                } else {
-                    MediaSpillError::Io {
-                        reason: format!("open cache root: {}", e.kind()),
-                    }
-                }
-            })?;
-            if meta.file_type().is_symlink() {
-                return Err(MediaSpillError::PathEscape {
-                    reason: "open cache root: symlink rejected".into(),
-                });
-            }
-            if !meta.file_type().is_dir() {
-                return Err(MediaSpillError::InvalidPath {
-                    reason: "open cache root: not a directory".into(),
-                });
-            }
-            Ok(Self {
-                path: path.to_path_buf(),
-            })
+        pub fn open_fs_root() -> Result<Self, MediaSpillError> {
+            Err(unsupported())
         }
-
-        pub fn open_dir_at(&self, name: &str) -> Result<Self, MediaSpillError> {
-            if name == "." {
-                return Ok(Self {
-                    path: self.path.clone(),
-                });
-            }
-            Self::open_root(&self.path.join(name))
+        pub fn open_dir_at(&self, _name: &str) -> Result<Self, MediaSpillError> {
+            Err(unsupported())
         }
-
-        pub fn mkdir_and_open_dir_at(&self, name: &str) -> Result<Self, MediaSpillError> {
-            let next = self.path.join(name);
-            if let Err(e) = std::fs::create_dir(&next)
-                && e.kind() != ErrorKind::AlreadyExists
-            {
-                return Err(MediaSpillError::Io {
-                    reason: format!("create subdirectory: {}", e.kind()),
-                });
-            }
-            Self::open_root(&next)
+        pub fn mkdir_and_open_dir_at(&self, _name: &str) -> Result<Self, MediaSpillError> {
+            Err(unsupported())
         }
-
+        pub fn verify_owner_only_dir(&self) -> Result<(), MediaSpillError> {
+            Err(unsupported())
+        }
         pub fn create_exclusive_rw_file_at(
             &self,
-            name: &str,
+            _name: &str,
         ) -> Result<Option<(File, FileIdentity)>, MediaSpillError> {
-            let p = self.path.join(name);
-            match OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(&p)
-            {
-                Ok(file) => Ok(Some((file, FileIdentity { dev: 0, ino: 0 }))),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(None),
-                Err(e) => Err(MediaSpillError::Io {
-                    reason: format!("create staging file: {}", e.kind()),
-                }),
-            }
+            Err(unsupported())
         }
-
         pub fn open_readonly_file_at(
             &self,
-            name: &str,
+            _name: &str,
         ) -> Result<(File, u64, FileIdentity), MediaSpillError> {
-            let p = self.path.join(name);
-            let meta = std::fs::symlink_metadata(&p).map_err(|e| {
-                if e.kind() == ErrorKind::NotFound {
-                    MediaSpillError::NotFound {
-                        reason: "open pinned file: not found".into(),
-                    }
-                } else {
-                    MediaSpillError::Io {
-                        reason: format!("open pinned file: {}", e.kind()),
-                    }
-                }
-            })?;
-            if meta.file_type().is_symlink() {
-                return Err(MediaSpillError::PathEscape {
-                    reason: "open pinned file: symlink rejected".into(),
-                });
-            }
-            if !meta.file_type().is_file() {
-                return Err(MediaSpillError::InvalidPath {
-                    reason: "pinned target is not a regular file".into(),
-                });
-            }
-            let file = File::open(&p).map_err(|e| MediaSpillError::Io {
-                reason: format!("open pinned file: {}", e.kind()),
-            })?;
-            let len = file.metadata().map(|m| m.len()).unwrap_or(meta.len());
-            Ok((file, len, FileIdentity { dev: 0, ino: 0 }))
+            Err(unsupported())
         }
-
-        pub fn verify_publish_slot(&self, name: &str) -> Result<(), MediaSpillError> {
-            match self.open_readonly_file_at(name) {
-                Ok(_) | Err(MediaSpillError::NotFound { .. }) => Ok(()),
-                Err(err) => Err(err),
-            }
+        pub fn verify_publish_slot(&self, _name: &str) -> Result<(), MediaSpillError> {
+            Err(unsupported())
         }
-
-        pub fn verify_entry_identity(
+        pub fn open_verified_entry(
             &self,
-            name: &str,
+            _name: &str,
             _expected: FileIdentity,
-        ) -> Result<(), MediaSpillError> {
-            self.open_readonly_file_at(name).map(|_| ())
+        ) -> Result<(File, u64), MediaSpillError> {
+            Err(unsupported())
         }
-
         pub fn rename_at(
             &self,
-            old_name: &str,
-            dest_dir: &DirFd,
-            new_name: &str,
+            _old_name: &str,
+            _dest_dir: &DirFd,
+            _new_name: &str,
         ) -> Result<(), MediaSpillError> {
-            std::fs::rename(self.path.join(old_name), dest_dir.path.join(new_name)).map_err(|e| {
-                MediaSpillError::Io {
-                    reason: format!("atomic rename: {}", e.kind()),
-                }
-            })
+            Err(unsupported())
         }
-
-        pub fn matches_path(&self, _path: &Path) -> Result<bool, MediaSpillError> {
-            Ok(true)
-        }
-
-        pub fn unlink_if_identity_matches(&self, name: &str, _expected: FileIdentity) {
-            let _ = std::fs::remove_file(self.path.join(name));
-        }
+        pub fn unlink_if_identity_matches(&self, _name: &str, _expected: FileIdentity) {}
     }
 
-    pub fn file_identity(file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
-        let meta = file.metadata().map_err(|e| MediaSpillError::Io {
-            reason: format!("stat file descriptor: {}", e.kind()),
-        })?;
-        Ok((FileIdentity { dev: 0, ino: 0 }, meta.len()))
+    pub fn seal_staged_file(_file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
+        Err(unsupported())
+    }
+
+    pub fn verify_sealed_fd(_file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
+        Err(unsupported())
+    }
+
+    pub fn verify_absolute_path_identity(
+        _path: &Path,
+        _expected: FileIdentity,
+    ) -> Result<(), MediaSpillError> {
+        Err(unsupported())
     }
 }
 
 #[cfg(not(unix))]
-pub(super) use fallback_impl::{DirFd, file_identity};
+pub(super) use unsupported_impl::{
+    DirFd, seal_staged_file, verify_absolute_path_identity, verify_sealed_fd,
+};

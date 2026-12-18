@@ -1,12 +1,12 @@
-//! Linear-time O(N) LaTeX math range extraction over flattened `RichText` display runs.
+//! Strictly linear O(N) LaTeX math range extraction over flattened `RichText` display runs.
 //!
 //! Scans only plain text runs (`RunKind::Text`) outside links and images. Uses pre-indexed
-//! delimiter position tables with monotonic cursors so worst-case runtime is strictly O(N) even
-//! on adversarial inputs full of unmatched `$1 $1 $1 ...` currency tokens.
+//! delimiter tables, O(1) prefix counts for mathematical operators, and monotonic cursors so
+//! worst-case runtime is strictly O(N) even on adversarial inputs such as `"$1 ".repeat(n) + "x$"`.
 //!
-//! When the original Markdown source is available, preserves source backslash-escape information
-//! so escaped dollars (`\$x\$`) are never misclassified as math and ordinary single-backslash
-//! LaTeX delimiters (`\(x\)`, `\[x\]`) are recognized alongside `$...$` and `$$...$$`.
+//! When the original Markdown source is available, performs entity-aware alignment to preserve
+//! backslash-escape provenance so escaped dollars (`\$x\$`, `&amp; \$x\$`) are never misclassified
+//! as math while ordinary single-backslash LaTeX delimiters (`\(x\)`, `\[x\]`) are recognized.
 
 use goat2_client_markdown::{RichText, RunKind};
 
@@ -18,11 +18,20 @@ pub(crate) fn extract_math_ranges(
     rich: &RichText,
     source: Option<&str>,
 ) -> Vec<FfiMarkdownMathRange> {
+    extract_math_ranges_counted(rich, source).0
+}
+
+/// Internal entry point also returning deterministic scanner work units for O(N) scaling proofs.
+pub(crate) fn extract_math_ranges_counted(
+    rich: &RichText,
+    source: Option<&str>,
+) -> (Vec<FfiMarkdownMathRange>, u64) {
     if rich.text.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
 
     let mut out = Vec::new();
+    let mut ops = 0u64;
     for run in &rich.runs {
         if run.kind != RunKind::Text || run.link.is_some() || run.image.is_some() {
             continue;
@@ -43,7 +52,7 @@ pub(crate) fn extract_math_ranges(
         if !may_have_math {
             continue;
         }
-        scan_text_slice(
+        ops += scan_text_slice(
             slice,
             src_slice,
             run.display.byte_start,
@@ -51,11 +60,78 @@ pub(crate) fn extract_math_ranges(
             &mut out,
         );
     }
-    out
+    (out, ops)
+}
+
+/// Checks if `src[si..]` begins with a CommonMark HTML entity (`&name;`, `&#123;`, `&#x1f;`) that
+/// was decoded into fewer bytes in `slice[di..]`, returning `(src_len, display_len)`.
+fn match_decoded_entity(src: &str, si: usize, slice: &str, di: usize) -> Option<(usize, usize)> {
+    let sb = src.as_bytes();
+    if sb.get(si) != Some(&b'&') {
+        return None;
+    }
+    let tail = &sb[si + 1..];
+    let limit = tail.len().min(33);
+    let semi_rel = tail[..limit].iter().position(|&b| b == b';')?;
+    if semi_rel == 0 {
+        return None;
+    }
+    let body = &tail[..semi_rel];
+    let valid_entity = if body[0] == b'#' {
+        if body.len() >= 3 && matches!(body[1], b'x' | b'X') {
+            body[2..].iter().all(u8::is_ascii_hexdigit)
+        } else {
+            body.len() >= 2 && body[1..].iter().all(u8::is_ascii_digit)
+        }
+    } else {
+        body.iter().all(u8::is_ascii_alphanumeric)
+    };
+    if !valid_entity {
+        return None;
+    }
+    let entity_src_len = semi_rel + 2;
+    let src_after = si + entity_src_len;
+    // If the display slice literally contains the full entity text, it was NOT decoded.
+    if slice.get(di..di + entity_src_len) == src.get(si..src_after) {
+        return None;
+    }
+    // An HTML5 entity decodes to 1 or 2 Unicode scalar values in `slice[di..]`.
+    let mut chars = slice[di..].char_indices();
+    let mut candidate_ends = [0usize; 2];
+    let mut count = 0usize;
+    for (_, ch) in chars.by_ref().take(2) {
+        let prev = if count == 0 {
+            0
+        } else {
+            candidate_ends[count - 1]
+        };
+        candidate_ends[count] = prev + ch.len_utf8();
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    // Prefer the decoded length (1 or 2 scalars) whose next display byte matches `src[src_after]`
+    // (or the unescaped byte when `src[src_after]` begins a `\punct` escape).
+    let expected_next = match sb.get(src_after) {
+        Some(&b'\\') if sb.get(src_after + 1).is_some_and(u8::is_ascii_punctuation) => {
+            sb.get(src_after + 1).copied()
+        }
+        other => other.copied(),
+    };
+    for &disp_len in &candidate_ends[..count] {
+        let next_disp = slice.as_bytes().get(di + disp_len).copied();
+        if next_disp == expected_next {
+            return Some((entity_src_len, disp_len));
+        }
+    }
+    // Default to single-scalar decode (covers almost all entities even if followed by another entity).
+    Some((entity_src_len, candidate_ends[0]))
 }
 
 /// Per-byte escape annotation aligned to `slice` (true when byte `i` was preceded by an unescaped
-/// `\` in the original Markdown source, e.g. `\$`, `\(`, `\)`, `\[`, `\]`).
+/// `\` in the original Markdown source, e.g. `\$`, `\(`, `\)`, `\[`, `\]`), preserving alignment
+/// across HTML entities (`&amp;`, `&#38;`, `&copy;`) in O(N) time.
 fn compute_escaped_mask(slice: &str, src_slice: Option<&str>) -> Vec<bool> {
     let mut escaped = vec![false; slice.len()];
     let Some(src) = src_slice else {
@@ -65,8 +141,6 @@ fn compute_escaped_mask(slice: &str, src_slice: Option<&str>) -> Vec<bool> {
         return escaped;
     }
 
-    // Walk `src` and `slice` in lockstep (O(N)) to map CommonMark `\punct` escapes back to
-    // display byte positions without losing alignment on non-escaped text.
     let sb = src.as_bytes();
     let db = slice.as_bytes();
     let (mut si, mut di) = (0usize, 0usize);
@@ -74,46 +148,60 @@ fn compute_escaped_mask(slice: &str, src_slice: Option<&str>) -> Vec<bool> {
         if sb[si] == b'\\' && si + 1 < sb.len() && sb[si + 1].is_ascii_punctuation() {
             let target = sb[si + 1];
             if db[di] == target {
-                escaped[di] = true;
+                if target != b'\\' {
+                    escaped[di] = true;
+                }
                 si += 2;
                 di += 1;
                 continue;
             }
-            // Literal `\\` followed by `(` or `[` inside source: CommonMark unescaped `\\` -> `\`,
-            // leaving the next display byte as `\`.
-            if target == b'\\' && db[di] == b'\\' {
-                si += 2;
-                di += 1;
-                continue;
-            }
+        }
+        if sb[si] == b'&'
+            && let Some((src_len, disp_len)) = match_decoded_entity(src, si, slice, di)
+        {
+            si += src_len;
+            di += disp_len;
+            continue;
         }
         if sb[si] == db[di] {
             si += 1;
             di += 1;
         } else {
-            // Entity or soft-wrap difference: advance cautiously without desyncing panics.
-            di += 1;
-            si += 1;
+            // Soft wrap or replacement character: advance by one scalar on the side that differs.
+            let s_step = src[si..].chars().next().map_or(1, char::len_utf8);
+            let d_step = slice[di..].chars().next().map_or(1, char::len_utf8);
+            si += s_step;
+            di += d_step;
         }
     }
     escaped
 }
 
+fn is_math_operator_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b'\\' | b'^' | b'_' | b'=' | b'+' | b'-' | b'*' | b'/' | b'<' | b'>' | b'{' | b'}'
+    )
+}
+
+fn is_currency_number_byte(b: u8) -> bool {
+    b.is_ascii_digit() || b == b'.' || b == b','
+}
+
 struct DelimiterIndex {
-    /// Positions of unescaped exact-1 `$` runs.
     single_dollars: Vec<usize>,
-    /// Positions of unescaped exact-2 `$$` runs.
     double_dollars: Vec<usize>,
-    /// `(start_in_display, end_in_display)` of closing `\)` (either literal `\)` or source-escaped `)`).
     close_parens: Vec<(usize, usize)>,
-    /// `(start_in_display, end_in_display)` of closing `\]` (either literal `\]` or source-escaped `]`).
     close_brackets: Vec<(usize, usize)>,
-    /// Positions of `\n` or `\r`.
     newlines: Vec<usize>,
+    /// Prefix sum of mathematical operator bytes in `slice[..k]` for O(1) range checks.
+    math_op_prefix: Vec<u32>,
+    /// For each byte offset `k`, the first index `>= k` whose byte is NOT a currency number char.
+    next_non_num: Vec<usize>,
 }
 
 impl DelimiterIndex {
-    fn build(slice: &str, escaped: &[bool]) -> Self {
+    fn build(slice: &str, escaped: &[bool]) -> (Self, u64) {
         let bytes = slice.as_bytes();
         let len = bytes.len();
         let mut idx = Self {
@@ -122,10 +210,27 @@ impl DelimiterIndex {
             close_parens: Vec::new(),
             close_brackets: Vec::new(),
             newlines: Vec::new(),
+            math_op_prefix: vec![0; len + 1],
+            next_non_num: vec![len; len + 1],
         };
+
+        let mut ops = 0u64;
+        for (k, &b) in bytes.iter().enumerate() {
+            idx.math_op_prefix[k + 1] = idx.math_op_prefix[k] + u32::from(is_math_operator_byte(b));
+            ops += 1;
+        }
+        let mut next_non = len;
+        for (k, &b) in bytes.iter().enumerate().rev() {
+            if !is_currency_number_byte(b) {
+                next_non = k;
+            }
+            idx.next_non_num[k] = next_non;
+            ops += 1;
+        }
 
         let mut i = 0usize;
         while i < len {
+            ops += 1;
             let b = bytes[i];
             if b == b'\n' || b == b'\r' {
                 idx.newlines.push(i);
@@ -166,7 +271,26 @@ impl DelimiterIndex {
             }
             i += 1;
         }
-        idx
+        (idx, ops)
+    }
+
+    /// O(1) plausibility check preventing `$5 and $10` currency false positives without scanning
+    /// candidate substrings.
+    fn is_plausible_inline_tex(&self, bytes: &[u8], inner_start: usize, inner_end: usize) -> bool {
+        if inner_start >= inner_end {
+            return false;
+        }
+        if bytes.get(inner_end + 1).is_some_and(u8::is_ascii_digit) {
+            return false;
+        }
+        if bytes[inner_start].is_ascii_digit() {
+            let after_num = self.next_non_num[inner_start].min(inner_end);
+            let has_math_op = self.math_op_prefix[inner_end] > self.math_op_prefix[inner_start];
+            if after_num < inner_end && bytes[after_num].is_ascii_whitespace() && !has_math_op {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -176,9 +300,9 @@ fn scan_text_slice(
     base_byte: u64,
     base_utf16: u64,
     out: &mut Vec<FfiMarkdownMathRange>,
-) {
+) -> u64 {
     let escaped = compute_escaped_mask(slice, src_slice);
-    let idx = DelimiterIndex::build(slice, &escaped);
+    let (idx, mut ops) = DelimiterIndex::build(slice, &escaped);
     let bytes = slice.as_bytes();
     let len = bytes.len();
 
@@ -191,6 +315,7 @@ fn scan_text_slice(
     let mut nl_cur = 0usize;
 
     while i < len {
+        ops += 1;
         // 1. Check `\[...\]` or source-escaped `[` ... `]` (display math).
         let open_bracket = if bytes[i] == b'\\' && i + 1 < len && bytes[i + 1] == b'[' {
             Some(i + 2)
@@ -202,6 +327,7 @@ fn scan_text_slice(
         if let Some(inner_start) = open_bracket {
             while cb_cur < idx.close_brackets.len() && idx.close_brackets[cb_cur].0 < inner_start {
                 cb_cur += 1;
+                ops += 1;
             }
             if let Some(&(close_start, close_end)) = idx.close_brackets.get(cb_cur) {
                 let inner = &slice[inner_start..close_start];
@@ -235,6 +361,7 @@ fn scan_text_slice(
         if let Some(inner_start) = open_paren {
             while cp_cur < idx.close_parens.len() && idx.close_parens[cp_cur].0 < inner_start {
                 cp_cur += 1;
+                ops += 1;
             }
             if let Some(&(close_start, close_end)) = idx.close_parens.get(cp_cur) {
                 let inner = &slice[inner_start..close_start];
@@ -257,7 +384,7 @@ fn scan_text_slice(
             }
         }
 
-        // 3. Check unescaped `$` and `$$` runs in strictly amortized O(1) per delimiter.
+        // 3. Check unescaped `$` and `$$` runs in strictly O(1) amortized time.
         if bytes[i] == b'$' && !escaped[i] {
             let mut run_end = i;
             while run_end < len && bytes[run_end] == b'$' && !escaped[run_end] {
@@ -268,6 +395,7 @@ fn scan_text_slice(
             if run_len == 2 {
                 while dd_cur < idx.double_dollars.len() && idx.double_dollars[dd_cur] < run_end {
                     dd_cur += 1;
+                    ops += 1;
                 }
                 if let Some(&close_start) = idx.double_dollars.get(dd_cur) {
                     let inner = &slice[run_end..close_start];
@@ -292,37 +420,36 @@ fn scan_text_slice(
             } else if run_len == 1 && bytes.get(i + 1).is_some_and(|b| !b.is_ascii_whitespace()) {
                 while nl_cur < idx.newlines.len() && idx.newlines[nl_cur] <= i {
                     nl_cur += 1;
+                    ops += 1;
                 }
                 let line_end = idx.newlines.get(nl_cur).copied().unwrap_or(len);
 
-                // Advance monotonic cursor to first valid closer strictly after `i + 1`.
                 while sd_cur < idx.single_dollars.len()
                     && (idx.single_dollars[sd_cur] <= i + 1
                         || bytes[idx.single_dollars[sd_cur] - 1].is_ascii_whitespace())
                 {
                     sd_cur += 1;
+                    ops += 1;
                 }
                 if let Some(&close_start) = idx.single_dollars.get(sd_cur)
                     && close_start < line_end
+                    && idx.is_plausible_inline_tex(bytes, i + 1, close_start)
                 {
-                    let inner = &slice[i + 1..close_start];
-                    if is_plausible_inline_tex(inner, bytes.get(close_start + 1).copied()) {
-                        let close_end = close_start + 1;
-                        let span_u16 = utf16_len(&slice[i..close_end]);
-                        out.push(FfiMarkdownMathRange {
-                            display_mode: false,
-                            tex: inner.to_owned(),
-                            display: FfiMarkdownSpan {
-                                byte_start: base_byte + i as u64,
-                                byte_end: base_byte + close_end as u64,
-                                utf16_start: u16_at_i,
-                                utf16_end: u16_at_i + span_u16,
-                            },
-                        });
-                        u16_at_i += span_u16;
-                        i = close_end;
-                        continue;
-                    }
+                    let close_end = close_start + 1;
+                    let span_u16 = utf16_len(&slice[i..close_end]);
+                    out.push(FfiMarkdownMathRange {
+                        display_mode: false,
+                        tex: slice[i + 1..close_start].to_owned(),
+                        display: FfiMarkdownSpan {
+                            byte_start: base_byte + i as u64,
+                            byte_end: base_byte + close_end as u64,
+                            utf16_start: u16_at_i,
+                            utf16_end: u16_at_i + span_u16,
+                        },
+                    });
+                    u16_at_i += span_u16;
+                    i = close_end;
+                    continue;
                 }
             }
 
@@ -331,7 +458,6 @@ fn scan_text_slice(
             continue;
         }
 
-        // Advance one UTF-8 scalar value (linear progress).
         if let Some(ch) = slice[i..].chars().next() {
             i += ch.len_utf8();
             u16_at_i += ch.len_utf16() as u64;
@@ -339,32 +465,9 @@ fn scan_text_slice(
             break;
         }
     }
+    ops
 }
 
 fn utf16_len(s: &str) -> u64 {
     s.encode_utf16().count() as u64
-}
-
-/// Guards against pairing ordinary currency expressions such as `$5 and $10`.
-fn is_plausible_inline_tex(inner: &str, next_byte: Option<u8>) -> bool {
-    if inner.is_empty() {
-        return false;
-    }
-    if next_byte.is_some_and(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let bytes = inner.as_bytes();
-    if bytes[0].is_ascii_digit() {
-        let after_digits = bytes
-            .iter()
-            .position(|b| !b.is_ascii_digit() && *b != b'.' && *b != b',')
-            .unwrap_or(bytes.len());
-        if after_digits < bytes.len()
-            && bytes[after_digits].is_ascii_whitespace()
-            && !inner.contains(['\\', '^', '_', '=', '+', '-', '*', '/', '<', '>', '{', '}'])
-        {
-            return false;
-        }
-    }
-    true
 }

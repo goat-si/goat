@@ -445,12 +445,41 @@ fn latex_math_ranges_handle_inline_display_single_backslash_escapes_and_utf16() 
         "unexpected math: {:?}",
         text.math_ranges
     );
+
+    // Entity-prefixed escapes preserve exact alignment (`&amp; \$x\$` is NOT math; `&amp; \(x\)` IS math).
+    let entity_doc =
+        parse_markdown("&amp; \\$x\\$ and &#38; \\(a+b\\) and &copy; \\[c+d\\]".to_owned())
+            .expect("parse entity math");
+    let FfiMarkdownNodeKind::Paragraph { text } = &entity_doc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 2, "got {:?}", text.math_ranges);
+    assert!(!text.math_ranges[0].display_mode);
+    assert_eq!(text.math_ranges[0].tex, "a+b");
+    assert!(text.math_ranges[1].display_mode);
+    assert_eq!(text.math_ranges[1].tex, "c+d");
 }
 
 #[test]
 fn math_scanner_scales_linearly_on_adversarial_currency_and_unmatched_delimiters() {
-    // Previously quadratic: 8,000 repeated `$1 ` tokens (24 KiB) took ~1.73s; linear O(N) completes
-    // in a few milliseconds even at 64 KiB and across incremental appends.
+    // Previously quadratic on both `"$1 ".repeat(n)` AND `"$1 ".repeat(n) + "x$"`.
+    // Verify strictly linear O(N) work count deterministically without wall-clock sleeps.
+    for n in [250usize, 2_000, 8_000] {
+        let input = format!("{}x$", "$1 ".repeat(n));
+        let core_blocks = goat2_client_markdown::parse(&input);
+        let goat2_client_markdown::NodeKind::Paragraph { text } = &core_blocks[0].nodes[0].kind
+        else {
+            panic!("expected paragraph");
+        };
+        let (ranges, ops) = super::math::extract_math_ranges_counted(text, Some(&input));
+        assert!(ranges.is_empty(), "currency + trailing x$ must not pair");
+        assert!(
+            ops <= (input.len() as u64) * 6 + 64,
+            "non-linear work for n={n}: ops={ops}, len={}",
+            input.len()
+        );
+    }
+
     let repeated_currency = "$1 ".repeat(16_000);
     let doc = parse_markdown(repeated_currency).expect("parse 48 KiB currency");
     let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[0].nodes[0].kind else {
@@ -466,7 +495,7 @@ fn math_scanner_scales_linearly_on_adversarial_currency_and_unmatched_delimiters
     };
     assert!(text.math_ranges.is_empty());
 
-    // Incremental appends on a streaming session with repeated currency stay fast and consistent.
+    // Incremental appends on a streaming session with repeated currency + trailing `x$` stay fast.
     let session = StreamingMarkdownSession::new();
     let mut rev = 0u64;
     let chunk = "$9 ".repeat(400);
@@ -478,6 +507,11 @@ fn math_scanner_scales_linearly_on_adversarial_currency_and_unmatched_delimiters
         };
         assert!(text.math_ranges.is_empty());
     }
+    let tail_delta = session.append_delta(rev, "x$".to_owned()).unwrap();
+    let FfiMarkdownNodeKind::Paragraph { text } = &tail_delta.tail_blocks[0].nodes[0].kind else {
+        panic!("expected tail paragraph");
+    };
+    assert!(text.math_ranges.is_empty());
 }
 
 #[test]

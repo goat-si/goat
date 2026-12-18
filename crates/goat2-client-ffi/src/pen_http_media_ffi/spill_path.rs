@@ -1,52 +1,46 @@
-//! Pinned cache-root path confinement, private staging isolation, reserved `.spill-*` namespace,
-//! and SHA-256 hex helpers for OPT-15 zero-copy media spill.
+//! Pinned cache-root path confinement, strict component-by-component no-follow root walk,
+//! owner-only `.spill-stage` isolation, reserved `.spill-*` namespace, and SHA-256 hex helpers.
 
 use std::fs::File;
-use std::io::ErrorKind;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
-use super::spill_dirfd::{DirFd, FileIdentity};
+use sha2::{Digest, Sha256};
+
+use super::spill_dirfd::{DirFd, FileIdentity, verify_absolute_path_identity};
 use super::spill_types::MediaSpillError;
+
+/// Bounded disk I/O buffer size (64 KiB) for persisted-FD SHA-256 verification.
+pub(super) const SPILL_IO_BUF_BYTES: usize = 64 * 1024;
 
 const MAX_RELATIVE_PATH_LEN: usize = 512;
 const MAX_PATH_COMPONENTS: usize = 16;
+const MAX_ROOT_PATH_LEN: usize = 1024;
 /// Private staging directory strictly reserved inside the pinned cache root.
 pub(super) const STAGING_DIR_NAME: &str = ".spill-stage";
 /// Reserved filename prefix for staging directories and temporary spill files.
 pub(super) const RESERVED_SPILL_PREFIX: &str = ".spill-";
 
-/// Pinned cache root holding live kernel directory descriptors (`root_fd` and private
-/// `staging_fd`) so concurrent directory swaps cannot redirect any read, write, rename, or unlink.
+/// Pinned cache root holding live kernel directory descriptors (`root_fd` and verified owner-only
+/// `staging_fd`) so concurrent directory swaps cannot redirect reads, writes, renames, or unlinks.
 #[derive(Debug)]
 pub(super) struct PinnedCacheRoot {
-    canonical_root: PathBuf,
+    pinned_root_path: PathBuf,
     root_fd: DirFd,
     staging_fd: DirFd,
 }
 
 impl PinnedCacheRoot {
-    /// Pins `root_dir`, refusing symlinks at `root_dir` (and any newly created leaf directories),
-    /// and opens both `root_fd` and the private `.spill-stage` directory descriptor.
+    /// Pins `root_dir` by walking every component from the trusted filesystem root `/` with
+    /// `O_DIRECTORY | O_NOFOLLOW` (never following symlink ancestors, symlink leaves, or trailing
+    /// slash / `/.` bypasses), then creates/opens and validates the owner-only `.spill-stage` dir.
     pub(super) fn pin(root_dir: &str) -> Result<Self, MediaSpillError> {
-        let trimmed = root_dir.trim();
-        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-            return Err(MediaSpillError::InvalidPath {
-                reason: "cache root must be a non-empty printable path".into(),
-            });
-        }
-        let raw = Path::new(trimmed);
-        let root_fd = open_or_create_pinned_root(raw)?;
-        let canonical_root = std::fs::canonicalize(raw).map_err(|e| MediaSpillError::Io {
-            reason: format!("canonicalize cache root: {}", e.kind()),
-        })?;
-        if !root_fd.matches_path(&canonical_root)? {
-            return Err(MediaSpillError::PathEscape {
-                reason: "cache root changed concurrently during pin".into(),
-            });
-        }
+        let (root_components, pinned_root_path) = parse_and_validate_root_path(root_dir)?;
+        let root_fd = walk_and_pin_root(&root_components)?;
         let staging_fd = root_fd.mkdir_and_open_dir_at(STAGING_DIR_NAME)?;
+        staging_fd.verify_owner_only_dir()?;
         Ok(Self {
-            canonical_root,
+            pinned_root_path,
             root_fd,
             staging_fd,
         })
@@ -108,8 +102,8 @@ impl PinnedCacheRoot {
     }
 
     /// Walks/creates parent directories relative to `root_fd` with `O_NOFOLLOW`, pins the target's
-    /// parent directory descriptor, verifies the target slot is not a symlink or directory, and
-    /// returns `(pinned_parent_fd, leaf_file_name, display_target_path)`.
+    /// parent directory descriptor, verifies the target slot is not a symlink, FIFO, or directory,
+    /// and returns `(pinned_parent_fd, leaf_file_name, expected_target_path)`.
     pub(super) fn prepare_write_target(
         &self,
         rel: &str,
@@ -121,7 +115,7 @@ impl PinnedCacheRoot {
             });
         };
 
-        let mut display = self.canonical_root.clone();
+        let mut display = self.pinned_root_path.clone();
         let mut parent_fd: Option<DirFd> = None;
         for seg in parent_parts {
             display.push(seg);
@@ -142,10 +136,11 @@ impl PinnedCacheRoot {
     }
 
     /// Atomically creates a private staged file inside `.spill-stage` using `O_CREAT | O_EXCL |
-    /// O_NOFOLLOW` and returns `(temp_name, file, identity)`.
+    /// O_NOFOLLOW` mode `0o600` and returns `(temp_name, file, identity)`.
     pub(super) fn create_staged_file(
         &self,
     ) -> Result<(String, File, FileIdentity), MediaSpillError> {
+        self.staging_fd.verify_owner_only_dir()?;
         for _ in 0..8 {
             let mut rand_bytes = [0u8; 12];
             getrandom::fill(&mut rand_bytes).map_err(|_| MediaSpillError::Io {
@@ -166,22 +161,32 @@ impl PinnedCacheRoot {
         })
     }
 
-    /// Publishes `tmp_name` (bound to `identity`) from the private staging directory to
-    /// `target_parent / target_name` atomically via `renameat`, verifying identity both before and
-    /// immediately after publication while the verified descriptor stays open.
+    /// Publishes `tmp_name` (bound to `identity`) from the verified owner-only `.spill-stage` dir
+    /// into `target_parent / target_name` atomically via `renameat`, returning the freshly opened
+    /// published read-only file descriptor so the caller can re-verify persisted content & path.
     pub(super) fn publish_staged_file(
         &self,
         tmp_name: &str,
         identity: FileIdentity,
         target_parent: &DirFd,
         target_name: &str,
-    ) -> Result<(), MediaSpillError> {
-        self.staging_fd.verify_entry_identity(tmp_name, identity)?;
+    ) -> Result<(File, u64), MediaSpillError> {
+        self.staging_fd.verify_owner_only_dir()?;
+        let _staged_check = self.staging_fd.open_verified_entry(tmp_name, identity)?;
         target_parent.verify_publish_slot(target_name)?;
         self.staging_fd
             .rename_at(tmp_name, target_parent, target_name)?;
-        target_parent.verify_entry_identity(target_name, identity)?;
-        Ok(())
+        target_parent.open_verified_entry(target_name, identity)
+    }
+
+    /// Confirms that `display_path` still walks strictly from `/` with `O_NOFOLLOW` to `identity`;
+    /// otherwise fails closed so a stale receipt pathname can never point at a replaced tree.
+    pub(super) fn verify_receipt_path(
+        &self,
+        display_path: &Path,
+        identity: FileIdentity,
+    ) -> Result<(), MediaSpillError> {
+        verify_absolute_path_identity(display_path, identity)
     }
 
     /// Unlinks `tmp_name` inside the pinned staging directory only if it still matches `identity`.
@@ -191,7 +196,7 @@ impl PinnedCacheRoot {
     }
 
     /// Walks relative components from `root_fd` using `O_DIRECTORY | O_NOFOLLOW` and opens the
-    /// target regular file with `O_RDONLY | O_NOFOLLOW`.
+    /// target regular file non-blockingly with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`.
     pub(super) fn open_read_file(&self, rel: &str) -> Result<(File, u64), MediaSpillError> {
         let parts = Self::parse_relative_components(rel)?;
         let Some((file_name, parent_parts)) = parts.split_last() else {
@@ -218,57 +223,83 @@ impl PinnedCacheRoot {
 
     #[cfg(test)]
     pub(super) fn staging_path_for_test(&self, tmp_name: &str) -> PathBuf {
-        self.canonical_root.join(STAGING_DIR_NAME).join(tmp_name)
+        self.pinned_root_path.join(STAGING_DIR_NAME).join(tmp_name)
     }
 }
 
-/// Opens an existing directory with `O_NOFOLLOW` or safely walks/creates missing leaf segments
-/// from the nearest existing directory without following symlinks at the created leaf components.
-fn open_or_create_pinned_root(raw: &Path) -> Result<DirFd, MediaSpillError> {
-    match DirFd::open_root(raw) {
-        Ok(fd) => return Ok(fd),
-        Err(MediaSpillError::NotFound { .. }) => {}
-        Err(err) => return Err(err),
-    }
-
-    // Find the deepest existing ancestor and collect missing tail segments.
-    let mut missing = Vec::new();
-    let mut probe = raw.to_path_buf();
-    while !probe.exists() {
-        let Some(name) = probe.file_name().and_then(|s| s.to_str()) else {
-            return Err(MediaSpillError::InvalidPath {
-                reason: "cache root has no valid existing ancestor".into(),
-            });
-        };
-        missing.push(name.to_owned());
-        let Some(parent) = probe.parent() else {
-            return Err(MediaSpillError::InvalidPath {
-                reason: "cache root has no parent directory".into(),
-            });
-        };
-        probe = parent.to_path_buf();
-    }
-
-    // Reject if the deepest existing ancestor itself is a symlink leaf.
-    if let Ok(meta) = std::fs::symlink_metadata(&probe)
-        && meta.file_type().is_symlink()
+/// Validates `root_dir` as a strict, unambiguous absolute Unix path (rejecting relative paths,
+/// trailing `/`, empty segments `//`, `.`, `..`, backslashes, and control chars).
+fn parse_and_validate_root_path(root_dir: &str) -> Result<(Vec<String>, PathBuf), MediaSpillError> {
+    if root_dir.is_empty()
+        || root_dir.len() > MAX_ROOT_PATH_LEN
+        || root_dir.chars().any(char::is_control)
+        || root_dir.contains('\\')
     {
+        return Err(MediaSpillError::InvalidPath {
+            reason: "cache root must be a printable path".into(),
+        });
+    }
+    if !root_dir.starts_with('/') {
+        return Err(MediaSpillError::InvalidPath {
+            reason: "cache root must be an absolute path".into(),
+        });
+    }
+    if root_dir.ends_with('/') {
         return Err(MediaSpillError::PathEscape {
-            reason: "cache root ancestor is a symlink".into(),
+            reason: "cache root must not end with a trailing separator".into(),
         });
     }
 
-    let mut cur = match DirFd::open_root(&probe) {
-        Ok(fd) => fd,
-        Err(MediaSpillError::NotFound { .. }) => {
-            return Err(MediaSpillError::Io {
-                reason: format!("open cache ancestor: {}", ErrorKind::NotFound),
+    // On Apple platforms, map only the immutable OS-managed `/var/...` and `/tmp/...` prefixes
+    // to `/private/...` before enforcing strict no-follow on every remaining component.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let normalized = if let Some(rest) = root_dir.strip_prefix("/var/") {
+        format!("/private/var/{rest}")
+    } else if let Some(rest) = root_dir.strip_prefix("/tmp/") {
+        format!("/private/tmp/{rest}")
+    } else {
+        root_dir.to_owned()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let normalized = root_dir.to_owned();
+
+    let mut parts = Vec::new();
+    let mut rebuilt = PathBuf::from("/");
+    for seg in normalized[1..].split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(MediaSpillError::PathEscape {
+                reason: "cache root must not contain empty, '.' or '..' components".into(),
             });
         }
-        Err(err) => return Err(err),
-    };
-    for seg in missing.into_iter().rev() {
-        cur = cur.mkdir_and_open_dir_at(&seg)?;
+        parts.push(seg.to_owned());
+        rebuilt.push(seg);
+    }
+    if parts.is_empty() {
+        return Err(MediaSpillError::InvalidPath {
+            reason: "cache root cannot be filesystem root".into(),
+        });
+    }
+    Ok((parts, rebuilt))
+}
+
+/// Walks every component of `root_components` from `/` using `O_DIRECTORY | O_NOFOLLOW`, creating
+/// only missing tail directories once existing ancestors have passed no-follow validation.
+fn walk_and_pin_root(root_components: &[String]) -> Result<DirFd, MediaSpillError> {
+    let mut cur = DirFd::open_fs_root()?;
+    let mut creating = false;
+    for seg in root_components {
+        if creating {
+            cur = cur.mkdir_and_open_dir_at(seg)?;
+            continue;
+        }
+        match cur.open_dir_at(seg) {
+            Ok(next) => cur = next,
+            Err(MediaSpillError::NotFound { .. }) => {
+                creating = true;
+                cur = cur.mkdir_and_open_dir_at(seg)?;
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok(cur)
 }
@@ -298,4 +329,43 @@ pub(super) fn encode_hex_lower(bytes: &[u8]) -> String {
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+/// Rewinds `file` and verifies its persisted byte length and SHA-256 digest in bounded 64 KiB chunks.
+pub(super) fn verify_fd_content(
+    file: &mut File,
+    expected_len: u64,
+    expected_digest: &str,
+) -> Result<(), MediaSpillError> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| MediaSpillError::Io {
+            reason: format!("seek file for verification: {}", e.kind()),
+        })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; SPILL_IO_BUF_BYTES];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|e| MediaSpillError::Io {
+            reason: format!("read file for verification: {}", e.kind()),
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total = total.saturating_add(n as u64);
+    }
+    if total != expected_len {
+        return Err(MediaSpillError::SizeMismatch {
+            expected: expected_len,
+            actual: total,
+        });
+    }
+    let digest = encode_hex_lower(&hasher.finalize());
+    if digest != expected_digest {
+        return Err(MediaSpillError::DigestMismatch {
+            expected: expected_digest.to_owned(),
+            actual: digest,
+        });
+    }
+    Ok(())
 }

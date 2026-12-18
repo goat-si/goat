@@ -29,6 +29,8 @@ mod spill_types;
 #[cfg(test)]
 mod http_tests;
 #[cfg(test)]
+mod spill_security_tests;
+#[cfg(test)]
 mod spill_tests;
 
 pub use records::{
