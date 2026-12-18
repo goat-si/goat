@@ -105,6 +105,22 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Go's `Features`, then `DirectServeFeature` (`statusFeatures`, `pen/internal/daemon/boundinvite.go:20-28`).
+const GO_FEATURES: [&str; 12] = [
+    "invite.subject/1",
+    "invite.cancel/1",
+    "invite.mint/1",
+    "invite.status/1",
+    "direct.set/1",
+    "direct.mode/1",
+    "service.dial/1",
+    "join.code.relay/1",
+    "join.code.magicdns/1",
+    "service.dial.direct/1",
+    "service.dial.primary/1",
+    "direct.serve/1",
+];
+
 impl Core {
     pub(crate) fn new(opts: &Options, keys: NodeKeys, config: Config, mesh: MeshFile) -> Self {
         let view = Arc::new(mesh.set.compute_view());
@@ -243,12 +259,22 @@ impl Core {
         self.ports.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// The features `status` advertises: only what lanes installed (D9).
+    /// The features `status` advertises: only what lanes installed (D9), in the order of Go's list
+    /// (`statusFeatures`, `boundinvite.go:20-28`) whatever order the lanes installed them in; a feature Go does not
+    /// list keeps its place after Go's.
     pub fn features(&self) -> Vec<String> {
-        self.features
+        let mut fs = self
+            .features
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        fs.sort_by_key(|f| {
+            GO_FEATURES
+                .iter()
+                .position(|g| g == f)
+                .unwrap_or(GO_FEATURES.len())
+        });
+        fs
     }
 
     pub(crate) fn add_feature(&self, f: &str) {
