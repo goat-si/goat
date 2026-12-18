@@ -345,6 +345,10 @@ pub(super) const TURN_SCAN_MAX_LINES: u64 = 8192;
 /// 1 MiB; the latest turn is always whole, as a running one is).
 pub(super) const FRESH_TURNS: usize = 10;
 pub(super) const FRESH_MAX_BYTES: usize = limits::REPLAY_MAX_BYTES;
+/// A folded desktop fresh replay reads at most this many times its byte budget of older lines
+/// (kept and left out together), so turns made mostly of tool output cannot make an open read
+/// without bound.
+pub(super) const FOLD_SCAN_FACTOR: usize = 4;
 pub(super) const COMPACT_FRESH_TURNS: usize = limits::COMPACT_REPLAY_MAX_TURNS;
 pub(super) const COMPACT_FRESH_MAX_BYTES: usize = limits::COMPACT_REPLAY_MAX_BYTES;
 pub(super) const MAX_REQUESTED_TURNS: usize = 50;
@@ -505,6 +509,12 @@ pub(super) fn scan_fresh_tail(
     let mut latest_checkpoint_len: Option<usize> = None;
     let mut stopped_by_budget = false;
     let mut hit_scan_limit = false;
+    // With folding on, the older turns' tool work is left out of the replay, so it does not use
+    // the byte budget ([super::replay_fold::FoldCharge]); `scanned_older` still bounds how far
+    // past the budget the scan may read for lines it then leaves out.
+    let mut fold_charge: Option<super::replay_fold::FoldCharge> = None;
+    let mut scanned_older = 0usize;
+    let scan_cap = budget.max_bytes.saturating_mul(FOLD_SCAN_FACTOR);
     loop {
         let (lines, more, first) = store.read_page_sized(id, before, page_size)?;
         for (line, line_bytes) in lines.into_iter().rev() {
@@ -512,8 +522,12 @@ pub(super) fn scan_fresh_tail(
                 continue;
             }
             if best_len.is_some() {
-                older_bytes += line_bytes;
-                if older_bytes > budget.max_bytes {
+                older_bytes += match fold_charge.as_mut() {
+                    Some(charge) => charge.charge(&line, line_bytes),
+                    None => line_bytes,
+                };
+                scanned_older += line_bytes;
+                if older_bytes > budget.max_bytes || scanned_older > scan_cap {
                     stopped_by_budget = true;
                     break;
                 }
@@ -541,6 +555,16 @@ pub(super) fn scan_fresh_tail(
                         // The lines from here to the head count against the budget for the
                         // turns before (the latest turn itself is always sent whole).
                         older_bytes = 0;
+                        fold_charge = budget
+                            .fold_settled
+                            .then(super::replay_fold::FoldCharge::after_checkpoint);
+                    } else if fold_charge.as_ref().is_some_and(|charge| {
+                        older_bytes + charge.pending_bytes() > budget.max_bytes
+                    }) {
+                        // Ending here would send this window's uncharged lines whole (their
+                        // turn start is older): over budget, so the previous boundary stands.
+                        stopped_by_budget = true;
+                        break;
                     }
                     best_len = Some(rev_lines.len());
                     if runs >= budget.max_turns {
@@ -564,6 +588,15 @@ pub(super) fn scan_fresh_tail(
             // The start of the log; the whole log is within budget (or holds the latest turn).
             _ => break,
         }
+    }
+    // The whole scan goes out: lines older than every turn start still owe their bytes.
+    if !stopped_by_budget
+        && !hit_scan_limit
+        && fold_charge
+            .as_ref()
+            .is_some_and(|charge| older_bytes + charge.pending_bytes() > budget.max_bytes)
+    {
+        stopped_by_budget = true;
     }
     if stopped_by_budget {
         if let Some(len) = best_len {
