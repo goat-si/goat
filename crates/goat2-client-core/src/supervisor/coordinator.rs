@@ -383,16 +383,15 @@ pub(crate) fn candidates_from_catalog(host: &CatalogHostEntry) -> Vec<RouteCandi
             rtt_estimate_ms: None,
         });
     }
-    let fallback_kind = match host.connection_kind {
-        MachineConnectionKind::Pen => RouteKind::PenRelay,
-        MachineConnectionKind::CloudRelay => RouteKind::CloudRelay,
-        MachineConnectionKind::DirectLan => RouteKind::DirectLan,
-        MachineConnectionKind::Tailscale => RouteKind::Tailscale,
+    let relay_kind = match host.connection_kind {
+        MachineConnectionKind::Pen => Some(RouteKind::PenRelay),
+        MachineConnectionKind::CloudRelay => Some(RouteKind::CloudRelay),
+        MachineConnectionKind::DirectLan | MachineConnectionKind::Tailscale => None,
     };
-    if !fallback_kind.is_direct() || out.is_empty() {
+    if let Some(route_kind) = relay_kind {
         out.push(RouteCandidate {
             route_id: format!("relay:{}", host.environment_id),
-            route_kind: fallback_kind,
+            route_kind,
             endpoint: format!("relay://{}", host.environment_id),
             rtt_estimate_ms: None,
         });

@@ -295,48 +295,74 @@ fn r3_p1_4_slot_confirmation_respects_reservation_and_duplicate_incumbent_keeps_
 
 #[test]
 fn r4_p1_1_unroutable_first_candidate_does_not_starve_routable_peer() {
-    let mut sup = ConnectionSupervisor::with_default_config();
-    let mut a = host("a-direct-only");
-    a.route_preference = RoutePreference::DirectOnly;
-    a.direct_addresses = vec![DirectAddressHint {
-        address: "192.168.1.10".into(),
-        port: 8443,
-        route_kind: RouteKind::DirectLan,
-        observed_at_ms: 1_000,
-    }];
-    let b = host("b-pen");
-    sup.upsert_host(a).expect("seed a");
-    sup.upsert_host(b).expect("seed b");
+    for occupied_home in [false, true] {
+        for kind in [
+            MachineConnectionKind::Pen,
+            MachineConnectionKind::CloudRelay,
+            MachineConnectionKind::DirectLan,
+            MachineConnectionKind::Tailscale,
+        ] {
+            let mut sup = ConnectionSupervisor::with_default_config();
+            if occupied_home {
+                sup.set_home_host(Some("home".into()));
+                sup.upsert_host(host("home")).expect("seed home");
+                let h = sup.request_connect("home", vec![], 500).expect("home");
+                sup.on_socket_connected("home", &h[0], Some(10), 550);
+                let _ = sup.take_commands();
+            }
 
-    // Offline: both A (DirectOnly) and B (Pen) request connections (no preset Home host).
-    sup.set_network_connectivity(NetworkConnectivity::Offline, 1_000);
-    assert!(
-        sup.request_connect("a-direct-only", vec![], 1_010)
-            .expect("req a")
-            .is_empty()
-    );
-    assert!(
-        sup.request_connect("b-pen", vec![], 1_020)
-            .expect("req b")
-            .is_empty()
-    );
+            let mut a = host("a-direct-only");
+            a.connection_kind = kind;
+            a.route_preference = RoutePreference::DirectOnly;
+            a.direct_addresses = vec![DirectAddressHint {
+                address: "192.168.1.10".into(),
+                port: 8443,
+                route_kind: RouteKind::DirectLan,
+                observed_at_ms: 1_000,
+            }];
+            let b = host("b-pen");
+            sup.upsert_host(a).expect("seed a");
+            sup.upsert_host(b).expect("seed b");
 
-    // Remove A's final direct hint while offline, then return online.
-    sup.update_direct_addresses("a-direct-only", vec![], None)
-        .expect("clear a hints");
-    let _ = sup.take_commands();
+            // Offline: both A (DirectOnly) and B (Pen) request connections.
+            sup.set_network_connectivity(NetworkConnectivity::Offline, 1_000);
+            assert!(
+                sup.request_connect("a-direct-only", vec![], 1_010)
+                    .expect("req a")
+                    .is_empty()
+            );
+            assert!(
+                sup.request_connect("b-pen", vec![], 1_020)
+                    .expect("req b")
+                    .is_empty()
+            );
 
-    sup.set_network_connectivity(NetworkConnectivity::Online, 2_000);
-    let cmds = sup.take_commands();
-    assert!(
-        cmds.iter().any(|c| matches!(
-            c,
-            SupervisorCommand::DialSocket { environment_id, .. } if environment_id == "b-pen"
-        )),
-        "B must dial immediately even though A ranked first with zero usable routes: {cmds:?}"
-    );
-    assert_eq!(sup.connection_status("b-pen"), ConnectionStatus::Connecting);
-    assert_eq!(sup.active_socket_count(), 1);
+            // Remove A's final direct hint while offline, then return online.
+            sup.update_direct_addresses("a-direct-only", vec![], None)
+                .expect("clear a hints");
+            let _ = sup.take_commands();
+
+            sup.set_network_connectivity(NetworkConnectivity::Online, 2_000);
+            let cmds = sup.take_commands();
+            assert!(
+                !cmds.iter().any(|c| matches!(
+                    c,
+                    SupervisorCommand::DialSocket { environment_id, .. }
+                        if environment_id == "a-direct-only"
+                )),
+                "unroutable A ({kind:?}, occupied_home={occupied_home}) must never synthesize a fake relay:// dial: {cmds:?}"
+            );
+            assert!(
+                cmds.iter().any(|c| matches!(
+                    c,
+                    SupervisorCommand::DialSocket { environment_id, .. } if environment_id == "b-pen"
+                )),
+                "B must dial immediately for kind={kind:?} occupied_home={occupied_home}: {cmds:?}"
+            );
+            assert_eq!(sup.connection_status("b-pen"), ConnectionStatus::Connecting);
+            assert_eq!(sup.active_socket_count(), if occupied_home { 2 } else { 1 });
+        }
+    }
 }
 
 #[test]
