@@ -241,6 +241,9 @@
         "web": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
         "hosted": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)"
       },
+      "client:cancel_bot_wait": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): inspecting and cancelling active durable bot waits stays on the desktop inspector"
+      },
       "client:cancel_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
@@ -332,6 +335,9 @@
         "hosted": "tracked:baseline",
         "mobile": "tracked:baseline"
       },
+      "client:list_bot_waits": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): inspecting and cancelling active durable bot waits stays on the desktop inspector"
+      },
       "client:list_bot_work": {
         "desktop": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
         "web": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
@@ -343,6 +349,9 @@
       },
       "client:list_queued": {
         "mobile": "tracked:#5882"
+      },
+      "client:list_team_routines": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): reading declarative team routine files from <dataDir>/team-routines/ stays on the desktop Routines workspace"
       },
       "client:list_worktrees": {
         "mobile": "tracked:baseline"

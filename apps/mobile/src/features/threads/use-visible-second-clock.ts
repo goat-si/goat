@@ -3,12 +3,14 @@ import { secondTick } from "@goat2/client/clock";
 import { useSyncExternalStore } from "react";
 
 import { useAppActive } from "../../lib/appState";
+import { usePaneGate } from "../../lib/paneVisibility";
 
 const subscribeNever = () => () => undefined;
 
 /**
  * Retained routes stay mounted when hidden, so an ungated tick would keep
- * re-rendering them. Every visible label shares one module-level tick.
+ * re-rendering them. Every visible label shares one module-level tick, and a label in a hidden
+ * workspace pane stops listening until the pane shows again.
  */
 export function useVisibleSecondClock(
   enabled: boolean,
@@ -20,11 +22,12 @@ export function useVisibleSecondClock(
 ): number {
   const focused = useIsFocused();
   const appActive = useAppActive();
+  const pane = usePaneGate();
   const ticking = enabled && (options?.paneVisible ?? focused) && appActive;
   // While paused the snapshot still reads the shared tick, so resuming shows
   // the current second rather than the one the clock stopped on.
   return useSyncExternalStore(
-    ticking ? secondTick.subscribe : subscribeNever,
+    ticking ? pane.gate(secondTick.subscribe) : subscribeNever,
     secondTick.getSnapshot,
     secondTick.getSnapshot,
   );

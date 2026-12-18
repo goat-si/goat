@@ -1,4 +1,8 @@
-import { getPromptControlledTraits, getTraitSelectChange } from "@goat2/client-runtime/model-traits";
+import {
+  getPromptControlledTraits,
+  getTraitSelectChange,
+  replaceDescriptorCurrentValue,
+} from "@goat2/client-runtime/model-traits";
 import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@goat2/contracts";
 import type {
   EnvironmentId,
@@ -14,6 +18,7 @@ import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
 } from "@goat2/shared/serverSettings";
+import { buildProviderOptionSelectionsFromDescriptors } from "@goat2/shared/model";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import * as Haptics from "expo-haptics";
 import { AsyncResult } from "effect/reactivity";
@@ -29,7 +34,6 @@ import {
   type ModelOption,
   type ProviderGroup,
 } from "../../lib/modelOptions";
-import { applyProviderOptionSelection } from "../../lib/providerOptions";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import { useEnvironmentQuery } from "../../state/query";
@@ -104,6 +108,14 @@ export type ThreadSettingsSessionValue = {
   readonly searchQuery: string;
   readonly showLegacy: boolean;
   readonly applyOptionChange: (id: string, value: string | boolean) => void;
+  /**
+   * Applies several option changes as one selection update (a slider step that also turns Ultracode
+   * off); `leavePersistence` also turns Persistent off in the same update.
+   */
+  readonly applyOptionChanges: (
+    changes: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>,
+    options?: { readonly leavePersistence?: boolean },
+  ) => void;
   readonly isApplied: (option: ModelOption) => boolean;
   /** Applies the model now; false when it cannot be used. */
   readonly selectModel: (option: ModelOption) => boolean;
@@ -346,25 +358,45 @@ export function ThreadSettingsSessionProvider(
     return true;
   };
 
-  const applyOptionChange = (id: string, value: string | boolean) => {
-    if (props.persistencePending || id === "persistenceMode") return;
-    const descriptor = descriptors.find((entry) => entry.id === id);
-    const change =
-      descriptor?.type === "select" && typeof value === "string"
-        ? getTraitSelectChange({ ...promptTraits, descriptors }, descriptor, props.prompt, value)
-        : null;
-    if (descriptor?.type === "select") {
-      if (!change) return;
-      if (change.prompt !== props.prompt) props.onPromptChange(change.prompt);
+  const applyOptionChanges: ThreadSettingsSessionValue["applyOptionChanges"] = (
+    changes,
+    options,
+  ) => {
+    if (props.persistencePending || changes.length === 0) return;
+    let nextDescriptors: ReadonlyArray<ProviderOptionDescriptor> = descriptors;
+    let prompt = props.prompt;
+    for (const { id, value } of changes) {
+      const descriptor = nextDescriptors.find((entry) => entry.id === id);
+      if (!descriptor || id === "persistenceMode") return;
+      if (descriptor.type === "select") {
+        if (typeof value !== "string" || !descriptor.options.some((option) => option.id === value))
+          return;
+        const change = getTraitSelectChange(
+          { ...promptTraits, descriptors: nextDescriptors },
+          descriptor,
+          prompt,
+          value,
+        );
+        if (!change) return;
+        prompt = change.prompt;
+      } else if (typeof value !== "boolean") {
+        return;
+      }
+      nextDescriptors = replaceDescriptorCurrentValue(nextDescriptors, id, value);
     }
-    const next = change
-      ? (change.modelOptions ?? [])
-      : applyProviderOptionSelection(descriptors, { id, value });
-    if (next) {
-      const mode = props.selectedModel?.options?.find((entry) => entry.id === "persistenceMode");
-      props.onUpdateOptionSelections(mode ? [...next, mode] : next);
-    }
+    if (prompt !== props.prompt) props.onPromptChange(prompt);
+    const next = buildProviderOptionSelectionsFromDescriptors(nextDescriptors) ?? [];
+    const mode = props.selectedModel?.options?.find((entry) => entry.id === "persistenceMode");
+    props.onUpdateOptionSelections(
+      options?.leavePersistence && props.persistence?.enabled
+        ? [...next, { id: "persistenceMode", value: false }]
+        : mode
+          ? [...next, mode]
+          : next,
+    );
   };
+  const applyOptionChange = (id: string, value: string | boolean) =>
+    applyOptionChanges([{ id, value }]);
 
   const toggleProvider = (providerKey: string) => {
     setProviderExpansionOverrides((current) => {
@@ -411,6 +443,7 @@ export function ThreadSettingsSessionProvider(
     searchQuery,
     showLegacy: showLegacyToggle,
     applyOptionChange,
+    applyOptionChanges,
     isApplied,
     selectModel,
     inheritedModelChoice: props.inheritedModelChoice,

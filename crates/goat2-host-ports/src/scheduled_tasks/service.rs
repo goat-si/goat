@@ -299,6 +299,16 @@ impl ScheduledTaskService {
 
     /// Partially update an existing scheduled task, preserving omitted fields.
     pub fn update_task(&self, req: UpdateTaskRequest) -> Result<TaskView, ScheduleError> {
+        self.update_task_checked(req, |_, _| Ok(()))
+    }
+
+    /// Partially update an existing scheduled task under the store lock, running `check` against
+    /// the locked existing record before validating and storing the merged record.
+    pub fn update_task_checked(
+        &self,
+        mut req: UpdateTaskRequest,
+        check: impl FnOnce(&TaskRecord, &mut UpdateTaskRequest) -> Result<(), ScheduleError>,
+    ) -> Result<TaskView, ScheduleError> {
         let now_ms = self.now_ms();
         let updated = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
@@ -306,6 +316,7 @@ impl ScheduledTaskService {
                 ScheduleError::NotFound(format!("scheduled task '{}' not found", req.id))
             })?;
 
+            check(&existing, &mut req)?;
             let updated = updated_task_record(existing, req, now_ms)?;
             store.update_task(&updated)?;
             updated

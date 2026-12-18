@@ -133,6 +133,40 @@ fn signature_shows_all_keys_for_normal_schemas_and_preserves_oversized_keys() {
     assert!(sig.contains(":workspaceStrategy?"), "{sig}");
     assert!(sig.contains(":reportDelivery?"), "{sig}");
 
+    let ws_schema = &launch["inputSchema"]["properties"]["workspaceStrategy"];
+    let variants = ws_schema["oneOf"]
+        .as_array()
+        .expect("thread.launch workspaceStrategy must expose explicit oneOf variants");
+    let variant_types: Vec<&str> = variants
+        .iter()
+        .filter_map(|v| v["properties"]["type"]["const"].as_str())
+        .collect();
+    assert_eq!(variant_types, ["root", "worktree", "existing_worktree"]);
+    let worktree_variant = variants
+        .iter()
+        .find(|v| v["properties"]["type"]["const"] == "worktree")
+        .unwrap();
+    assert!(
+        worktree_variant["properties"]["baseRef"].is_object(),
+        "worktree variant must list baseRef property"
+    );
+    let wt_required: Vec<&str> = worktree_variant["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        wt_required,
+        ["type"],
+        "baseRef must be optional on worktree strategy"
+    );
+    let shapes = goat2_host_mcp_catalog::shapes::argument_shapes(launch)
+        .expect("thread.launch argument shapes");
+    let ws_shape = shapes["workspaceStrategy"].as_str().unwrap_or_default();
+    assert!(ws_shape.contains("baseRef?"), "{ws_shape}");
+    assert!(ws_shape.contains("worktreePath"), "{ws_shape}");
+
     let mut oversized = launch.clone();
     oversized["inputSchema"]["properties"]["é".repeat(800)] = json!({"type": "string"});
     assert!(

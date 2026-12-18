@@ -159,11 +159,27 @@ function lineageStatusLabel(status: string, t: Translate): string {
   return t(key);
 }
 
-function lineageStatusDotClass(status: string): string {
-  if (status === "running" || status === "queued" || status === "waiting") return "bg-info";
+/**
+ * The corner dot on a lineage row (PHIL-02, PHIL-03, INV-08): needs-you keeps its signal, running and queued work
+ * is neutral ink, a failure is danger, and a finished or idle row is clean (no dot).
+ */
+function lineageStatusDotClass(status: string): string | null {
+  if (status === "waiting") return "bg-info";
+  if (status === "running" || status === "queued") return "bg-(--fg-muted)";
   if (status === "failed") return "bg-destructive";
-  if (status === "completed") return "bg-success";
-  return "bg-muted-foreground/45";
+  return null;
+}
+
+function LineageStatusDot({ status }: { readonly status: string }) {
+  const dotClass = lineageStatusDotClass(status);
+  if (dotClass === null) return null;
+  return (
+    <span
+      aria-hidden="true"
+      data-lineage-status-dot={status}
+      className={cn("absolute -right-1 -bottom-1 size-2 rounded-full border-2 border-card", dotClass)}
+    />
+  );
 }
 
 function StatusBadgedIcon({
@@ -174,22 +190,14 @@ function StatusBadgedIcon({
   readonly status: string | null;
 }) {
   const t = useWebT();
+  const hasDot = status !== null && lineageStatusDotClass(status) !== null;
   const badge = (
     <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
       <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-      {status !== null ? (
-        <span
-          aria-hidden="true"
-          data-lineage-status-dot={status}
-          className={cn(
-            "absolute -right-1 -bottom-1 size-2 rounded-full border-2 border-card",
-            lineageStatusDotClass(status),
-          )}
-        />
-      ) : null}
+      {status !== null ? <LineageStatusDot status={status} /> : null}
     </span>
   );
-  if (status === null) return badge;
+  if (status === null || !hasDot) return badge;
   // The status dot names itself on hover (owner 2026-12-04: every colored mark says what it is).
   return (
     <Tooltip>
@@ -298,7 +306,7 @@ function LaunchedThreadGroup({
             </span>
           ) : null}
           {runningCount > 0 ? (
-            <span className="min-w-0 truncate text-xs tabular-nums text-info">
+            <span className="min-w-0 truncate text-xs tabular-nums text-muted-foreground">
               {t("agents.chip.running", { count: runningCount })}
             </span>
           ) : null}
@@ -509,11 +517,7 @@ function ActiveAgentRow({
       >
         <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
           <V1AgentProviderIcon provider={provider} driver={driver} />
-          <span
-            aria-hidden="true"
-            data-lineage-status-dot={dotStatus}
-            className="absolute -right-1 -bottom-1 size-2 rounded-full border-2 border-card bg-info"
-          />
+          <LineageStatusDot status={dotStatus} />
         </span>
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="min-w-0 truncate text-left text-sm font-medium leading-4 text-foreground/85">
@@ -566,14 +570,7 @@ function PreviousAgentRow({
       >
         <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
           <V1AgentProviderIcon provider={provider} driver={driver} />
-          <span
-            aria-hidden="true"
-            data-lineage-status-dot={dotStatus}
-            className={cn(
-              "absolute -right-1 -bottom-1 size-2 rounded-full border-2 border-card",
-              lineageStatusDotClass(dotStatus),
-            )}
-          />
+          <LineageStatusDot status={dotStatus} />
         </span>
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="min-w-0 truncate text-left text-sm font-medium leading-4 text-foreground/85">

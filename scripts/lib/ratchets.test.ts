@@ -39,7 +39,7 @@ test('mobile-file-lines-over-1000 counts production apps/mobile/src files over 1
   for (const file of [
     'apps/mobile/src/foo.test.ts', 'apps/mobile/src/foo.spec.tsx', 'apps/mobile/src/__tests__/foo.ts',
     'apps/mobile/src/generated/foo.ts', 'apps/mobile/src/foo.gen.ts', 'apps/mobile/src/foo.d.ts',
-    'apps/mobile/modules/goat-pen/index.ts', 'apps/web/src/foo.ts', 'apps/mobile/src/foo.json',
+    'apps/mobile/modules/goat-pen-rs/index.ts', 'apps/web/src/foo.ts', 'apps/mobile/src/foo.json',
   ]) {
     assert.deepEqual(check(file, 1001), [], file);
   }

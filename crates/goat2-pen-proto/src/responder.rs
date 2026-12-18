@@ -31,7 +31,10 @@
 //! `proto-responder.json` pins every listed case. The phone facade exposes no raw line, so P1-A cannot decode the payload
 //! as Go does: lane P2-D must not admit sessions through this responder until X-1 and its `SessionPayload` change give it
 //! the raw, Go-decoded payload.
+//! [`line::payload_line`] gives a node message 1's line again (P2-2b), so it can read a line as Go does where the
+//! parsed payload cannot prove it.
 
+pub mod line;
 pub mod route;
 
 use std::time::{Duration, Instant};

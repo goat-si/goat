@@ -1,4 +1,4 @@
-//! Phone-side service cores ported from the Go mobile library (`pen/mobile/`): sleep ingress v2
+//! Phone-side service cores ported from the Go mobile library (deleted in mobile Pen L3-B; Go oracle `pen/internal/phoneoracle`): sleep ingress v2
 //! ([sleep]) and the offline trust outbox v3 ([outbox]).
 //!
 //! [sleep] and [outbox] are pure logic: no I/O and no wall clock. Callers pass the time (`now_ms`, Unix milliseconds) and,

@@ -47,6 +47,7 @@
     "tailscaleProxyRouting": false,
     "cliProxyEnabled": false,
     "providerOrder": [],
+    "modelFavorites": [{ "provider": "codex", "model": "gpt-6-luna" }],
     "remoteLiveAccess": {
       "devices": "control",
       "desktop": "control",

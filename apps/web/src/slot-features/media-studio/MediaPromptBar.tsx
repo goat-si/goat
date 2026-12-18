@@ -6,6 +6,7 @@ import { mediaAspect, mediaModelKey, mediaModelRouteKind } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { modShortcutLabel } from "../../ui-state/shortcuts.ts";
 import { ChevronDownIcon, KeyIcon, RatioGlyph, SparkleIcon } from "../../media-gen/icons.tsx";
+import { HintButton } from "../../media-gen/HintButton.tsx";
 import {
   ChoiceChips,
   COUNT_OPTIONS,
@@ -27,6 +28,27 @@ const ISSUE_KEYS = {
   no_model: "mediaGen.issue.noModel",
   too_many_references: "mediaGen.issue.tooManyReferences",
 } as const;
+
+/**
+ * An option chip the model offers no choices for. It keeps its slot in the chip row, dimmed, showing Auto; it stays
+ * focusable (aria-disabled) so its hint can say the model sets the value.
+ */
+function UnavailableChip({ chip, label }: { readonly chip: "ratio" | "quality" | "length"; readonly label: string }) {
+  const t = useWebT();
+  return (
+    <HintButton
+      type="button"
+      className="ms-chip"
+      aria-disabled="true"
+      aria-label={`${label}: ${t("mediaGen.studio.auto")}`}
+      hint={t("mediaGen.studio.setByModel")}
+      data-media-chip={chip}
+      data-media-chip-unavailable=""
+    >
+      {t("mediaGen.studio.auto")}
+    </HintButton>
+  );
+}
 
 export function MediaPromptBar({
   studio,
@@ -180,6 +202,7 @@ export function MediaPromptBar({
                     <span className="ms-chip-meta">{t(routeShortLabelKey(mediaModelRouteKind(model)))}</span>
                   </button>
                 ) : null}
+                {/* Ratio, quality and count or length keep their slots for every model, so the row never reflows. */}
                 {studio.ratios.length > 0 ? (
                   <button
                     type="button"
@@ -192,18 +215,24 @@ export function MediaPromptBar({
                     <RatioGlyph ratio={mediaAspect(ratio ?? "1:1")} className="size-3.5" />
                     {ratio ?? t("mediaGen.studio.auto")}
                   </button>
-                ) : null}
+                ) : (
+                  <UnavailableChip chip="ratio" label={t("mediaGen.studio.ratio")} />
+                )}
                 {resolutions.length > 0 ? (
                   <button type="button" className="ms-chip" aria-expanded={menu === "quality"} onClick={() => toggle("quality")} data-media-chip="quality">
                     {draft.resolution ?? t("mediaGen.studio.auto")}
                   </button>
-                ) : null}
+                ) : (
+                  <UnavailableChip chip="quality" label={t("mediaGen.studio.quality")} />
+                )}
                 {isVideo ? (
                   durations.length > 0 ? (
                     <button type="button" className="ms-chip" aria-expanded={menu === "length"} onClick={() => toggle("length")} data-media-chip="length">
                       {duration}s
                     </button>
-                  ) : null
+                  ) : (
+                    <UnavailableChip chip="length" label={t("mediaGen.studio.length")} />
+                  )
                 ) : (
                   <button type="button" className="ms-chip" aria-expanded={menu === "count"} onClick={() => toggle("count")} data-media-chip="count">
                     ×{draft.count}

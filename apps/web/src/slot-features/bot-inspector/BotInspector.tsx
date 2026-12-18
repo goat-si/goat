@@ -4,7 +4,7 @@
 // while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../../i18n/groups/bot.ts";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { InspectorTab, TaskRowMenu } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
@@ -31,6 +31,7 @@ import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "../../bot-home/BotOverviewComputers.tsx";
 import { HostPoolPrimaryCard } from "./PoolPrimaryCard.tsx";
 import { ProactiveInspectorSection } from "./ProactiveInspectorSection.tsx";
+const LazyHostActiveWaitsPanel = lazy(() => import("./ActiveWaitsPanel.tsx"));
 import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { useBoardHandoffs } from "./boardHandoffs.ts";
@@ -425,6 +426,11 @@ export function BotInspector({
               ) : null}
               {!remoteMachine ? (
                 <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
+              ) : null}
+              {!remoteMachine ? (
+                <Suspense fallback={null}>
+                  <LazyHostActiveWaitsPanel botId={bot.botId} onOpenThread={onOpenTask} />
+                </Suspense>
               ) : null}
               {bot.role === "main" && !remoteMachine ? <ProactiveInspectorSection /> : null}
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>

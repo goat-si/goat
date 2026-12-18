@@ -260,6 +260,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const probeUnanswered = yield* Ref.make(false);
   // Cancellation consumes its signal; suspension must still gate later queued requests.
   const suspended = yield* Ref.make(false);
+  /** In the background (a "background" wakeup) until a foreground wakeup, connect or retry: no timer redials. */
+  const backgrounded = yield* Ref.make(false);
   const wakeRetryUntil = yield* Ref.make(0n);
   const state = yield* SubscriptionRef.make<SupervisorConnectionState>(
     !initialIntent.desired
@@ -480,6 +482,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
     if (next._tag === "DisconnectRequested") {
       yield* Ref.set(wakeRetryUntil, 0n);
+    }
+    if (next._tag === "ConnectRequested" || next._tag === "RetryRequested") {
+      yield* Ref.set(backgrounded, false);
+    }
+    if (next._tag === "Wakeup" && next.reason === "background") {
+      yield* Ref.set(backgrounded, true);
+      // Only the flag: a queued wakeup would end a retry wait and redial at once.
+      return;
+    }
+    if (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason) && next.reason !== "network-changed") {
+      yield* Ref.set(backgrounded, false);
     }
     if (next._tag === "Wakeup") {
       if (next.reason === "suspend") {
@@ -920,6 +933,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     requestBetterRouteCheck,
     isActiveSocket: Effect.gen(function* () {
       if (!(yield* Ref.get(intent)).desired) return false;
+      // A socket kept open in the background gets no health check, upgrade or route check until the app returns.
+      if (yield* Ref.get(backgrounded)) return false;
       return Option.isSome(yield* SubscriptionRef.get(session));
     }),
     adoptReplacement,
@@ -1297,10 +1312,23 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     return outcome;
   }, Effect.ensuring(clearLeaseUnlessHandingOver));
 
+  // In the background the delay never ends on its own (no timer is armed, and one already running that ends there
+  // does not redial): the foreground wakeup, a connect or a retry ends the wait.
+  const retryDelay = (delayMs: number) =>
+    Ref.get(backgrounded).pipe(
+      Effect.flatMap((inBackground) =>
+        inBackground
+          ? Effect.never
+          : Effect.sleep(delayMs).pipe(
+              Effect.andThen(Ref.get(backgrounded)),
+              Effect.flatMap((later) => (later ? Effect.never : Effect.succeed(undefined))),
+            ),
+      ),
+    );
   const waitForRetrySignal = Effect.fnUntraced(function* (delayMs: number) {
     // @effect-diagnostics-next-line raceFirstWithSleepToTimeout:off - the sleep is the retry delay, not a timeout around the signal loop
     return yield* Effect.raceFirst(
-      Effect.sleep(delayMs).pipe(Effect.as(undefined)),
+      retryDelay(delayMs),
       Effect.gen(function* () {
         for (;;) {
           const next = yield* Queue.take(signals);
@@ -1388,6 +1416,24 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         yield* discardReplacement;
         yield* clearLease;
         yield* setState(offlineState(currentIntent, generation, failureCount + 1, latestFailure));
+        handleSignal(yield* waitForSignal);
+        continue;
+      }
+      // A connection that failed waits in the background for the app to return, with no timer: a network change
+      // there redials no more than the backoff does. The foreground wakeup, a connect or a retry resumes it.
+      if ((yield* Ref.get(backgrounded)) && latestFailure !== null && !replacing && !retryRequested) {
+        yield* discardReplacement;
+        yield* setState({
+          desired: currentIntent.desired,
+          network: currentIntent.network,
+          phase: "backoff",
+          stage: null,
+          attempt: Math.max(1, failureCount),
+          generation,
+          lastFailure: latestFailure,
+          retryAt: null,
+          refusedRouteIds: NO_REFUSED_ROUTES,
+        });
         handleSignal(yield* waitForSignal);
         continue;
       }
@@ -1507,7 +1553,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         attempt: Math.max(1, failureCount),
         generation,
         lastFailure: latestFailure,
-        retryAt: (yield* Clock.currentTimeMillis) + delayMs,
+        retryAt: (yield* Ref.get(backgrounded)) ? null : (yield* Clock.currentTimeMillis) + delayMs,
         refusedRouteIds: NO_REFUSED_ROUTES,
       });
       handleSignal(yield* waitForRetrySignal(delayMs));

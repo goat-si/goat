@@ -1,6 +1,6 @@
 // The TypeScript contracts of the phone's Pen surfaces (options, results, events, the socket transport shape the Rust
-// adapter implements), as the Go-linked @goat/mobile-pen-native package declared them. Mobile Pen L3-A moved them here so
-// no production module names that package (L3-B deletes it); types only, nothing here runs.
+// adapter implements), as the Go-linked package declared them. Mobile Pen L3-A moved them here and L3-B deleted that
+// package; types only, nothing here runs.
 
 export type SocketPurpose = "machine" | "pairing";
 

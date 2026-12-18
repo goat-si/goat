@@ -43,5 +43,5 @@ pub(crate) use self::mesh::watch_line as watch_line_of;
 pub use self::mesh::{CommitError, Committed};
 pub use self::options::{ControlLimits, Options, VERSION};
 pub use self::reach::SavedInvites;
-pub use self::start::{ConfigError, check_config, preflight};
+pub use self::start::{ConfigError, channel_preflight, check_config, preflight};
 pub use bus::{Bus, Event, StopReason, StopSignal};

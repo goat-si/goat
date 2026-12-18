@@ -66,7 +66,7 @@ generation and maps the five lifecycle calls below onto `pause_writes`, `quiesce
 (`apps/mobile/modules/goat-native-controls/ios/NativeSuspension.swift`) runs them on its own serial queue, fed by
 `GoatBackgroundGraceSubscriber` and `GoatBackgroundQuiesceModule`, and holds a background task from
 didEnterBackground until every participant has no open connection. On Android its twin
-(`apps/mobile/modules/goat-pen/android/.../NativeSuspension.kt`) follows `ProcessLifecycleOwner` (ON_PAUSE, ON_STOP,
+(`apps/mobile/modules/goat-native-controls/android/.../NativeSuspension.kt`) follows `ProcessLifecycleOwner` (ON_PAUSE, ON_STOP,
 ON_START, ON_RESUME). The table is the contract the facade implements:
 
 | iOS event | today's hook | call |

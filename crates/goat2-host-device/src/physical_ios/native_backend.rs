@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 
 use super::native_backend_map::{
     CachedViewport, classify_descriptor, descriptor_to_info, edge_swipe_request,
-    elements_from_detail, lock_known_unlocked, map_live_effect, map_phone_error, map_receipt_error,
-    orientation_from_detail, to_live_input_event,
+    elements_from_detail, lock_known_unlocked, map_live_effect, map_observe_receipt_error,
+    map_phone_error, map_receipt_error, orientation_from_detail, to_live_input_event,
 };
 use super::native_daemon::{DaemonConfig, DaemonWsEndpoint, NativeDaemon};
 use super::native_input::DaemonInputChannels;
@@ -456,11 +456,19 @@ impl NativeRustIosBackend {
         Arc::strong_count(&self.fences) - 1
     }
 
-    /// Curtain epoch to compare after a capture, or `None` when pixels must not be taken now
-    /// (curtain active or shutting down).
-    pub(super) fn pixel_epoch(&self, dev_id: &str) -> Option<u64> {
+    /// Curtain epoch to compare after a capture, or why pixels must not be taken now: the backend
+    /// is shutting down (`sidecar_unavailable`) or a privacy curtain is up
+    /// (`privacy_curtain_active`, retryable). Never `control_disabled`: control is a separate
+    /// setting the person owns.
+    pub(super) fn pixel_epoch(&self, dev_id: &str) -> Result<u64, PhysicalIosError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(PhysicalIosError::SidecarUnavailable("shutting down".into()));
+        }
         let snap = self.adapter.privacy_curtain().snapshot(dev_id);
-        (!self.shutting_down.load(Ordering::Acquire) && !snap.active).then_some(snap.epoch)
+        if snap.active {
+            return Err(PhysicalIosError::PrivacyCurtainActive);
+        }
+        Ok(snap.epoch)
     }
 
     /// `true` when no curtain transition (raise, clear, or both) and no shutdown happened since
@@ -470,6 +478,14 @@ impl NativeRustIosBackend {
     pub(super) fn pixels_still_allowed(&self, dev_id: &str, epoch: u64) -> bool {
         let snap = self.adapter.privacy_curtain().snapshot(dev_id);
         !self.shutting_down.load(Ordering::Acquire) && !snap.active && snap.epoch == epoch
+    }
+
+    /// Why pixels captured since [`Self::pixel_epoch`] returned `epoch` may not be released:
+    /// shutdown or a curtain still up, else a curtain transition during the capture (retryable).
+    fn withheld_pixels_error(&self, dev_id: &str) -> PhysicalIosError {
+        self.pixel_epoch(dev_id)
+            .err()
+            .unwrap_or(PhysicalIosError::PrivacyCurtainActive)
     }
 
     /// Operator HID commands use the daemon lease directly. They never run an agent's
@@ -628,14 +644,12 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
-        let Some(epoch) = self.pixel_epoch(&dev_id) else {
-            return Err(PhysicalIosError::ControlDisabled);
-        };
+        let epoch = self.pixel_epoch(&dev_id)?;
         if self.uds {
             let png = self.daemon_capture_png(&dev_id).await?;
             // The curtain may have moved while the capture was in flight: never release it then.
             if !self.pixels_still_allowed(&dev_id, epoch) {
-                return Err(PhysicalIosError::ControlDisabled);
+                return Err(self.withheld_pixels_error(&dev_id));
             }
             return Ok(png);
         }
@@ -657,7 +671,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 .ok_or_else(|| PhysicalIosError::UpstreamError("screenshot unavailable".into()))?;
             // The curtain may have moved while the capture was in flight: never release it then.
             if !self.pixels_still_allowed(&dev_id, epoch) {
-                return Err(PhysicalIosError::ControlDisabled);
+                return Err(self.withheld_pixels_error(&dev_id));
             }
             return Ok(png);
         }
@@ -677,7 +691,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
-        map_receipt_error(&receipt)?;
+        map_observe_receipt_error(&receipt)?;
         let (prev_obs, observation_id) = {
             let mut st = self.lock_state();
             let prev = st

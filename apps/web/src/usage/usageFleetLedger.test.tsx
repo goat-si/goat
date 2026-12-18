@@ -214,6 +214,19 @@ describe("Tokens & cost for All machines", () => {
     expect(rows[2]?.dataset.status).toBe("unsupported");
     expect(rows[2]?.textContent).toContain("Older GOAT");
     expect(host.querySelector("[data-usage-fleet-machines]")?.textContent).toContain("2 more machines were not read");
+    // By machine is the last section, so a long fleet never pushes Daily tokens below the fold: the chart follows the
+    // overview directly, and totals, By model and Top sessions all come before the machines.
+    const view = host.querySelector('[data-usage-tab-panel="tokens"] > div:last-child');
+    const sections = [...(view?.children ?? [])].filter((child) => child.tagName === "SECTION");
+    expect(sections.map((section) => section.getAttribute("aria-label") ?? "")).toEqual([
+      "Usage overview",
+      "Daily usage chart",
+      "Token and cost totals",
+      "Usage by model",
+      "Top sessions",
+      "Token and cost use by machine",
+    ]);
+    expect(sections.at(-1)?.hasAttribute("data-usage-fleet-machines")).toBe(true);
     act(() => rows[1]?.querySelector("button")?.click());
     expect(opened).toEqual(["studio"]);
   });
@@ -221,8 +234,27 @@ describe("Tokens & cost for All machines", () => {
   it("keeps this host's ledger while other machines are read, and says so", () => {
     const host = mount(ledger(1_000_000), scope({ scopedLedger: scoped({ status: "loading" }) }));
     expect(host.textContent).toContain("2M");
-    expect(host.querySelector('[data-usage-fleet-ledger-status="loading"]')?.textContent).toContain("Reading other machines");
+    const status = host.querySelector('[data-usage-fleet-ledger-status="loading"]');
+    expect(status?.textContent).toContain("Reading other machines");
+    // The status qualifies the numbers below it, so it stays above them while the machine list moves to the bottom.
+    const overview = host.querySelector('section[aria-label="Usage overview"]');
+    expect(overview).not.toBeNull();
+    expect(status!.compareDocumentPosition(overview!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(host.querySelector("[data-usage-fleet-machines]")).toBeNull();
   });
+
+  it.each(["loading", "unsupported", "failed"] as const)(
+    "says the fleet is %s even when this host's ledger is empty, so an empty page never reads as fleet-wide",
+    (status) => {
+      const host = mount(ledger(0), scope({ scopedLedger: scoped({ status }) }));
+      const note = host.querySelector(`[data-usage-fleet-ledger-status="${status}"]`);
+      expect(note).not.toBeNull();
+      expect(note?.textContent?.trim().length).toBeGreaterThan(0);
+      expect(host.textContent).toContain("No CLI");
+      expect(host.querySelector('section[aria-label="Usage overview"]')).toBeNull();
+      expect(host.querySelector("[data-usage-fleet-machines]")).toBeNull();
+    },
+  );
 });
 
 describe("Tokens & cost charts", () => {

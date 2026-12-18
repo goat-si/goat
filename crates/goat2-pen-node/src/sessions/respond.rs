@@ -13,6 +13,16 @@
 //! payload written back the way the phone writes it ([`canonical`]); a non-canonical payload is never admitted (4400,
 //! where Go closes the cases it cannot decode).
 //!
+//! A payload carrying a `tempWebGrant` cannot be proved by its length (X-2 decision 8), so its line is read again as Go
+//! reads it ([`go_reading`]): message 1's plaintext line (`responder::line::payload_line`) decoded with Go's rules
+//! (`strictjson`: names matched exactly, else case-insensitively, the last member wins, `null` keeps a plain member and
+//! clears the grant or the assertion, a repeated grant object decodes into the one before it, and a type error in any
+//! occurrence fails the line even when a later one clears or replaces it). When Go's payload is the
+//! parsed one, admission goes on as for a canonical payload and the desk decides (P2-H). When Go refuses the line
+//! (`decodeLine` fails or `V` is not 1), or reads values the parsed payload does not hold (a case-variant member), the
+//! link closes 4400 before admission, where Go's `decodeLine` closes; in the second case Go would go on to admission
+//! with its own values, which this node cannot follow because its session carries the parsed payload (P1-A-D3).
+//!
 //! Owner: lane P2-D (sessions). Ports `pen/internal/session/session.go:449-603`.
 
 use std::sync::Arc;
@@ -20,11 +30,15 @@ use std::sync::Arc;
 use goat2_pen_net::conn::{BoxConn, LinkError};
 use goat2_pen_net::limits::MAX_QUEUED;
 use goat2_pen_proto::identity::PenIdentity;
+use goat2_pen_proto::login::{Assertion, TempWebGrantV1};
 use goat2_pen_proto::noise::{MLKEM768_CT_LEN, SessionPayload, encode_payload_line};
+use goat2_pen_proto::responder::line::payload_line;
 use goat2_pen_proto::responder::{
     Admit, Close, CloseReason, Confirm, HANDSHAKE_TIMEOUT, Message1, ResponderPolicy,
     read_message1, timeout_close,
 };
+use goat2_pen_proto::strictjson::{self, Fields, Value};
+use goat2_pen_proto::wire::close_code;
 use tokio::time::{Instant, timeout_at};
 
 use super::secure::{Cut, Secure};
@@ -60,12 +74,196 @@ impl Ended {
 ///
 /// A payload carrying a `tempWebGrant` is never canonical: the grant's reader gives a missing member its zero value,
 /// which is written back and can make up for the bytes of a dropped member, so the length no longer proves the
-/// payload. Before X-2 every grant was dropped and so refused alike; client admission with grants (P2-H) needs the raw
-/// line instead. An `assertion` is written back from exactly what it read (`body` and `sig` are required), so it
-/// keeps the proof.
+/// payload; [`respond`] reads such a line as Go does instead ([`go_reading`]). An `assertion` is written back from
+/// exactly what it read (`body` and `sig` are required), so it keeps the proof.
 pub fn canonical(payload: &SessionPayload, line_len: usize) -> bool {
     payload.temp_web_grant.is_none()
         && encode_payload_line(payload).is_ok_and(|line| line.len() == line_len)
+}
+
+/// How Go reads message 1's line, next to the payload this node parsed from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoReading {
+    /// Go's payload holds the parsed values: admission decides on them.
+    Same,
+    /// Go's `decodeLine` fails or `V` is not 1 (`session.go:503-505`): 4400 before admission.
+    Refused,
+    /// Go reads other values (a case-variant member) and would admit on them: refused 4400 here (P1-A-D3).
+    Differs,
+}
+
+/// `session.Payload`'s members (`session.go:53-74`).
+const PAYLOAD_FIELDS: &[&str] = &[
+    "v",
+    "stream",
+    "port",
+    "invite",
+    "name",
+    "refusal",
+    "assertion",
+    "tempWebGrant",
+    "pq",
+    "rekey",
+];
+
+/// `login.TempWebGrantV1`'s members (`qr_transcript.go:143-163`).
+const GRANT_FIELDS: &[&str] = &[
+    "v",
+    "grantId",
+    "accountId",
+    "meshId",
+    "targetNodeId",
+    "sessionId",
+    "nonce",
+    "origin",
+    "webSignPub",
+    "webNoisePub",
+    "scope",
+    "issuedAtMs",
+    "expiresAtMs",
+    "idleTimeoutMs",
+    "approverPhoneId",
+    "approverSignPub",
+    "browserLabel",
+    "ipRegion",
+    "sig",
+];
+
+/// The members of `session.Payload` that Go's `respond` and admission use, as Go decoded them. `Rekey` is decoded (a
+/// value of the wrong type fails the line) but not kept: the responder takes the interval from the line itself
+/// (`rekeyOf`, exact name, as `read_message1` does).
+struct GoPayload {
+    stream: String,
+    port: i64,
+    invite: String,
+    name: String,
+    refusal: i64,
+    pq: String,
+    assertion: Option<Assertion>,
+    grant: Option<TempWebGrantV1>,
+}
+
+fn bad(e: impl std::fmt::Display) -> strictjson::Error {
+    strictjson::Error(e.to_string())
+}
+
+/// Go's `decodeLine` into `session.Payload` and its `V != 1` check (`session.go:89-97`, `503`).
+fn go_payload(line: &[u8]) -> Result<GoPayload, strictjson::Error> {
+    let body = line
+        .strip_suffix(b"\n")
+        .filter(|b| !b.contains(&b'\n'))
+        .ok_or_else(|| bad("payload is not one JSON line"))?;
+    let root = strictjson::parse(body)?;
+    let f = Fields::of(&root, PAYLOAD_FIELDS)?;
+    if f.i64("v")? != 1 {
+        return Err(bad("v is not 1"));
+    }
+    f.i64("rekey")?;
+    // A pointer member: `null` clears it; an assertion is read by its own `UnmarshalJSON` (strict, `login.go:288-304`),
+    // which X-2 ported as `Assertion`'s reader; a repeated grant decodes into the grant before it. `encoding/json`
+    // remembers the first type error of a grant member and goes on (`decodeState.saveError`), so `decodeLine` fails
+    // (`session.go:89-97`) even when a later `null` clears that grant: each grant object is checked on its own first.
+    let mut assertion = None;
+    for a in f.each("assertion") {
+        assertion = match a {
+            Value::Null => None,
+            v => Some(serde_json::from_slice::<Assertion>(&strictjson::encode(v)).map_err(bad)?),
+        };
+    }
+    let mut grant: Option<Vec<(String, Value)>> = None;
+    for g in f.each("tempWebGrant") {
+        match g {
+            Value::Null => grant = None,
+            Value::Object(m) => {
+                go_grant(g)?;
+                grant.get_or_insert_with(Vec::new).extend(m.iter().cloned());
+            }
+            _ => return Err(bad("cannot unmarshal into the grant")),
+        }
+    }
+    let grant = grant.map(|m| go_grant(&Value::Object(m))).transpose()?;
+    Ok(GoPayload {
+        stream: f.string("stream")?,
+        port: f.i64("port")?,
+        invite: f.string("invite")?,
+        name: f.string("name")?,
+        refusal: f.i64("refusal")?,
+        pq: f.string("pq")?,
+        assertion,
+        grant,
+    })
+}
+
+/// Go's plain `encoding/json` into `login.TempWebGrantV1`.
+fn go_grant(v: &Value) -> Result<TempWebGrantV1, strictjson::Error> {
+    let f = Fields::of(v, GRANT_FIELDS)?;
+    Ok(TempWebGrantV1 {
+        v: f.i64("v")?,
+        grant_id: f.string("grantId")?,
+        account_id: f.string("accountId")?,
+        mesh_id: f.string("meshId")?,
+        target_node_id: f.string("targetNodeId")?,
+        session_id: f.string("sessionId")?,
+        nonce: f.string("nonce")?,
+        origin: f.string("origin")?,
+        web_sign_pub: f.string("webSignPub")?,
+        web_noise_pub: f.string("webNoisePub")?,
+        scope: f.string("scope")?,
+        issued_at_ms: f.u64("issuedAtMs")?,
+        expires_at_ms: f.u64("expiresAtMs")?,
+        idle_timeout_ms: f.u64("idleTimeoutMs")?,
+        approver_phone_id: f.string("approverPhoneId")?,
+        approver_sign_pub: f.string("approverSignPub")?,
+        browser_label: f.string("browserLabel")?,
+        ip_region: f.string("ipRegion")?,
+        sig: f.string("sig")?,
+    })
+}
+
+/// How Go reads `line`, message 1's plaintext payload line, against `parsed`, this node's decoding of it. An absent
+/// optional member is Go's zero value.
+pub(crate) fn go_reading(line: &[u8], parsed: &SessionPayload) -> GoReading {
+    let Ok(go) = go_payload(line) else {
+        return GoReading::Refused;
+    };
+    let same = go.stream == parsed.stream
+        && go.port == parsed.port.map_or(0, i64::from)
+        && go.invite == parsed.invite.as_deref().unwrap_or_default()
+        && go.name == parsed.name.as_deref().unwrap_or_default()
+        && go.refusal == parsed.refusal.map_or(0, i64::from)
+        && go.pq == parsed.pq.as_deref().unwrap_or_default()
+        && go.assertion == parsed.assertion
+        && go.grant == parsed.temp_web_grant;
+    if same {
+        GoReading::Same
+    } else {
+        GoReading::Differs
+    }
+}
+
+/// Whether message 1 (`msg1`, its `payload` parsed) may reach admission: by its length ([`canonical`]), or, for a
+/// payload with a grant, when Go reads its line alike ([`go_reading`]); `Err` is the 4400 close before admission.
+fn admissible(
+    policy: &ResponderPolicy,
+    id: &PenIdentity,
+    msg1: &[u8],
+    payload: &SessionPayload,
+) -> Result<bool, Close> {
+    if payload.temp_web_grant.is_none() {
+        return Ok(msg1
+            .len()
+            .checked_sub(MESSAGE1_OVERHEAD)
+            .is_some_and(|n| canonical(payload, n)));
+    }
+    let line = payload_line(policy, id, msg1)?;
+    match go_reading(&line, payload) {
+        GoReading::Same => Ok(true),
+        GoReading::Refused | GoReading::Differs => Err(Close {
+            code: close_code::CRYPTO,
+            reason: CloseReason::Crypto,
+            message2: None,
+        }),
+    }
 }
 
 async fn fail(conn: &BoxConn, cut: &Cut, c: Close) -> Ended {
@@ -101,7 +299,8 @@ async fn next(conn: &BoxConn, cut: &Cut, deadline: Instant) -> Result<Vec<u8>, E
 }
 
 /// Runs the responder side on `cut`'s link; `admit` decides after message 1 (Go's `AdmitFunc`) and learns whether its
-/// payload is [`canonical`].
+/// payload is [`canonical`]. A payload with a grant reaches `admit` only when Go reads its line alike, and then as
+/// canonical.
 pub(crate) async fn respond(
     cut: &Arc<Cut>,
     conn: &BoxConn,
@@ -115,10 +314,10 @@ pub(crate) async fn respond(
         Ok(m) => m,
         Err(c) => return Err(fail(conn, cut, c).await),
     };
-    let exact = raw
-        .len()
-        .checked_sub(MESSAGE1_OVERHEAD)
-        .is_some_and(|n| canonical(m1.payload(), n));
+    let exact = match admissible(policy, id, &raw, m1.payload()) {
+        Ok(exact) => exact,
+        Err(c) => return Err(fail(conn, cut, c).await),
+    };
     let decision = admit(&m1, exact);
     let answer = match m1.answer(id, decision) {
         Ok(a) => a,
@@ -204,7 +403,166 @@ mod tests {
         let parsed: SessionPayload = serde_json::from_str(&sparse).unwrap();
         assert_eq!(parsed, full);
         assert!(!canonical(&parsed, sparse.len() + 1));
-        // Any grant fails closed until admission can compare the raw line (P2-H, devlog X-2 decision 8).
+        // The length never proves a grant; the line read as Go reads it does: Go refuses `V` 2, takes the full line.
         assert!(!canonical(&full, written.len()));
+        assert_eq!(
+            go_reading(format!("{sparse}\n").as_bytes(), &parsed),
+            GoReading::Refused
+        );
+        assert_eq!(go_reading(&written.into_bytes(), &full), GoReading::Same);
+    }
+
+    /// A grant payload of the X-2 shape: `{"v":1,"stream":"service","name":"goat2","tempWebGrant":<g><tail>}`.
+    fn grant_line(g: &str, tail: &str) -> String {
+        format!(r#"{{"v":1,"stream":"service","name":"goat2","tempWebGrant":{g}{tail}}}"#) + "\n"
+    }
+
+    const GRANT: &str = r#"{"v":1,"grantId":"g1","accountId":"acc1","meshId":"m1","targetNodeId":"n1","sessionId":"s1","nonce":"nn","origin":"https://web.example","webSignPub":"A","webNoisePub":"B","scope":"read","issuedAtMs":1,"expiresAtMs":2,"idleTimeoutMs":3,"approverPhoneId":"p1","approverSignPub":"C","sig":"S"}"#;
+
+    /// Each line with Go's verdict, from Go's own `decodeLine` and `rekeyOf` (`tests/p2h3_grants.rs` runs Go on the same
+    /// shapes live): duplicates and case variants Go takes, `ſ` folding to `s`, `null` clearing the grant, the
+    /// repeated grant object merged, and the two lines Go refuses. `None`: this node's decoder refuses the line before
+    /// admission (a repeated member, P1-A-D3), where Go reads the last one.
+    #[test]
+    fn grant_lines_are_read_as_go_reads_them() {
+        let open = &GRANT[..GRANT.len() - 1];
+        let cases = [
+            ("plain", grant_line(GRANT, ""), Some(GoReading::Same)),
+            (
+                "repeated member, the signed value last",
+                grant_line(
+                    &GRANT.replacen(r#"{"v":1,"#, r#"{"idleTimeoutMs":9,"v":1,"#, 1),
+                    "",
+                ),
+                Some(GoReading::Same),
+            ),
+            (
+                "repeated member, another value last (both read 9)",
+                grant_line(&format!(r#"{open},"idleTimeoutMs":9}}"#), ""),
+                Some(GoReading::Same),
+            ),
+            (
+                "sparse grant and V 2",
+                grant_line(&GRANT.replacen(r#"{"v":1,"#, "{", 1), r#","V":2"#),
+                Some(GoReading::Refused),
+            ),
+            (
+                "case variant with another value",
+                grant_line(&format!(r#"{open},"GrantId":"zz"}}"#), ""),
+                Some(GoReading::Differs),
+            ),
+            (
+                "case variant with the same value",
+                grant_line(&format!(r#"{open},"GRANTID":"g1"}}"#), ""),
+                Some(GoReading::Same),
+            ),
+            (
+                "case variant of the wrong type",
+                grant_line(&format!(r#"{open},"Nonce":5}}"#), ""),
+                Some(GoReading::Refused),
+            ),
+            (
+                "case variant null grant",
+                grant_line(GRANT, r#","TempWebGrant":null"#),
+                Some(GoReading::Differs),
+            ),
+            (
+                "case variant stream",
+                grant_line(GRANT, r#","Stream":"tcp""#),
+                Some(GoReading::Differs),
+            ),
+            (
+                "case variant grant string",
+                grant_line(GRANT, r#","TEMPWEBGRANT":"x""#),
+                Some(GoReading::Refused),
+            ),
+            (
+                "case variant grant of the wrong type, a case variant null, then the grant",
+                grant_line(GRANT, "").replacen(
+                    r#""tempWebGrant":"#,
+                    r#""TempWebGrant":{"nonce":5},"TEMPWEBGRANT":null,"tempWebGrant":"#,
+                    1,
+                ),
+                Some(GoReading::Refused),
+            ),
+            (
+                "case variant grant of the right type, a case variant null, then the grant",
+                grant_line(GRANT, "").replacen(
+                    r#""tempWebGrant":"#,
+                    r#""TempWebGrant":{"nonce":"x"},"TEMPWEBGRANT":null,"tempWebGrant":"#,
+                    1,
+                ),
+                Some(GoReading::Same),
+            ),
+            (
+                "long s",
+                grant_line(&format!(r#"{open},"\u017fig":"T"}}"#), ""),
+                Some(GoReading::Differs),
+            ),
+            (
+                "repeated stream",
+                grant_line(GRANT, "").replacen(
+                    r#""stream":"service","#,
+                    r#""stream":"service","stream":"service","#,
+                    1,
+                ),
+                None,
+            ),
+            (
+                "repeated grant",
+                grant_line(GRANT, r#","tempWebGrant":{"nonce":"other"}"#),
+                None,
+            ),
+        ];
+        for (name, line, want) in cases {
+            let parsed = serde_json::from_str::<SessionPayload>(line.trim_end()).ok();
+            assert_eq!(
+                parsed.as_ref().map(|p| go_reading(line.as_bytes(), p)),
+                want,
+                "{name}: {line}"
+            );
+        }
+    }
+
+    /// X-2's Go vectors (`session-payload-credentials.json`, Go's `json.Unmarshal` into `session.Payload` and
+    /// `json.Marshal` of the result) as the oracle: every decode case this node parses with a grant is read `Same`
+    /// exactly when Go accepts it and Go's own output parses back to the same payload, `Refused` when Go refuses it, and
+    /// `Differs` otherwise.
+    #[test]
+    fn the_go_vectors_agree() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../goat2-pen-proto/tests/vectors/session-payload-credentials.json"
+        );
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut checked = 0;
+        for c in doc["cases"].as_array().unwrap() {
+            let Some(input) = c["input"].as_str() else {
+                continue;
+            };
+            let body = input.trim_end_matches('\n');
+            let Ok(parsed) = serde_json::from_str::<SessionPayload>(body) else {
+                continue;
+            };
+            if parsed.temp_web_grant.is_none() {
+                continue;
+            }
+            let want = match c["out"].as_str() {
+                None => GoReading::Refused,
+                Some(out) => match serde_json::from_str::<SessionPayload>(out.trim_end()) {
+                    Ok(go) if go == parsed => GoReading::Same,
+                    _ => GoReading::Differs,
+                },
+            };
+            assert_eq!(c["ok"].as_bool(), Some(want != GoReading::Refused), "{c}");
+            assert_eq!(
+                go_reading(format!("{body}\n").as_bytes(), &parsed),
+                want,
+                "{c}"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 19, "every grant case this node parses");
     }
 }

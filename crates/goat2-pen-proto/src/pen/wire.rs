@@ -712,7 +712,7 @@ pub fn allowed_relays(channel: ChannelTag, offered: &[String]) -> Vec<String> {
     out
 }
 
-/// Computes fallback relays from `channel`'s compiled allowlist (`pen/mobile/mobile.go:fallbackFor`).
+/// Computes fallback relays from `channel`'s compiled allowlist (ported from the deleted Go phone client's `fallbackFor`).
 /// Returns empty unless at least one `saved` relay is already on `channel`'s allowlist (so a
 /// relay-less machine stays on its direct addresses, and a node on custom relays is not searched on
 /// unrelated compiled relays).
@@ -758,9 +758,8 @@ mod compiled_relay_list_tests {
         );
     }
 
-    /// The phone reads this list from Rust while Go services (pairing, HTTP) still dial with it, and the two take
-    /// their channel from different places (the bundle id, the gomobile bind). That is safe only while both channels
-    /// list the same relays: a change that splits them must first make the phone's Go and Rust agree on the channel.
+    /// The phone takes its channel from its bundle id (a Dev build uses `Dev`). Both channels list the same relays
+    /// today; this pins that, so a change that splits them is a deliberate one.
     #[test]
     fn dev_and_release_list_the_same_relays() {
         assert_eq!(

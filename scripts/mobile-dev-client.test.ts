@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import {
   acquireLock,
   adoptFetchedEntry,
-  ANDROID_GENERATED_IGNORES,
   androidBuildCommand,
   assertCacheRoot,
   buildEnv,
@@ -34,15 +33,10 @@ import {
   metroCommand,
   metroStopDecision,
   ownerGone,
-  PEN_MARKER_SCHEMA,
   pairedHarnessCommand,
   parseArgs,
   parseBuildHost,
   parsePmPath,
-  penBindCommand,
-  penFrameworkState,
-  penMarker,
-  penSourceHash,
   pickAdbSerial,
   pickSimulator,
   planEnsure,
@@ -72,6 +66,7 @@ import {
   writeJsonAtomic,
 } from "./mobile-dev-client.ts";
 import { SIMULATOR_SIGNING_SETTINGS } from "./mobile-testflight.ts";
+import { goatPenRsLinkState } from "./lib/mobile-goat-pen-rs.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOME = "/Users/dev";
@@ -90,27 +85,6 @@ function write(root: string, rel: string, text: string | Buffer) {
   const file = path.join(root, rel);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
-}
-
-const git = (cwd: string, ...args: string[]) => cp.execFileSync("git", args, { cwd, stdio: "pipe" });
-
-/** A git repo with the Pen paths the bind compiles: Go, an embedded asset, tests, testdata, an ignored file. */
-function penRepo(): string {
-  const root = tempDir();
-  git(root, "init", "-q");
-  write(root, ".gitignore", "pen/bin/\n");
-  write(root, "pen/go.mod", "module pen\n");
-  write(root, "pen/main.go", "package main\n");
-  write(root, "pen/main_test.go", "package main\n");
-  write(root, "pen/internal/relays/relays.json", "[]\n");
-  write(root, "pen/internal/ident/testdata/key.pem", "fixture\n");
-  write(root, "pen/bin/pen", "binary\n");
-  write(root, "apps/mobile/modules/goat-pen/go/open.go", "package gopen\n");
-  write(root, "apps/mobile/modules/goat-pen/go/open_test.go", "package gopen\n");
-  write(root, "apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh", "#!/bin/sh\n");
-  write(root, "apps/mobile/src/App.tsx", "export const App = () => null;\n");
-  git(root, "add", "-A");
-  return root;
 }
 
 test("parseArgs reads the documented flags and refuses the rest", () => {
@@ -245,67 +219,35 @@ test("treeHash covers every byte, name and symlink of an app bundle", () => {
   assert.equal(treeHashOfFileDigest(digest), treeHash(path.join(root, "app.apk")));
 });
 
-test("the Pen source hash follows the bind's inputs: Go, embeds and new files, but not tests, testdata or ignored files", () => {
-  const root = penRepo();
-  const hash = () => penSourceHash(root).hash;
-  const base = penSourceHash(root);
-  assert.equal(base.files, 5);
-  assert.equal(hash(), base.hash);
-  for (const [rel, moves] of [
-    ["pen/main_test.go", false],
-    ["pen/internal/ident/testdata/key.pem", false],
-    ["pen/bin/pen", false],
-    ["apps/mobile/modules/goat-pen/go/open_test.go", false],
-    ["apps/mobile/src/App.tsx", false],
-    ["pen/main.go", true],
-    ["pen/internal/relays/relays.json", true],
-    ["apps/mobile/modules/goat-pen/go/open.go", true],
-    ["apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh", true],
-  ] as const) {
-    const before = hash();
-    fs.appendFileSync(path.join(root, rel), "// changed\n");
-    assert.equal(hash() !== before, moves, rel);
-  }
-  const before = hash();
-  write(root, "pen/internal/new.go", "package internal\n"); // untracked, not ignored
-  assert.notEqual(hash(), before);
-});
-
 test("the fingerprint moves with every native input and keeps the platform-specific parts apart", () => {
-  const base = { platform: "ios" as const, expoHash: "a".repeat(40), penSourceHash: "p".repeat(64), xcodeVersion: "Xcode 27.1 Build version 27A1" };
+  const base = { platform: "ios" as const, expoHash: "a".repeat(40), penRsSourceHash: "r".repeat(64), xcodeVersion: "Xcode 27.1 Build version 27A1" };
   const ios = composeFingerprint(base);
   assert.match(ios, /^[0-9a-f]{64}$/);
   assert.equal(composeFingerprint({ ...base }), ios);
   assert.notEqual(composeFingerprint({ ...base, expoHash: "b".repeat(40) }), ios);
   assert.notEqual(composeFingerprint({ ...base, xcodeVersion: "Xcode 27.2" }), ios);
-  // iOS: Expo already hashes the bound framework bytes; the Pen sources only decide whether to bind again.
-  assert.equal(composeFingerprint({ ...base, penSourceHash: "q".repeat(64) }), ios);
   const android = { ...base, platform: "android" as const };
   assert.notEqual(composeFingerprint(android), ios);
-  assert.notEqual(composeFingerprint({ ...android, penSourceHash: "q".repeat(64) }), composeFingerprint(android));
+  assert.notEqual(composeFingerprint({ ...android, expoHash: "b".repeat(40) }), composeFingerprint(android));
+  // The goat-pen-rs sources (the relay lists the Rust library embeds included) move both keys: Expo's hash leaves the
+  // built Rust artifacts out.
+  assert.notEqual(composeFingerprint({ ...base, penRsSourceHash: "s".repeat(64) }), ios);
+  assert.notEqual(composeFingerprint({ ...android, penRsSourceHash: "s".repeat(64) }), composeFingerprint(android));
   // Android: lidge builds and a Mac installs, so no local toolchain is part of the key.
   assert.equal(composeFingerprint({ ...android, xcodeVersion: null }), composeFingerprint(android));
-  assert.deepEqual(ANDROID_GENERATED_IGNORES, ["modules/goat-pen/android/libs/**/*", "modules/goat-pen/android/.gomobile-tmp/**/*"]);
 });
 
-test("the bound Pen framework counts only with this tool's marker for its bytes, the dev channel and the current sources", () => {
+test("the goat-pen-rs source hash the fingerprint takes moves with the relay lists the Rust library embeds", () => {
   const root = tempDir();
-  const vendor = "apps/mobile/modules/goat-pen/ios/Vendor";
-  assert.equal(penFrameworkState(root, "src1").status, "missing");
-  write(root, vendor + "/GoatPen.xcframework/Info.plist", "plist");
-  write(root, vendor + "/GoatPen.xcframework/ios-arm64/GoatPen.framework/GoatPen", Buffer.from([7, 7]));
-  write(root, vendor + "/GoatPen.channel", "release\n");
-  assert.equal(penFrameworkState(root, "src1").status, "wrong-channel");
-  write(root, vendor + "/GoatPen.channel", "dev\n");
-  const state = penFrameworkState(root, "src1");
-  assert.equal(state.status, "unknown"); // bound by hand: no marker
-  const marker = penMarker("src1", state.frameworkSha256 ?? "");
-  assert.equal(marker.schema, PEN_MARKER_SCHEMA);
-  writeJsonAtomic(path.join(root, vendor, "GoatPen.source.json"), marker);
-  assert.equal(penFrameworkState(root, "src1").status, "ok");
-  assert.equal(penFrameworkState(root, "src2").status, "stale");
-  write(root, vendor + "/GoatPen.xcframework/ios-arm64/GoatPen.framework/GoatPen", Buffer.from([7, 8]));
-  assert.equal(penFrameworkState(root, "src1").status, "unknown"); // bytes changed since the marker
+  write(root, "pen/internal/relays/dev.txt", "https://relay-a.example\n");
+  write(root, "pen/internal/relays/release.txt", "https://relay-a.example\n");
+  const before = goatPenRsLinkState.sourceFingerprint(root);
+  assert.equal(goatPenRsLinkState.sourceFingerprint(root), before);
+  fs.appendFileSync(path.join(root, "pen/internal/relays/dev.txt"), "https://relay-b.example\n");
+  const relayEdit = goatPenRsLinkState.sourceFingerprint(root);
+  assert.notEqual(relayEdit, before);
+  write(root, "crates/goat2-mobile-transport/src/lib.rs", "// changed\n");
+  assert.notEqual(goatPenRsLinkState.sourceFingerprint(root), relayEdit);
 });
 
 test("the worktree's generated ios/ is reused only for this variant and fingerprint", () => {
@@ -465,7 +407,6 @@ test("device output parsing picks the shared device and reads the installed app 
 const ready: Probe = {
   platform: "ios",
   missingTools: [],
-  pen: "ok",
   cachePresent: true,
   buildHost: false,
   deviceId: "U-1",
@@ -480,9 +421,6 @@ test("decideNext names the first thing between this machine and Fast Refresh", (
   assert.deepEqual(decideNext(ready), { next: "ready", tier1Ready: true });
   const table: Array<[Partial<Probe>, string]> = [
     [{ missingTools: ["Xcode (xcodebuild)"] }, "tool-missing"],
-    [{ pen: "stale" }, "bind-pen"],
-    [{ pen: "unknown" }, "bind-pen"],
-    [{ pen: "wrong-channel" }, "bind-pen"],
     [{ cachePresent: false }, "build"],
     [{ deviceId: null, deviceBooted: false }, "boot-device"],
     [{ deviceBooted: false }, "boot-device"],
@@ -492,11 +430,11 @@ test("decideNext names the first thing between this machine and Fast Refresh", (
     [{ metro: "foreign" }, "port-busy"],
     [{ metro: "unknown" }, "port-busy"],
     [{ metro: "absent" }, "start-metro"],
-    [{ platform: "android", pen: null, cachePresent: false }, "build-on-lidge"],
-    [{ platform: "android", pen: null, cachePresent: false, remoteBuild: true }, "fetch"],
-    [{ platform: "android", pen: null, cachePresent: false, buildHost: true }, "build"],
-    [{ platform: "android", pen: null, reverse: "absent" }, "reverse-port"],
-    [{ platform: "android", pen: null, reverse: "conflict" }, "port-busy"],
+    [{ platform: "android", cachePresent: false }, "build-on-lidge"],
+    [{ platform: "android", cachePresent: false, remoteBuild: true }, "fetch"],
+    [{ platform: "android", cachePresent: false, buildHost: true }, "build"],
+    [{ platform: "android", reverse: "absent" }, "reverse-port"],
+    [{ platform: "android", reverse: "conflict" }, "port-busy"],
   ];
   for (const [change, next] of table) {
     const d = decideNext({ ...ready, ...change });
@@ -507,26 +445,26 @@ test("decideNext names the first thing between this machine and Fast Refresh", (
 
 test("planEnsure builds only on a miss, preflights every build and never passes a step this machine cannot take", () => {
   assert.deepEqual(planEnsure(ready, false), []);
-  const cold: Probe = { ...ready, pen: "missing", cachePresent: false, deviceBooted: false, installed: "unknown", metro: "absent" };
-  assert.deepEqual(planEnsure(cold, true), ["preflight", "bind-pen", "prebuild", "build", "cache", "boot-device", "install", "start-metro"]);
+  const cold: Probe = { ...ready, cachePresent: false, deviceBooted: false, installed: "unknown", metro: "absent" };
+  assert.deepEqual(planEnsure(cold, true), ["preflight", "prebuild", "build", "cache", "boot-device", "install", "start-metro"]);
   // A Swift edit: new fingerprint, same generated project marker check decides about prebuild.
   assert.deepEqual(planEnsure({ ...ready, cachePresent: false, installed: "unknown" }, false), ["preflight", "build", "cache", "install"]);
   assert.deepEqual(planEnsure({ ...ready, installed: "mismatch" }, false), ["install"]);
   assert.deepEqual(planEnsure({ ...ready, metro: "foreign" }, false), ["port-busy"]);
   assert.deepEqual(planEnsure({ ...ready, missingTools: ["simctl"], cachePresent: false }, true), ["tool-missing"]);
-  const android: Probe = { ...ready, platform: "android", pen: null, reverse: "absent" };
+  const android: Probe = { ...ready, platform: "android", reverse: "absent" };
   assert.deepEqual(planEnsure({ ...android, cachePresent: false }, false), ["build-on-lidge"]);
   assert.deepEqual(planEnsure({ ...android, cachePresent: false, remoteBuild: true, installed: "unknown", metro: "absent" }, false), ["fetch", "install", "reverse-port", "start-metro"]);
   assert.deepEqual(planEnsure({ ...android, cachePresent: false, buildHost: true, deviceId: null, deviceBooted: false }, false), ["preflight", "build", "cache"]);
   assert.deepEqual(planEnsure({ ...android, installed: "absent", metro: "absent" }, false), ["install", "reverse-port", "start-metro"]);
   assert.deepEqual(planEnsure({ ...android, reverse: "conflict", metro: "absent" }, false), ["port-busy"]);
   for (const plan of [planEnsure(cold, true), planEnsure({ ...android, cachePresent: false, buildHost: true, deviceId: null }, false)]) {
-    const firstBuild = plan.findIndex((s) => s === "bind-pen" || s === "prebuild" || s === "build");
+    const firstBuild = plan.findIndex((s) => s === "prebuild" || s === "build");
     assert.ok(firstBuild > plan.indexOf("preflight") && plan.indexOf("preflight") >= 0, plan.join(","));
   }
 });
 
-test("build, bind and Metro commands: Debug simulator build with ad hoc signing, dev Pen channel, no shell, watcher on", () => {
+test("build and Metro commands: Debug simulator build with ad hoc signing, no shell, watcher on", () => {
   const ios = iosBuildCommand("/repo", HOME + "/.cache/goat2/derived/mobile-dev-client-abc", "arm64");
   assert.equal(ios.argv[0], "xcodebuild");
   for (const [flag, value] of [["-configuration", "Debug"], ["-sdk", "iphonesimulator"], ["-workspace", "ios/GOAT2Dev.xcworkspace"], ["-scheme", "GOAT2Dev"], ["-derivedDataPath", HOME + "/.cache/goat2/derived/mobile-dev-client-abc"]]) {
@@ -537,8 +475,7 @@ test("build, bind and Metro commands: Debug simulator build with ad hoc signing,
   assert.ok(!ios.argv.includes("clean"));
   assert.equal(ios.cwd, "/repo/apps/mobile");
   assert.equal(ios.product, HOME + "/.cache/goat2/derived/mobile-dev-client-abc/Build/Products/Debug-iphonesimulator/GOAT2Dev.app");
-  assert.deepEqual(penBindCommand("/repo"), { argv: ["sh", "/repo/apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh", "ios"], env: { PEN_CHANNEL: "dev" } });
-  assert.deepEqual(androidBuildCommand("/repo").env, { PEN_CHANNEL: "dev", APP_VARIANT: "development" });
+  assert.deepEqual(androidBuildCommand("/repo").env, { APP_VARIANT: "development" });
   const metro = metroCommand("/repo", "/cli", 8082);
   assert.deepEqual(metro.argv.slice(1), ["/cli", "start", "--dev-client", "--port", "8082"]);
   assert.equal(metro.cwd, "/repo/apps/mobile");
@@ -590,7 +527,7 @@ test(
       const result = await fingerprint.createFingerprintAsync(appRoot, { platforms: ["ios"], debug: true, silent: true });
       const sources: Array<{ type: string; filePath?: string; id?: string }> = result.sources;
       const covered = sources.filter((s) => s.filePath).map((s) => s.filePath as string);
-      assert.ok(covered.includes("modules/goat-pen"), "local Pen module (and its bound Vendor framework)");
+      assert.ok(covered.includes("modules/goat-pen-rs"), "local Pen module (goat-pen-rs)");
       assert.ok(covered.some((p) => p.startsWith("plugins/")), "config plugins");
       assert.ok(covered.some((p) => p.includes("node_modules/expo-dev-client")), "resolved native dependencies");
       assert.ok(sources.some((s) => s.id === "expoConfig"), "the evaluated app config");

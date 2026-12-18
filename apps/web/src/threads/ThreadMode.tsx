@@ -89,7 +89,8 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
   return <span data-provider-icon={driver} style={{ display: "inline-flex", flexShrink: 0, opacity }}><ProviderGlyph driver={driver} size={size} /></span>;
 }
 
-// Thread frame geometry lives in shell/TopBar.tsx (RAIL_WIDTH = 44, TITLEBAR_CONTROLS_LEFT = 91),
+// Thread frame geometry lives in shell/TopBar.tsx (RAIL_WIDTH = 44; on macOS the toggle's left edge follows the page
+// zoom and native full screen through useTitlebarLeftLayout, TITLEBAR_CONTROLS_LEFT = 94 at 100% on Tahoe),
 // shared across every screen so sidebar width and collapsed inset never jump between modes.
 
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as

@@ -1,15 +1,14 @@
 import { useLatestRef } from "../lib/useLatest.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
-// Settings > Computer use > Cursor card (4 controls):
-// - Show agent cursor (Toggle, default ON, persists showAgentCursor)
-// - Name label (Segmented control: Minimal / Always, default Minimal, persists cursorNameLabel)
-// - Window border (Toggle, default ON, persists cursorWindowBorder)
-// - Reduce motion (Follows OS prefers-reduced-motion preference cleanly via useSyncExternalStore)
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
+// Settings > Computer use > Cursor card: one control grammar for every row.
+// - Show agent cursor (switch, default ON, persists showAgentCursor)
+// - Always show name (switch, default OFF = "minimal", ON = "always", persists cursorNameLabel)
+// - Window border (switch, default ON, persists cursorWindowBorder)
+// - Reduce motion (read-only status text: follows the OS prefers-reduced-motion preference via useSyncExternalStore)
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import {
   resolveComputerUseCursorSettings,
   sendCursorSettingsPatch,
-  type CursorNameLabelMode,
   type CursorSettingsPatch,
   type HostSettingsWithCursor,
 } from "../host/computerUseViewModel.ts";
@@ -18,6 +17,7 @@ import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { useCuaCopy, type CuaLocale } from "../surfaces.ts";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
+import "./computerUseCursorCard.css";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
 
@@ -51,17 +51,6 @@ const ROW_STYLE: CSSProperties = {
   borderTop: `1px solid ${LINE}`,
 };
 
-const SEGMENTED_TRACK_STYLE: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 2,
-  padding: 2,
-  borderRadius: 8,
-  backgroundColor: "var(--goat2-seg-track, #F3F3F3)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  flexShrink: 0,
-};
-
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 function subscribeReducedMotion(onStoreChange: () => void): () => void {
@@ -91,20 +80,10 @@ function getServerReducedMotionSnapshot(): boolean {
   return false;
 }
 
-function StatusChip({ label }: { readonly label: string }) {
+/** Quiet muted status text (saving, loading, host offline, OS-followed value): no pill or border inside the card. */
+function StatusText({ label }: { readonly label: string }) {
   return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 999,
-        padding: "2px 9px",
-        ...text(12, MUTED, 600),
-        whiteSpace: "nowrap",
-      }}
-    >
+    <span data-cua-cursor-status="" style={{ ...text(12, MUTED, 500), whiteSpace: "nowrap" }}>
       {label}
     </span>
   );
@@ -135,7 +114,6 @@ export function ComputerUseCursorSettingsCard({
   const mountedClientRef = useLatestRef(client);
   const scopeGenRef = useLatestRef(scopeGeneration);
   const saveSeqRef = useRef(0);
-  const radioButtonRefs = useRef<Partial<Record<CursorNameLabelMode, HTMLButtonElement | null>>>({});
 
   // oxlint-disable-next-line goat/react-effect-budget -- reset pending cursor optimistic state when switching target machine scope
   useEffect(() => {
@@ -246,33 +224,6 @@ export function ComputerUseCursorSettingsCard({
       });
   };
 
-  const nameLabelOptions: ReadonlyArray<{ readonly value: CursorNameLabelMode; readonly label: string }> = [
-    { value: "minimal", label: copy.cursorSettings.nameLabelMinimal },
-    { value: "always", label: copy.cursorSettings.nameLabelAlways },
-  ];
-
-  const handleNameLabelKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-    if (!canEdit || saving) return;
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      nextIndex = (currentIndex + 1) % nameLabelOptions.length;
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIndex = (currentIndex - 1 + nameLabelOptions.length) % nameLabelOptions.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = nameLabelOptions.length - 1;
-    }
-    if (nextIndex === null) return;
-    const nextOption = nameLabelOptions[nextIndex];
-    if (!nextOption) return;
-    event.preventDefault();
-    radioButtonRefs.current[nextOption.value]?.focus();
-    if (nextOption.value !== effectiveNameLabel) {
-      commitPatch({ cursorNameLabel: nextOption.value });
-    }
-  };
-
   return (
     <section
       aria-label={copy.cursorSettings.sectionTitle}
@@ -283,11 +234,11 @@ export function ComputerUseCursorSettingsCard({
         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{copy.cursorSettings.sectionTitle}</h2>
           {saving ? (
-            <StatusChip label={copy.cursorSettings.saving} />
+            <StatusText label={copy.cursorSettings.saving} />
           ) : settingsStatus === "loading" ? (
-            <StatusChip label={copy.cursorSettings.loading} />
+            <StatusText label={copy.cursorSettings.loading} />
           ) : settingsStatus === "unavailable" ? (
-            <StatusChip label={copy.cursorSettings.hostOffline} />
+            <StatusText label={copy.cursorSettings.hostOffline} />
           ) : null}
         </div>
         <p style={{ ...text(12, MUTED), margin: 0 }}>{copy.cursorSettings.sectionSubtitle}</p>
@@ -307,59 +258,18 @@ export function ComputerUseCursorSettingsCard({
         />
       </div>
 
-      {/* 2. Name label (Minimal / Always) */}
+      {/* 2. Always show name (off = minimal, on = always) */}
       <div style={ROW_STYLE} data-cua-cursor-row="name-label">
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
           <span style={text(13, INK, 500)}>{copy.cursorSettings.nameLabelTitle}</span>
           <span style={text(12, MUTED)}>{copy.cursorSettings.nameLabelDescription}</span>
         </div>
-        <div
-          role="radiogroup"
-          aria-label={copy.cursorSettings.nameLabelTitle}
-          data-cua-name-label-control=""
-          style={SEGMENTED_TRACK_STYLE}
-        >
-          {nameLabelOptions.map((option, index) => {
-            const selected = effectiveNameLabel === option.value;
-            return (
-              <button
-                key={option.value}
-                ref={(el) => {
-                  radioButtonRefs.current[option.value] = el;
-                }}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                aria-disabled={!canEdit || saving}
-                tabIndex={selected ? 0 : -1}
-                data-cua-name-label-option={option.value}
-                disabled={!canEdit}
-                onKeyDown={(event) => handleNameLabelKeyDown(event, index)}
-                onClick={() => {
-                  if (option.value !== effectiveNameLabel) {
-                    commitPatch({ cursorNameLabel: option.value });
-                  }
-                }}
-                style={{
-                  border: "none",
-                  borderRadius: 6,
-                  padding: "4px 10px",
-                  backgroundColor: selected ? "var(--goat2-seg-active, #FFFFFF)" : "transparent",
-                  boxShadow: selected ? "var(--goat2-selected-shadow, none)" : "none",
-                  color: selected ? INK : MUTED,
-                  fontSize: 12,
-                  fontWeight: selected ? 600 : 500,
-                  lineHeight: "16px",
-                  cursor: !canEdit || saving ? "default" : "pointer",
-                  opacity: !canEdit || saving ? 0.6 : 1,
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
+        <Toggle
+          label={copy.cursorSettings.nameLabelTitle}
+          on={effectiveNameLabel === "always"}
+          disabled={!canEdit || saving}
+          onChange={(next) => commitPatch({ cursorNameLabel: next ? "always" : "minimal" })}
+        />
       </div>
 
       {/* 3. Window border */}
@@ -376,27 +286,22 @@ export function ComputerUseCursorSettingsCard({
         />
       </div>
 
-      {/* 4. Reduce motion (follows OS preference) */}
+      {/* 4. Reduce motion: read-only, follows the OS preference, so it shows its value as text */}
       <div style={ROW_STYLE} data-cua-cursor-row="reduce-motion">
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
           <span style={text(13, INK, 500)}>{copy.cursorSettings.reduceMotionTitle}</span>
           <span style={text(12, MUTED)}>{copy.cursorSettings.reduceMotionDescription}</span>
         </div>
         <div
-          style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}
+          style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}
           data-cua-reduce-motion={osReducedMotion ? "reduced" : "no-preference"}
         >
-          <StatusChip
+          <StatusText
             label={
               osReducedMotion
                 ? copy.cursorSettings.reduceMotionOsOn
                 : copy.cursorSettings.reduceMotionOsOff
             }
-          />
-          <Toggle
-            label={copy.cursorSettings.reduceMotionTitle}
-            on={osReducedMotion}
-            disabled
           />
         </div>
       </div>

@@ -1,8 +1,5 @@
 const {
-  AndroidConfig,
-  withAndroidManifest,
   withAppBuildGradle,
-  withInfoPlist,
   withPodfile,
   withSettingsGradle,
   withXcodeProject,
@@ -11,13 +8,6 @@ const {
 const { MODULE_NAME, decideLink } = require("../modules/goat-pen-rs/scripts/link-state.cjs");
 
 const PLUGIN = "withGoatPenRs";
-/**
- * The link decision, written into the app for native code that runs before JS: goat-pen's startup subscriber and
- * activity package skip the Go relay preload when the Rust library is linked (it answers the list itself). Mobile Pen
- * L1-E: a Rust launch makes no Go call at startup.
- */
-const INFO_PLIST_LINKED_KEY = "GoatPenRsLinked";
-const MANIFEST_LINKED_KEY = "si.goat.pen.rs_linked";
 
 /**
  * Links goat-pen-rs (the phone's Rust library: the Pen transport and services, the client core and the conversation
@@ -54,23 +44,10 @@ function decide(decideFn, platform, env) {
   return decision;
 }
 
-/** Sets the link flag in Info.plist (the object the infoPlist mod edits). */
-function setInfoPlistLinked(infoPlist, linked) {
-  infoPlist[INFO_PLIST_LINKED_KEY] = linked;
-  return infoPlist;
-}
-
-/** Sets the link flag as main-application meta-data in AndroidManifest.xml (the parsed manifest the mod edits). */
-function setManifestLinked(manifest, linked) {
-  const application = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);
-  AndroidConfig.Manifest.addMetaDataItemToMainApplication(application, MANIFEST_LINKED_KEY, String(linked));
-  return manifest;
-}
-
 /** props.decideLink replaces link-state.cjs's decision (tests only). */
 function withGoatPenRs(config, props = {}) {
   const decideFn = props.decideLink || decideLink;
-  // One decision per platform per prebuild: the autolinking exclude and the native flag always agree.
+  // One decision per platform per prebuild, made when the first mod of that platform runs.
   const decisions = {};
   const decided = (platform) => (decisions[platform] ??= decide(decideFn, platform, process.env));
   config = withXcodeProject(config, (next) => {
@@ -86,14 +63,6 @@ function withGoatPenRs(config, props = {}) {
     next.modResults.contents = includeInPodfile(next.modResults.contents);
     return next;
   });
-  config = withInfoPlist(config, (next) => {
-    setInfoPlistLinked(next.modResults, decided("ios").link);
-    return next;
-  });
-  config = withAndroidManifest(config, (next) => {
-    setManifestLinked(next.modResults, decided("android").link);
-    return next;
-  });
   return withSettingsGradle(config, (next) => {
     decided("android");
     next.modResults.contents = includeInSettingsGradle(next.modResults.contents);
@@ -104,10 +73,6 @@ function withGoatPenRs(config, props = {}) {
 module.exports = withGoatPenRs;
 module.exports.includeInPodfile = includeInPodfile;
 module.exports.includeInSettingsGradle = includeInSettingsGradle;
-module.exports.setInfoPlistLinked = setInfoPlistLinked;
-module.exports.setManifestLinked = setManifestLinked;
-module.exports.INFO_PLIST_LINKED_KEY = INFO_PLIST_LINKED_KEY;
-module.exports.MANIFEST_LINKED_KEY = MANIFEST_LINKED_KEY;
 
 // App-level checks also run on a project an older prebuild generated with the module excluded.
 const PHASE = "Verify Rust client core";

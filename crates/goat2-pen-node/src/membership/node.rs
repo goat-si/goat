@@ -1,7 +1,9 @@
 //! The membership state of one node: its signing identity, the invite book, the versions members announced, the
-//! joining-out flag and the admission lock, and the waiters of `invite --wait`. Every change of the mesh goes through
-//! the core's single writer ([`Core::commit_mesh`] for a merge or an append, [`Core::replace_mesh`] for a join or an
-//! adopt), so the D7a transition check runs on every commit and a refused one fails the node closed.
+//! joining-out flag and the admission lock, the waiters of `invite --wait`, and the account lane's two handles (the
+//! drain of account admissions an outgoing join waits for, and the account steps of membership operations). Every
+//! change of the mesh goes through the core's single writer ([`Core::commit_mesh`] for a merge or an append,
+//! [`Core::replace_mesh`] for a join or an adopt), so the D7a transition check runs on every commit (unless the daemon
+//! honours account state) and a refused one fails the node closed.
 //!
 //! Lock order: the admission lock (an async mutex, held across a join's session as Go holds `admitMu`), then the
 //! core's mesh writer, then the invite book, then the state folder's lock. The book never calls into the core.
@@ -12,9 +14,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use goat2_pen_net::clock::Cancel;
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::mesh::record::{Record, RecordFields};
 use goat2_pen_proto::mesh::sync::{VERSION, VERSION_SHARED};
@@ -25,8 +28,12 @@ use tokio::time::Instant;
 
 use super::book::InviteBook;
 use super::commands::download_relay_of;
-use super::{MemberDialer, MembershipOptions, RelayHooks};
+use super::{ACCOUNT_DELETING, AccountHooks, MemberDialer, MembershipOptions, RelayHooks};
+use crate::account::AdmissionDrain;
 use crate::runtime::Core;
+
+/// The error of an outgoing join whose wait for account admissions was cancelled (Go's `ctx.Err()`).
+pub const ERR_CONTEXT_CANCELED: &str = "context canceled";
 
 /// What a join told the `invite --wait` of its invite (Go's `joinOutcome`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +67,11 @@ pub struct Membership {
     waiters: Mutex<HashMap<String, oneshot::Sender<JoinOutcome>>>,
     presence: Mutex<Presence>,
     pub(crate) opts: MembershipOptions,
+    /// The account lane's wait for account admissions under way (Go's `accountAdmissions` loop in
+    /// `beginOutgoingJoin`); none without the account lane.
+    admission_drain: OnceLock<AdmissionDrain>,
+    /// The account lane's steps inside membership operations; none without the account lane.
+    account: OnceLock<Arc<dyn AccountHooks>>,
 }
 
 impl std::fmt::Debug for Membership {
@@ -114,11 +126,63 @@ impl Membership {
             waiters: Mutex::new(HashMap::new()),
             presence: Mutex::new(Presence::default()),
             opts,
+            admission_drain: OnceLock::new(),
+            account: OnceLock::new(),
         }))
     }
 
     pub fn core(&self) -> &Arc<Core> {
         &self.core
+    }
+
+    /// Sets the account lane's drain of account admissions (`Account::admission_drain`), which every outgoing join
+    /// waits for in [`Membership::begin_outgoing_join`] (P2-G hand-off 9). Set once.
+    pub fn set_admission_drain(&self, d: AdmissionDrain) -> Result<(), String> {
+        self.admission_drain
+            .set(d)
+            .map_err(|_| "membership: the admission drain is already set".to_owned())
+    }
+
+    /// Whether [`Membership::begin_outgoing_join`] waits for account admissions (the drain is set).
+    pub fn drains_account_admissions(&self) -> bool {
+        self.admission_drain.get().is_some()
+    }
+
+    /// Sets the account steps of membership operations (`Account::membership_hooks`). Set once.
+    pub fn set_account_hooks(&self, h: Arc<dyn AccountHooks>) -> Result<(), String> {
+        self.account
+            .set(h)
+            .map_err(|_| "membership: the account hooks are already set".to_owned())
+    }
+
+    /// The account steps (none without the account lane).
+    pub(crate) fn account_hooks(&self) -> Option<&Arc<dyn AccountHooks>> {
+        self.account.get()
+    }
+
+    /// `isAccountDeleting` (`account.go:100-102`) through the account hooks; false without the account lane.
+    pub fn account_deleting(&self) -> bool {
+        self.account_hooks().is_some_and(|h| h.deleting())
+    }
+
+    /// How many account deletions began on this node ([`AccountHooks::deletion_epoch`]); 0 without the account lane.
+    /// A replacement reads it first and hands it to [`Membership::replace`].
+    pub(crate) fn deletion_epoch(&self) -> u64 {
+        self.account_hooks().map_or(0, |h| h.deletion_epoch())
+    }
+
+    /// [`ACCOUNT_DELETING`] while an account deletion runs (`control.go:733-735`, `ops.go:191-193`, `:239-241`).
+    pub(crate) fn not_deleting(&self) -> Result<(), String> {
+        if self.account_deleting() {
+            return Err(ACCOUNT_DELETING.into());
+        }
+        Ok(())
+    }
+
+    /// An account deletion runs, or one began since the caller read the deletion count `since` (a replacement
+    /// started before it would be refused at the account fence).
+    pub(crate) fn deleting_since(&self, since: u64) -> bool {
+        self.account_deleting() || self.deletion_epoch() != since
     }
 
     /// The live invite book (replaced with the mesh).
@@ -254,8 +318,15 @@ impl Membership {
         download_relay_of(self.core.channel(), &cfg)
     }
 
-    /// `beginOutgoingJoin`: marks this node as joining another mesh; admissions already under way finish first.
-    pub(crate) async fn begin_outgoing_join(&self) -> Result<OutgoingJoin<'_>, String> {
+    /// `beginOutgoingJoin` (`outgoing.go:16-33`): marks this node as joining another mesh; admissions already under
+    /// way finish first. Invite and code admissions commit under the admission lock, taken and released once here;
+    /// account admissions and approvals are waited for through the account lane's drain (when set), bounded by
+    /// `cancel` (none: until the daemon stops), with the joining-out flag held. A cancelled wait ends the flag and fails
+    /// with [`ERR_CONTEXT_CANCELED`]. No lock is held afterwards.
+    pub(crate) async fn begin_outgoing_join(
+        &self,
+        cancel: Option<&Cancel>,
+    ) -> Result<OutgoingJoin<'_>, String> {
         if self
             .joining_out
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -265,6 +336,12 @@ impl Membership {
         }
         let end = OutgoingJoin(&self.joining_out);
         drop(self.admit.lock().await);
+        if let Some(drain) = self.admission_drain.get()
+            && drain(cancel.cloned()).await.is_err()
+        {
+            drop(end);
+            return Err(ERR_CONTEXT_CANCELED.into());
+        }
         Ok(end)
     }
 

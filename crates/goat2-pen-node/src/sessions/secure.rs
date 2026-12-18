@@ -15,8 +15,8 @@
 //!
 //! Owner: lane P2-D (sessions). Ports `pen/internal/session/session.go:208-270` and `rekey.go:32-75`.
 
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use futures_util::future::BoxFuture;
 use goat2_pen_net::clock::Cancel;
@@ -201,6 +201,18 @@ pub struct Secure {
     hybrid: bool,
     usage: Arc<Counters>,
     held: StdMutex<Option<Held>>,
+    /// Set once the session holds its place at the gate as a member's ([`super::live::hold_member`]).
+    member: OnceLock<MemberMark>,
+}
+
+/// A member session's peer and its deferred flag, as `kickLiveSessionsByNodeID` reads them
+/// (`pen/internal/daemon/revocation.go:602-629`: `l.deferred`, `v.MemberByNoise(l.remote).NodeID`).
+#[derive(Debug)]
+pub(crate) struct MemberMark {
+    /// The member's node id when it was held (a Noise key names one member for good).
+    pub node_id: String,
+    /// Go's `live.deferred`: membership keeps the session open until its peer learned its push was taken.
+    pub deferred: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Secure {
@@ -239,6 +251,7 @@ impl Secure {
             hybrid: session.hybrid,
             usage,
             held: StdMutex::new(None),
+            member: OnceLock::new(),
         }
     }
 
@@ -300,6 +313,16 @@ impl Secure {
     /// Keeps `held` (its place at the gate) for as long as the session lives.
     pub(crate) fn attach(&self, held: Held) {
         *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
+    }
+
+    /// Marks the session as member `node_id`'s, held at the gate (only the first mark counts).
+    pub(crate) fn mark_member(&self, node_id: String, deferred: Arc<AtomicBool>) {
+        let _ = self.member.set(MemberMark { node_id, deferred });
+    }
+
+    /// The member mark, once held as a member's session.
+    pub(crate) fn member_mark(&self) -> Option<&MemberMark> {
+        self.member.get()
     }
 }
 

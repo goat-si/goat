@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ConnectorsSnapshot } from "@goat2/contracts-rs";
+import type { ConnectorApprovalPreview, ConnectorsSnapshot } from "@goat2/contracts-rs";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -132,12 +132,56 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     expect(el.textContent).toContain("audit@example.com");
     expect(el.textContent).toContain("q4.pdf");
     expect(el.textContent).toContain("Enforced even at Full Access");
+    // One borderless recessed tray holds the fields and the body, split by a hairline (no box inside the card).
+    const trays = el.querySelectorAll<HTMLElement>("[data-connector-approval-tray]");
+    expect(trays).toHaveLength(1);
+    expect(trays[0]!.className.split(/\s+/)).not.toContain("border");
+    expect(trays[0]!.querySelector("dl")).not.toBeNull();
+    const body = trays[0]!.querySelector<HTMLElement>("[data-connector-approval-body]");
+    expect(body?.textContent).toBe("Please review the attached summary.");
+    expect(body?.className.split(/\s+/)).toContain("border-t");
     const approveBtn = el.querySelector<HTMLButtonElement>("[data-connector-approve-btn=\"cap_send_1\"]");
     expect(approveBtn).not.toBeNull();
     act(() => {
       approveBtn?.click();
     });
     expect(decisions).toEqual([{ id: "cap_send_1", hash: "sha256:111", approve: true }]);
+  });
+
+  it("renders the install preview's tool surface as plain text in a borderless tray", () => {
+    const el = mount(
+      <ConnectorApprovalCard
+        preview={{
+          kind: "install_preview",
+          approvalId: "cap_install_1",
+          approvalHash: "sha256:333",
+          connectorId: "linear",
+          displayName: "Linear",
+          placement: "host",
+          serverUrl: "https://mcp.linear.app/sse",
+          args: [],
+          allowedDomains: ["linear.app"],
+          scopes: ["read"],
+          requestedAccess: "write",
+          allowedAccounts: [],
+          readTools: ["list_issues", "get_issue", "search"],
+          writeTools: ["create_issue"],
+          externalSendTools: ["post_comment"],
+          expiresAtMs: 1765679000000,
+        } as unknown as ConnectorApprovalPreview}
+        busy={false}
+        onDecide={() => {}}
+      />,
+    );
+    const tray = el.querySelector<HTMLElement>("[data-connector-approval-tray]");
+    expect(tray?.tagName).toBe("DL");
+    expect(tray?.className.split(/\s+/)).not.toContain("border");
+    const risks = el.querySelector<HTMLElement>("[data-connector-approval-tool-risks]");
+    expect(risks?.textContent).toBe("3 read·1 write·1 external send");
+    expect(risks?.querySelector('[data-slot="badge"]')).toBeNull();
+    expect(risks?.querySelector("[data-connector-approval-external-send]")?.className).toContain(
+      "text-warning-foreground",
+    );
   });
 
   it("renders ConnectorsHubSection shell cleanly with machine scope badge and filter tabs", () => {

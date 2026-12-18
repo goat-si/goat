@@ -4346,3 +4346,88 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
         bundle_id: "com.kakaobank.channel".into(),
     }));
 }
+
+/// #6351: the public detail of an upstream failure is the device side's error code and a fixed
+/// sentence for a diagnostic it recognizes; no text from the device is ever repeated, so paths,
+/// names, addresses and credentials cannot leak, and a huge message is read only up to a bound.
+#[test]
+fn upstream_detail_is_a_code_and_fixed_diagnostics_only() {
+    let detail = |raw: &str| PhysicalIosError::UpstreamError(raw.to_owned()).public_detail();
+    assert_eq!(
+        detail("transport_error: iOS wire transport error: device socket io failed").as_deref(),
+        Some("transport_error: The connection to the device failed.")
+    );
+    let developer = detail(
+        "mount_failed: Developer mode is not enabled on device (kAMDMobileImageMounterDiskImageRestricted, CoreDeviceError 12040)",
+    )
+    .unwrap();
+    assert!(
+        developer.starts_with("mount_failed: Developer Mode is off"),
+        "{developer}"
+    );
+    assert!(developer.contains("Settings > Privacy & Security > Developer Mode"));
+    assert_eq!(detail("tunnel_error").as_deref(), Some("tunnel_error"));
+    // A message without a code still names a diagnostic it mentions.
+    assert_eq!(
+        detail("UDS sidecar request timed out").as_deref(),
+        Some("The device did not answer in time.")
+    );
+    // A specific diagnostic wins over the generic transport code it arrives with.
+    assert_eq!(
+        detail("transport_error: tunnel could not start").as_deref(),
+        Some("transport_error: The secure tunnel to the device could not be opened.")
+    );
+    // Only known codes are shown: a leading device identifier or unknown word is not.
+    assert_eq!(detail("deadbeefcafe0123456789abcdef0000: not found"), None);
+    assert_eq!(detail("weird_vendor_code: something"), None);
+    assert_eq!(
+        detail("screenshot unavailable"),
+        None,
+        "no code, no known diagnostic"
+    );
+    assert_eq!(detail("   "), None);
+    // Nothing the device wrote comes through, whatever its shape.
+    for raw in [
+        "auth_failed: Authorization: Bearer abc123",
+        "auth_failed: Authorization:Bearer abc123",
+        "auth_failed: password= abc123",
+        "auth_failed: password:shortvalue \"two words\"",
+        "open_failed: /Users/John Smith/Library/x.plist at host=10.0.0.1 for 00008140-001A2B3C4D5E6F7A",
+        "/var/run/usbmuxd: refused by bob@example.com",
+        "Bearer: abc123",
+    ] {
+        let out = detail(raw).unwrap_or_default();
+        for leaked in [
+            "abc123",
+            "shortvalue",
+            "two words",
+            "John",
+            "Smith",
+            "10.0.0.1",
+            "00008140",
+            "/var",
+            "bob",
+        ] {
+            assert!(!out.contains(leaked), "{leaked} leaked from {raw:?}: {out}");
+        }
+    }
+    // A path is neither a code nor evidence: only the message's own words decide.
+    assert_eq!(detail("/var/run/usbmuxd: refused"), None);
+    assert_eq!(
+        detail("usbmuxd: connect failed").as_deref(),
+        Some("usbmuxd is not reachable on this computer.")
+    );
+    assert_eq!(
+        detail("transport_error: io failed on /var/run/usbmuxd").as_deref(),
+        Some("transport_error"),
+        "the socket path does not make it a usbmuxd problem"
+    );
+    // Bounded: only the first 4 KiB is read, and a diagnostic past it is not seen.
+    let huge = format!("io_error: {}developer mode", "x:".repeat(4 * 1024 * 1024));
+    assert_eq!(detail(&huge).as_deref(), Some("io_error"));
+    assert_eq!(PhysicalIosError::ControlDisabled.public_detail(), None);
+    assert_eq!(
+        PhysicalIosError::SidecarUnavailable("/private/var/x".into()).public_detail(),
+        None
+    );
+}

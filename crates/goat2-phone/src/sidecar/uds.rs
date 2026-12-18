@@ -228,8 +228,11 @@ pub(super) async fn uds_roundtrip(
         Ok((resp, actual_peer))
     })
     .await
-    .map_err(|_| PhoneError::Transport("UDS sidecar request timed out".to_owned()))?
+    .map_err(|_| PhoneError::Transport(UDS_TIMEOUT.to_owned()))?
 }
+
+/// The transport error of a sidecar request that did not answer within its bound.
+pub(crate) const UDS_TIMEOUT: &str = "UDS sidecar request timed out";
 
 #[cfg(windows)]
 pub(super) async fn uds_roundtrip(

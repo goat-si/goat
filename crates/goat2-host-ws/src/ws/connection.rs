@@ -669,7 +669,10 @@ pub(super) async fn connection(
                                     run_cmd.await
                                 };
                                 match reply {
-                                    Ok(value) => {
+                                    Ok(mut value) => {
+                                        if from_phone {
+                                            goat2_host_ports::scheduled_tasks::edit::strip_nonlocal_scheduled_task_fields(&mut value);
+                                        }
                                         if let Some(subs) = refresh { flush_providers(&subs).await; }
                                         send(&tx,HostFrame::command_ok(req_id,value))
                                     }

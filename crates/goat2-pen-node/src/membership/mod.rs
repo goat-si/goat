@@ -1,8 +1,9 @@
 //! The single writer of the mesh store and its view, for everything a member does: invites (plain `invite` only; a
-//! request carrying `subject`, `mintId` or `expiresAt`, even null, is refused until P2-G as `boundinvite.go:76-93` and
-//! `control.go:282-289` detect it, and never becomes a plain invite), hello and versions, push and sync, join by
-//! token and the joining-out guard, revoke, leave, adopt, name, owner, `reconnect` and `lock` (off only until P2-G),
-//! with the D7a transition check on every commit (through [`Core::commit_mesh`] and [`Core::replace_mesh`]).
+//! request carrying `subject`, `mintId` or `expiresAt`, even null, is the account lane's bound invite, as
+//! `boundinvite.go:76-93` and `control.go:282-289` detect it, and never becomes a plain invite), hello and versions,
+//! push and sync, join by token and the joining-out guard, revoke, leave, adopt, name, owner, `reconnect` and `lock`
+//! (`lock on` only on a daemon that honours account state, D7a), with the D7a transition check on every commit
+//! (through [`Core::commit_mesh`] and [`Core::replace_mesh`]).
 //!
 //! How it attaches. The integrator builds a [`MembershipLane`] with its [`MembershipOptions`] and calls
 //! `daemon.install(&lane)`; the lane registers its control ops, replaces P2-A's saved-invite reach policy with its
@@ -12,6 +13,12 @@
 //!   needs. Without one, pushes answer [`NO_DIALER`] per member and a token join fails with it.
 //! - [`RelayHooks`] (P2-C): the relays an invite carries (configured, then learned), forgetting learned relays and
 //!   whether an uplink was replaced, for `join` and `reconnect`. Without one, the configured relays alone.
+//!
+//! The account lane (P2-G) attaches after both are installed: [`Membership::set_admission_drain`] (the wait for
+//! account admissions every outgoing join owes) and [`Membership::set_account_hooks`] ([`AccountHooks`], the account
+//! steps of a mesh replacement, a leave and a revoke, and whether an account deletion runs: while one does, plain
+//! invites, served joins, joins and adopts are refused, [`ACCOUNT_DELETING`]). Its bound invites run on the live book
+//! through the account lane's port (`account/codes/port.rs`).
 //!
 //! The other direction: after the lane is installed, [`MembershipLane::node`] gives the [`Membership`] the sessions
 //! lane calls for an admitted stream: [`Membership::serve_mesh`] (stream `mesh`), [`Membership::join_psk`] (the
@@ -27,6 +34,7 @@
 //!
 //! Owner: lane P2-B (membership). Devlog: `docs/design/devlog/2026-12-18-pen-host-rust-migration-p2-b-membership.md`.
 
+mod account;
 mod book;
 pub mod commands;
 mod invite;
@@ -41,14 +49,16 @@ mod sync;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-pub use book::{Ended, ExpiryState, InviteBook, Signals};
+pub use account::{ACCOUNT_DELETING, AccountHooks};
+pub(crate) use book::Held;
+pub use book::{EndHook, Ended, ExpiryState, InviteBook, Signals};
 pub use invite::{DEFAULT_TTL_MS, NO_RELAYS};
 pub use join::{JoinError, NOT_MEMBER_REASON, already_in_mesh, join_error};
 pub use leave::{
     ADDRS_FILE, ERR_NOT_LEAVING, finish_leave, finish_leave_or_empty, remove_node_files,
 };
 pub use lines::{MeshLink, SessionError};
-pub use node::{JoinOutcome, MESH_SESSION_TIMEOUT, Membership};
+pub use node::{ERR_CONTEXT_CANCELED, JoinOutcome, MESH_SESSION_TIMEOUT, Membership};
 pub use ops::{LOCK_ON_REFUSED, OPS};
 pub use push::{MemberDialer, NO_DIALER, STALE_PUSH};
 pub use sync::serve_mesh_owned;

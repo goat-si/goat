@@ -160,7 +160,7 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
           {item.running ? (
             <span
               data-app-running="true"
-              className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-emerald-500 ring-1 ring-popover"
+              className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-(--fg-muted) ring-1 ring-popover"
               aria-hidden="true"
             />
           ) : null}
@@ -194,7 +194,7 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       }
       return <LayersIcon className={iconClass} aria-hidden="true" />;
     case "cua-notice":
-      return <ShieldAlertIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />;
+      return <ShieldAlertIcon className="size-3.5 shrink-0 text-(--signal-warning)" aria-hidden="true" />;
     case "tab":
       return <BrowserUseIcon className={iconClass} aria-hidden="true" />;
     case "thread":

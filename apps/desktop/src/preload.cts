@@ -72,6 +72,8 @@ const info = ipcRenderer.sendSync("goat2:host-info") as {
   token: string | null;
   status?: unknown;
   build: Goat2Build | null;
+  /** The window's native full screen when the page loads (a reload in full screen paints without the traffic lights). */
+  windowFullscreen?: unknown;
 };
 type DesktopNotificationShow = { id: string; title: string; body?: string; silent?: boolean; requireInteraction?: boolean; threadId: string; ask?: boolean };
 
@@ -726,6 +728,34 @@ if (hostTrusted) {
   });
 }
 if (hostTrusted && (info as { bench?: unknown }).bench === true) (require("./bench/benchProbe.ts") as typeof import("./bench/benchProbe.ts")).installPreloadBenchProbe(ipcRenderer, () => hostEndpoint.status, hostEndpointListeners); // Part 14 bench mode only
+// macOS window chrome for the page's top-left controls (apps/web/src/lib/windowControlsOverlay.ts): where the traffic
+// lights end for this macOS generation (read on first ask), and whether native full screen hides them (main sends each
+// change and the state at every app load, window/appWindowLifecycle.ts). Trusted pages only, like getWindowZoomFactor.
+let macosTitlebar: import("./window/macosWindowButtons.ts").MacosTitlebarMetrics | null | undefined;
+const readMacosTitlebar = (): import("./window/macosWindowButtons.ts").MacosTitlebarMetrics | null => {
+  if (macosTitlebar !== undefined) return macosTitlebar;
+  macosTitlebar = process.platform === "darwin"
+    ? (require("./window/macosWindowButtons.ts") as typeof import("./window/macosWindowButtons.ts")).readMacosTitlebarMetrics(
+        typeof process.getSystemVersion === "function" ? process.getSystemVersion() : null,
+      )
+    : null;
+  return macosTitlebar;
+};
+let windowFullscreen = hostTrusted && info.windowFullscreen === true;
+const windowFullscreenListeners = new Set<(fullscreen: boolean) => void>();
+if (hostTrusted) {
+  ipcRenderer.on("goat2:window-fullscreen", (_event: unknown, fullscreen: unknown) => {
+    if (typeof fullscreen !== "boolean" || fullscreen === windowFullscreen) return;
+    windowFullscreen = fullscreen;
+    for (const listener of [...windowFullscreenListeners]) {
+      try {
+        listener(fullscreen);
+      } catch {
+        // One page listener's error never stops the others.
+      }
+    }
+  });
+}
 const trustedDesktopApi = Object.freeze({
   noteRendererActivity: (kind: string): void => ipcRenderer.send("goat2:renderer-activity", kind),
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
@@ -780,6 +810,15 @@ const trustedDesktopApi = Object.freeze({
     return () => ipcRenderer.removeListener(MENU_ACTION_CHANNEL, wrappedListener);
   },
   getWindowZoomFactor: (): number => webFrame.getZoomFactor(),
+  getWindowFullscreenState: (): boolean => windowFullscreen,
+  onWindowFullscreenStateChange: (listener: (fullscreen: boolean) => void): (() => void) => {
+    if (typeof listener !== "function") return () => undefined;
+    windowFullscreenListeners.add(listener);
+    return () => {
+      windowFullscreenListeners.delete(listener);
+    };
+  },
+  getMacosTitlebarMetrics: readMacosTitlebar,
   onTrackpadScrollEnd: (listener: () => void): (() => void) => {
     const handler = () => listener();
     ipcRenderer.on("goat2:trackpad-scroll-end", handler);

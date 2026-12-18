@@ -438,7 +438,7 @@ export async function openSystemAuthBrowser(
 
 /**
  * Starts a canonical Ed25519-signed Pen device login flow (`POST /v1/device/start` with
- * `StartMessage` proof via `pen/mobile`) bound to this phone's identity key.
+ * `StartMessage` proof via the Rust Pen transport) bound to this phone's identity key.
  */
 export async function startSignedMobileDeviceLogin(params: {
   readonly noiseKey: string;
@@ -486,7 +486,7 @@ export type MobileDeviceTokenPollOutcome =
   | { readonly pending: false; readonly payload: MobileDeviceTokenPayload };
 
 /**
- * Polls `POST /v1/device/token` once with canonical Ed25519 `PollMessage` proof via `pen/mobile`,
+ * Polls `POST /v1/device/token` once with canonical Ed25519 `PollMessage` proof via the Rust Pen transport,
  * verifying the assertion signature + key binding + account match and surfacing RFC 8628 `slowDown`.
  */
 export async function pollSignedMobileDeviceTokenOnce(params: {
