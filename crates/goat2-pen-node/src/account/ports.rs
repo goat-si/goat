@@ -16,4 +16,9 @@ pub trait ClientHooks: Send + Sync {
     }
     /// `ownerGuard.ForceReleaseOwnerLineage(sub)`.
     fn release_owner_lineage(&self, _sub: &str) {}
+    /// `roomKeys.isPhoneRevoked(accountID, meshID, noisePub)` (`account_room_key.go:381-395`): the account room key
+    /// book revoked this phone (a broken book revokes every phone); the QR approval refuses its signature.
+    fn is_phone_revoked(&self, _account_id: &str, _mesh_id: &str, _noise_pub: &str) -> bool {
+        false
+    }
 }
