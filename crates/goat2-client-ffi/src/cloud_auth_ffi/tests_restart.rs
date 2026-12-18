@@ -144,6 +144,8 @@ fn genuine_process_restart_blocks_restore_under_default_cloud_auth_config() {
     for phase in [
         "sign_in_and_fail_revoke_locked",
         "revoke_write_blocked_and_locked_still_revokes_commit",
+        "revoke_write_blocked_sync_fail_and_locked_surfaces_durability_error",
+        "legacy_untagged_bundle_migrates_before_activate_and_blocks_restart_after_failed_revoke",
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let state_dir = dir.path().join("state");
@@ -262,6 +264,79 @@ fn process_restart_child_probe() {
                 Err(FfiCloudAuthError::SecretStoreLocked { .. })
             ));
             FAIL_RECORD_WRITES.store(false, Ordering::SeqCst);
+        }
+        "revoke_write_blocked_sync_fail_and_locked_surfaces_durability_error" => {
+            let (mgr, _store, locked, _lock_del) = setup_signed_in_child("acct-proc", signer);
+            FAIL_RECORD_WRITES.store(true, Ordering::SeqCst);
+            FAIL_NEXT_DIR_SYNC.store(true, Ordering::SeqCst);
+            locked.store(true, Ordering::SeqCst);
+            let res = mgr.mark_revoked();
+            FAIL_RECORD_WRITES.store(false, Ordering::SeqCst);
+            assert!(
+                matches!(
+                    res,
+                    Err(FfiCloudAuthError::SecretStoreFailed { ref reason })
+                        if reason.contains("durably revoke")
+                ),
+                "must surface durable revocation failure instead of masking behind Locked, got {res:?}"
+            );
+            assert_eq!(
+                mgr.session_state(2_000).unwrap(),
+                FfiCloudSessionState::Revoked
+            );
+        }
+        "legacy_untagged_bundle_migrates_before_activate_and_blocks_restart_after_failed_revoke" => {
+            let store_path = PathBuf::from(std::env::var("GOAT_M1B_STORE_FILE").unwrap());
+            let locked = Arc::new(AtomicBool::new(false));
+            let lock_del = Arc::new(AtomicBool::new(false));
+            let store = Arc::new(FileBackedSecretBridge::new(
+                store_path,
+                Arc::clone(&locked),
+                Arc::clone(&lock_del),
+            ));
+            // Seed a legacy untagged bundle via core TokenVault::save_session with no state record.
+            let adapter = crate::secret_store_ffi::SecretStoreBridgeAdapter::new(
+                Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+            );
+            goat2_client_core::cloud_auth::TokenVault::save_session(
+                &adapter,
+                &goat2_client_core::cloud_auth::StoredCloudTokens {
+                    account_id: "acct-legacy".into(),
+                    access_token: zeroize::Zeroizing::new(SENTINEL_ACCESS.into()),
+                    refresh_token: None,
+                    expires_at_ms: 300_000,
+                    dpop_thumbprint: None,
+                },
+            )
+            .unwrap();
+
+            let mgr = CloudAuthManagerHandle::new(
+                Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+                signer,
+                default_cloud_auth_config(),
+            )
+            .unwrap();
+            let restored = mgr
+                .restore_session(1_000)
+                .unwrap()
+                .expect("eligible legacy bundle migrates and activates");
+            assert_eq!(restored.account_id, "acct-legacy");
+
+            // Now simulate RLIMIT_FSIZE=0 + locked delete_secret on mark_revoked:
+            // because restore migrated the legacy bundle to a tagged commit, zero-alloc unlink
+            // destroys positive commit evidence and cold restart MUST fail closed with Conflict!
+            FAIL_RECORD_WRITES.store(true, Ordering::SeqCst);
+            locked.store(true, Ordering::SeqCst);
+            let res = mgr.mark_revoked();
+            FAIL_RECORD_WRITES.store(false, Ordering::SeqCst);
+            assert!(matches!(
+                res,
+                Err(FfiCloudAuthError::SecretStoreLocked { .. })
+            ));
+            assert_eq!(
+                mgr.session_state(2_000).unwrap(),
+                FfiCloudSessionState::Revoked
+            );
         }
         "sign_in_error_after_write"
         | "sign_in_panic_after_write"

@@ -178,6 +178,87 @@ impl CloudAuthManagerHandle {
         }
     }
 
+    /// Migrate an eligible legacy untagged bundle into the verified positive-commit format BEFORE
+    /// activating it in memory, so no persistent untagged session can ever be activated without a
+    /// durable zero-allocation revocation path.
+    pub(super) fn migrate_legacy_bundle_before_activate(
+        &self,
+        lease: VaultOpLease,
+        tokens: &StoredCloudTokens,
+    ) -> Result<(), FfiCloudAuthError> {
+        if let Err(err) = preflight_trusted_state_dir(&self.marker_path) {
+            self.cancel_lease_best_effort(lease);
+            return Err(err);
+        }
+        let commit_id = match generate_commit_id() {
+            Ok(id) => id,
+            Err(err) => {
+                self.cancel_lease_best_effort(lease);
+                return Err(err);
+            }
+        };
+        if let Err(save_err) = Self::catch_io(|| {
+            TokenVault::save_session_with_commit(
+                self.secret_store.as_ref(),
+                &self.vault_namespace,
+                tokens,
+                Some(&commit_id),
+            )
+            .map_err(FfiCloudAuthError::from)
+        }) {
+            let readback = Self::catch_io(|| {
+                TokenVault::load_session_with_commit(
+                    self.secret_store.as_ref(),
+                    &self.vault_namespace,
+                )
+                .map_err(FfiCloudAuthError::from)
+            });
+            if matches!(readback, Ok(Some((ref obs, None))) if obs == tokens) {
+                self.cancel_lease_best_effort(lease);
+                return Err(save_err);
+            }
+            return Err(self.rollback_and_latch(lease, false, save_err, "credential write"));
+        }
+        if let Err(commit_err) = publish_state_record(
+            &self.marker_path,
+            &self.vault_namespace,
+            &StateRecord::Committed { commit_id },
+        ) {
+            return Err(self.rollback_and_latch(
+                lease,
+                false,
+                commit_err,
+                "credential commit publication",
+            ));
+        }
+        Ok(())
+    }
+
+    fn rollback_and_latch(
+        &self,
+        lease: VaultOpLease,
+        preserve_revoked: bool,
+        primary_err: FfiCloudAuthError,
+        stage: &str,
+    ) -> FfiCloudAuthError {
+        let rollback_res = Self::catch_io(|| {
+            TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
+                .map_err(FfiCloudAuthError::from)
+        });
+        self.latch_recovery_best_effort(lease, preserve_revoked);
+        match rollback_res {
+            Ok(()) => primary_err,
+            Err(FfiCloudAuthError::SecretStoreLocked { .. }) => {
+                FfiCloudAuthError::SecretStoreLocked {
+                    reason: format!("{stage} and secret store rollback blocked while locked"),
+                }
+            }
+            Err(_) => FfiCloudAuthError::SecretStoreFailed {
+                reason: format!("{stage} failed and secret store rollback failed"),
+            },
+        }
+    }
+
     pub(super) fn run_teardown(&self, revoked: bool) -> Result<(), FfiCloudAuthError> {
         let lease = self.with_session(|s| {
             s.begin_teardown_op(revoked)
@@ -189,21 +270,30 @@ impl CloudAuthManagerHandle {
             &self.vault_namespace,
             &StateRecord::PendingWipe { revoked },
         );
-        if marker_write_res.is_err() {
-            // Zero-allocation fallback (e.g. RLIMIT_FSIZE=0/ENOSPC): destroy positive commit
-            // evidence so persisted credentials cannot be restored even if delete_secret is locked.
-            let _ = revoke_commit_record_without_alloc(&self.marker_path, &self.vault_namespace);
-        }
+        // Zero-allocation fallback (e.g. RLIMIT_FSIZE=0/ENOSPC): destroy positive commit
+        // evidence and verify durable sync before relying on wipe outcome.
+        let revoke_fallback_res = if marker_write_res.is_err() {
+            revoke_commit_record_without_alloc(&self.marker_path, &self.vault_namespace)
+        } else {
+            Ok(())
+        };
 
         let wipe_res = Self::catch_io(|| {
             TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         });
 
-        let final_res = match (marker_write_res, wipe_res) {
-            (Ok(()), Ok(())) => clear_state_record(&self.marker_path, &self.vault_namespace),
-            (Err(marker_err), Ok(())) => Err(marker_err),
-            (_, Err(wipe_err)) => Err(wipe_err),
+        let final_res = match (marker_write_res, revoke_fallback_res, wipe_res) {
+            (Ok(()), _, Ok(())) => clear_state_record(&self.marker_path, &self.vault_namespace),
+            (Err(marker_err), Ok(()), Ok(())) => Err(marker_err),
+            (Err(_), Err(_), Ok(())) => Err(FfiCloudAuthError::SecretStoreFailed {
+                reason: "failed to persist wipe marker and durably revoke commit record".into(),
+            }),
+            (Err(_), Err(_), Err(_)) => Err(FfiCloudAuthError::SecretStoreFailed {
+                reason: "failed to durably revoke commit record while secret store wipe failed"
+                    .into(),
+            }),
+            (_, _, Err(wipe_err)) => Err(wipe_err),
         };
 
         let _ = self.with_session(|s| {

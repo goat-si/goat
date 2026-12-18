@@ -408,4 +408,26 @@ fn oauth_callback_rejects_duplicate_params_and_session_debug_redacts_nonces() {
             .unwrap(),
         None
     );
+
+    // Commit-tagged managed vault bundles MUST be rejected by unverified load_session_for and
+    // restore_from_store, and untagged save_session_for MUST refuse to downgrade a tagged vault.
+    crate::cloud_auth::TokenVault::save_session_with_commit(
+        &store,
+        "goat.cloud.default",
+        &tokens,
+        Some("0123456789abcdef0123456789abcdef"),
+    )
+    .unwrap();
+    assert!(matches!(
+        crate::cloud_auth::TokenVault::load_session_for(&store, "goat.cloud.default"),
+        Err(CloudAuthError::Contract(CoreContractError::Conflict { .. }))
+    ));
+    assert!(matches!(
+        session.restore_from_store(&store, 2_000),
+        Err(CloudAuthError::Contract(CoreContractError::Conflict { .. }))
+    ));
+    assert!(matches!(
+        crate::cloud_auth::TokenVault::save_session_for(&store, "goat.cloud.default", &tokens),
+        Err(CloudAuthError::Contract(CoreContractError::Conflict { .. }))
+    ));
 }

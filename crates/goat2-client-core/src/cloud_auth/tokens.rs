@@ -169,12 +169,18 @@ impl TokenVault {
 
     /// Atomically persist validated tokens under the disjoint key for `vault_namespace`.
     ///
+    /// Refuses to overwrite an existing commit-tagged managed vault with an untagged bundle.
     /// A failed write never destroys any previously stored valid session.
     pub fn save_session_for(
         store: &dyn SecretStore,
         vault_namespace: &str,
         tokens: &StoredCloudTokens,
     ) -> Result<(), CloudAuthError> {
+        if let Some((_, Some(_))) = Self::load_session_with_commit(store, vault_namespace)? {
+            return Err(CloudAuthError::Contract(CoreContractError::Conflict {
+                reason: "cannot overwrite commit-tagged vault with untagged bundle".into(),
+            }));
+        }
         Self::save_session_with_commit(store, vault_namespace, tokens, None)
     }
 
@@ -225,13 +231,21 @@ impl TokenVault {
         Self::load_session_for(store, DEFAULT_VAULT_NAMESPACE)
     }
 
-    /// Load and validate the atomic cloud token bundle for `vault_namespace`.
+    /// Load and validate an untagged standalone cloud token bundle for `vault_namespace`.
+    ///
+    /// Rejects commit-tagged bundles with [`CoreContractError::Conflict`] so managed FFI vaults
+    /// cannot bypass positive commit-evidence verification via this convenience helper.
     pub fn load_session_for(
         store: &dyn SecretStore,
         vault_namespace: &str,
     ) -> Result<Option<StoredCloudTokens>, CloudAuthError> {
-        Self::load_session_with_commit(store, vault_namespace)
-            .map(|opt| opt.map(|(tokens, _)| tokens))
+        match Self::load_session_with_commit(store, vault_namespace)? {
+            None => Ok(None),
+            Some((tokens, None)) => Ok(Some(tokens)),
+            Some((_, Some(_))) => Err(CloudAuthError::Contract(CoreContractError::Conflict {
+                reason: "commit-tagged cloud token bundle requires verified commit evidence".into(),
+            })),
+        }
     }
 
     /// Load and validate the atomic cloud token bundle together with its optional `commit_id`.

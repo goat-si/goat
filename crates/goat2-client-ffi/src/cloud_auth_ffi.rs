@@ -11,9 +11,11 @@
 //!   constructors fail closed with `Conflict`; forwarding proxies coordinate seamlessly).
 //! - Disjoint `SecretStore` keys derived per `vault_namespace` (default namespace preserves legacy
 //!   keys; non-default namespaces are isolated even when sharing one `SecretStore`).
-//! - Namespace-isolated, case-safe durable transaction & pending-wipe markers inside a required
-//!   stable absolute state directory (never falling back to ephemeral temp dirs); `sign_in` stages
-//!   writes behind a durable `PendingSignIn` marker and surfaces rollback failures explicitly.
+//! - Namespace-isolated, case-safe durable positive-commit (`Committed { commit_id }`) and
+//!   `PendingWipe` state records inside a required stable absolute state directory (never falling
+//!   back to ephemeral temp dirs); `sign_in` and `commit_refresh` tag bundles with a unique CSPRNG
+//!   `commit_id` and publish matching positive `Committed` evidence only after storage succeeds,
+//!   surfacing rollback and durability failures explicitly.
 //! - Never holds internal locks across foreign [`SecretStoreBridge`] or [`DpopSignerBridge`] calls.
 
 mod marker;
@@ -285,7 +287,12 @@ impl CloudAuthManagerHandle {
             {
                 Some(tokens)
             }
-            (Some((tokens, None)), None) => Some(tokens),
+            (Some((tokens, None)), None) => {
+                // Migrate eligible legacy untagged bundle into a verified commit-tagged bundle and
+                // matching positive Committed record BEFORE activating it in memory.
+                self.migrate_legacy_bundle_before_activate(lease, &tokens)?;
+                Some(tokens)
+            }
             (Some(_), _) => {
                 let _ = self.with_session(|s| {
                     s.cancel_vault_op(lease);

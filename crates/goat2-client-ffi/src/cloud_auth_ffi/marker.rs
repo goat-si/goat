@@ -163,7 +163,12 @@ pub(crate) fn publish_state_record(
             // Destroy un-synced positive commit evidence without allocating any disk blocks.
             match std::fs::remove_file(path) {
                 Ok(()) => {
-                    let _ = sync_dir_fd(&parent_fd);
+                    if sync_dir_fd(&parent_fd).is_err() {
+                        return Err(FfiCloudAuthError::SecretStoreFailed {
+                            reason: "failed to durably sync revocation of unsynced commit record"
+                                .into(),
+                        });
+                    }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => {
@@ -197,10 +202,9 @@ pub(crate) fn revoke_commit_record_without_alloc(
         return Ok(());
     }
     match std::fs::remove_file(path) {
-        Ok(()) => {
-            let _ = sync_dir_fd(&parent_fd);
-            Ok(())
-        }
+        Ok(()) => sync_dir_fd(&parent_fd).map_err(|_| FfiCloudAuthError::SecretStoreFailed {
+            reason: "failed to durably sync commit record revocation".into(),
+        }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(FfiCloudAuthError::SecretStoreFailed {
             reason: "failed to revoke committed state record".into(),
