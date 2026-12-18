@@ -197,3 +197,29 @@ Green (observed): `cargo test -p goat2-host-kit -p goat2-engine-acp -p goat2-hos
 `src/bot-home` + `src/host` + `src/timeline` 1604/1605 (`ProofTimelineCard` blob URL, unrelated,
 fails alone on v3 too); web typecheck clean; oxlint clean; check-ratchets exit 0.
 NOT RUN: mobile tests; `cargo test --workspace`; a rendered-UI screenshot (hub captures it).
+
+## 2026-12-18 (v5): one-line envelope before an answer (#6384 v4 re-audit)
+
+Reported by the fleet hub on head `7cc8980773`.
+
+- `NO_REPLY\n<remote_reports>x</remote_reports> answer` showed the tag in Web and Slack, and
+  `NO_REPLY\nuser\n<USER_REQUEST>x</USER_REQUEST> answer` lost the answer in Web. After a no-reply
+  marker, a whole envelope with text after it on its line is now internal up to that text
+  (`whole_envelope_tail` in `silence.rs`, `wholeEnvelopeTail` in `botNotifyDedup.ts`), and the
+  answer after a closing tag starts past its spaces (also after a multi-line close). Without a
+  marker before it, such a line stays prose (`strip_leaked_turn_echo` and `envelope_line` are
+  unchanged). Web and Slack both cut through the shared helper, so neither needed its own change.
+- `answerAfterEcho` vectors 21 to 27 (two expectations lose their leading space), plus two
+  `placeholder` and two `holdPrefix` vectors.
+
+Red on `7cc8980773` sources with the new tests (observed): `botNotifyDedup.test.ts` 7 failed,
+`botReplySanitizer.test.ts` 2 failed, host-kit `shared_rust_ts_parity_vectors` and
+`stream_hold_never_lets_an_echo_out` failed.
+Green (observed): `cargo test -p goat2-host-kit -p goat2-engine-acp -p goat2-host-bot -p goat2-host-ws
+-p goat2-host-slack -p goat2-host-scheduler` 49 binaries, 2436 passed, 0 failed; clippy
+`-p goat2-host-kit --tests -D warnings` clean; `@goat2/client` 2620/2620, typecheck clean;
+`botReplySanitizer.test.ts` 16/16; `apps/web` `src/bot-home` + `src/host` + `src/timeline` with
+cargo running alongside had 9 failures, 8 of them UI component tests (`BotChatTabs`,
+`BotChromeChips`, `BotWelcomeModel`) that pass when rerun alone; `ProofTimelineCard` (blob URL,
+unrelated) still fails; web typecheck clean; oxlint clean; check-ratchets exit 0.
+NOT RUN: mobile tests; `cargo test --workspace`; a rendered-UI screenshot.

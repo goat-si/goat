@@ -290,15 +290,40 @@ fn stream_hold_never_lets_an_echo_out() {
     let after_close = "NO_REPLY\nuser\n<USER_REQUEST>\nhi\n</USER_REQUEST> The result is ready.";
     assert_eq!(
         &after_close[stream_visible_start(after_close)..],
-        " The result is ready."
+        "The result is ready."
     );
+    // v4 re-audit: a whole envelope with the answer after it on one line.
+    for one_line in [
+        "NO_REPLY\n<remote_reports>PrivateMarker</remote_reports> 정상 응답입니다.",
+        "NO_REPLY\nuser\n<USER_REQUEST>PrivateMarker</USER_REQUEST> 정상 응답입니다.",
+    ] {
+        assert!(!is_no_reply_placeholder(one_line), "{one_line:?}");
+        assert_eq!(
+            &one_line[stream_visible_start(one_line)..],
+            "정상 응답입니다.",
+            "{one_line:?}"
+        );
+        let mut hold = BotNoReplyStreamHold::new();
+        let mut released = None;
+        for (at, ch) in one_line.char_indices() {
+            if let StreamHoldAction::Emit(_) = hold.push(&ch.to_string()) {
+                released = Some(at + ch.len_utf8());
+                break;
+            }
+        }
+        let shown = &one_line[..released.expect("the answer is released")];
+        assert!(
+            !shown[stream_visible_start(shown)..].contains("PrivateMarker"),
+            "{shown:?}"
+        );
+    }
     for whole in [
         "Hello",
         "NO_REPLY\nActually, the build passed.",
         "NO_REPLY",
         "NO_REPLY\n<USER_REQUEST>\nstill open",
-        // A whole tag with text after it on its line is prose, not an envelope.
-        "NO_REPLY\nuser\n<USER_REQUEST>hi</USER_REQUEST> The result is ready.",
+        // A whole tag with text after it on its line is prose without a marker before it.
+        "<remote_reports>x</remote_reports> is the block that carries reports.",
         "The <USER_REQUEST> tag.\nuser\n<USER_REQUEST>x</USER_REQUEST>\nmore",
     ] {
         assert_eq!(stream_visible_start(whole), 0, "{whole:?}");

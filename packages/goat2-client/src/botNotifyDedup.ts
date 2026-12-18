@@ -298,6 +298,27 @@ function envelopeLine(text: string): Envelope | null {
 }
 
 /**
+ * A whole envelope with text after it on its line (`<remote_reports>x</remote_reports> answer`): where that text starts in
+ * `raw`, past its spaces. Null for any other line. Only after a no-reply marker ({@link classifyTurnEcho}) is such a line
+ * an envelope; elsewhere it is prose. Host twin: `whole_envelope_tail`.
+ */
+function wholeEnvelopeTail(raw: string): number | null {
+  const lead = raw.length - raw.trimStart().length;
+  if (raw.charAt(lead) !== "<") return null;
+  const rest = raw.slice(lead + 1);
+  const name = templateTagName(rest);
+  if (name === null) return null;
+  const gt = rest.indexOf(">");
+  if (gt < 0) return null;
+  const afterAt = lead + 1 + gt + 1;
+  const end = findCloseTag(raw.slice(afterAt), name);
+  if (end < 0) return null;
+  const tail = raw.slice(afterAt + end);
+  if (tail.trim().length === 0) return null;
+  return raw.length - tail.trimStart().length;
+}
+
+/**
  * Classifies `rest`, what follows a no-reply marker line. It is a leaked turn echo ("internal") when all of it is internal:
  * template envelopes, GOAT wakes and role lines, with at least one envelope or wake. Any other text is an answer, also
  * after a closed envelope ("NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\nreal answer"). `streaming`: `rest` may still
@@ -340,10 +361,11 @@ function classifyTurnEchoAt(rest: string, streaming: boolean): readonly [TurnEch
       const end = findCloseTag(raw, openBlock);
       if (end >= 0) {
         openBlock = null;
-        const tail = raw.slice(end);
-        if (tail.trim().length > 0) {
+        // The answer on the closing tag's line starts past its spaces.
+        const tail = raw.slice(end).trimStart();
+        if (tail.length > 0) {
           carried = tail;
-          carriedAt = rawAt + end;
+          carriedAt = rawAt + raw.length - tail.length;
         }
       }
       continue;
@@ -353,6 +375,16 @@ function classifyTurnEchoAt(rest: string, streaming: boolean): readonly [TurnEch
     if (line.length === 0) {
       if (complete) continue;
       break;
+    }
+    // After a marker, a whole envelope with the answer after it on its line
+    // ("<remote_reports>x</remote_reports> answer") is internal up to the answer.
+    const tailAt = wholeEnvelopeTail(raw);
+    if (tailAt !== null) {
+      carried = raw.slice(tailAt);
+      carriedAt = rawAt + tailAt;
+      internal = true;
+      afterRole = false;
+      continue;
     }
     const envelope = envelopeLine(line);
     if (envelope?.kind === "openWithText" && !streaming && findCloseTag(rest.slice(offset), envelope.name) < 0) {

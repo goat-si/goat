@@ -229,6 +229,19 @@ fn envelope_line(line: &str) -> Option<Envelope<'_>> {
     }
 }
 
+/// A whole envelope with text after it on its line (`<remote_reports>x</remote_reports> answer`):
+/// where that text starts in `raw`, past its spaces. None for any other line. Only after a
+/// no-reply marker ([classify_turn_echo]) is such a line an envelope; elsewhere it is prose.
+fn whole_envelope_tail(raw: &str) -> Option<usize> {
+    let lead = raw.len() - raw.trim_start().len();
+    let rest = raw[lead..].strip_prefix('<')?;
+    let name = template_tag_name(rest)?;
+    let after_at = lead + 1 + rest.find('>')? + 1;
+    let tail_at = after_at + find_close_tag(&raw[after_at..], name)?;
+    let tail = &raw[tail_at..];
+    (!tail.trim().is_empty()).then(|| tail_at + tail.len() - tail.trim_start().len())
+}
+
 fn prefix_of(word: &str, part: &str) -> bool {
     word.len() >= part.len()
         && word
@@ -300,8 +313,9 @@ fn classify_turn_echo_at(rest: &str, streaming: bool) -> (TurnEcho, Option<usize
         if let Some(name) = open_block {
             if let Some(end) = find_close_tag(raw, name) {
                 open_block = None;
-                let tail = &raw[end..];
-                if !tail.trim().is_empty() {
+                // The answer on the closing tag's line starts past its spaces.
+                let tail = raw[end..].trim_start();
+                if !tail.is_empty() {
                     carried = Some(tail);
                 }
             }
@@ -314,6 +328,14 @@ fn classify_turn_echo_at(rest: &str, streaming: bool) -> (TurnEcho, Option<usize
                 continue;
             }
             break;
+        }
+        // After a marker, a whole envelope with the answer after it on its line
+        // (`<remote_reports>x</remote_reports> answer`) is internal up to the answer.
+        if let Some(at) = whole_envelope_tail(raw) {
+            carried = Some(&raw[at..]);
+            internal = true;
+            after_role = false;
+            continue;
         }
         let envelope = envelope_line(line);
         if let Some(Envelope::OpenWithText(name)) = envelope

@@ -150,8 +150,11 @@ const FENCE = "\u0060".repeat(3);
 const WATCHDOG_BLOCK = "<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>";
 const ANSWER_AFTER_ECHO_CASES: ReadonlyArray<readonly [string, string, string]> = [
   ["fenced marker", `${FENCE}text\nNO_REPLY\n${FENCE}\n${WATCHDOG_BLOCK}\nThe result is ready.`, "The result is ready."],
-  ["answer on the closing tag's line", "NO_REPLY\nuser\n<USER_REQUEST>\ninternal\n</USER_REQUEST> The result is ready.", " The result is ready."],
+  ["answer on the closing tag's line", "NO_REPLY\nuser\n<USER_REQUEST>\ninternal\n</USER_REQUEST> The result is ready.", "The result is ready."],
   ["remote reports", "NO_REPLY\n<remote_reports>internal</remote_reports>\nThe result is ready.", "The result is ready."],
+  // v4 re-audit: a whole envelope with the answer after it on one line.
+  ["remote reports and the answer on one line", "NO_REPLY\n<remote_reports>internal</remote_reports> 정상 응답입니다.", "정상 응답입니다."],
+  ["role, request and the answer on one line", "NO_REPLY\nuser\n<USER_REQUEST>internal</USER_REQUEST> 정상 응답입니다.", "정상 응답입니다."],
 ];
 
 describe("stripLeadingNoReplyEcho (verifier findings on #6384)", () => {

@@ -242,4 +242,22 @@ describe("botReplySanitizer: closed internal blocks before an answer (verifier f
       }
     });
   }
+
+  // v4 re-audit: a whole envelope with the answer after it on one line.
+  for (const text of [
+    "NO_REPLY\n<remote_reports>PrivateMarker</remote_reports> 정상 응답입니다.",
+    "NO_REPLY\nuser\n<USER_REQUEST>PrivateMarker</USER_REQUEST> 정상 응답입니다.",
+  ]) {
+    it(`shows only the answer after a one-line envelope: ${JSON.stringify(text)}`, () => {
+      expect(sanitizeBotAssistantText(text)).toBe("정상 응답입니다.");
+      expect(isSuppressedBotAssistantReply(text)).toBe(false);
+      for (let len = 1; len <= text.length; len++) {
+        const prefix = text.slice(0, len);
+        if (couldBeSuppressedBotAssistantReplyPrefix(prefix)) continue;
+        const shown = sanitizeBotAssistantText(prefix);
+        expect(shown, `len=${len}`).not.toContain("PrivateMarker");
+        expect(shown, `len=${len}`).not.toContain("NO_REPLY");
+      }
+    });
+  }
 });
