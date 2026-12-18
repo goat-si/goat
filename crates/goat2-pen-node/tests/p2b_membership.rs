@@ -32,7 +32,7 @@ use goat2_pen_proto::identity::{PenIdentity, fill_random, node_id};
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::lines::{LineReader, Msg, encode_line};
 use goat2_pen_proto::mesh::record::{
-    Card, RecordFields, TYPE_ADMIT, TYPE_LOCK, TYPE_NAME, TYPE_REVOKE,
+    Card, Record, RecordFields, TYPE_ADMIT, TYPE_LOCK, TYPE_NAME, TYPE_REVOKE,
 };
 use goat2_pen_proto::noise::{invite_id, join_psk};
 use goat2_pen_proto::tokens::invite::InviteToken;
@@ -75,6 +75,45 @@ struct Net {
     fail_on_join: Mutex<Option<String>>,
     /// The node whose next mesh dial waits: it says it got there, then waits for the release.
     hold: Mutex<Option<Hold>>,
+    /// The node whose join link holds its first send (the card) until released.
+    hold_join_send: Mutex<Option<HoldSend>>,
+}
+
+/// A held send: the node, the notices that the send got there and that it may go on, and whether the link was closed.
+struct HoldSend {
+    node: String,
+    reached: Arc<Notify>,
+    release: Arc<Notify>,
+    closed: Arc<AtomicBool>,
+}
+
+/// A link whose first send waits for a release (a send stuck on a slow path).
+struct HeldLink {
+    inner: MeshLink,
+    held: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Link for HeldLink {
+    fn send<'a>(&'a self, p: &'a [u8]) -> BoxFuture<'a, Result<(), LinkError>> {
+        Box::pin(async move {
+            let held = self.held.lock().unwrap().take();
+            if let Some((reached, release)) = held {
+                reached.notify_one();
+                release.notified().await;
+            }
+            self.inner.send(p).await
+        })
+    }
+
+    fn recv(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
+        self.inner.recv()
+    }
+
+    fn close(&self, code: u16) -> BoxFuture<'_, ()> {
+        self.closed.store(true, Ordering::SeqCst);
+        self.inner.close(code)
+    }
 }
 
 impl Net {
@@ -192,7 +231,22 @@ impl MemberDialer for PipeDialer {
                 let y: MeshLink = y;
                 peer.serve_join(y.as_ref(), &me, &invite).await;
             });
-            Ok(x as MeshLink)
+            let hold = {
+                let mut h = self.0.hold_join_send.lock().unwrap();
+                if h.as_ref().is_some_and(|h| h.node == core.keys().node_id) {
+                    h.take()
+                } else {
+                    None
+                }
+            };
+            Ok(match hold {
+                Some(h) => Arc::new(HeldLink {
+                    inner: x,
+                    held: Mutex::new(Some((h.reached, h.release))),
+                    closed: h.closed,
+                }) as MeshLink,
+                None => x as MeshLink,
+            })
         })
     }
 }
@@ -1005,4 +1059,131 @@ async fn a_members_own_leave_is_taken_before_its_session_closes() {
     assert!(a.run.core.view().revoked.contains_key(&b_key));
     // the session that carried B's own revoke stayed open until A's done: the gate did not close it
     assert_eq!(net.sweeps.load(Ordering::SeqCst), sweeps);
+}
+
+#[tokio::test]
+async fn failing_closed_cuts_a_join_send_under_way() {
+    let net = Arc::new(Net::default());
+    let (a, c) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    let token = token_of(&a).await;
+    let (reached, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let closed = Arc::new(AtomicBool::new(false));
+    *net.hold_join_send.lock().unwrap() = Some(HoldSend {
+        node: c.run.core.keys().node_id.clone(),
+        reached: Arc::clone(&reached),
+        release: Arc::clone(&release),
+        closed: Arc::clone(&closed),
+    });
+    let sock = c.s.sock();
+    let joined = tokio::spawn(async move {
+        let line = format!(
+            "{}\n",
+            json!({"op": "join", "token": token, "name": "node-c"})
+        );
+        call_verified(&sock, line.as_bytes()).await
+    });
+    // C's card send is under way when C fails closed: the gate closes the link before the card goes
+    tokio::time::timeout(WAIT, reached.notified())
+        .await
+        .unwrap();
+    c.run
+        .core
+        .enter_fail_closed("a refused batch arrived (test)");
+    until(|| closed.load(Ordering::SeqCst)).await;
+    release.notify_one();
+    let out: Value =
+        serde_json::from_slice(&tokio::time::timeout(WAIT, joined).await.unwrap().unwrap())
+            .unwrap();
+    assert!(out["error"].as_str().is_some(), "{out}");
+    until(|| a.m().book().any_live(a.run.core.now_ms())).await;
+    assert_eq!(
+        a.names(),
+        ["node-a"],
+        "the inviter got no card and admitted nobody"
+    );
+}
+
+#[tokio::test]
+async fn a_second_daemon_on_a_running_home_writes_no_invites() {
+    let net = Arc::new(Net::default());
+    let a = node(&net, &[RELAY]).await;
+    // an invite that expires at once: a prune would drop it from offers.json
+    a.ask(json!({"op": "invite", "ttlMs": 1})).await;
+    let before = std::fs::read(a.s.path("offers.json")).unwrap();
+    until(|| !a.m().book().any_live(a.run.core.now_ms())).await;
+    let lane = MembershipLane::new(MembershipOptions::default());
+    let mut second = goat2_pen_node::Daemon::new(a.s.options()).unwrap();
+    second.install(&lane).unwrap();
+    let e = second
+        .run(std::future::pending())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("already running"), "{e}");
+    assert_eq!(std::fs::read(a.s.path("offers.json")).unwrap(), before);
+}
+
+/// A home whose mesh has 15 lock-on records and a later lock-off in force whose hash sorts last among the 16, and the
+/// smallest lock-on: resent, it takes a share place again and pushes the unlock out (a drop-only merge that relocks).
+fn locked_by_replay() -> (Scratch, Record) {
+    for attempt in 0..2000i64 {
+        let s = scratch(&[]);
+        let mut m = MeshFile::load(&s.home).unwrap().unwrap();
+        m.set.self_key = s.id.sign_pub_b64();
+        let mut locks = Vec::new();
+        for k in 0..15 {
+            let on = RecordFields {
+                on: true,
+                ..RecordFields::default()
+            };
+            locks.push(
+                m.set
+                    .append(&s.id, TYPE_LOCK, 1_700_000_002_000 + k, &on)
+                    .unwrap(),
+            );
+        }
+        let off = m
+            .set
+            .append(
+                &s.id,
+                TYPE_LOCK,
+                1_700_000_010_000 + attempt,
+                &RecordFields::default(),
+            )
+            .unwrap();
+        if locks.iter().all(|l| l.sum < off.sum) {
+            assert!(!m.set.compute_view().locked);
+            m.save(&s.home).unwrap();
+            let smallest = locks.iter().min_by_key(|l| l.sum).unwrap().clone();
+            return (s, Record::new(smallest.body, smallest.sig));
+        }
+    }
+    panic!("no unlock sorted last in 2000 attempts");
+}
+
+#[tokio::test]
+async fn d7a_a_shared_replay_that_only_drops_records_fails_the_node_closed() {
+    let (s, resent) = locked_by_replay();
+    let lane = MembershipLane::new(MembershipOptions::default());
+    let run = start(&s, s.options(), &[&lane]).await;
+    assert!(!run.core.view().locked);
+    let before = std::fs::read(s.path("mesh.json")).unwrap();
+    let have = MeshFile::load(&s.home).unwrap().unwrap().set.hashes();
+    let (x, y) = pipe();
+    let m = lane.node().unwrap();
+    let peer = noise_of(&run.core);
+    let served = tokio::spawn(async move {
+        let y: MeshLink = y;
+        m.serve_mesh(y.as_ref(), &peer, None).await
+    });
+    let x: MeshLink = x;
+    let end = push_raw(x.as_ref(), have, vec![vec![resent]]).await;
+    assert_eq!(end.code(), close_code::NOT_KEPT, "{end}");
+    assert_eq!(served.await.unwrap(), close_code::NOT_KEPT);
+    assert!(run.core.fail_closed().unwrap().contains("locked"));
+    assert!(
+        !run.core.view().locked,
+        "the relocked set was not installed"
+    );
+    assert_eq!(std::fs::read(s.path("mesh.json")).unwrap(), before);
 }

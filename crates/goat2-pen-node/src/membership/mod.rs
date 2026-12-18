@@ -171,10 +171,11 @@ impl Lane for MembershipLane {
         }
         ops::register(&m, at)?;
         at.invites(Arc::new(LiveInvites(Arc::downgrade(&m))));
-        // the start's prune runs before the daemon serves (daemon.go:678)
-        prune(&m);
         let every = self.opts.prune_every;
+        // A task's start runs under daemon.lock and before the daemon reports ready, so the start's prune
+        // (daemon.go:657-678) never writes over the invites of a node already running on this home.
         at.task(Box::new(move |_core, stop| {
+            prune(&m);
             Box::pin(prune_loop(m, every, stop))
         }));
         Ok(())

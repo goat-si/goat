@@ -34,6 +34,7 @@ use zeroize::Zeroizing;
 use super::book::InviteBook;
 use super::lines::{Lines, MeshLink, SessionError};
 use super::node::{JoinOutcome, MESH_SESSION_TIMEOUT, Membership};
+use crate::runtime::{Live, LiveKey};
 
 /// Go's `NotMemberReason`.
 pub const NOT_MEMBER_REASON: &str = "this machine is not a member of the mesh";
@@ -154,6 +155,15 @@ pub(crate) fn check_joined(
 
 /// The sentinel of a commit abandoned because this node is not a member.
 const NOT_MEMBER: &str = "\u{0}not a member";
+
+/// A handle registered with the admission gate, released when dropped.
+struct Registered<'a>(&'a crate::runtime::Core, LiveKey);
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.0.release(self.1);
+    }
+}
 /// The sentinel of a commit abandoned because the burn failed.
 const BURN: &str = "\u{0}burn";
 
@@ -408,10 +418,23 @@ impl Membership {
             .open_join(&self.core, &self.id, &tok, &name)
             .await
             .map_err(|e| join_error(&JoinError::Session(e.into())))?;
-        if let Err(e) = self.not_failed_closed() {
-            link.close(close_code::NORMAL).await;
-            return Err(e);
-        }
+        // The join's link registers with the admission gate, so the D7a fail-closed state (or the daemon's stop)
+        // closes it at once, cutting a read or a card send already under way; it never closes for a view change.
+        let closer = Arc::clone(&link);
+        let admitted = self.core.admit(Live {
+            keep: Box::new(|_| true),
+            close: Box::new(move |_| {
+                tokio::spawn(async move { closer.close(close_code::NORMAL).await });
+            }),
+        });
+        let key = match admitted {
+            Ok(k) => k,
+            Err(e) => {
+                link.close(close_code::NORMAL).await;
+                return Err(e.to_string());
+            }
+        };
+        let _registered = Registered(&self.core, key);
         let deadline = Instant::now() + MESH_SESSION_TIMEOUT;
         let core = Arc::clone(&self.core);
         let gate = move || core.fail_closed();

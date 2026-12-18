@@ -25,7 +25,7 @@ use goat2_pen_net::conn::Link;
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::lines::Msg;
 use goat2_pen_proto::mesh::record::{Record, TYPE_REVOKE};
-use goat2_pen_proto::mesh::set::{MAX_ORDINARY, MAX_RECORDS};
+use goat2_pen_proto::mesh::set::{MAX_ORDINARY, MAX_RECORDS, RecordSet};
 use goat2_pen_proto::mesh::sync::{MAX_SESSION_RECORDS, announce, refuse_epoch};
 use goat2_pen_proto::mesh::view::View;
 use goat2_pen_proto::wire::close_code;
@@ -48,8 +48,16 @@ const STALE: &str = "\u{0}the mesh was replaced";
 
 /// What one records line did.
 struct Took {
-    added: bool,
+    /// The stored records changed (records added, or under shares dropped).
+    changed: bool,
     full: bool,
+}
+
+/// What a set stores, as its view is computed from: the record hashes and the bare hashes, sorted.
+fn stored(s: &RecordSet) -> (Vec<String>, Vec<String>) {
+    let mut h = s.hashes();
+    h.sort();
+    (h, s.bare())
 }
 
 /// What a line that may store nothing did.
@@ -85,8 +93,10 @@ fn carries_peer_revoke(v: &View, noise: &str, added: &[Record]) -> bool {
 }
 
 impl Membership {
-    /// A line that stores nothing changes no saved record and no view: it is kept in place under the writer (the pool
-    /// keeps records waiting for their signer's admit), with no save and no publication.
+    /// A line that leaves the stored records as they were (records waiting for their signer's admit only enter the
+    /// pool) changes no saved record and no view: it is kept in place under the writer, with no save and no
+    /// publication. Any other line, one that adds records or one whose shared replay drops some, goes through the
+    /// writer's commit and its D7a check.
     fn keep_pooled(&self, pinned: &str, recs: &[Record]) -> Pooled {
         let mut w = self.core.mesh.lock().unwrap_or_else(|e| e.into_inner());
         if w.set.mesh_id != pinned {
@@ -97,7 +107,7 @@ impl Membership {
         }
         let mut probe = w.set.clone();
         let merged = probe.merge(recs);
-        if !merged.added.is_empty() {
+        if !merged.added.is_empty() || stored(&probe) != stored(&w.set) {
             return Pooled::Stores;
         }
         w.set = probe;
@@ -279,6 +289,7 @@ impl Membership {
             if mf.set.mesh_id != pinned {
                 return Err(STALE.to_owned());
             }
+            let before = stored(&mf.set);
             let merged = mf.set.merge(&recs);
             if let Some(d) = deferred
                 && !merged.added.is_empty()
@@ -287,20 +298,20 @@ impl Membership {
                 d.store(true, Ordering::SeqCst);
             }
             Ok(Took {
-                added: !merged.added.is_empty(),
+                changed: !merged.added.is_empty() || stored(&mf.set) != before,
                 full: merged.full,
             })
         });
         match res {
             Ok(c) => {
                 let n = self.core.records();
-                if c.value.added && n >= MAX_ORDINARY {
+                if c.value.changed && n >= MAX_ORDINARY {
                     self.core.log(&format!(
                         "mesh holds {n} records: new members, names, locks and bindings are refused (revokes until {MAX_RECORDS}); start a new mesh"
                     ));
                 }
                 // a failed save of records received fails the sync
-                if c.save_error.is_some() && c.value.added {
+                if c.save_error.is_some() && c.value.changed {
                     return Err(lines.close(close_code::NOT_KEPT).await);
                 }
                 if c.value.full {
