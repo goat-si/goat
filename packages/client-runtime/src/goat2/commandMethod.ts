@@ -353,7 +353,7 @@ function mapWorkspaceStrategy(strategy: OrchestrationV2ThreadLaunchWorkspaceStra
     case "worktree":
       return {
         type: "worktree",
-        baseRef: strategy.baseRef,
+        ...(strategy.baseRef !== undefined ? { baseRef: strategy.baseRef } : {}),
         ...(strategy.branch !== undefined ? { branch: strategy.branch } : {}),
         ...(strategy.startFromOrigin !== undefined ? { startFromOrigin: strategy.startFromOrigin } : {}),
       };

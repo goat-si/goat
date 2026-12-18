@@ -326,7 +326,23 @@ pub async fn create_worktree_cancellable(
     let cwd = input.cwd.as_path();
     refuse_option_like_ref(OP, cwd, Some(&input.ref_name))?;
     refuse_option_like_ref(OP, cwd, input.new_branch.as_deref())?;
-    let target_branch = input.new_branch.as_deref().unwrap_or(&input.ref_name);
+    let mut effective_ref_name = input.ref_name.clone();
+    let mut effective_base_ref_name = input.base_ref_name.clone();
+    if effective_ref_name != "-"
+        && !effective_ref_name.starts_with(':')
+        && effective_ref_name != "HEAD"
+        && !has_local_commit(git, cwd, &effective_ref_name)
+            .await
+            .unwrap_or(false)
+        && let Some(resolved) =
+            ensure_worktree_base_commit(git, cwd, &effective_ref_name, Some(log)).await?
+    {
+        effective_ref_name = resolved.start_ref;
+        if effective_base_ref_name.as_deref() == Some(input.ref_name.as_str()) {
+            effective_base_ref_name = Some(resolved.base_ref_name);
+        }
+    }
+    let target_branch = input.new_branch.as_deref().unwrap_or(&effective_ref_name);
     let (mut path, directory) = match &input.path {
         Some(p) => (super::directory::normalize(&cwd.join(p)), None),
         None => {
@@ -358,7 +374,7 @@ pub async fn create_worktree_cancellable(
     let new_branch = input.new_branch.as_deref();
     let reuse = new_branch.is_some() && input.reuse_existing_branch;
     let state = match (reuse, new_branch) {
-        (true, Some(b)) => inspect_existing_branch(git, cwd, b, &input.ref_name).await?,
+        (true, Some(b)) => inspect_existing_branch(git, cwd, b, &effective_ref_name).await?,
         _ => None,
     };
     let mut existing = None;
@@ -387,7 +403,7 @@ pub async fn create_worktree_cancellable(
         if state.unique_commits > 0 {
             return Err(conflict(unique_commits_problem(
                 state.unique_commits,
-                &input.ref_name,
+                &effective_ref_name,
             )));
         }
         fast_forwarded = state.tip != state.base_sha;
@@ -423,7 +439,7 @@ pub async fn create_worktree_cancellable(
             let Some(_lease) = super::lease::try_lease(at) else {
                 return Err(conflict("has a worktree that is in use".into()));
             };
-            let current = inspect_existing_branch(git, cwd, branch, &input.ref_name).await?;
+            let current = inspect_existing_branch(git, cwd, branch, &effective_ref_name).await?;
             let unchanged = current.as_ref().is_some_and(|c| {
                 c.worktree_path.as_deref() == Some(at.as_path()) && c.tip == state.tip && !c.dirty
             });
@@ -517,7 +533,7 @@ pub async fn create_worktree_cancellable(
     let outside_managed_root =
         input.path.is_some() && !is_managed_worktree_path(&path, &managed_roots);
     let path_str = path.to_string_lossy().into_owned();
-    let base = match (new_branch, &input.base_ref_name) {
+    let base = match (new_branch, &effective_base_ref_name) {
         (Some(_), Some(b)) => resolve_branch_base(git, cwd, b).await?,
         _ => None,
     };
@@ -591,7 +607,7 @@ pub async fn create_worktree_cancellable(
                     "Existing branch has no name",
                 ));
             }
-            _ => input.ref_name.clone(),
+            _ => effective_ref_name.clone(),
         };
         args.extend(["--".into(), path_str.clone(), start]);
         let mut env = vec![("GIT_PROGRESS_DELAY".to_string(), "0".to_string())];
@@ -689,10 +705,10 @@ pub async fn create_worktree_cancellable(
                 .await?;
             }
             if let Some(branch) = new_branch.filter(|_| creates_branch) {
-                let start = if input.ref_name == "-" {
+                let start = if effective_ref_name == "-" {
                     "@{-1}"
                 } else {
-                    input.ref_name.as_str()
+                    effective_ref_name.as_str()
                 };
                 let symbolic = git
                     .lenient(OP, cwd, &["rev-parse", "--symbolic-full-name", start])

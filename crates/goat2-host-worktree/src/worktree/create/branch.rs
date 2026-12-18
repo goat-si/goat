@@ -216,7 +216,15 @@ pub async fn resolve_worktree_base_remote(
         }
         None => parse_remote_ref(ref_name, &longest_first(&remotes)),
     };
-    let (remote_name, branch_name) = target.unwrap_or(("origin".into(), ref_name.to_string()));
+    let (remote_name, branch_name) = match target {
+        Some(pair) => pair,
+        None => {
+            if looks_like_commit_oid(ref_name) {
+                return Ok(None);
+            }
+            ("origin".into(), ref_name.to_string())
+        }
+    };
     if branch_name.starts_with('-') || !is_plain_branch_name(&branch_name) {
         return Ok(None);
     }
@@ -227,6 +235,41 @@ pub async fn resolve_worktree_base_remote(
             branch_name,
         }),
     )
+}
+
+/// Whether `name` is a full SHA-1 (40 hex) or SHA-256 (64 hex) commit OID.
+pub fn looks_like_commit_oid(name: &str) -> bool {
+    (name.len() == 40 || name.len() == 64) && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `reference` already resolves locally to a commit object.
+pub async fn has_local_commit(
+    git: &Git,
+    cwd: &Path,
+    reference: &str,
+) -> Result<bool, GitCommandError> {
+    let resolved = git
+        .lenient(
+            OP,
+            cwd,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &format!("{reference}^{{commit}}"),
+            ],
+        )
+        .await?;
+    Ok(!resolved.is_empty())
+}
+
+/// Result of resolving (and if needed, auto-fetching) a worktree base ref before `git worktree add`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedWorktreeBase {
+    pub start_ref: String,
+    pub base_ref_name: String,
+    pub fetched: bool,
 }
 
 /// v1's refusal of `[\x00-\x20\x7f~^:?*[\]\\]|\.\.|@\{` (`GitVcsDriverCore.ts:4579`).
@@ -431,6 +474,243 @@ pub async fn fetch_with_stall(
         commit_sha: sha,
         remote_ref_name,
     }))
+}
+
+/// Run a bounded `git fetch` under the repository's fetch mutex with ref-lock and stall retries.
+async fn run_bounded_fetch(
+    git: &Git,
+    cwd: &Path,
+    args: &[&str],
+    on_line: Option<LineSink<'_>>,
+    stall: Duration,
+) -> Result<crate::worktree::git::GitOutput, GitCommandError> {
+    let mutex = fetch_mutex(crate::worktree::admin::key(git, cwd).await?);
+    let mut held = Arc::new(match mutex.clone().try_lock_owned() {
+        Ok(guard) => guard,
+        Err(_) => {
+            if let Some(sink) = on_line {
+                sink("Waiting for another worktree fetch in this repository.");
+            }
+            mutex.clone().lock_owned().await
+        }
+    });
+    let mut backoff = [50, 100].into_iter();
+    let mut stalled = false;
+    loop {
+        let attempt = git
+            .run(
+                "worktree.fetchBase",
+                cwd,
+                args,
+                GitOptions {
+                    env: NON_INTERACTIVE_ENV
+                        .into_iter()
+                        .chain([("LANGUAGE", "C")])
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                    allow_non_zero_exit: true,
+                    stall: Some(stall),
+                    on_line,
+                    hold_until_exit: Some(held.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        match attempt {
+            Ok(out) if !out.success() && is_ref_lock_failure(&out.stderr) => {
+                let Some(ms) = backoff.next() else {
+                    return Ok(out);
+                };
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+            Ok(out) => return Ok(out),
+            Err(mut e) if e.reason == GitFailureReason::Stalled => {
+                if stalled {
+                    e.detail
+                        .push_str(" It had already stalled once and was retried.");
+                    return Err(e);
+                }
+                stalled = true;
+                drop(held);
+                held = Arc::new(mutex.clone().lock_owned().await);
+                let removed = remove_stale_temporary_packs(git, cwd, stall).await;
+                tracing::warn!(target: "goat2_host_worktree::worktree::create", cwd = %cwd.display(), removed, "worktree base fetch stalled; retrying once");
+                if let Some(sink) = on_line {
+                    let packs = match removed {
+                        0 => String::new(),
+                        1 => " after removing 1 abandoned temporary pack file".into(),
+                        n => format!(" after removing {n} abandoned temporary pack files"),
+                    };
+                    sink(&format!("{} Retrying once{packs}.", e.detail));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Ensure `base_ref` resolves to a local commit before `git worktree add`, performing a bounded
+/// best-effort fetch from `origin` (or the ref's named / primary remote) when it is not yet local.
+pub async fn ensure_worktree_base_commit(
+    git: &Git,
+    cwd: &Path,
+    base_ref: &str,
+    on_line: Option<LineSink<'_>>,
+) -> Result<Option<ResolvedWorktreeBase>, GitCommandError> {
+    refuse_option_like_ref(OP, cwd, Some(base_ref))?;
+    if has_local_commit(git, cwd, base_ref).await? {
+        return Ok(Some(ResolvedWorktreeBase {
+            start_ref: base_ref.to_owned(),
+            base_ref_name: base_ref.to_owned(),
+            fetched: false,
+        }));
+    }
+    let remotes = remote_names(git, cwd).await?;
+    let longest = longest_first(&remotes);
+    let parsed_remote = parse_remote_ref(base_ref, &longest);
+    let remote_name = parsed_remote
+        .as_ref()
+        .map(|(r, _)| r.clone())
+        .or_else(|| primary_remote(&remotes));
+    let Some(remote_name) = remote_name else {
+        return Ok(None);
+    };
+    let can_track_branch = parsed_remote.is_none()
+        && !base_ref.starts_with("refs/")
+        && !looks_like_commit_oid(base_ref)
+        && is_plain_branch_name(base_ref)
+        && base_ref != "HEAD";
+    if can_track_branch {
+        let tracking = format!("refs/remotes/{remote_name}/{base_ref}");
+        if has_local_commit(git, cwd, &tracking).await? {
+            return Ok(Some(ResolvedWorktreeBase {
+                start_ref: tracking.clone(),
+                base_ref_name: tracking,
+                fetched: false,
+            }));
+        }
+    }
+    if let Some((ref_remote, ref_branch)) = &parsed_remote
+        && is_plain_branch_name(ref_branch)
+        && ref_branch != "HEAD"
+    {
+        if let Some(sink) = on_line {
+            sink(&format!("Fetching {base_ref} from {ref_remote}."));
+        }
+        let target = RemoteBranch {
+            remote_name: ref_remote.clone(),
+            branch_name: ref_branch.clone(),
+        };
+        if let Some(fetched) = fetch_worktree_base_commit(git, cwd, &target, on_line).await? {
+            return Ok(Some(ResolvedWorktreeBase {
+                start_ref: fetched.commit_sha,
+                base_ref_name: format!("refs/remotes/{}", fetched.remote_ref_name),
+                fetched: true,
+            }));
+        }
+    } else if can_track_branch {
+        if let Some(sink) = on_line {
+            sink(&format!("Fetching {base_ref} from {remote_name}."));
+        }
+        let target = RemoteBranch {
+            remote_name: remote_name.clone(),
+            branch_name: base_ref.to_owned(),
+        };
+        if let Some(fetched) = fetch_worktree_base_commit(git, cwd, &target, on_line).await? {
+            return Ok(Some(ResolvedWorktreeBase {
+                start_ref: fetched.commit_sha,
+                base_ref_name: format!("refs/remotes/{}", fetched.remote_ref_name),
+                fetched: true,
+            }));
+        }
+    } else {
+        if let Some(sink) = on_line {
+            sink(&format!("Fetching {base_ref} from {remote_name}."));
+        }
+        let direct = run_bounded_fetch(
+            git,
+            cwd,
+            &[
+                "fetch",
+                "--progress",
+                "--no-tags",
+                "--",
+                remote_name.as_str(),
+                base_ref,
+            ],
+            on_line,
+            WORKTREE_BASE_FETCH_STALL,
+        )
+        .await?;
+        if direct.success() {
+            if has_local_commit(git, cwd, base_ref).await? {
+                return Ok(Some(ResolvedWorktreeBase {
+                    start_ref: base_ref.to_owned(),
+                    base_ref_name: base_ref.to_owned(),
+                    fetched: true,
+                }));
+            }
+            let fetch_head = git
+                .lenient(
+                    OP,
+                    cwd,
+                    &["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"],
+                )
+                .await?;
+            if !fetch_head.is_empty() {
+                return Ok(Some(ResolvedWorktreeBase {
+                    start_ref: fetch_head,
+                    base_ref_name: base_ref.to_owned(),
+                    fetched: true,
+                }));
+            }
+        }
+    }
+    // Fallback for commit SHAs (when direct SHA fetch is rejected), tags, or remote-tracking refs.
+    if let Some(sink) = on_line {
+        sink(&format!(
+            "Fetching updates from {remote_name} to resolve {base_ref}."
+        ));
+    }
+    let fallback_args = [
+        "fetch",
+        "--progress",
+        "--no-tags",
+        "--",
+        remote_name.as_str(),
+    ];
+    let fallback =
+        run_bounded_fetch(git, cwd, &fallback_args, on_line, WORKTREE_BASE_FETCH_STALL).await?;
+    if !fallback.success() {
+        let detail = crate::worktree::git::stderr_summary(&fallback.stderr)
+            .unwrap_or_else(|| format!("git fetch {remote_name} failed"));
+        return Err(GitCommandError {
+            operation: "worktree.fetchBase",
+            command: format!("git {}", fallback_args.join(" ")),
+            cwd: cwd.to_path_buf(),
+            detail,
+            reason: GitFailureReason::NonZeroExit,
+            exit_code: fallback.exit_code,
+        });
+    }
+    if has_local_commit(git, cwd, base_ref).await? {
+        return Ok(Some(ResolvedWorktreeBase {
+            start_ref: base_ref.to_owned(),
+            base_ref_name: base_ref.to_owned(),
+            fetched: true,
+        }));
+    }
+    if can_track_branch {
+        let tracking = format!("refs/remotes/{remote_name}/{base_ref}");
+        if has_local_commit(git, cwd, &tracking).await? {
+            return Ok(Some(ResolvedWorktreeBase {
+                start_ref: tracking.clone(),
+                base_ref_name: tracking,
+                fetched: true,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn is_ref_lock_failure(stderr: &str) -> bool {

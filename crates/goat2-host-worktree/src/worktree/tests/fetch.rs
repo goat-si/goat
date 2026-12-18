@@ -175,3 +175,131 @@ async fn fetch_retry_restarts_preparation_after_lock_exhaustion() {
     assert_eq!(records.len(), 2);
     assert!(records.iter().all(|r| r.locked.is_none()));
 }
+
+#[tokio::test]
+async fn worktree_strategy_without_base_ref_creates_worktree_from_current_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    sh(&root, &["commit", "--allow-empty", "-qm", "local head"]);
+    let head = sh(&root, &["rev-parse", "HEAD"]);
+    let git = Git::default();
+    let request = prepare_request_for(&root, dir.path(), serde_json::json!({"type": "worktree"}));
+    let prepared = prepare(&git, &request).await.unwrap();
+    let wt_path = PathBuf::from(prepared.workspace.worktree_path.as_deref().unwrap());
+    assert_eq!(sh(&wt_path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(prepared.workspace.base_ref.as_deref(), Some("HEAD"));
+    assert!(prepared.workspace.managed);
+}
+
+#[tokio::test]
+async fn prepare_auto_fetches_unfetched_remote_branch_and_commit_sha_base_refs() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = repo(dir.path(), "source");
+    sh(
+        dir.path(),
+        &["clone", "-q", "--bare", "source", "origin.git"],
+    );
+    sh(dir.path(), &["clone", "-q", "origin.git", "local"]);
+    let root = dir.path().join("local");
+
+    // Push a brand-new PR branch and commit to origin AFTER local cloned (unfetched locally).
+    sh(&source, &["checkout", "-qb", "fix/remote-pr"]);
+    sh(
+        &source,
+        &["commit", "--allow-empty", "-qm", "remote pr tip"],
+    );
+    sh(&source, &["push", "-q", "../origin.git", "fix/remote-pr"]);
+    let pr_sha = sh(&source, &["rev-parse", "HEAD"]);
+
+    // Push a second commit on another branch so we can test launching directly by unfetched full SHA.
+    sh(&source, &["checkout", "-qb", "fix/sha-target"]);
+    sh(
+        &source,
+        &["commit", "--allow-empty", "-qm", "remote sha target"],
+    );
+    sh(&source, &["push", "-q", "../origin.git", "fix/sha-target"]);
+    let target_sha = sh(&source, &["rev-parse", "HEAD"]);
+
+    // Confirm local does not know either ref or commit yet.
+    let git = Git::default();
+    assert!(
+        git.lenient(
+            "test",
+            &root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{pr_sha}^{{commit}}")
+            ]
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        git.lenient(
+            "test",
+            &root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{target_sha}^{{commit}}")
+            ]
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+
+    // 1. Unfetched branch name with startFromOrigin: false must auto-fetch and succeed.
+    let branch_req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree",
+            "baseRef": "fix/remote-pr",
+            "branch": "wt/from-pr-branch",
+            "startFromOrigin": false
+        }),
+    );
+    let branch_prepared = prepare(&git, &branch_req).await.unwrap();
+    let branch_wt = PathBuf::from(branch_prepared.workspace.worktree_path.as_deref().unwrap());
+    assert_eq!(sh(&branch_wt, &["rev-parse", "HEAD"]), pr_sha);
+
+    // 2. Unfetched full commit SHA (with default startFromOrigin) must auto-fetch and succeed.
+    let sha_req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree",
+            "baseRef": target_sha,
+            "branch": "wt/from-remote-sha"
+        }),
+    );
+    let sha_prepared = prepare(&git, &sha_req).await.unwrap();
+    let sha_wt = PathBuf::from(sha_prepared.workspace.worktree_path.as_deref().unwrap());
+    assert_eq!(sh(&sha_wt, &["rev-parse", "HEAD"]), target_sha);
+
+    // 3. Truly nonexistent ref still fails cleanly with a clear error message.
+    let missing_req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree",
+            "baseRef": "does-not-exist-anywhere",
+            "branch": "wt/missing"
+        }),
+    );
+    let failure = prepare(&git, &missing_req).await.unwrap_err();
+    assert_eq!(
+        failure.reason,
+        goat2_contracts::PreparationFailureReason::Fetch
+    );
+    assert!(
+        failure.error.contains("does-not-exist-anywhere"),
+        "{}",
+        failure.error
+    );
+}

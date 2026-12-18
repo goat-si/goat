@@ -1427,7 +1427,7 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
         &goat2_host::worktree::wiring::StoredLaunch {
             strategy: goat2_contracts::WorkspaceStrategy::Worktree {
                 branch: None,
-                base_ref: serde_json::from_str("\"HEAD\"").unwrap(),
+                base_ref: Some(serde_json::from_str("\"HEAD\"").unwrap()),
                 start_from_origin: None,
                 submodules: None,
             },

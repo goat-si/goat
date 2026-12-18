@@ -14,6 +14,7 @@ import type { ToolCallVisibility } from "@goat2/contracts/settings";
 import {
   resolveGoatMcpToolDefinition,
   resolveGoatMcpItemCall,
+  resolveGoatMcpShippedToolId,
   type GoatMcpToolDefinition,
   type GoatMcpToolSummaryAction,
 } from "@goat2/shared/goatMcpToolPresentation";
@@ -38,6 +39,7 @@ import {
 
 import { computerUseDisplayInput } from "./computerUse.ts";
 import {
+  formatThreadLaunchFailureLabel,
   normalizeCompactToolLabel,
   type CommandlessCommandEntry,
   type ToolGroupAction,
@@ -279,6 +281,9 @@ function resolveGoatMcpToolPresentation(
   definition: GoatMcpToolDefinition | null,
   status: string | undefined,
   data?: unknown,
+  toolName?: string | null,
+  output?: unknown,
+  entryDetail?: string,
 ) {
   if (!definition) return null;
   const [action, running, completed, detail] = definition.labels;
@@ -306,6 +311,15 @@ function resolveGoatMcpToolPresentation(
   const payload = asRecord(data);
   const input =
     asRecord(payload?.arguments) ?? asRecord(payload?.input) ?? asRecord(payload?.rawInput);
+  if (
+    status === "failed" &&
+    resolveGoatMcpShippedToolId(toolName) === "goat_thread_launch"
+  ) {
+    return {
+      displayName: formatThreadLaunchFailureLabel(input, output, entryDetail),
+      icon: definition.icon,
+    };
+  }
   const urlTarget =
     typeof input?.url === "string" ? sourceControlClients.parseChangeRequestUrl(input.url) : null;
   const number = urlTarget?.link.number ?? input?.number;
@@ -330,16 +344,21 @@ export function resolveWorkEntryToolPresentation(
   entry: Pick<
     WorkLogPresentationEntry,
     "label" | "toolTitle" | "toolData" | "toolLifecycleStatus" | "structuredPayload"
-  >,
+  > &
+    Partial<Pick<WorkLogPresentationEntry, "detail">>,
   fallbackStatus?: "inProgress" | "completed",
 ) {
   const call = workEntryCall(entry);
   const definition = resolveGoatMcpToolDefinition(call.toolName);
   const status = entry.toolLifecycleStatus ?? fallbackStatus;
+  const output = workEntryToolOutput(entry);
   return resolveGoatMcpToolPresentation(
     definition,
-    definition && goatToolResultIndicatesFailure(workEntryToolOutput(entry)) ? "failed" : status,
+    definition && goatToolResultIndicatesFailure(output) ? "failed" : status,
     { input: call.input },
+    call.toolName,
+    output,
+    entry.detail,
   );
 }
 
