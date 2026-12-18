@@ -446,10 +446,13 @@ fn latex_math_ranges_handle_inline_display_single_backslash_escapes_and_utf16() 
         text.math_ranges
     );
 
-    // Entity-prefixed escapes preserve exact alignment (`&amp; \$x\$` is NOT math; `&amp; \(x\)` IS math).
-    let entity_doc =
-        parse_markdown("&amp; \\$x\\$ and &#38; \\(a+b\\) and &copy; \\[c+d\\]".to_owned())
-            .expect("parse entity math");
+    // Entity-prefixed escapes preserve exact alignment across ASCII and multi-byte Unicode scalars
+    // without panicking or poisoning the session.
+    let entity_doc = parse_markdown(
+        "&amp; \\$x\\$ and &copy;한 \\$y\\$ and &#38;😀 \\(a+b\\) and &mdash;끝 \\[c+d\\]"
+            .to_owned(),
+    )
+    .expect("parse entity + unicode math");
     let FfiMarkdownNodeKind::Paragraph { text } = &entity_doc.blocks[0].nodes[0].kind else {
         panic!("expected paragraph");
     };
@@ -458,6 +461,17 @@ fn latex_math_ranges_handle_inline_display_single_backslash_escapes_and_utf16() 
     assert_eq!(text.math_ranges[0].tex, "a+b");
     assert!(text.math_ranges[1].display_mode);
     assert_eq!(text.math_ranges[1].tex, "c+d");
+
+    // Verify streaming session handles entity + Unicode + escapes cleanly without poisoning.
+    let s = StreamingMarkdownSession::new();
+    let r1 = s
+        .append_delta(0, "&amp;한\\$z\\$ &copy;가\\(u+v\\)".to_owned())
+        .unwrap();
+    let FfiMarkdownNodeKind::Paragraph { text } = &r1.tail_blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 1);
+    assert_eq!(text.math_ranges[0].tex, "u+v");
 }
 
 #[test]

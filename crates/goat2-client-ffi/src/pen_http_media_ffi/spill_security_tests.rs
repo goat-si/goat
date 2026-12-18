@@ -216,15 +216,15 @@ fn concurrent_root_replacement_fails_closed_on_receipt_and_confines_cancel_drop_
     let base = tempfile::tempdir().unwrap();
     let payload = vec![0x5Au8; MEDIA_SPILL_THRESHOLD_BYTES as usize + 2048];
 
-    // 1. Root swapped with symlink to `outside`: publication never escapes into `outside`, and
-    //    `finalize()` fails closed (rolling back in `moved_a`) instead of returning a stale path!
+    // 1. Root swapped with symlink to `outside`: publication aborts BEFORE `renameat`, leaving
+    //    both `outside` AND the pre-existing `v1` cache entry inside `moved_a` completely intact!
     let root_a = base.path().join("root_a");
     let moved_a = base.path().join("moved_a");
     let outside_a = base.path().join("outside_a");
-    std::fs::create_dir_all(&root_a).unwrap();
-    std::fs::create_dir_all(&outside_a).unwrap();
+    std::fs::create_dir_all(root_a.join("nested")).unwrap();
+    std::fs::write(root_a.join("nested/out.bin"), b"previous-v1-cache-entry").unwrap();
     std::fs::create_dir_all(outside_a.join("nested")).unwrap();
-    std::fs::write(outside_a.join("nested/out.bin"), b"attacker-payload").unwrap();
+    std::fs::write(outside_a.join("nested/out.bin"), b"unrelated-outside-file").unwrap();
 
     let cfg = default_media_spill_sink_config(
         "tx-race-pub".into(),
@@ -241,12 +241,13 @@ fn concurrent_root_replacement_fails_closed_on_receipt_and_confines_cancel_drop_
     assert_eq!(sink.state(), MediaSpillState::Failed);
     assert_eq!(
         std::fs::read(outside_a.join("nested/out.bin")).unwrap(),
-        b"attacker-payload",
+        b"unrelated-outside-file",
         "outside target must remain completely untouched"
     );
-    assert!(
-        !moved_a.join("nested/out.bin").exists(),
-        "post-rename fail-closed rollback must clean up orphaned published file"
+    assert_eq!(
+        std::fs::read(moved_a.join("nested/out.bin")).unwrap(),
+        b"previous-v1-cache-entry",
+        "failed replacement must preserve the previous cache entry intact"
     );
     assert!(!has_staged_files(&moved_a));
 
@@ -348,4 +349,54 @@ fn fifo_special_files_are_rejected_without_blocking() {
     .err()
     .expect("source must reject FIFO");
     assert!(matches!(src_err, MediaSpillError::InvalidPath { .. }));
+}
+
+#[cfg(unix)]
+#[test]
+fn traversal_only_0111_ancestor_permits_pinned_spill_and_source_reads() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = tempfile::tempdir().unwrap();
+    let ancestor = base.path().join("traverse_only");
+    let cache_root = ancestor.join("app_cache");
+    std::fs::create_dir_all(&cache_root).unwrap();
+    // Simulate Android `/data/user/0` or iOS sandbox ancestors with execute-only (`0o111`) mode.
+    std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o111)).unwrap();
+
+    let payload = vec![0x2Cu8; MEDIA_SPILL_THRESHOLD_BYTES as usize + 1024];
+    let sink_res = MediaSpillSink::new(
+        default_media_spill_sink_config(
+            "tx-traverse".into(),
+            cache_root.display().to_string(),
+            "media/item.bin".into(),
+        ),
+        None,
+    );
+    let write_and_read = sink_res.and_then(|sink| {
+        sink.write_chunk(payload.clone())?;
+        let receipt = sink.finalize()?;
+        let src = MediaSpillSource::open(
+            default_media_spill_source_config(
+                "tx-traverse-read".into(),
+                cache_root.display().to_string(),
+                "media/item.bin".into(),
+            ),
+            None,
+        )?;
+        let mut out = Vec::new();
+        loop {
+            let chunk = src.read_next_chunk(32 * 1024)?;
+            if chunk.eof {
+                break;
+            }
+            out.extend_from_slice(&chunk.data);
+        }
+        Ok((receipt, out))
+    });
+
+    // Restore permissions before assertions so tempdir cleanup always succeeds.
+    let _ = std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o700));
+    let (receipt, read_back) = write_and_read.expect("0o111 ancestor must succeed");
+    assert!(receipt.spilled_to_disk);
+    assert_eq!(read_back, payload);
 }

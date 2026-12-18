@@ -20,6 +20,8 @@ mod dialer;
 mod records;
 mod requests;
 mod spill_dirfd;
+#[cfg(unix)]
+mod spill_dirfd_sys;
 mod spill_path;
 mod spill_progress;
 mod spill_sink;

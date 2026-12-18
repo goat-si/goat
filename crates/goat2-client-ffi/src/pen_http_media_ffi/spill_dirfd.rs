@@ -21,77 +21,15 @@ pub(super) struct FileIdentity {
 
 #[cfg(unix)]
 mod unix_impl {
+    use super::super::spill_dirfd_sys::{
+        ModeT, fchmod, flags, geteuid, mkdirat, openat, renameat, unlinkat,
+    };
     use super::*;
-    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::ffi::{CString, c_int, c_uint};
     use std::io::{self, ErrorKind};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        all(target_os = "android", target_pointer_width = "32")
-    ))]
-    pub(super) type ModeT = u16;
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        all(target_os = "android", target_pointer_width = "32")
-    )))]
-    pub(super) type ModeT = u32;
-
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    pub(super) mod flags {
-        use std::ffi::c_int;
-        pub const AT_FDCWD: c_int = -2;
-        pub const O_RDONLY: c_int = 0x0000;
-        pub const O_RDWR: c_int = 0x0002;
-        pub const O_NONBLOCK: c_int = 0x0004;
-        pub const O_CREAT: c_int = 0x0200;
-        pub const O_EXCL: c_int = 0x0800;
-        pub const O_NOFOLLOW: c_int = 0x0100;
-        pub const O_DIRECTORY: c_int = 0x0010_0000;
-        pub const O_CLOEXEC: c_int = 0x0100_0000;
-        pub const ELOOP: c_int = 62;
-        pub const ENOTDIR: c_int = 20;
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(super) mod flags {
-        use std::ffi::c_int;
-        pub const AT_FDCWD: c_int = -100;
-        pub const O_RDONLY: c_int = 0;
-        pub const O_RDWR: c_int = 2;
-        pub const O_CREAT: c_int = 0o100;
-        pub const O_EXCL: c_int = 0o200;
-        pub const O_NONBLOCK: c_int = 0o4000;
-        pub const O_CLOEXEC: c_int = 0o2_000_000;
-        pub const ELOOP: c_int = 40;
-        pub const ENOTDIR: c_int = 20;
-        #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
-        pub const O_DIRECTORY: c_int = 0o40_000;
-        #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
-        pub const O_NOFOLLOW: c_int = 0o100_000;
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
-        pub const O_DIRECTORY: c_int = 0o200_000;
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
-        pub const O_NOFOLLOW: c_int = 0o400_000;
-    }
-
-    unsafe extern "C" {
-        fn openat(dirfd: c_int, pathname: *const c_char, flags: c_int, ...) -> c_int;
-        fn mkdirat(dirfd: c_int, pathname: *const c_char, mode: ModeT) -> c_int;
-        fn unlinkat(dirfd: c_int, pathname: *const c_char, flags: c_int) -> c_int;
-        fn renameat(
-            olddirfd: c_int,
-            oldpath: *const c_char,
-            newdirfd: c_int,
-            newpath: *const c_char,
-        ) -> c_int;
-        fn fchmod(fd: c_int, mode: ModeT) -> c_int;
-        fn geteuid() -> u32;
-    }
 
     fn current_euid() -> u32 {
         // SAFETY: `geteuid()` takes no arguments and always succeeds.
@@ -130,21 +68,42 @@ mod unix_impl {
         cpath: &CString,
         what: &str,
     ) -> Result<OwnedFd, MediaSpillError> {
-        let open_flags = flags::O_RDONLY
-            | flags::O_DIRECTORY
-            | flags::O_NOFOLLOW
-            | flags::O_NONBLOCK
-            | flags::O_CLOEXEC;
-        // SAFETY: `dirfd` is AT_FDCWD or a valid open directory fd; `cpath` is NUL-terminated.
-        let raw = unsafe { openat(dirfd, cpath.as_ptr(), open_flags) };
+        // Use traversal-capable flags (`O_PATH` on Linux/Android, `O_RDONLY` with `O_SEARCH`
+        // fallback on Apple) so execute-only (`0o111`) ancestors such as Android `/data/user/0`
+        // or iOS `/var/mobile/Containers` can still be walked safely with `O_NOFOLLOW`.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let raw = {
+            let open_flags =
+                flags::O_PATH | flags::O_DIRECTORY | flags::O_NOFOLLOW | flags::O_CLOEXEC;
+            // SAFETY: `dirfd` is AT_FDCWD or a valid open directory fd; `cpath` is NUL-terminated.
+            unsafe { openat(dirfd, cpath.as_ptr(), open_flags) }
+        };
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let raw = {
+            let open_flags = flags::O_RDONLY
+                | flags::O_DIRECTORY
+                | flags::O_NOFOLLOW
+                | flags::O_NONBLOCK
+                | flags::O_CLOEXEC;
+            // SAFETY: `dirfd` is AT_FDCWD or a valid open directory fd; `cpath` is NUL-terminated.
+            let first = unsafe { openat(dirfd, cpath.as_ptr(), open_flags) };
+            if first < 0 && io::Error::last_os_error().kind() == ErrorKind::PermissionDenied {
+                let search_flags = flags::O_SEARCH | flags::O_NOFOLLOW | flags::O_CLOEXEC;
+                // SAFETY: `dirfd` is AT_FDCWD or a valid open directory fd; `cpath` is NUL-terminated.
+                unsafe { openat(dirfd, cpath.as_ptr(), search_flags) }
+            } else {
+                first
+            }
+        };
         if raw >= 0 {
             // SAFETY: `raw` is a freshly returned valid file descriptor owned exclusively by us.
             return Ok(unsafe { OwnedFd::from_raw_fd(raw) });
         }
         let err = io::Error::last_os_error();
         // On Linux, `openat(..., O_DIRECTORY | O_NOFOLLOW)` on a symlink returns `ENOTDIR` rather
-        // than `ELOOP`. Re-probe with `O_NONBLOCK | O_NOFOLLOW` (never blocking on FIFOs) to
-        // distinguish a symlink (`PathEscape`) from a regular/special file (`InvalidPath`).
+        // than `ELOOP`. Re-probe with `O_PATH | O_NOFOLLOW` (on Linux/Android) or
+        // `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (never blocking on FIFOs) to distinguish a symlink
+        // (`PathEscape`) from a regular/special file (`InvalidPath`).
         if err.raw_os_error() == Some(flags::ENOTDIR) {
             let probe_flags =
                 flags::O_RDONLY | flags::O_NOFOLLOW | flags::O_NONBLOCK | flags::O_CLOEXEC;
@@ -198,6 +157,25 @@ mod unix_impl {
                 }
             }
             self.open_dir_at(name)
+        }
+
+        /// Returns this directory descriptor's kernel `(dev, ino)` identity via `fstat`.
+        pub fn dir_identity(&self) -> Result<FileIdentity, MediaSpillError> {
+            let dot = self.open_dir_at(".")?;
+            let meta = File::from(dot.fd)
+                .metadata()
+                .map_err(|e| MediaSpillError::Io {
+                    reason: format!("stat directory descriptor: {}", e.kind()),
+                })?;
+            if !meta.file_type().is_dir() {
+                return Err(MediaSpillError::PathEscape {
+                    reason: "directory descriptor is not a directory".into(),
+                });
+            }
+            Ok(FileIdentity {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            })
         }
 
         /// Verifies that this directory is owned by the current effective UID and has no group or
@@ -398,6 +376,38 @@ mod unix_impl {
         ))
     }
 
+    /// Walks an absolute directory `path` strictly from `/` using `O_NOFOLLOW` and confirms its
+    /// `(dev, ino)` matches `expected`, preventing `renameat` into a moved/replaced directory tree.
+    pub fn verify_absolute_dir_identity(
+        path: &Path,
+        expected: FileIdentity,
+    ) -> Result<(), MediaSpillError> {
+        use std::path::Component;
+        let mut cur = DirFd::open_fs_root()?;
+        for comp in path.components() {
+            match comp {
+                Component::RootDir => {}
+                Component::Normal(seg) => {
+                    let s = seg.to_str().ok_or_else(|| MediaSpillError::InvalidPath {
+                        reason: "non-UTF-8 directory segment".into(),
+                    })?;
+                    cur = cur.open_dir_at(s)?;
+                }
+                _ => {
+                    return Err(MediaSpillError::PathEscape {
+                        reason: "directory path contains non-normal component".into(),
+                    });
+                }
+            }
+        }
+        if cur.dir_identity()? != expected {
+            return Err(MediaSpillError::PathEscape {
+                reason: "target parent directory no longer matches pinned root".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// Walks an absolute `path` strictly from `/` using `O_NOFOLLOW | O_NONBLOCK` and verifies
     /// that the final regular file has identity `expected`.
     pub fn verify_absolute_path_identity(
@@ -434,33 +444,12 @@ mod unix_impl {
         let (_file, _len) = cur.open_verified_entry(leaf, expected)?;
         Ok(())
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{ModeT, flags};
-        use std::any::TypeId;
-
-        #[test]
-        fn unix_open_flags_and_mode_t_match_platform_libc_exactly() {
-            assert_eq!(TypeId::of::<ModeT>(), TypeId::of::<libc::mode_t>());
-            assert_eq!(flags::AT_FDCWD, libc::AT_FDCWD);
-            assert_eq!(flags::O_RDONLY, libc::O_RDONLY);
-            assert_eq!(flags::O_RDWR, libc::O_RDWR);
-            assert_eq!(flags::O_NONBLOCK, libc::O_NONBLOCK);
-            assert_eq!(flags::O_CREAT, libc::O_CREAT);
-            assert_eq!(flags::O_EXCL, libc::O_EXCL);
-            assert_eq!(flags::O_NOFOLLOW, libc::O_NOFOLLOW);
-            assert_eq!(flags::O_DIRECTORY, libc::O_DIRECTORY);
-            assert_eq!(flags::O_CLOEXEC, libc::O_CLOEXEC);
-            assert_eq!(flags::ELOOP, libc::ELOOP);
-            assert_eq!(flags::ENOTDIR, libc::ENOTDIR);
-        }
-    }
 }
 
 #[cfg(unix)]
 pub(super) use unix_impl::{
-    DirFd, seal_staged_file, verify_absolute_path_identity, verify_sealed_fd,
+    DirFd, seal_staged_file, verify_absolute_dir_identity, verify_absolute_path_identity,
+    verify_sealed_fd,
 };
 
 #[cfg(not(unix))]
@@ -484,6 +473,9 @@ mod unsupported_impl {
             Err(unsupported())
         }
         pub fn mkdir_and_open_dir_at(&self, _name: &str) -> Result<Self, MediaSpillError> {
+            Err(unsupported())
+        }
+        pub fn dir_identity(&self) -> Result<FileIdentity, MediaSpillError> {
             Err(unsupported())
         }
         pub fn verify_owner_only_dir(&self) -> Result<(), MediaSpillError> {
@@ -530,6 +522,13 @@ mod unsupported_impl {
         Err(unsupported())
     }
 
+    pub fn verify_absolute_dir_identity(
+        _path: &Path,
+        _expected: FileIdentity,
+    ) -> Result<(), MediaSpillError> {
+        Err(unsupported())
+    }
+
     pub fn verify_absolute_path_identity(
         _path: &Path,
         _expected: FileIdentity,
@@ -540,5 +539,6 @@ mod unsupported_impl {
 
 #[cfg(not(unix))]
 pub(super) use unsupported_impl::{
-    DirFd, seal_staged_file, verify_absolute_path_identity, verify_sealed_fd,
+    DirFd, seal_staged_file, verify_absolute_dir_identity, verify_absolute_path_identity,
+    verify_sealed_fd,
 };

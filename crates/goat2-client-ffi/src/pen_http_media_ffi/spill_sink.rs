@@ -304,6 +304,10 @@ impl SinkInner {
             });
         }
         verify_fd_content(file, self.bytes_written, expected_digest)?;
+        // Verify that `display_target_path`'s parent still resolves to `target_parent` BEFORE
+        // `renameat` so a replaced root/parent never overwrites or erases a pre-existing entry.
+        self.root
+            .verify_parent_path(&self.display_target_path, &self.target_parent)?;
 
         let (mut published_file, pub_len) = self.root.publish_staged_file(
             temp_name,

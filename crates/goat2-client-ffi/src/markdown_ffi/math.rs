@@ -96,7 +96,8 @@ fn match_decoded_entity(src: &str, si: usize, slice: &str, di: usize) -> Option<
         return None;
     }
     // An HTML5 entity decodes to 1 or 2 Unicode scalar values in `slice[di..]`.
-    let mut chars = slice[di..].char_indices();
+    let disp_tail = slice.get(di..)?;
+    let mut chars = disp_tail.char_indices();
     let mut candidate_ends = [0usize; 2];
     let mut count = 0usize;
     for (_, ch) in chars.by_ref().take(2) {
@@ -111,16 +112,16 @@ fn match_decoded_entity(src: &str, si: usize, slice: &str, di: usize) -> Option<
     if count == 0 {
         return None;
     }
-    // Prefer the decoded length (1 or 2 scalars) whose next display byte matches `src[src_after]`
-    // (or the unescaped byte when `src[src_after]` begins a `\punct` escape).
+    // Prefer the decoded length (1 or 2 scalars) whose next scalar matches `src[src_after..]`
+    // (or the unescaped punctuation char when `src[src_after]` starts a `\punct` escape).
     let expected_next = match sb.get(src_after) {
         Some(&b'\\') if sb.get(src_after + 1).is_some_and(u8::is_ascii_punctuation) => {
-            sb.get(src_after + 1).copied()
+            sb.get(src_after + 1).map(|&b| b as char)
         }
-        other => other.copied(),
+        _ => src.get(src_after..).and_then(|s| s.chars().next()),
     };
     for &disp_len in &candidate_ends[..count] {
-        let next_disp = slice.as_bytes().get(di + disp_len).copied();
+        let next_disp = slice.get(di + disp_len..).and_then(|s| s.chars().next());
         if next_disp == expected_next {
             return Some((entity_src_len, disp_len));
         }
@@ -131,7 +132,7 @@ fn match_decoded_entity(src: &str, si: usize, slice: &str, di: usize) -> Option<
 
 /// Per-byte escape annotation aligned to `slice` (true when byte `i` was preceded by an unescaped
 /// `\` in the original Markdown source, e.g. `\$`, `\(`, `\)`, `\[`, `\]`), preserving alignment
-/// across HTML entities (`&amp;`, `&#38;`, `&copy;`) in O(N) time.
+/// across HTML entities (`&amp;`, `&#38;`, `&copy;`) and multi-byte Unicode scalars in O(N) time.
 fn compute_escaped_mask(slice: &str, src_slice: Option<&str>) -> Vec<bool> {
     let mut escaped = vec![false; slice.len()];
     let Some(src) = src_slice else {
@@ -163,16 +164,16 @@ fn compute_escaped_mask(slice: &str, src_slice: Option<&str>) -> Vec<bool> {
             di += disp_len;
             continue;
         }
-        if sb[si] == db[di] {
-            si += 1;
-            di += 1;
-        } else {
-            // Soft wrap or replacement character: advance by one scalar on the side that differs.
-            let s_step = src[si..].chars().next().map_or(1, char::len_utf8);
-            let d_step = slice[di..].chars().next().map_or(1, char::len_utf8);
-            si += s_step;
-            di += d_step;
-        }
+        // Always advance by full UTF-8 scalar values so `si` and `di` remain on char boundaries
+        // even when distinct multi-byte Unicode characters share leading bytes.
+        let Some(sc) = src.get(si..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        let Some(dc) = slice.get(di..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        si += sc.len_utf8();
+        di += dc.len_utf8();
     }
     escaped
 }

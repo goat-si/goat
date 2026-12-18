@@ -7,7 +7,9 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::spill_dirfd::{DirFd, FileIdentity, verify_absolute_path_identity};
+use super::spill_dirfd::{
+    DirFd, FileIdentity, verify_absolute_dir_identity, verify_absolute_path_identity,
+};
 use super::spill_types::MediaSpillError;
 
 /// Bounded disk I/O buffer size (64 KiB) for persisted-FD SHA-256 verification.
@@ -177,6 +179,22 @@ impl PinnedCacheRoot {
         self.staging_fd
             .rename_at(tmp_name, target_parent, target_name)?;
         target_parent.open_verified_entry(target_name, identity)
+    }
+
+    /// Confirms that `display_path`'s parent still walks strictly from `/` with `O_NOFOLLOW` to
+    /// `target_parent`'s exact `(dev, ino)` BEFORE `renameat` touches any existing destination file.
+    pub(super) fn verify_parent_path(
+        &self,
+        display_path: &Path,
+        target_parent: &DirFd,
+    ) -> Result<(), MediaSpillError> {
+        let parent = display_path
+            .parent()
+            .ok_or_else(|| MediaSpillError::InvalidPath {
+                reason: "published path missing parent directory".into(),
+            })?;
+        let expected = target_parent.dir_identity()?;
+        verify_absolute_dir_identity(parent, expected)
     }
 
     /// Confirms that `display_path` still walks strictly from `/` with `O_NOFOLLOW` to `identity`;
