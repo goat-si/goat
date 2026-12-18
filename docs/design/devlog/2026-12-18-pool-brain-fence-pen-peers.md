@@ -160,8 +160,23 @@ the card they are given.
     `PermissionDenied` / `brain_fence_mismatch` "the request carries the brain fence of m-solo, not
     of the machine that sent it" (a receiver in the sender's record, and a manual-record receiver
     outside it, where the machine check runs before the record lookup).
-- GREEN on the fix: the same two commands pass (1 and 2 tests). Wider suites and gates are listed in
-  the PR description.
+- GREEN on the reviewed code `9072852a24` (observed): `cargo test --locked -p goat2-host-mcp-dispatch
+  --lib issue_6312` 9 passed; `cargo test --locked -p goat2-host-bot --lib issue_6312` 1 passed.
+- Focused suites on `9072852a24` (observed): goat2-host-peer 82 passed, goat2-host-ports 393 passed,
+  goat2-host-ws `peer` 62 passed, goat2-host-bot `pool` 112 passed, goat2-host-core
+  `remote_dispatch` 48 passed, goat2-host-mcp-dispatch `brain_tests` 19 passed.
+- `cargo clippy --locked -p goat2-host-peer -p goat2-host-ports -p goat2-host-ws -p goat2-host-core
+  -p goat2-host-bot -p goat2-host-mcp-dispatch -p goat2-host --all-targets -- -D warnings`: clean.
+  `cargo fmt --check`, `python3 scripts/check-layers.py --manifests` and the cargo-metadata mode,
+  `pnpm check:ratchets` (host-core 91465 of 91495, files over 1000 lines 134 of 134),
+  `node scripts/check-discipline.ts f33db24edf HEAD` (0 findings) and `git diff --check`: pass.
+- Whole lib suites of goat2-host-core and goat2-host-mcp-dispatch on the shared lane Mac at load
+  average 12 to 53 failed with start and wait timeouts in areas this change does not touch (idle
+  reclaim, computer-use desk, model policy and others). Run alone (`RUST_TEST_THREADS=2`), the
+  failing groups pass on `9072852a24`: mcp-dispatch `pool_brain`, `thread_groups` and the screen
+  parity test 33 passed, host-core `model_policy`, `idle_reclaim`, `external_mcp_session` and
+  `memory_withdraw` 42 passed. NOT RUN: the whole lib suites on an idle machine.
+- Review: gpt-6.3-astra (high, default tier), five rounds, final round 0 P0 / 0 P1 on `9072852a24`.
 
 ## Open Gaps
 
