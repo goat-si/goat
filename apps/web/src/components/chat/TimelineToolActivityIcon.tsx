@@ -300,15 +300,15 @@ function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className
     case "code":
       return (
         <MicroGlyphSvg glyph="command" className={className}>
-          <path d="M2.75 4.25L6 7L2.75 9.75" />
-          <path d="M7.25 10H11.25" />
+          <path d="M2.75 3.75L6.25 7L2.75 10.25" />
+          <path d="M7.5 10.25H11.25" />
         </MicroGlyphSvg>
       );
     case "brain":
       return (
         <MicroGlyphSvg glyph="thought" className={className}>
-          <circle cx="7" cy="7" r="4.75" strokeOpacity="0.55" />
-          <circle cx="7" cy="7" r="1.4" fill="currentColor" stroke="none" />
+          <circle cx="7" cy="7" r="4.5" />
+          <circle cx="7" cy="7" r="1.25" fill="currentColor" stroke="none" />
         </MicroGlyphSvg>
       );
     case "t3-code":
@@ -321,51 +321,51 @@ function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className
     case "computer":
       return (
         <MicroGlyphSvg glyph="orchestration" className={className}>
-          <circle cx="3" cy="7" r="1.5" />
-          <circle cx="11" cy="3.75" r="1.5" />
-          <circle cx="11" cy="10.25" r="1.5" />
-          <path d="M4.5 6.4L9.5 4.35" />
-          <path d="M4.5 7.6L9.5 9.65" />
+          <circle cx="3.25" cy="7" r="1.25" fill="currentColor" stroke="none" />
+          <circle cx="10.75" cy="3.75" r="1.25" fill="currentColor" stroke="none" />
+          <circle cx="10.75" cy="10.25" r="1.25" fill="currentColor" stroke="none" />
+          <path d="M4.25 6.55L9.75 4.2" />
+          <path d="M4.25 7.45L9.75 9.8" />
         </MicroGlyphSvg>
       );
     case "eye":
     case "folder":
       return (
         <MicroGlyphSvg glyph="file" className={className}>
-          <path d="M3.25 2.25H8.25L10.75 4.75V11.75H3.25Z" />
-          <path d="M8.25 2.25V4.75H10.75" />
+          <path d="M3.25 2.5H8L10.75 5.25V11.5H3.25Z" />
+          <path d="M8 2.5V5.25H10.75" />
         </MicroGlyphSvg>
       );
     case "square-pen":
       return (
         <MicroGlyphSvg glyph="edit" className={className}>
-          <path d="M7 2.5V8.5" />
-          <path d="M4 5.5H10" />
-          <path d="M4 11.25H10" />
+          <path d="M7 2.75V8.25" />
+          <path d="M4.25 5.5H9.75" />
+          <path d="M4.25 11H9.75" />
         </MicroGlyphSvg>
       );
     case "search":
       return (
         <MicroGlyphSvg glyph="search" className={className}>
-          <circle cx="6.25" cy="6.25" r="3.75" />
-          <path d="M9.1 9.1L11.75 11.75" />
+          <circle cx="6.25" cy="6.25" r="3.5" />
+          <path d="M8.85 8.85L11.5 11.5" />
         </MicroGlyphSvg>
       );
     case "globe":
     case "browser":
       return (
         <MicroGlyphSvg glyph="search" className={className}>
-          <circle cx="7" cy="7" r="4.75" />
-          <path d="M2.5 7H11.5" />
-          <ellipse cx="7" cy="7" rx="2.1" ry="4.75" />
+          <circle cx="7" cy="7" r="4.5" />
+          <path d="M2.75 7H11.25" />
+          <ellipse cx="7" cy="7" rx="1.95" ry="4.5" />
         </MicroGlyphSvg>
       );
     case "circle-alert":
       return (
         <MicroGlyphSvg glyph="alert" className={className}>
-          <circle cx="7" cy="7" r="5" />
-          <path d="M7 4.25V7.25" />
-          <circle cx="7" cy="9.6" r="0.8" fill="currentColor" stroke="none" />
+          <circle cx="7" cy="7" r="4.5" />
+          <path d="M7 4.75V7.25" />
+          <circle cx="7" cy="9.35" r="0.85" fill="currentColor" stroke="none" />
         </MicroGlyphSvg>
       );
     case "message-circle":

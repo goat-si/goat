@@ -64,7 +64,7 @@
   "sidebar.list.showMore": "{count}개 더 보기",
   "sidebar.list.threads": "스레드",
   "sidebar.menu.clearSession": "세션 초기화",
-  "sidebar.menu.copyThreadLink": "스레드 링크",
+  "sidebar.menu.copyThreadLink": "스레드 링크 복사",
   "sidebar.menu.more": "더 보기",
   "sidebar.menu.move": "이동",
   "sidebar.menu.newChatOnBranch": "{branch}에서 새 대화",

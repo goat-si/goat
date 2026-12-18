@@ -8,7 +8,7 @@ import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { __resetSnoozeSettingsCacheForTests,
   __liveSnoozeHostForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
-import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, THREAD_MENU_MOVE_ID, threadMenuItems, withSectionItem, type ThreadMenuActions } from "./threadMenu.ts";
+import { arrangeThreadMenu, pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, THREAD_MENU_MOVE_ID, threadMenuItems, withSectionItem, type ThreadMenuActions } from "./threadMenu.ts";
 import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { CONTEXT_MENU_ICONS } from "../components/solar/nodes.ts";
@@ -58,30 +58,30 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(byId(threadMenuItems(woken, NOW).items, "unsnooze")).toBeUndefined();
   });
 
-  it("groups v1's thread actions into GOAT 2's four groups (State, Work, Organise, Lifecycle) with More last in Organise", () => {
+  it("groups v1's thread actions into GOAT 2's four groups (State, Work, Organise, Lifecycle) with Copy thread link at top level and More last in Organise", () => {
     const { items } = threadMenuItems(card(), NOW);
-    // Without Fork or Pop out (Work empty): State (4) | Organise (Copy, More) | Lifecycle (Archive, Delete).
+    // Without Fork or Pop out (Work empty): State (4) | Organise (Copy thread link, Copy, More) | Lifecycle (Archive, Delete).
     expect(items.map((item) => item.id)).toEqual([
       "pin", "settle", "snooze", "rename",
-      "copy", "more",
+      "copy-thread", "copy", "more",
       "archive", "delete",
     ]);
-    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual(["copy", "archive"]);
+    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual(["copy-thread", "archive"]);
     expect(byId(items, "more")?.children?.map((item) => item.id)).toEqual([
       "find", "clear-session", "regenerate-title", "mark-unread", "auto-settle", "project-settings",
     ]);
-    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "mark-unread", "auto-settle", "copy", "project-settings", "clear-session", "archive", "delete"]) live(items, id);
+    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "mark-unread", "auto-settle", "copy-thread", "copy", "project-settings", "clear-session", "archive", "delete"]) live(items, id);
     expect(byId(items, "settle")?.label).toBe("Mark done");
-    // One Copy submenu (the duplicate top-level Copy thread is gone): the thread link first, then ID and path.
-    expect(items.filter((item) => item.id === "copy-thread")).toEqual([]);
+    // Copy thread link is promoted to 1st-class top level with link icon; Copy▸ keeps Thread ID and Path.
+    const topCopyThread = items.find((item) => item.id === "copy-thread");
+    expect(topCopyThread).toMatchObject({ id: "copy-thread", label: "Copy thread link", icon: "link" });
     expect(byId(items, "copy")?.children?.map((item) => [item.id, item.label])).toEqual([
-      ["copy-thread", "Thread link"],
       ["copy-thread-id", "Thread ID"],
       ["copy-path", "Path"],
     ]);
   });
 
-  it("caps the full thread menu at 11 top-level items across 4 groups, merging all 4 move actions into Move▸ and placing Fork before Pop out", () => {
+  it("caps the full thread menu at 12 top-level items across 4 groups, merging all 4 move actions into Move▸ and promoting Copy thread link above Copy▸", () => {
     const bridge = { open: vi.fn(), close: vi.fn(), dock: vi.fn(), list: vi.fn() };
     vi.stubGlobal("window", { goat2Desktop: { platform: "darwin", threadPopouts: bridge } });
     try {
@@ -92,15 +92,16 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       full = withSectionItem(full, { id: "move-under-thread", label: "Move under thread…", icon: "git-branch" });
       full = withSectionItem(full, { id: "move-to-top-level", label: "Move to top level", icon: "arrow-up-from-line" });
 
-      // State (4) | Work (Fork, Pop out) | Organise (Move, Copy, More) | Lifecycle (Archive, Delete) = 11 rows.
-      expect(full).toHaveLength(11);
+      // State (4) | Work (Fork, Pop out) | Organise (Move, Copy thread link, Copy, More) | Lifecycle (Archive, Delete) = 12 rows.
+      expect(full).toHaveLength(12);
       expect(full.map((item) => item.id)).toEqual([
         "pin", "settle", "snooze", "rename",
         "fork", "pop-out",
-        THREAD_MENU_MOVE_ID, "copy", "more",
+        THREAD_MENU_MOVE_ID, "copy-thread", "copy", "more",
         "archive", "delete",
       ]);
       expect(full.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual(["fork", THREAD_MENU_MOVE_ID, "archive"]);
+      expect(byId(full, "copy-thread")?.separatorBefore).toBe(false);
       expect(byId(full, "copy")?.separatorBefore).toBe(false);
       expect(byId(full, THREAD_MENU_MOVE_ID)?.children?.map((item) => item.id)).toEqual([
         "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level",
@@ -121,14 +122,34 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
         "find", "new-thread-on-branch", "clear-session", "regenerate-title", "mark-unread", "filter-by-project", "auto-settle", "project-settings",
       ]);
       expect(byId(full, "new-thread-on-branch")?.label).toBe("New chat on dev");
-      expect(byId(full, "copy")?.children?.map((item) => item.id)).toEqual(["copy-thread", "copy-thread-id", "copy-path", "copy-branch"]);
+      expect(byId(full, "copy")?.children?.map((item) => item.id)).toEqual(["copy-thread-id", "copy-path", "copy-branch"]);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it("anchors Move▸ before More or Lifecycle when Copy is absent (never after Delete)", () => {
-    const withoutCopy = threadMenuItems(card(), NOW).items.filter((item) => item.id !== "copy");
+  it("drops Copy▸ cleanly when copy-thread was the only copy child", () => {
+    const arranged = arrangeThreadMenu([
+      { id: "pin", label: "Pin thread", icon: "pin" },
+      {
+        id: "copy",
+        label: "Copy",
+        icon: "copy",
+        children: [{ id: "copy-thread", label: "Thread", icon: "hash" }],
+      },
+      { id: "delete", label: "Delete", icon: "trash", destructive: true },
+    ]);
+    expect(arranged.map((item) => item.id)).toEqual(["pin", "copy-thread", "delete"]);
+    expect(arranged.find((item) => item.id === "copy")).toBeUndefined();
+    expect(arranged.find((item) => item.id === "copy-thread")).toMatchObject({
+      label: "Copy thread link",
+      icon: "link",
+      separatorBefore: true,
+    });
+  });
+
+  it("anchors Move▸ before Copy thread link, Copy▸, More▸, or Lifecycle (never after Delete)", () => {
+    const withoutCopy = threadMenuItems(card(), NOW).items.filter((item) => item.id !== "copy" && item.id !== "copy-thread");
     const withMove = withSectionItem(withoutCopy, { id: "move-under-thread", label: "Move under thread…", icon: "git-branch" });
     expect(withMove.map((item) => item.id)).toEqual(["pin", "settle", "snooze", "rename", THREAD_MENU_MOVE_ID, "more", "archive", "delete"]);
     expect(withMove.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual([THREAD_MENU_MOVE_ID, "archive"]);
@@ -463,11 +484,13 @@ describe("active-thread context menu shortcut hints", () => {
     expect(findItem(active, "find")?.detail).toBeTruthy();
     expect(findItem(active, "pin")?.detail).toBeTruthy();
     expect(findItem(active, "rename")?.detail).toBeTruthy();
+    expect(active.find((item) => item.id === "copy-thread")?.detail).toBeTruthy();
 
     const inactive = threadMenuItems(card(), NOW, { isActiveThread: false }).items;
     expect(findItem(inactive, "find")?.detail).toBeUndefined();
     expect(findItem(inactive, "pin")?.detail).toBeUndefined();
     expect(findItem(inactive, "rename")?.detail).toBeUndefined();
+    expect(inactive.find((item) => item.id === "copy-thread")?.detail).toBeUndefined();
   });
 
   it("never places shortcut hints on disabled rename (fromSearch) or remote-disabled items", () => {

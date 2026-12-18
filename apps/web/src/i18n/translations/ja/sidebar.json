@@ -64,7 +64,7 @@
   "sidebar.list.showMore": "さらに {count} 件を表示",
   "sidebar.list.threads": "スレッド",
   "sidebar.menu.clearSession": "セッションをクリア",
-  "sidebar.menu.copyThreadLink": "スレッドのリンク",
+  "sidebar.menu.copyThreadLink": "スレッドのリンクをコピー",
   "sidebar.menu.more": "その他",
   "sidebar.menu.move": "移動",
   "sidebar.menu.newChatOnBranch": "{branch} で新しいチャット",

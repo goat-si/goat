@@ -33,6 +33,13 @@ function resolveAdjacentMainWell(handle: HTMLElement): HTMLElement | null {
   return frame?.querySelector<HTMLElement>("[data-main-well]") ?? null;
 }
 
+function clearAdjacentMainWellEdge(well: HTMLElement | null): void {
+  if (!well) return;
+  well.removeAttribute("data-edge-hover");
+  well.removeAttribute("data-edge-dragging");
+  well.removeAttribute("data-edge-focus");
+}
+
 function setAdjacentMainWellHover(handle: HTMLElement, active: boolean): void {
   const well = resolveAdjacentMainWell(handle);
   if (!well) return;
@@ -40,6 +47,26 @@ function setAdjacentMainWellHover(handle: HTMLElement, active: boolean): void {
     well.setAttribute("data-edge-hover", "true");
   } else if (handle.getAttribute("data-dragging") !== "true") {
     well.removeAttribute("data-edge-hover");
+  }
+}
+
+function setAdjacentMainWellDragging(handle: HTMLElement, dragging: boolean): void {
+  const well = resolveAdjacentMainWell(handle);
+  if (!well) return;
+  if (dragging) {
+    well.setAttribute("data-edge-dragging", "true");
+  } else {
+    well.removeAttribute("data-edge-dragging");
+  }
+}
+
+function setAdjacentMainWellFocus(handle: HTMLElement, focused: boolean): void {
+  const well = resolveAdjacentMainWell(handle);
+  if (!well) return;
+  if (focused && handle.matches(":focus-visible")) {
+    well.setAttribute("data-edge-focus", "true");
+  } else {
+    well.removeAttribute("data-edge-focus");
   }
 }
 
@@ -58,6 +85,7 @@ export function SidebarResizeHandle({
     const startWidth = Math.round(width);
     handleEl.setAttribute("data-dragging", "true");
     setAdjacentMainWellHover(handleEl, true);
+    setAdjacentMainWellDragging(handleEl, true);
     return {
       width: startWidth,
       edge: "right",
@@ -70,9 +98,11 @@ export function SidebarResizeHandle({
       },
       cleanup(committed) {
         handleEl.removeAttribute("data-dragging");
-        if (!handleEl.matches(":hover") && document.activeElement !== handleEl) {
+        setAdjacentMainWellDragging(handleEl, false);
+        if (!handleEl.matches(":hover")) {
           setAdjacentMainWellHover(handleEl, false);
         }
+        setAdjacentMainWellFocus(handleEl, document.activeElement === handleEl);
         if (!committed) {
           target.style.setProperty("--goat2-sidebar-width", `${startWidth}px`);
           handleEl.setAttribute("aria-valuenow", String(startWidth));
@@ -87,6 +117,16 @@ export function SidebarResizeHandle({
       },
     };
   });
+
+  const attachHandle = (node: HTMLDivElement | null) => {
+    const cleanupDrag = dragRef(node);
+    if (!node) return cleanupDrag;
+    const well = resolveAdjacentMainWell(node);
+    return () => {
+      clearAdjacentMainWellEdge(well);
+      cleanupDrag?.();
+    };
+  };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "ArrowLeft") {
@@ -104,7 +144,7 @@ export function SidebarResizeHandle({
   return (
     <HintTooltip label={t("sidebar.resize.title")} side="right" describe>
       <div
-        ref={dragRef}
+        ref={attachHandle}
         role="separator"
         aria-orientation="vertical"
         aria-label={t("sidebar.resize.aria")}
@@ -118,8 +158,16 @@ export function SidebarResizeHandle({
         onPointerLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
         onMouseEnter={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
         onMouseLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
-        onFocus={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
-        onBlur={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
+        onFocus={(event) => {
+          setAdjacentMainWellHover(event.currentTarget, true);
+          setAdjacentMainWellFocus(event.currentTarget, true);
+        }}
+        onBlur={(event) => {
+          setAdjacentMainWellFocus(event.currentTarget, false);
+          if (!event.currentTarget.matches(":hover")) {
+            setAdjacentMainWellHover(event.currentTarget, false);
+          }
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -146,7 +194,6 @@ export function SidebarResizeHandle({
         <span
           aria-hidden="true"
           data-sidebar-resize-hairline=""
-          data-resize-rail=""
           style={{
             bottom: 0,
             left: 4.25,
