@@ -608,7 +608,12 @@ fn go_b_outcome() -> Vec<String> {
         &["--node", &idb, "--noise", &b.noise_pub(), "@echo"],
     );
     assert!(live.err_line().starts_with("pen-ready v1 "));
-    assert_eq!(live.err_line().trim_end(), "pen-path v1 direct lan");
+    // as in the third test: the path class follows the address b serves on ("lan" private, "other" public)
+    let direct_url = format!("ws://{}", std::net::SocketAddr::new(ip, port));
+    assert_eq!(
+        live.err_line().trim_end(),
+        goat2_pen_node::services::path_line("direct", &direct_url)
+    );
     assert_eq!(live.echo(b"live direct session"), b"live direct session");
     a.up(&[]);
     let m = masker(&a, &b, &c, &relay.url);
