@@ -49,6 +49,24 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: mocks.copy }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "share-id" }));
 vi.mock("expo-sharing", () => ({ shareAsync: mocks.shareFile, isAvailableAsync: () => Promise.resolve(true) }));
 vi.mock("expo-file-system", () => ({ Paths: { cache: "cache" }, File: class { uri = "file://artifact"; write = mocks.fileWrite; delete() {} } }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+vi.mock("../../native/NativeScrollViewMarker", () => ({
+  NativeScrollView: (props: {
+    children?: ReactNode;
+    testID?: string;
+    contentInsetAdjustmentBehavior?: string;
+  }) => (
+    <div
+      data-testid={props.testID}
+      data-native-scroll="true"
+      data-inset-behavior={props.contentInsetAdjustmentBehavior}
+    >
+      {props.children}
+    </div>
+  ),
+}));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => <span /> }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,

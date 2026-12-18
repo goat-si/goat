@@ -1,9 +1,11 @@
 import type { EnvironmentId } from "@goat2/contracts";
-import { ScrollView, View } from "react-native";
+import { Platform, View } from "react-native";
 
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useSafeGT } from "../../i18n/safeGT";
 import type { useAttachmentDocument } from "../../lib/attachmentDocument";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { HtmlRenderWebView } from "../threads/HtmlRenderWebView";
 import { AudioFilePreview } from "./AudioFilePreview";
 import { DelimitedFilePreview } from "./DelimitedFilePreview";
@@ -21,12 +23,23 @@ export function nativeViewerKind(kind: ReturnType<typeof useAttachmentDocument>[
   return null;
 }
 
-function LocalMarkdownPreview({ markdown }: { readonly markdown: string }) {
+function LocalMarkdownPreview({
+  markdown,
+  topInsetHandled,
+}: {
+  readonly markdown: string;
+  readonly topInsetHandled?: boolean;
+}) {
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   return (
-    <ScrollView className="flex-1 bg-sheet" contentContainerClassName="p-4">
+    <NativeScrollView
+      className="flex-1 bg-sheet"
+      contentInsetAdjustmentBehavior={topInsetHandled ? "never" : "automatic"}
+      automaticallyAdjustsScrollIndicatorInsets={!topInsetHandled}
+      contentContainerClassName="p-4"
+    >
       <SelectableMarkdownText markdown={markdown} textStyle={nativeTextStyle} />
-    </ScrollView>
+    </NativeScrollView>
   );
 }
 
@@ -47,42 +60,58 @@ export function AttachmentDocumentBody(props: {
   readonly environmentId: EnvironmentId | null;
   readonly htmlRender: boolean;
   readonly archiveHtml?: boolean;
+  readonly topInsetHandled?: boolean;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
   readonly nativeError: string | null;
   readonly onOpenNative: () => void;
 }) {
   const gt = useSafeGT();
   const { document } = props;
+  const parentHandled = Boolean(props.topInsetHandled);
   if (document.error) {
     return (
-      <View className="flex-1 items-center justify-center bg-sheet px-6">
+      <NativeHeaderTopInset
+        enabled={!parentHandled}
+        className="flex-1 items-center justify-center bg-sheet px-6"
+      >
         <EmptyState
           title={gt("File unavailable")}
           detail={document.error}
           actionLabel={gt("Try again")}
           onAction={document.retry}
         />
-      </View>
+      </NativeHeaderTopInset>
     );
   }
   if (props.nativeViewer !== null && props.nativeViewer !== "unavailable") {
-    return <FilePreviewLoading message={gt("Opening in file viewer…")} />;
+    return (
+      <NativeHeaderTopInset enabled={!parentHandled} className="flex-1 bg-sheet">
+        <FilePreviewLoading message={gt("Opening in file viewer…")} />
+      </NativeHeaderTopInset>
+    );
   }
   // ZIP text entries are read into memory and have no file URI.
   if (document.needsText ? !document.content : !document.uri) {
-    return <FilePreviewLoading message={gt("Loading file…")} />;
+    return (
+      <NativeHeaderTopInset enabled={!parentHandled} className="flex-1 bg-sheet">
+        <FilePreviewLoading message={gt("Loading file…")} />
+      </NativeHeaderTopInset>
+    );
   }
   if (document.needsText && document.content) {
     const { content, table } = document;
+    const wrapTruncated = Boolean(content.truncated && !parentHandled);
+    const innerTopHandled =
+      Platform.OS === "ios" && Boolean(parentHandled || content.truncated);
     return (
-      <View className="flex-1 bg-sheet">
+      <NativeHeaderTopInset enabled={wrapTruncated} className="flex-1 bg-sheet">
         {content.truncated ? (
           <FilePreviewNotice title={gt("Partial file")}>
             {gt("Preview limited to the first 1 MB. Save or share the file to read it in full.")}
           </FilePreviewNotice>
         ) : null}
         {table && document.activeMode === "table" ? (
-          <DelimitedFilePreview table={table} />
+          <DelimitedFilePreview table={table} topInsetHandled={innerTopHandled} />
         ) : document.activeMode === "markdown" && props.environmentId ? (
           <FileMarkdownPreview
             cwd=""
@@ -91,39 +120,49 @@ export function AttachmentDocumentBody(props: {
             threadId={null}
             markdown={content.text}
             captured
+            topInsetHandled={innerTopHandled}
           />
         ) : document.activeMode === "markdown" ? (
-          <LocalMarkdownPreview markdown={content.text} />
+          <LocalMarkdownPreview markdown={content.text} topInsetHandled={innerTopHandled} />
         ) : document.activeMode === "html" && props.archiveHtml ? (
-          <ArchiveHtmlPreview html={content.text} />
+          <ArchiveHtmlPreview html={content.text} topInsetHandled={innerTopHandled} />
         ) : (
           <SourceFileSurface
             contents={content.text}
             path={props.name}
-            headerInsetTop={
-              document.kind === "markdown" || document.kind === "html" || props.archiveHtml
-                ? 0
-                : undefined
-            }
+            headerInsetTop={innerTopHandled ? 0 : undefined}
             selectable={!props.archiveHtml}
           />
         )}
-      </View>
+      </NativeHeaderTopInset>
     );
   }
   if (!document.uri) return null;
   if (document.kind === "audio") {
-    return <AudioFilePreview key={document.revision} uri={document.uri} onRetry={document.retry} />;
+    return (
+      <NativeHeaderTopInset enabled={!parentHandled} className="flex-1 bg-sheet">
+        <AudioFilePreview key={document.revision} uri={document.uri} onRetry={document.retry} />
+      </NativeHeaderTopInset>
+    );
   }
   if (document.kind === "html") {
     return props.htmlRender ? (
-      <HtmlRenderWebView key={document.uri} uri={document.uri} title={props.name} nested={false} />
+      <HtmlRenderWebView
+        key={document.uri}
+        uri={document.uri}
+        title={props.name}
+        nested={false}
+        topInsetHandled={parentHandled}
+      />
     ) : (
-      <WorkspaceFileWebPreview uri={document.uri} />
+      <WorkspaceFileWebPreview uri={document.uri} topInsetHandled={parentHandled} />
     );
   }
   return (
-    <View className="flex-1 items-center justify-center bg-sheet px-6">
+    <NativeHeaderTopInset
+      enabled={!parentHandled}
+      className="flex-1 items-center justify-center bg-sheet px-6"
+    >
       <EmptyState
         title={gt("No preview for this file")}
         detail={
@@ -133,6 +172,6 @@ export function AttachmentDocumentBody(props: {
         actionLabel={gt("Try again")}
         onAction={props.onOpenNative}
       />
-    </View>
+    </NativeHeaderTopInset>
   );
 }

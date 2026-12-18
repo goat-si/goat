@@ -14,6 +14,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { submittedThreadParams } from "../threads/thread-route-state";
 import { ArtifactsBrowser } from "./ArtifactsBrowser";
 import type { ArtifactCache } from "./artifactsCache";
@@ -37,9 +38,11 @@ export function ArtifactViewerScreen({ route }: ViewerProps) {
     return (
       <View className="flex-1 bg-screen">
         <AppBar title={gt("Artifact")} sidebar={false} onBack={() => navigation.goBack()} />
-        <View className="p-4">
-          <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>
-        </View>
+        <NativeHeaderTopInset className="flex-1">
+          <View className="p-4">
+            <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>
+          </View>
+        </NativeHeaderTopInset>
       </View>
     );
   }
@@ -49,9 +52,9 @@ export function ArtifactViewerScreen({ route }: ViewerProps) {
   ) : (
     <View className="flex-1 bg-screen">
       <AppBar title={gt("Artifact")} sidebar={false} onBack={() => navigation.goBack()} />
-      <View className="flex-1 items-center justify-center">
+      <NativeHeaderTopInset className="flex-1 items-center justify-center">
         <AppActivityIndicator />
-      </View>
+      </NativeHeaderTopInset>
     </View>
   );
 }
@@ -101,26 +104,28 @@ function Viewer({ route, cache }: ViewerProps & { cache: ArtifactCache }) {
         onBack={() => navigation.goBack()}
       />
       {artifact === null ? (
-        <View className="gap-3 p-4">
-          {status === "waiting" ? (
-            <View testID="artifact-viewer-waiting" className="flex-row items-center gap-2">
-              <AppActivityIndicator size="small" />
-              <Text className="text-sm text-foreground-muted">{gt("Waiting for connection…")}</Text>
-            </View>
-          ) : (
-            <Text className="text-foreground">{status === "failed" ? gt("Could not load artifacts") : gt("Opening artifact...")}</Text>
-          )}
-          {status === "failed" && connected ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Retry")}
-              onPress={() => setAttempt((value) => value + 1)}
-              className="min-h-[44px] self-start justify-center rounded-full border border-border bg-grouped-card px-4 active:opacity-80"
-            >
-              <Text className="font-goat-medium text-sm text-foreground">{gt("Retry")}</Text>
-            </Pressable>
-          ) : null}
-        </View>
+        <NativeHeaderTopInset className="flex-1">
+          <View className="gap-3 p-4">
+            {status === "waiting" ? (
+              <View testID="artifact-viewer-waiting" className="flex-row items-center gap-2">
+                <AppActivityIndicator size="small" />
+                <Text className="text-sm text-foreground-muted">{gt("Waiting for connection…")}</Text>
+              </View>
+            ) : (
+              <Text className="text-foreground">{status === "failed" ? gt("Could not load artifacts") : gt("Opening artifact...")}</Text>
+            )}
+            {status === "failed" && connected ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("Retry")}
+                onPress={() => setAttempt((value) => value + 1)}
+                className="min-h-[44px] self-start justify-center rounded-full border border-border bg-grouped-card px-4 active:opacity-80"
+              >
+                <Text className="font-goat-medium text-sm text-foreground">{gt("Retry")}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </NativeHeaderTopInset>
       ) : (
         <ArtifactsBrowser
           environmentId={environmentId}

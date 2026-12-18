@@ -1339,7 +1339,7 @@ function ThreadRouteContent(
         }
         dispatchingMessageId={composer.dispatchingQueuedMessageId}
         layoutVariant={layout.variant}
-        usesAutomaticContentInsets={usesNativeHeaderGlass}
+        usesAutomaticContentInsets={Platform.OS === "ios"}
         onOpenConnectionEditor={handleOpenConnectionEditor}
         onChangeDraftMessage={composer.onChangeDraftMessage}
         onPickDraftMedia={composer.onPickDraftMedia}

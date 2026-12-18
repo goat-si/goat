@@ -1,4 +1,5 @@
 import { LegendList } from "@legendapp/list/react-native";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { MemoryListRow } from "./MemoryListRow";
 import { MobileMemoryMoveControl } from "./MemoryMoveControl";
@@ -72,6 +73,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { AppState, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -168,7 +170,9 @@ export function SettingsMemoryRouteScreen({
   if (!validateMemoryDestination(params))
     return (
       <SettingsScreen title={gt("Memory")}>
-        <Copy>{gt("This memory link is invalid. Open Memory from Settings.")}</Copy>
+        <ScreenScrollView>
+          <Copy>{gt("This memory link is invalid. Open Memory from Settings.")}</Copy>
+        </ScreenScrollView>
       </SettingsScreen>
     );
   return (
@@ -254,7 +258,11 @@ function MemoryEnvironment({
       />
     );
   if (!readAllowed && !adminAllowed && !writeAllowed)
-    return <Copy>{gt("This connection does not have permission to manage memory.")}</Copy>;
+    return (
+      <ScreenScrollView>
+        <Copy>{gt("This connection does not have permission to manage memory.")}</Copy>
+      </ScreenScrollView>
+    );
   return (
     <MemoryConnected
       key={`${connectionVersion.version}:${readAllowed}:${adminAllowed}:${writeAllowed}`}
@@ -278,18 +286,25 @@ function OfflineMemoryConnectionHelp({ environmentId }: { readonly environmentId
     setBusy(false);
     releaseMemoryUndo();
   };
-  return <>
-    {queued?.environmentId === environmentId ? <View className="gap-1 rounded-2xl border border-border bg-grouped-card px-4 py-3" accessibilityLiveRegion="polite">
-      <View className="flex-row items-center justify-between gap-2">
-        <Text textRole="footnote" className="flex-1 text-foreground">{gt("Will restore {name} when reconnected", { name: queued.path.split("/").at(-1) ?? queued.path })}</Text>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void cancel(); }} className="min-h-11 justify-center">
-          <Text textRole="footnote" className="font-goat-medium text-foreground">{gt("Cancel")}</Text>
-        </Pressable>
-      </View>
-      {error ? <Text textRole="footnote" className="text-foreground">{gt("Could not cancel the restore. Please try again.")}</Text> : null}
-    </View> : null}
-    <MemoryConnectionHelp environmentId={environmentId} message={gt("Reconnect this environment to manage its memory.")} />
-  </>;
+  return (
+    <MemoryConnectionHelp
+      environmentId={environmentId}
+      header={
+        queued?.environmentId === environmentId ? (
+          <View className="gap-1 rounded-2xl border border-border bg-grouped-card px-4 py-3" accessibilityLiveRegion="polite">
+            <View className="flex-row items-center justify-between gap-2">
+              <Text textRole="footnote" className="flex-1 text-foreground">{gt("Will restore {name} when reconnected", { name: queued.path.split("/").at(-1) ?? queued.path })}</Text>
+              <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void cancel(); }} className="min-h-11 justify-center">
+                <Text textRole="footnote" className="font-goat-medium text-foreground">{gt("Cancel")}</Text>
+              </Pressable>
+            </View>
+            {error ? <Text textRole="footnote" className="text-foreground">{gt("Could not cancel the restore. Please try again.")}</Text> : null}
+          </View>
+        ) : null
+      }
+      message={gt("Reconnect this environment to manage its memory.")}
+    />
+  );
 }
 
 function memoryErrorMessage(error: unknown, fallback: string): string {
@@ -421,25 +436,24 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
       </ScreenScrollView>
     );
   }
+  const statusBanner = !connected || !client || state.loading || state.error ? (
+    <View className="gap-2 px-4 py-3">
+      <Text textRole="footnote" className="text-foreground-muted">{state.error ?? (!connected ? gt("Reconnect this environment to manage its memory.") : gt("Connecting to {device}…", { device: deviceLabel }))}</Text>
+      {state.error ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Try again")}
+          className="min-h-11 self-start items-center justify-center rounded-xl border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+          onPress={() => setRetryVersion((version) => version + 1)}
+        >
+          <Text textRole="footnote" className="font-goat-medium text-foreground">
+            {gt("Try again")}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  ) : null;
   return (
-    <>
-    {!connected || !client || state.loading || state.error ? (
-      <View className="gap-2 px-4 py-3">
-        <Text textRole="footnote" className="text-foreground-muted">{state.error ?? (!connected ? gt("Reconnect this environment to manage its memory.") : gt("Connecting to {device}…", { device: deviceLabel }))}</Text>
-        {state.error ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Try again")}
-            className="min-h-11 self-start items-center justify-center rounded-xl border border-border bg-grouped-card px-4 py-2 active:opacity-80"
-            onPress={() => setRetryVersion((version) => version + 1)}
-          >
-            <Text textRole="footnote" className="font-goat-medium text-foreground">
-              {gt("Try again")}
-            </Text>
-          </Pressable>
-        ) : null}
-      </View>
-    ) : null}
     <MemoryV2Screen
       key={state.snapshot.deviceId || `connection-${state.generation}`}
       environmentId={environmentId}
@@ -455,22 +469,25 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
       online={online}
       dreamConsent={memorySettings.dreamConsent}
       settingsAccess={memorySettings.access}
+      topBanner={statusBanner}
     />
-    </>
   );
 }
 
 function MemoryConnectionHelp({
   environmentId,
+  header,
   message,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly header?: ReactNode;
   readonly message: string;
 }) {
   const gt = useSafeGT();
   const navigation = useNavigation();
   return (
-    <>
+    <ScreenScrollView>
+      {header}
       <Copy>{message}</Copy>
       <SettingsRow
         icon="desktopcomputer"
@@ -482,7 +499,7 @@ function MemoryConnectionHelp({
         label={gt("Saved environments")}
         target="SettingsEnvironments"
       />
-    </>
+    </ScreenScrollView>
   );
 }
 
@@ -570,7 +587,7 @@ function MemoryConnected({
   const enabled =
     status !== null && status.state !== "disabled" && status.state !== "bootstrapping";
   return (
-    <View className="flex-1">
+    <NativeHeaderTopInset enabled={Boolean(error)} className="flex-1">
       {status?.state === "bootstrapping" && status.memorySpaceId ? (
         <MemoryBootstrapRefresh
           environmentId={environmentId}
@@ -589,7 +606,7 @@ function MemoryConnected({
           status={status}
         />
       ) : (
-        <ScreenScrollView>
+        <ScreenScrollView contentInsetAdjustmentBehavior={error ? "never" : "automatic"}>
           <MemoryConversationSettings environmentId={environmentId} />
           {status ? <MemoryStatusRows status={status} /> : null}
           <MemorySyncDiagnostics environmentId={environmentId} status={status} onRefresh={load} />
@@ -610,7 +627,7 @@ function MemoryConnected({
           {error ? <Action label={gt("Retry memory status")} onPress={() => void load()} /> : null}
         </ScreenScrollView>
       )}
-    </View>
+    </NativeHeaderTopInset>
   );
 }
 

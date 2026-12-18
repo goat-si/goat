@@ -1,7 +1,7 @@
 import { claimMemoryUndo, clearQueuedMemoryUndo, enterMemoryUndoScreen, failQueuedMemoryUndo, forgetQueuedMemoryUndo, queueMemoryUndo, readQueuedMemoryUndo, releaseMemoryUndo, subscribeMemoryUndo } from "./memoryUndoQueue";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat2/contracts";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -206,6 +206,7 @@ export interface MemoryV2ScreenProps {
   readonly online?: boolean;
   readonly dreamConsent?: MemoryV2DreamConsent | null;
   readonly settingsAccess?: MemoryV2SettingsAccess | null;
+  readonly topBanner?: ReactNode;
 }
 
 export interface MemoryV2FileSection {
@@ -459,7 +460,7 @@ function compactNotice(freed: number, freedNotice: string, alreadyCompactNotice:
   return freed > 0 ? freedNotice : alreadyCompactNotice;
 }
 
-export function MemoryV2Screen({ environmentId, initialTab = "overview", snapshot: providedSnapshot, actions, online = true, dreamConsent, settingsAccess }: MemoryV2ScreenProps) {
+export function MemoryV2Screen({ environmentId, initialTab = "overview", snapshot: providedSnapshot, actions, online = true, dreamConsent, settingsAccess, topBanner }: MemoryV2ScreenProps) {
   const gt = useGT();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -472,6 +473,7 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
   if (!providedSnapshot) {
     return (
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
+        {topBanner}
         <View className="gap-4 px-4 py-4">
           <View className="gap-1">
             <Text textRole="title" className="font-goat-semibold text-foreground">{gt("Memory · {device}", { device: deviceLabel })}</Text>
@@ -504,6 +506,7 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
       online={online}
       dreamConsent={dreamConsent ?? null}
       settingsAccess={settingsAccess ?? null}
+      topBanner={topBanner}
     />
   );
 }
@@ -526,6 +529,7 @@ function MemoryV2ConnectedScreen({
   online,
   dreamConsent,
   settingsAccess,
+  topBanner,
 }: {
   readonly environmentId: EnvironmentId;
   readonly initialTab: MemoryV2Tab;
@@ -535,6 +539,7 @@ function MemoryV2ConnectedScreen({
   readonly online: boolean;
   readonly dreamConsent: MemoryV2DreamConsent | null;
   readonly settingsAccess: MemoryV2SettingsAccess | null;
+  readonly topBanner?: ReactNode;
 }) {
   const gt = useGT();
   const formattingLocale = useFormattingLocale();
@@ -957,6 +962,7 @@ function MemoryV2ConnectedScreen({
         contentInsetAdjustmentBehavior="automatic"
         bottomPadding={scrollBottomPadding}
       >
+        {topBanner}
         <View className="gap-3 px-4 py-4">
           {notice ? <Text textRole="footnote" className="text-foreground">{notice}</Text> : null}
           {undoToast}
@@ -970,6 +976,7 @@ function MemoryV2ConnectedScreen({
       contentInsetAdjustmentBehavior="automatic"
       bottomPadding={scrollBottomPadding}
     >
+      {topBanner}
       <View className="gap-4 px-4 py-4">
         <View className="gap-1">
           <Text textRole="title" className="font-goat-semibold text-foreground">{gt("Memory · {device}", { device: deviceLabel })}</Text>

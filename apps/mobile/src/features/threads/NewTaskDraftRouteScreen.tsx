@@ -5,9 +5,9 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { useEffectEvent, useEffect, useMemo, useState } from "react";
-import { ScrollView, View } from "react-native";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
+import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useProjects } from "../../state/entities";
 import { useAtomValue } from "@effect/atom-react";
@@ -18,6 +18,7 @@ import { newTaskBranchCheckouts as branchCheckouts } from "./new-task-branch-che
 import { EnvironmentId } from "@goat2/contracts";
 import { useNewTaskEnvironmentLoading } from "./use-new-task-environment-loading";
 import { resolveNewTaskBranchWorktreePath } from "./new-task-context-presentation";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { AppBar } from "../../components/ui/AppBar";
 import { useWorkspaceBackNavigation } from "../workspace/useAndroidWorkspaceNavigation";
@@ -173,7 +174,7 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
     return (
       <ThreadScreenFallback>
         <AppBar title={gt("New thread")} onBack={goBack} sidebar={false} />
-        <ScrollView className="flex-1 bg-screen px-5">
+        <ScreenScrollView className="flex-1 bg-screen px-5">
           <MachineNotice
             message={message}
             catalog={host}
@@ -183,7 +184,7 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
             }}
             retry={failed ? () => setFailed(null) : host.failed ? host.retry : undefined}
           />
-        </ScrollView>
+        </ScreenScrollView>
       </ThreadScreenFallback>
     );
   }
@@ -193,10 +194,10 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
         <ThreadScreenFallback>
           <NativeStackScreenOptions options={{ title: gt("New thread") }} />
           <AppBar title={gt("New thread")} onBack={goBack} sidebar={false} />
-          <View className="flex-1 items-center justify-center gap-3 bg-screen">
+          <NativeHeaderTopInset className="flex-1 items-center justify-center gap-3 bg-screen">
             <AppActivityIndicator size="small" />
             <Text className="text-sm text-foreground-muted">{gt("Switching branch…")}</Text>
-          </View>
+          </NativeHeaderTopInset>
         </ThreadScreenFallback>
       ) : (
         <NewTaskDraftScreen

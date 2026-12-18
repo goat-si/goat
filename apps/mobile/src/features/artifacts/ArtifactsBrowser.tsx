@@ -14,6 +14,8 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { Sheet } from "../../components/ui/Sheet";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { loadSharing } from "../../native/lazyNativeModules";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { queryDenied, queryFailureMatches } from "../../persistence/queryDenied";
 import { useArtifactCache } from "./useArtifactCache";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -209,10 +211,26 @@ function denied(cause: Cause.Cause<unknown>): boolean {
 export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   const cache = useArtifactCache(props.environmentId);
   const gt = useSafeGT();
-  if (cache === "denied") return <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>;
-  return cache === null ? <AppActivityIndicator /> : (
-    <ScopedArtifacts key={props.environmentId} {...props} cache={cache} />
-  );
+  if (cache === "denied") {
+    const notice = <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>;
+    return props.useNativeHeader ? (
+      <NativeHeaderTopInset className="flex-1">
+        <View className="p-4">{notice}</View>
+      </NativeHeaderTopInset>
+    ) : (
+      notice
+    );
+  }
+  if (cache === null) {
+    return props.useNativeHeader ? (
+      <NativeHeaderTopInset className="flex-1 items-center justify-center">
+        <AppActivityIndicator />
+      </NativeHeaderTopInset>
+    ) : (
+      <AppActivityIndicator />
+    );
+  }
+  return <ScopedArtifacts key={props.environmentId} {...props} cache={cache} />;
 }
 
 function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }) {
@@ -571,7 +589,16 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
             {viewer.text.phase === "ready" ? <SourceBadge source={viewer.text.source} gt={gt} /> : null}
           </View>
         ) : null}
-        <ScrollView testID="artifact-viewer-scroll" className="flex-1" contentContainerStyle={{ padding: 16, gap: 12 }}>
+        {(() => {
+          const ViewerScroll = props.useNativeHeader ? NativeScrollView : ScrollView;
+          return (
+        <ViewerScroll
+          testID="artifact-viewer-scroll"
+          className="flex-1"
+          contentInsetAdjustmentBehavior={props.useNativeHeader ? "automatic" : "never"}
+          automaticallyAdjustsScrollIndicatorInsets={Boolean(props.useNativeHeader)}
+          contentContainerStyle={{ padding: 16, gap: 12 }}
+        >
         <View className="gap-2">
           {!props.useNativeHeader ? (
             <Text numberOfLines={1} className="font-goat-semibold text-[17px] leading-[22px] text-foreground">{viewer.artifact.title}</Text>
@@ -707,7 +734,9 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
           <ArtifactSourceText text={viewer.text.text} kind={viewer.artifact.kind} title={viewer.artifact.title} gt={gt} />
         )}
         </View>
-        </ScrollView>
+        </ViewerScroll>
+          );
+        })()}
         <View className="flex-row flex-wrap items-center justify-around gap-2 border-t border-border p-3">
           <Pressable testID="artifact-source-toggle" accessibilityRole="button" accessibilityLabel={showSource ? gt("Preview") : gt("Source")} onPress={() => setShowSource((value) => !value)} className="min-h-[44px] flex-row items-center rounded-xl bg-grouped-card p-1">
             <Text className={showSource ? "rounded-lg px-2 py-2 text-xs text-foreground-muted" : "rounded-lg bg-primary px-2 py-2 text-xs text-primary-foreground"}>{gt("Preview")}</Text>
@@ -784,25 +813,39 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
   }
 
   if (list.phase === "loading") {
-    return (
+    const loadingView = (
       <View testID="artifacts-loading" className="flex-row items-center gap-3 rounded-[20px] border border-border bg-card p-5">
         <AppActivityIndicator size="small" />
         <Text className="text-sm text-foreground-muted">{gt("Loading artifacts...")}</Text>
       </View>
     );
+    return props.useNativeHeader ? (
+      <NativeHeaderTopInset className="flex-1">
+        <View className="p-4">{loadingView}</View>
+      </NativeHeaderTopInset>
+    ) : (
+      loadingView
+    );
   }
 
   if (list.phase === "error" && !props.connected && props.connecting) {
-    return (
+    const waitingView = (
       <View testID="artifacts-waiting" className="flex-row items-center gap-3 rounded-[20px] border border-border bg-card p-5">
         <AppActivityIndicator size="small" />
         <Text className="text-sm text-foreground-muted">{gt("Waiting for connection…")}</Text>
       </View>
     );
+    return props.useNativeHeader ? (
+      <NativeHeaderTopInset className="flex-1">
+        <View className="p-4">{waitingView}</View>
+      </NativeHeaderTopInset>
+    ) : (
+      waitingView
+    );
   }
 
   if (list.phase === "error") {
-    return (
+    const errorView = (
       <View testID="artifacts-error" className="gap-3 rounded-[20px] border border-border bg-card p-5">
         <Text className="font-goat-semibold text-[15px] text-foreground">
           {props.connected
@@ -828,9 +871,16 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
         ) : null}
       </View>
     );
+    return props.useNativeHeader ? (
+      <NativeHeaderTopInset className="flex-1">
+        <View className="p-4">{errorView}</View>
+      </NativeHeaderTopInset>
+    ) : (
+      errorView
+    );
   }
 
-  return (
+  const browserContent = (
     <View testID="artifacts-browser" className="gap-3">
       <SourceBadge source={list.source} gt={gt} />
       <View className="flex-row flex-wrap gap-2">
@@ -874,6 +924,18 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
         </View>
       ) : null}
     </View>
+  );
+  return props.useNativeHeader ? (
+    <NativeScrollView
+      className="flex-1"
+      contentInsetAdjustmentBehavior="automatic"
+      automaticallyAdjustsScrollIndicatorInsets
+      contentContainerStyle={{ padding: 16 }}
+    >
+      {browserContent}
+    </NativeScrollView>
+  ) : (
+    browserContent
   );
 }
 

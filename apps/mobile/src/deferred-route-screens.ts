@@ -11,7 +11,10 @@ import { AfterFirstPaint } from "./components/ui/TransitionRows";
 function pageScreen<Props extends object>(load: () => ComponentType<Props>) {
   const Screen = deferredScreen(load);
   return function PageScreen(props: Props) {
-    return createElement(AfterFirstPaint, { children: createElement(Screen, props) });
+    return createElement(AfterFirstPaint, {
+      insetFallbackTop: true,
+      children: createElement(Screen, props),
+    });
   };
 }
 

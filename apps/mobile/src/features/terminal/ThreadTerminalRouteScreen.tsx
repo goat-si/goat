@@ -19,7 +19,7 @@ import {
 } from "@goat2/contracts";
 import { TerminalHeader } from "./TerminalHeader";
 import { confirmTerminalClose } from "./terminalClose";
-import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useAtomMount } from "@effect/atom-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -142,19 +142,19 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
   if (!selectedThread) {
     if (!connectionsReady) {
       return (
-        <View className="flex-1 justify-center bg-screen px-2">
+        <NativeHeaderTopInset className="flex-1 justify-center bg-screen px-2">
           <PerceivedLatencySkeleton variant="terminal" label={gt("Opening terminal…")} />
-        </View>
+        </NativeHeaderTopInset>
       );
     }
 
     return (
-      <View className="flex-1 bg-screen">
+      <NativeHeaderTopInset className="flex-1 bg-screen">
         <EmptyState
           title={gt("Thread unavailable")}
           detail={gt("This terminal route needs an active thread and workspace.")}
         />
-      </View>
+      </NativeHeaderTopInset>
     );
   }
 
@@ -198,7 +198,6 @@ function ThreadTerminal(props: {
     error: sessionsError,
   } = props.knownSessions;
   const insets = useSafeAreaInsets();
-  const nativeColumnMetrics = useNativeColumnLayoutMetrics();
   const navigation = useNavigation();
   const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
   const resizeTerminal = useAtomCommand(terminalEnvironment.resize, "terminal fit");
@@ -778,20 +777,20 @@ function ThreadTerminal(props: {
 
   if (!selectedThreadProject?.workspaceRoot) {
     return (
-      <View className="flex-1 bg-screen">
+      <NativeHeaderTopInset className="flex-1 bg-screen">
         <EmptyState
           title={gt("Terminal unavailable")}
           detail={gt("This thread does not have a workspace root yet, so there is nowhere to open a shell.")}
         />
-      </View>
+      </NativeHeaderTopInset>
     );
   }
 
   if (!environment.isReady && environment.presentation === null) {
     return (
-      <View className="flex-1 justify-center bg-screen px-2">
+      <NativeHeaderTopInset className="flex-1 justify-center bg-screen px-2">
         <PerceivedLatencySkeleton variant="terminal" label={gt("Opening terminal…")} />
-      </View>
+      </NativeHeaderTopInset>
     );
   }
 
@@ -846,15 +845,13 @@ function ThreadTerminal(props: {
       />
 
       <ScreenContent>
-        <View
+        <NativeHeaderTopInset
           className="flex-1"
           style={{
             backgroundColor:
               Platform.OS === "android"
                 ? themeVariables["--color-card-alt"]
                 : terminalTheme.background,
-            // ThreadTerminal uses an opaque header outside transparent iOS workspace columns.
-            paddingTop: Platform.OS === "ios" ? (nativeColumnMetrics?.safeArea.top ?? 0) : 0,
             paddingBottom: !keyboardState.isVisible ? insets.bottom : 0,
           }}
         >
@@ -989,7 +986,7 @@ function ThreadTerminal(props: {
               />
             </>
           )}
-        </View>
+        </NativeHeaderTopInset>
       </ScreenContent>
     </>
   );

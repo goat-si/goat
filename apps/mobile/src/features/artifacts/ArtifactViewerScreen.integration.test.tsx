@@ -54,6 +54,21 @@ vi.mock("expo-file-system", () => ({ Paths: { cache: "cache" }, File: class { ur
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => ({ environments: [{ environmentId: "env-mac", connectionState: "connected" }] }),
 }));
+vi.mock("../../native/NativeScrollViewMarker", () => ({
+  NativeScrollView: (props: {
+    children?: ReactNode;
+    testID?: string;
+    contentInsetAdjustmentBehavior?: string;
+  }) => (
+    <div
+      data-testid={props.testID}
+      data-native-scroll="true"
+      data-inset-behavior={props.contentInsetAdjustmentBehavior}
+    >
+      {props.children}
+    </div>
+  ),
+}));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: (props: { title: string; onBack?: () => void }) => (
     <header data-testid="native-app-bar" data-title={props.title}>
@@ -194,6 +209,9 @@ describe("ArtifactViewerScreen + ArtifactsBrowser integration", () => {
     expect(mocks.get).toHaveBeenCalledTimes(1);
     expect(mocks.read).toHaveBeenCalledTimes(1);
     expect(host.querySelector('[data-testid="native-app-bar"]')?.getAttribute("data-title")).toBe("Updated launch plan");
+    const viewerScroll = host.querySelector('[data-testid="artifact-viewer-scroll"]');
+    expect(viewerScroll?.getAttribute("data-native-scroll")).toBe("true");
+    expect(viewerScroll?.getAttribute("data-inset-behavior")).toBe("automatic");
     expect(host.querySelector('[data-testid="artifact-markdown"]')?.textContent).toContain("Body text");
     expect(host.textContent).not.toContain("Back to artifacts");
 

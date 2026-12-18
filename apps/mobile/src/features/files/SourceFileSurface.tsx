@@ -276,7 +276,8 @@ function NativeSourceFileSurface(
 }
 
 function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
-  const usesAutomaticInsets = Platform.OS === "ios" && !props.embedded;
+  const usesAutomaticInsets =
+    Platform.OS === "ios" && !props.embedded && props.headerInsetTop !== 0;
   const appTheme = useUniwindTheme();
   const foreground = appTheme["--color-foreground"];
   const { codeSurface, codeWordBreak } = useAppearanceCodeSurface();

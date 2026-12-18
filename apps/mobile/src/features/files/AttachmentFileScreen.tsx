@@ -2,6 +2,7 @@ import { FileModeSwitch } from "./FileModeSwitch";
 import { useSafeGT } from "../../i18n/safeGT";
 import { Toolbar } from "../../components/ui/Toolbar";
 import * as Dialog from "../../components/ui/Dialog";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { MenuAction } from "@react-native-menu/menu";
@@ -340,19 +341,22 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
             ))}
         </Toolbar.Menu>
       </Toolbar>
-      {showSwitch ? <FileModeSwitch rendered={document.rendered} onChange={setRendered} /> : null}
-      <AttachmentDocumentBody
-        document={document}
-        name={params.name}
-        environmentId={environmentId}
-        htmlRender={params.htmlRender === "1"}
-        nativeViewer={nativeViewer}
-        nativeError={nativeError}
-        onOpenNative={() => {
-          setNativeViewer((current) => (current === null ? null : "open"));
-          setNativeOpen(true);
-        }}
-      />
+      <NativeHeaderTopInset enabled={showSwitch} className="flex-1">
+        {showSwitch ? <FileModeSwitch rendered={document.rendered} onChange={setRendered} /> : null}
+        <AttachmentDocumentBody
+          document={document}
+          name={params.name}
+          environmentId={environmentId}
+          htmlRender={params.htmlRender === "1"}
+          topInsetHandled={Platform.OS === "ios" && showSwitch}
+          nativeViewer={nativeViewer}
+          nativeError={nativeError}
+          onOpenNative={() => {
+            setNativeViewer((current) => (current === null ? null : "open"));
+            setNativeOpen(true);
+          }}
+        />
+      </NativeHeaderTopInset>
       {nativeOpen && nativeSource ? (
         <FilePreviewModal
           source={nativeSource}

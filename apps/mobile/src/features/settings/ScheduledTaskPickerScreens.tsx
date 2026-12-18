@@ -4,6 +4,7 @@ import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useSafeGT } from "../../i18n/safeGT";
 import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
@@ -18,9 +19,11 @@ function MissingTaskDraft() {
   const gt = useSafeGT();
   return (
     <SettingsScreen title={gt("Scheduled task")}>
-      <Text className="p-5 text-base text-foreground-muted">
-        {gt("Open a scheduled task form first.")}
-      </Text>
+      <ScreenScrollView>
+        <Text className="p-5 text-base text-foreground-muted">
+          {gt("Open a scheduled task form first.")}
+        </Text>
+      </ScreenScrollView>
     </SettingsScreen>
   );
 }

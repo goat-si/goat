@@ -1,7 +1,8 @@
 import { Component, useState, type ReactNode } from "react";
-import { ScrollView, View } from "react-native";
+import { View } from "react-native";
 
 import { useSafeGT } from "../i18n/safeGT";
+import { NativeScrollView as ScrollView } from "../native/NativeScrollViewMarker";
 import { AppText as Text } from "./ui/AppText";
 import { Button } from "./ui/Button";
 import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
@@ -96,6 +97,7 @@ export function RenderFailureView(
   const location = errorDetailsLocation(props.details);
   return (
     <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
       className="flex-1 bg-screen"
       contentContainerClassName="flex-grow items-center justify-center gap-5 px-6 py-8"
       contentContainerStyle={

@@ -12,6 +12,7 @@ import { AppActivityIndicator } from "../../../components/ui/AppActivityIndicato
 import { AppText as Text } from "../../../components/ui/AppText";
 import { LoadingStrip } from "../../../components/ui/LoadingStrip";
 import { SymbolView } from "../../../components/ui/AppSymbol";
+import { NativeHeaderTopInset } from "../../../native/NativeHeaderTopInset";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
 import { isLegalDocumentUrl, LEGAL_URL } from "../lib/legal-document-url";
 import { SettingsLegalDocumentExternalHeaderButton } from "./SettingsLegalDocumentHeaderButtons";
@@ -70,7 +71,7 @@ export function SettingsLegalDocumentRouteScreen({
         style={Platform.OS === "android" ? { paddingBottom: insets.bottom } : undefined}
       >
         {headerOptions}
-        <View className="flex-1 items-center justify-center gap-4 px-8">
+        <NativeHeaderTopInset className="flex-1 items-center justify-center gap-4 px-8">
         <SymbolView
           name="exclamationmark.triangle"
           size={32}
@@ -106,7 +107,7 @@ export function SettingsLegalDocumentRouteScreen({
             </Text>
           </Pressable>
         </View>
-        </View>
+        </NativeHeaderTopInset>
       </View>
     );
   }
@@ -117,10 +118,12 @@ export function SettingsLegalDocumentRouteScreen({
       style={Platform.OS === "android" ? { paddingBottom: insets.bottom } : undefined}
     >
       {headerOptions}
+      <NativeHeaderTopInset className="relative flex-1">
       {loadProgress > 0 && loadProgress < 1 ? <LoadingStrip progress={loadProgress} /> : null}
       <WebView
         key={reloadKey}
         source={{ uri: documentUrl }}
+        contentInsetAdjustmentBehavior="never"
         originWhitelist={["http://*", "https://*", "mailto:*"]}
         cacheEnabled={false}
         cacheMode="LOAD_NO_CACHE"
@@ -167,6 +170,7 @@ export function SettingsLegalDocumentRouteScreen({
         )}
         style={{ flex: 1, backgroundColor: "transparent" }}
       />
+      </NativeHeaderTopInset>
     </View>
   );
 }
