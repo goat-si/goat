@@ -38,7 +38,7 @@ afterEach(() => {
 describe("Visualize P1 — Static Security & Perf Invariants", () => {
   const newSources: ReadonlyArray<readonly [string, string]> = [
     ["ChartJsonCard.tsx", "../ChartJsonCard.tsx"],
-    ["vizChartRuntimeLazy.ts", "../vizChartRuntimeLazy.ts"],
+    ["vizChartRuntimeLazy.ts", "../../../lib/liveVisual/vizChartRuntimeLazy.ts"],
     ["LiveVisualFrame.tsx", "../LiveVisualFrame.tsx"],
   ];
 

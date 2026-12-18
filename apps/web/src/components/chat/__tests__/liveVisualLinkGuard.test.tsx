@@ -7,8 +7,8 @@ import { __resetWidgetViewportLruForTests } from "../../../timeline/widgetViewpo
 import { V1I18n } from "../../../i18n.tsx";
 import { readLocalApi } from "~/localApi";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";
-import { formatExternalLinkConfirmMessage } from "../liveVisualLinkGuard.ts";
-import { buildLiveVisualShellHtml } from "../liveVisualShell.ts";
+import { formatExternalLinkConfirmMessage } from "~/lib/liveVisual/liveVisualLinkGuard.ts";
+import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShell.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

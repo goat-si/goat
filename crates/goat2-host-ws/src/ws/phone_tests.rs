@@ -88,7 +88,7 @@ fn phone_hello_lists_push_only_when_the_host_serves_it() {
         let base = phone_mesh_hello_for(&services).capabilities;
         assert_eq!(
             caps.len(),
-            base.len() + usize::from(push) + 1,
+            base.len() + usize::from(push) + 2,
             "nothing else changes"
         );
     }

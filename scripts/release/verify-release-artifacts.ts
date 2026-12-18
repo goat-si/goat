@@ -16,7 +16,7 @@ import {
   inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectWindowsStagedAppDir,
   isPlainObject, parseVerifyReport, publicKeyPemSha256, readBundledPublicKeySha256,
   validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
-  validateWindowsZipListingLines, verifyBundledKeysMatchSigningPolicy,
+  verifyBundledKeysMatchSigningPolicy,
 } from "./verify-binary-format.ts";
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
@@ -27,6 +27,7 @@ import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDeskt
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, findAppleDoubleEntries, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 import { type AuthenticodeExpectation, checkAuthenticodeScope, parseAuthenticodeScopes, parseTrust } from "./windows-signing.ts";
+import { extractWindowsZip, inspectWindowsZip } from "./windows-zip.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -38,10 +39,6 @@ const CROSS_TARGETS: ReadonlyArray<{ readonly platform: CrossPlatform; readonly 
   { platform: "windows", arch: "x64" },
   { platform: "windows", arch: "arm64" },
 ];
-const WIN_ZIP_LIST_PS =
-  "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead($env:GOAT2_ZIP_PATH); try { foreach ($e in $z.Entries) { $m=(($e.ExternalAttributes -shr 16) -band 61440); $k=if ($m -eq 40960) {'L'} elseif ($e.FullName.EndsWith('/') -or $e.FullName.EndsWith('\\')) {'D'} else {'F'}; Write-Output \"$k`t$($e.FullName)\" } } finally { $z.Dispose() }";
-const WIN_ZIP_EXPAND_PS =
-  "Expand-Archive -LiteralPath $env:GOAT2_ZIP_PATH -DestinationPath $env:GOAT2_ZIP_DEST -Force";
 
 async function collectExpectedArtifacts(
   dir: string,
@@ -553,36 +550,35 @@ export async function verifyPlatformArtifacts(
   if (present.has(cliName)) {
     const cliPath = join(dir, cliName);
     let safeToExtract = false;
+    let validatedByNodeZip = false;
     if (platform === "linux") {
       const structure = await rt.verifyTarArchiveStructure(cliPath, cliName, cliStem, runner);
       problems.push(...structure.problems);
       safeToExtract = structure.ok;
       if (structure.ok) checks.push(`${cliName}: tar entry types and paths`);
     } else {
-      const listRes = await runner("pwsh", ["-NoProfile", "-NonInteractive", "-Command", WIN_ZIP_LIST_PS], {
-        env: { GOAT2_ZIP_PATH: cliPath },
-      });
-      if (listRes.exitCode !== 0) {
-        problems.push(`${cliName}: zip inspection failed: ${(listRes.stderr || listRes.stdout).trim()}`);
-      } else {
-        const lines = listRes.stdout.split(/\r?\n/u).filter((l) => l.length > 0);
-        safeToExtract = validateWindowsZipListingLines(lines, cliName, cliStem, problems);
-        if (safeToExtract) checks.push(`${cliName}: zip entry types and paths`);
-      }
+      const zipInspect = await inspectWindowsZip({ cliPath, cliName, cliStem, runner, problems, checks });
+      safeToExtract = zipInspect.safeToExtract;
+      validatedByNodeZip = zipInspect.validatedByNode;
     }
 
     if (safeToExtract) {
       const tempExtract = await mkdtemp(join(tmpdir(), `goat2-verify-${platform}-`));
       try {
-        const extractRes =
-          platform === "linux"
-            ? await runner("tar", ["-xzf", cliPath, "-C", tempExtract])
-            : await runner("pwsh", ["-NoProfile", "-NonInteractive", "-Command", WIN_ZIP_EXPAND_PS], {
-                env: { GOAT2_ZIP_PATH: cliPath, GOAT2_ZIP_DEST: tempExtract },
-              });
-        if (extractRes.exitCode !== 0) {
-          problems.push(`${cliName}: extraction failed: ${(extractRes.stderr || extractRes.stdout).trim()}`);
+        let extractOk = false;
+        if (platform === "linux") {
+          const extractRes = await runner("tar", ["-xzf", cliPath, "-C", tempExtract]);
+          if (extractRes.exitCode !== 0) {
+            problems.push(`${cliName}: extraction failed: ${(extractRes.stderr || extractRes.stdout).trim()}`);
+          } else {
+            extractOk = true;
+          }
         } else {
+          extractOk = await extractWindowsZip({
+            cliPath, cliName, cliStem, tempExtract, validatedByNode: validatedByNodeZip, runner, problems, checks,
+          });
+        }
+        if (extractOk) {
           const escapes = await rt.findSymlinkEscapes(tempExtract);
           if (escapes.length > 0) problems.push(`${cliName}: symlink escape detected: ${escapes.join(", ")}`);
           const dsyms = await rt.findDsymEntries(tempExtract);
