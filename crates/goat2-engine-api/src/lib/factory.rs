@@ -31,6 +31,20 @@ pub trait EngineFactory: Send + Sync + 'static {
     }
 
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// B-13 1-hour prompt-cache keepwarm: one request that re-reads the cached prompt prefix of
+    /// the conversation `engine_ref` names, with zero user text and zero tools, never added to
+    /// that conversation (a forked or side request), so the provider keeps its cache warm. The
+    /// host calls it only between turns, for a subscription sign-in with the 1-hour cache. A
+    /// driver must never start a turn, run a tool or change the conversation's history for it.
+    /// Default `EngineError::Unsupported` (the host then stops the window as
+    /// `engine_unsupported`).
+    async fn cache_keepwarm_ping(
+        &self,
+        engine_ref: &goat2_contracts::EngineRef,
+    ) -> Result<CacheKeepwarmUsage, EngineError> {
+        let _ = engine_ref;
+        Err(EngineError::Unsupported("cache keepwarm ping".into()))
+    }
     /// Whether [Self::start_gated] passes the session's instructions through its gate. Default
     /// false: the gate would be ignored (fails open), so the host passes none and relies on its
     /// own check before the call. A driver flips this only together with its override.

@@ -207,6 +207,9 @@ impl WsHost for Host {
     fn serves_bot_tools(&self) -> bool {
         self.inner.opts.bot_tools_enabled
     }
+    fn serves_bot_turn_economy(&self) -> bool {
+        true
+    }
     fn serves_machine_identity(&self) -> bool {
         true
     }

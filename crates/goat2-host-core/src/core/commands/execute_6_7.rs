@@ -223,6 +223,8 @@ pub(super) async fn execute_6(
             approved_fallbacks,
             runtime_mode,
             final_confirm,
+            fast_routing,
+            cache_policy,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
@@ -240,6 +242,8 @@ pub(super) async fn execute_6(
                 approved_fallbacks,
                 runtime_mode,
                 final_confirm,
+                fast_routing,
+                cache_policy,
             },
             exclude_shared_memory,
         )

@@ -1,5 +1,6 @@
 //! Test-only write faults: a registered file's next write fails, or waits for the test (a gate), so
-//! tests can stop a watch start at each of its writes and order concurrent writers.
+//! tests can stop a watch start at each of its writes and order concurrent writers. Moved down from
+//! goat2-host-core (`core/pr_watch/write_faults.rs`, re-exported at that path).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -25,7 +26,7 @@ pub fn pause_next(point: &'static str, scope: &Path) -> Notifies {
     pair
 }
 
-pub(crate) async fn reach(point: &str, scope: &Path) {
+pub async fn reach(point: &str, scope: &Path) {
     let pause = {
         let mut pauses = PAUSES.lock().expect("pauses");
         pauses

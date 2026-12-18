@@ -610,6 +610,12 @@ accountJoinApprovals?: Array<AccountJoinApprovalRequest>,
  */
 botTools?: boolean,
 /**
+ * True when this host keeps `BotProfile.fastRouting` and `BotProfile.cachePolicy` from
+ * `update_bot` (B-13) and serves `ThreadCard.cacheKeepWarm`. The Fast Replies & Cache
+ * settings show only then: an older host drops the fields. Omitted when false.
+ */
+botTurnEconomy?: boolean,
+/**
  * Applied auto Hub and its roster on the owner and secondaries. Clients must
  * check phase and bind actions to this generation and roster revision.
  */

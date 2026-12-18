@@ -17,10 +17,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 use goat2_contracts::{
-    BotChatTabAction, BotId, BotProposal, CommandError, CommandValue, EngineRef, InputId,
-    InputSource, LogLine, NotifyKind, PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput,
-    RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
+    BotChatTabAction, BotId, BotProfile, BotProposal, CacheKeepWarmStatus, CommandError,
+    CommandValue, EngineRef, FallbackReason, InputId, InputSource, LogLine, ModelSelection,
+    NotifyKind, PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput, RunId, RunOutcome,
+    ThreadCard, ThreadId, ThreadKind,
 };
+use goat2_host_ports::bot::fast_route::FastPick;
 
 use super::brief::HandoffContext;
 use super::fast_tier::TurnTier;
@@ -111,6 +113,25 @@ pub trait BotRuntime: Send + Sync + 'static {
         inputs: &mut [EngineInput],
         briefed: bool,
     ) -> TurnTier;
+    /// B-13 opt-in fast route of the turn about to start; None keeps `planned` (or the card's).
+    fn fast_route(
+        &self,
+        _host: &Host,
+        _card: &ThreadCard,
+        _batch: &[QueuedInput],
+        _briefed: bool,
+        _planned: Option<&ModelSelection>,
+    ) -> Option<FastPick> {
+        None
+    }
+    /// B-13: a fast-routed start of `input` was refused before anything ran.
+    fn fast_route_refused(&self, _: &ThreadId, _: Option<&InputId>, _: &FastPick) {}
+    /// B-13 wire-only `ThreadCard.cacheKeepWarm` of a bot thread.
+    fn cache_keepwarm_status(&self, _thread: &ThreadId) -> Option<CacheKeepWarmStatus> {
+        None
+    }
+    /// B-13: `update_bot.cachePolicy` changed.
+    fn cache_policy_changed(&self, _host: &Host, _bot: &BotProfile) {}
     fn run_finished(
         &self,
         host: &Host,

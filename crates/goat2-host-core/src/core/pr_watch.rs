@@ -105,7 +105,7 @@ pub fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod write_faults;
+pub use goat2_host_ports::core::pr_watch_write_faults as write_faults;
 fn path(host: &Host) -> PathBuf {
     host.options().data_dir.join(FILE)
 }

@@ -805,6 +805,25 @@ impl Actor {
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
+            TurnStartResult::Declined { reason }
+                if continuation.is_none()
+                    && let Some(why) = self.fast_refusal(true, fallback_reason.as_ref()) =>
+            {
+                let pick = (settings.model_selection.clone(), why.clone());
+                self.host
+                    .bot_runtime()
+                    .fast_route_refused(&self.id, input_ids.first(), &pick);
+                crate::bot::inputs_unbound(&self.host, &run_id, &input_ids);
+                let mut events = delivered(DeliveryOutcome::Declined);
+                events.push(failed(&format!(
+                    "The fast model {} was refused ({reason}); the reply runs on the bot's own model.",
+                    settings.model_selection.model
+                )));
+                self.end_unstarted_run(&run_id, |_| events).await;
+                drop(permit);
+                self.phase = Phase::Idle;
+                self.maybe_start();
+            }
             TurnStartResult::Declined { reason } => {
                 // Held behind a resend request the person answers: no guard line for them.
                 crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);

@@ -1,0 +1,102 @@
+# Bot sprint W2-B13: fast-tier turn routing, 1-hour cache keepwarm and expiry compaction, OpenAI `strict`
+
+Backlog: B-13. Branch `feat/bot-sprint-w2-b13-fast-tier-keepwarm` from `origin/goat2` `7bb52514`.
+
+## Goal
+
+- A bot can opt in to fast replies: a person's quick message runs on a faster sibling model of the
+  bot's **own provider instance** (or a lower reasoning effort), recorded on the run, never across
+  instances. Off by default.
+- A bot can opt in to a 1-hour prompt-cache policy: keep the cache warm with one small cached request
+  about every 50 minutes for a chosen window (Off / 3h / 6h / 12h / 24h), or compact a large quiet
+  conversation once at 90% of the cache lifetime. Off by default, Claude subscription (1-hour cache)
+  only.
+- OpenAI tool schemas get `"strict": false` only on a route proven to validate arguments and mediate
+  permissions host-side; everywhere else the key is omitted.
+
+## Loop
+
+`$cxc-loop` is not installed on the lane VM; the lane followed Plan, Audit, Build, Check, Done by
+hand (this entry). Sub-lanes: Grok 4.7 (keepwarm manager; its run ended on a provider billing limit
+right after its 27 tests passed, the lane owner finished verification), Kimi 3.1 (web settings and
+inspector, OpenAI `strict` resolver; its first run ended on a provider rate limit and a second run
+finished it). Independent review: Astra 6.3 (high effort, default tier).
+
+## Baseline & audit evidence (inferred from reading code at `7bb52514`)
+
+- `crates/goat2-host-ports/src/bot/fast_tier.rs`: `classify_fast_tier` and `FAST_TIER_HINT` already
+  ship; the model never changes (S5c-C1a). This lane leaves the file byte-identical, and
+  `crates/goat2-host/tests/bot_runtime.rs` too.
+- `crates/goat2-host-core/src/core/actor/started.rs` `turn_model_inner`: the per-reply model plan
+  (one-reply override, approved backup) with a `FallbackReason`; it returns early while the bot
+  model policy switch (`GOAT2_BOT_OFFLINE_MODEL_POLICY`) is off, which is the default.
+- Layer DAG (`scripts/check-layers.py`): contracts L0, engine-api L0, host-ports L4, host-core L5,
+  host-bot L6, host L8. Ratchets `host-core-src-lines` (91,495) and `goat2-host-src-lines` (14,339) sit
+  exactly at their maximum on the base: host-core and the facade may not grow.
+- No engine exposes a cache-only request today. Native compaction exists only as a `/compact` input
+  on Codex, Pi, Omo and MHC drivers (`classify_input` in `crates/goat2-engine-api/src/lib/session_spec.rs`).
+- `StreamingToolCallAssembler` (`crates/goat2-engine-api/src/tool_assembler.rs`) is referenced only
+  by its own tests, and no host crate serializes OpenAI tool schemas itself.
+- The brief names `apps/web/src/settings/bots/`; the real folder is `apps/web/src/settings/bot/`.
+
+## Decisions
+
+- **Contracts (L0)**: `crates/goat2-contracts/src/bot_turn_economy.rs` (included from `bot.rs`):
+  `BotFastRoutingConfig`, `BotCachePolicyConfig`, `validate_turn_economy`, read-only
+  `CacheKeepWarmStatus` with open enums for state, action and stop reason. `BotProfile.fastRouting` /
+  `cachePolicy` (absent = off), `update_bot.fastRouting` / `cachePolicy`, wire-only
+  `ThreadCard.cacheKeepWarm`, `FallbackKind::fast_route`, `host_status.botTurnEconomy`. A paired phone's
+  model-only `update_bot` (`crates/goat2-host-ws/src/ws/phone_roster.rs`, exhaustive on purpose) must
+  carry neither new field.
+- **Part A**: pure resolver `crates/goat2-host-ports/src/bot/fast_route.rs` (new module, classifier
+  untouched). Host adapter `crates/goat2-host-bot/src/bot/fast_route.rs` behind default-`None`
+  `BotRuntime::fast_route`. Host-core asks only when the plan is the thread's own model, with or
+  without the model policy switch, and records the route on `run.accepted.actualExecution` (kind
+  `fast_route`) even with the switch off. The Pool quorum fence applies as for a backup model.
+- Pinned model = the thread's model differs from the bot's default, or a one-reply override. Pinned
+  effort = the thread's effort differs from the bot's default effort; the bot-level
+  `allowEffortDowngrade` switch is the person's consent to lower the default effort. A primary that is
+  itself a fast model looks for no sibling. Unknown context usage never fits a candidate.
+- Refusal latch: a `Declined` start on a fast route, with nothing reaching the engine, latches
+  `(instance, model)` (or `model@effort`) in host-bot, ends the run unsent with its inputs back at the
+  front of the queue (the withdrawn-memory pattern) and runs that input once on the thread's own model.
+- **Part B**: seam `crates/goat2-host-ports/src/bot/cache_lifecycle.rs` (`BotCacheLifecycleHook`,
+  `CacheLifecyclePort`, constants); manager `crates/goat2-host-bot/src/bot/cache_keepwarm.rs`; host
+  wiring `crates/goat2-host-bot/src/bot/cache_lifecycle.rs`. The bot services (installed by the facade
+  through `HostOptions.bot_runtime`) own the hook and drive it from their existing start, shutdown,
+  input-accepted and run-finished hooks; host-core only serves the card status and forwards a policy
+  change through two default-off `BotRuntime` methods. Host-core never depends on host-bot.
+- The first cut held the hook in host-core (`HostOptions.cache_lifecycle`, a `Msg::CacheRequest` actor
+  message, the request on `EngineSession`). That grew host-core by 505 production lines and the facade
+  by 4, past both ratchets. The final cut moves the request to
+  `EngineFactory::cache_keepwarm_ping(engine_ref)` (a cache-only request reuses the provider's cached
+  prefix, not the live process), so host-bot needs no actor message.
+- Ratchets: host-core's own B-13 seams are 87 production lines; the test-only fault hooks
+  `core/pr_watch/write_faults.rs` (already `cfg(test | test-support)`, no host dependencies) moved down
+  verbatim to `crates/goat2-host-ports/src/core/pr_watch_write_faults.rs` and are re-exported at the
+  old path (host-core's `test-support` feature now enables host-ports' `test-support`). Net host-core
+  change: 0 lines. Facade: 0.
+- 1-hour class: only `claudeAgent` with a subscription sign-in. `derive_auth_source` also reports a
+  signed-in Codex (ChatGPT) instance as a subscription, but that cache is not known to live an hour,
+  so it is never pinged or compacted on the 54-minute schedule.
+- Expiry compaction is queued as a host `System` input `/compact` after an idle check (a race with a
+  person's message only reorders the compaction after that turn).
+- **Part C**: `crates/goat2-engine-api/src/tool_schema_strict.rs`: fail-closed
+  `resolve_openai_tool_strict` (None unless `supports_strict_mode == Some(true)` and host argument
+  validation and permission mediation are both wired; an override never forces emission), JSON
+  application for Chat and Responses shapes with stale-key removal, and `LIVE_ROUTE` (resolves None).
+
+## Known gaps
+
+- No engine driver implements `EngineFactory::cache_keepwarm_ping` yet, so on a real host a keepwarm
+  window stops at its first request with `engine_unsupported` (shown in the bot inspector). The
+  scheduler, dual-clock guard, budget and status are wired and tested with a fake port, and the host
+  port is tested against a live fake host. A Claude driver change lands the request.
+- Because the 1-hour class is Claude-only and Claude has no native `/compact` input, expiry compaction
+  is reachable today only through the port directly (tested on Codex); on a real Claude bot it stops
+  with `engine_unsupported`.
+- No provider serializer emits OpenAI tool schemas yet; Part C resolves None on every live route.
+
+## Verification
+
+(see the final section below)

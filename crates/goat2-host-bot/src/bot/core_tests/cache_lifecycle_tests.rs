@@ -1,0 +1,205 @@
+//! B-13 Part B on a live host: a bot's cache policy reaches the installed lifecycle hook when a
+//! turn settles, new input ends what is armed, the card serves the hook's status, a policy turned
+//! off forgets the thread, and the host port answers busy, unsupported or queues the native
+//! compaction.
+
+use std::sync::{Arc, LazyLock, Mutex};
+
+use goat2_contracts::{
+    CacheKeepWarmState, CacheKeepWarmStatus, CacheKeepWarmStopReason, CacheLifecycleAction,
+    InputSource, LogEvent, ThreadId,
+};
+use goat2_host_ports::bot::cache_lifecycle::{
+    BotCacheLifecycleHook, CacheLifecyclePort, CacheRequestError, CacheTtlClass, CacheTurnSettled,
+};
+use serde_json::json;
+
+use super::fast_route_tests::{
+    command, eventually, finish, host_with_catalog, member, say, turn_models,
+};
+
+#[derive(Debug, Clone, PartialEq)]
+enum Seen {
+    Settled(CacheTurnSettled),
+    Activity(ThreadId),
+    Forget(ThreadId),
+}
+
+#[derive(Default)]
+struct Recorder {
+    seen: Mutex<Vec<Seen>>,
+    port: Mutex<Option<Arc<dyn CacheLifecyclePort>>>,
+}
+
+static RECORDER: LazyLock<Arc<Recorder>> = LazyLock::new(Default::default);
+
+fn recorder() -> Arc<dyn BotCacheLifecycleHook> {
+    RECORDER.clone()
+}
+
+impl BotCacheLifecycleHook for Recorder {
+    fn start(&self, port: Arc<dyn CacheLifecyclePort>) {
+        *self.port.lock().unwrap() = Some(port);
+    }
+    fn turn_settled(&self, settled: CacheTurnSettled) {
+        self.seen.lock().unwrap().push(Seen::Settled(settled));
+    }
+    fn activity(&self, thread: &ThreadId) {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(Seen::Activity(thread.clone()));
+    }
+    fn forget(&self, thread: &ThreadId) {
+        self.seen.lock().unwrap().push(Seen::Forget(thread.clone()));
+    }
+    fn status(&self, thread: &ThreadId) -> Option<CacheKeepWarmStatus> {
+        let stopped = self
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s, Seen::Settled(x) if &x.thread == thread));
+        stopped.then(|| CacheKeepWarmStatus {
+            state: CacheKeepWarmState::Stopped,
+            action: CacheLifecycleAction::Keepwarm,
+            pings_sent: 1,
+            window_ends_at: None,
+            next_at: None,
+            stopped_reason: Some(CacheKeepWarmStopReason::PingWasCold),
+        })
+    }
+    fn shutdown(&self) {}
+}
+
+fn seen_for(thread: &ThreadId) -> Vec<Seen> {
+    RECORDER
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| match s {
+            Seen::Settled(x) => &x.thread == thread,
+            Seen::Activity(t) | Seen::Forget(t) => t == thread,
+        })
+        .cloned()
+        .collect()
+}
+
+fn port() -> Arc<dyn CacheLifecyclePort> {
+    RECORDER
+        .port
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the host started the hook")
+}
+
+/// One test (the recorder is process-wide): arming, activity, card status, the port's answers
+/// and forgetting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cache_policy_drives_the_installed_lifecycle_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, codex) = host_with_catalog(dir.path(), |h| {
+        crate::bot::cache_lifecycle::set_hook(h, recorder())
+    })
+    .await;
+    let bot = member(&host);
+    let tid = bot.session_thread_id.clone();
+    // Without a policy a settled turn arms nothing and the card carries no status.
+    say(&host, &tid, "c-0", "hello").await;
+    eventually("first turn", || turn_models(&codex, &tid).len() == 1).await;
+    finish(&host, &codex, &tid, "Hi.").await;
+    assert!(
+        !seen_for(&tid).iter().any(|s| matches!(s, Seen::Settled(_))),
+        "{:?}",
+        seen_for(&tid)
+    );
+    let card = host.with_fence(host.store().card(&tid).unwrap());
+    assert_eq!(card.cache_keep_warm, None);
+    command(
+        &host,
+        json!({
+            "type": "update_bot", "reqId": "cp", "clientRequestId": "cp", "botId": bot.bot_id,
+            "cachePolicy": {"keepwarmWindowMinutes": 180, "expiryCompactionEnabled": true}
+        }),
+    )
+    .await
+    .unwrap();
+    say(&host, &tid, "c-1", "how are you?").await;
+    eventually("second turn", || turn_models(&codex, &tid).len() == 2).await;
+    assert!(
+        seen_for(&tid).contains(&Seen::Activity(tid.clone())),
+        "new input is activity"
+    );
+    // A running turn: the port answers busy for both requests.
+    assert_eq!(
+        port().keepwarm_ping(&tid).await,
+        Err(CacheRequestError::Busy)
+    );
+    assert_eq!(
+        port().expiry_compact(&tid).await,
+        Err(CacheRequestError::Busy)
+    );
+    finish(&host, &codex, &tid, "Fine.").await;
+    eventually("the settled turn reached the hook", || {
+        seen_for(&tid).iter().any(|s| matches!(s, Seen::Settled(_)))
+    })
+    .await;
+    let settled = seen_for(&tid)
+        .into_iter()
+        .find_map(|s| match s {
+            Seen::Settled(x) => Some(x),
+            _ => None,
+        })
+        .expect("the settled turn armed the policy");
+    assert_eq!(settled.used_tokens, 10_000);
+    assert_eq!(settled.policy.keepwarm_window_minutes, Some(180));
+    assert!(settled.policy.expiry_compaction_enabled);
+    // A Codex subscription is not known to keep a 1-hour cache: never the 1-hour class, so the
+    // manager never pings or compacts it on that schedule.
+    assert_eq!(settled.ttl_class, CacheTtlClass::Unknown);
+    assert_eq!(settled.cache_ttl_ms, 5 * 60_000);
+    // The card serves the hook's status.
+    let card = host.with_fence(host.store().card(&tid).unwrap());
+    assert_eq!(
+        card.cache_keep_warm.and_then(|s| s.stopped_reason),
+        Some(CacheKeepWarmStopReason::PingWasCold)
+    );
+    // Idle: the fake engine has no cache-only request.
+    assert_eq!(
+        port().keepwarm_ping(&tid).await,
+        Err(CacheRequestError::Unsupported)
+    );
+    // Idle on a Codex session: the native compaction is queued as a host input.
+    assert_eq!(port().expiry_compact(&tid).await, Ok(()));
+    eventually("the compaction turn", || {
+        turn_models(&codex, &tid).len() == 3
+    })
+    .await;
+    assert!(host.store().read_after(&tid, 0).unwrap().iter().any(|l| matches!(
+        &l.event,
+        LogEvent::InputAccepted(i) if i.text == "/compact" && matches!(i.from, InputSource::System)
+    )));
+    assert!(
+        codex
+            .input_kinds()
+            .iter()
+            .any(|(t, kind)| t == &tid
+                && matches!(kind, crate::engine::EngineInputKind::Compact { .. })),
+        "the engine got a native compaction"
+    );
+    finish(&host, &codex, &tid, "").await;
+    // Turning the policy off forgets the thread.
+    command(
+        &host,
+        json!({
+            "type": "update_bot", "reqId": "cp-off", "clientRequestId": "cp-off", "botId": bot.bot_id,
+            "cachePolicy": {}
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(seen_for(&tid).contains(&Seen::Forget(tid.clone())));
+    host.shutdown().await;
+}
