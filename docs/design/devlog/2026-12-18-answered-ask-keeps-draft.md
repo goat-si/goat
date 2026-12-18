@@ -47,7 +47,9 @@ On the PR head, from `apps/web` / `apps/mobile`:
 - `pnpm exec vitest run --project unit src/timeline src/components/chat/MessagesTimeline` (web): 70 files, 523 tests passed.
 - `pnpm exec vitest run src/lib src/features/threads` (mobile): 2614 tests passed. 6 files that import `@effect/vitest`
   fail to load the same way on the baseline (`Cannot read properties of undefined (reading 'config')`).
-- Typecheck, `pnpm lint:oxlint`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`, `git diff --check`: see PR.
+- `pnpm --filter @goat2/web typecheck` and the mobile package `typecheck` (`tsc --noEmit`): exit 0.
+- `pnpm lint:oxlint`: exit 0. `pnpm check:ratchets`: exit 0, every ratchet PASS, no baseline lowered.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `git diff --check origin/goat2...HEAD`: clean.
 
 NOT RUN: Rust checks (no Rust change), mobile simulator run, before and after screenshots.
 
