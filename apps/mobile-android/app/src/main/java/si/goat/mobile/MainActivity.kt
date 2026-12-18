@@ -23,12 +23,16 @@ class MainActivity : ComponentActivity() {
         val app = application as GoatNativeApplication
         setContent {
             // Default launch remains honest UnboundGoatCoreClient until M3-INT links live UniFFI.
-            // PreviewGoatCoreClient is strictly opt-in via explicit Preview/Demo mode toggle.
+            // PreviewGoatCoreClient is allocated lazily ONLY upon explicit user opt-in.
             var usePreviewDemo by remember { mutableStateOf(false) }
-            val previewClient = remember(app.coreClient.penChannel) {
-                PreviewGoatCoreClient(penChannel = app.coreClient.penChannel)
+            var previewClient by remember { mutableStateOf<PreviewGoatCoreClient?>(null) }
+            val activeClient = if (usePreviewDemo) {
+                previewClient ?: PreviewGoatCoreClient(penChannel = app.coreClient.penChannel).also {
+                    previewClient = it
+                }
+            } else {
+                app.coreClient
             }
-            val activeClient = if (usePreviewDemo) previewClient else app.coreClient
             val preferences by activeClient.preferences.collectAsStateWithLifecycle()
             val darkTheme = when (preferences.themeMode) {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -45,7 +49,13 @@ class MainActivity : ComponentActivity() {
                     cutoverStateFlow = app.cutoverMigrationState,
                     onRetryCutover = { app.retryLegacySecureStoreMigration() },
                     isPreviewDemoActive = usePreviewDemo,
-                    onTogglePreviewDemo = { usePreviewDemo = !usePreviewDemo },
+                    onTogglePreviewDemo = {
+                        val next = !usePreviewDemo
+                        if (next && previewClient == null) {
+                            previewClient = PreviewGoatCoreClient(penChannel = app.coreClient.penChannel)
+                        }
+                        usePreviewDemo = next
+                    },
                 )
             }
         }

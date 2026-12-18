@@ -11,14 +11,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import si.goat.mobile.R
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
@@ -33,9 +37,14 @@ fun ThreadsScreen(
     onOpenThread: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
-    val viewModel = remember(coreClient) {
-        ThreadsViewModel(coreClient = coreClient, scope = scope)
+    val vmScope = remember(coreClient) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    DisposableEffect(vmScope) {
+        onDispose { vmScope.cancel() }
+    }
+    val viewModel = remember(coreClient, vmScope) {
+        ThreadsViewModel(coreClient = coreClient, scope = vmScope)
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors

@@ -2,6 +2,7 @@ package si.goat.mobile.ui.workspace
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.R
+import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
@@ -40,6 +43,7 @@ import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.features.pairing.PairingScreen
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
+import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.features.threads.ThreadsScreen
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -64,14 +68,20 @@ fun GoatWorkspaceApp(
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
     val cutoverState by cutoverStateFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val draftStore = remember(coreClient) { ThreadDraftStore() }
 
     var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.THREADS) }
     var activeOverlay by rememberSaveable { mutableStateOf(ActiveOverlay.NONE) }
     var selectedThreadId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeLibrarySection by rememberSaveable { mutableStateOf<LibrarySectionId?>(null) }
+    var workspaceNotice by remember(coreClient) { mutableStateOf<String?>(null) }
 
-    BackHandler(enabled = activeOverlay != ActiveOverlay.NONE) {
-        activeOverlay = ActiveOverlay.NONE
+    LaunchedEffect(coreClient) {
+        selectedThreadId = null
+        workspaceNotice = null
+        if (activeOverlay == ActiveOverlay.THREAD) {
+            activeOverlay = ActiveOverlay.NONE
+        }
     }
 
     BoxWithConstraints(
@@ -81,20 +91,54 @@ fun GoatWorkspaceApp(
     ) {
         val windowLayout = WorkspaceWindowLayout.fromWidth(maxWidth)
 
+        // Normalize thread overlay across compact <-> expanded split transitions so BackHandler
+        // never intercepts an invisible overlay.
+        LaunchedEffect(windowLayout.showsSplitDetailPane) {
+            if (windowLayout.showsSplitDetailPane && activeOverlay == ActiveOverlay.THREAD) {
+                activeOverlay = ActiveOverlay.NONE
+            }
+        }
+
+        val effectiveOverlay = when {
+            activeOverlay == ActiveOverlay.PAIRING -> ActiveOverlay.PAIRING
+            activeOverlay == ActiveOverlay.THREAD &&
+                !windowLayout.showsSplitDetailPane &&
+                !selectedThreadId.isNullOrBlank() -> ActiveOverlay.THREAD
+            else -> ActiveOverlay.NONE
+        }
+
+        BackHandler(enabled = effectiveOverlay != ActiveOverlay.NONE) {
+            activeOverlay = ActiveOverlay.NONE
+        }
+
         val openThread: (String) -> Unit = { threadId ->
-            selectedThreadId = threadId
-            if (!windowLayout.showsSplitDetailPane) {
-                activeOverlay = ActiveOverlay.THREAD
+            if (threadId.isNotBlank()) {
+                workspaceNotice = null
+                selectedThreadId = threadId
+                if (!windowLayout.showsSplitDetailPane) {
+                    activeOverlay = ActiveOverlay.THREAD
+                }
             }
         }
         val createNewThread: () -> Unit = {
             scope.launch {
-                val (_, createdId) = coreClient.createThread()
-                openThread(createdId ?: "new-thread")
+                val (result, createdId) = coreClient.createThread()
+                when (result) {
+                    CoreActionResult.Accepted -> {
+                        if (!createdId.isNullOrBlank()) {
+                            openThread(createdId)
+                        } else {
+                            workspaceNotice = "Could not create thread: host returned no thread ID."
+                        }
+                    }
+                    is CoreActionResult.QueuedOffline -> workspaceNotice = result.message
+                    is CoreActionResult.Unavailable -> workspaceNotice = result.reason
+                    is CoreActionResult.Rejected -> workspaceNotice = result.message
+                }
             }
         }
 
-        if (activeOverlay == ActiveOverlay.PAIRING) {
+        if (effectiveOverlay == ActiveOverlay.PAIRING) {
             PairingScreen(
                 coreClient = coreClient,
                 cutoverStateFlow = cutoverStateFlow,
@@ -106,11 +150,13 @@ fun GoatWorkspaceApp(
             return@BoxWithConstraints
         }
 
-        if (activeOverlay == ActiveOverlay.THREAD && !windowLayout.showsSplitDetailPane) {
+        if (effectiveOverlay == ActiveOverlay.THREAD) {
             ThreadDetailScreen(
-                threadId = selectedThreadId ?: "new-thread",
+                threadId = selectedThreadId!!,
                 coreClient = coreClient,
                 onNavigateBack = { activeOverlay = ActiveOverlay.NONE },
+                draftStore = draftStore,
+                isPreviewDemoActive = isPreviewDemoActive,
             )
             return@BoxWithConstraints
         }
@@ -123,9 +169,12 @@ fun GoatWorkspaceApp(
                 windowLayout = windowLayout,
                 snapshot = snapshot,
                 coreClient = coreClient,
+                draftStore = draftStore,
                 cutoverState = cutoverState,
                 cutoverStateFlow = cutoverStateFlow,
                 showTopCutoverAlert = showTopCutoverAlert,
+                workspaceNotice = workspaceNotice,
+                onDismissWorkspaceNotice = { workspaceNotice = null },
                 onRetryCutover = onRetryCutover,
                 selectedTab = selectedTab,
                 selectedThreadId = selectedThreadId,
@@ -148,6 +197,8 @@ fun GoatWorkspaceApp(
                 cutoverState = cutoverState,
                 cutoverStateFlow = cutoverStateFlow,
                 showTopCutoverAlert = showTopCutoverAlert,
+                workspaceNotice = workspaceNotice,
+                onDismissWorkspaceNotice = { workspaceNotice = null },
                 onRetryCutover = onRetryCutover,
                 selectedTab = selectedTab,
                 activeLibrarySection = activeLibrarySection,
@@ -173,6 +224,8 @@ private fun CompactBottomBarWorkspace(
     cutoverState: CutoverMigrationState,
     cutoverStateFlow: StateFlow<CutoverMigrationState>,
     showTopCutoverAlert: Boolean,
+    workspaceNotice: String?,
+    onDismissWorkspaceNotice: () -> Unit,
     onRetryCutover: () -> Unit,
     selectedTab: WorkspaceTab,
     activeLibrarySection: LibrarySectionId?,
@@ -182,7 +235,7 @@ private fun CompactBottomBarWorkspace(
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
     onCreateNewThread: () -> Unit,
-    onSelectLibrarySection: (LibrarySectionId) -> Unit,
+    onSelectLibrarySection: (LibrarySectionId?) -> Unit,
 ) {
     val colors = GoatTheme.colors
     Scaffold(
@@ -199,11 +252,13 @@ private fun CompactBottomBarWorkspace(
                         onClick = onOpenPairing,
                     )
                 },
-                subRow = if (showTopCutoverAlert) {
+                subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {
-                        WorkspaceCutoverAlertSubRow(
-                            cutoverState = cutoverState,
-                            onRetry = onRetryCutover,
+                        WorkspaceHeaderBanners(
+                            cutoverState = if (showTopCutoverAlert) cutoverState else null,
+                            workspaceNotice = workspaceNotice,
+                            onRetryCutover = onRetryCutover,
+                            onDismissNotice = onDismissWorkspaceNotice,
                         )
                     }
                 } else {
@@ -250,9 +305,12 @@ private fun AdaptiveRailWorkspace(
     windowLayout: WorkspaceWindowLayout,
     snapshot: WorkspaceSnapshot,
     coreClient: GoatCoreClient,
+    draftStore: ThreadDraftStore,
     cutoverState: CutoverMigrationState,
     cutoverStateFlow: StateFlow<CutoverMigrationState>,
     showTopCutoverAlert: Boolean,
+    workspaceNotice: String?,
+    onDismissWorkspaceNotice: () -> Unit,
     onRetryCutover: () -> Unit,
     selectedTab: WorkspaceTab,
     selectedThreadId: String?,
@@ -263,7 +321,7 @@ private fun AdaptiveRailWorkspace(
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
     onCreateNewThread: () -> Unit,
-    onSelectLibrarySection: (LibrarySectionId) -> Unit,
+    onSelectLibrarySection: (LibrarySectionId?) -> Unit,
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -298,11 +356,13 @@ private fun AdaptiveRailWorkspace(
                         onClick = onOpenPairing,
                     )
                 },
-                subRow = if (showTopCutoverAlert) {
+                subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {
-                        WorkspaceCutoverAlertSubRow(
-                            cutoverState = cutoverState,
-                            onRetry = onRetryCutover,
+                        WorkspaceHeaderBanners(
+                            cutoverState = if (showTopCutoverAlert) cutoverState else null,
+                            workspaceNotice = workspaceNotice,
+                            onRetryCutover = onRetryCutover,
+                            onDismissNotice = onDismissWorkspaceNotice,
                         )
                     }
                 } else {
@@ -338,6 +398,8 @@ private fun AdaptiveRailWorkspace(
                         threadId = activeId,
                         coreClient = coreClient,
                         onNavigateBack = null,
+                        draftStore = draftStore,
+                        isPreviewDemoActive = isPreviewDemoActive,
                     )
                 } else {
                     SplitDetailEmptyPane(onStartThread = onCreateNewThread)
@@ -348,25 +410,38 @@ private fun AdaptiveRailWorkspace(
 }
 
 @Composable
-private fun WorkspaceCutoverAlertSubRow(
-    cutoverState: CutoverMigrationState,
-    onRetry: () -> Unit,
+private fun WorkspaceHeaderBanners(
+    cutoverState: CutoverMigrationState?,
+    workspaceNotice: String?,
+    onRetryCutover: () -> Unit,
+    onDismissNotice: () -> Unit,
 ) {
-    val message = when (cutoverState) {
-        is CutoverMigrationState.Incomplete ->
-            "Cutover migration incomplete (${cutoverState.report.failures.size} key(s) pending)."
-        is CutoverMigrationState.Failed ->
-            "Cutover migration failed (${cutoverState.errorCategory})."
-        else -> return
-    }
-    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        GoatFeedbackBanner(
-            message = message,
-            isWarning = cutoverState is CutoverMigrationState.Incomplete,
-            isDanger = cutoverState is CutoverMigrationState.Failed,
-            actionLabel = "Retry",
-            onAction = onRetry,
-        )
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when (cutoverState) {
+            is CutoverMigrationState.Incomplete -> GoatFeedbackBanner(
+                message = "Cutover migration incomplete (${cutoverState.report.failures.size} key(s) pending).",
+                isWarning = true,
+                actionLabel = "Retry",
+                onAction = onRetryCutover,
+            )
+            is CutoverMigrationState.Failed -> GoatFeedbackBanner(
+                message = "Cutover migration failed (${cutoverState.errorCategory}).",
+                isDanger = true,
+                actionLabel = "Retry",
+                onAction = onRetryCutover,
+            )
+            else -> Unit
+        }
+        if (workspaceNotice != null) {
+            GoatFeedbackBanner(
+                message = workspaceNotice,
+                isWarning = true,
+                onDismiss = onDismissNotice,
+            )
+        }
     }
 }
 
@@ -381,7 +456,7 @@ private fun TabContentHost(
     onTogglePreviewDemo: (() -> Unit)?,
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
-    onSelectLibrarySection: (LibrarySectionId) -> Unit,
+    onSelectLibrarySection: (LibrarySectionId?) -> Unit,
 ) {
     when (selectedTab) {
         WorkspaceTab.BOTS -> BotsScreen(

@@ -18,8 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -45,6 +46,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
@@ -66,17 +71,31 @@ fun ThreadDetailScreen(
     threadId: String,
     coreClient: GoatCoreClient,
     onNavigateBack: (() -> Unit)?,
+    draftStore: ThreadDraftStore? = null,
+    isPreviewDemoActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val scope = rememberCoroutineScope()
-    val viewModel = remember(coreClient, threadId) {
-        ThreadViewModel(threadId = threadId, coreClient = coreClient, scope = scope)
+    val uiScope = rememberCoroutineScope()
+    val vmScope = remember(coreClient, threadId) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    DisposableEffect(vmScope) {
+        onDispose { vmScope.cancel() }
+    }
+    val viewModel = remember(coreClient, threadId, vmScope, draftStore) {
+        ThreadViewModel(
+            threadId = threadId,
+            coreClient = coreClient,
+            scope = vmScope,
+            draftStore = draftStore,
+        )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
 
-    val listState = rememberLazyListState()
+    // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
+    val listState = remember(coreClient, threadId) { LazyListState() }
     val showJumpToBottom by remember(listState) {
         derivedStateOf { listState.canScrollBackward }
     }
@@ -92,6 +111,7 @@ fun ThreadDetailScreen(
 
     if (state.showAttachPickerSheet) {
         ComposerAttachPickerSheet(
+            isPreviewDemoActive = isPreviewDemoActive,
             onAddAttachment = viewModel::addAttachment,
             onDismiss = viewModel::dismissAttachPicker,
         )
@@ -137,12 +157,16 @@ fun ThreadDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "Ready for messages",
+                                text = if (state.hasSnapshot) "Ready for messages" else "Thread unavailable",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.foreground,
                             )
                             Text(
-                                text = "Send a message, mention a bot with @, or run a /slash command to start streaming output.",
+                                text = if (state.hasSnapshot) {
+                                    "Send a message, mention a bot with @, or run a /slash command to start streaming output."
+                                } else {
+                                    "Connect a GOAT 2 host or enter interactive preview mode to open a live thread session."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
                             )
@@ -182,7 +206,7 @@ fun ThreadDetailScreen(
                     unreadCount = state.unreadBelowCount,
                     onClick = {
                         viewModel.markScrolledToBottom()
-                        scope.launch { listState.animateScrollToItem(0) }
+                        uiScope.launch { listState.animateScrollToItem(0) }
                     },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)

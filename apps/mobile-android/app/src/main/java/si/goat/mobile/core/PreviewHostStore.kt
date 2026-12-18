@@ -2,6 +2,7 @@ package si.goat.mobile.core
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -16,23 +17,18 @@ internal class PreviewHostStore(
 ) {
     fun setOfflineMode(offline: Boolean) {
         workspace.update { current ->
-            val activeHost = current.hosts.firstOrNull { it.isActive }
-            val nextConnection = if (offline) {
-                CoreConnectionState.Disconnected
-            } else if (activeHost != null) {
-                CoreConnectionState.Connected(
-                    environmentId = activeHost.id,
-                    environmentName = activeHost.name,
-                    transportLabel = activeHost.endpointSummary,
-                    routeKind = activeHost.routeKind,
-                    latencyMs = activeHost.latencyMs,
-                )
-            } else {
-                CoreConnectionState.Disconnected
+            val updatedHosts = current.hosts.map { host ->
+                if (host.isActive) host.copy(isOnline = !offline) else host
             }
-            current.copy(isOffline = offline, connectionState = nextConnection)
+            val activeHost = updatedHosts.firstOrNull { it.isActive }
+            val nextConnection = deriveConnectionState(activeHost, forceOffline = offline)
+            current.copy(
+                hosts = updatedHosts,
+                isOffline = offline || activeHost == null || !activeHost.isOnline,
+                connectionState = nextConnection,
+            )
         }
-        onOfflineChanged(offline)
+        onOfflineChanged(workspace.value.isOffline)
     }
 
     fun simulateConnectionState(state: CoreConnectionState) {
@@ -54,22 +50,14 @@ internal class PreviewHostStore(
             pairingState.value = PairingState.Failed("Enter a GOAT 2 pairing link or code.")
             return CoreActionResult.Rejected("Enter a GOAT 2 pairing link or code.")
         }
-        val isSupportedUrl = trimmed.startsWith("goat2://pair") ||
-            trimmed.startsWith("goat2-native://pair") ||
-            trimmed.startsWith("goat2-native-dev://pair") ||
-            trimmed.startsWith("https://pair.goat.si/")
-        val isManualCode = trimmed.matches(Regex("^[A-Za-z0-9_-]{6,64}$"))
-        if (!isSupportedUrl && !isManualCode) {
-            val message = "Unrecognized pairing payload. Paste a GOAT 2 pairing URL or 6+ character code."
+        val parsed = parsePairingPayload(trimmed)
+        if (parsed == null) {
+            val message = "Unrecognized pairing payload. Paste a valid GOAT 2 pairing URL or 6+ character code."
             pairingState.value = PairingState.Failed(message)
             return CoreActionResult.Rejected(message)
         }
 
-        val route = when {
-            trimmed.contains("lan", ignoreCase = true) -> ConnectionRouteKind.DIRECT_LAN
-            trimmed.contains("tailscale", ignoreCase = true) -> ConnectionRouteKind.TAILSCALE
-            else -> ConnectionRouteKind.PEN_RELAY
-        }
+        val route = parsed.routeKind
         val hostNumber = sequence.incrementAndGet()
         val hostName = "Paired Host #$hostNumber"
         val hostId = "host-paired-$hostNumber"
@@ -90,13 +78,7 @@ internal class PreviewHostStore(
         )
         workspace.update { current ->
             current.copy(
-                connectionState = CoreConnectionState.Connected(
-                    environmentId = hostId,
-                    environmentName = hostName,
-                    transportLabel = newHost.endpointSummary,
-                    routeKind = route,
-                    latencyMs = newHost.latencyMs,
-                ),
+                connectionState = deriveConnectionState(newHost),
                 activeEnvironmentName = hostName,
                 hosts = current.hosts.map { it.copy(isActive = false) } + newHost,
                 isOffline = false,
@@ -111,33 +93,16 @@ internal class PreviewHostStore(
         val target = workspace.value.hosts.find { it.id == hostId }
             ?: return CoreActionResult.Rejected("Host not found.")
         workspace.update { current ->
-            val nextState = when {
-                target.authExpired -> CoreConnectionState.AuthExpired(
-                    environmentName = target.name,
-                    message = "Host pairing token expired. Re-pair to resume live updates.",
-                )
-                !target.isOnline -> CoreConnectionState.Disconnected
-                else -> CoreConnectionState.Connected(
-                    environmentId = target.id,
-                    environmentName = target.name,
-                    transportLabel = target.endpointSummary,
-                    routeKind = target.routeKind,
-                    latencyMs = target.latencyMs,
-                )
-            }
+            val updatedHosts = current.hosts.map { it.copy(isActive = it.id == hostId) }
+            val nextActive = updatedHosts.first { it.id == hostId }
             current.copy(
-                connectionState = nextState,
-                activeEnvironmentName = target.name,
-                hosts = current.hosts.map { it.copy(isActive = it.id == hostId) },
-                isOffline = !target.isOnline,
+                connectionState = deriveConnectionState(nextActive),
+                activeEnvironmentName = nextActive.name,
+                hosts = updatedHosts,
+                isOffline = !nextActive.isOnline,
             )
         }
-        onOfflineChanged(!target.isOnline)
-        pairingState.value = if (target.authExpired) {
-            PairingState.AuthExpired(target.name, "Session expired on ${target.name}.")
-        } else {
-            PairingState.Paired(target.name, target.routeKind)
-        }
+        syncDerivedSideEffects()
         return CoreActionResult.Accepted
     }
 
@@ -148,13 +113,17 @@ internal class PreviewHostStore(
             return CoreActionResult.Rejected("Authorization expired; submit a fresh pairing link.")
         }
         workspace.update { current ->
+            val updatedHosts = current.hosts.map { host ->
+                if (host.id == active.id) host.copy(isOnline = true) else host
+            }
+            val refreshed = updatedHosts.first { it.id == active.id }
             current.copy(
-                hosts = current.hosts.map { host ->
-                    if (host.id == active.id) host.copy(isOnline = true) else host
-                },
+                hosts = updatedHosts,
+                connectionState = deriveConnectionState(refreshed),
+                isOffline = false,
             )
         }
-        setOfflineMode(false)
+        syncDerivedSideEffects()
         return CoreActionResult.Accepted
     }
 
@@ -165,14 +134,14 @@ internal class PreviewHostStore(
             val hosts = current.hosts.map {
                 if (it.id == hostId) it.copy(isOnline = false) else it
             }
-            val nextConnection = if (target.isActive) CoreConnectionState.Disconnected else current.connectionState
+            val active = hosts.firstOrNull { it.isActive }
             current.copy(
                 hosts = hosts,
-                connectionState = nextConnection,
-                isOffline = target.isActive || current.isOffline,
+                connectionState = deriveConnectionState(active),
+                isOffline = active == null || !active.isOnline,
             )
         }
-        if (target.isActive) onOfflineChanged(true)
+        syncDerivedSideEffects()
         return CoreActionResult.Accepted
     }
 
@@ -182,28 +151,90 @@ internal class PreviewHostStore(
         }
         workspace.update { current ->
             val remaining = current.hosts.filterNot { it.id == hostId }
-            val nextActive = remaining.firstOrNull()
-            val normalized = remaining.mapIndexed { idx, host -> host.copy(isActive = idx == 0) }
-            val nextConn = if (nextActive == null) {
-                CoreConnectionState.Disconnected
-            } else {
-                CoreConnectionState.Connected(
-                    environmentId = nextActive.id,
-                    environmentName = nextActive.name,
-                    transportLabel = nextActive.endpointSummary,
-                    routeKind = nextActive.routeKind,
-                    latencyMs = nextActive.latencyMs,
-                )
-            }
+            val preservedActiveId = remaining.firstOrNull { it.isActive }?.id ?: remaining.firstOrNull()?.id
+            val normalized = remaining.map { host -> host.copy(isActive = host.id == preservedActiveId) }
+            val nextActive = normalized.firstOrNull { it.isActive }
             current.copy(
                 hosts = normalized,
                 activeEnvironmentName = nextActive?.name,
-                connectionState = nextConn,
+                connectionState = deriveConnectionState(nextActive),
+                isOffline = nextActive == null || !nextActive.isOnline,
             )
         }
-        if (workspace.value.hosts.isEmpty()) {
-            pairingState.value = PairingState.Ready
-        }
+        syncDerivedSideEffects()
         return CoreActionResult.Accepted
+    }
+
+    private fun syncDerivedSideEffects() {
+        val ws = workspace.value
+        val active = ws.hosts.firstOrNull { it.isActive }
+        onOfflineChanged(ws.isOffline)
+        pairingState.value = when {
+            active == null -> PairingState.Ready
+            active.authExpired -> PairingState.AuthExpired(
+                active.name,
+                "Session expired on ${active.name}.",
+            )
+            else -> PairingState.Paired(active.name, active.routeKind)
+        }
+    }
+
+    private fun deriveConnectionState(
+        host: HostConnectionSummary?,
+        forceOffline: Boolean = false,
+    ): CoreConnectionState = when {
+        host == null || forceOffline || !host.isOnline -> CoreConnectionState.Disconnected
+        host.authExpired -> CoreConnectionState.AuthExpired(
+            environmentName = host.name,
+            message = "Host pairing token expired. Re-pair to resume live updates.",
+        )
+        else -> CoreConnectionState.Connected(
+            environmentId = host.id,
+            environmentName = host.name,
+            transportLabel = host.endpointSummary,
+            routeKind = host.routeKind,
+            latencyMs = host.latencyMs,
+        )
+    }
+
+    private data class ParsedPairingPayload(val routeKind: ConnectionRouteKind)
+
+    private fun parsePairingPayload(raw: String): ParsedPairingPayload? {
+        if (raw.matches(Regex("^[A-Za-z0-9_-]{6,64}$"))) {
+            return ParsedPairingPayload(routeKind = ConnectionRouteKind.PEN_RELAY)
+        }
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val authority = uri.authority?.lowercase().orEmpty()
+        val isCustomScheme = scheme in CUSTOM_PAIRING_SCHEMES &&
+            authority == "pair" &&
+            (uri.path.isNullOrEmpty() || uri.path == "/")
+        val isHttpsLink = scheme == "https" && authority == "pair.goat.si"
+        if (!isCustomScheme && !isHttpsLink) return null
+
+        val queryParams = parseQueryParams(uri.rawQuery)
+        val penToken = queryParams["pen"]?.trim().orEmpty()
+        if (penToken.length < 4 || !penToken.matches(Regex("^[A-Za-z0-9_-]+$"))) {
+            return null
+        }
+        val route = when (queryParams["route"]?.lowercase()) {
+            "lan", "direct_lan" -> ConnectionRouteKind.DIRECT_LAN
+            "tailscale" -> ConnectionRouteKind.TAILSCALE
+            else -> ConnectionRouteKind.PEN_RELAY
+        }
+        return ParsedPairingPayload(routeKind = route)
+    }
+
+    private fun parseQueryParams(rawQuery: String?): Map<String, String> {
+        if (rawQuery.isNullOrBlank()) return emptyMap()
+        return rawQuery.split('&').mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) return@mapNotNull null
+            part.substring(0, idx) to part.substring(idx + 1)
+        }.toMap()
+    }
+
+    companion object {
+        private val CUSTOM_PAIRING_SCHEMES = setOf("goat2", "goat2-native", "goat2-native-dev")
     }
 }

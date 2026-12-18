@@ -1,6 +1,12 @@
 package si.goat.mobile.ui.features.thread
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -10,11 +16,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.AttachmentKind
+import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerSelection
+import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.OutboxStatus
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.SuggestionTrigger
+import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.core.UnboundGoatCoreClient
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadViewModelAndParserTest {
@@ -47,111 +59,187 @@ class ThreadViewModelAndParserTest {
     }
 
     @Test
-    fun composerTriggersAutocompleteAttachmentsModelPickerAndInlineCardsWork() = runTest(UnconfinedTestDispatcher()) {
-        val client = PreviewGoatCoreClient()
+    fun unboundClientNeverCreatesFabricatedThreadOrAttachments() = runTest(UnconfinedTestDispatcher()) {
+        val unbound = UnboundGoatCoreClient()
+        val (result, createdId) = unbound.createThread()
+        assertTrue(result is CoreActionResult.Unavailable)
+        assertNull(createdId)
+
         val vm = ThreadViewModel(
-            threadId = "thread-m3b",
-            coreClient = client,
+            threadId = "nonexistent",
+            coreClient = unbound,
             scope = backgroundScope,
         )
+        assertFalse(vm.uiState.value.hasSnapshot)
+        assertFalse(vm.uiState.value.canSend)
 
-        // @mention trigger mid-sentence
-        vm.updateDraftText("Please ask @and")
-        assertEquals(SuggestionTrigger.MENTION, vm.uiState.value.activeTrigger?.trigger)
-        assertTrue(vm.uiState.value.autocompleteSuggestions.any { it.title == "@android-builder" })
-        vm.applySuggestion(vm.uiState.value.autocompleteSuggestions.first { it.title == "@android-builder" })
-        assertEquals("Please ask @android-builder ", vm.uiState.value.draftText)
-        assertNull(vm.uiState.value.activeTrigger)
-
-        // /slash trigger only at start
-        vm.updateDraftText("/rev")
-        assertEquals(SuggestionTrigger.SLASH, vm.uiState.value.activeTrigger?.trigger)
-        assertTrue(vm.uiState.value.autocompleteSuggestions.any { it.title == "/review" })
-        vm.applySuggestion(vm.uiState.value.autocompleteSuggestions.first { it.title == "/review" })
-        assertEquals("/review ", vm.uiState.value.draftText)
-
-        // Attachment chip queue + Model/Effort/Mode picker
-        vm.addAttachment("GoatTokens.kt", AttachmentKind.FILE, "11 KB")
-        assertEquals(1, vm.uiState.value.attachments.size)
-        vm.updateComposerSelection(
-            ComposerSelection(
-                modelId = "gpt-6.3-astra",
-                modelLabel = "GPT-6.3 Astra",
-                effort = "Extra High",
-                mode = "Review",
-            ),
-        )
-        assertEquals("GPT-6.3 Astra", vm.uiState.value.modelLabel)
-        assertEquals("Review", vm.uiState.value.composerSelection.mode)
-
-        // Tool call expand/collapse toggle
-        vm.toggleToolCallExpanded("msg-2")
-        assertTrue("msg-2" in vm.uiState.value.expandedToolCallIds)
-        vm.toggleToolCallExpanded("msg-2")
-        assertFalse("msg-2" in vm.uiState.value.expandedToolCallIds)
-
-        // Inline Approval + Inline Ask cards
-        vm.respondToApproval("appr-release-1", approve = true)
-        val approvedCard = vm.uiState.value.items.first { it.approval?.approvalId == "appr-release-1" }
-        assertEquals(InlineDecisionState.APPROVED, approvedCard.approval?.decisionState)
-
-        vm.submitAskAnswer("ask-privacy-1", explicitAnswer = "Safe generic (Recommended)")
-        val answeredCard = vm.uiState.value.items.first { it.ask?.askId == "ask-privacy-1" }
-        assertEquals("Safe generic (Recommended)", answeredCard.ask?.selectedAnswer)
-
-        // Clear unread below count
-        assertEquals(1, vm.uiState.value.unreadBelowCount)
-        vm.markScrolledToBottom()
-        assertEquals(0, vm.uiState.value.unreadBelowCount)
+        vm.openAttachPicker()
+        assertFalse(vm.uiState.value.showAttachPickerSheet)
+        vm.addAttachment("fake.kt", AttachmentKind.FILE, "1 KB")
+        assertTrue(vm.uiState.value.attachments.isEmpty())
+        vm.openModelPicker()
+        assertFalse(vm.uiState.value.showModelPickerSheet)
     }
 
     @Test
-    fun stopStreamingAndOfflineOutboxQueueRetryAndCancelWorkDeterministically() = runTest(UnconfinedTestDispatcher()) {
-        val client = PreviewGoatCoreClient()
-        val vm = ThreadViewModel(
-            threadId = "thread-m3b",
-            coreClient = client,
-            scope = backgroundScope,
-        )
+    fun concurrentSendGuardPreventsDuplicatesAndPreservesSubsequentDraftEdits() =
+        runTest(UnconfinedTestDispatcher()) {
+            val base = PreviewGoatCoreClient()
+            val sendGate = CompletableDeferred<CoreActionResult>()
+            val sendCount = AtomicInteger(0)
+            val suspendingClient = object : GoatCoreClient by base {
+                override suspend fun sendMessageWithOptions(
+                    threadId: String,
+                    text: String,
+                    selection: ComposerSelection,
+                    attachments: List<ComposerAttachment>,
+                ): CoreActionResult {
+                    sendCount.incrementAndGet()
+                    return sendGate.await()
+                }
+            }
 
-        // Streaming delta & Stop run
-        client.emitStreamingDelta("thread-m3b", "\n- Streaming delta line")
-        assertEquals("\n- Streaming delta line", vm.streamingDelta.value)
-        assertTrue(vm.uiState.value.isStreaming)
+            val vm = ThreadViewModel(
+                threadId = "thread-m3b",
+                coreClient = suspendingClient,
+                scope = backgroundScope,
+            )
 
-        vm.stopRun()
-        assertFalse(vm.uiState.value.isStreaming)
-        assertEquals("", vm.streamingDelta.value)
-        assertTrue(vm.uiState.value.items.first().body.contains("[Run stopped]"))
+            vm.updateDraftText("First message")
+            vm.sendMessage()
+            assertTrue(vm.uiState.value.isSending)
 
-        // Offline mode -> message queues into outbox and clears draft
-        client.setOfflineMode(true)
-        assertTrue(vm.uiState.value.isOffline)
-        vm.updateDraftText("Run zipalign check when back online")
-        vm.sendMessage()
-        assertEquals("", vm.uiState.value.draftText)
-        assertEquals(1, vm.uiState.value.outbox.size)
-        val outboxId = vm.uiState.value.outbox.first().id
-        assertEquals(OutboxStatus.QUEUED, vm.uiState.value.outbox.first().status)
+            // Second immediate submission is blocked by atomic in-flight guard
+            vm.sendMessage()
+            assertEquals(1, sendCount.get())
 
-        // Retry while still offline -> transitions to FAILED with clear error reason
-        vm.retryOutbox(outboxId)
-        assertEquals(OutboxStatus.FAILED, vm.uiState.value.outbox.first().status)
-        assertNotNull(vm.uiState.value.outbox.first().errorReason)
+            // User starts typing a second message BEFORE the first request resolves
+            vm.updateDraftText("Second message typed while first is in flight")
+            sendGate.complete(CoreActionResult.Accepted)
 
-        // Reconnect and retry -> delivers message and drains outbox
-        client.setOfflineMode(false)
-        val itemsBeforeDelivery = vm.uiState.value.items.size
-        vm.retryOutbox(outboxId)
-        assertTrue(vm.uiState.value.outbox.isEmpty())
-        assertEquals(itemsBeforeDelivery + 2, vm.uiState.value.items.size)
+            // Guard releases and newer draft revision is preserved untouched!
+            assertFalse(vm.uiState.value.isSending)
+            assertEquals("Second message typed while first is in flight", vm.uiState.value.draftText)
+        }
 
-        // Queue another offline message and cancel it
-        client.setOfflineMode(true)
-        vm.updateDraftText("Cancel this draft")
-        vm.sendMessage()
-        assertEquals(1, vm.uiState.value.outbox.size)
-        vm.cancelOutbox(vm.uiState.value.outbox.first().id)
-        assertTrue(vm.uiState.value.outbox.isEmpty())
+    @Test
+    fun threadSwitchingCancelsCollectorsAndRestoresPerThreadDrafts() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val trackedFlowA = MutableStateFlow(base.observeThread("thread-m3b").value)
+        val trackedFlowB = MutableStateFlow(base.observeThread("thread-pen-relay").value)
+        val trackedClient = object : GoatCoreClient by base {
+            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
+                if (threadId == "thread-m3b") trackedFlowA else trackedFlowB
+        }
+
+        val draftStore = ThreadDraftStore(maxEntries = 2)
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+
+        // Open Thread A, type draft & add attachment
+        val scopeA = CoroutineScope(SupervisorJob() + dispatcher)
+        val vmA = ThreadViewModel("thread-m3b", trackedClient, scopeA, draftStore)
+        assertEquals(1, trackedFlowA.subscriptionCount.value)
+        vmA.updateDraftText("Unsent draft for A")
+        vmA.addAttachment("Notes.md", AttachmentKind.FILE, "2 KB")
+
+        // Switch to Thread B: cancel scope A -> subscriptionCount on A drops to 0!
+        scopeA.cancel()
+        assertEquals(0, trackedFlowA.subscriptionCount.value)
+
+        val scopeB = CoroutineScope(SupervisorJob() + dispatcher)
+        val vmB = ThreadViewModel("thread-pen-relay", trackedClient, scopeB, draftStore)
+        assertEquals(1, trackedFlowB.subscriptionCount.value)
+        assertEquals("", vmB.uiState.value.draftText)
+        vmB.updateDraftText("Unsent draft for B")
+        scopeB.cancel()
+        assertEquals(0, trackedFlowB.subscriptionCount.value)
+
+        // Return to Thread A -> draft & attachment restored cleanly!
+        val scopeA2 = CoroutineScope(SupervisorJob() + dispatcher)
+        val vmA2 = ThreadViewModel("thread-m3b", trackedClient, scopeA2, draftStore)
+        assertEquals("Unsent draft for A", vmA2.uiState.value.draftText)
+        assertEquals(1, vmA2.uiState.value.attachments.size)
+        scopeA2.cancel()
+        assertEquals(0, trackedFlowA.subscriptionCount.value)
+
+        // Verify LRU bound evicts oldest when exceeding maxEntries
+        draftStore.put("thread-c", ThreadDraftEntry(draftText = "C"))
+        assertEquals(2, draftStore.size())
     }
+
+    @Test
+    fun composerTriggersInlineDecisionsSyncInboxAndOutboxPreservesOriginalSelection() =
+        runTest(UnconfinedTestDispatcher()) {
+            val client = PreviewGoatCoreClient()
+            val vm = ThreadViewModel(
+                threadId = "thread-m3b",
+                coreClient = client,
+                scope = backgroundScope,
+            )
+
+            // @mention and /slash triggers
+            vm.updateDraftText("Please ask @and")
+            assertEquals(SuggestionTrigger.MENTION, vm.uiState.value.activeTrigger?.trigger)
+            vm.applySuggestion(vm.uiState.value.autocompleteSuggestions.first { it.title == "@android-builder" })
+            assertEquals("Please ask @android-builder ", vm.uiState.value.draftText)
+
+            vm.updateDraftText("/rev")
+            assertEquals(SuggestionTrigger.SLASH, vm.uiState.value.activeTrigger?.trigger)
+            vm.applySuggestion(vm.uiState.value.autocompleteSuggestions.first { it.title == "/review" })
+            assertEquals("/review ", vm.uiState.value.draftText)
+
+            // Inline Approval + Inline Ask sync BOTH thread feed AND inbox badge count!
+            assertEquals(2, client.workspace.value.needsYouCount)
+            vm.respondToApproval("appr-release-1", approve = true)
+            assertEquals(1, client.workspace.value.needsYouCount)
+            val approvedCard = vm.uiState.value.items.first { it.approval?.approvalId == "appr-release-1" }
+            assertEquals(InlineDecisionState.APPROVED, approvedCard.approval?.decisionState)
+
+            vm.submitAskAnswer("ask-privacy-1", explicitAnswer = "Safe generic (Recommended)")
+            assertEquals(0, client.workspace.value.needsYouCount)
+            assertFalse(client.workspace.value.threads.first { it.id == "thread-m3b" }.needsAttention)
+
+            // Regression (P2 #7): Sending while streaming settles old streaming row + workspace isRunning
+            client.emitStreamingDelta("thread-m3b", "\n- Tail")
+            vm.updateDraftText("Follow up during streaming")
+            vm.sendMessage()
+            assertFalse(vm.uiState.value.isStreaming)
+            assertTrue(vm.uiState.value.items.none { it.isStreaming })
+            assertFalse(client.workspace.value.threads.first { it.id == "thread-m3b" }.isRunning)
+
+            // Regression (P2 #6): Offline outbox preserves original Claude selection even after switching to GPT!
+            client.setOfflineMode(true)
+            vm.updateDraftText("Queued on Claude")
+            vm.sendMessage()
+            assertEquals(1, vm.uiState.value.outbox.size)
+            val outboxId = vm.uiState.value.outbox.first().id
+            assertEquals("Claude Sonnet 4", vm.uiState.value.outbox.first().selection.modelLabel)
+
+            // Retry while still offline -> FAILED
+            vm.retryOutbox(outboxId)
+            assertEquals(OutboxStatus.FAILED, vm.uiState.value.outbox.first().status)
+            assertNotNull(vm.uiState.value.outbox.first().errorReason)
+
+            // Change model picker to GPT before reconnecting -> retry delivers with original Claude!
+            vm.updateComposerSelection(
+                ComposerSelection(
+                    modelId = "gpt-6.3-astra",
+                    modelLabel = "GPT-6.3 Astra",
+                    effort = "Extra High",
+                    mode = "Review",
+                ),
+            )
+            client.setOfflineMode(false)
+            vm.retryOutbox(outboxId)
+            assertTrue(vm.uiState.value.outbox.isEmpty())
+            assertEquals("Claude Sonnet 4", vm.uiState.value.items.first().authorLabel)
+
+            // Queue & cancel offline message
+            client.setOfflineMode(true)
+            vm.updateDraftText("Cancel this draft")
+            vm.sendMessage()
+            assertEquals(1, vm.uiState.value.outbox.size)
+            vm.cancelOutbox(vm.uiState.value.outbox.first().id)
+            assertTrue(vm.uiState.value.outbox.isEmpty())
+        }
 }

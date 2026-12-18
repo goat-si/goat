@@ -239,46 +239,30 @@ class PreviewGoatCoreClient(
     }
 
     override suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
-        if (_workspace.value.inboxItems.none { it.id == itemId }) {
-            return CoreActionResult.Rejected("Inbox item not found.")
+        val target = _workspace.value.inboxItems.find { it.id == itemId }
+            ?: return CoreActionResult.Rejected("Inbox item not found.")
+        if (!target.requiresAction) {
+            return CoreActionResult.Rejected("Inbox item already resolved.")
         }
-        updateInbox { items ->
-            items.map { item ->
-                if (item.id == itemId) {
-                    item.copy(
-                        requiresAction = false,
-                        bucket = InboxBucket.UNREAD_DONE,
-                        isRead = true,
-                        resolvedLabel = if (approve) "Approved" else "Denied",
-                    )
-                } else {
-                    item
-                }
-            }
+        if (target.kind == InboxItemKind.APPROVAL) {
+            threadStore.respondToInlineApproval(target.threadId, itemId, approve)
         }
+        resolveInboxDecision(itemId, target.threadId, if (approve) "Approved" else "Denied")
         return CoreActionResult.Accepted
     }
 
     override suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult {
         val trimmed = answer.trim()
         if (trimmed.isEmpty()) return CoreActionResult.Rejected("Enter an answer before submitting.")
-        if (_workspace.value.inboxItems.none { it.id == itemId }) {
-            return CoreActionResult.Rejected("Inbox item not found.")
+        val target = _workspace.value.inboxItems.find { it.id == itemId }
+            ?: return CoreActionResult.Rejected("Inbox item not found.")
+        if (!target.requiresAction) {
+            return CoreActionResult.Rejected("Question already answered.")
         }
-        updateInbox { items ->
-            items.map { item ->
-                if (item.id == itemId) {
-                    item.copy(
-                        requiresAction = false,
-                        bucket = InboxBucket.UNREAD_DONE,
-                        isRead = true,
-                        resolvedLabel = "Answered: $trimmed",
-                    )
-                } else {
-                    item
-                }
-            }
+        if (target.kind == InboxItemKind.QUESTION) {
+            threadStore.answerInlineAsk(target.threadId, itemId, trimmed)
         }
+        resolveInboxDecision(itemId, target.threadId, "Answered: $trimmed")
         return CoreActionResult.Accepted
     }
 
@@ -362,13 +346,25 @@ class PreviewGoatCoreClient(
         threadId: String,
         approvalId: String,
         approve: Boolean,
-    ): CoreActionResult = threadStore.respondToInlineApproval(threadId, approvalId, approve)
+    ): CoreActionResult {
+        val result = threadStore.respondToInlineApproval(threadId, approvalId, approve)
+        if (result is CoreActionResult.Accepted) {
+            resolveInboxDecision(approvalId, threadId, if (approve) "Approved" else "Denied")
+        }
+        return result
+    }
 
     override suspend fun answerInlineAsk(
         threadId: String,
         askId: String,
         answer: String,
-    ): CoreActionResult = threadStore.answerInlineAsk(threadId, askId, answer)
+    ): CoreActionResult {
+        val result = threadStore.answerInlineAsk(threadId, askId, answer)
+        if (result is CoreActionResult.Accepted) {
+            resolveInboxDecision(askId, threadId, "Answered: ${answer.trim()}")
+        }
+        return result
+    }
 
     override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
         threadStore.retryOutboxItem(threadId, outboxId)
@@ -395,6 +391,7 @@ class PreviewGoatCoreClient(
     }
 
     override suspend fun clearVolatileCache(): CoreActionResult {
+        threadStore.clearVolatileMessageCaches()
         _workspace.update { current ->
             current.copy(
                 cacheSummary = ClientCacheSummary(
@@ -407,6 +404,33 @@ class PreviewGoatCoreClient(
             )
         }
         return CoreActionResult.Accepted
+    }
+
+    private fun resolveInboxDecision(itemId: String, threadId: String, resolvedLabel: String) {
+        _workspace.update { current ->
+            val updatedInbox = current.inboxItems.map { item ->
+                if (item.id == itemId) {
+                    item.copy(
+                        requiresAction = false,
+                        bucket = InboxBucket.UNREAD_DONE,
+                        isRead = true,
+                        resolvedLabel = resolvedLabel,
+                    )
+                } else {
+                    item
+                }
+            }
+            val stillNeedsAttention = updatedInbox.any {
+                it.threadId == threadId && it.bucket == InboxBucket.NEEDS_YOU
+            } || threadStore.hasPendingDecisions(threadId)
+            current.copy(
+                inboxItems = updatedInbox,
+                needsYouCount = updatedInbox.count { it.bucket == InboxBucket.NEEDS_YOU },
+                threads = current.threads.map { thread ->
+                    if (thread.id == threadId) thread.copy(needsAttention = stillNeedsAttention) else thread
+                },
+            )
+        }
     }
 
     private fun updateInbox(transform: (List<InboxItem>) -> List<InboxItem>) {

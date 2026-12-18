@@ -24,6 +24,7 @@ data class UndoArchiveState(
     val threadId: String,
     val title: String,
     val wasArchived: Boolean,
+    val wasPinnedBeforeChange: Boolean = false,
 )
 
 data class ThreadsUiState(

@@ -124,6 +124,7 @@ class ThreadsViewModel(
                             threadId = thread.id,
                             title = thread.title,
                             wasArchived = archived,
+                            wasPinnedBeforeChange = thread.isPinned,
                         ),
                         feedbackMessage = null,
                     )
@@ -139,7 +140,15 @@ class ThreadsViewModel(
         val pending = local.value.undoArchive ?: return
         scope.launch {
             when (val result = coreClient.setThreadArchived(pending.threadId, !pending.wasArchived)) {
-                CoreActionResult.Accepted -> local.update { it.copy(undoArchive = null, feedbackMessage = null) }
+                CoreActionResult.Accepted -> {
+                    if (pending.wasArchived && pending.wasPinnedBeforeChange) {
+                        val restored = coreClient.workspace.value.threads.find { it.id == pending.threadId }
+                        if (restored != null && !restored.isPinned) {
+                            coreClient.toggleThreadPin(pending.threadId)
+                        }
+                    }
+                    local.update { it.copy(undoArchive = null, feedbackMessage = null) }
+                }
                 is CoreActionResult.Unavailable -> local.update { it.copy(feedbackMessage = result.reason) }
                 is CoreActionResult.Rejected -> local.update { it.copy(feedbackMessage = result.message) }
                 is CoreActionResult.QueuedOffline -> Unit

@@ -111,6 +111,7 @@ data class OutboxMessageItem(
     val id: String,
     val threadId: String,
     val text: String,
+    val selection: ComposerSelection = ComposerSelection(),
     val attachments: List<ComposerAttachment> = emptyList(),
     val status: OutboxStatus,
     val errorReason: String? = null,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AttachFile
@@ -52,6 +53,8 @@ internal fun OutboxQueueSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = 140.dp)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -125,9 +128,14 @@ internal fun ComposerAutocompletePanel(
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = 168.dp)
             .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        Column(modifier = Modifier.padding(6.dp)) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(6.dp),
+        ) {
             suggestions.take(4).forEach { item ->
                 Surface(
                     onClick = { onSelect(item) },
@@ -199,26 +207,28 @@ internal fun ThreadComposerBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(
-                onClick = onOpenModelPicker,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.height(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Tune,
-                    contentDescription = null,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "${state.composerSelection.modelLabel} · ${state.composerSelection.effort} · ${state.composerSelection.mode}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 6.dp),
-                )
+            if (state.hasSnapshot && state.availableModels.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = onOpenModelPicker,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    modifier = Modifier.height(GoatTokens.MinTouchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = null,
+                        tint = colors.foreground,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "${state.composerSelection.modelLabel} · ${state.composerSelection.effort} · ${state.composerSelection.mode}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
             }
 
             if (state.isOffline) {
@@ -237,12 +247,13 @@ internal fun ThreadComposerBar(
         ) {
             IconButton(
                 onClick = onOpenAttachPicker,
+                enabled = state.hasSnapshot && !state.isSending,
                 modifier = Modifier.size(GoatTokens.MinTouchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.AttachFile,
                     contentDescription = "Add attachment",
-                    tint = colors.foregroundMuted,
+                    tint = if (state.hasSnapshot) colors.foregroundMuted else colors.foregroundTertiary,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -250,8 +261,15 @@ internal fun ThreadComposerBar(
             OutlinedTextField(
                 value = state.draftText,
                 onValueChange = onDraftChange,
+                enabled = state.hasSnapshot,
                 placeholder = {
-                    Text(if (state.isOffline) "Queue message for reconnect..." else "Message GOAT 2 (@mention, /slash)")
+                    Text(
+                        when {
+                            !state.hasSnapshot -> "Connect a host to message"
+                            state.isOffline -> "Queue message for reconnect..."
+                            else -> "Message GOAT 2 (@mention, /slash)"
+                        },
+                    )
                 },
                 maxLines = 4,
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
@@ -266,7 +284,7 @@ internal fun ThreadComposerBar(
                 modifier = Modifier.weight(1f),
             )
 
-            if (state.isStreaming && !state.canSend) {
+            if (state.isStreaming) {
                 Surface(
                     onClick = onStop,
                     shape = RoundedCornerShape(GoatTokens.CardRadius),
@@ -283,21 +301,22 @@ internal fun ThreadComposerBar(
                         )
                     }
                 }
-            } else {
-                Surface(
-                    onClick = onSend,
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    color = colors.primary,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = if (state.isOffline) "Queue message" else "Send message",
-                            tint = colors.onPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+            }
+
+            Surface(
+                onClick = onSend,
+                enabled = state.canSend,
+                shape = RoundedCornerShape(GoatTokens.CardRadius),
+                color = if (state.canSend) colors.primary else colors.groupedCard,
+                modifier = Modifier.size(GoatTokens.MinTouchTarget),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = if (state.isOffline) "Queue message" else "Send message",
+                        tint = if (state.canSend) colors.onPrimary else colors.foregroundTertiary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }

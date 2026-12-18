@@ -126,6 +126,7 @@ internal fun ComposerModelPickerSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ComposerAttachPickerSheet(
+    isPreviewDemoActive: Boolean,
     onAddAttachment: (String, AttachmentKind, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -147,24 +148,32 @@ internal fun ComposerAttachPickerSheet(
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
             )
-            AttachOptionRow(
-                icon = Icons.Outlined.Description,
-                title = "Workspace file",
-                subtitle = "Attach source file context",
-                onClick = { onAddAttachment("WorkspaceShell.kt", AttachmentKind.FILE, "12 KB") },
-            )
-            AttachOptionRow(
-                icon = Icons.Outlined.Image,
-                title = "Screenshot / capture",
-                subtitle = "Attach UI state capture",
-                onClick = { onAddAttachment("compose-layout.png", AttachmentKind.IMAGE, "184 KB") },
-            )
-            AttachOptionRow(
-                icon = Icons.Outlined.Code,
-                title = "Diff snippet",
-                subtitle = "Attach staged changes summary",
-                onClick = { onAddAttachment("staged.diff", AttachmentKind.DIFF, "4 KB") },
-            )
+            if (!isPreviewDemoActive) {
+                Text(
+                    text = "Native document and photo attachments bind with the live M3-INT core runtime.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
+            } else {
+                AttachOptionRow(
+                    icon = Icons.Outlined.Description,
+                    title = "Workspace file (Preview)",
+                    subtitle = "Attach sample source file context",
+                    onClick = { onAddAttachment("WorkspaceShell.kt", AttachmentKind.FILE, "12 KB") },
+                )
+                AttachOptionRow(
+                    icon = Icons.Outlined.Image,
+                    title = "Screenshot / capture (Preview)",
+                    subtitle = "Attach sample UI state capture",
+                    onClick = { onAddAttachment("compose-layout.png", AttachmentKind.IMAGE, "184 KB") },
+                )
+                AttachOptionRow(
+                    icon = Icons.Outlined.Code,
+                    title = "Diff snippet (Preview)",
+                    subtitle = "Attach sample staged diff summary",
+                    onClick = { onAddAttachment("staged.diff", AttachmentKind.DIFF, "4 KB") },
+                )
+            }
         }
     }
 }

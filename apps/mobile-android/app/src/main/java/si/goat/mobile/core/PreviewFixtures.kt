@@ -289,7 +289,7 @@ internal object PreviewFixtures {
 
     val initialInboxItems: List<InboxItem> = listOf(
         InboxItem(
-            id = "inbox-approve-release",
+            id = "appr-release-1",
             threadId = "thread-m3b",
             title = "Approve preview release build check",
             summary = "Android Release Bot wants to run assemblePreviewRelease and zipalign 16 KB check.",
@@ -301,7 +301,7 @@ internal object PreviewFixtures {
             commandPreview = "./gradlew :app:assemblePreviewRelease && zipalign -c -P 16 -v 4 ...",
         ),
         InboxItem(
-            id = "inbox-ask-channel",
+            id = "ask-privacy-1",
             threadId = "thread-m3b",
             title = "Choose target notification privacy default",
             summary = "Confirm lock-screen default before shipping preview APK to testers.",

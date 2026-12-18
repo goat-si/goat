@@ -50,6 +50,23 @@ internal class PreviewThreadStore(
         }
     }
 
+    /**
+     * Evicts volatile cached message histories and streaming buffers while strictly preserving
+     * pending offline [ThreadDetailSnapshot.outbox] items and composer selection metadata.
+     */
+    fun clearVolatileMessageCaches() {
+        streamingFlows.values.forEach { it.value = "" }
+        threadFlows.values.forEach { flow ->
+            flow.update { current ->
+                current?.copy(
+                    items = emptyList(),
+                    isStreaming = false,
+                    unreadBelowCount = 0,
+                )
+            }
+        }
+    }
+
     fun sendMessageWithOptions(
         threadId: String,
         text: String,
@@ -68,6 +85,7 @@ internal class PreviewThreadStore(
                 id = outboxId,
                 threadId = threadId,
                 text = trimmed,
+                selection = selection,
                 attachments = attachments,
                 status = OutboxStatus.QUEUED,
                 createdRelativeLabel = "queued",
@@ -85,6 +103,9 @@ internal class PreviewThreadStore(
             )
         }
 
+        // Finalize any previously streaming row before appending the follow-up exchange.
+        val pendingDelta = streamingFlows[threadId]?.value.orEmpty()
+        streamingFlows[threadId]?.value = ""
         val userItem = ThreadFeedItem(
             id = "u-${sequence.incrementAndGet()}",
             kind = ThreadMessageKind.USER,
@@ -102,13 +123,24 @@ internal class PreviewThreadStore(
             isStreaming = false,
         )
         flow.update { current ->
+            val settledItems = current?.items.orEmpty().map { existing ->
+                if (existing.isStreaming) {
+                    existing.copy(
+                        isStreaming = false,
+                        body = (existing.body + pendingDelta).trimEnd(),
+                    )
+                } else {
+                    existing
+                }
+            }
             current?.copy(
                 modelLabel = selection.modelLabel,
                 composerSelection = selection,
                 isStreaming = false,
-                items = listOf(assistantItem, userItem) + current.items,
+                items = listOf(assistantItem, userItem) + settledItems,
             )
         }
+        markThreadStoppedInWorkspace(threadId)
         return CoreActionResult.Accepted
     }
 
@@ -151,6 +183,11 @@ internal class PreviewThreadStore(
         approve: Boolean,
     ): CoreActionResult {
         val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
+        val existing = flow.value?.items?.firstOrNull { it.approval?.approvalId == approvalId }?.approval
+            ?: return CoreActionResult.Rejected("Approval not found.")
+        if (existing.decisionState != InlineDecisionState.PENDING) {
+            return CoreActionResult.Rejected("Approval already resolved.")
+        }
         val targetDecision = if (approve) InlineDecisionState.APPROVED else InlineDecisionState.DENIED
         flow.update { current ->
             current?.copy(
@@ -173,6 +210,11 @@ internal class PreviewThreadStore(
             return CoreActionResult.Rejected("Select or type an answer first.")
         }
         val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
+        val existing = flow.value?.items?.firstOrNull { it.ask?.askId == askId }?.ask
+            ?: return CoreActionResult.Rejected("Question not found.")
+        if (existing.selectedAnswer != null) {
+            return CoreActionResult.Rejected("Question already answered.")
+        }
         flow.update { current ->
             current?.copy(
                 items = current.items.map { item ->
@@ -186,6 +228,14 @@ internal class PreviewThreadStore(
             )
         }
         return CoreActionResult.Accepted
+    }
+
+    fun hasPendingDecisions(threadId: String): Boolean {
+        val items = threadFlows[threadId]?.value?.items.orEmpty()
+        return items.any {
+            it.approval?.decisionState == InlineDecisionState.PENDING ||
+                (it.ask != null && it.ask.selectedAnswer == null)
+        }
     }
 
     fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult {
@@ -209,11 +259,14 @@ internal class PreviewThreadStore(
             }
             return CoreActionResult.Unavailable("Still offline — reconnect to deliver.")
         }
-        flow.update { current ->
-            current?.copy(outbox = current.outbox.filterNot { it.id == outboxId })
+        // Deliver using the original immutable selection captured when the message was queued.
+        val delivery = sendMessageWithOptions(threadId, queued.text, queued.selection, queued.attachments)
+        if (delivery is CoreActionResult.Accepted) {
+            flow.update { current ->
+                current?.copy(outbox = current.outbox.filterNot { it.id == outboxId })
+            }
         }
-        val selection = flow.value?.composerSelection ?: ComposerSelection()
-        return sendMessageWithOptions(threadId, queued.text, selection, queued.attachments)
+        return delivery
     }
 
     fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult {

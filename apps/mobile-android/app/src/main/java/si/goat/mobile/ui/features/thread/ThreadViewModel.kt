@@ -14,18 +14,23 @@ import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.ComposerSuggestion
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class ThreadViewModel(
     private val threadId: String,
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
+    private val draftStore: ThreadDraftStore? = null,
 ) {
     private val attachmentSeq = AtomicInteger(1)
+    private val sendInFlight = AtomicBoolean(false)
 
     private data class LocalThreadState(
         val draftText: String = "",
         val attachments: List<ComposerAttachment> = emptyList(),
+        val draftRevision: Long = 0L,
+        val isSending: Boolean = false,
         val expandedToolCallIds: Set<String> = emptySet(),
         val draftAskAnswers: Map<String, String> = emptyMap(),
         val showModelPickerSheet: Boolean = false,
@@ -33,7 +38,15 @@ class ThreadViewModel(
         val feedbackMessage: String? = null,
     )
 
-    private val local = MutableStateFlow(LocalThreadState())
+    private val initialDraft = draftStore?.get(threadId) ?: ThreadDraftEntry()
+    private val local = MutableStateFlow(
+        LocalThreadState(
+            draftText = initialDraft.draftText,
+            attachments = initialDraft.attachments,
+            expandedToolCallIds = initialDraft.expandedToolCallIds,
+            draftAskAnswers = initialDraft.draftAskAnswers,
+        ),
+    )
 
     val streamingDelta: StateFlow<String> = coreClient.observeStreamingDelta(threadId)
 
@@ -53,6 +66,7 @@ class ThreadViewModel(
             modelLabel = snapshot?.modelLabel.orEmpty(),
             isStreaming = snapshot?.isStreaming ?: false,
             isOffline = snapshot?.isOffline ?: false,
+            isSending = localState.isSending,
             items = snapshot?.items.orEmpty(),
             unreadBelowCount = snapshot?.unreadBelowCount ?: 0,
             outbox = snapshot?.outbox.orEmpty(),
@@ -72,26 +86,43 @@ class ThreadViewModel(
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
-        initialValue = ThreadUiState(threadId = threadId),
+        initialValue = ThreadUiState(
+            threadId = threadId,
+            draftText = initialDraft.draftText,
+            attachments = initialDraft.attachments,
+            expandedToolCallIds = initialDraft.expandedToolCallIds,
+            draftAskAnswers = initialDraft.draftAskAnswers,
+        ),
     )
 
     fun updateDraftText(value: String) {
-        local.update { it.copy(draftText = value, feedbackMessage = null) }
+        updateLocalAndPersist {
+            it.copy(
+                draftText = value,
+                draftRevision = it.draftRevision + 1L,
+                feedbackMessage = null,
+            )
+        }
     }
 
     fun applySuggestion(suggestion: ComposerSuggestion) {
-        local.update { current ->
+        updateLocalAndPersist { current ->
             val trigger = detectActiveComposerTrigger(current.draftText)
             val nextDraft = if (trigger != null) {
                 current.draftText.substring(0, trigger.startIndex) + suggestion.insertText
             } else {
                 current.draftText + suggestion.insertText
             }
-            current.copy(draftText = nextDraft, feedbackMessage = null)
+            current.copy(
+                draftText = nextDraft,
+                draftRevision = current.draftRevision + 1L,
+                feedbackMessage = null,
+            )
         }
     }
 
     fun openModelPicker() {
+        if (!uiState.value.hasSnapshot || uiState.value.availableModels.isEmpty()) return
         local.update { it.copy(showModelPickerSheet = true) }
     }
 
@@ -100,6 +131,7 @@ class ThreadViewModel(
     }
 
     fun openAttachPicker() {
+        if (!uiState.value.hasSnapshot) return
         local.update { it.copy(showAttachPickerSheet = true) }
     }
 
@@ -108,8 +140,9 @@ class ThreadViewModel(
     }
 
     fun addAttachment(name: String, kind: AttachmentKind, sizeLabel: String) {
+        if (!uiState.value.hasSnapshot) return
         val id = "att-${attachmentSeq.getAndIncrement()}"
-        local.update { current ->
+        updateLocalAndPersist { current ->
             current.copy(
                 attachments = current.attachments + ComposerAttachment(
                     id = id,
@@ -117,14 +150,18 @@ class ThreadViewModel(
                     kind = kind,
                     sizeLabel = sizeLabel,
                 ),
+                draftRevision = current.draftRevision + 1L,
                 showAttachPickerSheet = false,
             )
         }
     }
 
     fun removeAttachment(attachmentId: String) {
-        local.update { current ->
-            current.copy(attachments = current.attachments.filterNot { it.id == attachmentId })
+        updateLocalAndPersist { current ->
+            current.copy(
+                attachments = current.attachments.filterNot { it.id == attachmentId },
+                draftRevision = current.draftRevision + 1L,
+            )
         }
     }
 
@@ -146,7 +183,7 @@ class ThreadViewModel(
     }
 
     fun toggleToolCallExpanded(itemId: String) {
-        local.update { current ->
+        updateLocalAndPersist { current ->
             val next = if (itemId in current.expandedToolCallIds) {
                 current.expandedToolCallIds - itemId
             } else {
@@ -157,7 +194,7 @@ class ThreadViewModel(
     }
 
     fun updateAskDraft(askId: String, text: String) {
-        local.update { current ->
+        updateLocalAndPersist { current ->
             current.copy(draftAskAnswers = current.draftAskAnswers + (askId to text))
         }
     }
@@ -177,7 +214,7 @@ class ThreadViewModel(
         scope.launch {
             val result = coreClient.answerInlineAsk(threadId, askId, answer)
             if (result is CoreActionResult.Accepted) {
-                local.update { current ->
+                updateLocalAndPersist { current ->
                     current.copy(
                         draftAskAnswers = current.draftAskAnswers - askId,
                         feedbackMessage = null,
@@ -189,24 +226,46 @@ class ThreadViewModel(
         }
     }
 
+    /**
+     * Atomically reserves one in-flight submission per thread and tags it with [LocalThreadState.draftRevision].
+     * Acknowledged sends clear ONLY the submitted revision so edits made while suspended are never wiped.
+     */
     fun sendMessage() {
-        val draft = local.value.draftText
-        val attachments = local.value.attachments
+        if (!sendInFlight.compareAndSet(false, true)) return
+        val snapshotBefore = local.value
+        val submittedRevision = snapshotBefore.draftRevision
+        val draft = snapshotBefore.draftText
+        val attachments = snapshotBefore.attachments
         val selection = uiState.value.composerSelection
+        local.update { it.copy(isSending = true, feedbackMessage = null) }
+
         scope.launch {
-            when (val result = coreClient.sendMessageWithOptions(threadId, draft, selection, attachments)) {
-                CoreActionResult.Accepted -> local.update {
-                    it.copy(draftText = "", attachments = emptyList(), feedbackMessage = null)
+            try {
+                when (val result = coreClient.sendMessageWithOptions(threadId, draft, selection, attachments)) {
+                    CoreActionResult.Accepted -> updateLocalAndPersist { current ->
+                        if (current.draftRevision == submittedRevision) {
+                            current.copy(draftText = "", attachments = emptyList(), feedbackMessage = null)
+                        } else {
+                            current.copy(feedbackMessage = null)
+                        }
+                    }
+                    is CoreActionResult.QueuedOffline -> updateLocalAndPersist { current ->
+                        if (current.draftRevision == submittedRevision) {
+                            current.copy(
+                                draftText = "",
+                                attachments = emptyList(),
+                                feedbackMessage = result.message,
+                            )
+                        } else {
+                            current.copy(feedbackMessage = result.message)
+                        }
+                    }
+                    is CoreActionResult.Unavailable -> local.update { it.copy(feedbackMessage = result.reason) }
+                    is CoreActionResult.Rejected -> local.update { it.copy(feedbackMessage = result.message) }
                 }
-                is CoreActionResult.QueuedOffline -> local.update {
-                    it.copy(
-                        draftText = "",
-                        attachments = emptyList(),
-                        feedbackMessage = result.message,
-                    )
-                }
-                is CoreActionResult.Unavailable -> local.update { it.copy(feedbackMessage = result.reason) }
-                is CoreActionResult.Rejected -> local.update { it.copy(feedbackMessage = result.message) }
+            } finally {
+                sendInFlight.set(false)
+                local.update { it.copy(isSending = false) }
             }
         }
     }
@@ -237,6 +296,22 @@ class ThreadViewModel(
 
     fun dismissFeedback() {
         local.update { it.copy(feedbackMessage = null) }
+    }
+
+    private fun updateLocalAndPersist(transform: (LocalThreadState) -> LocalThreadState) {
+        local.update { current ->
+            val updated = transform(current)
+            draftStore?.put(
+                threadId = threadId,
+                entry = ThreadDraftEntry(
+                    draftText = updated.draftText,
+                    attachments = updated.attachments,
+                    expandedToolCallIds = updated.expandedToolCallIds,
+                    draftAskAnswers = updated.draftAskAnswers,
+                ),
+            )
+            updated
+        }
     }
 
     private fun handleActionResult(result: CoreActionResult) {

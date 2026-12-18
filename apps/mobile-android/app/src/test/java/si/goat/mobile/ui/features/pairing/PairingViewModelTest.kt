@@ -46,9 +46,15 @@ class PairingViewModelTest {
         assertTrue(vm.uiState.value.feedbackIsError)
         assertTrue(client.pairingState.value is PairingState.Failed)
 
-        // Tailscale URL switches active route to TAILSCALE and clears in-memory input
+        // Malformed prefix URL rejected cleanly (strict URI parsing)
+        vm.updateRawInput("goat2://pair-invalid")
+        vm.submitPairingPayload()
+        assertTrue(vm.uiState.value.feedbackIsError)
+        assertTrue(client.pairingState.value is PairingState.Failed)
+
+        // Tailscale URL with explicit route param switches active route to TAILSCALE and clears input
         vm.selectInputMode(PairingInputMode.PAIRING_URL)
-        vm.updateRawInput("goat2-native://pair?pen=tailscale_token_abc123")
+        vm.updateRawInput("goat2-native://pair?pen=token_abc123&route=tailscale")
         vm.submitPairingPayload()
         assertFalse(vm.uiState.value.feedbackIsError)
         assertEquals("", vm.uiState.value.rawInput)

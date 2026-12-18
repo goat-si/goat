@@ -15,12 +15,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.CoreConnectionState
@@ -39,22 +43,31 @@ fun LibraryScreen(
     isPreviewDemoActive: Boolean = false,
     onTogglePreviewDemo: (() -> Unit)? = null,
     selectedSectionOverride: LibrarySectionId? = null,
-    onSelectSectionCallback: ((LibrarySectionId) -> Unit)? = null,
+    onSelectSectionCallback: ((LibrarySectionId?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
-    val viewModel = remember(coreClient, cutoverStateFlow, isPreviewDemoActive) {
+    val vmScope = remember(coreClient, cutoverStateFlow, isPreviewDemoActive) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    DisposableEffect(vmScope) {
+        onDispose { vmScope.cancel() }
+    }
+    val viewModel = remember(coreClient, cutoverStateFlow, isPreviewDemoActive, vmScope) {
         LibraryViewModel(
             coreClient = coreClient,
             cutoverStateFlow = cutoverStateFlow,
             onRetryCutover = onRetryCutover,
             isPreviewDemoActive = isPreviewDemoActive,
-            scope = scope,
+            scope = vmScope,
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
-    val effectiveSelectedSection = selectedSectionOverride ?: state.selectedSection
+    val effectiveSelectedSection = if (onSelectSectionCallback != null) {
+        selectedSectionOverride
+    } else {
+        state.selectedSection
+    }
 
     if (state.confirmClearCacheVisible) {
         ConfirmClearCacheDialog(
@@ -120,8 +133,12 @@ fun LibraryScreen(
                 section = section,
                 selected = section.id == effectiveSelectedSection,
                 onClick = {
-                    viewModel.selectSection(section.id)
-                    onSelectSectionCallback?.invoke(section.id)
+                    val next = if (effectiveSelectedSection == section.id) null else section.id
+                    if (onSelectSectionCallback != null) {
+                        onSelectSectionCallback(next)
+                    } else {
+                        viewModel.selectSection(section.id)
+                    }
                 },
             )
         }

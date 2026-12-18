@@ -21,6 +21,50 @@ data class ActiveTriggerQuery(
     val query: String,
 )
 
+data class ThreadDraftEntry(
+    val draftText: String = "",
+    val attachments: List<ComposerAttachment> = emptyList(),
+    val expandedToolCallIds: Set<String> = emptySet(),
+    val draftAskAnswers: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Bounded in-memory LRU cache retaining unsent drafts and tool-expansion state across A -> B -> A
+ * thread switches within a workspace session.
+ */
+class ThreadDraftStore(
+    private val maxEntries: Int = 32,
+) {
+    private val entries = object : LinkedHashMap<String, ThreadDraftEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ThreadDraftEntry>?): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    fun get(threadId: String): ThreadDraftEntry = entries[threadId] ?: ThreadDraftEntry()
+
+    @Synchronized
+    fun put(threadId: String, entry: ThreadDraftEntry) {
+        if (entry.draftText.isEmpty() &&
+            entry.attachments.isEmpty() &&
+            entry.expandedToolCallIds.isEmpty() &&
+            entry.draftAskAnswers.isEmpty()
+        ) {
+            entries.remove(threadId)
+        } else {
+            entries[threadId] = entry
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+    }
+
+    @Synchronized
+    fun size(): Int = entries.size
+}
+
 data class ThreadUiState(
     val threadId: String = "",
     val title: String = "Thread",
@@ -28,6 +72,7 @@ data class ThreadUiState(
     val modelLabel: String = "",
     val isStreaming: Boolean = false,
     val isOffline: Boolean = false,
+    val isSending: Boolean = false,
     val items: List<ThreadFeedItem> = emptyList(),
     val unreadBelowCount: Int = 0,
     val outbox: List<OutboxMessageItem> = emptyList(),
@@ -45,7 +90,7 @@ data class ThreadUiState(
     val hasSnapshot: Boolean = false,
 ) {
     val canSend: Boolean
-        get() = draftText.isNotBlank() || attachments.isNotEmpty()
+        get() = hasSnapshot && !isSending && (draftText.isNotBlank() || attachments.isNotEmpty())
 }
 
 /**

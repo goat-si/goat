@@ -2,6 +2,7 @@ package si.goat.mobile.ui.features.pairing
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,14 +36,18 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.CutoverMigrationState
@@ -65,14 +70,19 @@ fun PairingScreen(
     onTogglePreviewDemo: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
-    val viewModel = remember(coreClient, cutoverStateFlow, isPreviewDemoActive) {
+    val vmScope = remember(coreClient, cutoverStateFlow, isPreviewDemoActive) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    DisposableEffect(vmScope) {
+        onDispose { vmScope.cancel() }
+    }
+    val viewModel = remember(coreClient, cutoverStateFlow, isPreviewDemoActive, vmScope) {
         PairingViewModel(
             coreClient = coreClient,
             cutoverStateFlow = cutoverStateFlow,
             onRetryCutover = onRetryCutover,
             isPreviewDemoActive = isPreviewDemoActive,
-            scope = scope,
+            scope = vmScope,
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -206,7 +216,9 @@ private fun PairingEntryCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PairingInputMode.entries.forEach { mode ->

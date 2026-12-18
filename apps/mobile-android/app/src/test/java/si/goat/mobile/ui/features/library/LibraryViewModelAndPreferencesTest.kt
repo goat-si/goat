@@ -13,6 +13,7 @@ import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.NotificationPrivacyMode
+import si.goat.mobile.core.PairingState
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.UnboundGoatCoreClient
 
@@ -50,49 +51,69 @@ class LibraryViewModelAndPreferencesTest {
     }
 
     @Test
-    fun clearVolatileCachePreservesDurableMetadataAndHostsManagementWorks() = runTest(UnconfinedTestDispatcher()) {
-        val client = PreviewGoatCoreClient()
-        val cutoverFlow = MutableStateFlow<CutoverMigrationState>(
-            CutoverMigrationState.Failed("KeyStoreException", retryable = true),
-        )
-        var retried = 0
-        val vm = LibraryViewModel(
-            coreClient = client,
-            cutoverStateFlow = cutoverFlow,
-            onRetryCutover = { retried++ },
-            scope = backgroundScope,
-        )
+    fun clearVolatileCacheEvictsMessagesWhilePreservingOutboxHostsAndPreferences() =
+        runTest(UnconfinedTestDispatcher()) {
+            val client = PreviewGoatCoreClient()
+            client.emitStreamingDelta("thread-m3b", "cached-stream-delta")
+            client.setOfflineMode(true)
+            client.sendMessage("thread-m3b", "Pending offline message must survive cache clear")
+            assertEquals(1, client.observeThread("thread-m3b").value!!.outbox.size)
+            assertTrue(client.observeThread("thread-m3b").value!!.items.isNotEmpty())
 
-        assertTrue(vm.uiState.value.cacheSummary.volatileBytes > 0L)
-        assertEquals("14.0 MB", vm.uiState.value.formattedVolatileCacheSize)
-        val initialHostCount = vm.uiState.value.hosts.size
+            val cutoverFlow = MutableStateFlow<CutoverMigrationState>(
+                CutoverMigrationState.Failed("KeyStoreException", retryable = true),
+            )
+            var retried = 0
+            val vm = LibraryViewModel(
+                coreClient = client,
+                cutoverStateFlow = cutoverFlow,
+                onRetryCutover = { retried++ },
+                scope = backgroundScope,
+            )
 
-        // Request -> Confirm clears volatile bytes while preserving hosts & durable metadata
-        vm.requestClearVolatileCache()
-        assertTrue(vm.uiState.value.confirmClearCacheVisible)
-        vm.confirmClearVolatileCache()
-        assertFalse(vm.uiState.value.confirmClearCacheVisible)
-        assertEquals(0L, vm.uiState.value.cacheSummary.volatileBytes)
-        assertEquals("0 B", vm.uiState.value.formattedVolatileCacheSize)
-        assertEquals(0, vm.uiState.value.cacheSummary.cachedMessagesCount)
-        assertTrue(vm.uiState.value.cacheSummary.durableMetadataPreserved)
-        assertNotNull(vm.uiState.value.cacheSummary.lastClearedLabel)
-        assertEquals(initialHostCount, vm.uiState.value.hosts.size)
+            assertTrue(vm.uiState.value.cacheSummary.volatileBytes > 0L)
+            assertEquals("14.0 MB", vm.uiState.value.formattedVolatileCacheSize)
+            val initialHostCount = vm.uiState.value.hosts.size
 
-        // Host switch, disconnect, and remove
-        vm.switchHost("host-cc03-ts")
-        assertTrue(vm.uiState.value.hosts.first { it.id == "host-cc03-ts" }.isActive)
+            // Request -> Confirm evicts volatile messages & streaming delta while preserving outbox/hosts
+            vm.requestClearVolatileCache()
+            assertTrue(vm.uiState.value.confirmClearCacheVisible)
+            vm.confirmClearVolatileCache()
+            assertFalse(vm.uiState.value.confirmClearCacheVisible)
+            assertEquals(0L, vm.uiState.value.cacheSummary.volatileBytes)
+            assertEquals("0 B", vm.uiState.value.formattedVolatileCacheSize)
+            assertEquals(0, vm.uiState.value.cacheSummary.cachedMessagesCount)
+            assertTrue(vm.uiState.value.cacheSummary.durableMetadataPreserved)
+            assertNotNull(vm.uiState.value.cacheSummary.lastClearedLabel)
+            assertTrue(client.observeThread("thread-m3b").value!!.items.isEmpty())
+            assertEquals("", client.observeStreamingDelta("thread-m3b").value)
+            assertEquals(1, client.observeThread("thread-m3b").value!!.outbox.size)
+            assertEquals(initialHostCount, vm.uiState.value.hosts.size)
 
-        vm.disconnectHost("host-cc03-ts")
-        assertTrue(vm.uiState.value.connectionState is CoreConnectionState.Disconnected)
+            // Regression (P2 #4): Removing an inactive host preserves active host; removing active host
+            // derives consistent connectionState, isOffline, and pairingState!
+            client.setOfflineMode(false)
+            vm.switchHost("host-cc03-ts")
+            assertTrue(vm.uiState.value.hosts.first { it.id == "host-cc03-ts" }.isActive)
 
-        vm.removeHost("host-cloud-pen")
-        assertEquals(initialHostCount - 1, vm.uiState.value.hosts.size)
+            vm.removeHost("host-cloud-pen")
+            assertTrue(vm.uiState.value.hosts.first { it.id == "host-cc03-ts" }.isActive)
+            assertEquals("cc-03 (Linux Builder)", client.workspace.value.activeEnvironmentName)
 
-        // Cutover diagnostics retry hook
-        assertTrue(vm.uiState.value.cutoverCanRetry)
-        assertTrue(vm.uiState.value.cutoverStatusLabel.contains("KeyStoreException"))
-        vm.retryCutover()
-        assertEquals(1, retried)
-    }
+            vm.disconnectHost("host-cc03-ts")
+            assertTrue(vm.uiState.value.connectionState is CoreConnectionState.Disconnected)
+            assertTrue(client.workspace.value.isOffline)
+
+            // Removing offline active host promotes remaining online host with isOffline=false
+            vm.removeHost("host-cc03-ts")
+            assertTrue(client.workspace.value.connectionState is CoreConnectionState.Connected)
+            assertFalse(client.workspace.value.isOffline)
+            assertTrue(client.pairingState.value is PairingState.Paired)
+
+            // Cutover diagnostics retry hook
+            assertTrue(vm.uiState.value.cutoverCanRetry)
+            assertTrue(vm.uiState.value.cutoverStatusLabel.contains("KeyStoreException"))
+            vm.retryCutover()
+            assertEquals(1, retried)
+        }
 }
