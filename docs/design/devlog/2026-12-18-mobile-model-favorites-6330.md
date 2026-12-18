@@ -105,6 +105,11 @@ Wire budget fix, 2026-12-18 (observed now, after the capability change):
   `remote_settings` -> all passed.
 - client-runtime `vp test run` -> 420 files, 5085 tests passed. Mobile `thread-settings-session.test.tsx` -> 12 passed.
 - `pnpm -r typecheck`, `pnpm lint:oxlint` and `cargo fmt --all -- --check` -> exit 0.
+- Follow-up: `@goat2/client` listed `modelFavorites: []` among the serialized defaults, so `settings.test.ts` failed in CI
+  (Fast TypeScript checks). It now sits in `HOST_SETTINGS_ABSENT_BY_DEFAULT` (`packages/goat2-client/src/settings.ts`).
+  Then every step of the Fast TypeScript job ran locally: `pnpm --filter @goat2/client test` (2605 passed),
+  `@goat2/motion`, the web and mobile core parity tests, `pnpm -r typecheck`, the Electron fuses check,
+  `@goat2/oxlint-plugin` and `pnpm lint:oxlint`, and `pnpm check:ratchets`. All exited 0.
 
 NOT RUN: `cargo test -p goat2-host --test part2_mcp_events_policy_sandbox` passed 3 of 4. `h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap` needs the `goat2-sandbox-exec` binary built first, and that binary has nothing to do with settings.
 NOT RUN: iOS Simulator or Android paired end-to-end with the star tap (the coordinator runs it for runtime changes).
