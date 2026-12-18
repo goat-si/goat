@@ -267,7 +267,7 @@ fn service_zero_relay(home: &Home, fallback: bool) -> bool {
 }
 
 /// `startConfig`: `--relay` (when given) and `--name` applied to config.json in one change under the state lock.
-fn start_config(
+pub(super) fn start_config(
     home: &Home,
     relays: &[String],
     name: &str,
