@@ -12,15 +12,15 @@ Class C4 (accounts, admission, persisted security state, control protocol).
 
 ## Baseline & Audit Evidence
 
-Baseline: `goat2` at `63f13bd1` (P2-2a #6322, P2-I #6320, P2-H #6324, P2-G #6342 merged), 2026-12-18.
+Baseline: `goat2` at `63f13bd1` (P2-2a #6322, P2-I #6320, P2-H #6324, P2-G #6342 merged), 2026-12-18; rebased onto `5ff90467`
+(2026-12-19), which brought #6357 (the D7a direct path class, the dead `unsupported` removed) and #6396 (the P2-G Go oracle under
+both Go JSON engines).
 
 - Observed: `crates/goat2-pen-cli/src/verbs/up.rs` installed P2-B to P2-F only (`wiring::NodeLanes`); `preflight` refused every
   home holding account state; `Core::commit_mesh` refused account binding and lock records; `signout.pending` failed the
   node closed (`runtime/failclosed.rs`); `membership/ops.rs` refused `lock on` (`LOCK_ON_REFUSED`).
 - Observed: the hand-offs each lane left: P2-G hand-offs 1 to 9 (P2-G devlog, "Integrator hand-offs"), P2-H Open Gaps 1 and 2,
   P2-I decisions 4, 9 and 10, P2-2a Open Gap 3.
-- Observed: on the base, `cargo clippy --all-targets -- -D warnings` on `goat2-pen-cli` stops on a dead `unsupported` function in
-  `verbs/mod.rs` (no verb used it any more).
 
 ## Plan and Decisions
 
@@ -112,14 +112,12 @@ state by `tests/failclosed.rs`.
 On `feat/p2-2b-wire-g2b` (macOS arm64, 2026-12-18; Go oracle, relay and `logintest` built from this checkout; rustup's cargo
 without the machine's build cache wrapper, whose store was unreachable):
 
-- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli --no-fail-fast` on `0e3fa0b2`: 71 result lines, 585 passed, 2
-  failed. `g2b_accounts` failed once on a listing that caught a running daemon's `.daemon.json.tmp<n>`; the listing leaves it
-  out since `162e7efc` (test only) and `cargo test --locked -p goat2-pen-cli --test g2b_accounts` then passed 3 runs of 3.
-  `p2g_local_oracle::go_writes_and_reads_the_fixture_bytes` fails on this machine whatever the branch: it only runs Go and
-  compares Go's `encoding/json` error texts with `tests/p2g_local_oracle.json`, and neither `pen/`, the fixture nor the test
-  changed here (`git diff 63f13bd1 -- pen crates/goat2-pen-node/tests/p2g_local_oracle*` is empty); this machine's Go 1.26.0
-  words two messages differently from the fixture.
-- In that run: G2 `g2_mesh` 3, `g2_paths` 3, `g2_daemon` 11, `g2_services` 9, `g2_clientops` 4, `g2_d7a` 4; G2b `g2b_state` 4,
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli --no-fail-fast` on `8351ce1e66` (this branch rebased onto `goat2` at
+  `5ff90467`): exit 0, 71 result lines, 587 passed, 0 failed. Before the rebase, the run on `0e3fa0b2` had 585 passed and
+  2 failed: `g2b_accounts` caught a running daemon's `.daemon.json.tmp<n>` in a home listing (left out since `162e7efc`, test
+  only; 3 runs of 3 passed then), and `p2g_local_oracle` failed on this machine's Go JSON error texts, which #6396 on
+  `goat2` fixed (it passes after the rebase).
+- In the run before the rebase: G2 `g2_mesh` 3, `g2_paths` 3, `g2_daemon` 11, `g2_services` 9, `g2_clientops` 4, `g2_d7a` 4; G2b `g2b_state` 4,
   `g2b_phones` 3, `g2b_dashboard` 1; `t3_control` 3; node `p2b2_runtime` 7, `p2b2_membership` 5, `p2b2_review` 6,
   `p2b2_review2` 4, `p2h2_clients` 6, `p2h2_review` 2, `p2h3_grants` 1, `wiring_lifecycle` 1. An earlier full run (on
   `b20689b1`) found `g2_d7a`'s batch scenario comparing member lists in node id order, which differs per run; fixed in
@@ -128,7 +126,7 @@ without the machine's build cache wrapper, whose store was unreachable):
   the review tables name the failure seen); the runtime tests and the two process-level D7a and T3 rewrites assert behaviour
   the base refused outright.
 - `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings` and `cargo fmt --all -- --check` on
-  `162e7efc`: exit 0 (the base fails the clippy gate on the dead `verbs/mod.rs` `unsupported`, removed here).
+  `8351ce1e66`: exit 0.
 - `python3 scripts/check-layers.py --manifests` and `cargo metadata --format-version 1 --no-deps --locked | python3
   scripts/check-layers.py`: `ok, 74 crates, 0 without a layer, 0 layer violations`. `node scripts/check-discipline.ts origin/goat2
   HEAD`: 0 findings. `git diff --check origin/goat2...HEAD`: clean.
