@@ -1,17 +1,25 @@
 //! Deterministic unit tests for OPT-15 zero-copy media spill, digests, progress, and sources.
 
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
 
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 
+#[cfg(unix)]
 use super::spill_path::{STAGING_DIR_NAME, encode_hex_lower};
+#[cfg(unix)]
 use super::spill_progress::ProgressClock;
 use super::*;
 
+#[cfg(unix)]
 pub(super) struct FakeClock(AtomicU64);
 
+#[cfg(unix)]
 impl FakeClock {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self(AtomicU64::new(0)))
@@ -22,17 +30,20 @@ impl FakeClock {
     }
 }
 
+#[cfg(unix)]
 impl ProgressClock for FakeClock {
     fn now_ms(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
 }
 
+#[cfg(unix)]
 pub(super) struct RecordingProgress {
     updates: Mutex<Vec<MediaProgressUpdate>>,
     panic_on_emit: bool,
 }
 
+#[cfg(unix)]
 impl RecordingProgress {
     pub(super) fn new(panic_on_emit: bool) -> Arc<Self> {
         Arc::new(Self {
@@ -46,6 +57,7 @@ impl RecordingProgress {
     }
 }
 
+#[cfg(unix)]
 impl MediaProgressCallback for RecordingProgress {
     fn on_progress(&self, update: MediaProgressUpdate) {
         self.updates.lock().unwrap().push(update);
@@ -53,10 +65,12 @@ impl MediaProgressCallback for RecordingProgress {
     }
 }
 
+#[cfg(unix)]
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     encode_hex_lower(&Sha256::digest(bytes))
 }
 
+#[cfg(unix)]
 pub(super) fn has_staged_files(cache_root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(cache_root.join(STAGING_DIR_NAME)) else {
         return false;

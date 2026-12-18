@@ -78,6 +78,7 @@ impl Actor {
                         self.goal_activation_stopped = false;
                         self.goal_activation_generation += 1;
                         let generation = self.goal_activation_generation;
+                        let goal_rev = self.goal_revision;
                         let conn = self.conn.clone();
                         let internal = self.internal.clone();
                         let thread = self.codex_thread.clone();
@@ -90,7 +91,11 @@ impl Actor {
                                     &json!({"threadId": thread, "status": "active"}),
                                 )
                                 .await;
-                            let _ = internal.send(Internal::GoalActivated { generation, result });
+                            let _ = internal.send(Internal::GoalActivated {
+                                generation,
+                                goal_rev,
+                                result,
+                            });
                         });
                     }
                     self.finish_dispatch(TurnStartResult::Accepted {

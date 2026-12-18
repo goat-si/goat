@@ -7,8 +7,11 @@ use std::sync::{Arc, Mutex};
 use super::spill_progress::{
     MediaProgressCallback, MediaProgressUpdate, ProgressDispatcher, QueuedProgress,
 };
+#[cfg(unix)]
 use super::spill_sink::MediaSpillSink;
+#[cfg(unix)]
 use super::spill_source::{MediaSpillSource, default_media_spill_source_config};
+#[cfg(unix)]
 use super::spill_types::{
     MEDIA_SPILL_THRESHOLD_BYTES, MediaSpillError, MediaSpillState, default_media_spill_sink_config,
 };

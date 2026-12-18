@@ -64,6 +64,9 @@ declare namespace chrome {
       readonly name: string;
       readonly permissions?: readonly string[];
       readonly optional_permissions?: readonly string[];
+      readonly action?: {
+        readonly default_popup?: string;
+      };
     }
 
     interface Port {
@@ -168,11 +171,26 @@ declare namespace chrome {
 
   namespace windows {
     type WindowState = "normal" | "minimized" | "maximized" | "fullscreen" | "locked-fullscreen";
+    type WindowType = "normal" | "popup" | "panel" | "app" | "devtools";
 
     interface Window {
       readonly id?: number;
       readonly focused: boolean;
       readonly incognito: boolean;
+      readonly state?: WindowState;
+      readonly type?: WindowType;
+    }
+
+    interface CreateData {
+      readonly url?: string | string[];
+      readonly type?: WindowType;
+      readonly width?: number;
+      readonly height?: number;
+      readonly focused?: boolean;
+    }
+
+    interface UpdateInfo {
+      readonly focused?: boolean;
       readonly state?: WindowState;
     }
   }
@@ -211,6 +229,7 @@ declare namespace chrome {
     interface DownloadItem {
       readonly id: number;
       readonly url: string;
+      readonly finalUrl?: string;
       readonly filename: string;
       readonly mime?: string;
       readonly totalBytes?: number;
@@ -285,6 +304,7 @@ interface ChromeGlobalApi {
     connectNative(application: string): chrome.runtime.Port;
     sendMessage(message: unknown): Promise<unknown>;
     openOptionsPage(): Promise<void>;
+    getURL?(path: string): string;
     reload(): void;
     readonly onMessage: {
       addListener(
@@ -318,6 +338,7 @@ interface ChromeGlobalApi {
     get(tabId: number): Promise<chrome.tabs.Tab>;
     query(queryInfo: chrome.tabs.QueryInfo): Promise<chrome.tabs.Tab[]>;
     create(createProperties: chrome.tabs.CreateProperties): Promise<chrome.tabs.Tab>;
+    update?(tabId: number, updateProperties: { readonly active?: boolean }): Promise<chrome.tabs.Tab | undefined>;
     remove(tabIds: number | number[]): Promise<void>;
     group?(options: chrome.tabs.GroupOptions): Promise<number>;
     ungroup?(tabIds: number | number[]): Promise<void>;
@@ -363,6 +384,22 @@ interface ChromeGlobalApi {
   };
   readonly windows: {
     get(windowId: number): Promise<chrome.windows.Window>;
+    create?(createData: chrome.windows.CreateData): Promise<chrome.windows.Window>;
+    update?(windowId: number, updateInfo: chrome.windows.UpdateInfo): Promise<chrome.windows.Window>;
+    readonly onRemoved?: {
+      addListener(callback: (windowId: number) => void): void;
+      removeListener(callback: (windowId: number) => void): void;
+    };
+  };
+  readonly sidePanel?: {
+    open?(options: { readonly windowId?: number; readonly tabId?: number }): Promise<void>;
+  };
+  readonly scripting?: {
+    executeScript<Args extends unknown[], Result>(injection: {
+      readonly target: { readonly tabId: number; readonly allFrames?: boolean };
+      readonly func: (...args: Args) => Result;
+      readonly args?: Args;
+    }): Promise<Array<{ readonly result?: Result }>>;
   };
   readonly storage: {
     readonly local: chrome.storage.StorageArea;
@@ -396,6 +433,10 @@ interface ChromeGlobalApi {
           suggest: (suggestion?: chrome.downloads.FilenameSuggestion) => void,
         ) => boolean | undefined,
       ): void;
+    };
+    readonly onCreated?: {
+      addListener(callback: (downloadItem: chrome.downloads.DownloadItem) => void): void;
+      removeListener(callback: (downloadItem: chrome.downloads.DownloadItem) => void): void;
     };
     readonly onChanged: {
       addListener(callback: (downloadDelta: chrome.downloads.DownloadDelta) => void): void;
