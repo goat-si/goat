@@ -51,15 +51,31 @@ public final class WorkspaceViewModel {
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         biometricAuthorizer: (any BiometricApprovalAuthorizer)? = nil
     ) {
-        self.client = client
+        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
+        self.cutoverGate = resolvedGate
+        if let resolvedGate {
+            self.client = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: resolvedGate)
+        } else {
+            self.client = client
+        }
         self.identity = identity
         self.protectedDataGate = protectedDataGate
-        self.cutoverGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         #if canImport(LocalAuthentication)
         self.biometricAuthorizer = biometricAuthorizer ?? LocalAuthenticationBiometricAuthorizer()
         #else
         self.biometricAuthorizer = biometricAuthorizer ?? FailClosedBiometricAuthorizer()
         #endif
+    }
+
+    /// True whenever a startup Keychain cutover gate is configured and has not yet succeeded.
+    public var isBlockedByCutover: Bool {
+        guard cutoverGate != nil else { return false }
+        switch cutoverState {
+        case .completed:
+            return false
+        case .idle, .waitingForDeviceUnlock, .migrating, .postponed, .failed:
+            return true
+        }
     }
 
     public var snapshot: WorkspaceSnapshot? {
@@ -249,6 +265,7 @@ public final class WorkspaceViewModel {
     }
 
     public func presentPairing() {
+        guard !isBlockedByCutover else { return }
         isPairingSheetPresented = true
     }
 

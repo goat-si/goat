@@ -15,7 +15,9 @@ public struct WorkspaceShellView: View {
         GeometryReader { proxy in
             let useSplitView = proxy.size.width >= GoatTokens.Layout.iPadSplitBreakpoint
             Group {
-                if useSplitView {
+                if viewModel.isBlockedByCutover {
+                    cutoverBlockingView
+                } else if useSplitView {
                     iPadSplitShell
                 } else {
                     iPhoneCompactShell
@@ -61,6 +63,28 @@ public struct WorkspaceShellView: View {
                 await viewModel.refresh()
             }
         }
+    }
+
+    // MARK: - Cutover Blocking Gate
+
+    private var cutoverBlockingView: some View {
+        VStack(spacing: 16) {
+            GoatBotGlyphView(size: 40, inkColor: palette.icon.color, eyeColor: palette.screen.color)
+            Text("Keychain cutover required")
+                .font(GoatTokens.Typography.headerTitle)
+                .foregroundStyle(palette.foreground.color)
+            KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
+                Task { await viewModel.retryCutoverMigration() }
+            }
+            if case .idle = viewModel.cutoverState {
+                GoatPrimaryButton("Check Keychain cutover") {
+                    Task { await viewModel.refresh() }
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.screen.color)
     }
 
     // MARK: - iPhone Compact Shell (< 720pt)

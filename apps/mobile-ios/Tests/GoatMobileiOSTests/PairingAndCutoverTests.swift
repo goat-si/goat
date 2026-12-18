@@ -111,8 +111,9 @@ final class PairingAndCutoverTests: XCTestCase {
         XCTAssertEqual(encodedDpopKey, "goat.secret.dpop.env_2f_1")
 
         // Seed authoritative local catalog metadata WITHOUT any legacy goat.connection-catalog.v1 Keychain blob!
+        let validInnerDoc = "{\\\"schemaVersion\\\":1,\\\"targets\\\":[],\\\"profiles\\\":[],\\\"credentials\\\":[],\\\"remoteDpopTokens\\\":[]}"
         let localMetadata = InMemoryCatalogMetadataProvider(
-            json: "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"{}\",\"credentialIds\":[\"conn:1\"],\"remoteDpopEnvironmentIds\":[\"env/1\"]}"
+            json: "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"\(validInnerDoc)\",\"credentialIds\":[\"conn:1\"],\"remoteDpopEnvironmentIds\":[\"env/1\"],\"lastSeenByEnvironmentId\":{\"env/1\":1700000000}}"
         )
 
         // Account-approved machine uses goat.mobile.cloud.noiseKey.v1 as phoneKeyRef!
