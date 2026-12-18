@@ -264,14 +264,13 @@ export function queryCardsInMemoryFallback(
 ): RustShellCardsPage {
   const capped = Math.max(1, Math.min(RUST_SHELL_MAX_PAGE_LIMIT, Math.floor(limit)));
   const sanitized = (filter.searchQuery ?? "").replace(/\0/g, "").slice(0, 512);
-  const terms = sanitized
-    .trim()
-    .toLowerCase()
+  const foldedQuery = sanitized.trim().toLowerCase();
+  const terms = foldedQuery
     .split(/\s+/)
     .filter((term) => term.length > 0)
     .slice(0, 16);
 
-  const matched: Array<RustShellCardRecord> = [];
+  const allMatched: Array<RustShellCardRecord> = [];
   for (const card of cards) {
     if (filter.machineId != null && card.machineId !== filter.machineId) continue;
     if (filter.projectId != null && card.projectId !== filter.projectId) continue;
@@ -285,10 +284,52 @@ export function queryCardsInMemoryFallback(
       const folded = card.title.toLowerCase();
       if (!terms.every((term) => folded.includes(term))) continue;
     }
-    if (cursor !== null && !isAfterCursor(card, cursor)) continue;
-    matched.push(card);
+    allMatched.push(card);
   }
-  matched.sort(compareRustShellCards);
+  allMatched.sort(compareRustShellCards);
+
+  if (foldedQuery.length > 0) {
+    const exactMatches = allMatched.filter((card) => card.title.toLowerCase() === foldedQuery);
+    if (exactMatches.length > 0 && exactMatches.length < capped) {
+      const nonExact = allMatched.filter((card) => card.title.toLowerCase() !== foldedQuery);
+      if (cursor === null) {
+        const remaining = capped - exactMatches.length;
+        const pageNonExact = nonExact.slice(0, remaining);
+        const hasMore = nonExact.length > remaining;
+        const last = pageNonExact[pageNonExact.length - 1];
+        return {
+          cards: [...exactMatches, ...pageNonExact],
+          nextCursor:
+            hasMore && last !== undefined
+              ? {
+                  updatedAtMs: last.updatedAtMs,
+                  threadId: last.threadId,
+                  machineId: last.machineId,
+                }
+              : null,
+          hasMore,
+        };
+      }
+      const after = nonExact.filter((card) => isAfterCursor(card, cursor));
+      const hasMore = after.length > capped;
+      const pageCards = hasMore ? after.slice(0, capped) : after;
+      const last = pageCards[pageCards.length - 1];
+      return {
+        cards: pageCards,
+        nextCursor:
+          hasMore && last !== undefined
+            ? {
+                updatedAtMs: last.updatedAtMs,
+                threadId: last.threadId,
+                machineId: last.machineId,
+              }
+            : null,
+        hasMore,
+      };
+    }
+  }
+
+  const matched = cursor === null ? allMatched : allMatched.filter((card) => isAfterCursor(card, cursor));
   const hasMore = matched.length > capped;
   const pageCards = hasMore ? matched.slice(0, capped) : matched;
   const last = pageCards[pageCards.length - 1];

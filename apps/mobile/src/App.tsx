@@ -45,6 +45,11 @@ import { installQueryCacheOwner } from "@goat2/client-runtime/state/runtime";
 import { queryGeneration, refuseCachedQueries } from "./persistence/pairedDisplayCache";
 import { clearMobileResumeData, connectionAtomRuntime } from "./connection/runtime";
 import { clearMobileThreadCache, environmentThreadShells, threadEnvironment } from "./state/threads";
+import {
+  isDurableHotShellStorageAvailable,
+  isRustHotShellBackendActive,
+  waitForRustHotShellReady,
+} from "./persistence/hot-shell-store";
 import { installDisplayCache } from "./installDisplayCache";
 import { environmentShell, forgetHotShellMachine, installHotShellPersistence } from "./state/shell";
 import "./connection/cache-persistence-flush";
@@ -109,15 +114,26 @@ void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
 // Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
-// Resolve machine-socket crash recovery before the first connection.
-penTransportLaunch();
+// Resolve machine-socket crash recovery & direct-hint claim safely: if Launch #2 closed the
+// migrated legacy SQLite DB and is waiting on Rust KV hydration, await hydrated crash latches first.
+const runPenTransportBootstrap = () => {
+  penTransportLaunch();
+  claimPenDirectHintOwner(
+    () => requireOptionalNativeModule<PenDirectHintNative>("GoatPenRs"),
+    AppState.currentState === "active",
+  );
+};
+if (isDurableHotShellStorageAvailable() || isRustHotShellBackendActive()) {
+  runPenTransportBootstrap();
+} else {
+  void waitForRustHotShellReady().finally(runPenTransportBootstrap);
+}
 // Decide each Pen service group's backend (Go or Rust) and resolve its crash recovery once per JS runtime.
 penServicesLaunch({
   isForeground: () => AppState.currentState === "active",
   subscribeAppState: (listener) => AppState.addEventListener("change", listener),
   native: () => requireOptionalNativeModule<PenServicesNative>("GoatPenRs"),
 });
-claimPenDirectHintOwner(() => requireOptionalNativeModule<PenDirectHintNative>("GoatPenRs"), AppState.currentState === "active");
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
 const coldLinks = createColdLinkDeferral({

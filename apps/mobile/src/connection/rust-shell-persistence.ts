@@ -205,12 +205,18 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
     saveCursor: async (environmentId, cursor) => {
       // Non-null cursors are published atomically inside `saveBaseline` once all card chunks
       // commit, so a cursor is never written without its matching lossless baseline.
-      // Partial subscriptions clear only the resumable manifest, keeping live `shell_cards` intact
-      // for `CardIndexes` UI queries; explicit account/logout clears use `clearActiveRustShellEnvironment`.
+      // Partial subscriptions clear only the resumable manifest through `cardSync.clearManifestOnly`
+      // so any pending deferred baseline save is superseded (never resurrected on `flushPending`),
+      // while live `shell_cards` remain intact for `CardIndexes` UI queries.
       if (cursor !== null) return;
       try {
         deleteShellColdIndex(options.kv, environmentId, memo);
-        await store.kvAdapter.deleteKeyAsync(rustShellBaselineManifestKey(environmentId), true);
+        const manifestKey = rustShellBaselineManifestKey(environmentId);
+        if (store.cardSync.clearManifestOnly !== undefined) {
+          await store.cardSync.clearManifestOnly(environmentId, [manifestKey], true);
+        } else {
+          await store.kvAdapter.deleteKeyAsync(manifestKey, true);
+        }
       } catch (cause) {
         options.onError?.("clearCursor", cause);
       }
@@ -257,11 +263,16 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
       const clearGen = globalClearGeneration;
       try {
         if (baseline === null) {
-          // Partial project subscriptions invalidate only the resumable baseline manifest so live
-          // indexed `shell_cards` remain queryable; explicit retirement clears cards via
-          // `clearActiveRustShellEnvironment`.
+          // Partial project subscriptions invalidate only the resumable baseline manifest via
+          // `cardSync.clearManifestOnly` so deferred baseline saves never resurrect stale cursors
+          // and live indexed `shell_cards` stay queryable.
           deleteShellColdIndex(options.kv, environmentId, memo);
-          await store.kvAdapter.deleteKeyAsync(rustShellBaselineManifestKey(environmentId), true);
+          const manifestKey = rustShellBaselineManifestKey(environmentId);
+          if (store.cardSync.clearManifestOnly !== undefined) {
+            await store.cardSync.clearManifestOnly(environmentId, [manifestKey], true);
+          } else {
+            await store.kvAdapter.deleteKeyAsync(manifestKey, true);
+          }
           return;
         }
         if (owner !== resumeEpoch(environmentId) || isBlocked(environmentId) || clearGen !== globalClearGeneration) {

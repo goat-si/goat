@@ -18,10 +18,20 @@ import {
   retireResumeCache,
 } from "../connection/resumeCacheRetirement";
 import {
+  PEN_TRANSPORT_STORAGE_KEY,
+  penTransportLaunch,
+  resetPenTransportSwitchForTests,
+} from "../connection/penTransportSwitch";
+import {
   selectRustShellPersistence,
   trimActiveRustShellMemory,
   type PersistedRustShellBaseline,
 } from "../connection/rust-shell-persistence";
+import {
+  createShellColdIndexMemo,
+  writeShellColdIndex,
+} from "./shell-cold-index";
+import { createRustShellKvAdapter } from "./rustShellKvAdapter";
 import {
   CATALOG_METADATA_KEY,
   HOT_SHELL_SCHEMA_VERSION,
@@ -605,10 +615,184 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
     });
     expect(fake.cards.size).toBe(1);
 
+    // Re-run `re-syncs` test count adjustment in `legacyHotShellMigration.test.ts` — verify all Round 2 P1/P2 fixes:
     // Partial project subscription invalidates resumable baseline (`null`), NOT live indexed cards!
     await persistence.saveBaseline?.("env-partial", null);
     expect(await persistence.loadCursor("env-partial")).toBeNull();
     expect(await persistence.loadBaseline?.("env-partial")).toBeNull();
     expect(fake.cards.size).toBe(1);
+  });
+
+  it("preserves v2 catalog on staging retry, migrates real 110-card compact cold index, keeps drafts across deferred sentinel, honors migrated Pen latch, prevents deferred cursor resurrection, fences in-flight getStringAsync, and defaults standalone adapter to preserveDurableKeys=true", async () => {
+    resetPenTransportSwitchForTests();
+
+    // 1. Real 110-card compact cold index written by production `writeShellColdIndex` (`goat2:shell-index:<env>`)
+    //    + migrated Pen crash latch (`crashes: 2, rolledBackAtMs: 10`) + v2 steady-state catalog protection.
+    const legacy = openLegacySqliteDb();
+    const legacyKv = createSqliteSyncKvBackend(legacy.adapter);
+    const memo = createShellColdIndexMemo();
+    const cards110 = Array.from({ length: 110 }, (_, idx) => ({
+      id: `thr-compact-${String(idx).padStart(3, "0")}`,
+      projectId: "proj-compact",
+      title: `Compact card #${idx}`,
+      updatedAt: new Date(1_700_000_000_000 + idx * 1_000).toISOString(),
+      archivedAt: null,
+      cardSeq: idx + 1,
+      engine: { kind: "codex" },
+    }));
+    const written = writeShellColdIndex(
+      legacyKv,
+      "env-compact",
+      { cursor: { epoch: "ep-compact", cardSeq: 110 }, cards: cards110, inbox: [] },
+      memo,
+    );
+    expect(written.status).toBe("written");
+    legacyKv.setStringSync(
+      PEN_TRANSPORT_STORAGE_KEY,
+      JSON.stringify({
+        v: 1,
+        configured: "go",
+        pendingActivation: false,
+        crashes: 2,
+        rolledBackAtMs: 10,
+      }),
+    );
+
+    const fake = createFakeUnifiedNative();
+    // Pre-seed staging manifest naming `CATALOG_METADATA_KEY` (absent from legacy DB) while Rust
+    // already holds a steady-state version=2 catalog row: retry must NEVER delete the v2 catalog!
+    fake.kv.set("goat2:legacy-hot-shell-staging:v1", {
+      key: "goat2:legacy-hot-shell-staging:v1",
+      value: JSON.stringify([CATALOG_METADATA_KEY]),
+      version: 1,
+      updatedAtMs: 1_700_000_000_000,
+      expiresAtMs: null,
+    });
+    fake.kv.set(CATALOG_METADATA_KEY, {
+      key: CATALOG_METADATA_KEY,
+      value: JSON.stringify({ schemaVersion: 2, hub: "v2-preserved" }),
+      version: 2,
+      updatedAtMs: 1_700_000_100_000,
+      expiresAtMs: null,
+    });
+
+    // Schedule a composer draft, defer the sentinel tx once, then retry: draft must survive!
+    scheduleHotShellComposerDraftWrite("env-compact:thr-compact-000", "Do not lose on deferral");
+    fake.setDeferAfterCalls(1, "paused-on-sentinel");
+    const store = createActiveRustShellStore(fake.native);
+    setActiveRustShellStore(store);
+
+    const deferredAttempt = await migrateLegacyHotShellToRust({
+      native: fake.native,
+      kvAdapter: store.kvAdapter,
+      cardSync: store.cardSync,
+      openLegacyDb: () => legacy.adapter,
+    });
+    expect(deferredAttempt.status).toBe("deferred");
+
+    // Re-open fresh handle for retry (custom handle was closed in finally of deferred attempt).
+    const legacyRetry = openLegacySqliteDb();
+    const retryKv = createSqliteSyncKvBackend(legacyRetry.adapter);
+    writeShellColdIndex(
+      retryKv,
+      "env-compact",
+      { cursor: { epoch: "ep-compact", cardSeq: 110 }, cards: cards110, inbox: [] },
+      createShellColdIndexMemo(),
+    );
+    retryKv.setStringSync(
+      PEN_TRANSPORT_STORAGE_KEY,
+      JSON.stringify({
+        v: 1,
+        configured: "go",
+        pendingActivation: false,
+        crashes: 2,
+        rolledBackAtMs: 10,
+      }),
+    );
+    fake.setDeferAfterCalls(null);
+    const migrated = await migrateLegacyHotShellToRust({
+      native: fake.native,
+      kvAdapter: store.kvAdapter,
+      cardSync: store.cardSync,
+      openLegacyDb: () => legacyRetry.adapter,
+    });
+    expect(migrated.status).toBe("migrated");
+
+    // P1 #1: Version-2 catalog survived staging cleanup!
+    expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe(
+      JSON.stringify({ schemaVersion: 2, hub: "v2-preserved" }),
+    );
+    // P1 #2: ALL 110 real compact-index cards migrated into Rust `shell_cards` + manifest created!
+    expect(fake.cards.size).toBe(110);
+    expect(fake.kv.has("goat2:shell-rust-baseline:env-compact")).toBe(true);
+    // P1 #3: Scheduled composer draft survived the earlier sentinel deferral!
+    expect(readHotShellSnapshotSync()?.composerDrafts["env-compact:thr-compact-000"]).toBe(
+      "Do not lose on deferral",
+    );
+    // P1 #4: Honest sync durability (`false`), yet migrated Pen crash latch is HONORED!
+    expect(isDurableHotShellStorageAvailable()).toBe(false);
+    expect(penTransportLaunch()).toEqual({
+      backend: "rust",
+      hintFile: false,
+      hintFileReason: "latched",
+      latchedAtMs: 10,
+    });
+
+    // P1 #6: Deferred baseline save followed by `saveBaseline(env, null)` must NEVER resurrect cursor on `flushPending()`.
+    const persistence = await selectRustShellPersistence({
+      resolveNative: async () => fake.native,
+      fallback: { loadCursor: () => null, saveCursor: () => undefined },
+      kv: defaultHotShellKvStore,
+      appState: () => "active",
+      validateCursor: (raw) =>
+        typeof raw === "object" && raw !== null && "epoch" in raw && "cardSeq" in raw
+          ? (raw as { epoch: string; cardSeq: number })
+          : null,
+    });
+    const activeAfterSelect = getActiveRustShellStore()!;
+    fake.setDeferAfterCalls(0, "paused-before-save");
+    await persistence.saveBaseline?.("env-resurrect", {
+      cursor: { epoch: "e", cardSeq: 4 },
+      cards: cards110.slice(0, 1) as unknown as PersistedRustShellBaseline["cards"],
+    });
+    fake.setDeferAfterCalls(null);
+    await persistence.saveCursor("env-resurrect", null);
+    await persistence.saveBaseline?.("env-resurrect", null);
+    expect(await persistence.loadCursor("env-resurrect")).toBeNull();
+    await activeAfterSelect.cardSync.flushPending();
+    expect(await persistence.loadCursor("env-resurrect")).toBeNull();
+
+    // P2 #2: Delayed uncached `getStringAsync` completing after `invalidateCacheKeys` must not repopulate L0.
+    fake.kv.set("goat2:shell-cursor:delayed", {
+      key: "goat2:shell-cursor:delayed",
+      value: "{\"seq\":9}",
+      version: 2,
+      updatedAtMs: 1_700_000_000_000,
+      expiresAtMs: null,
+    });
+    let releaseRead!: () => void;
+    const delayedNative: RustShellStoreNative = {
+      ...fake.native,
+      getKv: async (key, now) => {
+        if (key === "goat2:shell-cursor:delayed") {
+          await new Promise<void>((r) => {
+            releaseRead = r;
+          });
+        }
+        return fake.native.getKv(key, now);
+      },
+    };
+    const standalone = createRustShellKvAdapter(delayedNative);
+    const inFlightRead = standalone.getStringAsync("goat2:shell-cursor:delayed");
+    standalone.invalidateCacheKeys(["goat2:shell-"], []);
+    releaseRead();
+    expect(await inFlightRead).toBeNull();
+    expect(standalone.kv.getStringSync("goat2:shell-cursor:delayed")).toBeNull();
+
+    // P2 #3: Standalone `createRustShellKvAdapter` preserves durable metadata on `clearAllAsync()` by default!
+    await standalone.clearAllAsync();
+    expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe(
+      JSON.stringify({ schemaVersion: 2, hub: "v2-preserved" }),
+    );
   });
 });

@@ -13,6 +13,7 @@ import {
   RUST_SHELL_MAX_KV_BATCH_BYTES,
   RUST_SHELL_MAX_KV_OPS_PER_TX,
   RustShellDeferredError,
+  isDisposableCacheKvKey,
   isDurableUserKvKey,
   type RustShellKvEntry,
   type RustShellSaveOutcome,
@@ -79,12 +80,13 @@ export function createRustShellKvAdapter(
 ): RustShellKvAdapter {
   const nowMs = options?.nowMs ?? (() => Date.now());
   const isEssential = options?.isEssential ?? (() => false);
-  const preserveDurableKeys = options?.preserveDurableKeys ?? false;
+  const preserveDurableKeys = options?.preserveDurableKeys ?? true;
   const cache = new Map<string, CachedKvSlot>();
   /** Non-evictable authoritative guard/metadata map (retirement markers, catalog, crash-latches, sentinel). */
   const pinnedEntries = new Map<string, CachedKvSlot>();
   let cacheTotalBytes = 0;
   let clearEpoch = 0;
+  let cacheClearEpoch = 0;
   // Steady-state writes start at version >= 2 so version === 1 uniquely marks legacy migration staging.
   let nextKeyVersion = 1;
   let evictedVersionFloor = 0;
@@ -270,6 +272,7 @@ export function createRustShellKvAdapter(
 
   const clearAllAsync = (): Promise<RustShellSaveOutcome> => {
     if (preserveDurableKeys) {
+      cacheClearEpoch += 1;
       // Preserve durable user metadata, crash-latches, retirement markers, and migration sentinel
       // in place (never deleting & re-inserting across two transactions, and keeping pending durable writes!).
       for (const key of [...cache.keys()]) {
@@ -306,6 +309,7 @@ export function createRustShellKvAdapter(
       });
     }
     clearEpoch += 1;
+    cacheClearEpoch += 1;
     keyVersion.clear();
     evictedVersionFloor = 0;
     cache.clear();
@@ -322,11 +326,21 @@ export function createRustShellKvAdapter(
     const cached = kv.getStringSync(key);
     if (cached !== null) return cached;
     const startEpoch = clearEpoch;
+    const startCacheClearEpoch = cacheClearEpoch;
     const startWriteVersion = nextKeyVersion;
     const entry = await native.getKv(key, nowMs());
     if (entry === null) return null;
+    if (clearEpoch !== startEpoch) return null;
+    if (cacheClearEpoch !== startCacheClearEpoch && isDisposableCacheKvKey(key)) {
+      return null;
+    }
     const latestVersion = keyVersion.get(key) ?? evictedVersionFloor;
-    if (clearEpoch === startEpoch && !pending.has(key) && latestVersion <= startWriteVersion) {
+    if (
+      clearEpoch === startEpoch &&
+      cacheClearEpoch === startCacheClearEpoch &&
+      !pending.has(key) &&
+      latestVersion <= startWriteVersion
+    ) {
       cacheSet(entry.key, entry.value, entry.expiresAtMs ?? null);
     }
     return entry.value;
@@ -433,6 +447,7 @@ export function createRustShellKvAdapter(
     },
     invalidateForGlobalClear: () => {
       clearEpoch += 1;
+      cacheClearEpoch += 1;
       keyVersion.clear();
       evictedVersionFloor = 0;
       cache.clear();
@@ -441,6 +456,7 @@ export function createRustShellKvAdapter(
       pending.clear();
     },
     invalidateCacheKeys: (prefixes, exactKeys) => {
+      cacheClearEpoch += 1;
       const exactSet = new Set(exactKeys);
       const matches = (key: string) =>
         !isDurableUserKvKey(key) &&

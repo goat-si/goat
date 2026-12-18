@@ -34,7 +34,7 @@ import {
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
 } from "@goat2/client-runtime/state/thread-sort";
-import type { EnvironmentId, ProjectId, SnoozePresetSetting } from "@goat2/contracts";
+import type { EnvironmentId, ProjectId, SnoozePresetSetting, ThreadId } from "@goat2/contracts";
 import { isSideChatThread } from "@goat2/contracts";
 
 import type { SafeGTFn } from "../../i18n/safeGT";
@@ -523,7 +523,7 @@ export function buildThreadListV2Items(input: {
       return input.threadByKey.get(
         threadSearchMatchKey({
           environmentId: colonKey.slice(0, sep) as EnvironmentId,
-          threadId: colonKey.slice(sep + 1),
+          threadId: colonKey.slice(sep + 1) as ThreadId,
         }),
       );
     };

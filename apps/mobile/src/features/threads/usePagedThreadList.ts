@@ -200,21 +200,33 @@ export function usePagedThreadList(input: Input) {
 
   const tails = sources.filter(source => source.tail?.request.query === query);
   const titleFailed = tails.some(source => source.tail?.failed);
+  const rustPaging = list.rustCardQuery;
   const moreTitles = () => {
+    if (rustPaging.usedRust && rustPaging.hasMore) rustPaging.loadMore();
     for (const { pager, tail } of tails) if (!titleFailed || tail?.failed) void pager.moreSearchResults();
   };
   const expanded = input.settledShelfExpanded;
   const browsing = !!project && !query;
-  const canPage = browsing && (expanded || project.idleCount > 0 || layout.settledCount === 0);
-  const loading = (expanded && legacy.loading) || members.some(({ page }) => page.loading);
+  const canPage =
+    (browsing && (expanded || project.idleCount > 0 || layout.settledCount === 0)) ||
+    (!query && rustPaging.usedRust && rustPaging.hasMore);
+  const loading =
+    (expanded && legacy.loading) ||
+    members.some(({ page }) => page.loading) ||
+    (rustPaging.usedRust && rustPaging.isPending);
   const failed = (expanded && legacy.failed) ||
     (limit > PREVIEW && members.some(({ page }) => page.failed));
   // A search hit can already be local without advancing coverage. Never count it twice.
   const unloaded = members.reduce((count, { page, loaded }) =>
     count + Math.max(0, Math.min(page.remaining, page.totalCount - loaded)), 0);
-  const hidden = (project?.hiddenIdle ?? 0) + (expanded ? layout.hiddenSettledCount : 0) + unloaded;
+  const hidden =
+    (project?.hiddenIdle ?? 0) +
+    (expanded ? layout.hiddenSettledCount : 0) +
+    unloaded +
+    (rustPaging.usedRust && rustPaging.hasMore ? 1 : 0);
   const more = () => {
     if (loading || !canPage) return;
+    if (rustPaging.usedRust && rustPaging.hasMore) rustPaging.loadMore();
     const target = failed ? limit : limit + PROJECT_THREAD_PAGE_COUNT;
     if (!failed) setBudget({ scope, limit: target });
     if (expanded && legacy.failed) legacy.retry();
@@ -224,15 +236,24 @@ export function usePagedThreadList(input: Input) {
       }
     }
   };
+  const rustSearchHasMore = rustPaging.usedRust && rustPaging.hasMore;
   return {
     ...list,
     launchGroups: { ...list.launchGroups, toggle: toggleLaunched, showAll: showMoreLaunched },
     paging: {
-      hidden: query ? tails.reduce((sum, s) => sum + (s.tail?.remaining ?? 0), 0) : hidden,
-      loading: query ? search.pending || tails.some(s => s.tail?.loading) : loading,
-      failed: query ? search.failed || titleFailed : failed,
+      hidden: query
+        ? tails.reduce((sum, s) => sum + (s.tail?.remaining ?? 0), 0) + (rustSearchHasMore ? 1 : 0)
+        : hidden,
+      loading: query
+        ? search.pending || tails.some(s => s.tail?.loading) || (rustPaging.usedRust && rustPaging.isPending)
+        : loading,
+      failed: query ? search.failed || titleFailed || (rustPaging.usedRust && rustPaging.failed) : failed,
       more: query
-        ? search.failed ? search.retry : tails.length ? moreTitles : null
+        ? search.failed
+          ? search.retry
+          : tails.length || rustSearchHasMore
+            ? moreTitles
+            : null
         : canPage && (hidden > 0 || loading || failed) ? more : null,
       less: browsing && limit > PREVIEW ? reset : null,
       reset,

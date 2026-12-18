@@ -27,10 +27,11 @@ import {
   beginRustHotShellMigrationOverlay,
   cancelRustHotShellMigrationOverlay,
   closeLegacyHotShellSqliteHandle,
+  commitRustHotShellMigrationOverlay,
   completeRustHotShellBackendInstall,
-  drainRustHotShellMigrationOverlay,
   isLegacyHotShellOwnedBySingleton,
   openLegacyHotShellSqliteForMigration,
+  peekRustHotShellMigrationOverlay,
   utf8ByteLength,
   type HotShellKvStore,
   type SyncSqliteDatabaseLike,
@@ -58,8 +59,7 @@ const LEGACY_HOT_SHELL_RETIRED_KEYS = new Set<string>(["goat.mobile.part12.v1"])
 const MAX_RUST_KV_KEY_BYTES = 512;
 const MAX_RUST_KV_VALUE_BYTES = 1024 * 1024;
 const LEGACY_READ_PAGE_SIZE = 100;
-const LEGACY_SHELL_COLD_HEADER_PREFIX = "goat2:shell-cold-index:";
-const LEGACY_SHELL_COLD_HEADER_SUFFIX = ":header";
+const LEGACY_SHELL_COLD_HEADER_PREFIX = "goat2:shell-index:";
 const LEGACY_SHELL_BASELINE_PREFIX = "goat2:shell-baseline:";
 const LEGACY_SHELL_CURSOR_PREFIX = "goat2:shell-cursor:";
 
@@ -303,6 +303,22 @@ function isLegacyShellIndexOrBaselineKey(key: string): boolean {
   );
 }
 
+/** Recognizes production `shell-cold-index.ts` header values (`<16-hex-hash>{"v":2,...,"chunks":[...]}`). */
+function isShellColdIndexHeaderValue(raw: string): boolean {
+  if (raw.length <= 16) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw.slice(16));
+    return (
+      isPlainObject(parsed) &&
+      parsed.v === 2 &&
+      Array.isArray(parsed.chunks) &&
+      isValidLegacyCursor(parsed.cursor)
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function hydrateStartupCriticalKeys(
   native: RustShellStoreNative,
   kvAdapter: RustShellKvAdapter,
@@ -356,7 +372,13 @@ export async function migrateLegacyHotShellToRust(
       if (clearOutcome.status !== "saved") return clearOutcome.reason;
     }
     if (lateEntries.length > 0) {
-      await kvAdapter.kv.flushBatchAsync?.(lateEntries);
+      // Route late writes through `kvAdapter.kv` so they immediately populate L0 + `pending` and
+      // survive any post-sentinel deferral via automatic `flushPending()` retry (zero lost drafts).
+      for (const [key, value] of lateEntries) {
+        if (value === null) kvAdapter.kv.deleteKeySync(key);
+        else kvAdapter.kv.setStringSync(key, value);
+      }
+      await kvAdapter.drainInFlight();
     }
     return null;
   };
@@ -434,17 +456,14 @@ export async function migrateLegacyHotShellToRust(
             continue;
           }
 
-          // Collect legacy shell baselines/cold-indexes for native Rust card+manifest conversion.
+          // Collect legacy shell baselines/cold-indexes (`goat2:shell-index:<env>` + chunks,
+          // `goat2:shell-baseline:<env>`, `goat2:shell-cursor:<env>`) for native Rust card+manifest conversion.
           if (cardSync !== undefined && isLegacyShellIndexOrBaselineKey(row.key)) {
-            if (
-              row.key.startsWith(LEGACY_SHELL_COLD_HEADER_PREFIX) &&
-              row.key.endsWith(LEGACY_SHELL_COLD_HEADER_SUFFIX)
-            ) {
-              const envId = row.key.slice(
-                LEGACY_SHELL_COLD_HEADER_PREFIX.length,
-                row.key.length - LEGACY_SHELL_COLD_HEADER_SUFFIX.length,
-              );
-              if (envId.length > 0) legacyShellEnvIds.add(envId);
+            if (row.key.startsWith(LEGACY_SHELL_COLD_HEADER_PREFIX)) {
+              const rest = row.key.slice(LEGACY_SHELL_COLD_HEADER_PREFIX.length);
+              if (rest.length > 0 && isShellColdIndexHeaderValue(row.value)) {
+                legacyShellEnvIds.add(rest);
+              }
             } else if (row.key.startsWith(LEGACY_SHELL_BASELINE_PREFIX)) {
               const envId = row.key.slice(LEGACY_SHELL_BASELINE_PREFIX.length);
               if (envId.length > 0) legacyShellEnvIds.add(envId);
@@ -610,20 +629,39 @@ export async function migrateLegacyHotShellToRust(
       }
     }
 
-    // Any key staged by an earlier interrupted migration that was subsequently deleted in legacy DB.
-    const staleStagedDeletes: Array<string> = [];
+    // Any key staged by an earlier interrupted migration that was subsequently deleted in legacy DB:
+    // ONLY delete if the current Rust row is still a migration-staged row (`version <= 1`), NEVER
+    // deleting a newer steady-state Rust write (`version >= 2`, e.g. updated catalog or latch).
+    const candidateStaleKeys: Array<string> = [];
     for (const prevKey of previouslyStagedKeys) {
       if (!seenLegacyKeys.has(prevKey)) {
-        staleStagedDeletes.push(prevKey);
+        candidateStaleKeys.push(prevKey);
+      }
+    }
+    const staleStagedDeletes: Array<string> = [];
+    if (candidateStaleKeys.length > 0) {
+      const existingStale = await native.getKvBatch(candidateStaleKeys, null);
+      const staleCheck = await verifyNativeReadGuard(native, startGuard.generation);
+      if (staleCheck !== null) {
+        if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
+        return { status: "deferred", reason: staleCheck, imported, skipped };
+      }
+      for (const entry of existingStale) {
+        if (entry.version <= 1) {
+          staleStagedDeletes.push(entry.key);
+        }
       }
     }
 
-    // Drain any concurrent overlay mutations (including snapshot & scheduled composer drafts) and
-    // commit them ATOMICALLY in the same `syncShellDelta` transaction as the completion sentinel!
+    // Non-destructively peek concurrent overlay mutations + scheduled composer drafts and commit
+    // them ATOMICALLY in the same `syncShellDelta` tx as the completion sentinel; only consume them
+    // after `finalOutcome.status === "saved"` so a deferred sentinel NEVER drops a draft!
     const ts = nowMs();
-    const drainedOverlay =
-      overlay !== null ? drainRustHotShellMigrationOverlay(overlay) : { clearedAll: false, entries: [] };
-    if (drainedOverlay.clearedAll) {
+    const peekedOverlay =
+      overlay !== null
+        ? peekRustHotShellMigrationOverlay(overlay)
+        : { clearedAll: false, entries: [], draftSnapshot: [] };
+    if (peekedOverlay.clearedAll) {
       const clearOutcome = await kvAdapter.clearAllAsync();
       if (clearOutcome.status !== "saved") {
         if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
@@ -633,7 +671,7 @@ export async function migrateLegacyHotShellToRust(
 
     const overlayPuts: Array<RustShellKvEntry> = [];
     const overlayDeletes: Array<string> = [...staleStagedDeletes, RUST_SHELL_LEGACY_STAGING_KEY];
-    for (const [key, value] of drainedOverlay.entries) {
+    for (const [key, value] of peekedOverlay.entries) {
       if (value === null) {
         overlayDeletes.push(key);
       } else {
@@ -680,15 +718,19 @@ export async function migrateLegacyHotShellToRust(
       if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
       return { status: "deferred", reason: finalOutcome.reason, imported, skipped };
     }
+    if (overlay !== null) {
+      commitRustHotShellMigrationOverlay(overlay, peekedOverlay);
+    }
 
     // Hydrate targeted startup keys + authoritative retirement markers, seed committed overlay keys,
-    // swap singleton backend, mark legacy DB migrated, close handle, and flush any late overlay writes.
+    // swap singleton backend, mark legacy DB migrated, close handle, and route any late writes
+    // through `kvAdapter.kv` (guaranteed retry via `pending` even if a post-sentinel flush defers).
     const hydrateErr = await hydrateStartupCriticalKeys(native, kvAdapter);
     if (hydrateErr !== null) {
       if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
       return { status: "deferred", reason: hydrateErr, imported, skipped };
     }
-    kvAdapter.seedCommittedEntries(drainedOverlay.entries);
+    kvAdapter.seedCommittedEntries(peekedOverlay.entries);
     const lateErr = await commitLateOverlayAndFinish(ts);
     if (lateErr !== null) {
       return { status: "deferred", reason: lateErr, imported, skipped };

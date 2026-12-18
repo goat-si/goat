@@ -325,3 +325,19 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
       : {}),
   };
 }
+
+export function createMemoryKvBackend(): HotShellKvStore {
+  const entries = new Map<string, string>();
+  return {
+    getStringSync: (key) => entries.get(key) ?? null,
+    setStringSync: (key, value) => {
+      entries.set(key, value);
+    },
+    deleteKeySync: (key) => {
+      entries.delete(key);
+    },
+    clearAllSync: () => {
+      entries.clear();
+    },
+  };
+}

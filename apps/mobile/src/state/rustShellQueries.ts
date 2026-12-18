@@ -341,7 +341,9 @@ const liveIndexSyncByStore = new WeakMap<object, LiveIndexSyncState>();
  * `store.getClearRevision()` advances after an explicit environment or global clear.
  */
 export function syncLiveShellThreadsToRustIndex(
-  store: Pick<ActiveRustShellStore, "native" | "bumpRevision" | "getClearRevision">,
+  store: Pick<ActiveRustShellStore, "native" | "bumpRevision" | "getClearRevision"> & {
+    readonly cardSync?: ActiveRustShellStore["cardSync"];
+  },
   threads: ReadonlyArray<EnvironmentThreadShell>,
 ): Promise<boolean> {
   let state = liveIndexSyncByStore.get(store);
@@ -387,26 +389,60 @@ export function syncLiveShellThreadsToRustIndex(
 
     if (upserts.length === 0 && deletes.length === 0) return false;
 
-    for (let i = 0; i < upserts.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {
-      const outcome = await store.native.upsertShellCards(
-        upserts.slice(i, i + RUST_SHELL_MAX_CARDS_PER_TX),
-        false,
-      );
-      if (outcome.status !== "saved") return false;
-    }
-    for (let i = 0; i < deletes.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {
-      const outcome = await store.native.deleteShellCards(
-        deletes.slice(i, i + RUST_SHELL_MAX_CARDS_PER_TX),
-        false,
-      );
-      if (outcome.status !== "saved") return false;
+    if (store.cardSync?.upsertLiveCards !== undefined) {
+      // Group live upserts/deletes by owning `environmentId` and commit through `cardSync.upsertLiveCards`
+      // so `envKeysManifestKey(environmentId)` tracks EVERY live-only local and remote card and
+      // `clearActiveRustShellEnvironment(environmentId)` removes 100% of them.
+      const upsertsByEnv = new Map<string, Array<RustShellCardRecord>>();
+      const deletesByEnv = new Map<string, Array<RustShellCardKey>>();
+      const envIds = new Set<string>();
+      const ownerOf = (machineId: string) =>
+        parseRustShellScopedMachineId(machineId)?.environmentId ?? machineId;
+      for (const card of upserts) {
+        const envId = ownerOf(card.machineId);
+        envIds.add(envId);
+        const list = upsertsByEnv.get(envId);
+        if (list !== undefined) list.push(card);
+        else upsertsByEnv.set(envId, [card]);
+      }
+      for (const key of deletes) {
+        const envId = ownerOf(key.machineId);
+        envIds.add(envId);
+        const list = deletesByEnv.get(envId);
+        if (list !== undefined) list.push(key);
+        else deletesByEnv.set(envId, [key]);
+      }
+      for (const envId of envIds) {
+        const outcome = await store.cardSync.upsertLiveCards(
+          envId,
+          upsertsByEnv.get(envId) ?? [],
+          deletesByEnv.get(envId) ?? [],
+          false,
+        );
+        if (outcome.status !== "saved") return false;
+      }
+    } else {
+      for (let i = 0; i < upserts.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {
+        const outcome = await store.native.upsertShellCards(
+          upserts.slice(i, i + RUST_SHELL_MAX_CARDS_PER_TX),
+          false,
+        );
+        if (outcome.status !== "saved") return false;
+      }
+      for (let i = 0; i < deletes.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {
+        const outcome = await store.native.deleteShellCards(
+          deletes.slice(i, i + RUST_SHELL_MAX_CARDS_PER_TX),
+          false,
+        );
+        if (outcome.status !== "saved") return false;
+      }
+      store.bumpRevision();
     }
 
     st.tracked.clear();
     for (const [k, v] of nextTracked) st.tracked.set(k, v);
     st.keys.clear();
     for (const [k, v] of nextKeys) st.keys.set(k, v);
-    store.bumpRevision();
     return true;
   };
   const next = st.queue.then(run);
@@ -528,54 +564,56 @@ export async function queryRustShellThreadPage(
   let nextCursor: RustCardQueryCursor | null = null;
   let hasMore = false;
   let ordered = true;
+  let scopeDisjoint = false;
 
   if (projectRefs !== null && projectRefs.length > 1) {
     const machineOverride =
       input.rawMachineId !== undefined
         ? input.rawMachineId
         : resolveRustShellMachineId(input.environmentId);
-    const pages = await Promise.all(
-      projectRefs.map((ref) => {
-        const scoped = resolveRustProjectFilter(ref);
-        if (machineOverride !== null && scoped.machineId !== machineOverride) {
-          return Promise.resolve({
-            cards: [] as ReadonlyArray<RustShellCardRecord>,
-            hasMore: false,
-            nextCursor: null,
-          });
+    const matchingRefs = projectRefs
+      .map((ref) => resolveRustProjectFilter(ref))
+      .filter((scoped) => machineOverride === null || scoped.machineId === machineOverride);
+    if (matchingRefs.length === 0) {
+      scopeDisjoint = true;
+    } else {
+      const pages = await Promise.all(
+        matchingRefs.map((scoped) =>
+          queryPagedCardsFromRust(
+            store.query,
+            {
+              archived: false,
+              machineId: scoped.machineId,
+              projectId: scoped.projectId,
+              ...(trimmedSearch.length > 0 ? { searchQuery: trimmedSearch } : {}),
+              ...(input.needsYou != null ? { needsYou: input.needsYou } : {}),
+              ...(input.running != null ? { running: input.running } : {}),
+            },
+            input.cursor ?? null,
+            limit + 1,
+          ),
+        ),
+      );
+      const deduped = new Map<string, RustShellCardRecord>();
+      let anySubHasMore = false;
+      for (const page of pages) {
+        if (page.hasMore) anySubHasMore = true;
+        for (const card of page.cards) {
+          deduped.set(`${card.machineId}\0${card.threadId}`, card);
         }
-        return queryPagedCardsFromRust(
-          store.query,
-          {
-            archived: false,
-            machineId: scoped.machineId,
-            projectId: scoped.projectId,
-            ...(trimmedSearch.length > 0 ? { searchQuery: trimmedSearch } : {}),
-            ...(input.needsYou != null ? { needsYou: input.needsYou } : {}),
-            ...(input.running != null ? { running: input.running } : {}),
-          },
-          input.cursor ?? null,
-          limit + 1,
-        );
-      }),
-    );
-    const deduped = new Map<string, RustShellCardRecord>();
-    let anySubHasMore = false;
-    for (const page of pages) {
-      if (page.hasMore) anySubHasMore = true;
-      for (const card of page.cards) {
-        deduped.set(`${card.machineId}\0${card.threadId}`, card);
       }
+      const merged = [...deduped.values()].sort(compareRustCardsDesc);
+      hasMore = merged.length > limit || anySubHasMore;
+      cards = merged.slice(0, limit);
+      const lastCard = cards[cards.length - 1];
+      nextCursor = hasMore && lastCard !== undefined ? cursorFromCard(lastCard) : null;
+      ordered = true;
     }
-    const merged = [...deduped.values()].sort(compareRustCardsDesc);
-    hasMore = merged.length > limit || anySubHasMore;
-    cards = merged.slice(0, limit);
-    const lastCard = cards[cards.length - 1];
-    nextCursor = hasMore && lastCard !== undefined ? cursorFromCard(lastCard) : null;
-    ordered = true;
   } else {
     const filter = buildRustThreadListFilter(input);
-    if (filter !== null) {
+    if (filter === null) {
+      scopeDisjoint = true;
+    } else {
       const page = await queryPagedCardsFromRust(
         store.query,
         filter,
@@ -588,19 +626,24 @@ export async function queryRustShellThreadPage(
     }
   }
 
-  // In non-search project views, active work (needsYou / running) across the machine stays visible.
+  // In non-disjoint non-search browse views, active priority work (`needsYou` / `running`) stays
+  // visible via Rust's partial indexes so older priority rows are never hidden behind newer idle
+  // rows. Disjoint machine+project intersections must return strictly empty (zero active leakage).
   if (
-    projectRefs !== null &&
-    projectRefs.length > 0 &&
+    !scopeDisjoint &&
     trimmedSearch.length === 0 &&
     input.cursor == null &&
     input.needsYou == null &&
     input.running == null
   ) {
+    const singleProjectFilter =
+      projectRefs !== null && projectRefs.length === 1
+        ? resolveRustProjectFilter(projectRefs[0]!)
+        : null;
     const machineFilter =
       input.rawMachineId !== undefined
         ? input.rawMachineId
-        : resolveRustShellMachineId(input.environmentId);
+        : resolveRustShellMachineId(input.environmentId) ?? singleProjectFilter?.machineId ?? null;
     const [needsYouPage, runningPage] = await Promise.all([
       queryPagedCardsFromRust(
         store.query,

@@ -714,3 +714,63 @@ fn index_only_upsert_preserves_existing_payload_and_card_seq() {
         .expect("no-op index-only repeat");
     assert_eq!(wal_bytes(&db), wal_before);
 }
+
+#[test]
+fn search_promotes_older_exact_title_match_ahead_of_hundreds_of_newer_substring_hits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cache.sqlite");
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+
+    let mut cards: Vec<ShellCardRecord> = Vec::with_capacity(81);
+    let mut older_exact = sample_card(0, 0);
+    older_exact.thread_id = "thr-exact-old".into();
+    older_exact.title = "Deploy hotfix".into();
+    older_exact.updated_at_ms = 1_600_000_000_000;
+    older_exact.archived = false;
+    cards.push(older_exact);
+
+    for i in 1..=80usize {
+        let mut newer = sample_card(0, i);
+        newer.thread_id = format!("thr-sub-{i:03}");
+        newer.title = format!("Deploy hotfix followup #{i}");
+        newer.updated_at_ms = 1_700_000_000_000 + (i as i64) * 1_000;
+        newer.archived = false;
+        cards.push(newer);
+    }
+
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards { cards },
+        )
+        .expect("seed search cards");
+
+    let filter = CardQueryFilter {
+        archived: Some(false),
+        search_query: Some("deploy hotfix".into()),
+        ..CardQueryFilter::default()
+    };
+    let page1 = cache
+        .query_cards(1, ReadClass::Required, &filter, None, 60)
+        .expect("page1")
+        .value;
+    assert_eq!(page1.cards.len(), 60);
+    assert!(page1.has_more);
+    assert_eq!(page1.cards[0].thread_id, "thr-exact-old");
+
+    let page2 = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &filter,
+            page1.next_cursor.as_ref(),
+            60,
+        )
+        .expect("page2")
+        .value;
+    assert_eq!(page2.cards.len(), 21);
+    assert!(!page2.has_more);
+    // Exact match promoted on page 1 must never duplicate on page 2.
+    assert!(page2.cards.iter().all(|c| c.thread_id != "thr-exact-old"));
+}

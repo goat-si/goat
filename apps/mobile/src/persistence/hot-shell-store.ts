@@ -4,6 +4,7 @@ import {
   HOT_SHELL_AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES,
   HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES,
   HOT_SHELL_KV_MAX_BYTES,
+  createMemoryKvBackend,
   createSqliteSyncKvBackend,
 } from "./hotShellSqliteBackend";
 
@@ -11,6 +12,7 @@ export {
   HOT_SHELL_AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES,
   HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES,
   HOT_SHELL_KV_MAX_BYTES,
+  createMemoryKvBackend,
   createSqliteSyncKvBackend,
 };
 export { planHotShellEviction, type HotShellEvictionCandidate } from "./hot-shell-eviction";
@@ -158,22 +160,6 @@ const CARD_PRIORITY: Readonly<Record<HotShellCardSummary["status"], number>> = {
 /** The whole UTF-8 length (one argument: a second one never caps it). */
 export function utf8ByteLength(value: string): number {
   return sharedUtf8ByteLength(value);
-}
-
-export function createMemoryKvBackend(): HotShellKvStore {
-  const entries = new Map<string, string>();
-  return {
-    getStringSync: (key) => entries.get(key) ?? null,
-    setStringSync: (key, value) => {
-      entries.set(key, value);
-    },
-    deleteKeySync: (key) => {
-      entries.delete(key);
-    },
-    clearAllSync: () => {
-      entries.clear();
-    },
-  };
 }
 
 let legacyExpoDbHandle: SyncSqliteDatabaseLike | null = null;
@@ -754,27 +740,17 @@ function cancelPendingComposerDraftTimer(): void {
   pendingComposerDraftTimer = null;
 }
 
-/** Folds every waiting draft update (and this one, when given) into the next snapshot. */
-function takeUpdatedHotShellDraftSnapshot(draftKey?: string, text?: string): HotShellSnapshot {
-  if (draftKey !== undefined && text !== undefined) pendingComposerDraftWrites.set(draftKey, text);
-  cancelPendingComposerDraftTimer();
-  const updates = [...pendingComposerDraftWrites];
-  pendingComposerDraftWrites.clear();
+function buildUpdatedHotShellDraftSnapshot(
+  updates: ReadonlyArray<readonly [string, string]>,
+): HotShellSnapshot {
   const existing = readHotShellSnapshotSync();
   const nextDrafts: Record<string, string> = { ...existing?.composerDrafts };
   for (const [key, value] of updates) {
-    if (value.length === 0) {
-      delete nextDrafts[key];
-    } else {
-      nextDrafts[key] = value;
-    }
+    if (value.length === 0) delete nextDrafts[key];
+    else nextDrafts[key] = value;
   }
   return existing
-    ? {
-        ...existing,
-        savedAt: Date.now(),
-        composerDrafts: nextDrafts,
-      }
+    ? { ...existing, savedAt: Date.now(), composerDrafts: nextDrafts }
     : {
         schemaVersion: HOT_SHELL_SCHEMA_VERSION,
         savedAt: Date.now(),
@@ -790,25 +766,22 @@ function takeUpdatedHotShellDraftSnapshot(draftKey?: string, text?: string): Hot
       };
 }
 
-/**
- * Synchronously updates a single composer draft entry inside the L1 hot-shell snapshot so
- * text typed during thread hydration is immediately reflected on Frame 0.
- */
-export function updateHotShellComposerDraftSync(
-  draftKey: string,
-  text: string,
-): HotShellWriteResult {
+/** Folds every waiting draft update (and this one, when given) into the next snapshot. */
+function takeUpdatedHotShellDraftSnapshot(draftKey?: string, text?: string): HotShellSnapshot {
+  if (draftKey !== undefined && text !== undefined) pendingComposerDraftWrites.set(draftKey, text);
+  cancelPendingComposerDraftTimer();
+  const updates = [...pendingComposerDraftWrites];
+  pendingComposerDraftWrites.clear();
+  return buildUpdatedHotShellDraftSnapshot(updates);
+}
+
+/** Synchronously updates a single composer draft entry inside the L1 hot-shell snapshot. */
+export function updateHotShellComposerDraftSync(draftKey: string, text: string): HotShellWriteResult {
   return writeHotShellSnapshotSync(takeUpdatedHotShellDraftSnapshot(draftKey, text));
 }
 
-/**
- * Updates a single composer draft entry in memory immediately and writes to SQLite asynchronously
- * so typing during thread hydration never invokes synchronous `database.runSync` per keystroke.
- */
-export function updateHotShellComposerDraftAsync(
-  draftKey: string,
-  text: string,
-): Promise<HotShellWriteResult> {
+/** Updates a single composer draft entry in memory immediately and writes asynchronously. */
+export function updateHotShellComposerDraftAsync(draftKey: string, text: string): Promise<HotShellWriteResult> {
   return writeHotShellSnapshotAsync(takeUpdatedHotShellDraftSnapshot(draftKey, text));
 }
 
@@ -945,7 +918,47 @@ export function beginRustHotShellMigrationOverlay(): HotShellMigrationOverlay {
   return overlay;
 }
 
-/** Atomically drains and resets the accumulated overlay entries for durable commit before sentinel write. */
+export interface HotShellMigrationOverlaySnapshot {
+  readonly clearedAll: boolean;
+  readonly entries: ReadonlyArray<readonly [string, string | null]>;
+  readonly rawWrites: ReadonlyArray<readonly [string, string | null]>;
+  readonly draftSnapshot: ReadonlyArray<readonly [string, string]>;
+}
+
+/** Non-destructively peeks overlay writes + pending scheduled drafts before sentinel commit. */
+export function peekRustHotShellMigrationOverlay(
+  overlay: HotShellMigrationOverlay,
+): HotShellMigrationOverlaySnapshot {
+  const rawWrites = [...overlay.writes.entries()];
+  const merged = new Map<string, string | null>(rawWrites);
+  const draftSnapshot = [...pendingComposerDraftWrites.entries()];
+  if (draftSnapshot.length > 0) {
+    merged.set(
+      HOT_SHELL_SNAPSHOT_KEY,
+      compactHotShellSnapshot(buildUpdatedHotShellDraftSnapshot(draftSnapshot)).encoded,
+    );
+  }
+  return { clearedAll: overlay.clearedAll, entries: [...merged.entries()], rawWrites, draftSnapshot };
+}
+
+/** Consumes only overlay/draft entries that actually committed with the sentinel (keeps newer late writes). */
+export function commitRustHotShellMigrationOverlay(
+  overlay: HotShellMigrationOverlay,
+  committed: HotShellMigrationOverlaySnapshot,
+): void {
+  if (committed.clearedAll) overlay.clearedAll = false;
+  for (const [key, value] of committed.rawWrites) {
+    if (overlay.writes.get(key) === value) overlay.writes.delete(key);
+  }
+  for (const [draftKey, draftText] of committed.draftSnapshot) {
+    if (pendingComposerDraftWrites.get(draftKey) === draftText) {
+      pendingComposerDraftWrites.delete(draftKey);
+    }
+  }
+  if (pendingComposerDraftWrites.size === 0) cancelPendingComposerDraftTimer();
+}
+
+/** Atomically drains and resets the accumulated overlay entries (used at final backend swap). */
 export function drainRustHotShellMigrationOverlay(overlay: HotShellMigrationOverlay): {
   readonly clearedAll: boolean;
   readonly entries: ReadonlyArray<readonly [string, string | null]>;
