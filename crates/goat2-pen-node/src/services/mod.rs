@@ -32,7 +32,7 @@ pub use deliver::{ANSWER_CAP, DeliveryError};
 pub use dial::{MAX_DIAL_FRAME, MAX_EARLY, exact_member, same_relay};
 pub use holder::{HOLDER_DRAIN_CAP, HOLDER_QUEUE_CAP};
 pub use lane::{
-    DirectCandidates, MAX_DELIVERIES, MAX_DELIVERIES_CAP, SERVICE_DIAL_DIRECT_FEATURE,
+    DirectCandidates, MAX_DELIVERIES, MAX_DELIVERIES_CAP, RelayPlanFn, SERVICE_DIAL_DIRECT_FEATURE,
     SERVICE_DIAL_FEATURE, SERVICE_DIAL_PRIMARY_FEATURE, ServiceLimits, Services, ServicesConfig,
     ServicesLane, clamp_max_deliveries,
 };

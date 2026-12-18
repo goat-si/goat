@@ -379,8 +379,7 @@ impl Node {
     /// Waits for the daemon to end by itself (a leave, a stop), returning its exit code.
     pub fn wait_exit(&mut self) -> Option<i32> {
         let mut d = self.daemon.take().expect("a daemon");
-        let code = d.wait(WAIT).expect("the daemon ended in time");
-        code
+        d.wait(WAIT).expect("the daemon ended in time")
     }
 
     /// `down` with this node's CLI, then the daemon's end.
@@ -567,6 +566,10 @@ pub struct ServiceProgram {
     pub key: [u8; 32],
     pub name: String,
     pub identities: Arc<Mutex<Vec<String>>>,
+    /// Connections the node opened to the program.
+    pub accepts: Arc<std::sync::atomic::AtomicUsize>,
+    /// Streams that reached their end (the member's FIN) after line 3.
+    pub ends: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ServiceProgram {
@@ -574,6 +577,10 @@ impl ServiceProgram {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let identities = Arc::new(Mutex::new(Vec::new()));
+        let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&accepts);
+        let ends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ended = Arc::clone(&ends);
         let (ids, label) = (
             Arc::clone(&identities),
             format!("{}-svc/1 {name}", ChannelTag::Release.proto()),
@@ -581,8 +588,13 @@ impl ServiceProgram {
         std::thread::spawn(move || {
             for c in l.incoming() {
                 let Ok(c) = c else { return };
-                let (ids, label) = (Arc::clone(&ids), label.clone());
-                std::thread::spawn(move || serve_program(c, &key, &label, &ids));
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (ids, label, ended) = (Arc::clone(&ids), label.clone(), Arc::clone(&ended));
+                std::thread::spawn(move || {
+                    if serve_program(c, &key, &label, &ids) {
+                        ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
             }
         });
         ServiceProgram {
@@ -590,6 +602,8 @@ impl ServiceProgram {
             key,
             name: name.to_owned(),
             identities,
+            accepts,
+            ends,
         }
     }
 
@@ -614,43 +628,47 @@ pub fn b64url(b: &[u8]) -> String {
     out
 }
 
-fn serve_program(c: TcpStream, key: &[u8; 32], label: &str, ids: &Mutex<Vec<String>>) {
+/// One delivery; true when the stream reached the member's FIN.
+fn serve_program(c: TcpStream, key: &[u8; 32], label: &str, ids: &Mutex<Vec<String>>) -> bool {
     c.set_read_timeout(Some(WAIT)).unwrap();
     let mut r = BufReader::new(c.try_clone().unwrap());
     let mut w = c;
     let mut l1 = String::new();
     if r.read_line(&mut l1).is_err() {
-        return;
+        return false;
     }
     let Some(nd) = l1
         .strip_prefix("PENSVC/1 ")
         .and_then(|s| goat2_pen_proto::tokens::service::decode_key32(s.trim_end()))
     else {
-        return;
+        return false;
     };
+    if l1 != service_challenge_line(&nd) {
+        return false;
+    }
     let ng = [7u8; 32];
     let a = service_mac(key, label, &[&nd, &ng]);
     let answer = format!("{} {}\n", b64url(&ng), b64url(&a));
     assert!(parse_answer(answer.as_bytes()).is_some());
-    let _ = service_challenge_line(&nd);
     if w.write_all(answer.as_bytes()).is_err() {
-        return;
+        return false;
     }
     let mut l3 = String::new();
     if r.read_line(&mut l3).is_err() || l3.is_empty() {
-        return;
+        return false;
     }
     ids.lock().unwrap().push(l3.trim_end().to_owned());
     let mut buf = [0u8; 4096];
     loop {
         match r.read(&mut buf) {
-            Ok(0) | Err(_) => {
+            Ok(0) => {
                 let _ = w.shutdown(std::net::Shutdown::Write);
-                return;
+                return true;
             }
+            Err(_) => return false,
             Ok(n) => {
                 if w.write_all(&buf[..n]).is_err() {
-                    return;
+                    return false;
                 }
             }
         }
@@ -919,4 +937,43 @@ pub fn lan_ip() -> Option<std::net::IpAddr> {
     s.connect("192.0.2.1:9").ok()?;
     let ip = s.local_addr().ok()?.ip();
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+/// A session from a stranger (a fresh identity no mesh lists) to `node_id` over `relay`, opened by the node crate's
+/// own initiator and path race (`goat2_pen_node::wiring::cli_opener`, the CLI's `pipe` dial): Ok when the node
+/// admitted it, else the close code and error (Go's `OpenTCP` / `openMember` with `ident.Generate`).
+pub fn stranger_session(
+    relay: &str,
+    node_id: &str,
+    noise_pub: &str,
+    target: goat2_pen_node::services::Target,
+) -> Result<(), (u16, String)> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let id = Arc::new(goat2_pen_proto::identity::PenIdentity::generate().unwrap());
+        let opener = goat2_pen_node::wiring::cli_opener(
+            ChannelTag::Release,
+            id,
+            goat2_pen_proto::noise::PqMode::Prefer,
+        );
+        let request = goat2_pen_node::services::OpenRequest {
+            node_id: node_id.to_owned(),
+            noise_pub: noise_pub.to_owned(),
+            target,
+            direct: Vec::new(),
+            relays: vec![relay.to_owned()],
+            fallback: Vec::new(),
+        };
+        match tokio::time::timeout(WAIT, opener.open(request)).await {
+            Ok(Ok(o)) => {
+                o.link.close(1000).await;
+                Ok(())
+            }
+            Ok(Err(f)) => Err((f.code, f.error)),
+            Err(_) => Err((0, "no answer in time".into())),
+        }
+    })
 }

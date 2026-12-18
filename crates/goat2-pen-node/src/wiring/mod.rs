@@ -142,6 +142,16 @@ impl NodeLanes {
         let cell: Arc<OnceLock<Weak<Shared>>> = Arc::new(OnceLock::new());
         let mut scfg = opts.services;
         scfg.opener = Some(Arc::new(dial::DaemonOpener(Arc::clone(&cell))));
+        let plan_links = Arc::downgrade(links.links());
+        scfg.relay_plan = Some(Arc::new(move |core: &Core| {
+            plan_links.upgrade().map_or_else(
+                || (core.config().relay_list(), Vec::new()),
+                |l| {
+                    let p = l.relay_plan(core);
+                    (p.mesh(), p.fallback)
+                },
+            )
+        }));
         let services = ServicesLane::new(scfg);
         let shared = Arc::new(Shared {
             sessions: sx,

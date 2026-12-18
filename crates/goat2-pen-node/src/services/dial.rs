@@ -252,6 +252,14 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
             return;
         }
     };
+    let (relays, fallback) = match mode {
+        Mode::Any => match &svc.relay_plan {
+            Some(plan) => plan(&core),
+            None => (core.config().relay_list(), Vec::new()),
+        },
+        Mode::Direct => (Vec::new(), Vec::new()),
+        Mode::Primary => (vec![primary], Vec::new()),
+    };
     let request = OpenRequest {
         node_id: m.node_id.clone(),
         noise_pub: m.noise_pub.clone(),
@@ -261,12 +269,8 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
         } else {
             direct_urls(&m, loopback)
         },
-        relays: match mode {
-            Mode::Any => core.config().relay_list(),
-            Mode::Direct => Vec::new(),
-            Mode::Primary => vec![primary],
-        },
-        fallback: Vec::new(),
+        relays,
+        fallback,
     };
     let mut early = Vec::new();
     let mut stop = core.stop_signal();

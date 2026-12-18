@@ -363,7 +363,8 @@ jobs:
           cargo test --locked --no-fail-fast --lib "${args[@]}"
 
   # Native Windows tests for the Rust Pen host port (coordinator item C-2 in
-  # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): every test target of the goat2-pen-* crates,
+  # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): every test target of the goat2-pen-* crates
+  # (goat2-pen-node's lib tests run here; its daemon integration tests and the G2 mixed-mesh tests are #[cfg(unix)]),
   # plus the host-switch unit tests in goat2-mesh (pen::impl_select, pen::control, pen::snapshot) and goat2-host-mesh
   # (pen_dial, pen_node). Lock interop with Go, the user DACL, AF_UNIX control framing and the Go-oracle builds have to
   # run on Windows itself; Fast Windows Rust check and Windows cross-lint only compile. The Go-backed tests build
@@ -388,6 +389,7 @@ jobs:
         goat2-pen-store
         goat2-pen-net
         goat2-pen-discovery
+        goat2-pen-node
         goat2-pen-cli
     steps:
       # Defender scanning every build file roughly doubles a cold Windows build (as in windows-tests).

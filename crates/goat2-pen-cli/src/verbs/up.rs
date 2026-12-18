@@ -8,6 +8,10 @@
 //! it; an explicit `GOAT2_PEN_PQ` wins over it), and the daemon until `stop`, `impl.yield`, SIGINT or SIGTERM. A
 //! start refused for the left marker or config.json exits 0 under a service manager (`--service`), as Go.
 //!
+//! The daemon runs every node lane built so far (P2-B membership, P2-C relay links, P2-D sessions, P2-E services,
+//! P2-F discovery), connected by `goat2_pen_node::wiring::NodeLanes`; relay recovery follows
+//! `GOAT2_PEN_RELAY_RECOVERY` and the signed direct addresses `GOAT2_PEN_DIRECT_ADDRS`, as Go's `daemonOptions`.
+//!
 //! Owner: lane P2-A (runtime + control). Ports: `pen/internal/cli/up.go`, `startconfig.go`, `proc_unix.go`,
 //! `proc_windows.go` (the ready descriptor).
 
