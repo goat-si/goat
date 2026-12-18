@@ -1,13 +1,82 @@
-import type { ModelSelection, ProviderDriverKind } from "@goat2/contracts";
+import { persistenceEnabled, supportsPersistence } from "@goat2/client/persistence";
+import type { ModelSelection, ProviderDriverKind, ProviderOptionDescriptor } from "@goat2/contracts";
 import {
   buildTraitsTriggerDisplay,
   getPromptControlledTraits,
+  isReasoningSelect,
 } from "@goat2/client-runtime/model-traits";
+import { View } from "react-native";
 import { providerInstanceNameLabel, type ModelOption } from "../lib/modelOptions";
 import { resolveProviderOptionDescriptors } from "../lib/providerOptions";
+import { SymbolView } from "./ui/AppSymbol";
 import { AppText as Text } from "./ui/AppText";
 import { ComposerInlineControl } from "./ComposerToolbar";
 import { ProviderIcon, ProviderInstanceIcon } from "./ProviderIcon";
+
+// Speed shows as a bolt glyph, so its words leave the text summary.
+function isSpeedDescriptor(descriptor: ProviderOptionDescriptor): boolean {
+  return (
+    (descriptor.id === "fastMode" && descriptor.type === "boolean") ||
+    (descriptor.id === "serviceTier" &&
+      descriptor.type === "select" &&
+      descriptor.options.some(({ label }) => label === "Fast" || label === "Ultrafast"))
+  );
+}
+
+/**
+ * The composer's model trigger summary: the text labels, the Speed level drawn as one or two
+ * monochrome bolts, and Persistent drawn as ∞ in place of the effort word.
+ */
+export function composerModelSummary(input: {
+  readonly provider: ProviderDriverKind | undefined;
+  readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
+  readonly selection: ModelSelection | null;
+  readonly reportedSelection?: ModelSelection | null | undefined;
+  readonly prompt: string;
+}): { readonly label: string; readonly speedLabel: string | null; readonly persistent: boolean } {
+  const persistent = supportsPersistence(input.descriptors) && persistenceEnabled(input.selection);
+  const descriptors = input.descriptors.filter((descriptor) => descriptor.id !== "persistenceMode");
+  const provider = input.provider;
+  if (!provider) return { label: "", speedLabel: null, persistent };
+  const promptTraits = getPromptControlledTraits(descriptors, input.prompt);
+  const display = (shown: ReadonlyArray<ProviderOptionDescriptor>) =>
+    buildTraitsTriggerDisplay({
+      provider,
+      descriptors: shown,
+      primarySelectDescriptorId: promptTraits.primarySelectDescriptor?.id ?? null,
+      ultrathinkPromptControlled: promptTraits.ultrathinkPromptControlled,
+      modelSelection: input.selection,
+      reportedModelSelection: input.reportedSelection,
+    });
+  return {
+    label: display(
+      descriptors.filter(
+        (descriptor) => !isSpeedDescriptor(descriptor) && !(persistent && isReasoningSelect(descriptor)),
+      ),
+    ).label,
+    speedLabel: display(descriptors).speedLabel,
+    persistent,
+  };
+}
+
+function SummaryGlyphs(props: { readonly speedLabel: string | null; readonly persistent: boolean; readonly size: number }) {
+  if (!props.speedLabel && !props.persistent) return null;
+  return (
+    <View className="flex-row items-center" style={{ gap: 2 }}>
+      {props.speedLabel ? (
+        <View className="flex-row items-center" style={{ gap: -2 }}>
+          <SymbolView name="bolt.fill" size={props.size} tintColorClassName="accent-icon-muted" type="monochrome" />
+          {props.speedLabel === "Ultrafast" ? (
+            <SymbolView name="bolt.fill" size={props.size} tintColorClassName="accent-icon-muted" type="monochrome" />
+          ) : null}
+        </View>
+      ) : null}
+      {props.persistent ? (
+        <SymbolView name="infinity" size={props.size + 2} tintColorClassName="accent-icon-muted" type="monochrome" />
+      ) : null}
+    </View>
+  );
+}
 
 export function ComposerModelControl(props: {
   readonly modelOption: ModelOption | null;
@@ -21,21 +90,16 @@ export function ComposerModelControl(props: {
   readonly iconOnly?: boolean;
   readonly onPress: () => void;
 }) {
-  const descriptors = resolveProviderOptionDescriptors({
-    capabilities: props.modelOption?.capabilities,
-    selections: props.selection?.options,
-  }).filter((descriptor) => descriptor.id !== "persistenceMode");
-  const promptTraits = getPromptControlledTraits(descriptors, props.prompt);
-  const summary = props.provider
-    ? buildTraitsTriggerDisplay({
-        provider: props.provider,
-        descriptors,
-        primarySelectDescriptorId: promptTraits.primarySelectDescriptor?.id ?? null,
-        ultrathinkPromptControlled: promptTraits.ultrathinkPromptControlled,
-        modelSelection: props.selection,
-        reportedModelSelection: props.reportedSelection,
-      }).label
-    : "";
+  const summary = composerModelSummary({
+    provider: props.provider,
+    descriptors: resolveProviderOptionDescriptors({
+      capabilities: props.modelOption?.capabilities,
+      selections: props.selection?.options,
+    }),
+    selection: props.selection,
+    reportedSelection: props.reportedSelection,
+    prompt: props.prompt,
+  });
   const badge = props.modelOption?.providerBadge;
   const label = props.modelOption?.label ?? props.selection?.model ?? "Choose model";
   const providerNameLabel = badge
@@ -47,13 +111,22 @@ export function ComposerModelControl(props: {
       })
     : null;
   const shortLabel = props.modelOption?.shortName ?? label;
+  const textClassName =
+    props.size === "large" ? "text-sm text-foreground-muted" : "text-xs text-foreground-muted";
+  const glyphSize = props.size === "large" ? 13 : 11;
+  const hasGlyphs = summary.speedLabel !== null || summary.persistent;
+  const suffixText = providerNameLabel
+    ? shortLabel + (summary.label ? " · " + summary.label : "")
+    : summary.label;
   return (
     <ComposerInlineControl
       accessibilityLabel={[
         "Model and reasoning settings",
         label,
         badge?.showBadge ? badge.displayName : null,
-        summary,
+        summary.label,
+        summary.speedLabel,
+        summary.persistent ? "Persistent" : null,
       ]
         .filter(Boolean)
         .join(", ")}
@@ -84,29 +157,15 @@ export function ComposerModelControl(props: {
       iconOnly={props.iconOnly}
       suffixWidth={providerNameLabel ? 96 : undefined}
       suffix={
-        providerNameLabel ? (
-          <Text
-            className={
-              props.size === "large"
-                ? "text-sm text-foreground-muted"
-                : "text-xs text-foreground-muted"
-            }
-            numberOfLines={1}
-          >
-            {shortLabel}
-            {summary ? ` · ${summary}` : ""}
-          </Text>
-        ) : summary ? (
-          <Text
-            className={
-              props.size === "large"
-                ? "text-sm text-foreground-muted"
-                : "text-xs text-foreground-muted"
-            }
-            numberOfLines={1}
-          >
-            {summary}
-          </Text>
+        suffixText || hasGlyphs ? (
+          <View className="min-w-0 flex-row items-center gap-1">
+            <SummaryGlyphs speedLabel={summary.speedLabel} persistent={summary.persistent} size={glyphSize} />
+            {suffixText ? (
+              <Text className={"shrink " + textClassName} numberOfLines={1}>
+                {suffixText}
+              </Text>
+            ) : null}
+          </View>
         ) : undefined
       }
       maxWidth="100%"
@@ -114,3 +173,4 @@ export function ComposerModelControl(props: {
     />
   );
 }
+

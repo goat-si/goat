@@ -281,3 +281,52 @@ it("reserves persistence for the dedicated control and keeps explicit off during
   await act(async () => mounted.session().applyOptionChange("fastMode", true));
   expect(onUpdateOptionSelections).toHaveBeenCalledWith([{ id: "fastMode", value: true }, mode]);
 });
+
+it("applies a slider step, Ultracode and leaving Persistent as one selection update", async () => {
+  const onUpdateOptionSelections = vi.fn();
+  const toggle = vi.fn();
+  await using mounted = await mountSession({
+    selectedModel: { ...opus.selection, options: [{ id: "persistenceMode", value: true }] },
+    persistence: { enabled: true, disabled: false, toggle },
+    optionDescriptors: [
+      {
+        type: "select",
+        id: "effort",
+        label: "Effort",
+        options: [
+          { id: "high", label: "High", isDefault: true },
+          { id: "xhigh", label: "Extra High" },
+        ],
+      },
+      { type: "boolean", id: "ultracode", label: "Ultracode" },
+      { type: "boolean", id: "persistenceMode", label: "Persistence" },
+    ],
+    onUpdateOptionSelections,
+  });
+  await act(async () =>
+    mounted.session().applyOptionChanges(
+      [
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: true },
+      ],
+      { leavePersistence: true },
+    ),
+  );
+  expect(onUpdateOptionSelections).toHaveBeenCalledOnce();
+  expect(onUpdateOptionSelections).toHaveBeenCalledWith([
+    { id: "effort", value: "xhigh" },
+    { id: "ultracode", value: true },
+    { id: "persistenceMode", value: false },
+  ]);
+  expect(toggle).not.toHaveBeenCalled();
+  // One unknown choice drops the whole batch instead of applying half of it.
+  onUpdateOptionSelections.mockReset();
+  await act(async () =>
+    mounted.session().applyOptionChanges([
+      { id: "effort", value: "max" },
+      { id: "ultracode", value: true },
+    ]),
+  );
+  expect(onUpdateOptionSelections).not.toHaveBeenCalled();
+});
+

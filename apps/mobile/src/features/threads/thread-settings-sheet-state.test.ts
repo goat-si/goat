@@ -88,6 +88,7 @@ vi.mock("./use-thread-settings-sheet-presentation", async () => {
   };
 });
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null, ProviderInstanceIcon: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const View = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
