@@ -63,12 +63,13 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
   const t = useWebT();
   const ids = useId();
   const client = useClient();
-  const supported = useHostCapability(client, "botTurnEconomy");
   // Another machine's bot: this host's capabilities say nothing about that machine's host, so the
-  // card stays hidden until its own support can be read.
+  // card neither reads them nor shows until that machine's own support can be read.
   const remote = useRemoteBots() !== null;
+  const capabilityClient = remote ? null : client;
+  const supported = useHostCapability(capabilityClient, "botTurnEconomy");
   // The cache section needs an engine that serves the cache requests (B-13 Part B).
-  const cacheSupported = useHostCapability(client, "botCacheKeepwarm") === true;
+  const cacheSupported = useHostCapability(capabilityClient, "botCacheKeepwarm") === true;
   const entries = useProviderEntries();
   const fastCmd = useCardCommand(bot.botId + ":fast-routing");
   const cacheCmd = useCardCommand(bot.botId + ":cache-policy");

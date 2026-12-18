@@ -18,6 +18,17 @@ import { CardCommandsProvider } from "./ui.tsx";
 
 const remoteScope = vi.hoisted(() => ({ value: null as unknown }));
 vi.mock("./RemoteBotsScope.tsx", () => ({ useRemoteBots: () => remoteScope.value }));
+const capabilityCalls = vi.hoisted(() => [] as Array<[unknown, string]>);
+vi.mock("../../host/hostCapabilityHook.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../host/hostCapabilityHook.ts")>();
+  return {
+    ...actual,
+    useHostCapability: (client: Parameters<typeof actual.useHostCapability>[0], field: Parameters<typeof actual.useHostCapability>[1]) => {
+      capabilityCalls.push([client ?? null, field]);
+      return actual.useHostCapability(client, field);
+    },
+  };
+});
 
 const SCOUT: BotProfile = {
   botId: "scout", name: "Scout", purpose: "Finds things",
@@ -35,7 +46,7 @@ const providerPort = (entries: ReadonlyArray<ServerProviderEntry>): HostProvider
 let cleanup: (() => void) | null = null;
 let restore: (() => void) | null = null;
 beforeEach(() => { restore = installTimelineDomShims(); });
-afterEach(() => { cleanup?.(); cleanup = null; restore?.(); restore = null; remoteScope.value = null; });
+afterEach(() => { cleanup?.(); cleanup = null; restore?.(); restore = null; remoteScope.value = null; capabilityCalls.length = 0; });
 
 async function flush() {
   await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -94,6 +105,9 @@ describe("Settings > Bots > Advanced > Fast replies and cache (B-13)", () => {
     const { host, transport } = await mount({ botTurnEconomy: true, botCacheKeepwarm: true });
     expect(card(host)).toBeNull();
     expect(updates(transport)).toEqual([]);
+    // The card never asks the home host's capabilities for another machine's bot.
+    expect(capabilityCalls.length).toBeGreaterThan(0);
+    expect(capabilityCalls.every(([client]) => client === null)).toBe(true);
   });
 
   it("shows fast replies without the cache section until an engine serves cache requests", async () => {
