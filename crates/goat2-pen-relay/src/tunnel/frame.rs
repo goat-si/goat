@@ -60,7 +60,11 @@ pub const fn sendable(code: u16) -> u16 {
 /// The code the uplink's CLOSE carries when a tunnel client ends a stream or its tunnel (`tunnel.go:123-125`,
 /// `relayserver.go:2119-2122`): the client's code when it is in 1000-4999, else 1000.
 pub const fn uplink_code(code: u16) -> u16 {
-    if code < 1000 || code > 4999 { 1000 } else { code }
+    if code < 1000 || code > 4999 {
+        1000
+    } else {
+        code
+    }
 }
 
 /// The CLOSE frame for a stream (`wire.CloseFrame(sid, code).Encode()`): toward the tunnel with its client SID, toward
