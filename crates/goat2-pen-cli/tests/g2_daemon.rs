@@ -273,3 +273,65 @@ fn revoke_that_leaves_the_node_alone_closes_live_sessions_4401_first() {
         }
     }
 }
+
+/// Review finding (round 1, P1): a token join whose inviter is offline retries 4404 after 300 ms, 1 s and 2 s
+/// (`push.go:189,289-296`); once its cancel fires (the daemon's admission gate cancels it on the fail-closed state and
+/// on the stop) it must end at once and dial nothing more, as Go's join ends on `ctx`. The dials are counted by a
+/// proxy in front of a live Go relay where the inviter never connected.
+#[test]
+fn a_cancelled_join_stops_dialing_during_its_retries() {
+    use goat2_pen_proto::tokens::invite::InviteToken;
+    let relay = Relay::start();
+    let proxy = CountingProxy::start(relay.port);
+    let inviter = goat2_pen_proto::identity::PenIdentity::generate().unwrap();
+    let tok = InviteToken {
+        sign_pub: *inviter.sign_pub(),
+        noise_pub: *inviter.noise_pub(),
+        secret: [3u8; 32].into(),
+        relays: vec![format!("http://127.0.0.1:{}", proxy.port)],
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let cancel = goat2_pen_net::clock::Cancel::new();
+    let join = {
+        let cancel = cancel.clone();
+        rt.spawn(async move {
+            let me =
+                std::sync::Arc::new(goat2_pen_proto::identity::PenIdentity::generate().unwrap());
+            goat2_pen_node::wiring::open_join(
+                goat2_pen_proto::wire::ChannelTag::Release,
+                &goat2_pen_net::socket::NetEnv::system(),
+                me,
+                goat2_pen_proto::noise::PqMode::Prefer,
+                &tok,
+                "joiner",
+                &cancel,
+            )
+            .await
+            .map(|_| ())
+        })
+    };
+    // the first dial reached the relay (and was answered 4404: nobody is the inviter there)
+    let deadline = std::time::Instant::now() + WAIT;
+    while proxy.count() == 0 {
+        // discipline-allow: test-wall-clock bound of a poll for the first dial, after the relay proved it started
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the join never dialed"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    cancel.cancel();
+    let ended = rt
+        .block_on(async { tokio::time::timeout(std::time::Duration::from_millis(500), join).await })
+        .expect("the join ended at once on its cancel")
+        .unwrap();
+    assert_eq!(ended.unwrap_err().to_string(), "context canceled");
+    let after = proxy.count();
+    // the join returned: nothing of it dials any more; one dial is the first, a second may have been under way
+    assert!(after <= 2, "{after} dials");
+}

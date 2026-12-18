@@ -151,8 +151,10 @@ impl Relay {
                     .open(self.dir.path().join("relay.log"))
                     .unwrap(),
             );
-        let mut child = cmd.spawn().expect("spawn goat2-pen relay serve");
-        let lines = line_reader(child.stdout.take().unwrap());
+        // owned (and killed on drop) before anything below can panic
+        self.child = Some(cmd.spawn().expect("spawn goat2-pen relay serve"));
+        let stdout = self.child.as_mut().unwrap().stdout.take().unwrap();
+        let lines = line_reader(stdout);
         let line = lines
             .recv_timeout(WAIT)
             .expect("the relay reported its address in time");
@@ -163,7 +165,6 @@ impl Relay {
             .to_owned();
         self.port = addr.rsplit(':').next().unwrap().parse().unwrap();
         self.url = format!("http://{addr}");
-        self.child = Some(child);
     }
 
     /// Kills the relay (its port stays this relay's for [`Self::restart`]).
@@ -204,23 +205,31 @@ impl Drop for Relay {
 }
 
 /// A running daemon child.
+/// A daemon child this harness owns and reaps itself (never by its raw pid, so a pid the system reused is never hit).
 struct Daemon {
-    pid: i32,
-    exit: mpsc::Receiver<Option<i32>>,
+    child: Child,
     code: Option<Option<i32>>,
 }
 
 impl Daemon {
+    /// Its exit code once it ended within `within` (polled; reaped here).
     fn wait(&mut self, within: Duration) -> Option<Option<i32>> {
-        if self.code.is_none() {
-            self.code = self.exit.recv_timeout(within).ok();
+        let deadline = Instant::now() + within;
+        while self.code.is_none() {
+            match self.child.try_wait() {
+                Ok(Some(st)) => self.code = Some(st.code()),
+                Ok(None) if Instant::now() < deadline => {
+                    // discipline-allow: test-fixed-sleep bounded poll of the child's end, never a sleep then read
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Ok(None) | Err(_) => break,
+            }
         }
         self.code
     }
     fn kill(&mut self) {
         if self.code.is_none() {
-            // SAFETY: a signal to this test's own child, not yet reported reaped by its reaper thread.
-            unsafe { libc::kill(self.pid, libc::SIGKILL) };
+            let _ = self.child.kill();
             self.wait(WAIT);
         }
     }
@@ -309,7 +318,7 @@ impl Node {
 
     /// A CLI run of this node's implementation.
     pub fn cli(&self, args: &[&str]) -> Output {
-        self.cmd(self.imp).args(args).output().unwrap()
+        output_within(self.cmd(self.imp).args(args), WAIT)
     }
 
     /// Starts `up --foreground` and waits for its ready line; Err(stderr) when it ended before.
@@ -340,7 +349,7 @@ impl Node {
                 Ok(())
             });
         }
-        let mut child: Child = cmd.spawn().unwrap();
+        let child: Child = cmd.spawn().unwrap();
         // SAFETY: the parent's copies: w closed so EOF comes when the child is gone; r owned by the File.
         unsafe { libc::close(w) };
         let ready = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(r) };
@@ -350,16 +359,7 @@ impl Node {
             let _ = BufReader::new(ready).read_line(&mut s);
             let _ = tx.send(s);
         });
-        let pid = i32::try_from(child.id()).unwrap();
-        let (etx, exit) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = etx.send(child.wait().ok().and_then(|s| s.code()));
-        });
-        let mut d = Daemon {
-            pid,
-            exit,
-            code: None,
-        };
+        let mut d = Daemon { child, code: None };
         let got = rx.recv_timeout(WAIT).unwrap_or_default();
         if got == "ready\n" {
             self.daemon = Some(d);
@@ -505,6 +505,42 @@ impl Node {
     /// Joins with `token` through the running daemon.
     pub fn join(&self, token: &str) -> Output {
         self.cli(&["join", "--no-service", token])
+    }
+}
+
+/// Runs `cmd` to its end within `within`; a CLI that hangs is killed and fails the test.
+pub fn output_within(cmd: &mut Command, within: Duration) -> Output {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let read_all = |mut r: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut r, &mut b);
+            b
+        })
+    };
+    let out = read_all(Box::new(child.stdout.take().unwrap()));
+    let err = read_all(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + within;
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{cmd:?} did not end within {within:?}");
+        }
+        // discipline-allow: test-fixed-sleep bounded poll of a child's end, never a sleep then read
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    Output {
+        status,
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
     }
 }
 

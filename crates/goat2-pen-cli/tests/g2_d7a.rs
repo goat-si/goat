@@ -206,8 +206,25 @@ fn g2_d7a_a_batch_with_a_binding_and_a_revocation_fails_the_rust_node_closed_dur
     // a comes back and pushes: the batch [revoke c, account binding] reaches b
     a.up(&[]);
     let pushed = a.op(&json!({"op": "push"}));
-    eprintln!("a's push: {pushed}");
     let s = b.wait_status("b failed closed", |s| s.get("failClosed").is_some());
+    // the Go member's push to b was not taken. a pushes twice (its own push when its uplink comes up, then this op),
+    // so this one meets either the commit that refuses the batch (the session is cut 4404 by the fail-closed state,
+    // P2-D decision 2, or ends 4507 "not kept") or a node already failed closed (4404); never "taken". Go reports a
+    // direct path's close code with its directClose text.
+    let results = pushed["results"].as_array().cloned().unwrap_or_default();
+    let to_b: Vec<&Value> = results
+        .iter()
+        .filter(|r| r["nodeId"] == idb.as_str())
+        .collect();
+    assert_eq!(to_b.len(), 1, "{pushed}");
+    assert!(
+        [
+            "error: direct path: closed 4404",
+            "error: direct path: closed 4507"
+        ]
+        .contains(&to_b[0]["result"].as_str().unwrap_or_default()),
+        "{pushed}"
+    );
     let reason = s["failClosed"].as_str().unwrap().to_owned();
     assert!(
         reason.contains("account") || reason.contains("mesh"),
@@ -229,8 +246,9 @@ fn g2_d7a_a_batch_with_a_binding_and_a_revocation_fails_the_rust_node_closed_dur
         "{}",
         text(&out)
     );
-    // no relay admission: every uplink is halted
-    assert!(uplinks(&s).iter().all(|u| u == "fail-closed"), "{s:#}");
+    // no relay admission: the configured relay is listed, halted
+    assert_eq!(uplinks(&s), ["fail-closed"], "{s:#}");
+    assert_eq!(s["relays"][0]["url"], relay.url.as_str(), "{s:#}");
     // no mutation and no dial: every op but status, stop and impl.yield is refused with the reason
     for req in [
         json!({"op": "name", "name": "renamed"}),
@@ -265,4 +283,51 @@ fn g2_d7a_a_batch_with_a_binding_and_a_revocation_fails_the_rust_node_closed_dur
     );
     // stop still works (the operator's way back to Go)
     b.down();
+}
+
+/// Review finding (round 1, P1), through the daemon: a join whose inviter is offline is in its 4404 retries (300 ms,
+/// 1 s, 2 s) when the node fails closed (`signout.pending`, checked every second): the admission gate cancels the join,
+/// which answers at once without the inviter's 4404 text, and no dial follows the fail-closed state.
+#[test]
+fn g2_d7a_failing_closed_cancels_a_join_under_way() {
+    use goat2_pen_proto::tokens::invite::InviteToken;
+    let relay = Relay::start();
+    let proxy = CountingProxy::start(relay.port);
+    let mut b = Node::new(Impl::Rust, "nodeb");
+    b.up(&["--relay", &relay.url]);
+    let inviter = goat2_pen_proto::identity::PenIdentity::generate().unwrap();
+    let tok = InviteToken {
+        sign_pub: *inviter.sign_pub(),
+        noise_pub: *inviter.noise_pub(),
+        secret: [4u8; 32].into(),
+        relays: vec![format!("http://127.0.0.1:{}", proxy.port)],
+    }
+    .encode(goat2_pen_proto::wire::ChannelTag::Release);
+    std::thread::scope(|s| {
+        let joining =
+            s.spawn(|| b.op(&json!({"op": "join", "token": tok.as_str(), "name": "nodeb"})));
+        let deadline = std::time::Instant::now() + WAIT;
+        while proxy.count() == 0 {
+            // discipline-allow: test-wall-clock bound of a poll for the join's first dial, after the daemon was ready
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the join never dialed"
+            );
+            // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::write(b.pen().join("signout.pending"), b"").unwrap();
+        let answer = joining.join().unwrap();
+        let dials = proxy.count();
+        let err = answer["error"].as_str().unwrap_or_default().to_owned();
+        assert!(!err.is_empty(), "the join failed: {answer}");
+        assert!(
+            !err.contains("4404"),
+            "the join ran its retries to the end: {err}"
+        );
+        let s = b.op(&json!({"op": "status"}));
+        assert!(s.get("failClosed").is_some(), "{s}");
+        // nothing of the join is left to dial: the count stays where the answer found it
+        assert_eq!(proxy.count(), dials);
+    });
 }

@@ -163,7 +163,7 @@ impl NodeLanes {
         });
         let _ = cell.set(Arc::downgrade(&shared));
         let mut mopts = opts.membership;
-        mopts.dialer = Some(Arc::new(dial::Dialer(Arc::clone(&shared))));
+        mopts.dialer = Some(Arc::new(dial::Dialer(Arc::downgrade(&shared))));
         mopts.relays = Some(Arc::new(dial::Relays(Arc::clone(&shared.links))));
         let membership = MembershipLane::new(mopts);
         NodeLanes {
@@ -212,12 +212,14 @@ struct Connect<'a> {
     membership: &'a MembershipLane,
 }
 
-/// The node's own addrs record counter (`addrsN` of this node in the view).
-fn own_addrs_n(core: &Core) -> u64 {
-    core.view()
+/// The mesh and this node's own addrs record counter in it (`addrsN` of this node in the view).
+fn own_addrs(core: &Core) -> (String, u64) {
+    let v = core.view();
+    let n = v
         .members
         .get(&core.keys().sign_pub)
-        .map_or(0, |m| m.addrs_n)
+        .map_or(0, |m| m.addrs_n);
+    (v.mesh_id.clone(), n)
 }
 
 impl Lane for Connect<'_> {
@@ -272,10 +274,12 @@ impl Lane for Connect<'_> {
                 })
             }),
         )?;
+        // Subscribed here, before any lane task runs, so no record discovery signs at its start is missed.
         let ups = self.shared.links.ups();
-        let addrs_n = own_addrs_n(&core);
+        let events = core.bus().subscribe();
+        let addrs = own_addrs(&core);
         at.task(Box::new(move |core, stop| {
-            Box::pin(push_loop(m, core, stop, ups, addrs_n))
+            Box::pin(push_loop(m, core, stop, ups, events, addrs))
         }));
         Ok(())
     }
@@ -288,9 +292,9 @@ async fn push_loop(
     core: Arc<Core>,
     mut stop: StopSignal,
     mut ups: tokio::sync::watch::Receiver<u64>,
-    mut addrs_n: u64,
+    mut events: tokio::sync::broadcast::Receiver<Event>,
+    (mut mesh, mut addrs_n): (String, u64),
 ) {
-    let mut events = core.bus().subscribe();
     let mut pushes = JoinSet::new();
     let push = |pushes: &mut JoinSet<()>| {
         let m = Arc::clone(&m);
@@ -308,7 +312,12 @@ async fn push_loop(
             }
             e = events.recv() => match e {
                 Ok(Event::ViewChanged { .. }) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let n = own_addrs_n(&core);
+                    let (now, n) = own_addrs(&core);
+                    if now != mesh {
+                        // a join or adopt: the counter starts over in the new mesh
+                        mesh = now;
+                        addrs_n = 0;
+                    }
                     if n > addrs_n {
                         addrs_n = n;
                         push(&mut pushes);

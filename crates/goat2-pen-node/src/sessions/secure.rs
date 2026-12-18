@@ -75,6 +75,9 @@ pub struct Cut {
     cancel: Cancel,
     conn: BoxConn,
     rt: Option<Handle>,
+    /// The link's one close: every closer of the session awaits the same write, so a close that lost the race still
+    /// returns only once the frame is out (`crate::runtime::closes`).
+    closed: Arc<tokio::sync::OnceCell<()>>,
 }
 
 impl std::fmt::Debug for Cut {
@@ -93,6 +96,7 @@ impl Cut {
             cancel: Cancel::new(),
             conn,
             rt: Handle::try_current().ok(),
+            closed: Arc::new(tokio::sync::OnceCell::new()),
         })
     }
 
@@ -117,12 +121,26 @@ impl Cut {
         if self.cut_local(code)
             && let Some(rt) = &self.rt
         {
-            let conn = self.conn.clone();
+            let close = self.close_future(code);
             rt.spawn(async move {
-                conn.close(code).await;
+                close.await;
                 drop(guard);
             });
         }
+    }
+
+    /// The link's close with `code` (the first closer's code is the one sent), shared by every closer.
+    fn close_future(&self, code: u16) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let (conn, once) = (self.conn.clone(), Arc::clone(&self.closed));
+        async move {
+            once.get_or_init(|| async move { conn.close(code).await })
+                .await;
+        }
+    }
+
+    /// Closes the link (once); returns when the close is done, whoever started it.
+    pub(crate) async fn close_conn(&self, code: u16) {
+        self.close_future(code).await;
     }
 
     /// The code it was cut with.
@@ -336,7 +354,7 @@ impl Link for Secure {
                     } else {
                         self.cut.code().unwrap_or(close_code::CRYPTO)
                     };
-                    self.conn.close(code).await;
+                    self.cut.close_conn(code).await;
                     Err(LinkError::closed(code))
                 }
             }
@@ -351,7 +369,7 @@ impl Link for Secure {
             } else {
                 self.cut.code().unwrap_or(code)
             };
-            self.conn.close(code).await;
+            self.cut.close_conn(code).await;
         })
     }
 }

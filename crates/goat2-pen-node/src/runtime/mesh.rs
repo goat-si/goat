@@ -213,11 +213,15 @@ impl Core {
         let line: Line = Arc::from(watch_line(&view, self.now_ms()));
         let old = Arc::clone(&st.last_view);
         let doomed = st.swap_view(Arc::clone(&view), records, &line);
+        // counted before the view is visible (still under the hub lock), so a reach check that sees it waits for
+        // the close frames of what it dooms (`super::closes`)
+        let closing = (!doomed.is_empty()).then(|| self.wire_closes().begin());
         st.publish_snapshot(|s| self.snapshot_line(s));
         Some(Published {
             old,
             view,
             doomed,
+            closing,
             generation: st.snap_gen,
         })
     }
@@ -229,11 +233,14 @@ impl Core {
             old,
             view,
             doomed,
+            closing,
             generation,
         } = p;
         for l in doomed {
             (l.close)(CloseWhy::NotMember);
         }
+        // each close holds its own count until its frame is written
+        drop(closing);
         self.bus().emit(Event::ViewChanged { generation });
         let revoked: Vec<String> = view
             .revoked
@@ -253,6 +260,7 @@ struct Published {
     old: Arc<View>,
     view: Arc<View>,
     doomed: Vec<Live>,
+    closing: Option<super::closes::WireCloseGuard>,
     generation: u64,
 }
 

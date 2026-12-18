@@ -85,6 +85,16 @@ fn service_dial_stream_and_early_bytes() {
         let ident: Value = serde_json::from_str(ids[0].rsplit_once(' ').unwrap().0).unwrap();
         assert_eq!(ident["caller"]["nodeId"], b.node_id());
         assert_eq!(ident["stream"], "goat2");
+        drop(ids);
+        // servicedial_test.go:195-202: both ends count the stream's 5 bytes each way under the relay that won
+        for (node, peer) in [(&b, a.node_id()), (&a, b.node_id())] {
+            node.wait_ls("the stream counted at both ends", |v| {
+                member(v, &peer).is_some_and(|m| {
+                    let t = &m["traffic24h"];
+                    t["in"] == 5 && t["out"] == 5 && t["relays"][0]["url"] == relay.url.as_str()
+                })
+            });
+        }
     }
 }
 #[test]

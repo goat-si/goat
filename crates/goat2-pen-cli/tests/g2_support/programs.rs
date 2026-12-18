@@ -14,26 +14,76 @@ use goat2_pen_proto::wire::ChannelTag;
 
 use super::{Impl, Node, WAIT, line_reader};
 
+/// Ends an accept loop when dropped: it marks the loop stopped and connects once to wake its accept.
+pub struct Stopper {
+    port: u16,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Stopper {
+    fn drop(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+/// Serves every connection `l` accepts with `each` on a thread of its own, until the returned [`Stopper`] drops.
+fn accept_loop(l: TcpListener, each: impl Fn(TcpStream) + Send + 'static) -> Stopper {
+    let port = l.local_addr().unwrap().port();
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&stopped);
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            if seen.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let Ok(c) = c else { return };
+            each(c);
+        }
+    });
+    Stopper { port, stopped }
+}
+
+/// Kills and reaps a child that has not been handed to its owner yet (a readiness check that panics leaves nothing).
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn get(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+    fn take(mut self) -> Child {
+        self.0.take().unwrap()
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
 /// A TCP echo on loopback (a member's `tcp` stream and `forward` reach it).
 pub struct TcpEcho {
     pub port: u16,
+    _stop: Stopper,
 }
 
 impl TcpEcho {
     pub fn start() -> TcpEcho {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for c in l.incoming() {
-                let Ok(mut c) = c else { return };
-                std::thread::spawn(move || {
-                    let mut w = c.try_clone().unwrap();
-                    let _ = std::io::copy(&mut c, &mut w);
-                    let _ = w.shutdown(std::net::Shutdown::Write);
-                });
-            }
+        let stop = accept_loop(l, |mut c| {
+            std::thread::spawn(move || {
+                let mut w = c.try_clone().unwrap();
+                let _ = std::io::copy(&mut c, &mut w);
+                let _ = w.shutdown(std::net::Shutdown::Write);
+            });
         });
-        TcpEcho { port }
+        TcpEcho { port, _stop: stop }
     }
 }
 
@@ -48,6 +98,7 @@ pub struct ServiceProgram {
     pub accepts: Arc<std::sync::atomic::AtomicUsize>,
     /// Streams that reached their end (the member's FIN) after line 3.
     pub ends: Arc<std::sync::atomic::AtomicUsize>,
+    _stop: Stopper,
 }
 
 impl ServiceProgram {
@@ -63,17 +114,14 @@ impl ServiceProgram {
             Arc::clone(&identities),
             format!("{}-svc/1 {name}", ChannelTag::Release.proto()),
         );
-        std::thread::spawn(move || {
-            for c in l.incoming() {
-                let Ok(c) = c else { return };
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let (ids, label, ended) = (Arc::clone(&ids), label.clone(), Arc::clone(&ended));
-                std::thread::spawn(move || {
-                    if serve_program(c, &key, &label, &ids) {
-                        ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                });
-            }
+        let stop = accept_loop(l, move |c| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (ids, label, ended) = (Arc::clone(&ids), label.clone(), Arc::clone(&ended));
+            std::thread::spawn(move || {
+                if serve_program(c, &key, &label, &ids) {
+                    ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
         });
         ServiceProgram {
             port,
@@ -82,6 +130,7 @@ impl ServiceProgram {
             identities,
             accepts,
             ends,
+            _stop: stop,
         }
     }
 
@@ -163,7 +212,7 @@ pub struct Holder {
 
 impl Holder {
     pub fn start(node: &Node, imp: Impl, prog: &ServiceProgram) -> Holder {
-        let mut child = node
+        let child = node
             .cmd(imp)
             .args([
                 "service",
@@ -177,10 +226,11 @@ impl Holder {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
+        let mut child = ChildGuard(Some(child));
+        let mut stdin = child.get().stdin.take().unwrap();
         stdin.write_all(prog.key_line().as_bytes()).unwrap();
-        let lines = line_reader(child.stdout.take().unwrap());
-        let errs = line_reader(child.stderr.take().unwrap());
+        let lines = line_reader(child.get().stdout.take().unwrap());
+        let errs = line_reader(child.get().stderr.take().unwrap());
         let registered = match lines.recv_timeout(WAIT) {
             Ok(l) => l,
             Err(_) => panic!(
@@ -190,7 +240,7 @@ impl Holder {
             ),
         };
         Holder {
-            child,
+            child: child.take(),
             stdin: Some(stdin),
             lines,
             registered,
@@ -329,7 +379,7 @@ pub struct Forward {
 
 impl Forward {
     pub fn start(node: &Node, imp: Impl, args: &[&str]) -> Forward {
-        let mut child = node
+        let child = node
             .cmd(imp)
             .arg("forward")
             .args(args)
@@ -338,9 +388,10 @@ impl Forward {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let out = line_reader(child.stdout.take().unwrap());
-        let err = line_reader(child.stderr.take().unwrap());
+        let mut child = ChildGuard(Some(child));
+        let stdin = child.get().stdin.take().unwrap();
+        let out = line_reader(child.get().stdout.take().unwrap());
+        let err = line_reader(child.get().stderr.take().unwrap());
         let line = match out.recv_timeout(WAIT) {
             Ok(l) => l,
             Err(_) => panic!(
@@ -357,7 +408,7 @@ impl Forward {
             .and_then(|p| p.parse().ok())
             .unwrap_or_else(|| panic!("forwarding line {line:?}"));
         Forward {
-            child,
+            child: child.take(),
             _stdin: stdin,
             line,
             local,
@@ -372,7 +423,9 @@ impl Forward {
         c.write_all(b).unwrap();
         c.shutdown(std::net::Shutdown::Write).unwrap();
         let mut got = Vec::new();
-        let _ = c.read_to_end(&mut got);
+        // the forward's end must come as an EOF, not as the read timeout
+        c.read_to_end(&mut got)
+            .expect("the forwarded stream ended with an EOF");
         got
     }
 
@@ -400,5 +453,42 @@ impl Drop for Forward {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// A TCP proxy on loopback in front of `target` that counts the connections it accepted.
+pub struct CountingProxy {
+    pub port: u16,
+    pub accepted: Arc<std::sync::atomic::AtomicUsize>,
+    _stop: Stopper,
+}
+
+impl CountingProxy {
+    pub fn start(target: u16) -> CountingProxy {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&accepted);
+        let stop = accept_loop(l, move |c| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let Ok(up) = TcpStream::connect(("127.0.0.1", target)) else {
+                return;
+            };
+            for (mut from, mut to) in [(c.try_clone().unwrap(), up.try_clone().unwrap()), (up, c)] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        CountingProxy {
+            port,
+            accepted,
+            _stop: stop,
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.accepted.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
