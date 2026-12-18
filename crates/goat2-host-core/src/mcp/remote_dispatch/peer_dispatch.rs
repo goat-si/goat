@@ -980,15 +980,10 @@ pub async fn handle_peer_rpc_body(
             }
         }
         // A machine outside this machine's Pool record asks it to confirm its own brain fence
-        // (#6312); the stream gate already required agent dispatch trust.
+        // (#6312). The stream gate already required agent dispatch trust.
         PeerRpcBody::BrainFenceConfirm { fence } => {
-            match crate::bot::pool_brain::confirm_own_fence(host, &fence).await {
-                Ok(answer) => match serde_json::to_value(&answer) {
-                    Ok(value) => SurfaceResult::ok(value),
-                    Err(err) => {
-                        SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
-                    }
-                },
+            match host.bot_runtime().confirm_own_fence(host, &fence).await {
+                Ok(answer) => SurfaceResult::ok(answer),
                 Err(refusal) => {
                     let (code, reason, retryable) = refusal.wire();
                     SurfaceResult::err(code, reason, refusal.to_string(), retryable)

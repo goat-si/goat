@@ -313,14 +313,6 @@ impl BotRuntime for NoBots {
         }
     }
 
-    async fn confirm_own_fence(
-        &self,
-        _: &Host,
-        _: &goat2_host_peer::rpc::PeerBrainFence,
-    ) -> Result<goat2_host_peer::rpc::BrainFenceConfirmation, PeerFenceRefusal> {
-        Err(PeerFenceRefusal::PoolOff)
-    }
-
     async fn receive_replica(
         &self,
         _: &Host,

@@ -4,8 +4,7 @@
 use std::time::Instant;
 
 use goat2_contracts::ThreadId;
-use goat2_host_peer::rpc::{BrainFenceConfirmation, PeerBrainFence};
-use goat2_host_ports::brain_deadline::BrainDeadline;
+use goat2_host_peer::rpc::PeerBrainFence;
 
 use crate::core::Host;
 
@@ -147,23 +146,4 @@ pub fn dispatch_fence(
     thread: &ThreadId,
 ) -> Result<Option<PeerBrainFence>, BrainRefusal> {
     host.bot_runtime().dispatch_fence(host, thread)
-}
-
-pub async fn verify_peer_fence(
-    host: &Host,
-    peer: &str,
-    fence: Option<&PeerBrainFence>,
-) -> Result<Option<BrainDeadline>, PeerFenceRefusal> {
-    host.bot_runtime()
-        .verify_peer_fence(host, peer, fence)
-        .await
-}
-
-/// Hook (`/mesh/rpc` `brain_fence_confirm`, #6312): this machine's own brain fence, checked with its
-/// Pool record's quorum for a machine outside that record that received a write under it.
-pub async fn confirm_own_fence(
-    host: &Host,
-    fence: &PeerBrainFence,
-) -> Result<BrainFenceConfirmation, PeerFenceRefusal> {
-    host.bot_runtime().confirm_own_fence(host, fence).await
 }

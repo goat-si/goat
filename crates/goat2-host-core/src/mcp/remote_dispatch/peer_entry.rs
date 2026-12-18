@@ -470,22 +470,16 @@ pub async fn handle_peer_rpc_with_access(
     // without one runs as before).
     let mut deadline = None;
     if body.is_agent_write() {
-        // The fence names the sender by its machine (device) id in the Pool record; Pen proved
-        // only its node id (#6312).
-        let sender = fence_sender_machine(host, &peer.node_id);
-        let refusal =
-            match crate::bot::pool_brain::verify_peer_fence(host, &sender, brain_fence.as_ref())
-                .await
-            {
-                Ok(confirmed) => {
-                    deadline = confirmed;
-                    None
-                }
-                Err(refusal) => Some(refusal),
-            };
-        if let Some(refusal) = refusal {
-            let (code, reason, retryable) = refusal.wire();
-            return PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable);
+        // The bot runtime resolves the Pen-proved sender to its machine in the Pool record (#6312).
+        let verdict =
+            host.bot_runtime()
+                .verify_peer_fence(host, &peer.node_id, brain_fence.as_ref());
+        match verdict.await {
+            Ok(confirmed) => deadline = confirmed,
+            Err(refusal) => {
+                let (code, reason, retryable) = refusal.wire();
+                return PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable);
+            }
         }
     }
     let handled = route_peer_rpc_body(host, peer, req_id, body, access);
@@ -497,24 +491,4 @@ pub async fn handle_peer_rpc_with_access(
         }
         None => handled.await,
     }
-}
-
-/// The machine (device) id a Pen-proved sender has in the Pool record, which its brain fence names
-/// (#6312): the device bound to its Pen node when that binding holds both ways (an authorized bound
-/// member whose device resolves back to this very node, as `fleet_hub` requires). Otherwise the
-/// Pen node id, unchanged: a fence naming a device then never matches it and is refused.
-pub(crate) fn fence_sender_machine(host: &Host, node: &str) -> String {
-    host.inner
-        .mesh
-        .remote_dispatch()
-        .current_dialer()
-        .filter(|dialer| dialer.is_bound_peer(node))
-        .and_then(|dialer| {
-            let (device, _) = dialer.bound_peer_identity(node)?;
-            (!device.trim().is_empty()
-                && device.trim() == device
-                && dialer.resolve_ui_device(&device).as_deref() == Some(node))
-            .then_some(device)
-        })
-        .unwrap_or_else(|| node.to_owned())
 }

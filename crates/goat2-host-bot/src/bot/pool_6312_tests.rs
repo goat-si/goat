@@ -97,7 +97,8 @@ async fn a_machine_outside_the_hub_record_confirms_the_owners_fence_with_the_own
         "the outside machine keeps its own record"
     );
 
-    let confirmed = brain::verify_peer_fence(outside, "first", Some(&fence)).await;
+    // The owner reaches the outside machine as Pen node pen-first, bound to device "first".
+    let confirmed = brain::verify_peer_fence(outside, "pen-first", Some(&fence)).await;
     let deadline = confirmed
         .expect("the owner's live fence is confirmed outside its record")
         .expect("a fenced write runs inside a deadline");
@@ -113,12 +114,12 @@ async fn a_machine_outside_the_hub_record_confirms_the_owners_fence_with_the_own
         ..fence.clone()
     };
     assert!(matches!(
-        brain::verify_peer_fence(outside, "first", Some(&stale)).await,
+        brain::verify_peer_fence(outside, "pen-first", Some(&stale)).await,
         Err(brain::PeerFenceRefusal::Fenced { .. })
     ));
-    // A fence the Pen-proved sender does not hold is refused before anyone is asked.
+    // A Pen node without a binding cannot claim the owner's fence: refused before anyone is asked.
     assert!(matches!(
-        brain::verify_peer_fence(outside, "pen-first", Some(&fence)).await,
+        brain::verify_peer_fence(outside, "pen-stranger", Some(&fence)).await,
         Err(brain::PeerFenceRefusal::Mismatch { .. })
     ));
     for host in hosts.values() {

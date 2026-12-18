@@ -34,17 +34,20 @@ Baseline `origin/goat2` `f33db24edf`. Issue #6312 reported both refusals on Nigh
 | Wire | `goat2-host-peer/src/rpc.rs:87` | none | reply `BrainFenceConfirmation`: `live { remainingMs }` or `fenced { holder }` |
 | Wire | `goat2-host-peer/src/rpc.rs:256`, `access.rs:519` | none | not an agent write, needs `RemoteDispatch` (like origin reports back) |
 | Stream gate | `goat2-host-ws/src/ws/peer/rpc.rs:127,361` | none | known op for diagnostics, cut when its stream closes (a read) |
-| Host core | `remote_dispatch/peer_entry.rs:475` | `verify_peer_fence(&peer.node_id)` | `verify_peer_fence(fence_sender_machine(..))` |
-| Host core | `remote_dispatch/peer_entry.rs:506` | none | Pen node -> bound device only if bound, authorized and resolving back |
-| Host core | `remote_dispatch/brain_confirm.rs:14` | none | receiver asks `fence.machine`: checks hello device and capability, bounded wait |
-| Host core | `remote_dispatch/peer_dispatch.rs:984` | none | sender serves `brain_fence_confirm` through the bot runtime hook |
-| Host core | `bot/hooks/pool_brain.rs:86,164`, `bot/runtime.rs:231` | wire mapping inlined in peer_entry | `PeerFenceRefusal::wire`, `confirm_own_fence` hook (no-bots: `PoolOff`) |
-| Bot | `goat2-host-bot/src/bot/pool_brain.rs:904` | auto authority checked before the machine match | machine match first, then choose a path |
-| Bot | `pool_brain.rs:924` | always this machine's own record | record lists the sender -> `verify_in_record` (unchanged checks) |
-| Bot | `pool_brain.rs:973,1009` | refused `brain_fenced` | outside the record -> ask the sender; it answers its own fence only |
+| Host core | `remote_dispatch/peer_entry.rs:476` | hook with the Pen node, 14-line refusal mapping | bot runtime with the Pen node, `refusal.wire()` |
+| Host core | `bot/hooks/pool_brain.rs:85` | mapping inlined in peer_entry | `PeerFenceRefusal::wire` shared by both answers, one-line hook removed |
+| Host core | `remote_dispatch/peer_dispatch.rs:984` | none | serves `brain_fence_confirm` through `BotRuntime::confirm_own_fence` |
+| Host core | `bot/runtime.rs:232` | none | trait method, default refuses `PoolOff` (no bot services) |
+| Bot | `goat2-host-bot/src/bot/pool_brain_peer.rs:22` | Pen node compared with the device id | sender resolved, machine match first, then one of two paths |
+| Bot | `pool_brain_peer.rs:70` | none | Pen node -> bound device only if bound, authorized and resolving back |
+| Bot | `pool_brain_peer.rs:96,119` | own record only, so `brain_fenced` outside it | record lists sender -> `verify_in_record` (unchanged), else `confirm_with_sender` |
+| Bot | `pool_brain_peer.rs:148,231` | none | `ask_sender` (hello device, capability, bounded wait), `confirm_own_fence` (own fence only) |
 
 ## Decisions
 
+- The receiving logic lives in goat2-host-bot (`pool_brain_peer.rs`), keeping `pool_brain.rs`
+  under 1000 lines and goat2-host-core under its `host-core-src-lines` budget (91488 of 91495).
+  Host core only routes the new body and maps refusals.
 - Map the sender by `PeerDialer::bound_peer_identity` and accept the device only when
   `is_bound_peer` holds and `resolve_ui_device(device)` resolves back to the same Pen node, the
   two-way binding `fleet_hub.rs` requires. Otherwise keep the Pen node id, which a fence naming a
@@ -87,6 +90,6 @@ Baseline `origin/goat2` `f33db24edf`. Issue #6312 reported both refusals on Nigh
 ## Open Gaps
 
 1. P3: `pool_sync::receive` (manual Pool replica push) compares a replica's device id with the
-   Pen node id. Next step: pass `fence_sender_machine` there with its own regression.
+   Pen node id. Next step: resolve the sender with `sender_machine` there, with its own regression.
 2. NOT RUN: a live multi-machine Nightly fleet (voter plus non-voters). Covered here by in-process
    hosts over real `/mesh/rpc` WebSockets only.

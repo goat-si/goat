@@ -572,7 +572,7 @@ impl BotRuntime for BotService {
         &self,
         host: &Host,
         fence: &goat2_host_peer::rpc::PeerBrainFence,
-    ) -> Result<goat2_host_peer::rpc::BrainFenceConfirmation, PeerFenceRefusal> {
+    ) -> Result<serde_json::Value, PeerFenceRefusal> {
         pool_brain::confirm_own_fence(host, fence).await
     }
 
