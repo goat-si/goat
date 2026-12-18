@@ -131,9 +131,15 @@ impl BrowserLiveFramesHub {
                 thread_id: entry.watch.thread_id.clone(),
                 tab_id: entry.watch.tab_id.clone(),
                 max_width: entry.watch.ask.max_width,
+                max_bytes: entry.watch.ask.max_bytes,
                 viewer_ids: Vec::new(),
             });
-            group.max_width = group.max_width.max(entry.watch.ask.max_width);
+            group.max_bytes = group.max_bytes.min(entry.watch.ask.max_bytes);
+            let byte_cap_width = byte_budget_max_width(group.max_bytes);
+            group.max_width = group
+                .max_width
+                .max(entry.watch.ask.max_width)
+                .min(byte_cap_width);
             group.viewer_ids.push(id);
         }
 
@@ -196,7 +202,13 @@ impl BrowserLiveFramesHub {
                 let age_ms =
                     u64::try_from(captured_done.saturating_duration_since(now).as_millis())
                         .unwrap_or(0);
-                match validate_live_frame_value(val.as_value(), seq, age_ms, target.max_width) {
+                match validate_live_frame_value_with_budget(
+                    val.as_value(),
+                    seq,
+                    age_ms,
+                    target.max_width,
+                    target.max_bytes,
+                ) {
                     Some(event) => {
                         self.deliver_frame(&target.viewer_ids, event, gen_before, captured_done);
                     }
@@ -349,16 +361,36 @@ pub(super) struct GroupedTarget {
     thread_id: ThreadId,
     tab_id: Option<String>,
     max_width: u32,
+    max_bytes: usize,
     viewer_ids: Vec<u64>,
 }
 
-/// Validates a `live_frame` JSON payload strictly fail-closed.
+/// Validates a `live_frame` JSON payload strictly fail-closed using the default byte budget.
 /// Never reads or retains `url`, `title`, or any page text.
+#[cfg(test)]
 pub(super) fn validate_live_frame_value(
     val: &serde_json::Value,
     seq: u64,
     age_ms: u64,
     target_max_width: u32,
+) -> Option<PreviewFrameEvent> {
+    validate_live_frame_value_with_budget(
+        val,
+        seq,
+        age_ms,
+        target_max_width,
+        limits::PREVIEW_FRAME_MAX_BYTES,
+    )
+}
+
+/// Validates a `live_frame` JSON payload strictly fail-closed against the negotiated width and
+/// per-frame byte budgets. Never reads or retains `url`, `title`, or any page text.
+pub(super) fn validate_live_frame_value_with_budget(
+    val: &serde_json::Value,
+    seq: u64,
+    age_ms: u64,
+    target_max_width: u32,
+    target_max_bytes: usize,
 ) -> Option<PreviewFrameEvent> {
     let obj = val.as_object()?;
     if obj.get("mimeType")?.as_str()? != "image/jpeg" {
@@ -366,7 +398,7 @@ pub(super) fn validate_live_frame_value(
     }
     let width = u32::try_from(obj.get("width")?.as_u64()?).ok()?;
     let height = u32::try_from(obj.get("height")?.as_u64()?).ok()?;
-    let max_width = target_max_width.min(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH);
+    let max_width = target_max_width.min(HD_BROWSER_MAX_WIDTH);
     if !(1..=max_width).contains(&width) || !(1..=MAX_BROWSER_FRAME_HEIGHT).contains(&height) {
         return None;
     }
@@ -374,11 +406,8 @@ pub(super) fn validate_live_frame_value(
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
-    if decoded.len() < 2
-        || decoded.len() > limits::PREVIEW_FRAME_MAX_BYTES
-        || decoded[0] != 0xFF
-        || decoded[1] != 0xD8
-    {
+    let max_bytes = target_max_bytes.min(limits::PREVIEW_FRAME_MAX_BYTES);
+    if decoded.len() < 2 || decoded.len() > max_bytes || decoded[0] != 0xFF || decoded[1] != 0xD8 {
         return None;
     }
     let captured_at = match obj.get("capturedAt") {
