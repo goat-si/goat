@@ -156,6 +156,23 @@ impl Account {
         &self.shared
     }
 
+    /// `d.pending.all(d.now())` as the dashboard lists it (`dashboard.go:607-609`): the queued account requests,
+    /// pruned, in the book's order.
+    pub fn dashboard_pending(&self) -> Vec<crate::dashboard::DashPending> {
+        self.admission
+            .pending
+            .all(self.core.now_ms())
+            .into_iter()
+            .map(|p| crate::dashboard::DashPending {
+                id: p.id,
+                name: p.name,
+                node_id: p.node_id,
+                email: p.email,
+                at: p.at,
+            })
+            .collect()
+    }
+
     /// `isAccountDeleting`.
     pub fn is_account_deleting(&self) -> bool {
         self.shared
@@ -310,6 +327,7 @@ impl Lane for AccountLane {
         admission::install(&acct, at)?;
         joiner::install(&acct, at)?;
         codes::install(&acct, at)?;
+        super::runtime_port::install(&acct, at)?;
         Ok(())
     }
 }
