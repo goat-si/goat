@@ -540,7 +540,7 @@ describe("perf-guards: site-keyed shrink-only allowlist and CLI protection", () 
     const mutatedStudio =
       studioSrc.replace(
         "const timer = setInterval(() => setNow(Date.now()), 1000);",
-        "const timer = setTimeout(() => setNow(Date.now()), 1000);",
+        "const timer = setTimeout(() => setNow(Date.now()), 1000);", // discipline-allow: test-fixed-sleep string literal fixture replacing setInterval in in-memory mutation test
       ) +
       `\nexport function useNewPoll() { useEffect(() => { const timer = setInterval(() => {}, 1000); return () => clearInterval(timer); }, []); }\n`;
     const studioFindings = analyzeMobileUnpausedIntervals(studioPath, mutatedStudio);
