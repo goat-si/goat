@@ -14,14 +14,14 @@ public struct GoatAppRootView: View {
         migrator: LegacyExpoSecureStoreMigrator? = nil
     ) {
         let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
-        _workspaceViewModel = State(
-            initialValue: WorkspaceViewModel(
-                client: client,
-                identity: identity,
-                protectedDataGate: protectedDataGate,
-                cutoverGate: resolvedGate
-            )
+        let workspace = WorkspaceViewModel(
+            client: client,
+            identity: identity,
+            protectedDataGate: protectedDataGate,
+            cutoverGate: resolvedGate
         )
+        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
+        _workspaceViewModel = State(initialValue: workspace)
     }
 
     public var body: some View {
@@ -31,6 +31,10 @@ public struct GoatAppRootView: View {
             .environment(\.goatPalette, palette)
             .preferredColorScheme(workspaceViewModel.appearancePreference.colorScheme)
             .tint(palette.focus.color)
+            // RN app links (`App.tsx:231-257`): goat2://inbox, goat2://threads/<machine>/<thread>, settings/...
+            .onOpenURL { url in
+                workspaceViewModel.navigator.open(url: url)
+            }
     }
 }
 

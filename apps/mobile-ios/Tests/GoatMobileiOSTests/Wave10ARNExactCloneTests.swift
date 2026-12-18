@@ -156,7 +156,9 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(workspace.isAccountMenuPresented)
         XCTAssertFalse(workspace.isMachinePickerPresented, "Avatar tap must not jump straight to the machine switcher")
 
-        // RN AccountMenuPopover order, limited to rows whose features exist in the native app.
+        // Settings selects the Settings tab, so it shows only once a screen draws RN's `Settings` route.
+        XCTAssertEqual(workspace.accountMenuItems.map(\.title), ["Paired hosts", "Pull requests", "Pair a machine"])
+        workspace.navigator.registry.register(.settings) { _ in Text("Settings list") }
         XCTAssertEqual(
             workspace.accountMenuItems.map(\.title),
             ["Paired hosts", "Pull requests", "Settings", "Pair a machine"]
@@ -180,8 +182,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
         workspace.selectAccountMenuItem(.settings)
         XCTAssertFalse(workspace.isAccountMenuPresented, "Choosing a row closes the popover first")
-        XCTAssertEqual(workspace.accountMenuDestination, .settings)
-        workspace.accountMenuDestination = nil
+        XCTAssertTrue(workspace.navigator.isSettingsOpen, "Settings selects the Settings tab in place")
+        XCTAssertNil(workspace.accountMenuDestination)
+        workspace.presentAccountMenu()
+        XCTAssertFalse(workspace.isAccountMenuPresented, "RN suppresses the popover while Settings is open")
+        workspace.selectedTab = .bots
 
         workspace.presentAccountMenu()
         workspace.selectAccountMenuItem(.pullRequests)
@@ -229,14 +234,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
             XCTAssertFalse(librarySource.contains(misplaced), "LibraryTabView must not contain \(misplaced); it is not part of RN LibraryTabScreen")
         }
 
-        let settingsSource = try readSource("Features/Workspace/WorkspaceSettingsView.swift")
-        for moved in ["AppearanceSettingsCard(", "NotificationPrivacySettingsCard(", "StorageAndCacheCard(", "DiagnosticsAndBuildCard("] {
-            XCTAssertTrue(settingsSource.contains(moved), "Settings opened from the account menu must keep \(moved)")
-        }
         let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
-        XCTAssertTrue(shellSource.contains("WorkspaceSettingsView("), "Shell presents Settings from the account menu")
+        XCTAssertFalse(shellSource.contains("WorkspaceSettingsView("), "Settings is RN's Settings tab, not a sheet")
         XCTAssertTrue(shellSource.contains("WorkspacePullRequestsSheet("), "Shell presents Pull requests from the account menu")
-        XCTAssertTrue(settingsSource.contains("PullRequestsView("), "Account menu Pull requests sheet hosts the existing PullRequestsView")
+        let pullRequestSheets = try readSource("Features/Workspace/WorkspacePullRequestSheets.swift")
+        XCTAssertTrue(pullRequestSheets.contains("PullRequestsView("), "Account menu Pull requests sheet hosts the existing PullRequestsView")
 
         // Saved device settings load with the shell, so a saved appearance applies without visiting Library.
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
