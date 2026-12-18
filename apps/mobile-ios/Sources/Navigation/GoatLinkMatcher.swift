@@ -74,12 +74,9 @@ enum GoatLinkMatcher {
             guard let environmentId = p["environmentId"], let projectId = p["projectId"],
                   let repository = p["repository"], let number = p["number"].flatMap(Int.init) else { return nil }
             return .pullRequest(environmentId: environmentId, projectId: projectId, repository: repository, number: number)
-        case .goatBot: return .goatBot
+        case .goatBot: return .goatBot()
         case .thread:
-            if match.pattern == "new/draft" {
-                // RN `restoreDraftLinkState` keeps the draft params from the link (`appLinking.ts:120-140`).
-                return .thread(.draft(GoatThreadDraft(environmentId: query["environmentId"], projectId: query["projectId"])))
-            }
+            // `new/draft` links are rebuilt by `GoatDeepLink` before matching.
             return ref().map { .thread(.existing($0)) }
         case .newTaskProject: return .newTaskProject(defaultMachine: query["defaultMachine"] == "1")
         case .newTaskEnvironment: return .newTaskEnvironment

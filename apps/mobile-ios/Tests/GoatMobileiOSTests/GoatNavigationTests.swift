@@ -115,7 +115,7 @@ final class GoatNavigationTests: XCTestCase {
 
     func testUnregisteredRouteIsRefusedAndReported() {
         let (navigator, recorder) = makeNavigator()
-        XCTAssertFalse(navigator.navigate(.goatBot))
+        XCTAssertFalse(navigator.navigate(.goatBot()))
         XCTAssertFalse(navigator.navigate(.pair))
         XCTAssertFalse(navigator.selectSettingsTab())
         XCTAssertEqual(recorder.unregistered, [.goatBot, .pair, .settings])
@@ -190,9 +190,9 @@ final class GoatNavigationTests: XCTestCase {
     }
 
     func testSelectDetailSelectsTheTabThePageBelongsTo() {
-        let (navigator, _) = makeNavigator(registering: [.goatBot, .decisions, .thread, .settings])
+        let (navigator, _) = makeNavigator(registering: [.goatBot, .decisions, .thread, .settings, .gitOverview])
         navigator.selectSettingsTab()
-        navigator.selectDetail(.goatBot)
+        navigator.selectDetail(.goatBot())
         XCTAssertEqual(navigator.selectedTab, .bots)
         XCTAssertFalse(navigator.isSettingsOpen)
         navigator.selectDetail(.decisions)
@@ -200,6 +200,32 @@ final class GoatNavigationTests: XCTestCase {
         navigator.selectDetail(.thread(.existing(ref)))
         XCTAssertEqual(navigator.selectedTab, .threads)
         XCTAssertEqual(navigator.path, [.thread(.existing(ref))])
+        navigator.navigate(.gitOverview(ref))
+        navigator.selectDetail(.decisions)
+        XCTAssertTrue(navigator.presentations.isEmpty, "RN rebuilds the stack as Home + page, closing sheets")
+    }
+
+    func testDraftLinkOpensTheDraftThenItsScreen() {
+        let (navigator, _) = makeNavigator(registering: [.thread, .newTaskFiles, .newTaskThreadSettings])
+        XCTAssertTrue(navigator.open(url: URL(string: "goat2://new/draft/files?environmentId=mac-studio")!))
+        XCTAssertEqual(navigator.selectedTab, .threads)
+        XCTAssertEqual(navigator.path.count, 2)
+        XCTAssertEqual(navigator.path.first?.name, .thread)
+        XCTAssertEqual(navigator.path.last, .newTaskFiles)
+        XCTAssertTrue(navigator.open(url: URL(string: "goat2://new/draft/settings")!))
+        XCTAssertEqual(navigator.path.map(\.name), [.thread])
+        XCTAssertEqual(navigator.presentations.map(\.root), [.newTaskThreadSettings], "Draft settings is a sheet over the draft")
+    }
+
+    func testProjectOverviewIsNotRememberedForColumns() {
+        let (navigator, _) = makeNavigator(registering: [.settings, .settingsUsage, .settingsProjectOverview])
+        navigator.usesColumns = true
+        let usage = GoatRoute.settingsPageRoute(.settingsUsage)!
+        navigator.openSettings(usage)
+        navigator.openSettings(GoatRoute.settingsPageRoute(.settingsProjectOverview)!)
+        navigator.selectTab(.bots)
+        navigator.selectSettingsTab()
+        XCTAssertEqual(navigator.path, [usage])
     }
 
     func testColumnsReopenTheRememberedThreadAndSettingsPage() {
@@ -235,7 +261,7 @@ final class GoatNavigationTests: XCTestCase {
         XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1"), .detail(.thread(.existing(ref))))
         XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/files"), .route(.threadFiles(ref)))
         XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1/files/src/a.swift"), .route(.threadFile(ref, path: "src/a.swift")))
-        XCTAssertEqual(parse("goat2://bot"), .detail(.goatBot))
+        XCTAssertEqual(parse("goat2://bot"), .detail(.goatBot()))
         XCTAssertEqual(
             parse("goat2://pull-requests/mac-studio/p1/goat/42"),
             .detail(.pullRequest(environmentId: "mac-studio", projectId: "p1", repository: "goat", number: 42))
@@ -246,12 +272,20 @@ final class GoatNavigationTests: XCTestCase {
         XCTAssertEqual(parse("goat2://settings/legal"), .route(.settingsLegal))
         XCTAssertEqual(parse("goat2://pair"), .route(.pair))
         XCTAssertEqual(parse("goat2://new/project?defaultMachine=1"), .route(.newTaskProject(defaultMachine: true)))
-        if case .detail(.thread(.draft(let draft))) = parse("goat2://new/draft?environmentId=mac-studio&projectId=p1") {
+        if case .draft(let draft, nil) = parse("goat2://new/draft?environmentId=mac-studio&projectId=p1&draftId=d7&branch=main") {
             XCTAssertEqual(draft.environmentId, "mac-studio")
             XCTAssertEqual(draft.projectId, "p1")
+            XCTAssertEqual(draft.extras, ["draftId": "d7"], "RN keeps the draft object but drops branch and worktreePath")
         } else {
             XCTFail("new/draft opens a Thread draft")
         }
+        if case .draft(let draft, let screen) = parse("goat2://new/draft/files/src/a.swift?environmentId=mac-studio") {
+            XCTAssertEqual(draft.environmentId, "mac-studio")
+            XCTAssertEqual(screen, .newTaskFile(path: "src/a.swift"), "The draft screen opens above the Thread draft")
+        } else {
+            XCTFail("new/draft/files/... rebuilds the draft stack")
+        }
+        XCTAssertEqual(parse("goat2://threads//thr-1/files"), .tab(.threads), "An empty machine segment is an incomplete thread link")
         for ignored in ["goat2://", "goat2://approve/abc", "goat2://oauth/callback?state=1", "goat2://settings/auth",
                         "goat2://expo-development-client/?url=x", "https://goat.app/inbox", "goat2://no-such-page"] {
             XCTAssertNil(parse(ignored), ignored)
@@ -260,11 +294,12 @@ final class GoatNavigationTests: XCTestCase {
 
     func testTabLinkResetsTheStackEvenOnTheSelectedTab() {
         let (navigator, _) = makeNavigator(registering: [.thread, .gitOverview])
+        navigator.usesColumns = true
         navigator.selectDetail(.thread(.existing(ref)))
         navigator.navigate(.gitOverview(ref))
         XCTAssertTrue(navigator.open(url: URL(string: "goat2://threads")!))
         XCTAssertEqual(navigator.selectedTab, .threads)
-        XCTAssertEqual(navigator.path, [])
+        XCTAssertEqual(navigator.path, [], "A tab link opens the bare list, even where columns would restore the thread")
         XCTAssertTrue(navigator.presentations.isEmpty)
         XCTAssertTrue(navigator.open(url: URL(string: "goat2://inbox")!))
         XCTAssertEqual(navigator.selectedTab, .inbox)

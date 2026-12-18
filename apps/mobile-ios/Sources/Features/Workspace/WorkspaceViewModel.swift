@@ -522,10 +522,10 @@ public final class WorkspaceViewModel {
                 ?? snapshot?.activeMachine?.id
             machine = inferred.map(canonicalMachineID(for:))
         }
-        // The thread becomes the workspace page above the current tab (phone push, iPad detail column).
-        // Tab lanes porting RN `selectWorkspaceDetail` call sites use `navigator.selectDetail` instead.
+        // RN's Bots, Threads and Inbox rows open a thread with `selectWorkspaceDetail`: it becomes the workspace
+        // page (phone push, iPad detail column) and Threads is selected underneath (`AdaptiveWorkspaceLayout.tsx:478-499`).
         let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: machine ?? "", threadId: id)))
-        navigator.showWorkspacePage(route)
+        navigator.selectDetail(route)
     }
 
     /// Removes the selected thread (and anything pushed above it) from the workspace stack.

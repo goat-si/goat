@@ -48,12 +48,21 @@ public struct GoatThreadDraft: Sendable, Hashable {
     public var environmentId: String?
     public var projectId: String?
     public var defaultMachine: Bool
+    /// Other draft params a link carries (`draftId`, ...), kept as RN keeps the whole draft object.
+    public var extras: [String: String]
 
-    public init(requestId: String = UUID().uuidString, environmentId: String? = nil, projectId: String? = nil, defaultMachine: Bool = true) {
+    public init(
+        requestId: String = UUID().uuidString,
+        environmentId: String? = nil,
+        projectId: String? = nil,
+        defaultMachine: Bool = true,
+        extras: [String: String] = [:]
+    ) {
         self.requestId = requestId
         self.environmentId = environmentId
         self.projectId = projectId
         self.defaultMachine = defaultMachine
+        self.extras = extras
     }
 }
 
@@ -80,7 +89,9 @@ public enum GoatRoute: Sendable, Hashable {
     case pullRequestInlineComment(GoatRouteParams)
     case pullRequestReview(GoatRouteParams)
     case pullRequestEdit(GoatRouteParams)
-    case goatBot
+    /// RN `GoatBot` params: a member bot's `botId` and the roster's environment (`BotsTabScreen.tsx:500-509`);
+    /// both empty for GOAT itself.
+    case goatBot(botId: String? = nil, rosterEnvironmentId: String? = nil)
     case thread(GoatThreadTarget)
     case newTaskProject(defaultMachine: Bool)
     case newTaskEnvironment

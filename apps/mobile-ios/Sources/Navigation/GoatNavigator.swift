@@ -129,22 +129,12 @@ public final class GoatNavigator {
     public func selectDetail(_ route: GoatRoute) -> Bool {
         guard ensureDrawable(route) else { return false }
         let tab = Self.workspaceTab(of: route.name)
+        // RN `workspaceDetailState` rebuilds the root stack as Home + the page, so open sheets close
+        // (`workspace-detail-selection.ts:220-236`).
+        presentations = []
         isSettingsOpen = false
         selectedTab = tab
         mount(.tab(tab))
-        path = [route]
-        return true
-    }
-
-    /// Makes the route the workspace page above the selected tab without changing the tab (RN pages opened
-    /// with `navigation.navigate` from a list, e.g. `LibraryTabScreen.tsx:533`). Leaves Settings, since a page
-    /// over the Settings list belongs to Settings only when it is a Settings page.
-    @discardableResult
-    public func showWorkspacePage(_ route: GoatRoute) -> Bool {
-        guard ensureDrawable(route) else { return false }
-        if isSettingsOpen && !route.name.isSettingsPage {
-            isSettingsOpen = false
-        }
         path = [route]
         return true
     }
@@ -203,7 +193,8 @@ public final class GoatNavigator {
         effects.dismissKeyboard()
         isSettingsOpen = true
         mount(.settings)
-        if usesColumns, let page = rememberedSettingsPage ?? defaultSettingsPageIfDrawable {
+        let remembered = rememberedSettingsPage.flatMap { registry.canDraw($0) ? $0 : nil }
+        if usesColumns, let page = remembered ?? defaultSettingsPageIfDrawable {
             path = [page]
         } else {
             path = []
@@ -276,7 +267,9 @@ public final class GoatNavigator {
     private func rememberDetail() {
         guard let first = path.first else { return }
         if isSettingsOpen {
-            if first.name.isSettingsPage { rememberedSettingsPage = first }
+            // Project overview is not remembered: its project scope resets when Settings closes
+            // (`workspace-tab-navigation.ts:21-30`).
+            if first.name.isSettingsPage && first.name != .settingsProjectOverview { rememberedSettingsPage = first }
         } else if first.name == .thread {
             rememberedThreadsDetail = first
         }
