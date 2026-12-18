@@ -364,6 +364,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         keep_awake_while_agents_work: false,
         artifacts: false,
         lan_connections: None,
+        pen_impl: None,
         pool_owner: None,
         pool_main: None,
         pool_brain: None,

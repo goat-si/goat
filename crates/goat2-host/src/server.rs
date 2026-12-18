@@ -285,6 +285,7 @@ async fn start_inner(
     });
     let data_dir = prepare_data_dir_for_storage(&cfg.data_dir)
         .map_err(|e| format!("data dir {}: {e}", cfg.data_dir.display()))?;
+    goat2_host_mesh::pen_node::init_from_settings(&data_dir); // GOAT_PEN_IMPL, then Labs penImpl (Phase 4a-1)
     let host_json = data_dir.join("host.json");
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 

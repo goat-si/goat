@@ -4610,6 +4610,14 @@
         }
       ]
     },
+    "PenImplChoice": {
+      "description": "Which Pen 2 implementation a host runs: Go `goat2-pen` (the default) or the opt-in Rust `goat2-pen-rust`.",
+      "enum": [
+        "go",
+        "rust"
+      ],
+      "type": "string"
+    },
     "PermissionGuideOutcome": {
       "anyOf": [
         {
@@ -10987,6 +10995,10 @@
         "notifications": {
           "$ref": "#/$defs/HostNotificationSettings",
           "description": "Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid."
+        },
+        "penImpl": {
+          "$ref": "#/$defs/PenImplChoice",
+          "description": "Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;\nnull is invalid. A person's setting: this frame from the local UI is the only way to change it, and\nit takes effect at the host's next start."
         },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",

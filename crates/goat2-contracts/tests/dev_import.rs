@@ -127,6 +127,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         keep_awake_while_agents_work: false,
         artifacts: false,
         lan_connections: None,
+        pen_impl: None,
         pool_owner: None,
         pool_main: None,
         pool_brain: None,

@@ -597,6 +597,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             keep_awake_while_agents_work,
             lan_connections,
             direct_mode,
+            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -667,6 +668,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && keep_awake_while_agents_work.is_none()
                 && lan_connections.is_none()
                 && direct_mode.is_none()
+                && pen_impl.is_none()
                 && automatic_runtime_updates.is_none()
                 && automatic_server_updates.is_none()
                 && computer_use_enabled.is_none()

@@ -72,6 +72,7 @@ import type { ModelFavoriteChange } from "./ModelFavoriteChange.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { NativeAppIconRef } from "./NativeAppIconRef.ts";
 import type { OrchestrationRequest } from "./OrchestrationRequest.ts";
+import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PersistenceControlAction } from "./PersistenceControlAction.ts";
 import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
@@ -333,6 +334,12 @@ lanConnections?: boolean,
  * only way to change it.
  */
 directMode?: DirectMode,
+/**
+ * Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;
+ * null is invalid. A person's setting: this frame from the local UI is the only way to change it, and
+ * it takes effect at the host's next start.
+ */
+penImpl?: PenImplChoice,
 /**
  * Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.

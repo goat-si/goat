@@ -451,6 +451,8 @@ pub(super) async fn host_status(
                         board_resolve: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
+                        // Labs (Phase 4a-1): the Pen implementation this process runs and why, for a local UI only.
+                        pen_impl: local.then(|| goat2_mesh::pen::impl_resolution().status()),
                         // C5-47: true when this host runs the real computer-use engine.
                         computer_use_apps: host.serves_computer_use_apps(),
                         // G37: true when this host answers zero-prompt list_desktop_apps.

@@ -8,21 +8,40 @@ use serde_json::{Value, json};
 #[test]
 fn pen_impl_defaults_to_go_is_not_written_when_go_and_round_trips_rust() {
     let old: HostSettingsFile =
-        serde_json::from_value(json!({"version": 1, "settings": {"goatBotAlerts": "off"}})).unwrap();
+        serde_json::from_value(json!({"version": 1, "settings": {"goatBotAlerts": "off"}}))
+            .unwrap();
     let v = serde_json::to_value(&old).unwrap();
-    assert_eq!(v["settings"].get("penImpl"), None, "the default go is not written");
-    assert_eq!(serde_json::to_value(HostSettings::default()).unwrap().get("penImpl"), None);
+    assert_eq!(
+        v["settings"].get("penImpl"),
+        None,
+        "the default go is not written"
+    );
+    assert_eq!(
+        serde_json::to_value(HostSettings::default())
+            .unwrap()
+            .get("penImpl"),
+        None
+    );
 
     let rust = json!({"version": 1, "settings": {"penImpl": "rust"}});
     let parsed: HostSettingsFile = serde_json::from_value(rust).unwrap();
-    assert_eq!(serde_json::to_value(&parsed).unwrap()["settings"]["penImpl"], json!("rust"));
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap()["settings"]["penImpl"],
+        json!("rust")
+    );
 
     let go = json!({"version": 1, "settings": {"penImpl": "go"}});
     let parsed: HostSettingsFile = serde_json::from_value(go).unwrap();
-    assert_eq!(serde_json::to_value(&parsed).unwrap()["settings"].get("penImpl"), None);
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap()["settings"].get("penImpl"),
+        None
+    );
     for bad in [Value::Null, json!("Rust"), json!("auto"), json!(true)] {
         let file = json!({"version": 1, "settings": {"penImpl": bad}});
-        assert!(serde_json::from_value::<HostSettingsFile>(file).is_err(), "settings accepted {bad}");
+        assert!(
+            serde_json::from_value::<HostSettingsFile>(file).is_err(),
+            "settings accepted {bad}"
+        );
     }
 }
 
@@ -33,10 +52,14 @@ fn update_settings_carries_pen_impl_absent_only() {
         let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
     }
-    let frame = json!({"type": "update_settings", "reqId": "r", "clientRequestId": "c", "penImpl": "rust"});
+    let frame =
+        json!({"type": "update_settings", "reqId": "r", "clientRequestId": "c", "penImpl": "rust"});
     for bad in [Value::Null, json!("RUST"), json!(""), json!(1)] {
         let mut f = frame.clone();
         f["penImpl"] = bad.clone();
-        assert!(serde_json::from_value::<ClientFrame>(f).is_err(), "accepted {bad}");
+        assert!(
+            serde_json::from_value::<ClientFrame>(f).is_err(),
+            "accepted {bad}"
+        );
     }
 }

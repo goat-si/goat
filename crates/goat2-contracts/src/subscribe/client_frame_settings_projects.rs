@@ -525,6 +525,17 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "crate::DirectMode")]
                 direct_mode: Option<crate::DirectMode>,
+                /// Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;
+                /// null is invalid. A person's setting: this frame from the local UI is the only way to change it, and
+                /// it takes effect at the host's next start.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::PenImplChoice")]
+                pen_impl: Option<crate::PenImplChoice>,
                 /// Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
                 /// A person's setting: this frame is the only way to change it.
                 #[serde(
