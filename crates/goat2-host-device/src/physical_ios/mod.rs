@@ -987,7 +987,37 @@ impl PhysicalIosService {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         self.ensure_running()?;
-        self.backend.check_open_readiness(&id).await
+        let res = self.backend.check_open_readiness(&id).await;
+        if matches!(res, Err(PhysicalIosError::DeveloperModeDisabled)) {
+            let revoked = {
+                let mut policies = self.policies.lock().unwrap_or_else(|p| p.into_inner());
+                policies.get_mut(&id).is_some_and(|policy| {
+                    if policy.auto_usb && policy.allow_control {
+                        policy.allow_control = false;
+                        true
+                    } else {
+                        false
+                    }
+                })
+            };
+            if revoked {
+                let epoch = self.bump_control_epoch(&id);
+                self.clear_active_live_touches_for_device(&id);
+                self.leases
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .revoke_udid(&id);
+                self.revoke();
+                if let Err(err) = self.backend.revoke_control(&id, epoch).await {
+                    tracing::warn!(
+                        error = %err,
+                        "ending automatic USB control after developer_mode_disabled failed at the sidecar"
+                    );
+                }
+                let _ = self.backend.release_hid(&id).await;
+            }
+        }
+        res
     }
     pub(crate) async fn operator_screenshot(
         &self,

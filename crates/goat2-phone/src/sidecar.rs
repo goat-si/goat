@@ -513,6 +513,7 @@ impl SidecarTransport {
         #[cfg(unix)]
         cmd.process_group(0);
 
+        self.stderr_ring.clear();
         let mut child = spawn_locked(|| cmd.spawn()).map_err(|err| {
             cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
             crate::sidecar_failure::classify_spawn_error(&err, &provisioned.executable)
@@ -534,8 +535,12 @@ impl SidecarTransport {
         .await;
         if let Err(err) = ready {
             graceful_shutdown_child(&mut child).await;
-            if let Some(drain) = stderr_drain {
-                let _ = tokio::time::timeout(Duration::from_millis(100), drain).await;
+            if let Some(mut drain) = stderr_drain
+                && tokio::time::timeout(Duration::from_millis(100), &mut drain)
+                    .await
+                    .is_err()
+            {
+                drain.abort();
             }
             let tail = self.stderr_ring.snapshot();
             if !tail.trim().is_empty() {

@@ -827,7 +827,7 @@ pub(super) fn reconcile_describe_summary(
     }
 }
 
-fn strip_android_transport_prefix(requested: &str) -> &str {
+fn strip_android_transport_prefix(requested: &str) -> Option<&str> {
     let trimmed = requested.trim();
     for prefix in ["android:", "adb:"] {
         if let Some(head) = trimmed.get(..prefix.len())
@@ -835,30 +835,39 @@ fn strip_android_transport_prefix(requested: &str) -> &str {
         {
             let rest = trimmed[prefix.len()..].trim();
             if !rest.is_empty() {
-                return rest;
+                return Some(rest);
             }
         }
     }
-    trimmed
+    None
 }
 
-pub(super) fn find_device_match<'a>(
+fn match_device_in<'a>(
     devices: &'a [DeviceDescriptor],
     requested: &str,
+    android_only: bool,
 ) -> Option<&'a DeviceDescriptor> {
-    let normalized = strip_android_transport_prefix(requested);
+    let eligible = |d: &&DeviceDescriptor| {
+        !android_only
+            || matches!(
+                d.platform,
+                goat2_phone::Platform::AndroidEmulator | goat2_phone::Platform::PhysicalAndroid
+            )
+    };
     devices
         .iter()
-        .find(|d| d.device_id == normalized)
+        .filter(eligible)
+        .find(|d| d.device_id == requested)
         .or_else(|| {
             devices
                 .iter()
-                .find(|d| d.device_id.eq_ignore_ascii_case(normalized))
+                .filter(eligible)
+                .find(|d| d.device_id.eq_ignore_ascii_case(requested))
         })
         .or_else(|| {
             let mut matches = devices.iter().filter(|d| {
                 d.platform == goat2_phone::Platform::AndroidEmulator
-                    && d.name.eq_ignore_ascii_case(normalized)
+                    && d.name.eq_ignore_ascii_case(requested)
             });
             let first = matches.next()?;
             if matches.next().is_some() {
@@ -869,11 +878,28 @@ pub(super) fn find_device_match<'a>(
         })
 }
 
+pub(super) fn find_device_match<'a>(
+    devices: &'a [DeviceDescriptor],
+    requested: &str,
+) -> Option<&'a DeviceDescriptor> {
+    let trimmed = requested.trim();
+    match_device_in(devices, trimmed, false).or_else(|| {
+        strip_android_transport_prefix(trimmed)
+            .and_then(|stripped| match_device_in(devices, stripped, true))
+    })
+}
+
+const DISCOVERY_ERR_SCAN_BYTES: usize = 4096;
+
 pub(super) fn map_discovery_error(err: &str) -> PhoneError {
     if let Some(failure) = goat2_phone::SidecarFailure::parse(err) {
         return sidecar_failure_refusal(&failure);
     }
-    let lower = err.to_ascii_lowercase();
+    let mut end = err.len().min(DISCOVERY_ERR_SCAN_BYTES);
+    while end > 0 && !err.is_char_boundary(end) {
+        end -= 1;
+    }
+    let lower = err[..end].to_ascii_lowercase();
     if lower.contains("adb")
         && (lower.contains("connection refused")
             || lower.contains("econnrefused")

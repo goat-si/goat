@@ -625,20 +625,21 @@ impl PhysicalIosBackend for NativeRustIosBackend {
 
     async fn check_open_readiness(&self, udid: &str) -> Result<(), PhysicalIosError> {
         self.ready().await?;
-        if self.is_developer_mode_disabled(udid) {
-            return Err(PhysicalIosError::DeveloperModeDisabled);
-        }
         let dev_id = self.resolve_device_id(udid).await;
-        if let Some(flag) = self.adapter.cached_developer_mode(&dev_id) {
-            self.record_developer_mode(udid, flag);
-            if !flag {
+        if !self.uds {
+            if self.is_developer_mode_disabled(udid) {
                 return Err(PhysicalIosError::DeveloperModeDisabled);
+            }
+            if let Some(flag) = self.adapter.cached_developer_mode(&dev_id) {
+                self.record_developer_mode(udid, flag);
+                if !flag {
+                    return Err(PhysicalIosError::DeveloperModeDisabled);
+                }
             }
             return Ok(());
         }
-        if !self.uds {
-            return Ok(());
-        }
+        // Always probe the live daemon so a device whose person just enabled Developer Mode
+        // recovers immediately instead of staying locked out behind a stale cached flag (#6351).
         let probe = self
             .uds_call_optional(
                 "lock_state",
@@ -652,12 +653,11 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 return Err(PhysicalIosError::DeveloperModeDisabled);
             }
             Ok(Some(val)) => {
-                if let Some(flag) = goat2_phone::parse_developer_mode_value(&val) {
-                    self.record_developer_mode(udid, flag);
-                    if !flag {
-                        return Err(PhysicalIosError::DeveloperModeDisabled);
-                    }
+                if goat2_phone::parse_developer_mode_value(&val) == Some(false) {
+                    self.record_developer_mode(udid, false);
+                    return Err(PhysicalIosError::DeveloperModeDisabled);
                 }
+                self.record_developer_mode(udid, true);
             }
             Ok(None) => match self
                 .uds_call_optional(
@@ -672,16 +672,29 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                     return Err(PhysicalIosError::DeveloperModeDisabled);
                 }
                 Ok(Some(val)) => {
-                    if let Some(flag) = developer_mode_from_status(&val, &dev_id) {
-                        self.record_developer_mode(udid, flag);
-                        if !flag {
-                            return Err(PhysicalIosError::DeveloperModeDisabled);
-                        }
+                    if developer_mode_from_status(&val, &dev_id) == Some(false) {
+                        self.record_developer_mode(udid, false);
+                        return Err(PhysicalIosError::DeveloperModeDisabled);
+                    }
+                    self.record_developer_mode(udid, true);
+                }
+                Ok(None) | Err(_) => {
+                    if self.is_developer_mode_disabled(udid)
+                        || self.adapter.cached_developer_mode(&dev_id) == Some(false)
+                    {
+                        self.record_developer_mode(udid, false);
+                        return Err(PhysicalIosError::DeveloperModeDisabled);
                     }
                 }
-                Ok(None) | Err(_) => {}
             },
-            Err(_) => {}
+            Err(_) => {
+                if self.is_developer_mode_disabled(udid)
+                    || self.adapter.cached_developer_mode(&dev_id) == Some(false)
+                {
+                    self.record_developer_mode(udid, false);
+                    return Err(PhysicalIosError::DeveloperModeDisabled);
+                }
+            }
         }
         Ok(())
     }

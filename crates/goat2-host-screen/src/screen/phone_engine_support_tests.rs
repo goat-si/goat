@@ -397,18 +397,32 @@ fn developer_mode_disabled_observe_refusal_replaces_opaque_transport_error() {
 
 #[test]
 fn find_device_match_handles_android_prefix_and_adb_discovery_errors() {
-    let devices = vec![DeviceDescriptor {
-        device_id: "emulator-5554".into(),
-        host_id: "local".into(),
-        platform: goat2_phone::Platform::AndroidEmulator,
-        name: "goat-dev".into(),
-        os_version: "15".into(),
-        transport: "adb".into(),
-        locked: Some(false),
-        orientation: goat2_phone::Orientation::Portrait,
-        scale_factor: 2.0,
-        scale_factor_estimated: false,
-    }];
+    let devices = vec![
+        DeviceDescriptor {
+            device_id: "emulator-5554".into(),
+            host_id: "local".into(),
+            platform: goat2_phone::Platform::AndroidEmulator,
+            name: "goat-dev".into(),
+            os_version: "15".into(),
+            transport: "adb".into(),
+            locked: Some(false),
+            orientation: goat2_phone::Orientation::Portrait,
+            scale_factor: 2.0,
+            scale_factor_estimated: false,
+        },
+        DeviceDescriptor {
+            device_id: "00008140-001A2B3C4D5E6F7A".into(),
+            host_id: "local".into(),
+            platform: goat2_phone::Platform::PhysicalIos,
+            name: "iPad Pro".into(),
+            os_version: "18.6.2".into(),
+            transport: "usb".into(),
+            locked: Some(false),
+            orientation: goat2_phone::Orientation::Portrait,
+            scale_factor: 2.0,
+            scale_factor_estimated: false,
+        },
+    ];
     assert_eq!(
         find_device_match(&devices, "android:emulator-5554").map(|d| d.device_id.as_str()),
         Some("emulator-5554")
@@ -416,6 +430,11 @@ fn find_device_match_handles_android_prefix_and_adb_discovery_errors() {
     assert_eq!(
         find_device_match(&devices, "adb:emulator-5554").map(|d| d.device_id.as_str()),
         Some("emulator-5554")
+    );
+    assert_eq!(
+        find_device_match(&devices, "android:00008140-001A2B3C4D5E6F7A"),
+        None,
+        "android: prefix must never bind an iOS device"
     );
     let adb_err = map_discovery_error(
         "transport error: ADB list_devices task failed: Connection refused (127.0.0.1:5037)",

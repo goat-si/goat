@@ -477,7 +477,9 @@ impl NativeDaemon {
             }
             return Ok(());
         }
-        if let Some(parent) = self.run_dir.parent() {
+        if let Some(parent) = self.run_dir.parent()
+            && !parent.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(parent)
                 .map_err(|e| unavailable(format!("create agent-iphone runtime parent dir: {e}")))?;
         }
@@ -564,6 +566,7 @@ impl NativeDaemon {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
+        self.stderr_ring.clear();
         let (mut child, tree) =
             goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
                 goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
@@ -601,8 +604,12 @@ impl NativeDaemon {
                 end_tree(&child, &tree);
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
-                if let Some(sd) = stderr_drain {
-                    let _ = tokio::time::timeout(Duration::from_millis(100), sd).await;
+                if let Some(mut sd) = stderr_drain
+                    && tokio::time::timeout(Duration::from_millis(100), &mut sd)
+                        .await
+                        .is_err()
+                {
+                    sd.abort();
                 }
                 let tail = self.stderr_ring.snapshot();
                 if !tail.trim().is_empty() {
@@ -656,8 +663,12 @@ impl NativeDaemon {
                     .await
                     .ok()
                     .and_then(Result::ok);
-                if let Some(drain) = stderr_drain.take() {
-                    let _ = tokio::time::timeout(Duration::from_millis(100), drain).await;
+                if let Some(drain) = stderr_drain.as_mut()
+                    && tokio::time::timeout(Duration::from_millis(100), drain)
+                        .await
+                        .is_ok()
+                {
+                    *stderr_drain = None;
                 }
                 let tail = self.stderr_ring.snapshot();
                 let failure = match exit_status {

@@ -337,9 +337,6 @@ pub(crate) fn map_phone_error(err: PhoneError) -> PhysicalIosError {
         | PhoneError::SecretNotFound(_)
         | PhoneError::SecretUnavailable(_) => PhysicalIosError::Forbidden,
         PhoneError::Busy { .. } => PhysicalIosError::DeviceBusy,
-        PhoneError::Transport(msg) if goat2_phone::is_developer_mode_disabled_text(&msg) => {
-            PhysicalIosError::DeveloperModeDisabled
-        }
         PhoneError::Unimplemented(msg) | PhoneError::Transport(msg) => {
             PhysicalIosError::UpstreamError(msg)
         }
@@ -362,7 +359,10 @@ pub(crate) fn map_receipt_error(receipt: &CommandReceipt) -> Result<(), Physical
         Some("incoming_call_active") => Err(PhysicalIosError::IncomingCallActive),
         Some("launch_rejected") => Err(PhysicalIosError::LaunchRejected),
         Some("blocked_bundle" | "policy_denied") => Err(PhysicalIosError::BlockedBundle),
-        Some(code) if goat2_phone::is_developer_mode_disabled_code(code) => {
+        Some(code)
+            if receipt.effect == ActionEffect::NotSent
+                && goat2_phone::is_developer_mode_disabled_code(code) =>
+        {
             Err(PhysicalIosError::DeveloperModeDisabled)
         }
         Some(code) if goat2_phone::is_transient_busy_code(code) => {
@@ -378,7 +378,9 @@ pub(crate) fn map_receipt_error(receipt: &CommandReceipt) -> Result<(), Physical
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|reason| !reason.is_empty());
-            if reason.is_some_and(goat2_phone::is_developer_mode_disabled_text) {
+            if receipt.effect == ActionEffect::NotSent
+                && reason.is_some_and(goat2_phone::is_developer_mode_disabled_text)
+            {
                 return Err(PhysicalIosError::DeveloperModeDisabled);
             }
             Err(PhysicalIosError::UpstreamError(match reason {

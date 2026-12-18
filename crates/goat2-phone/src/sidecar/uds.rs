@@ -483,8 +483,12 @@ pub(super) async fn wait_for_sidecar_ready(
             // diagnostics (e.g. missing GLIBC_2.39) are preserved as `HostAbi`.
             let waited = tokio::time::timeout(std::time::Duration::from_millis(500), child.wait());
             let exit_status = waited.await.ok().and_then(Result::ok);
-            if let Some(drain) = stderr_drain.take() {
-                let _ = tokio::time::timeout(std::time::Duration::from_millis(100), drain).await;
+            if let Some(drain) = stderr_drain.as_mut()
+                && tokio::time::timeout(std::time::Duration::from_millis(100), drain)
+                    .await
+                    .is_ok()
+            {
+                *stderr_drain = None;
             }
             let tail = stderr_ring.snapshot();
             let failure = match exit_status {

@@ -3397,13 +3397,24 @@ async fn native_backend_check_open_readiness_refuses_developer_mode_disabled_and
     let svc = PhysicalIosService::new(backend.clone());
     svc.set_usb_control_default(Arc::new(|_| true));
 
+    // Seed auto-USB control before Developer Mode is discovered off.
+    let initial = svc.list_devices().await.unwrap();
+    assert!(
+        initial
+            .iter()
+            .find(|d| d.udid.eq_ignore_ascii_case(NATIVE_UDID))
+            .expect("listed device")
+            .allow_control
+    );
+
     // Locked device MUST still pass pre-open readiness so the agent can call waitAuth.
     *fake.state.lock_state.lock().unwrap() = "locked";
     svc.check_open_readiness(NATIVE_UDID)
         .await
         .expect("locked iOS device must remain openable");
 
-    // Developer Mode off on lock_state probe refuses open with structured developer_mode_disabled.
+    // Developer Mode off on lock_state probe refuses open with structured developer_mode_disabled
+    // and revokes the standing auto-USB control policy immediately.
     fake.state.method_errors.lock().unwrap().insert(
         "lock_state".into(),
         (
@@ -3418,8 +3429,12 @@ async fn native_backend_check_open_readiness_refuses_developer_mode_disabled_and
     assert_eq!(err, PhysicalIosError::DeveloperModeDisabled);
     assert_eq!(err.code(), "developer_mode_disabled");
     assert!(!err.retryable());
+    assert!(
+        !svc.device_policy(NATIVE_UDID).allow_control,
+        "auto_usb policy must be revoked immediately when Developer Mode is off"
+    );
 
-    // Subsequent list_devices reflects developer_mode: Some(false) and revokes auto USB control.
+    // Subsequent list_devices reflects developer_mode: Some(false) and keeps auto USB control off.
     let listed = svc.list_devices().await.unwrap();
     let ipad = listed
         .iter()
@@ -3430,6 +3445,25 @@ async fn native_backend_check_open_readiness_refuses_developer_mode_disabled_and
         !ipad.allow_control,
         "USB auto-control must not be granted while Developer Mode is off"
     );
+
+    // Recovery after the person enables Developer Mode: live probe clears stale lockout and
+    // list_devices restores automatic USB control.
+    fake.state
+        .method_errors
+        .lock()
+        .unwrap()
+        .remove("lock_state");
+    *fake.state.lock_state.lock().unwrap() = "unlocked";
+    svc.check_open_readiness(NATIVE_UDID)
+        .await
+        .expect("enabling Developer Mode must immediately clear stale disabled state");
+    let recovered = svc.list_devices().await.unwrap();
+    let recovered_dev = recovered
+        .iter()
+        .find(|d| d.udid.eq_ignore_ascii_case(NATIVE_UDID))
+        .expect("recovered device");
+    assert_ne!(recovered_dev.developer_mode, Some(false));
+    assert!(recovered_dev.allow_control);
 
     // Observe refusal with transport_error + CoreDeviceError 12040 also maps to DeveloperModeDisabled.
     fake.state.method_errors.lock().unwrap().insert(

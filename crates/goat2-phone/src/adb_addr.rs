@@ -20,19 +20,22 @@ pub fn resolve_adb_server_addr_from<F>(get: F) -> Option<String>
 where
     F: Fn(&str) -> Option<OsString>,
 {
-    if let Some(raw_socket) = get("ADB_SERVER_SOCKET")
+    let resolved = if let Some(raw_socket) = get("ADB_SERVER_SOCKET")
         && let Some(text) = raw_socket.to_str()
-        && let Some(addr) = parse_loopback_adb_server_socket(text)
+        && !text.trim().is_empty()
     {
-        return Some(addr);
-    }
-    if let Some(raw_port) = get("ANDROID_ADB_SERVER_PORT")
+        // ADB_SERVER_SOCKET takes strict precedence over ANDROID_ADB_SERVER_PORT; an invalid or
+        // non-loopback socket value fails closed instead of falling through to the port variable.
+        parse_loopback_adb_server_socket(text)
+    } else if let Some(raw_port) = get("ANDROID_ADB_SERVER_PORT")
         && let Some(text) = raw_port.to_str()
         && let Some(port) = parse_nonzero_port(text)
     {
-        return Some(format!("127.0.0.1:{port}"));
-    }
-    None
+        Some(format!("127.0.0.1:{port}"))
+    } else {
+        None
+    };
+    resolved.filter(|addr| addr != "127.0.0.1:5037")
 }
 
 fn parse_nonzero_port(raw: &str) -> Option<u16> {
@@ -105,6 +108,23 @@ mod tests {
         assert_eq!(
             resolve_adb_server_addr_from(lookup(&[("ADB_SERVER_SOCKET", "tcp:[::1]:5042")])),
             Some("[::1]:5042".to_owned())
+        );
+        // Default 127.0.0.1:5037 needs no explicit --adb-addr flag.
+        assert_eq!(
+            resolve_adb_server_addr_from(lookup(&[("ANDROID_ADB_SERVER_PORT", "5037")])),
+            None
+        );
+        assert_eq!(
+            resolve_adb_server_addr_from(lookup(&[("ADB_SERVER_SOCKET", "tcp:127.0.0.1:5037")])),
+            None
+        );
+        // Invalid non-empty ADB_SERVER_SOCKET fails closed and does not fall through to port.
+        assert_eq!(
+            resolve_adb_server_addr_from(lookup(&[
+                ("ADB_SERVER_SOCKET", "tcp:10.0.0.5:5037"),
+                ("ANDROID_ADB_SERVER_PORT", "5039"),
+            ])),
+            None
         );
     }
 

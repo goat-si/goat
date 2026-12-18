@@ -64,8 +64,12 @@ pub fn is_developer_mode_disabled_text(raw: &str) -> bool {
         return true;
     }
     // CoreDeviceError 12040 is Apple's documented code for Developer Mode disabled on DDI mount.
-    // Require explicit CoreDevice/disk-image context so an arbitrary "12040" cannot match.
-    haystack.contains("12040")
+    // Require exact token "12040" and explicit CoreDevice/disk-image context so substrings like
+    // "120400" or unrelated port numbers cannot match.
+    let has_code_12040 = haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == "12040");
+    has_code_12040
         && (haystack.contains("coredevice")
             || haystack.contains("disk image")
             || haystack.contains("diskimage")
@@ -147,6 +151,7 @@ mod tests {
             "Developer Mode Status: Enabled",
             "Developer Mode is not required on iOS < 16",
             "socket io failed on port 12040",
+            "CoreDeviceError 120400: unrelated code",
             "transport_error: /tmp/developer_mode_disabled/socket refused",
             "device socket io failed",
         ] {
