@@ -5,6 +5,7 @@ import {
   getPromptControlledTraits,
   isReasoningSelect,
 } from "@goat2/client-runtime/model-traits";
+import { getProviderOptionCurrentValue } from "@goat2/shared/model";
 import { View } from "react-native";
 import { providerInstanceNameLabel, type ModelOption } from "../lib/modelOptions";
 import { resolveProviderOptionDescriptors } from "../lib/providerOptions";
@@ -51,7 +52,10 @@ export function composerModelSummary(input: {
   return {
     label: display(
       descriptors.filter(
-        (descriptor) => !isSpeedDescriptor(descriptor) && !(persistent && isReasoningSelect(descriptor)),
+        (descriptor) =>
+          !isSpeedDescriptor(descriptor) &&
+          !(persistent && isReasoningSelect(descriptor)) &&
+          !isDefaultAccessProgram(descriptor, input.selection, input.reportedSelection),
       ),
     ).label,
     speedLabel: display(descriptors).speedLabel,
@@ -178,4 +182,17 @@ export function ComposerModelControl(props: {
       onPress={props.onPress}
     />
   );
+}
+/**
+ * Codex's access program at its default (Standard) stays off the chip, as on web (owner decision
+ * 2026-11-29, apps/web/src/providers/modelTraits.ts composerTraitsLabel); the sheet still shows it.
+ */
+function isDefaultAccessProgram(
+  descriptor: ProviderOptionDescriptor,
+  selection: ModelSelection | null,
+  reported: ModelSelection | null | undefined,
+): boolean {
+  if (descriptor.id !== "cyberAccessProgram" || descriptor.type !== "select") return false;
+  const value = getProviderOptionCurrentValue(descriptor, selection, reported);
+  return value === "standard" || descriptor.options.find((option) => option.id === value)?.isDefault === true;
 }

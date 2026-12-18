@@ -387,34 +387,37 @@ export function ThreadSettingsModelStage(props: {
       <View className="min-h-0 flex-1 px-3 pb-2">
         <View className="min-h-0 flex-1 overflow-hidden rounded-[20px] border border-border bg-grouped-card">
           <SearchLine session={session} tab={tab} />
-          <LegendList
-            key={tab ?? "none"}
-            data={models}
-            keyExtractor={(option) => option.key}
-            estimatedItemSize={44}
-            initialScrollIndex={appliedIndex > 3 ? appliedIndex - 2 : undefined}
-            renderItem={({ item }) => (
-              <PickerModelRow session={session} option={item} showProviderIcon={tab === FAVORITES_TAB} />
-            )}
-            contentContainerStyle={{ padding: 6, paddingBottom: keyboardHeight > 0 ? keyboardHeight : 6 }}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
-            showsVerticalScrollIndicator={false}
-            ListHeaderComponent={searching ? undefined : <InheritedModelRow session={session} />}
-            ListEmptyComponent={
-              <View className="items-center px-8 py-10">
-                <Text className="text-center text-sm text-foreground-muted">{emptyText}</Text>
-              </View>
-            }
-            ListFooterComponent={
-              notice ? <Text className="mx-3 mt-2 text-xs text-foreground-muted">{notice}</Text> : undefined
-            }
-            refreshControl={
-              session.environmentId ? (
-                <RefreshControl refreshing={isRefreshingProviders} onRefresh={refreshProviders} />
-              ) : undefined
-            }
-          />
+          {/* Its own flex cell: the list gets exactly the space under the search line. */}
+          <View className="min-h-0 flex-1">
+            <LegendList
+              key={tab ?? "none"}
+              data={models}
+              keyExtractor={(option) => option.key}
+              estimatedItemSize={44}
+              initialScrollIndex={appliedIndex > 3 ? { index: appliedIndex, viewPosition: 0.5 } : undefined}
+              renderItem={({ item }) => (
+                <PickerModelRow session={session} option={item} showProviderIcon={tab === FAVORITES_TAB} />
+              )}
+              contentContainerStyle={{ padding: 6, paddingBottom: keyboardHeight > 0 ? keyboardHeight : 6 }}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              ListHeaderComponent={searching ? undefined : <InheritedModelRow session={session} />}
+              ListEmptyComponent={
+                <View className="items-center px-8 py-10">
+                  <Text className="text-center text-sm text-foreground-muted">{emptyText}</Text>
+                </View>
+              }
+              ListFooterComponent={
+                notice ? <Text className="mx-3 mt-2 text-xs text-foreground-muted">{notice}</Text> : undefined
+              }
+              refreshControl={
+                session.environmentId ? (
+                  <RefreshControl refreshing={isRefreshingProviders} onRefresh={refreshProviders} />
+                ) : undefined
+              }
+            />
+          </View>
         </View>
       </View>
       {keyboardHeight > 0 ? null : (

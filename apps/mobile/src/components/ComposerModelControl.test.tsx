@@ -53,6 +53,15 @@ const astra: ModelOption = {
           { id: "ultrafast", label: "Ultrafast" },
         ],
       },
+      {
+        type: "select",
+        id: "cyberAccessProgram",
+        label: "Cyber Access",
+        options: [
+          { id: "standard", label: "Standard", isDefault: true },
+          { id: "trusted", label: "Trusted" },
+        ],
+      },
     ],
   }),
   selection: { instanceId: codex, model: "gpt-6.3-astra" },
@@ -116,6 +125,18 @@ it("shows only the effort word at Standard speed without Persistent", async () =
   try {
     expect(view.symbols).toEqual([]);
     expect(view.text).toBe("High");
+  } finally {
+    await act(() => view.root.unmount());
+  }
+});
+
+it("keeps Codex's access program off the chip at Standard and shows it once changed, as on web", async () => {
+  const view = await renderControl([
+    { id: "reasoningEffort", value: "high" },
+    { id: "cyberAccessProgram", value: "trusted" },
+  ]);
+  try {
+    expect(view.text).toBe("High · Trusted");
   } finally {
     await act(() => view.root.unmount());
   }
