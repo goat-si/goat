@@ -1,0 +1,337 @@
+//! T4 for lane P2-D over real Go relays: two Rust daemons with `SessionsLane` installed, node A reached through a
+//! Go `relay serve --plain` (an uplink driver for the tests stands in for P2-C's), node B racing its outgoing session
+//! over two Go relays (one where A is offline), and the Go `goat2-pen pipe` CLI of a third member dialing A through
+//! the relay. Covered: the race picks the relay that answers, the TCP stream reaches A's loopback port and back, A's
+//! session meter and traffic window count it under the right member and relay (and `status` and `ls` show it on the
+//! control socket), a revoke committed on A closes B's live session 4401 through the relay, and a Go initiator's hybrid
+//! session is served end to end.
+#![cfg(unix)]
+
+#[path = "p2d_support.rs"]
+mod support;
+
+use std::io::{Read as _, Write as _};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use goat2_pen_net::clock::Cancel;
+use goat2_pen_net::conn::Link;
+use goat2_pen_net::pathrace::runtime::RaceError;
+use goat2_pen_node::sessions::{Paths, Secure, SessionsLane, Target};
+use goat2_pen_proto::noise::{PqMode, SessionPayload};
+use goat2_pen_proto::stream::StreamRecord;
+use goat2_pen_store::mesh_file::MeshFile;
+use support::*;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::{TcpListener, UnixStream};
+
+struct Mesh {
+    relay: GoRelay,
+    other_relay: GoRelay,
+    a: Node,
+    b: Node,
+    c: Scratch,
+    links: Arc<TestLinks>,
+}
+
+/// A founds a mesh and admits B and C (a Go home), all three hold the same mesh; A uplinks to `relay`.
+async fn mesh() -> Mesh {
+    let relay = GoRelay::spawn();
+    let other_relay = GoRelay::spawn();
+    let a = scratch("node-a", std::slice::from_ref(&relay.url));
+    a.found("node-a");
+    let b = scratch("node-b", &[]);
+    let c = scratch("node-c", std::slice::from_ref(&relay.url));
+    {
+        let mut m = MeshFile::load(&a.home).unwrap().unwrap();
+        let mesh_id = m.set.mesh_id.clone();
+        admit_card(
+            &mut m,
+            &a.id,
+            card(&b.id, &mesh_id, &a.id.node_id(), "node-b"),
+        )
+        .unwrap();
+        admit_card(
+            &mut m,
+            &a.id,
+            card(&c.id, &mesh_id, &a.id.node_id(), "node-c"),
+        )
+        .unwrap();
+        m.save(&a.home).unwrap();
+    }
+    b.copy_mesh_from(&a);
+    c.copy_mesh_from(&a);
+    let lane_a = SessionsLane::new();
+    let links = TestLinks::new(&a.id, &lane_a.sessions());
+    let (o, log) = options(&a, PqMode::Prefer);
+    let a = start(a, o, log, &lane_a, &[&LinksLane(Arc::clone(&links))]).await;
+    let (o, log) = options(&b, PqMode::Prefer);
+    let b = start(b, o, log, &SessionsLane::new(), &[]).await;
+    let authed = Arc::clone(&links.authed);
+    until("A's uplink authenticated", || {
+        authed.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    Mesh {
+        relay,
+        other_relay,
+        a,
+        b,
+        c,
+        links,
+    }
+}
+
+impl Mesh {
+    fn target_a(&self) -> Target {
+        let k = self.a.core.keys();
+        Target {
+            node_id: k.node_id.clone(),
+            noise_pub: goat2_pen_proto::identity::decode_key_32(&k.noise_pub).unwrap(),
+        }
+    }
+
+    async fn stop(self) {
+        self.b.stop().await;
+        self.a.stop().await;
+        drop(self.links);
+    }
+}
+
+/// A loopback server that echoes what it reads until EOF, then closes.
+async fn echo_server() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                if s.read_to_end(&mut buf).await.is_ok() {
+                    let _ = s.write_all(&buf).await;
+                }
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    port
+}
+
+/// Sends `data` and FIN, and reads the peer's stream to its FIN.
+async fn exchange(s: &Secure, data: &[u8]) -> Vec<u8> {
+    s.send(&StreamRecord::Data(data.to_vec()).encode().unwrap())
+        .await
+        .unwrap();
+    s.send(&StreamRecord::Fin.encode().unwrap()).await.unwrap();
+    let mut got = Vec::new();
+    loop {
+        let rec = tokio::time::timeout(WAIT, s.recv()).await.unwrap().unwrap();
+        match StreamRecord::decode(&rec).unwrap() {
+            StreamRecord::Data(d) => got.extend_from_slice(&d),
+            StreamRecord::Fin => return got,
+            StreamRecord::Credit(_) => {}
+        }
+    }
+}
+
+/// One request on a verified control connection.
+async fn control(node: &Node, op: &str) -> serde_json::Value {
+    let s = UnixStream::connect(node.s.home.path("control.sock"))
+        .await
+        .unwrap();
+    let (r, mut w) = s.into_split();
+    let mut r = BufReader::new(r);
+    w.write_all(b"{\"op\":\"status\",\"continue\":true}\n")
+        .await
+        .unwrap();
+    let mut line = Vec::new();
+    r.read_until(b'\n', &mut line).await.unwrap();
+    w.write_all(format!("{{\"op\":\"{op}\"}}\n").as_bytes())
+        .await
+        .unwrap();
+    line.clear();
+    tokio::time::timeout(WAIT, r.read_until(b'\n', &mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_slice(&line).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_race_reaches_a_over_the_relay_that_answers_and_a_meters_the_stream() {
+    let m = mesh().await;
+    let port = echo_server().await;
+    let paths = Paths {
+        relays: vec![m.other_relay.url.clone(), m.relay.url.clone()],
+        ..Paths::default()
+    };
+    let opened =
+        m.b.sessions
+            .open_member(
+                &m.b.core,
+                &m.target_a(),
+                SessionPayload::tcp(port),
+                &paths,
+                &Cancel::new(),
+            )
+            .await
+            .unwrap();
+    assert_eq!(opened.label, m.relay.url);
+    assert!(opened.session.hybrid());
+    let hash = hex(opened.session.handshake_hash());
+    assert_eq!(exchange(&opened.session, b"hello pen").await, b"hello pen");
+    opened.session.close(1000).await;
+    drop(opened);
+    let a = m.a.sessions.clone();
+    until("A flushed the session", || {
+        a.meters()
+            .meters()
+            .iter()
+            .any(|x| x.session_id == hash && x.closed)
+    })
+    .await;
+    let b_node = m.b.core.keys().node_id.clone();
+    let status = control(&m.a, "status").await;
+    let meter = status["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["session_id"] == hash.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(meter["peer_id"], b_node.as_str());
+    assert_eq!(meter["closed"], true);
+    // the stream bytes: 9 each way, counted under B and the relay A was reached over
+    let ls = control(&m.a, "ls").await;
+    let row = ls["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["nodeId"] == b_node.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(row["traffic24h"]["in"], 9, "{row}");
+    assert_eq!(row["traffic24h"]["out"], 9, "{row}");
+    assert_eq!(row["traffic24h"]["relays"][0]["url"], m.relay.url.as_str());
+    assert!(ls["trafficSince"].as_i64().unwrap() > 0);
+    m.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoke_on_a_closes_bs_live_relay_session_4401() {
+    let m = mesh().await;
+    // a service that accepts and holds the connection open
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (held_tx, mut held_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            let _ = held_tx.send(s);
+        }
+    });
+    let paths = Paths {
+        relays: vec![m.relay.url.clone()],
+        ..Paths::default()
+    };
+    let opened =
+        m.b.sessions
+            .open_member(
+                &m.b.core,
+                &m.target_a(),
+                SessionPayload::tcp(port),
+                &paths,
+                &Cancel::new(),
+            )
+            .await
+            .unwrap();
+    let _service_side = tokio::time::timeout(WAIT, held_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    m.a.revoke(&m.b.s.id.sign_pub_b64());
+    let err = loop {
+        match tokio::time::timeout(WAIT, opened.session.recv())
+            .await
+            .unwrap()
+        {
+            Ok(_) => {}
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(err.code(), 4401, "{err}");
+    // B is no longer admitted
+    let again =
+        m.b.sessions
+            .open_member(
+                &m.b.core,
+                &m.target_a(),
+                SessionPayload::tcp(port),
+                &paths,
+                &Cancel::new(),
+            )
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(&again, RaceError::Start(e) if e.code() == 4401),
+        "{again}"
+    );
+    m.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn go_pipe_reaches_a_through_the_go_relay() {
+    let m = mesh().await;
+    let port = echo_server().await;
+    let c_node = m.c.id.node_id();
+    let mut cmd = go_command(&goat2_pen(), m.c.dir.path());
+    cmd.args([
+        "pipe",
+        "--home",
+        m.c.home.dir().to_str().unwrap(),
+        "node-a",
+        &port.to_string(),
+    ])
+    .env("GOAT2_PEN_PQ", "prefer")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = Reaped(cmd.spawn().expect("spawn goat2-pen pipe"));
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = child.0.stdout.take().unwrap();
+    let mut stderr = child.0.stderr.take().unwrap();
+    let out = tokio::task::spawn_blocking(move || {
+        stdin.write_all(b"hello from go\n").unwrap();
+        drop(stdin);
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let mut err = String::new();
+        let _ = stderr.read_to_string(&mut err);
+        let status = child.0.wait().unwrap();
+        (out, err, status)
+    });
+    let (out, err, status) = tokio::time::timeout(WAIT, out).await.unwrap().unwrap();
+    assert!(status.success(), "pipe failed: {err}");
+    assert_eq!(out, b"hello from go\n", "{err}");
+    let a = m.a.sessions.clone();
+    let peer = c_node.clone();
+    until("A flushed the Go session", || {
+        a.meters()
+            .meters()
+            .iter()
+            .any(|x| x.peer_id == peer && x.closed)
+    })
+    .await;
+    let meter =
+        m.a.sessions
+            .meters()
+            .meters()
+            .into_iter()
+            .find(|x| x.peer_id == c_node)
+            .unwrap();
+    // the hybrid exchange: the 1088-byte KEM ciphertext was the first record A received
+    assert!(meter.rx_bytes >= 1088 + 14, "{meter:?}");
+    let totals = m.a.sessions.traffic().totals(&m.a.core);
+    let t = totals.members.get(&c_node).unwrap();
+    assert_eq!((t.bytes_in, t.bytes_out), (14, 14));
+    m.stop().await;
+}
