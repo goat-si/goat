@@ -377,24 +377,35 @@ impl Core {
 
     /// `Close`: idempotent and cancellation-safe. Starts the shutdown task once and makes every concurrent or
     /// subsequent caller wait until drain and traffic-log flush finish; cancelling one caller's future cannot
-    /// abandon shutdown for others.
+    /// abandon shutdown for others, and if the owning runtime terminates a shutdown worker prematurely, a later
+    /// caller recovers and drives shutdown to completion.
     pub(super) async fn close(self: Arc<Self>) {
-        let mut rx = {
-            let mut guard = self.close_wait.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = guard.as_ref() {
-                existing.clone()
-            } else {
-                let (tx, rx) = watch::channel(false);
-                *guard = Some(rx.clone());
-                let core = Arc::clone(&self);
-                tokio::spawn(async move {
-                    core.run_close().await;
-                    let _ = tx.send(true);
-                });
-                rx
+        loop {
+            let mut rx = {
+                let mut guard = self.close_wait.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(existing) = guard.as_ref() {
+                    existing.clone()
+                } else {
+                    let (tx, rx) = watch::channel(false);
+                    *guard = Some(rx.clone());
+                    let core = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        core.run_close().await;
+                        let _ = tx.send(true);
+                    });
+                    rx
+                }
+            };
+            if rx.wait_for(|&done| done).await.is_ok() {
+                return;
             }
-        };
-        let _ = rx.wait_for(|&done| done).await;
+            // The shutdown worker's sender was dropped before sending `true` (e.g. its runtime shut down).
+            // Clear the dead receiver if nobody else replaced it and retry shutdown on this runtime.
+            let mut guard = self.close_wait.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.as_ref().is_some_and(|cur| cur.same_channel(&rx)) {
+                *guard = None;
+            }
+        }
     }
 
     /// Runs the single shutdown sequence: stop revocation streams, refuse new sockets, mark open sessions

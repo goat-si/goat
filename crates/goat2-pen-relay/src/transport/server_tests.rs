@@ -1,5 +1,6 @@
 //! Unit and concurrency regression tests for [`super::Relay`] and [`super::Core`].
 
+use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -101,13 +102,24 @@ fn all_phase3_lane_settings_are_accepted_by_relay_new() {
     assert_eq!(relay.sockets(), 0);
 }
 
-/// P1 #1 regression: a live socket/entitlement revocation arriving between `Core::join` and `Core::publish_room`
-/// (even when the revocation store is full and cannot persist) must stamp `pending_kick`, count the kick, and be
-/// observed atomically on `publish_room`.
+/// P1 #1 + P2 #1 + P3 #5 regression: a live JWT/entitlement revocation arriving between `Core::join` and
+/// `Core::publish_room` (including when the revocation store is full via `Policy::revoke_jwt`) must stamp
+/// `pending_kick` with the exact production close code (`4401` for JWT, `4403` for entitlement), count once, and
+/// not double-count if a second matching kick pass runs after `publish_room` before `close_joined`.
 #[tokio::test]
 async fn live_kick_between_join_and_publish_room_is_never_missed() {
-    let relay = Relay::new(Config::default(), Wiring::default()).unwrap();
+    use crate::policy::revocation::{CODE_REVOKED, RevocationEvent};
+    let mut cfg = Config::default();
+    cfg.policy.max_revocations = 1;
+    let relay = Relay::new(cfg, Wiring::default()).unwrap();
     let core = &relay.core;
+    // Fill the revocation store so the next revocation cannot persist and relies strictly on live kick.
+    let fill = RevocationEvent {
+        jti: "already-full".into(),
+        ..RevocationEvent::default()
+    };
+    assert!(relay.policy().revoke_jwt(fill, core.as_ref()).is_ok());
+
     let node = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
     let jwt = SocketJwt {
         jti: "jwt-in-flight".into(),
@@ -131,12 +143,18 @@ async fn live_kick_between_join_and_publish_room_is_never_missed() {
         .unwrap();
     let (room, _, _) = core.join(&sock);
 
-    // Kick arrives while sock is registered in `st.socks` but `sock.room` is still unset.
-    let kicked_jwt =
-        core.kick_matching_sockets(wire::close_code::RELAY_AUTH, &|v: &SocketView<'_>| {
-            v.jwt_jti == "jwt-in-flight"
-        });
-    assert_eq!(kicked_jwt, 1, "unpublished joining socket must be kicked");
+    // Full-store revocation fails to persist (Err) but STILL runs live kick with CODE_REVOKED (4401)!
+    let res = relay.policy().revoke_jwt(
+        RevocationEvent {
+            jti: "jwt-in-flight".into(),
+            ..RevocationEvent::default()
+        },
+        core.as_ref(),
+    );
+    assert!(
+        res.is_err(),
+        "full revocation store must reject persistence"
+    );
 
     let out = OutQueue::start(
         Box::new(Sink),
@@ -149,8 +167,15 @@ async fn live_kick_between_join_and_publish_room_is_never_missed() {
     let (_, pending_kick) = core.publish_room(&sock, &room);
     assert_eq!(
         pending_kick,
-        Some(wire::close_code::RELAY_AUTH),
-        "publish_room must deliver the pending revocation close code"
+        Some(CODE_REVOKED),
+        "publish_room must deliver CODE_REVOKED (4401) even when revocation store was full"
+    );
+
+    // P2 #1: a second matching kick pass between `publish_room` and `close_joined` must NOT double-count!
+    let duplicate_kicks = core.kick_matching_entitlements(&|e| e.jti == "ent-in-flight");
+    assert_eq!(
+        duplicate_kicks, 0,
+        "socket with pending_kick must not be double-counted after publication"
     );
 
     // Entitlement kick variant on a second joining socket.
@@ -186,6 +211,11 @@ async fn live_kick_between_join_and_publish_room_is_never_missed() {
     room2.join(Arc::clone(&sock2), out2);
     let (_, pending_kick2) = core.publish_room(&sock2, &room2);
     assert_eq!(pending_kick2, Some(wire::close_code::RELAY_AUTH));
+    assert_eq!(
+        core.kick_matching_sockets(CODE_REVOKED, &|v: &SocketView<'_>| v.node_id == node),
+        0,
+        "already-kicked unpublished sockets must not be recounted by a subsequent node-wide kick"
+    );
 }
 
 /// P1 #2 regression: concurrent `close()` callers must wait for shutdown completion (including `traffic.stop`),
@@ -232,32 +262,39 @@ async fn concurrent_and_cancelled_close_waits_for_traffic_flush() {
         ..crate::accounting::SessionEnd::default()
     });
 
+    // Start `c1` first and wait until it enters the blocking traffic writer (guaranteeing `c1` initiated close).
     let c1 = tokio::spawn({
         let r = relay.clone();
         async move { r.close().await }
     });
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("traffic writer entered by c1");
+
+    // Now start `c2` and poll it synchronously to prove it is genuinely waiting on `c1`'s in-flight close.
+    let mut c2_fut = Box::pin(relay.close());
+    let noop_waker = futures_util::task::noop_waker();
+    let mut cx = std::task::Context::from_waker(&noop_waker);
+    assert!(
+        c2_fut.as_mut().poll(&mut cx).is_pending(),
+        "second close() returned before blocked traffic flush completed"
+    );
+
+    // Cancel the original initiator `c1` while shutdown is still blocked, then spawn `c2_fut` to finish.
+    c1.abort();
+    let _ = c1.await;
+    assert!(
+        c2_fut.as_mut().poll(&mut cx).is_pending(),
+        "second close() must still wait after c1 is cancelled"
+    );
     let c2_done = Arc::new(AtomicBool::new(false));
     let c2 = tokio::spawn({
-        let r = relay.clone();
         let d = Arc::clone(&c2_done);
         async move {
-            r.close().await;
+            c2_fut.await;
             d.store(true, Ordering::SeqCst);
         }
     });
-
-    // Wait until the traffic writer is blocked inside `close`.
-    entered_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("traffic writer entered");
-    // Cancel the first caller while shutdown is still blocked.
-    c1.abort();
-    let _ = c1.await;
-    tokio::task::yield_now().await;
-    assert!(
-        !c2_done.load(Ordering::SeqCst),
-        "second close() returned before blocked traffic flush completed"
-    );
 
     // Unblock the writer; second caller must now complete after `finished` is true.
     release_tx.send(()).unwrap();
@@ -269,53 +306,51 @@ async fn concurrent_and_cancelled_close_waits_for_traffic_flush() {
     assert!(c2_done.load(Ordering::SeqCst));
 }
 
-/// P1 #3 regression: `Room::after` must capture its monotonic deadline when armed, not when first polled, so
-/// runtime contention delaying the timer task's initial poll does not extend credential lifetimes.
-#[test]
-fn room_after_captures_deadline_synchronously_when_armed() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
+/// P1 #3 + P2 #3 regression: `Room::after` / `Room::after_at` uses absolute monotonic deadlines (`sleep_until`)
+/// verified deterministically under Tokio's paused clock with zero wall-clock tolerance.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn room_after_captures_deadline_synchronously_when_armed() {
+    let relay = Relay::new(Config::default(), Wiring::default()).unwrap();
+    let (sock, _, _h) = relay
+        .core
+        .reserve(
+            "dddddddddddddddddddddddddd",
+            "192.0.2.3",
+            Role::Node,
+            false,
+            true,
+            SocketJwt::default(),
+            None,
+        )
         .unwrap();
-    rt.block_on(async {
-        let relay = Relay::new(Config::default(), Wiring::default()).unwrap();
-        let (sock, _, _h) = relay
-            .core
-            .reserve(
-                "dddddddddddddddddddddddddd",
-                "192.0.2.3",
-                Role::Node,
-                false,
-                true,
-                SocketJwt::default(),
-                None,
-            )
-            .unwrap();
-        let (room, _, _) = relay.core.join(&sock);
+    let (room, _, _) = relay.core.join(&sock);
 
-        let (tx, rx) = tokio::sync::oneshot::channel::<tokio::time::Instant>();
-        let armed = tokio::time::Instant::now();
-        let _handle = room.after(Duration::from_millis(25), move |_, _| {
-            let _ = tx.send(tokio::time::Instant::now());
-        });
-
-        // Hold this single-threaded runtime past the 25 ms deadline BEFORE yielding so the spawned task's
-        // first poll happens at ~40 ms. With `sleep_until(armed + 25ms)` it fires immediately (~40 ms); with
-        // a relative delay constructed inside `spawn` it would wait another 25 ms (~65 ms+).
-        while armed.elapsed() < Duration::from_millis(40) {
-            std::hint::spin_loop();
-        }
-
-        let fired = tokio::time::timeout(Duration::from_secs(2), rx)
-            .await
-            .expect("timer timeout")
-            .expect("timer channel");
-        let extra_after_stall = fired.saturating_duration_since(armed + Duration::from_millis(40));
-        assert!(
-            extra_after_stall < Duration::from_millis(18),
-            "timer started late after stall (extra wait {extra_after_stall:?})"
-        );
+    // 1. Standard deadline fires at exact armed + 10s, not early.
+    let (tx1, mut rx1) = tokio::sync::oneshot::channel::<()>();
+    let _h1 = room.after(Duration::from_secs(10), move |_, _| {
+        let _ = tx1.send(());
     });
+    tokio::time::advance(Duration::from_secs(9)).await;
+    tokio::task::yield_now().await;
+    assert!(rx1.try_recv().is_err(), "timer must not fire early");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(rx1.try_recv().is_ok(), "timer must fire at exact deadline");
+
+    // 2. A synchronously captured deadline that has already passed by the time the spawned task is first polled
+    //    fires immediately on the first poll without any additional delay.
+    let past_deadline = tokio::time::Instant::now()
+        .checked_sub(Duration::from_secs(5))
+        .unwrap_or_else(tokio::time::Instant::now);
+    let (tx2, mut rx2) = tokio::sync::oneshot::channel::<()>();
+    let _h2 = room.after_at(past_deadline, move |_, _| {
+        let _ = tx2.send(());
+    });
+    tokio::task::yield_now().await;
+    assert!(
+        rx2.try_recv().is_ok(),
+        "already-elapsed deadline must fire immediately on first poll without extra delay"
+    );
 }
 
 /// P1 #4 regression: a stale sibling snapshot for account A must not close metered sessions after a room

@@ -12,7 +12,6 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use g2_support::*;
 use goat2_pen_proto::wire;
@@ -89,36 +88,32 @@ impl RelayProc {
 
     fn sigterm_and_wait(&mut self) -> std::process::ExitStatus {
         let mut child = self.child.take().expect("relay already stopped");
-        let pid = child.id() as libc::pid_t;
-        // Safety: pid is our own live child process spawned above and not yet reaped.
+        // Safety: child is still exclusively owned and unreaped.
         unsafe {
-            libc::kill(pid, libc::SIGTERM);
+            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
         }
         let log_path = self.dir.path().join("relay.log");
-        let (tx, rx) = mpsc::channel();
-        let waiter = std::thread::spawn(move || {
-            let _ = tx.send(child.wait());
-        });
-        match rx.recv_timeout(WAIT) {
-            Ok(Ok(status)) => {
-                let _ = waiter.join();
-                status
-            }
-            Ok(Err(err)) => {
-                let _ = waiter.join();
-                panic!("wait for relay child failed: {err}")
-            }
-            Err(_) => {
-                // Force-kill and reap before panicking so no orphan relay survives a timeout.
-                unsafe {
-                    libc::kill(pid, libc::SIGKILL);
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status,
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        // Exclusive Child ownership guarantees kill() cannot signal a recycled PID.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!(
+                            "relay did not exit cleanly after SIGTERM; log:\n{}",
+                            std::fs::read_to_string(&log_path).unwrap_or_default()
+                        );
+                    }
+                    std::thread::yield_now();
                 }
-                let _ = rx.recv_timeout(Duration::from_secs(5));
-                let _ = waiter.join();
-                panic!(
-                    "relay did not exit cleanly after SIGTERM; log:\n{}",
-                    std::fs::read_to_string(&log_path).unwrap_or_default()
-                );
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("wait for relay child failed: {err}");
+                }
             }
         }
     }

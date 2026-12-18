@@ -443,6 +443,14 @@ impl Room {
         f: impl FnOnce(&Arc<Room>, &mut RoomState) + Send + 'static,
     ) -> JoinHandle<()> {
         let deadline = tokio::time::Instant::now() + d;
+        self.after_at(deadline, f)
+    }
+
+    pub(crate) fn after_at(
+        self: &Arc<Self>,
+        deadline: tokio::time::Instant,
+        f: impl FnOnce(&Arc<Room>, &mut RoomState) + Send + 'static,
+    ) -> JoinHandle<()> {
         let room = Arc::downgrade(self);
         tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;

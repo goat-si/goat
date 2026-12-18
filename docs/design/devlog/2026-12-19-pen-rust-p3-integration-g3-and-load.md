@@ -3,7 +3,7 @@
 - **Date**: 2026-12-19
 - **Lane**: `P3-INT` (`feat/p3-int-relay-g3-load`)
 - **Work Class**: `C4` (public wire/HTTP/WebSocket/admin contracts, Ed25519 entitlement & JWT authentication, live revocation enforcement, metering/quota enforcement, CLI `relay serve` production cutover, cross-implementation Go/Rust daemon interop, and high-concurrency stress/backpressure guarantees)
-- **Status**: In independent review (`gpt-6.3-astra`, high reasoning, default tier)
+- **Status**: Complete — 0 P0 / 0 P1 verified across 2 independent `gpt-6.3-astra` (high reasoning, default tier) review rounds + fresh full verification on final HEAD
 
 ## 1. Prerequisite Baseline & Merge Lineage
 
@@ -67,7 +67,21 @@ This integration branch starts from `origin/goat2` (`P3-B` #6365 already merged)
 
 ## 5. Independent Review Rounds (`codex` / `gpt-6.3-astra`, high reasoning, default tier)
 
-*(Updated after each independent review round until 0 P0 / 0 P1.)*
+### Round 1 (`7f29be584`, `thr_2ed2322530cdba91231ac2cce1006052`) — **0 P0, 4 P1, 8 P2, 0 P3**
+All 4 P1 and all 8 P2 findings were fixed and covered by targeted regression tests in `bd2e61d2e`:
+- **P1 #1 (Live revocation during room publication)**: Added `Sock::pending_kick: AtomicU16` stamped under `s.mu` in `kick_matching_sockets`/`kick_matching_entitlements` when `sock.room` is unset and observed atomically by `Core::publish_room` before admission (`live_kick_between_join_and_publish_room_is_never_missed`).
+- **P1 #2 (Concurrent / cancelled `close()`)**: Replaced `close_started: AtomicBool` with a shared `close_wait: Mutex<Option<watch::Receiver<bool>>>` backed by a detached single `run_close()` task so every caller waits for full drain + `traffic.stop` and cancelling one caller cannot abandon shutdown (`concurrent_and_cancelled_close_waits_for_traffic_flush`).
+- **P1 #3 (Delayed credential expiry timers under runtime contention)**: `Room::after` now captures `tokio::time::Instant::now() + d` synchronously before `tokio::spawn` and awaits `sleep_until(deadline)` (`room_after_captures_deadline_synchronously_when_armed`).
+- **P1 #4 (Stale sibling over-cap snapshot across account rebind)**: `Room::over_cap_for_account` verifies `Arc::ptr_eq(cur, expected)` under `rm.mu` before closing metered sessions (`stale_sibling_over_cap_does_not_evict_rebound_account`).
+- **P2 #5–#12**: Added fallible `TrafficWriter` propagating `io::Error` into `Traffic` (`linesDropped:1` + summary retry); registered Unix `SIGINT`/`SIGTERM` synchronously before `serve(...)` with immediate-SIGTERM test; expanded Gate G3 with live client + `/v2/tunnel` revocation (`4403`), 2-node shared-account sibling eviction + unaffected 3rd account (`g3_metering_parity.rs`), and non-empty 700 KiB Rust→Go `--meter-state` enforcement (`g3_relay_interop.rs`); upgraded `relay_load.rs` to a split persistent uplink reader asserting strict `4408` `FRAME_CLOSE` payload and strict reconnect-storm assertions; isolated `/proc/self/fd` soak into its own test binary (`relay_soak.rs`); hardened child-process cleanup guards.
+
+### Round 2 (`bd2e61d2e`, continued `thr_2ed2322530cdba91231ac2cce1006052`) — **0 P0, 0 P1, 4 P2, 2 P3**
+Approved (**0 P0 / 0 P1**). All 4 remaining P2 and 2 P3 fix-forward items were also resolved before final verification:
+- **P2 #1 (Duplicate kick count across publication)**: `publish_room` preserves `pending_kick` and kick scans skip sockets with `pending_kick != 0`, preventing double-counting between publication and `close_joined`.
+- **P2 #2 (Shutdown worker recovery on dropped runtime)**: `Core::close` detects a prematurely dropped watch sender (`Err`) and re-runs `run_close()` on the caller's runtime.
+- **P2 #3 (Deterministic timer regression)**: Replaced wall-clock spin loop with Tokio paused-clock `advance` + `after_at(past_deadline)` (0 ms runtime, zero scheduler flake).
+- **P2 #4 (Eliminate raw PID reuse on SIGTERM timeout)**: `RelayProc::sigterm_and_wait` retains exclusive ownership of `Child` across `try_wait()` + `Child::kill()` + `wait()`.
+- **P3 #5–#6**: Exercised full-store `Policy::revoke_jwt` with `CODE_REVOKED` (`4401`) and duplicate-kick checks; established deterministic `c1`-first then `c2`-pending ordering in the concurrent-close regression.
 
 ## 6. Explicit `NOT RUN:` Scope
 

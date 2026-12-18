@@ -541,7 +541,9 @@ impl Core {
 
     /// `kickSockets`: snapshot matching sockets under `s.mu`, then end clients/tunnels before uplinks.
     /// Sockets already registered in `st.socks` whose room has not yet been published receive an atomic
-    /// `pending_kick` stamp under `s.mu`, which `publish_room` consumes before admission.
+    /// `pending_kick` stamp under `s.mu`, which `publish_room` observes before admission. Sockets that already
+    /// carry a `pending_kick` stamp are skipped so a second pass before `close_joined` cannot double-count or
+    /// overwrite the close code.
     pub(crate) fn kick_matching_sockets(&self, code: u16, matches: &SocketMatch<'_>) -> usize {
         let (clients, uplinks, pending_kicked) = {
             let st = self.lock();
@@ -549,6 +551,9 @@ impl Core {
             let mut uplinks = Vec::new();
             let mut pending_kicked = 0usize;
             for entry in st.socks.values() {
+                if entry.sock.pending_kick.load(Ordering::SeqCst) != 0 {
+                    continue;
+                }
                 let uplink = entry.sock.role == Role::Node;
                 if !match_view(
                     uplink,
@@ -588,7 +593,8 @@ impl Core {
     }
 
     /// `kickEntitlements`: snapshot matching sockets, re-check under room lock, then kick account rooms.
-    /// Unpublished sockets in `st.socks` receive a `pending_kick` (`4403`) atomically under `s.mu`.
+    /// Unpublished sockets in `st.socks` receive a `pending_kick` (`4403`) atomically under `s.mu`; sockets already
+    /// carrying a `pending_kick` are skipped to prevent double-counting across publication.
     pub(crate) fn kick_matching_entitlements(&self, matches: &EntitlementMatch<'_>) -> usize {
         let (clients, uplinks, pending_kicked) = {
             let st = self.lock();
@@ -596,6 +602,9 @@ impl Core {
             let mut uplinks = Vec::new();
             let mut pending_kicked = 0usize;
             for entry in st.socks.values() {
+                if entry.sock.pending_kick.load(Ordering::SeqCst) != 0 {
+                    continue;
+                }
                 if !entry.ent.as_deref().is_some_and(matches) {
                     continue;
                 }
@@ -699,12 +708,13 @@ impl Core {
     }
 
     /// Makes `room` the socket's under the server lock, and atomically reports whether a newer uplink evicted it
-    /// or a live revocation/kick matched it before publication.
+    /// or a live revocation/kick matched it before publication. Leaves `pending_kick` set so subsequent kick scans
+    /// before `close_joined` skip this socket instead of double-counting it.
     pub(super) fn publish_room(&self, k: &Arc<Sock>, room: &Arc<Room>) -> (bool, Option<u16>) {
         let _st = self.lock();
         let _ = k.room.set(Arc::clone(room));
         let evicted = k.evicted.load(Ordering::SeqCst);
-        let kick = k.pending_kick.swap(0, Ordering::SeqCst);
+        let kick = k.pending_kick.load(Ordering::SeqCst);
         (evicted, (kick != 0).then_some(kick))
     }
 
