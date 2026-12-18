@@ -6,10 +6,12 @@ first, about three waits are needed, and a failure shows while it is still loadi
 Base: `origin/goat2` at `0a993eb21b`. Class C2 (mobile hook and screen plus one client-runtime
 read budget; no wire schema, host or persisted-state change).
 
-## Root cause
+## Root cause (inferred from code)
 
-A cold first load reads the roster while the paired computer's cards are still catching up over a
-Pen relay. Three fixed short deadlines met that slow, healthy load:
+The cause below comes from reading the code. Its 3 s, 2 s and manual-retry sequence matches the
+report, but the cold catch-up time on the owner's phone was not measured. A cold first load reads the
+roster while the paired computer's cards may still be arriving over a Pen relay. Three fixed short
+deadlines meet that slow but healthy load:
 
 1. `listBots` (`packages/client-runtime/src/goat2/botMethods.ts`) waits at most
    `DEFAULT_BOTS_SNAPSHOT_WAIT_MS` (3 s) for the bots snapshot, then fails with `rosterProblem:
@@ -17,70 +19,87 @@ Pen relay. Three fixed short deadlines met that slow, healthy load:
    with `"unreachable"`. The shell subscription keeps catching up in the background meanwhile.
 2. `useMobileBotRoster` showed that failure as soon as the read was not pending, retried once
    after 2 s, and then showed it again. The person's manual Try again was the third read, the one
-   that finally found the caught-up snapshot: "한 세번 기다려야".
+   that could find the caught-up snapshot: "한 세번 기다려야".
 3. `BotsTabScreen`'s `useRosterDeadline` turned any empty waiting roster into "Bots did not answer
-   in time." after 3 s, including while the computer was still connecting or a read was under way.
+   in time." after 3 s, including while a machine was still connecting or a read was under way.
 
 The host is not involved: remote `list_bots` forwarding waits up to 60 s
-(`crates/goat2-host-ws/src/ws/remote_settings.rs` `REMOTE_REFRESH_TIMEOUT`), and the socket open
-timeout is 15 s (`packages/client-runtime/src/rpc/session.ts`).
+(`crates/goat2-host-ws/src/ws/remote_settings.rs` `REMOTE_REFRESH_TIMEOUT`). The connection itself
+has longer bounds: the native Pen dial allows 120 s (`apps/mobile/src/connection/penSocket.ts`) and the
+supervisor gives one setup attempt 15 to 45 s (`SETUP_TIMEOUT_FLOOR_MS`, `SETUP_TIMEOUT_CAP_MS` in
+`packages/client-runtime/src/connection/supervisor.ts`).
 
 ## Decisions
 
 - The roster read gets a platform budget: `setGoat2BotRosterListWaitMs` changes only the registered
   `listBots` method. Commands, sends and owner checks (`verifiedBotChatOwner`) keep 3 s, and web,
   desktop and the existing runtime timing tests keep the 3 s default. Mobile sets 15 s at startup,
-  the same bound as the socket open timeout. It follows the existing
-  `setDefaultGoat2ShellCursorPersistence` startup setter pattern.
-- A failed read gets two automatic retries (after 2 s and 4 s: three attempts in all). While one is
-  still ahead the roster reports `loadingBots` and no `error`. An incomplete answer keeps its one
-  immediate recheck. Refusals and stale or unrelated owner answers are never retried, as before.
-- The Bots tab's 3 s deadline counts only while nothing is in progress (no read, retry or
-  connection). It still ends an empty screen whose owner discovery never settles. While the roster
-  retries by itself, no Try again button blinks in and out. The 8 s recovery action stays.
+  five times the default and inside one connection setup attempt. It follows the existing
+  `setDefaultGoat2ShellCursorPersistence` startup setter pattern. A shell that takes over a one-shot
+  read leaves it only the rest of the same budget (it used to start a second full window).
+- A failed read gets two automatic retries (after 2 s and 4 s: three reads in all), counted once per
+  query in the atom registry, so every mounted reader shares them. While one is still ahead the roster
+  reports `loadingBots` and no `error`. An incomplete answer keeps its one immediate recheck.
+  Refusals and stale or unrelated owner answers are never retried, as before.
+- The Bots tab's empty-screen deadline pauses while a read or its retry is ahead (the hook bounds
+  those and reports their failure). A machine still connecting (the selected Home, or any machine
+  before a Home is chosen) lengthens it from 3 s to 45 s, one full setup attempt, because a supervisor
+  may keep reconnecting. While the roster retries by itself, no Try again button blinks in and out.
+  The 8 s recovery action stays.
 
 ## Wiring
 
 | Layer | Piece | Before | After |
 |---|---|---|---|
 | Host | remote `list_bots` forwarding | 60 s reply timeout | unchanged |
-| Host | phone roster proof read | no extra deadline | unchanged |
-| Runtime | `listGoat2Bots` direct callers | 3 s | unchanged |
+| Runtime | `listGoat2Bots` direct callers (sends, owner checks) | 3 s | unchanged |
 | Runtime | registered `listBots` method | 3 s | `goat2BotRosterListWaitMs()` (default 3 s) |
 | Runtime | `setGoat2BotRosterListWaitMs` | none | exported from `@goat2/client-runtime/connection` |
-| Runtime | shell catch-up wait, one-shot bootstrap, remote read | 3 s each | same budget as the read |
+| Runtime | shell takeover during a one-shot read | a second full window | the rest of the same budget |
 | Mobile runtime | `apps/mobile/src/connection/runtime.ts` | none | sets `MOBILE_BOT_ROSTER_WAIT_MS` = 15 s |
 | Hook | automatic retry of a failed read | once, after 2 s | after 2 s and 4 s |
+| Hook | retry count | per mounted reader | one per query, shared by every reader |
 | Hook | automatic recheck of an incomplete answer | once, at once | unchanged |
 | Hook | `error` while a retry is ahead | shown | null |
 | Hook | `loadingBots` | none | read pending or retry ahead |
 | Hook | refusal, stale or unrelated owner | no retry | unchanged |
-| Screen | `useRosterDeadline` | 3 s of any waiting | 3 s with nothing in progress |
-| Screen | Try again beside the pending grid or kept rows | shown while retrying | hidden while `loadingBots` |
-| Screen | failure after the retries are spent | shown | shown, with Try again |
+| Screen | empty-screen deadline during a read or retry | 3 s | paused |
+| Screen | empty-screen deadline while a machine connects | 3 s | 45 s |
+| Screen | Try again | shown while retrying | hidden while `loadingBots`, shown with the final failure |
 
 ## Verification
 
 Fail-first, each run against `origin/goat2` sources for the changed production files:
 
-- `packages/client-runtime/src/goat2/botMethods.rosterBudget.test.ts` "a platform roster budget
-  lets the first read wait out a slow catch-up, and still bounds it": without the method wiring the
-  read had already failed at 8 s. After: answers at catch-up and the owner-keyed read ends at 15 s.
+- `packages/client-runtime/src/goat2/botMethods.rosterBudget.test.ts`: "a platform roster budget
+  lets the first read wait out a slow catch-up, and still bounds it" (the read had already failed at
+  8 s without the method wiring) and "a shell that takes over a one-shot read late leaves it only the
+  rest of the same budget" (still pending past 15 s with the second full window).
 - `apps/mobile/src/connection/runtime.test.ts` "gives every bot roster read the phone's longer
   budget at startup": `expected 3000 to be 15000` without the startup call.
-- `apps/mobile/src/features/goat-bot/useMobileBotRoster.test.tsx`: four new or revised retry tests
-  failed on the base hook (`expected 'Bots did not answer in time.' to be null`, roster not
-  pending while a retry was ahead).
-- `apps/mobile/src/features/workspace/BotsTabScreen.test.tsx`: three new tests failed on the base
-  screen (Try again shown while reading, skeleton replaced by the failure after 3 s while connecting).
+- `apps/mobile/src/features/goat-bot/useMobileBotRoster.test.tsx`: the new and revised retry tests
+  failed on the base hook (`expected 'Bots did not answer in time.' to be null`, roster not pending
+  while a retry was ahead). The timeout and unreachable cases now drive the third read pending, then
+  answering.
+- `apps/mobile/src/features/goat-bot/useMobileBotRoster.perf.test.tsx` "shows mapped live cards on
+  cold open and on timeout…" drives two mounted readers on one real query through three failed reads:
+  kept rows stay, no error until the last read fails, then no further read. The per-reader count of the
+  first round failed it (a reader still had a retry left).
+- `apps/mobile/src/features/workspace/BotsTabScreen.test.tsx`: four new tests failed on the base
+  screen. The reconnecting-Home and unchosen-Home cases also failed on the first round of this fix
+  (skeleton still shown at 45 s, failure at 3 s).
 
 Revised existing expectations, by design of this fix: `useMobileBotRoster.test.tsx` "retries a
 failed Hub roster within its budget per owner…" (was once per owner) and "shows an honest roster
-failure… once its retries are spent" (was at once), and `useMobileBotRoster.perf.test.tsx` "shows
-mapped live cards on cold open and on timeout…" (now quiet while the retry is ahead).
+failure… once its retries are spent" (was at once), and the perf test above (was a failure at once).
+The hook test's list mock now returns one query per input, as the real query family does.
+
+Review: Codex `gpt-6.3-astra` high, round 1 on `3dbad50fb9` asked for changes (2 P1, 2 P2, 1 P3):
+an unbounded skeleton while a supervisor keeps reconnecting, the 3 s failure with no selected Home, a
+second full window on shell takeover, thin retry coverage and overstated timeout citations. All were
+fixed as above.
 
 Gate results are in the PR description.
 
-NOT RUN: on-device or Simulator reproduction over a real Pen relay. The 3 s, 2 s and manual-retry
-sequence matches the report, but the cold catch-up time on the owner's phone was not measured. The
-coordinator owns the Release Hermes Simulator boot and screenshot evidence.
+NOT RUN: on-device or Simulator reproduction over a real Pen relay. The coordinator owns the Release
+Hermes Simulator boot and screenshot evidence.
