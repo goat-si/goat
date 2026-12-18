@@ -35,6 +35,18 @@ pub use types::{
 
 /// `login.DefaultURL`: the production GOAT 2 login service.
 pub const DEFAULT_URL: &str = "https://auth.trygoat.ai";
+/// `login.FleetResetHelpURL`: where a person reaches GOAT support privately.
+pub const FLEET_RESET_HELP_URL: &str = "https://trygoat.ai/privacy-policy/#operator";
+/// `login.Skew`: the clock skew an assertion is allowed (seconds).
+pub const SKEW_SECS: i64 = goat2_pen_proto::login::ASSERTION_SKEW_SECS;
+
+/// `login.FleetResetHelp`: the way on when the account's fleet registration `mesh_id` is in the way.
+pub fn fleet_reset_help(mesh_id: &str) -> String {
+    format!(
+        "email GOAT support from the account's address (contact: {FLEET_RESET_HELP_URL}) and ask for the account's fleet registration (mesh {mesh_id}) to be reset rather than the account deleted"
+    )
+}
+
 /// `login.NoServiceYet`.
 pub const NO_SERVICE_YET: &str = "No login service URL is set; pass --login-url <https://...>";
 /// `http.Client.Timeout` of [`Client::new`].

@@ -104,9 +104,10 @@ fn direct_close(used: &str, e: SessionError) -> SessionError {
 }
 
 /// Where and how the joiner reaches the account's members: the relays (`accountJoinRelays`), the entitlement the
-/// dials carry (`accountJoinRelayContext`), the caller's cancel and, when it has one, its deadline.
+/// dials carry (`accountJoinRelayContext`), the caller's cancel and, when it has one, its deadline (Go's `ctx` and
+/// `relays` arguments of `AccountJoin`, `SyncApproved`, `SyncWith` and `FinishJoin`).
 #[derive(Clone, Debug)]
-pub(crate) struct Reach {
+pub struct Reach {
     pub relays: Vec<String>,
     pub entitlement: Option<String>,
     pub cancel: Cancel,
@@ -114,6 +115,21 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
+    /// A reach over `relays` carrying `entitlement`, ended by `cancel` and, when set, `deadline`.
+    pub fn new(
+        relays: Vec<String>,
+        entitlement: Option<String>,
+        cancel: Cancel,
+        deadline: Option<Instant>,
+    ) -> Self {
+        Reach {
+            relays,
+            entitlement,
+            cancel,
+            deadline,
+        }
+    }
+
     fn within(&self, d: Duration) -> Instant {
         let at = Instant::now() + d;
         self.deadline.map_or(at, |dl| dl.min(at))
@@ -140,7 +156,7 @@ impl Account {
     /// `AccountJoin`: races the offered members for a kind 0x04 session and runs the join on the first that answers.
     /// A machine that refuses as not a member of its mesh is left out and the race runs again among the rest. The
     /// outcome and the member that served it (also on failure, as Go returns it).
-    pub(crate) async fn account_join(
+    pub async fn account_join(
         &self,
         r: &Reach,
         name: &str,
@@ -261,7 +277,7 @@ impl Account {
 
     /// `SyncApproved`: fetches the mesh from `member` with a kind 0x01 sync once a locked mesh admitted this node,
     /// applying the join checks.
-    pub(crate) async fn sync_approved(
+    pub async fn sync_approved(
         &self,
         r: &Reach,
         member: &OfferedMember,
@@ -391,13 +407,7 @@ impl Account {
     }
 
     /// `SyncWith`: syncs `s` with every other member it lists; how many of the others took part, and how many there are.
-    /// The code join (part `codes`, codejoin.go) calls it once the parts are merged.
-    #[allow(dead_code)]
-    pub(crate) async fn sync_with_members(
-        &self,
-        r: &Reach,
-        s: &Mutex<RecordSet>,
-    ) -> (usize, usize) {
+    pub async fn sync_with_members(&self, r: &Reach, s: &Mutex<RecordSet>) -> (usize, usize) {
         let (taken, _, others) = self.sync_with(r, s).await;
         (taken, others)
     }
@@ -439,7 +449,7 @@ impl Account {
     /// streams; how many took part and how many there are. It fails when a member refuses this node (it holds a revoke
     /// the admitting member had not heard of), when a listed machine the copy leaves out refuses it, or when the synced
     /// view no longer makes it a member. `a` is the joiner's assertion.
-    pub(crate) async fn finish_join(
+    pub async fn finish_join(
         &self,
         r: &Reach,
         s: &Mutex<RecordSet>,

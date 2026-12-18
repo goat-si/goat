@@ -28,8 +28,7 @@ pub const DEFAULT_ACCOUNT_JOIN_PATIENCE: Duration = Duration::from_secs(30 * 60)
 pub const DEFAULT_ACCOUNT_JOIN_INITIAL_WAIT: Duration = Duration::from_secs(8);
 /// `accountJoinSyncTimeout`.
 pub const ACCOUNT_JOIN_SYNC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-/// `login.FleetResetHelpURL` (login/login.go:32).
-pub const FLEET_RESET_HELP_URL: &str = "https://trygoat.ai/privacy-policy/#operator";
+pub use crate::account::client::FLEET_RESET_HELP_URL;
 
 pub use goat2_pen_proto::control::answers::AccountMeshJoinStatus;
 

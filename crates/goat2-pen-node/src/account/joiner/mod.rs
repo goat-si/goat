@@ -49,7 +49,7 @@ pub use dial::{AccountDialer, NetAccountDialer};
 #[allow(unused_imports)]
 pub use login::AccountLoginResult;
 #[allow(unused_imports)]
-pub use race::{ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, RaceHook};
+pub use race::{ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, JoinFail, RaceHook, Reach};
 pub use seams::{LoginErr, Seams};
 #[allow(unused_imports)]
 pub use status::{AccountMeshJoinStatus, solo_mesh_blocker_message};

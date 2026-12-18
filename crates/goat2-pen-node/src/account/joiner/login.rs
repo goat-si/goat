@@ -21,8 +21,7 @@ use crate::account::client::{AccountIdentity, Sentinel, Start, Token};
 use crate::account::local::{LocalAccountState, entitlement_allows_relay};
 use goat2_pen_proto::control::answers::AccountStatus;
 
-/// `login.NoServiceYet` (login/login.go:26).
-pub const NO_SERVICE_YET: &str = "No login service URL is set; pass --login-url <https://...>";
+use crate::account::client::NO_SERVICE_YET;
 /// Apple's answer to a device flow (account.go:1734).
 pub const APPLE_NATIVE_MESSAGE: &str = "Apple Sign-In requires a native Apple identity token exchange via /v1/apple/signin rather than device flow.";
 pub use goat2_pen_proto::control::answers::AccountLoginResult;
