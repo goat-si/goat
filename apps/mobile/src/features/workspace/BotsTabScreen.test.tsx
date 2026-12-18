@@ -46,7 +46,7 @@ const mocks = vi.hoisted(() => ({
     accountEmail: "",
   },
   workspace: {
-    state: { isLoadingConnections: false as boolean },
+    state: { isLoadingConnections: false as boolean, hasConnectingEnvironment: false as boolean },
     environments: [] as Array<{
       readonly environmentId: string;
       readonly environmentLabel: string;
@@ -563,6 +563,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.canRetryBots = true;
     mocks.roster.loadingBots = false;
     mocks.roster.connecting = false;
+    mocks.workspace.state.hasConnectingEnvironment = false;
     mocks.workspace.environments = [];
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
@@ -692,7 +693,7 @@ describe("BotsTabScreen live production data", () => {
   });
 
   // Owner report: a slow first load on the phone showed a failure while it was still loading.
-  it.each(["read", "connection"] as const)("keeps the skeleton calm while the roster %s is in flight, then bounds it", async (busy) => {
+  it.each(["read", "Home connection", "unchosen Home"] as const)("keeps the skeleton calm while the roster %s is in progress, then bounds it", async (busy) => {
     vi.useFakeTimers();
     mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac",
       connectionState: busy === "read" ? "connected" : "connecting" }];
@@ -700,7 +701,14 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.rosterPending = true;
     mocks.roster.bots = [];
     if (busy === "read") mocks.roster.loadingBots = true;
-    else { mocks.roster.connecting = true; mocks.roster.connected = false; mocks.roster.canRetryBots = false; }
+    else {
+      // A supervisor that keeps reconnecting the selected Home, or several machines still
+      // connecting before one is chosen as Home (no selected entry, so no Home connecting flag).
+      mocks.roster.connected = false;
+      mocks.roster.canRetryBots = false;
+      if (busy === "Home connection") mocks.roster.connecting = true;
+      else { mocks.roster.environmentId = null; mocks.workspace.state.hasConnectingEnvironment = true; }
+    }
     const screen = renderBots();
     const calm = () => {
       expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).not.toBeNull();
@@ -714,7 +722,15 @@ describe("BotsTabScreen live production data", () => {
       calm();
       await act(async () => vi.advanceTimersByTimeAsync(12_000));
       calm();
-      if (busy === "connection") return;
+      if (busy !== "read") {
+        // A connection that never completes still ends the empty screen after one full attempt.
+        await act(async () => vi.advanceTimersByTimeAsync(29_999));
+        calm();
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
+        expect(screen.host.textContent).toContain("Bots did not answer in time.");
+        return;
+      }
       // The read ended without bots or an error of its own: the screen is still bounded.
       mocks.roster.loadingBots = false;
       screen.redraw();

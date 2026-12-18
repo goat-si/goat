@@ -101,7 +101,7 @@ export const MOBILE_PING_INTERVAL = "45 seconds" as const;
 /**
  * One bot roster read's budget. A cold card catch-up through a Pen relay on cellular can take several
  * seconds; the runtime's three-second default failed the Bots tab's first reads while that catch-up
- * was still arriving. Same bound as the socket open timeout.
+ * was still arriving. Five times the default, inside one connection setup attempt (15 to 45 s).
  */
 export const MOBILE_BOT_ROSTER_WAIT_MS = 15_000;
 export {

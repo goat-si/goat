@@ -419,11 +419,13 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
     ? demo.onlineMachineCount
     : fleetMachines.filter((machine) => machine.status === "online").length;
   const homeOffline = roster.environmentId !== null && roster.connected === false;
-  // A read under way, its automatic retry or a connection being made is loading, never "did not answer".
-  const rosterBusy = roster.loadingBots || roster.connecting;
+  // The selected Home reconnecting, or with no Home chosen yet any machine still connecting.
+  const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
+  // A read under way or its automatic retry is loading, never "did not answer"; a connection being made
+  // gets one full connection attempt before the empty screen gives up.
   const timedOut = useRosterDeadline(
     onScreen && !demoEnabled && hasAnyMachine && !populated && (roster.waitingForRoster || roster.restoring || roster.membersUnknown),
-    rosterBusy,
+    { reading: roster.loadingBots, connecting: !!syncing || roster.connecting },
   );
   const failure = roster.refusedBy ? goatBotRefusedText(roster.refusedBy) : roster.error ?? (timedOut ? gt("Bots did not answer in time.") : null);
   const listFailed = !!failure;
@@ -431,7 +433,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
   const retryList = !roster.refusedBy && roster.connected && (listFailed || roster.waitingForRoster) && roster.canRetryBots &&
     !roster.loadingBots;
   const loadingHome = (roster.connected && roster.membersUnknown) || roster.waitingForRoster;
-  const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
   const checking = !demoEnabled && hasAnyMachine && !listFailed &&
     workspace.state?.networkStatus !== "offline" && Boolean(loadingHome || syncing || roster.restoring);
   const pending = !populated && (loadingCatalog || checking);

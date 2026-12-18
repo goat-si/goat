@@ -5,20 +5,30 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive } from "../../lib/appState";
 
+/** An empty roster with nothing in progress says it did not answer after this long. */
+export const ROSTER_IDLE_DEADLINE_MS = 3_000;
+/** While a machine is still connecting: one full connection attempt (the supervisor's setup cap). */
+export const ROSTER_CONNECTING_DEADLINE_MS = 45_000;
+
 /**
- * Bound an empty screen even if owner discovery never completes. The time counts only while nothing
- * is in progress: a connection being made or a bot list read (or its automatic retry) that is
- * still ahead has its own bound, and the roster reports that failure itself when it ends.
+ * Bound an empty screen even if owner discovery never completes. A bot list read, or its automatic
+ * retry, that is still ahead pauses the deadline: the roster bounds those itself and reports their
+ * failure. A connection being made only lengthens it, since a supervisor may keep reconnecting.
  */
-export function useRosterDeadline(waiting: boolean, busy = false) {
-  const counting = waiting && !busy;
+export function useRosterDeadline(
+  waiting: boolean,
+  progress: { readonly reading?: boolean; readonly connecting?: boolean } = {},
+) {
+  const counting = waiting && progress.reading !== true;
+  const deadlineMs = progress.connecting === true ? ROSTER_CONNECTING_DEADLINE_MS : ROSTER_IDLE_DEADLINE_MS;
   const [expired, setExpired] = useState(false);
   // oxlint-disable-next-line goat/react-effect-budget -- One timer for the active empty roster.
   useEffect(() => {
     if (!counting) { setExpired(false); return; }
-    const timer = setTimeout(() => setExpired(true), 3_000);
+    setExpired(false);
+    const timer = setTimeout(() => setExpired(true), deadlineMs);
     return () => clearTimeout(timer);
-  }, [counting]);
+  }, [counting, deadlineMs]);
   return counting && expired;
 }
 

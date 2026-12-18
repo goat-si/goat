@@ -86,13 +86,18 @@ vi.mock("../../state/query", () => ({
     };
   },
 }));
-const profilesRead = vi.hoisted(() => ({ atom: {} as object }));
+// One read per computer, owner and revision, like the real query family; a new test starts fresh.
+const profilesRead = vi.hoisted(() => ({ atoms: new Map<string, object>() }));
 vi.mock("../../state/channels", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
-  profilesRead.atom = Atom.make(AsyncResult.initial());
   return {
     channelEnvironment: {
-      listBots: () => profilesRead.atom,
+      listBots: (args: unknown) => {
+        const key = JSON.stringify(args);
+        let atom = profilesRead.atoms.get(key);
+        if (!atom) profilesRead.atoms.set(key, (atom = Atom.make(AsyncResult.initial())));
+        return atom;
+      },
       listBotThreads: () => "threads",
       slackSettings: () => "slack",
       updateTaskView: {},
@@ -152,6 +157,7 @@ afterEach(async () => {
   state.refreshed = false;
   state.failed = false;
   state.refresh.mockReset();
+  profilesRead.atoms.clear();
   resetKeptPerComputerForTests();
 });
 
@@ -1003,24 +1009,34 @@ it.each(["timeout", "unreachable"])("keeps a %s first read loading through its r
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     seen.push(value.error);
     expect(state.refresh).toHaveBeenCalledTimes(1);
-    // The second attempt is still failing: the third one is ahead, so nothing fails yet.
+    // The second read failed too: the third is ahead, so nothing fails yet.
     await draw();
     seen.push(value.error);
     expect(value.rosterPending).toBe(true);
     await act(async () => vi.advanceTimersByTimeAsync(3_999));
     seen.push(value.error);
     expect(state.refresh).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(state.refresh).toHaveBeenCalledTimes(2);
+    // The third and last read is under way: still loading, no failure, no Try again.
+    state.refreshed = true;
+    await draw();
+    seen.push(value.error);
+    expect(value.loadingBots).toBe(true);
+    expect(value.rosterPending).toBe(true);
+    expect(value.canRetryBots).toBe(false);
+    state.refreshed = false;
     state.failed = false;
     state.cause = null;
     state.bots = [{ botId: "main", role: "main", name: "Goaty", createdAt: "2026-11-01T00:00:00.000Z" }];
     await draw();
     seen.push(value.error);
-    expect(seen).toEqual([null, null, null, null, null]);
+    expect(seen).toEqual([null, null, null, null, null, null]);
     expect(value.bots.map((row) => row.profile?.name)).toEqual(["Goaty"]);
     expect(value.rosterPending).toBe(false);
     expect(value.loadingBots).toBe(false);
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(state.refresh).toHaveBeenCalledTimes(1);
+    expect(state.refresh).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
   }
