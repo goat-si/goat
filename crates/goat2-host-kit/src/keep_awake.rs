@@ -213,6 +213,9 @@ pub async fn run_with_display(
     if !supports_keep_awake(std::env::consts::OS) {
         return;
     }
+    let _sleep_monitor = crate::sleep_monitor::start_platform_sleep_monitor(
+        crate::sleep_monitor::global_sleep_event_bus(),
+    );
     run_with(
         &mut enabled,
         &mut active,

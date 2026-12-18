@@ -44,7 +44,7 @@ pub use exec_guard::{
 };
 pub use exec_reviewer::{
     AUTO_ESCALATE_ON_REJECT, DEFAULT_MAX_REJECTION_TRACKER_KEYS, ExecRejectionTracker,
-    ReviewerDecision, SanitizedReviewerInput, is_raw_transcript_field_key,
+    ReviewerDecision, ReviewerExecMetadata, SanitizedReviewerInput, is_raw_transcript_field_key,
     sanitize_reviewer_payload,
 };
 pub use linux::bwrap::{

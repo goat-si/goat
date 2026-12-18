@@ -1,16 +1,17 @@
 //! Single-use login-shell exec approvals with exact byte SHA-256 pinning, canonical CWD binding,
 //! fresh approval IDs on unsandboxed retries, and approval-wait decoupling from exec deadlines.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::exec_guard::is_posix_env_assignment_token;
 use crate::permission_ceiling::{ExecApprovalError, PermissionCeiling, canonicalize_existing_dir};
 
-/// Default bounded capacity for tracked allow-once grants and consumed IDs.
+/// Default bounded capacity for pending allow-once grants and retained consumed replay IDs.
 pub const DEFAULT_MAX_ALLOW_ONCE_ENTRIES: usize = 4096;
 
 /// Execution confinement mode bound to an approval ID.
@@ -46,14 +47,61 @@ fn ct_eq_hex(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Returns `true` if `argv` represents a login-shell single-script invocation (`sh -lc`, `bash -lc`,
-/// `zsh -lc`, `dash -lc`, `fish -lc`, or `-l` + `-c`) and extracts the single script payload.
+/// Skip a leading `env` wrapper (`/usr/bin/env`, `env`, `-i`, `-u VAR`, `KEY=VAL`, `--`) to locate
+/// the real invoked shell binary and its argument slice.
+fn unwrap_env_prefix<'a>(argv: &'a [&'a str]) -> &'a [&'a str] {
+    let Some(first) = argv.first().copied() else {
+        return argv;
+    };
+    let basename = Path::new(first)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(first);
+    if basename != "env" {
+        return argv;
+    }
+    let mut idx = 1usize;
+    while idx < argv.len() {
+        let tok = argv[idx];
+        if tok == "--" {
+            return &argv[idx + 1..];
+        }
+        if tok == "-i" || tok == "-" || tok == "-0" || tok == "--ignore-environment" {
+            idx += 1;
+            continue;
+        }
+        if matches!(tok, "-u" | "-C" | "--unset" | "--chdir") {
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if tok.starts_with("-u")
+            || tok.starts_with("--unset=")
+            || tok.starts_with("--chdir=")
+            || is_posix_env_assignment_token(tok)
+        {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    &argv[idx..]
+}
+
+/// Extract the exact raw script bytes when `argv` invokes a POSIX login shell with a single `-c`
+/// script (`sh -lc`, `bash -l -c`, `bash -o login -c`, `env bash -lc`, attached `-lc<script>`,
+/// etc.).
 ///
-/// Rejects multi-script invocations (multiple `-c` flags) fail-closed.
+/// Security invariants:
+/// - Stops option parsing immediately at `-c` so script contents or trailing arguments never get
+///   misinterpreted as shell flags.
+/// - Rejects trailing positional arguments (`$0`, `$1`, ...) after a login-shell `-c <script>`
+///   fail-closed so unpinned arguments cannot smuggle code into `eval "$1"`.
+/// - Returns `Ok(None)` for non-shell or non-login shell commands.
 pub fn extract_login_shell_single_script(
     argv: &[&str],
 ) -> Result<Option<Vec<u8>>, ExecApprovalError> {
-    let Some(program) = argv.first().copied() else {
+    let effective = unwrap_env_prefix(argv);
+    let Some(program) = effective.first().copied() else {
         return Ok(None);
     };
     let basename = Path::new(program)
@@ -69,10 +117,9 @@ pub fn extract_login_shell_single_script(
     }
 
     let mut is_login = basename.starts_with('-');
-    let mut script: Option<Vec<u8>> = None;
     let mut i = 1usize;
-    while i < argv.len() {
-        let arg = argv[i];
+    while i < effective.len() {
+        let arg = effective[i];
         if arg == "--" {
             break;
         }
@@ -81,50 +128,89 @@ pub fn extract_login_shell_single_script(
             i += 1;
             continue;
         }
+        if arg == "-o" {
+            let Some(&opt) = effective.get(i + 1) else {
+                return Err(ExecApprovalError::InvalidInput(
+                    "shell -o flag requires an option name".into(),
+                ));
+            };
+            if opt == "login" {
+                is_login = true;
+            }
+            i += 2;
+            continue;
+        }
+        if arg == "-ologin" {
+            is_login = true;
+            i += 1;
+            continue;
+        }
         if arg == "-c" {
-            let Some(body) = argv.get(i + 1) else {
+            let Some(&body) = effective.get(i + 1) else {
                 return Err(ExecApprovalError::InvalidInput(
                     "shell -c flag requires a script payload".into(),
                 ));
             };
-            if script.is_some() {
+            if !is_login {
+                return Ok(None);
+            }
+            if i + 2 < effective.len() {
                 return Err(ExecApprovalError::InvalidInput(
-                    "multiple -c script payloads are forbidden on single-script login-shell approval"
+                    "trailing positional arguments after login-shell -c script are forbidden on single-script approval"
                         .into(),
                 ));
             }
-            script = Some(body.as_bytes().to_vec());
-            i += 2;
-            continue;
+            return Ok(Some(body.as_bytes().to_vec()));
         }
         if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 2 {
             let flags = &arg[1..];
-            let has_l = flags.contains('l');
-            let has_c = flags.contains('c');
-            if has_l {
-                is_login = true;
-            }
-            if has_c {
-                let Some(body) = argv.get(i + 1) else {
-                    return Err(ExecApprovalError::InvalidInput(
-                        "combined shell -lc flag requires a script payload".into(),
-                    ));
+            if let Some(c_pos) = flags.find('c') {
+                let before_c = &flags[..c_pos];
+                let after_c = &flags[c_pos + 1..];
+                if before_c.contains('l') {
+                    is_login = true;
+                }
+                // Attached script payload (`-lc'echo hi'`) or remaining flag cluster (`-cl`).
+                let (script_bytes, next_idx) = if !after_c.is_empty()
+                    && after_c.bytes().all(|b| b.is_ascii_alphabetic())
+                    && effective.get(i + 1).is_some()
+                    && after_c.contains('l')
+                {
+                    is_login = true;
+                    let body = effective[i + 1];
+                    (body.as_bytes().to_vec(), i + 2)
+                } else if !after_c.is_empty() {
+                    (after_c.as_bytes().to_vec(), i + 1)
+                } else {
+                    let Some(&body) = effective.get(i + 1) else {
+                        return Err(ExecApprovalError::InvalidInput(
+                            "combined shell -lc flag requires a script payload".into(),
+                        ));
+                    };
+                    (body.as_bytes().to_vec(), i + 2)
                 };
-                if script.is_some() {
+                if !is_login {
+                    return Ok(None);
+                }
+                if next_idx < effective.len() {
                     return Err(ExecApprovalError::InvalidInput(
-                        "multiple -c script payloads are forbidden on single-script login-shell approval"
+                        "trailing positional arguments after login-shell -c script are forbidden on single-script approval"
                             .into(),
                     ));
                 }
-                script = Some(body.as_bytes().to_vec());
-                i += 2;
-                continue;
+                return Ok(Some(script_bytes));
             }
+            if flags.contains('l') {
+                is_login = true;
+            }
+            i += 1;
+            continue;
         }
-        i += 1;
+        // First non-option operand stops shell option parsing.
+        break;
     }
 
-    if is_login { Ok(script) } else { Ok(None) }
+    Ok(None)
 }
 
 /// Sealed single-use execution approval bound to canonical CWD, execution mode, ceiling, and
@@ -206,11 +292,13 @@ impl AllowOnceGrant {
 }
 
 /// Bounded registry enforcing single-use consumption, canonical CWD verification, login-shell
-/// SHA-256 verification, and fresh approval IDs for unsandboxed retries.
+/// SHA-256 verification, strict direct vs. login-shell type separation, and fresh approval IDs
+/// for unsandboxed retries.
 #[derive(Debug, Default)]
 pub struct AllowOnceRegistry {
     pending: HashMap<String, AllowOnceGrant>,
     consumed: HashSet<String>,
+    consumed_order: VecDeque<String>,
     max_entries: usize,
 }
 
@@ -223,6 +311,7 @@ impl AllowOnceRegistry {
         Self {
             pending: HashMap::new(),
             consumed: HashSet::new(),
+            consumed_order: VecDeque::new(),
             max_entries: max_entries.max(1),
         }
     }
@@ -240,7 +329,7 @@ impl AllowOnceRegistry {
                 grant.approval_id
             )));
         }
-        if self.pending.len().saturating_add(self.consumed.len()) >= self.max_entries {
+        if self.pending.len() >= self.max_entries {
             return Err(ExecApprovalError::RegistryFull {
                 limit: self.max_entries,
             });
@@ -251,12 +340,14 @@ impl AllowOnceRegistry {
 
     /// Verify and atomically consume an allow-once approval.
     ///
+    /// Security invariants:
     /// - Reusing a consumed ID fails closed with [`ExecApprovalError::ApprovalAlreadyConsumed`]
     ///   (or [`ExecApprovalError::UnsandboxedRetryRequiresNewApprovalId`] when retrying unsandboxed).
     /// - Reusing a `Sandboxed` approval ID for an `Unsandboxed` execution fails closed with
     ///   [`ExecApprovalError::UnsandboxedRetryRequiresNewApprovalId`].
-    /// - Any canonical CWD mismatch or single-byte login-shell script mutation fails closed without
-    ///   granting execution.
+    /// - Direct approvals (`script_sha256 == None`) MUST NOT authorize login-shell script execution
+    ///   (`login_shell_script_bytes == Some(_)`), and vice versa.
+    /// - Any canonical CWD mismatch or single-byte login-shell script mutation fails closed.
     pub fn consume_and_verify(
         &mut self,
         approval_id: &str,
@@ -306,22 +397,30 @@ impl AllowOnceRegistry {
             });
         }
 
-        if let Some(expected_sha) = grant.script_sha256.as_deref() {
-            let Some(bytes) = login_shell_script_bytes else {
+        match (grant.script_sha256.as_deref(), login_shell_script_bytes) {
+            (Some(expected_sha), Some(bytes)) => {
+                let actual_sha = compute_script_bytes_sha256(bytes);
+                if !ct_eq_hex(expected_sha, &actual_sha) {
+                    return Err(ExecApprovalError::ScriptHashMismatch {
+                        approval_id: approval_id.to_owned(),
+                        expected: expected_sha.to_owned(),
+                        actual: actual_sha,
+                    });
+                }
+            }
+            (Some(expected_sha), None) => {
                 return Err(ExecApprovalError::ScriptHashMismatch {
                     approval_id: approval_id.to_owned(),
                     expected: expected_sha.to_owned(),
                     actual: "<missing-script-bytes>".to_owned(),
                 });
-            };
-            let actual_sha = compute_script_bytes_sha256(bytes);
-            if !ct_eq_hex(expected_sha, &actual_sha) {
-                return Err(ExecApprovalError::ScriptHashMismatch {
-                    approval_id: approval_id.to_owned(),
-                    expected: expected_sha.to_owned(),
-                    actual: actual_sha,
-                });
             }
+            (None, Some(_)) => {
+                return Err(ExecApprovalError::InvalidInput(format!(
+                    "direct approval {approval_id:?} cannot authorize a login-shell script; a script-pinned approval is required"
+                )));
+            }
+            (None, None) => {}
         }
 
         let consumed_grant = self.pending.remove(approval_id).ok_or_else(|| {
@@ -329,8 +428,20 @@ impl AllowOnceRegistry {
                 approval_id: approval_id.to_owned(),
             }
         })?;
-        self.consumed.insert(approval_id.to_owned());
+        self.record_consumed_id(approval_id.to_owned());
         Ok(consumed_grant)
+    }
+
+    fn record_consumed_id(&mut self, approval_id: String) {
+        while self.consumed.len() >= self.max_entries {
+            if let Some(oldest) = self.consumed_order.pop_front() {
+                self.consumed.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.consumed.insert(approval_id.clone());
+        self.consumed_order.push_back(approval_id);
     }
 }
 
@@ -375,7 +486,11 @@ impl DecoupledExecDeadline {
                 budget_ms: self.approval_wait_budget.as_millis() as u64,
             });
         }
-        let deadline = now + self.exec_timeout;
+        let deadline = now.checked_add(self.exec_timeout).ok_or_else(|| {
+            ExecApprovalError::InvalidInput(
+                "exec_timeout overflows platform monotonic clock Instant".into(),
+            )
+        })?;
         self.exec_started_at = Some(now);
         self.exec_deadline = Some(deadline);
         Ok(deadline)

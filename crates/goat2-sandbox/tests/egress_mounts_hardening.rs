@@ -89,6 +89,41 @@ fn managed_egress_fences_lowercase_and_uppercase_proxy_vars_fail_closed() {
         noproxy_policy.validate(),
         Err(SandboxError::InvalidEnvValue { .. })
     ));
+
+    // P2-5 regression: mixed-case proxy conflict & conflicting NO_PROXY/no_proxy fail closed.
+    let mut uds_conflict = SandboxPolicy {
+        network: NetworkPolicy::ProxyOnly {
+            proxy_port: None,
+            proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+        },
+        ..Default::default()
+    };
+    uds_conflict
+        .env
+        .set
+        .insert("HTTP_PROXY".into(), "http://127.0.0.1:8080".into());
+    uds_conflict
+        .env
+        .set
+        .insert("Http_Proxy".into(), "http://127.0.0.1:9090".into());
+    assert!(matches!(
+        uds_conflict.validate(),
+        Err(SandboxError::InvalidEnvValue { .. })
+    ));
+
+    let mut no_proxy_conflict = policy.clone();
+    no_proxy_conflict
+        .env
+        .set
+        .insert("NO_PROXY".into(), "localhost".into());
+    no_proxy_conflict
+        .env
+        .set
+        .insert("no_proxy".into(), "127.0.0.1".into());
+    assert!(matches!(
+        no_proxy_conflict.validate(),
+        Err(SandboxError::InvalidEnvValue { .. })
+    ));
 }
 
 #[test]
@@ -146,6 +181,66 @@ fn container_bind_mount_revalidates_before_every_start_and_blocks_swaps() {
         &[],
     );
     assert!(guard_err.is_err());
+
+    // P0-2 regressions: forbidden system subtrees, intermediate symlink components, and credential ancestors.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        for sys_path in ["/etc/passwd", "/proc/self", "/var/run"] {
+            let p = PathBuf::from(sys_path);
+            if p.exists() {
+                assert!(
+                    ContainerStartGuard::pin_mounts(
+                        &[ContainerBindMountSpec {
+                            source: p,
+                            target: PathBuf::from("/mnt"),
+                            read_only: true,
+                        }],
+                        &[],
+                    )
+                    .is_err(),
+                    "system subtree {sys_path} must be rejected"
+                );
+            }
+        }
+
+        // Intermediate symlink component MUST be rejected fail-closed.
+        let outside = tempfile::tempdir_in("/tmp").unwrap();
+        let nested = outside.path().join("sub");
+        std::fs::create_dir(&nested).unwrap();
+        let link_parent = root.path().join("link_parent");
+        symlink(outside.path(), &link_parent).unwrap();
+        assert!(matches!(
+            ContainerStartGuard::pin_mounts(
+                &[ContainerBindMountSpec {
+                    source: link_parent.join("sub"),
+                    target: PathBuf::from("/work"),
+                    read_only: true,
+                }],
+                &[],
+            ),
+            Err(ContainerMountError::SymlinkRejected { .. })
+        ));
+
+        // Ancestor of host credentials (e.g. ~/.goat2 or $HOME) MUST be rejected.
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let dot_goat2 = home.join(".goat2");
+            if dot_goat2.is_dir() {
+                assert!(
+                    ContainerStartGuard::pin_mounts(
+                        &[ContainerBindMountSpec {
+                            source: dot_goat2,
+                            target: PathBuf::from("/mnt"),
+                            read_only: true,
+                        }],
+                        &[],
+                    )
+                    .is_err(),
+                    "~/.goat2 ancestor of host credentials must be rejected"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -254,9 +349,13 @@ fn real_linux_helper_hardening_masks_proc_self_environ_and_applies_oom_score() {
     use std::process::Command;
 
     if std::env::var_os("GOAT2_TEST_HARDEN_CHILD").is_some() {
-        let report = goat2_sandbox::apply_helper_startup_hardening(
-            goat2_sandbox::DEFAULT_HELPER_OOM_SCORE_ADJ,
-        )
+        // SAFETY: Child test runner is invoked with `--test-threads=1` and a single `--exact`
+        // test so no sibling test thread accesses `environ` concurrently.
+        let report = unsafe {
+            goat2_sandbox::apply_helper_startup_hardening(
+                goat2_sandbox::DEFAULT_HELPER_OOM_SCORE_ADJ,
+            )
+        }
         .unwrap();
         assert!(report.sigpipe_suppressed);
         assert!(report.masked_environ_entries >= 1);
@@ -276,6 +375,7 @@ fn real_linux_helper_hardening_masks_proc_self_environ_and_applies_oom_score() {
         .args([
             "--exact",
             "real_linux_helper_hardening_masks_proc_self_environ_and_applies_oom_score",
+            "--test-threads=1",
         ])
         .env("GOAT2_TEST_HARDEN_CHILD", "1")
         .env("OPENAI_API_KEY", "sk-super-secret-leak-check")

@@ -2,15 +2,18 @@
 //! and monotonic wake-epoch event bus.
 //!
 //! Supported native backends:
-//! - **macOS (`powerd` / IOKit)**: `IORegisterForSystemPower` + `CFRunLoop` listening for
-//!   `kIOMessageSystemWillSleep` (`0xe000_0280`) and `kIOMessageSystemHasPoweredOn` (`0xe000_0300`).
-//! - **Linux (`logind`)**: `org.freedesktop.login1.Manager.PrepareForSleep(bool)` D-Bus signal.
-//! - **Windows (`PBT_APMSUSPEND`)**: `WM_POWERBROADCAST` message-only window (`HWND_MESSAGE`)
-//!   handling `PBT_APMSUSPEND` (`0x0004`), `PBT_APMRESUMEAUTOMATIC` (`0x0012`), and
-//!   `PBT_APMRESUMESUSPEND` (`0x0007`).
+//! - **macOS (`powerd` / IOKit)**: `IORegisterForSystemPower` + `CFRunLoop` (with `CFRetain` /
+//!   `CFRelease` lifetime safety across shutdown) listening for `kIOMessageSystemWillSleep`
+//!   (`0xe000_0280`) and `kIOMessageSystemHasPoweredOn` (`0xe000_0300`).
+//! - **Linux (`logind`)**: `org.freedesktop.login1.Manager.PrepareForSleep(bool)` D-Bus signal
+//!   via `gdbus monitor` (falling back to `dbus-monitor --system` with stateful two-line parsing).
+//! - **Windows (`PBT_APMSUSPEND`)**: hidden top-level `WM_POWERBROADCAST` window (never
+//!   `HWND_MESSAGE`, which Windows excludes from broadcast power notifications) handling
+//!   `PBT_APMSUSPEND` (`0x0004`), `PBT_APMRESUMEAUTOMATIC` (`0x0012`), and
+//!   `PBT_APMRESUMESUSPEND` (`0x0007`), with per-window `GWLP_USERDATA` ownership.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, watch};
@@ -41,6 +44,12 @@ pub enum SystemSleepEvent {
     WillSleep,
     /// OS announced the machine resumed from sleep/suspend.
     DidWake { sleep_duration: Option<Duration> },
+}
+
+/// Process-global shared [`SleepEventBus`] used by host keep-awake and PID wake guards.
+pub fn global_sleep_event_bus() -> Arc<SleepEventBus> {
+    static BUS: OnceLock<Arc<SleepEventBus>> = OnceLock::new();
+    Arc::clone(BUS.get_or_init(|| Arc::new(SleepEventBus::new())))
 }
 
 /// Return the native sleep-detection hook backend for the current target OS.
@@ -74,15 +83,50 @@ pub const fn decode_macos_powerd_message(message_type: u32) -> Option<SystemSlee
     }
 }
 
-/// Parse one output line from `gdbus monitor` or `dbus-monitor` watching Linux
-/// `org.freedesktop.login1.Manager.PrepareForSleep(bool)`.
+/// Stateful parser for Linux `logind` `PrepareForSleep(bool)` output lines supporting BOTH
+/// single-line `gdbus monitor` output and two-line `dbus-monitor --system` output.
+#[derive(Debug, Default)]
+pub struct LogindLineParser {
+    awaiting_dbus_bool: bool,
+}
+
+impl LogindLineParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn feed_line(&mut self, line: &str) -> Option<SystemSleepEvent> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(ev) = parse_logind_prepare_for_sleep_line(trimmed) {
+            self.awaiting_dbus_bool = false;
+            return Some(ev);
+        }
+        if trimmed.contains("member=PrepareForSleep") {
+            self.awaiting_dbus_bool = true;
+            return None;
+        }
+        if self.awaiting_dbus_bool {
+            self.awaiting_dbus_bool = false;
+            if trimmed == "boolean true" || trimmed.starts_with("boolean true ") {
+                return Some(SystemSleepEvent::WillSleep);
+            }
+            if trimmed == "boolean false" || trimmed.starts_with("boolean false ") {
+                return Some(SystemSleepEvent::DidWake {
+                    sleep_duration: None,
+                });
+            }
+        }
+        None
+    }
+}
+
+/// Parse one single-line `PrepareForSleep(bool)` output line (`gdbus monitor` or annotated line).
 pub fn parse_logind_prepare_for_sleep_line(line: &str) -> Option<SystemSleepEvent> {
     let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mentions_signal = trimmed.contains("PrepareForSleep");
-    if !mentions_signal {
+    if trimmed.is_empty() || !trimmed.contains("PrepareForSleep") {
         return None;
     }
     if trimmed.contains("(true") || trimmed.contains("boolean true") {
@@ -108,9 +152,6 @@ pub const fn decode_windows_power_broadcast(wparam: usize) -> Option<SystemSleep
 }
 
 /// Broadcast bus tracking system sleep/wake transitions and a monotonic `wake_epoch` counter.
-///
-/// Every [`SystemSleepEvent::DidWake`] increments `wake_epoch` by 1 so PID wake guards and
-/// deadline trackers can deterministically detect whether the host slept since a token was issued.
 #[derive(Debug)]
 pub struct SleepEventBus {
     tx: broadcast::Sender<SystemSleepEvent>,
@@ -136,22 +177,18 @@ impl SleepEventBus {
         }
     }
 
-    /// Subscribe to live [`SystemSleepEvent`] notifications.
     pub fn subscribe(&self) -> broadcast::Receiver<SystemSleepEvent> {
         self.tx.subscribe()
     }
 
-    /// Monotonic count of wake transitions observed since this bus started.
     pub fn wake_epoch(&self) -> u64 {
         self.wake_epoch.load(Ordering::SeqCst)
     }
 
-    /// Returns `true` if a `WillSleep` transition was observed without a subsequent `DidWake`.
     pub fn is_sleeping(&self) -> bool {
         self.sleeping.load(Ordering::SeqCst)
     }
 
-    /// Publish a system sleep or wake event, updating `is_sleeping` and `wake_epoch` atomically.
     pub fn publish(&self, event: SystemSleepEvent) -> SystemSleepEvent {
         let enriched = match event {
             SystemSleepEvent::WillSleep => {
@@ -191,7 +228,6 @@ impl SleepMonitorHandle {
         self.backend
     }
 
-    /// Signal the background sleep hook to stop cleanly.
     pub fn stop(&self) {
         let _ = self.shutdown_tx.send(true);
     }
@@ -204,9 +240,6 @@ impl Drop for SleepMonitorHandle {
 }
 
 /// Start the native OS system-sleep monitor hook wired into `bus`.
-///
-/// If the host environment lacks D-Bus / IOKit / message-window permissions, the monitor logs a
-/// diagnostic and degrades cleanly without crashing the host.
 pub fn start_platform_sleep_monitor(bus: Arc<SleepEventBus>) -> SleepMonitorHandle {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let backend = platform_sleep_hook_backend();
@@ -233,33 +266,51 @@ mod linux_hook {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::Command;
 
+    fn spawn_monitor_cmd(program: &str, args: &[&str]) -> std::io::Result<tokio::process::Child> {
+        let mut cmd = Command::new(program);
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+    }
+
     pub(super) fn spawn(bus: Arc<SleepEventBus>, mut shutdown: watch::Receiver<bool>) {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
         tokio::spawn(async move {
-            let mut cmd = Command::new("gdbus");
-            goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
-            cmd.args([
-                "monitor",
-                "--system",
-                "--dest",
-                "org.freedesktop.login1",
-                "--object-path",
-                "/org/freedesktop/login1",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-            let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()) else {
-                tracing::debug!("logind sleep monitor unavailable (gdbus spawn failed)");
+            let child = spawn_monitor_cmd(
+                "gdbus",
+                &[
+                    "monitor",
+                    "--system",
+                    "--dest",
+                    "org.freedesktop.login1",
+                    "--object-path",
+                    "/org/freedesktop/login1",
+                ],
+            )
+            .or_else(|_| {
+                spawn_monitor_cmd(
+                    "dbus-monitor",
+                    &[
+                        "--system",
+                        "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'",
+                    ],
+                )
+            });
+            let Ok(mut child) = child else {
+                tracing::debug!("logind sleep monitor unavailable (gdbus and dbus-monitor absent)");
                 return;
             };
             let Some(stdout) = child.stdout.take() else {
                 return;
             };
             let mut lines = BufReader::new(stdout).lines();
+            let mut parser = LogindLineParser::new();
             loop {
                 tokio::select! {
                     biased;
@@ -270,7 +321,7 @@ mod linux_hook {
                     line = lines.next_line() => {
                         match line {
                             Ok(Some(text)) => {
-                                if let Some(ev) = parse_logind_prepare_for_sleep_line(&text) {
+                                if let Some(ev) = parser.feed_line(&text) {
                                     bus.publish(ev);
                                 }
                             }
@@ -297,6 +348,8 @@ mod macos_hook {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
+        fn CFRetain(cf: *const c_void) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
         fn CFRunLoopGetCurrent() -> CfRunLoopRef;
         fn CFRunLoopRun();
         fn CFRunLoopStop(rl: CfRunLoopRef);
@@ -348,7 +401,10 @@ mod macos_hook {
     }
 
     pub(super) fn spawn(bus: Arc<SleepEventBus>, mut shutdown: watch::Receiver<bool>) {
-        let (rl_tx, rl_rx) = std::sync::mpsc::channel::<usize>();
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let (rl_tx, rl_rx) = tokio::sync::oneshot::channel::<usize>();
         let _ = std::thread::Builder::new()
             .name("goat2-powerd-sleep".into())
             .spawn(move || unsafe {
@@ -372,8 +428,13 @@ mod macos_hook {
                     let rl = CFRunLoopGetCurrent();
                     let source = IONotificationPortGetRunLoopSource(notify_port);
                     CFRunLoopAddSource(rl, source, kCFRunLoopDefaultMode);
-                    let _ = rl_tx.send(rl as usize);
-                    CFRunLoopRun();
+                    // Retain the runloop for the async stopper task so CFRunLoopStop never UAFs.
+                    let retained = CFRetain(rl.cast());
+                    if rl_tx.send(retained as usize).is_err() {
+                        CFRelease(retained);
+                    } else {
+                        CFRunLoopRun();
+                    }
                     let _ = IODeregisterForSystemPower(&mut notifier);
                     let _ = IOServiceClose(root_port);
                     IONotificationPortDestroy(notify_port);
@@ -383,30 +444,34 @@ mod macos_hook {
                 drop(Box::from_raw(ctx_ptr));
             });
 
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::spawn(async move {
+        tokio::spawn(async move {
+            let Ok(rl_addr) = rl_rx.await else {
+                return;
+            };
+            if rl_addr == 0 {
+                return;
+            }
+            if !*shutdown.borrow() {
                 let _ = shutdown.changed().await;
-                if let Ok(rl_addr) = rl_rx.try_recv()
-                    && rl_addr != 0
-                {
-                    unsafe { CFRunLoopStop(rl_addr as CfRunLoopRef) };
-                }
-            });
-        }
+            }
+            unsafe {
+                CFRunLoopStop(rl_addr as CfRunLoopRef);
+                CFRelease(rl_addr as *const c_void);
+            }
+        });
     }
 }
 
 #[cfg(windows)]
 mod windows_hook {
     use super::*;
-    use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        HWND_MESSAGE, MSG, PostMessageW, RegisterClassW, WM_CLOSE, WM_POWERBROADCAST, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+        GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW,
+        SetWindowLongPtrW, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_POWERBROADCAST, WNDCLASSW,
+        WS_OVERLAPPED,
     };
-
-    static ACTIVE_BUS: OnceLock<Mutex<Option<Arc<SleepEventBus>>>> = OnceLock::new();
 
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
@@ -414,67 +479,96 @@ mod windows_hook {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if msg == WM_POWERBROADCAST
-            && let Some(ev) = decode_windows_power_broadcast(wparam)
-            && let Some(lock) = ACTIVE_BUS.get()
-            && let Ok(guard) = lock.lock()
-            && let Some(bus) = guard.as_ref()
-        {
-            bus.publish(ev);
+        match msg {
+            WM_POWERBROADCAST => {
+                let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const SleepEventBus;
+                if !ptr.is_null()
+                    && let Some(ev) = decode_windows_power_broadcast(wparam)
+                {
+                    let bus = unsafe { &*ptr };
+                    bus.publish(ev);
+                }
+                1
+            }
+            WM_CLOSE => {
+                unsafe { DestroyWindow(hwnd) };
+                0
+            }
+            WM_DESTROY => {
+                unsafe { PostQuitMessage(0) };
+                0
+            }
+            WM_NCDESTROY => {
+                let ptr =
+                    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const SleepEventBus;
+                if !ptr.is_null() {
+                    // SAFETY: balances `Arc::into_raw` stored when creating this window.
+                    drop(unsafe { Arc::from_raw(ptr) });
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         }
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
     pub(super) fn spawn(bus: Arc<SleepEventBus>, mut shutdown: watch::Receiver<bool>) {
-        let cell = ACTIVE_BUS.get_or_init(|| Mutex::new(None));
-        if let Ok(mut guard) = cell.lock() {
-            *guard = Some(bus);
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
         }
-        let (hwnd_tx, hwnd_rx) = std::sync::mpsc::channel::<usize>();
+        let (hwnd_tx, hwnd_rx) = tokio::sync::oneshot::channel::<usize>();
         let _ = std::thread::Builder::new()
             .name("goat2-win-power".into())
             .spawn(move || unsafe {
-                let class_name: Vec<u16> = "GOAT2PowerMonitorClass\0".encode_utf16().collect();
+                let class_name: Vec<u16> = "GOAT2PowerMonitorTopWindow\0".encode_utf16().collect();
                 let wc = WNDCLASSW {
                     lpfnWndProc: Some(wnd_proc),
                     lpszClassName: class_name.as_ptr(),
                     ..std::mem::zeroed()
                 };
                 let _ = RegisterClassW(&wc);
+                // Top-level hidden window (NOT HWND_MESSAGE): Windows delivers broadcast
+                // WM_POWERBROADCAST messages only to top-level windows.
                 let hwnd = CreateWindowExW(
                     0,
                     class_name.as_ptr(),
                     class_name.as_ptr(),
+                    WS_OVERLAPPED,
                     0,
                     0,
                     0,
                     0,
-                    0,
-                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     std::ptr::null(),
                 );
-                let _ = hwnd_tx.send(hwnd as usize);
                 if hwnd.is_null() {
+                    let _ = hwnd_tx.send(0);
+                    return;
+                }
+                let raw_bus = Arc::into_raw(bus);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_bus as isize);
+                if hwnd_tx.send(hwnd as usize).is_err() {
+                    let _ = DestroyWindow(hwnd);
                     return;
                 }
                 let mut msg: MSG = std::mem::zeroed();
-                while GetMessageW(&mut msg, hwnd, 0, 0) > 0 {
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                     DispatchMessageW(&msg);
                 }
-                let _ = DestroyWindow(hwnd);
             });
 
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::spawn(async move {
+        tokio::spawn(async move {
+            let Ok(addr) = hwnd_rx.await else {
+                return;
+            };
+            if addr == 0 {
+                return;
+            }
+            if !*shutdown.borrow() {
                 let _ = shutdown.changed().await;
-                if let Ok(addr) = hwnd_rx.try_recv()
-                    && addr != 0
-                {
-                    unsafe { PostMessageW(addr as HWND, WM_CLOSE, 0, 0) };
-                }
-            });
-        }
+            }
+            unsafe { PostMessageW(addr as HWND, WM_CLOSE, 0, 0) };
+        });
     }
 }

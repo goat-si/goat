@@ -76,8 +76,9 @@ impl PidWakeReservation {
         })
     }
 
-    /// Reserve a live `pid` and, on Linux, also attach a non-blocking kernel `pidfd` handle
-    /// (`SYS_pidfd_open`) when supported by the kernel.
+    /// Reserve a live `pid` and, on Linux, attach a non-blocking kernel `pidfd` handle
+    /// (`SYS_pidfd_open`) when supported by the kernel. Fails closed immediately if the kernel
+    /// reports `ESRCH` (process already gone).
     pub fn reserve_live(
         pid: u32,
         expected_identity: impl Into<String>,
@@ -86,8 +87,21 @@ impl PidWakeReservation {
         let mut res = Self::reserve(pid, expected_identity, wake_epoch)?;
         #[cfg(target_os = "linux")]
         {
-            res.pidfd = open_linux_pidfd(pid);
+            res.pidfd = open_linux_pidfd(pid)?;
         }
+        Ok(res)
+    }
+
+    /// Reserve a live `pid`, attach its Linux `pidfd`, and immediately re-verify its live start
+    /// identity after `pidfd_open` to close any spawn-to-reserve PID-reuse race.
+    pub fn reserve_live_verified(
+        pid: u32,
+        expected_identity: impl Into<String>,
+        wake_epoch: u64,
+        probe_identity: impl FnOnce(u32) -> Option<String>,
+    ) -> Result<Self, PidWakeGuardError> {
+        let mut res = Self::reserve_live(pid, expected_identity, wake_epoch)?;
+        res.verify_before_wake(wake_epoch, probe_identity)?;
         Ok(res)
     }
 
@@ -221,17 +235,26 @@ impl PidWakeRegistry {
 }
 
 #[cfg(target_os = "linux")]
-fn open_linux_pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
+fn open_linux_pidfd(pid: u32) -> Result<Option<std::os::fd::OwnedFd>, PidWakeGuardError> {
     use std::os::fd::FromRawFd;
-    let raw_pid = libc::pid_t::try_from(pid).ok()?;
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return Err(PidWakeGuardError::InvalidPid { pid });
+    };
     // SAFETY: `SYS_pidfd_open(pid, PIDFD_NONBLOCK)` returns a new CLOEXEC fd or -1.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, libc::PIDFD_NONBLOCK) };
-    let fd_i32 = i32::try_from(fd).ok()?;
-    if fd_i32 < 0 {
-        return None;
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            return Err(PidWakeGuardError::ProcessGoneOrUnverifiable { pid });
+        }
+        // Older kernels or restricted seccomp profiles may return ENOSYS/EPERM/EACCES.
+        return Ok(None);
     }
+    let Ok(fd_i32) = i32::try_from(fd) else {
+        return Ok(None);
+    };
     // SAFETY: `fd_i32` is a freshly returned kernel pidfd owned exclusively by us.
-    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd_i32) })
+    Ok(Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd_i32) }))
 }
 
 #[cfg(target_os = "linux")]
@@ -245,4 +268,32 @@ fn linux_pidfd_exited(fd: &std::os::fd::OwnedFd) -> bool {
     // SAFETY: polls one valid borrowed pidfd with timeout 0 (non-blocking).
     let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
     rc > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0
+}
+
+/// Probe a live process's kernel start-time identity token for PID-reuse detection.
+///
+/// On Linux this parses field 22 (`starttime`) from `/proc/<pid>/stat` after the final `')'`
+/// delimiter so process names containing spaces or parentheses cannot spoof the token.
+/// On platforms without `/proc/<pid>/stat`, returns `None` so callers fail closed unless they
+/// supply an OS-specific probe.
+pub fn probe_live_process_identity(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after_comm = stat.rsplit_once(')')?.1;
+        // Field 3 (`state`) is index 0 after `)`; field 22 (`starttime`) is index 19.
+        let starttime = after_comm.split_whitespace().nth(19)?;
+        if starttime.is_empty() || !starttime.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(format!("linux-starttime:{starttime}"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
 }

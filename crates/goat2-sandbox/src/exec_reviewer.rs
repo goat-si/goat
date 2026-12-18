@@ -1,19 +1,21 @@
 //! Automated exec reviewer input sanitization and anti-auto-escalation tracker.
 //!
 //! Security invariants:
-//! 1. **Transcript stripping**: Raw user conversation transcripts / message history fields are
-//!    recursively stripped before any payload reaches an automated exec reviewer, preventing
-//!    conversation-borne prompt injection from swaying approval decisions.
+//! 1. **Transcript stripping**: Raw user conversation transcripts / message history fields
+//!    (across camelCase, snake_case, kebab-case, or mixed case) are recursively stripped before
+//!    any payload reaches an automated exec reviewer, AND [`ReviewerExecMetadata`] provides a
+//!    strictly structured metadata-only builder that cannot carry conversation transcripts.
 //! 2. **No automatic escalation after repeated rejections**: [`AUTO_ESCALATE_ON_REJECT`] is
 //!    permanently `false`. Repeated rejections (including 3+ rejections) NEVER auto-promote an
 //!    execution to `Allow`, `AlwaysAllow`, `FullAccess`, or unsandboxed mode.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::permission_ceiling::ExecApprovalError;
+use crate::permission_ceiling::{ExecApprovalError, PermissionCeiling};
 
 /// Permanently disabled: repeated reviewer rejections MUST NEVER auto-promote or auto-escalate.
 pub const AUTO_ESCALATE_ON_REJECT: bool = false;
@@ -24,35 +26,62 @@ const MAX_REVIEWER_JSON_DEPTH: usize = 64;
 /// Maximum tracked `(thread_id, command_key)` pairs in [`ExecRejectionTracker`].
 pub const DEFAULT_MAX_REJECTION_TRACKER_KEYS: usize = 4096;
 
-/// JSON field names (ASCII case-insensitive) that carry raw user conversation transcripts or
-/// prompt history and MUST be stripped before reaching an automated exec reviewer.
-const STRIPPED_TRANSCRIPT_KEYS: &[&str] = &[
+/// Canonicalized (lowercase, stripped of `_`, `-`, whitespace) field names carrying raw user
+/// conversation transcripts or prompt history that MUST be stripped from reviewer inputs.
+const STRIPPED_TRANSCRIPT_CANONICAL_KEYS: &[&str] = &[
     "messages",
+    "messagehistory",
     "transcript",
     "transcripts",
     "conversation",
     "conversationhistory",
-    "conversation_history",
     "usermessages",
-    "user_messages",
+    "userprompt",
+    "userinput",
     "chathistory",
-    "chat_history",
+    "chatlog",
+    "chatlogs",
     "prompthistory",
-    "prompt_history",
+    "prompt",
     "rawprompt",
-    "raw_prompt",
     "rawuserprompt",
-    "raw_user_prompt",
+    "systemprompt",
     "threadevents",
-    "thread_events",
+    "sessionhistory",
+    "contextmessages",
+    "dialogue",
     "turns",
     "history",
 ];
 
-/// Returns `true` when `key` identifies a raw conversation transcript or prompt history field.
+fn normalize_field_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| !matches!(c, '_' | '-' | ' ' | '\t'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Returns `true` when `key` identifies a raw conversation transcript or prompt history field
+/// (normalizing camelCase, snake_case, and kebab-case uniformly).
 pub fn is_raw_transcript_field_key(key: &str) -> bool {
-    let lower = key.trim().to_ascii_lowercase();
-    STRIPPED_TRANSCRIPT_KEYS.contains(&lower.as_str())
+    let normalized = normalize_field_key(key);
+    STRIPPED_TRANSCRIPT_CANONICAL_KEYS.contains(&normalized.as_str())
+}
+
+/// Allowlist-only structured metadata sent to an automated exec reviewer (structurally incapable
+/// of carrying raw user conversation transcripts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewerExecMetadata {
+    pub command_argv: Vec<String>,
+    pub canonical_cwd: PathBuf,
+    pub sandbox_mode: String,
+    pub network_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    pub ceiling: PermissionCeiling,
 }
 
 /// Sanitized automated exec reviewer input with all raw conversation transcript fields removed.

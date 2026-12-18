@@ -68,6 +68,9 @@ impl Default for ExecutionConcurrencyGate {
     }
 }
 
+/// Upper safety clamp for custom non-screen concurrency caps (prevents `Semaphore::new` panic).
+pub const MAX_CUSTOM_NON_SCREEN_CAP: usize = 1024;
+
 impl ExecutionConcurrencyGate {
     /// Construct a gate with the default cap of 4 parallel non-screen executions and 1 exclusive
     /// screen execution.
@@ -75,10 +78,10 @@ impl ExecutionConcurrencyGate {
         Self::with_non_screen_cap(NON_SCREEN_MAX_CONCURRENCY)
     }
 
-    /// Construct a gate with a custom non-screen cap (`>= 1`, clamped to `<= 4` by default callers)
+    /// Construct a gate with a custom non-screen cap (`1..=MAX_CUSTOM_NON_SCREEN_CAP`)
     /// while preserving strict single-screen exclusion (`1`).
     pub fn with_non_screen_cap(non_screen_cap: usize) -> Self {
-        let cap = non_screen_cap.max(1);
+        let cap = non_screen_cap.clamp(1, MAX_CUSTOM_NON_SCREEN_CAP);
         Self {
             non_screen_cap: cap,
             non_screen_slots: Arc::new(Semaphore::new(cap)),

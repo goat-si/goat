@@ -238,11 +238,11 @@ pub(super) async fn supervise_process(args: SuperviseArgs) {
             }
         }
         _ = &mut sleep => {
-            terminate_child_gracefully(&mut child, child_pid, &mut platform_job).await;
+            terminate_child_gracefully(&entry, &mut child, child_pid, &mut platform_job).await;
             (BgProcessStatus::TimedOut, None)
         }
         _ = &mut stop_rx => {
-            terminate_child_gracefully(&mut child, child_pid, &mut platform_job).await;
+            terminate_child_gracefully(&entry, &mut child, child_pid, &mut platform_job).await;
             (BgProcessStatus::Stopped, None)
         }
     };
@@ -259,6 +259,9 @@ pub(super) async fn supervise_process(args: SuperviseArgs) {
     }
 
     lock_or_recover(&entry.stop_tx).take();
+    if let Some(mut res) = lock_or_recover(&entry.pid_reservation).take() {
+        res.release();
+    }
 
     let (rendered_redacted, omitted_bytes, duration_ms) = {
         let mut state = lock_or_recover(&entry.state);
@@ -362,7 +365,35 @@ async fn reap_remaining_unix_group(pid: Option<u32>) {
     }
 }
 
+#[cfg(unix)]
+fn pid_safe_to_signal_after_wake(entry: &ProcessEntry) -> bool {
+    let current_epoch = goat2_host_kit::sleep_monitor::global_sleep_event_bus().wake_epoch();
+    let mut guard = lock_or_recover(&entry.pid_reservation);
+    let Some(res) = guard.as_mut() else {
+        return true;
+    };
+    if res.verified_wake_epoch() == current_epoch {
+        return true;
+    }
+    match res.verify_before_wake(
+        current_epoch,
+        goat2_host_kit::pid_wake_guard::probe_live_process_identity,
+    ) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(
+                process = %entry.process_id,
+                pid = res.pid(),
+                %err,
+                "refusing to signal process group after system sleep/wake due to failed PID identity check"
+            );
+            false
+        }
+    }
+}
+
 async fn terminate_child_gracefully(
+    entry: &ProcessEntry,
     child: &mut tokio::process::Child,
     pid: Option<u32>,
     platform_job: &mut Option<PlatformJob>,
@@ -371,6 +402,7 @@ async fn terminate_child_gracefully(
     if let Some(p) = pid
         && let Ok(pgid) = i32::try_from(p)
         && pgid > 0
+        && pid_safe_to_signal_after_wake(entry)
     {
         unsafe {
             libc::kill(-pgid, libc::SIGTERM);
@@ -396,7 +428,7 @@ async fn terminate_child_gracefully(
     }
     #[cfg(windows)]
     {
-        let _ = pid;
+        let _ = (entry, pid);
         // Dropping the kill-on-close JobObject atomically terminates the shell and all descendants.
         let _ = platform_job.take();
     }

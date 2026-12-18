@@ -3,12 +3,16 @@
 //! Security invariants:
 //! - Every bind-mount source path is validated at admission AND re-validated immediately before
 //!   every container `start` (including restarts after `stop`).
-//! - Rejects symlinks (via `symlink_metadata` / `O_NOFOLLOW`), relative paths, `..` traversal,
-//!   NUL bytes, forbidden system roots, host credential directories/files, and container runtime
-//!   control sockets (`docker.sock`, `podman.sock`, `containerd.sock`).
-//! - On Unix, pins `(dev, ino)` identity across admission and pre-start revalidation so an
-//!   in-place directory replacement (`rename` / `RENAME_EXCHANGE`) between create and start fails
-//!   closed.
+//! - Rejects symlinks across ALL path components (except macOS OS root symlinks `/tmp`/`/var`)
+//!   AND opens the target with `O_NOFOLLOW | O_CLOEXEC` on Unix so `fstat` (`dev`, `ino`, file
+//!   type) is read directly from the opened descriptor with zero `lstat -> open` TOCTOU.
+//! - Rejects critical Unix system roots AND all descendants (`/etc/**`, `/proc/**`, `/sys/**`,
+//!   `/dev/**`, `/boot/**`, `/root/**`, `/run/**`, `/var/run/**`, `/sbin/**`, `/usr/sbin/**`).
+//! - Rejects host credential directories/files AND any ancestor of a host credential path
+//!   (`$HOME`, `~/.config`, `~/.goat2`, `~/.local`, `~/.cargo`, `~/Library`, etc.) while still
+//!   allowing isolated worktrees (`~/.goat2/worktrees/<proj>/<branch>`).
+//! - Rejects container runtime control sockets (`docker.sock`, `podman.sock`, `containerd.sock`)
+//!   on both the requested source and canonicalized path.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -27,6 +31,22 @@ const FORBIDDEN_SOCKET_NAMES: &[&str] = &[
     "containerd.sock",
     "crio.sock",
     "cri-dockerd.sock",
+];
+
+/// Critical Unix system subtrees rejected both at the root AND for every descendant path.
+const FORBIDDEN_SYSTEM_SUBTREES: &[&str] = &[
+    "/etc",
+    "/private/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/root",
+    "/sbin",
+    "/usr/sbin",
+    "/run",
+    "/var/run",
+    "/private/var/run",
 ];
 
 /// Declarative bind-mount specification for a container execution.
@@ -57,7 +77,9 @@ pub struct VerifiedBindMount {
 pub enum ContainerMountError {
     #[error("container bind-mount path {path:?} is invalid: {reason}")]
     InvalidPath { path: PathBuf, reason: &'static str },
-    #[error("container bind-mount source {path:?} is a symlink and is rejected fail-closed")]
+    #[error(
+        "container bind-mount source {path:?} contains or is a symlink and is rejected fail-closed"
+    )]
     SymlinkRejected { path: PathBuf },
     #[error("container bind-mount source {path:?} is forbidden: {reason}")]
     ForbiddenSource { path: PathBuf, reason: &'static str },
@@ -82,9 +104,6 @@ pub struct ContainerStartGuard {
 
 impl ContainerStartGuard {
     /// Validate and pin every bind mount in `specs` against optional `allowed_roots`.
-    ///
-    /// When `allowed_roots` is non-empty, every canonical source path must reside under at least
-    /// one canonicalized allowed root.
     pub fn pin_mounts(
         specs: &[ContainerBindMountSpec],
         allowed_roots: &[PathBuf],
@@ -112,9 +131,6 @@ impl ContainerStartGuard {
     }
 
     /// Re-validate every pinned bind-mount source path on disk immediately before container `start`.
-    ///
-    /// Fails closed if any source path disappeared, became a symlink, moved outside allowed roots,
-    /// points into forbidden system/credential/socket locations, or changed `(dev, ino)` identity.
     pub fn revalidate_before_start(&self) -> Result<Vec<VerifiedBindMount>, ContainerMountError> {
         let mut verified = Vec::with_capacity(self.pinned.len());
         for pin in &self.pinned {
@@ -156,8 +172,7 @@ pub struct ContainerLifecycleGate {
 }
 
 impl ContainerLifecycleGate {
-    /// Admit a container's bind mounts at creation time. The container starts in a non-revalidated
-    /// state so callers MUST invoke [`Self::revalidate_before_start`] immediately before `start`.
+    /// Admit a container's bind mounts at creation time.
     pub fn create(
         specs: Vec<ContainerBindMountSpec>,
         allowed_roots: Vec<PathBuf>,
@@ -181,9 +196,6 @@ impl ContainerLifecycleGate {
     }
 
     /// Transition the container to `running`, consuming the pre-start revalidation token.
-    ///
-    /// Fails closed with [`ContainerMountError::RevalidationRequired`] if
-    /// [`Self::revalidate_before_start`] was not freshly executed before this start/restart.
     pub fn mark_started(&mut self) -> Result<u64, ContainerMountError> {
         if !self.revalidated_for_next_start {
             return Err(ContainerMountError::RevalidationRequired);
@@ -237,6 +249,97 @@ fn validate_basic_path(path: &Path) -> Result<(), ContainerMountError> {
     Ok(())
 }
 
+fn is_forbidden_socket_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            FORBIDDEN_SOCKET_NAMES
+                .iter()
+                .any(|bad| bad.eq_ignore_ascii_case(name))
+        })
+}
+
+/// Reject any symlink component anywhere along `source` (allowing only macOS's built-in root
+/// `/tmp` and `/var` symlinks to `/private/...`).
+fn reject_symlink_components(source: &Path) -> Result<(), ContainerMountError> {
+    let mut prefix = PathBuf::new();
+    for comp in source.components() {
+        prefix.push(comp.as_os_str());
+        if matches!(comp, Component::RootDir | Component::Prefix(_)) {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if prefix == Path::new("/tmp") || prefix == Path::new("/var") {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&prefix).map_err(|err| {
+            ContainerMountError::Inaccessible {
+                path: source.to_path_buf(),
+                detail: err.to_string(),
+            }
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(ContainerMountError::SymlinkRejected {
+                path: source.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_nofollow_identity(source: &Path) -> Result<(bool, u64, u64), ContainerMountError> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(source.as_os_str().as_bytes()).map_err(|_| {
+        ContainerMountError::InvalidPath {
+            path: source.to_path_buf(),
+            reason: "path contains interior NUL byte",
+        }
+    })?;
+    // SAFETY: `open` with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC` and valid NUL-terminated path.
+    let raw_fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if raw_fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return Err(ContainerMountError::SymlinkRejected {
+                path: source.to_path_buf(),
+            });
+        }
+        return Err(ContainerMountError::Inaccessible {
+            path: source.to_path_buf(),
+            detail: err.to_string(),
+        });
+    }
+    // SAFETY: `raw_fd` is a newly opened descriptor owned exclusively by us.
+    let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstat` on a live owned descriptor with valid mutable stat buffer.
+    if unsafe { libc::fstat(owned.as_raw_fd(), &mut stat) } != 0 {
+        return Err(ContainerMountError::Inaccessible {
+            path: source.to_path_buf(),
+            detail: std::io::Error::last_os_error().to_string(),
+        });
+    }
+    let file_type = stat.st_mode & libc::S_IFMT;
+    let is_dir = file_type == libc::S_IFDIR;
+    let is_file = file_type == libc::S_IFREG;
+    if !is_dir && !is_file {
+        return Err(ContainerMountError::ForbiddenSource {
+            path: source.to_path_buf(),
+            reason: "only regular files and directories may be bind-mounted (no sockets/devices/FIFOs)",
+        });
+    }
+    Ok((is_dir, stat.st_dev as u64, stat.st_ino as u64))
+}
+
 fn validate_single_mount(
     spec: &ContainerBindMountSpec,
     canonical_allowed_roots: &[PathBuf],
@@ -244,38 +347,41 @@ fn validate_single_mount(
     validate_basic_path(&spec.source)?;
     validate_basic_path(&spec.target)?;
 
-    if let Some(name) = spec.source.file_name().and_then(|s| s.to_str())
-        && FORBIDDEN_SOCKET_NAMES
-            .iter()
-            .any(|bad| bad.eq_ignore_ascii_case(name))
-    {
+    if is_forbidden_socket_name(&spec.source) {
         return Err(ContainerMountError::ForbiddenSource {
             path: spec.source.clone(),
             reason: "container runtime control socket cannot be bind-mounted",
         });
     }
 
-    // Refuse symlinks at the final component fail-closed before following anything.
-    let sym_meta = std::fs::symlink_metadata(&spec.source).map_err(|err| {
-        ContainerMountError::Inaccessible {
-            path: spec.source.clone(),
-            detail: err.to_string(),
-        }
-    })?;
-    if sym_meta.file_type().is_symlink() {
-        return Err(ContainerMountError::SymlinkRejected {
-            path: spec.source.clone(),
-        });
-    }
+    // Walk every prefix component fail-closed to reject intermediate and final symlinks.
+    reject_symlink_components(&spec.source)?;
 
-    let is_dir = sym_meta.is_dir();
-    let is_file = sym_meta.is_file();
-    if !is_dir && !is_file {
-        return Err(ContainerMountError::ForbiddenSource {
-            path: spec.source.clone(),
-            reason: "only regular files and directories may be bind-mounted (no sockets/devices/FIFOs)",
-        });
-    }
+    #[cfg(unix)]
+    let (is_dir, dev, ino) = open_nofollow_identity(&spec.source)?;
+
+    #[cfg(not(unix))]
+    let is_dir = {
+        let sym_meta = std::fs::symlink_metadata(&spec.source).map_err(|err| {
+            ContainerMountError::Inaccessible {
+                path: spec.source.clone(),
+                detail: err.to_string(),
+            }
+        })?;
+        if sym_meta.file_type().is_symlink() {
+            return Err(ContainerMountError::SymlinkRejected {
+                path: spec.source.clone(),
+            });
+        }
+        let is_dir = sym_meta.is_dir();
+        if !is_dir && !sym_meta.is_file() {
+            return Err(ContainerMountError::ForbiddenSource {
+                path: spec.source.clone(),
+                reason: "only regular files and directories may be bind-mounted",
+            });
+        }
+        is_dir
+    };
 
     let canonical_source =
         std::fs::canonicalize(&spec.source).map_err(|err| ContainerMountError::Inaccessible {
@@ -283,15 +389,27 @@ fn validate_single_mount(
             detail: err.to_string(),
         })?;
 
-    // Check forbidden Unix system roots and credential targets.
+    if is_forbidden_socket_name(&canonical_source) {
+        return Err(ContainerMountError::ForbiddenSource {
+            path: spec.source.clone(),
+            reason: "canonical path resolves to a container runtime control socket",
+        });
+    }
+
+    // Check forbidden Unix system roots, forbidden system subtrees, and credential ancestors/targets.
     if let Some(canon_str) = canonical_source.to_str()
         && canon_str.starts_with('/')
     {
         let normalized = normalize_lexical_unix(canon_str);
-        if normalized == "/" || is_static_forbidden_write_root(&normalized) {
+        if normalized == "/"
+            || is_static_forbidden_write_root(&normalized)
+            || FORBIDDEN_SYSTEM_SUBTREES
+                .iter()
+                .any(|root| normalized == *root || normalized.starts_with(&format!("{root}/")))
+        {
             return Err(ContainerMountError::ForbiddenSource {
                 path: spec.source.clone(),
-                reason: "critical system root is forbidden as a container bind-mount source",
+                reason: "critical system root or protected OS subtree is forbidden as a container bind-mount source",
             });
         }
         let default_policy = crate::policy::SandboxPolicy::default();
@@ -306,10 +424,13 @@ fn validate_single_mount(
             for target in unix_credential_targets_for_home(&home, cfg!(target_os = "macos")) {
                 if let Some(t_str) = target.path.to_str() {
                     let norm_t = normalize_lexical_unix(t_str);
-                    if normalized == norm_t || normalized.starts_with(&format!("{norm_t}/")) {
+                    if normalized == norm_t
+                        || normalized.starts_with(&format!("{norm_t}/"))
+                        || norm_t.starts_with(&format!("{normalized}/"))
+                    {
                         return Err(ContainerMountError::ForbiddenSource {
                             path: spec.source.clone(),
-                            reason: "host credential path is forbidden as a container bind-mount source",
+                            reason: "host credential path or ancestor containing credentials is forbidden as a container bind-mount source",
                         });
                     }
                 }
@@ -326,12 +447,6 @@ fn validate_single_mount(
             path: spec.source.clone(),
         });
     }
-
-    #[cfg(unix)]
-    let (dev, ino) = {
-        use std::os::unix::fs::MetadataExt;
-        (sym_meta.dev(), sym_meta.ino())
-    };
 
     Ok(VerifiedBindMount {
         source: spec.source.clone(),

@@ -163,13 +163,13 @@ pub fn mask_environ_buffer_in_place(buf: &mut [u8], is_secret: impl Fn(&str) -> 
 /// Overwrite secret values in the current Linux process's `environ` strings in-place so
 /// `/proc/self/environ` no longer exposes host tokens/secrets after startup or `clearenv()`.
 ///
-/// # Safety precondition
-/// Must ONLY be called during single-threaded helper startup (before spawning any threads),
-/// matching [`crate::clear_process_environment`].
+/// # Safety
+/// Caller MUST ensure the process is strictly single-threaded (no other threads concurrently
+/// reading or mutating the process environment via `std::env`, `getenv`, or `setenv`).
 ///
 /// Returns the number of environment entries masked.
 #[cfg(target_os = "linux")]
-pub fn mask_process_environ_secrets_in_place() -> usize {
+pub unsafe fn mask_process_environ_secrets_in_place() -> usize {
     unsafe extern "C" {
         static mut environ: *mut *mut libc::c_char;
     }
@@ -213,8 +213,13 @@ pub fn mask_process_environ_secrets_in_place() -> usize {
     }
 }
 
+/// Non-Linux no-op counterpart of Linux in-place `/proc/self/environ` secret masking.
+///
+/// # Safety
+/// Same single-threaded precondition as the Linux implementation so cross-platform call sites
+/// uphold a uniform safety contract.
 #[cfg(not(target_os = "linux"))]
-pub fn mask_process_environ_secrets_in_place() -> usize {
+pub unsafe fn mask_process_environ_secrets_in_place() -> usize {
     0
 }
 
@@ -228,7 +233,11 @@ pub struct HelperHardeningReport {
 
 /// Apply standard helper process hardening during single-threaded startup:
 /// Linux `oom_score_adj`, Unix `SIGPIPE` suppression, and in-place `/proc/self/environ` masking.
-pub fn apply_helper_startup_hardening(
+///
+/// # Safety
+/// Caller MUST be strictly single-threaded when invoking this function because it calls
+/// [`mask_process_environ_secrets_in_place`].
+pub unsafe fn apply_helper_startup_hardening(
     oom_score_adj: i16,
 ) -> Result<HelperHardeningReport, SandboxError> {
     let oom_score = apply_helper_oom_score_adj(oom_score_adj)?;
@@ -239,7 +248,8 @@ pub fn apply_helper_startup_hardening(
     };
     #[cfg(not(unix))]
     let sigpipe_suppressed = false;
-    let masked_environ_entries = mask_process_environ_secrets_in_place();
+    // SAFETY: Caller upholds the single-threaded startup precondition.
+    let masked_environ_entries = unsafe { mask_process_environ_secrets_in_place() };
     Ok(HelperHardeningReport {
         oom_score,
         sigpipe_suppressed,

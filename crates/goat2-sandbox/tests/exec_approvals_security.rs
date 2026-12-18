@@ -307,7 +307,9 @@ fn direct_exec_supports_absolute_paths_with_equals_and_preserves_busybox_argv0()
 
 #[test]
 fn login_shell_script_extractor_pins_single_script_and_rejects_multi_script() {
-    use goat2_sandbox::extract_login_shell_single_script;
+    use goat2_sandbox::{
+        AllowOnceGrant, AllowOnceRegistry, ReviewerExecMetadata, extract_login_shell_single_script,
+    };
 
     assert_eq!(
         extract_login_shell_single_script(&["/bin/bash", "-lc", "echo hi"]).unwrap(),
@@ -318,8 +320,86 @@ fn login_shell_script_extractor_pins_single_script_and_rejects_multi_script() {
         Some(b"printf ok".to_vec())
     );
     assert_eq!(
-        extract_login_shell_single_script(&["/bin/sh", "-c", "non-login"]).unwrap(),
+        extract_login_shell_single_script(&["/usr/bin/env", "FOO=1", "bash", "-lc", "echo env"])
+            .unwrap(),
+        Some(b"echo env".to_vec())
+    );
+    assert_eq!(
+        extract_login_shell_single_script(&["/bin/bash", "-o", "login", "-c", "echo opt"]).unwrap(),
+        Some(b"echo opt".to_vec())
+    );
+    // Non-login shell with `-l` inside script body MUST NOT be misclassified as login shell.
+    assert_eq!(
+        extract_login_shell_single_script(&["/bin/sh", "-c", "echo -l"]).unwrap(),
         None
     );
-    assert!(extract_login_shell_single_script(&["/bin/bash", "-l", "-c", "a", "-c", "b"]).is_err());
+    // Stopping option parsing at `-c` allows `-c` inside the script body itself.
+    assert_eq!(
+        extract_login_shell_single_script(&["/bin/bash", "-lc", "sh -c 'echo nested'"]).unwrap(),
+        Some(b"sh -c 'echo nested'".to_vec())
+    );
+    // Trailing positional args ($0/$1) after login-shell `-c <script>` MUST fail closed.
+    assert!(
+        extract_login_shell_single_script(&["/bin/bash", "-lc", "eval \"$1\"", "_", "rm -rf /"])
+            .is_err()
+    );
+
+    // P0-1 regression: direct approval MUST NOT authorize login-shell script execution.
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = AllowOnceRegistry::with_capacity(2);
+    let direct = AllowOnceGrant::issue_direct(
+        "direct-1",
+        dir.path(),
+        ExecExecutionMode::Sandboxed,
+        PermissionCeiling::ApprovalRequired,
+    )
+    .unwrap();
+    reg.register(direct).unwrap();
+    assert!(matches!(
+        reg.consume_and_verify(
+            "direct-1",
+            dir.path(),
+            Some(b"echo smuggled"),
+            ExecExecutionMode::Sandboxed,
+        ),
+        Err(ExecApprovalError::InvalidInput(_))
+    ));
+
+    // P2-1 regression: consuming > capacity IDs evicts oldest consumed ID without bricking registry.
+    for idx in 0..5 {
+        let id = format!("roll-{idx}");
+        let g = AllowOnceGrant::issue_direct(
+            &id,
+            dir.path(),
+            ExecExecutionMode::Sandboxed,
+            PermissionCeiling::ApprovalRequired,
+        )
+        .unwrap();
+        reg.register(g).unwrap();
+        reg.consume_and_verify(&id, dir.path(), None, ExecExecutionMode::Sandboxed)
+            .unwrap();
+    }
+
+    // P2-2 regression: huge exec_timeout returns Err instead of panicking on Instant overflow.
+    let t0 = Instant::now();
+    let mut overflow_clock =
+        DecoupledExecDeadline::start_approval_wait(t0, Duration::from_secs(60), Duration::MAX)
+            .unwrap();
+    assert!(matches!(
+        overflow_clock.on_approval_granted(t0),
+        Err(ExecApprovalError::InvalidInput(_))
+    ));
+
+    // P1-5 regression: kebab-case and additional prompt/transcript keys stripped; metadata denies unknown keys.
+    let kebab = json!({
+        "commandArgv": ["echo", "ok"],
+        "conversation-history": ["evil"],
+        "user-messages": ["evil"],
+        "raw-user-prompt": "evil",
+        "userPrompt": "evil",
+        "dialogue": ["evil"]
+    });
+    let clean = sanitize_reviewer_payload(&kebab).unwrap();
+    assert_eq!(clean.stripped_transcript_fields, 5);
+    assert!(serde_json::from_value::<ReviewerExecMetadata>(kebab).is_err());
 }

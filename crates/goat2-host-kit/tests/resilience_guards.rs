@@ -199,4 +199,56 @@ fn pid_reservation_wake_guard_blocks_stale_post_wake_and_reused_pid_signals() {
         )),
         Err(PidWakeGuardError::ReservationReleased { pid: 4242 })
     ));
+
+    // P2-3 regression: huge custom non_screen_cap clamps safely without panicking.
+    let huge = ExecutionConcurrencyGate::with_non_screen_cap(usize::MAX);
+    assert_eq!(
+        huge.non_screen_cap(),
+        goat2_host_kit::exec_concurrency::MAX_CUSTOM_NON_SCREEN_CAP
+    );
+
+    // P2-6 regression: stateful two-line dbus-monitor PrepareForSleep parsing.
+    let mut parser = goat2_host_kit::sleep_monitor::LogindLineParser::new();
+    assert_eq!(
+        parser.feed_line(
+            "signal time=1.0 sender=:1.0 -> destination=(null) path=/org/freedesktop/login1 interface=org.freedesktop.login1.Manager member=PrepareForSleep"
+        ),
+        None
+    );
+    assert_eq!(
+        parser.feed_line("   boolean true"),
+        Some(SystemSleepEvent::WillSleep)
+    );
+    assert_eq!(parser.feed_line("signal member=PrepareForSleep"), None);
+    assert_eq!(
+        parser.feed_line("   boolean false"),
+        Some(SystemSleepEvent::DidWake {
+            sleep_duration: None
+        })
+    );
+
+    // P2-4 regression: on Linux, reserving a nonexistent dead PID fails closed with ESRCH, and
+    // probing our own PID yields a stable kernel starttime token.
+    #[cfg(target_os = "linux")]
+    {
+        let dead = PidWakeReservation::reserve_live(u32::MAX / 2, "dead-proc", 0);
+        assert!(matches!(
+            dead,
+            Err(PidWakeGuardError::ProcessGoneOrUnverifiable { .. })
+        ));
+        let me = std::process::id();
+        let token = goat2_host_kit::pid_wake_guard::probe_live_process_identity(me)
+            .expect("linux /proc/self/stat starttime token");
+        assert!(token.starts_with("linux-starttime:"));
+        let verified = PidWakeReservation::reserve_live_verified(
+            me,
+            token.clone(),
+            0,
+            goat2_host_kit::pid_wake_guard::probe_live_process_identity,
+        );
+        assert!(
+            verified.is_ok(),
+            "reserve_live_verified failed: {verified:?}"
+        );
+    }
 }

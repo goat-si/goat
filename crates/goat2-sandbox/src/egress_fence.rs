@@ -4,8 +4,8 @@
 //! Under [`NetworkPolicy::ProxyOnly`], tools such as `curl`, `git`, `python/urllib`, `wget`, and
 //! Node/Go HTTP clients often prefer lowercase `http_proxy` / `https_proxy` / `all_proxy` /
 //! `no_proxy` over uppercase `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`.
-//! This module enforces synchronized uppercase and lowercase proxy variables and strips/rejects
-//! conflicting proxy or wildcard `no_proxy` bypass attempts fail-closed.
+//! This module enforces synchronized uppercase and lowercase proxy variables across all case
+//! spellings and strips/rejects conflicting proxy or wildcard `no_proxy` bypass attempts.
 
 use std::collections::BTreeMap;
 
@@ -43,7 +43,7 @@ pub fn managed_egress_proxy_url(proxy_port: u16) -> String {
 }
 
 /// Validate `EnvPolicy` overrides against `network` so callers cannot bypass managed egress via
-/// lowercase `http_proxy`/`https_proxy`/`all_proxy` or wildcard `no_proxy` entries.
+/// lowercase/mixed-case `http_proxy`/`https_proxy`/`all_proxy` or wildcard/conflicting `no_proxy`.
 pub fn validate_managed_egress_env(
     network: &NetworkPolicy,
     env: &EnvPolicy,
@@ -53,44 +53,46 @@ pub fn validate_managed_egress_env(
     };
 
     let expected_url = proxy_port.map(managed_egress_proxy_url);
+    let mut seen_by_canonical: BTreeMap<String, String> = BTreeMap::new();
 
     for (key, value) in &env.set {
+        let trimmed = value.trim();
         if is_no_proxy_env_key(key) {
-            validate_managed_no_proxy_value(key, value)?;
-        }
-        if is_proxy_env_key(key) {
+            validate_managed_no_proxy_value(key, trimmed)?;
+            if let Some(prev) = seen_by_canonical.get("no_proxy") {
+                if prev != trimmed {
+                    return Err(SandboxError::InvalidEnvValue {
+                        key: key.clone(),
+                        reason: "conflicting NO_PROXY/no_proxy case variants under managed egress",
+                    });
+                }
+            } else {
+                seen_by_canonical.insert("no_proxy".to_owned(), trimmed.to_owned());
+            }
+        } else if is_proxy_env_key(key) {
             if let Some(ref expected) = expected_url {
-                if value.trim() != expected {
+                if trimmed != expected {
                     return Err(SandboxError::InvalidEnvValue {
                         key: key.clone(),
                         reason: "proxy override conflicts with managed egress proxy_port",
                     });
                 }
-            } else if value.trim().is_empty() {
+            } else if trimmed.is_empty() {
                 return Err(SandboxError::InvalidEnvValue {
                     key: key.clone(),
                     reason: "proxy override must not be empty under managed egress",
                 });
             }
-        }
-    }
-
-    // If UDS-only proxy mode specifies explicit proxy overrides, require upper/lower parity so
-    // tools reading lowercase vars cannot diverge from uppercase vars.
-    if expected_url.is_none() {
-        for (upper, lower) in [
-            ("HTTP_PROXY", "http_proxy"),
-            ("HTTPS_PROXY", "https_proxy"),
-            ("ALL_PROXY", "all_proxy"),
-        ] {
-            match (env.set.get(upper), env.set.get(lower)) {
-                (Some(u), Some(l)) if u.trim() != l.trim() => {
+            let canonical = key.to_ascii_lowercase();
+            if let Some(prev) = seen_by_canonical.get(&canonical) {
+                if prev != trimmed {
                     return Err(SandboxError::InvalidEnvValue {
-                        key: lower.to_owned(),
-                        reason: "lowercase proxy variable disagrees with uppercase proxy variable under managed egress",
+                        key: key.clone(),
+                        reason: "conflicting case variants for proxy variable under managed egress",
                     });
                 }
-                _ => {}
+            } else {
+                seen_by_canonical.insert(canonical, trimmed.to_owned());
             }
         }
     }
@@ -99,14 +101,6 @@ pub fn validate_managed_egress_env(
 }
 
 /// Apply managed egress proxy fencing onto a scrubbed environment map.
-///
-/// Under [`NetworkPolicy::ProxyOnly`]:
-/// - Removes any inherited mixed/lower/upper proxy or `no_proxy` keys not explicitly validated.
-/// - When `proxy_port` is configured, forcefully sets all 6 uppercase + lowercase proxy keys
-///   (`HTTP_PROXY`, `http_proxy`, `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`) to
-///   `http://127.0.0.1:<proxy_port>`.
-/// - When only `proxy_socket` is configured and an explicit uppercase proxy var is present in
-///   `env.set`, mirrors it to its lowercase counterpart (and vice versa).
 pub fn apply_managed_egress_env_fence(
     network: &NetworkPolicy,
     explicit_set: &BTreeMap<String, String>,
@@ -123,8 +117,17 @@ pub fn apply_managed_egress_env_fence(
     let mut validated_no_proxy: Option<String> = None;
     for (k, v) in explicit_set {
         if is_no_proxy_env_key(k) {
-            validate_managed_no_proxy_value(k, v)?;
-            validated_no_proxy = Some(v.trim().to_owned());
+            let trimmed = v.trim();
+            validate_managed_no_proxy_value(k, trimmed)?;
+            if let Some(ref prev) = validated_no_proxy
+                && prev != trimmed
+            {
+                return Err(SandboxError::InvalidEnvValue {
+                    key: k.clone(),
+                    reason: "conflicting NO_PROXY/no_proxy case variants under managed egress",
+                });
+            }
+            validated_no_proxy = Some(trimmed.to_owned());
         }
     }
     if let Some(no_proxy) = validated_no_proxy {
@@ -140,16 +143,27 @@ pub fn apply_managed_egress_env_fence(
         return Ok(());
     }
 
-    // UDS-only ProxyOnly: mirror any explicit proxy key to both uppercase and lowercase.
+    // UDS-only ProxyOnly: collect any case spelling from `explicit_set` and mirror to both upper & lower.
     for (upper, lower) in [
         ("HTTP_PROXY", "http_proxy"),
         ("HTTPS_PROXY", "https_proxy"),
         ("ALL_PROXY", "all_proxy"),
     ] {
-        let chosen = explicit_set
-            .get(upper)
-            .or_else(|| explicit_set.get(lower))
-            .map(|s| s.trim().to_owned());
+        let mut chosen: Option<String> = None;
+        for (k, v) in explicit_set {
+            if k.eq_ignore_ascii_case(lower) {
+                let trimmed = v.trim();
+                if let Some(ref prev) = chosen
+                    && prev != trimmed
+                {
+                    return Err(SandboxError::InvalidEnvValue {
+                        key: k.clone(),
+                        reason: "conflicting case variants for proxy variable under managed egress",
+                    });
+                }
+                chosen = Some(trimmed.to_owned());
+            }
+        }
         if let Some(val) = chosen {
             result.insert(upper.to_owned(), val.clone());
             result.insert(lower.to_owned(), val);

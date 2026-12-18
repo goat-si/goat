@@ -219,7 +219,8 @@ fn run(args: CliArgs) -> Result<(), String> {
         .argv0
         .or_else(|| resolved_target.as_ref().map(|t| t.argv0.clone()))
         .unwrap_or_else(|| program.clone());
-    let _ = mask_process_environ_secrets_in_place();
+    // SAFETY: `goat2-sandbox-exec` is strictly single-threaded from process entry through `exec`.
+    let _ = unsafe { mask_process_environ_secrets_in_place() };
     clear_process_environment().map_err(|e| format!("environment clear failed: {e}"))?;
 
     // 6. Switch working directory if requested.
@@ -240,6 +241,8 @@ fn run(args: CliArgs) -> Result<(), String> {
     if args.use_bwrap {
         #[cfg(target_os = "linux")]
         {
+            // Restore default SIGPIPE before exec'ing bwrap so child processes never inherit SIG_IGN.
+            let _ = restore_default_sigpipe();
             return goat2_sandbox::exec_bwrap_sandbox(
                 &policy,
                 &captured_homes,

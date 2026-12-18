@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::RuntimeMode;
 use goat2_host_kit::exec_concurrency::{ExecutionConcurrencyGate, ExecutionLane, ExecutionPermit};
@@ -64,8 +64,14 @@ pub struct ControlExecPolicyGate {
 
 impl Default for ControlExecPolicyGate {
     fn default() -> Self {
-        Self::new(Arc::new(SleepEventBus::new()))
+        Self::new(goat2_host_kit::sleep_monitor::global_sleep_event_bus())
     }
+}
+
+/// Process-global control-plane exec policy gate backed by the shared OS sleep event bus.
+pub fn global_control_exec_policy_gate() -> &'static ControlExecPolicyGate {
+    static GLOBAL: OnceLock<ControlExecPolicyGate> = OnceLock::new();
+    GLOBAL.get_or_init(ControlExecPolicyGate::default)
 }
 
 impl ControlExecPolicyGate {
@@ -127,6 +133,26 @@ impl ControlExecPolicyGate {
             )));
         };
         state.validate_steer(runtime_mode_to_ceiling(requested))
+    }
+
+    /// Return the effective [`RuntimeMode`] for `turn_id` intersected with any narrowed turn
+    /// ceiling registered on this gate (`min(registered_ceiling, requested)`). If `turn_id` has
+    /// no active narrowed ceiling entry, returns `requested` unchanged.
+    pub fn effective_turn_mode(&self, turn_id: &str, requested: &RuntimeMode) -> RuntimeMode {
+        let turns = self
+            .turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match turns.get(turn_id) {
+            Some(state) => {
+                let effective = PermissionCeiling::intersect(
+                    state.effective_ceiling(),
+                    runtime_mode_to_ceiling(requested),
+                );
+                ceiling_to_runtime_mode(&effective)
+            }
+            None => requested.clone(),
+        }
     }
 
     /// Finish tracking `turn_id`.
@@ -304,9 +330,19 @@ mod tests {
             gate.validate_turn_steer("turn-1", &RuntimeMode::ApprovalRequired)
                 .is_ok()
         );
+        // Effective turn mode intersects any narrowed turn ceiling so FullAccess bypass cannot escalate.
+        assert_eq!(
+            gate.effective_turn_mode("turn-1", &RuntimeMode::FullAccess),
+            RuntimeMode::ApprovalRequired
+        );
+        assert_eq!(
+            gate.effective_turn_mode("untracked-turn", &RuntimeMode::FullAccess),
+            RuntimeMode::FullAccess
+        );
 
-        // PID reservation survives matching identity and fails closed on reuse after sleep/wake.
-        gate.reserve_pid("worker-1", 9001, "start-100 helper")
+        // PID reservation survives matching identity on a live PID and fails closed on reuse after sleep/wake.
+        let my_pid = std::process::id();
+        gate.reserve_pid("worker-1", my_pid, "start-100 helper")
             .unwrap();
         bus.publish(SystemSleepEvent::WillSleep);
         bus.publish(SystemSleepEvent::DidWake {
@@ -314,12 +350,12 @@ mod tests {
         });
         assert!(matches!(
             gate.verify_pid_before_wake("worker-1", |_| Some("start-999 other".into())),
-            Err(PidWakeGuardError::PidReusedAfterWake { pid: 9001, .. })
+            Err(PidWakeGuardError::PidReusedAfterWake { pid, .. }) if pid == my_pid
         ));
         assert_eq!(
             gate.verify_pid_before_wake("worker-1", |_| Some("start-100 helper".into()))
                 .unwrap(),
-            9001
+            my_pid
         );
         gate.release_pid("worker-1");
         assert!(
