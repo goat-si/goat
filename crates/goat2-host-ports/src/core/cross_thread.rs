@@ -140,11 +140,15 @@ pub fn effective_bot_capabilities(bot: &BotProfile) -> BotSessionCapabilities {
     effective
 }
 
-/// Returns `true` when `source` came from an external messaging channel (Slack, Discord, or Telegram).
+/// Returns `true` when `source` came from an external messaging channel (Slack, Discord, Telegram,
+/// or a sidecar slot).
 pub fn is_external_channel_source(source: &InputSource) -> bool {
     matches!(
         source,
-        InputSource::Slack { .. } | InputSource::Discord { .. } | InputSource::Telegram { .. }
+        InputSource::Slack { .. }
+            | InputSource::Discord { .. }
+            | InputSource::Telegram { .. }
+            | InputSource::Sidecar { .. }
     )
 }
 

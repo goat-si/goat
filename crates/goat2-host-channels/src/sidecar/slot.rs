@@ -35,6 +35,12 @@ pub trait ExternalBotSidecar: Send + Sync {
     async fn stop(&self) -> Result<(), SidecarError>;
 }
 
+/// Supplies the durable resume cursor a slot sends as `Last-Event-ID` on every SSE connect and
+/// reconnect, so an event the host has not committed yet is sent again after a reconnect.
+pub trait SidecarCursorProvider: Send + Sync {
+    fn committed_last_event_id(&self, slot_id: &str) -> Option<String>;
+}
+
 struct SlotStateInner {
     state: SidecarSlotState,
     healthy: bool,
@@ -106,6 +112,10 @@ struct SlotShared {
     config: ValidatedSidecarConfig,
     client: SidecarHttpClient,
     outbound_sem: Arc<Semaphore>,
+    /// When set, the committed cursor every (re)connect resumes from (instead of the last id read).
+    cursor: Option<Arc<dyn SidecarCursorProvider>>,
+    /// Drops the open SSE stream and reconnects at once (a stored permit survives a busy loop).
+    reconnect_notify: Notify,
     /// Signaled only on explicit `stop()` so `send_message` returns `SlotStopped` only when stopping/stopped.
     shutdown_tx: watch::Sender<bool>,
     /// Signaled on both `stop()` and terminal `Failed` transitions so background SSE and watchdog
@@ -171,6 +181,14 @@ impl SidecarSlot {
     pub fn start(
         config: SidecarSlotConfig,
     ) -> Result<(Arc<Self>, mpsc::Receiver<SidecarEventEnvelope>), SidecarError> {
+        Self::start_with_cursor(config, None)
+    }
+
+    /// Like [`SidecarSlot::start`], resuming every SSE connect from `cursor` when one is given.
+    pub fn start_with_cursor(
+        config: SidecarSlotConfig,
+        cursor: Option<Arc<dyn SidecarCursorProvider>>,
+    ) -> Result<(Arc<Self>, mpsc::Receiver<SidecarEventEnvelope>), SidecarError> {
         let validated = config.validate()?;
         let (event_tx, event_rx) = mpsc::channel(validated.inbound_queue_capacity);
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
@@ -183,6 +201,8 @@ impl SidecarSlot {
             config: validated,
             client,
             outbound_sem,
+            cursor,
+            reconnect_notify: Notify::new(),
             shutdown_tx,
             halt_tx,
             state: Mutex::new(SlotStateInner::new()),
@@ -315,6 +335,23 @@ impl SidecarSlot {
     /// Gracefully and idempotently stops the sidecar slot, notifies `POST <shutdown_path>`,
     /// and drains background tasks within the configured shutdown timeout.
     pub async fn stop(&self) -> Result<(), SidecarError> {
+        self.stop_inner(true).await
+    }
+
+    /// Stops the slot's background tasks without sending `POST <shutdown_path>`: the sidecar
+    /// process keeps running (host shutdown, a settings change, or a stream reconnect).
+    pub async fn halt(&self) {
+        // stop_inner never fails: the shutdown notification it skips here is its only error path.
+        let _ = self.stop_inner(false).await;
+    }
+
+    /// Asks the SSE task to drop its open stream and reconnect at once (resuming from the
+    /// committed cursor). The sidecar is not told to shut down.
+    pub fn request_reconnect(&self) {
+        self.shared.reconnect_notify.notify_one();
+    }
+
+    async fn stop_inner(&self, notify_sidecar: bool) -> Result<(), SidecarError> {
         {
             let mut guard = self
                 .shared
@@ -336,7 +373,7 @@ impl SidecarSlot {
         // stop() callers block until draining has finished and state is Stopped.
         let mut tasks_guard = self.shared.tasks.lock().await;
         if let Some(tasks) = tasks_guard.take() {
-            if let Err(err) = self.shared.client.notify_shutdown().await {
+            if notify_sidecar && let Err(err) = self.shared.client.notify_shutdown().await {
                 let redacted = self.shared.redact_error(&err);
                 debug!(
                     slot_id = %self.shared.config.slot_id,
@@ -460,12 +497,18 @@ async fn run_sse_loop(
             break;
         }
 
-        let last_event_id = {
+        let last_seen_event_id = {
             let guard = shared.state.lock().expect("sidecar state lock poisoned");
             if guard.is_terminal() {
                 break;
             }
             guard.last_event_id.clone()
+        };
+        // A committed cursor (read outside the state lock) wins over the last id merely read, so
+        // an event read but not yet admitted downstream is sent again after this reconnect.
+        let last_event_id = match &shared.cursor {
+            Some(cursor) => cursor.committed_last_event_id(&shared.config.slot_id),
+            None => last_seen_event_id,
         };
 
         let open_result = tokio::select! {
@@ -508,11 +551,24 @@ async fn run_sse_loop(
                 }
 
                 let mut should_exit = false;
+                let mut reconnect_now = false;
                 loop {
                     let next = tokio::select! {
                         biased;
                         _ = wait_for_shutdown(&mut halt_rx) => {
                             should_exit = true;
+                            break;
+                        }
+                        _ = shared.reconnect_notify.notified() => {
+                            reconnect_now = true;
+                            shared.update_state(|st| {
+                                if !st.is_terminal() {
+                                    st.sse_connected = false;
+                                    st.healthy = false;
+                                    st.state = SidecarSlotState::Disconnected;
+                                    st.reconnect_count = st.reconnect_count.saturating_add(1);
+                                }
+                            });
                             break;
                         }
                         res = tokio::time::timeout(heartbeat_timeout, stream.next_item()) => res,
@@ -722,6 +778,9 @@ async fn run_sse_loop(
                 if should_exit {
                     break;
                 }
+                if reconnect_now {
+                    continue;
+                }
             }
             Err(err) => {
                 has_attempted_connect = true;
@@ -764,6 +823,7 @@ async fn run_sse_loop(
         tokio::select! {
             biased;
             _ = wait_for_shutdown(&mut halt_rx) => break,
+            _ = shared.reconnect_notify.notified() => {}
             _ = tokio::time::sleep(delay) => {}
         }
     }

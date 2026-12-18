@@ -427,6 +427,31 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         crate::bot::output_still_valid(&host, tid)?;
         Ok(result)
     }
+    async fn read_thread_reply_items(
+        &self,
+        tid: &ThreadId,
+        after: u64,
+    ) -> Result<
+        (
+            Vec<goat2_host_channels::unified_runtime::ChannelReplyItem>,
+            u64,
+        ),
+        String,
+    > {
+        use goat2_host_channels::unified_runtime::extract_reply_items;
+        let host = Host {
+            inner: self.0.upgrade().ok_or("host closed")?,
+        };
+        crate::bot::output_allowed(&host, tid).await?;
+        let (st, id) = (host.store().clone(), tid.clone());
+        let lines = tokio::task::spawn_blocking(move || st.read_after(&id, after))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let result = extract_reply_items(&lines, after);
+        crate::bot::output_still_valid(&host, tid)?;
+        Ok(result)
+    }
 }
 
 #[cfg(test)]

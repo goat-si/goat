@@ -439,7 +439,8 @@ pub fn walk_capabilities(
                             return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
                         }
                         goat2_contracts::InputSource::Discord { .. }
-                        | goat2_contracts::InputSource::Telegram { .. } => {
+                        | goat2_contracts::InputSource::Telegram { .. }
+                        | goat2_contracts::InputSource::Sidecar { .. } => {
                             return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
                         }
                         _ => {}

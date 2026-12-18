@@ -583,6 +583,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 bot_channels: bool,
+                /// True when this host serves the loopback sidecar slot ops of `bot_channel`
+                /// (`list_sidecar_slots`, `upsert_sidecar_slot`, `reconnect_sidecar_slot`,
+                /// `stop_and_restart_sidecar_slot`, `remove_sidecar_slot`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                sidecars: bool,
                 /// True when this host resolves remote `@thread` composer context records
                 /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
                 /// false, as a host before this field sends.

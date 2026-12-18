@@ -47,7 +47,9 @@ pub fn resolve(store: &dyn ThreadStore, thread: &ThreadId) -> SlackOrigin {
                             }
                             source = Some(slack);
                         }
-                        InputSource::Discord { .. } | InputSource::Telegram { .. } => {
+                        InputSource::Discord { .. }
+                        | InputSource::Telegram { .. }
+                        | InputSource::Sidecar { .. } => {
                             return SlackOrigin::Denied;
                         }
                         _ => {}

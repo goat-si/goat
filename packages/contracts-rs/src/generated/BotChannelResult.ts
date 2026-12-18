@@ -5,8 +5,9 @@ import type { ChannelLinkedUserView } from "./ChannelLinkedUserView.ts";
 import type { ChannelOAuthStartResult } from "./ChannelOAuthStartResult.ts";
 import type { ChannelPingView } from "./ChannelPingView.ts";
 import type { ChannelScopeOption } from "./ChannelScopeOption.ts";
+import type { SidecarSlotView } from "./SidecarSlotView.ts";
 
 /**
  * Unified bot channel result returned in `CommandValue.bot_channel`.
  */
-export type BotChannelResult = { "kind": "connections", connections: Array<ChannelConnectionConfig>, } | { "kind": "connection", connection: ChannelConnectionConfig, linkedUsers: Array<ChannelLinkedUserView>, } | { "kind": "oauth_start", oauthStart: ChannelOAuthStartResult, } | { "kind": "ping", ping: ChannelPingView, connection?: ChannelConnectionConfig, } | { "kind": "link_code", linkCode: ChannelLinkCodeView, } | { "kind": "scopes", scopes: Array<ChannelScopeOption>, } | { "kind": "removed", connectionId: string, remoteRevokeWarning?: string, };
+export type BotChannelResult = { "kind": "connections", connections: Array<ChannelConnectionConfig>, } | { "kind": "connection", connection: ChannelConnectionConfig, linkedUsers: Array<ChannelLinkedUserView>, } | { "kind": "oauth_start", oauthStart: ChannelOAuthStartResult, } | { "kind": "ping", ping: ChannelPingView, connection?: ChannelConnectionConfig, } | { "kind": "link_code", linkCode: ChannelLinkCodeView, } | { "kind": "scopes", scopes: Array<ChannelScopeOption>, } | { "kind": "removed", connectionId: string, remoteRevokeWarning?: string, } | { "kind": "sidecar_slots", slots: Array<SidecarSlotView>, } | { "kind": "sidecar_slot", slot: SidecarSlotView, };

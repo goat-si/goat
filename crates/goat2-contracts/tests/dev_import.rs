@@ -143,6 +143,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         secrets: false,
         slack_channel: false,
         bot_channels: false,
+        sidecars: false,
         remote_thread_context: false,
         bot_stall_alerts: false,
         bot_stall_stop: false,

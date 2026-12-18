@@ -1,4 +1,5 @@
-//! Unified multi-platform bot channel wire and persistence contracts (Slack, Discord, Telegram).
+//! Unified multi-platform bot channel wire and persistence contracts (Slack, Discord, Telegram,
+//! and loopback sidecar slots).
 //!
 //! Credentials (`app_token`, `bot_token`, `user_token`, `signing_secret`, `public_key`) and OAuth
 //! `handoff_code` values are write-only and never appear in [`ChannelConnectionConfig`] or any
@@ -11,6 +12,7 @@ use ts_rs::TS;
 use crate::ids::BotId;
 use crate::model::RuntimeMode;
 use crate::secret::SecretPlaintext;
+use crate::sidecar::{SIDECAR_CONVERSATION_THREAD_PREFIX, SidecarSlotInput, SidecarSlotView};
 
 /// Maximum number of channel-to-bot bindings permitted on one connection.
 pub const BOT_CHANNEL_BINDING_LIMIT: usize = 100;
@@ -27,20 +29,23 @@ pub const DISCORD_UNLINKED_THREAD_PREFIX: &str = "thr_discord_unlinked_";
 /// Thread ID prefix for unlinked Telegram senders (must stay isolated).
 pub const TELEGRAM_UNLINKED_THREAD_PREFIX: &str = "thr_telegram_unlinked_";
 
-/// Whether a thread answers an unlinked conversation, or any Discord or Telegram conversation:
-/// one such thread serves every sender of its conversation, so its prefix proves no identity.
+/// Whether a thread answers an unlinked conversation, or any Discord, Telegram or sidecar
+/// conversation: one such thread serves every sender of its conversation, so its prefix proves no
+/// identity.
 pub fn is_untrusted_channel_thread_id(id: &str) -> bool {
     is_unlinked_external_channel_thread_id(id)
         || id.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
         || id.starts_with(TELEGRAM_CONVERSATION_THREAD_PREFIX)
+        || id.starts_with(SIDECAR_CONVERSATION_THREAD_PREFIX)
 }
 
 /// Returns `true` when `thread_id` belongs to an external bot-channel conversation
-/// (Slack, Discord, or Telegram).
+/// (Slack, Discord, Telegram, or a sidecar slot).
 pub fn is_external_channel_thread_id(thread_id: &str) -> bool {
     thread_id.starts_with(crate::SLACK_CONVERSATION_THREAD_PREFIX)
         || thread_id.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
         || thread_id.starts_with(TELEGRAM_CONVERSATION_THREAD_PREFIX)
+        || thread_id.starts_with(SIDECAR_CONVERSATION_THREAD_PREFIX)
 }
 
 /// Returns `true` when `thread_id` is explicitly marked as an unlinked external-channel sender.
@@ -50,13 +55,15 @@ pub fn is_unlinked_external_channel_thread_id(thread_id: &str) -> bool {
         || thread_id.starts_with(TELEGRAM_UNLINKED_THREAD_PREFIX)
 }
 
-/// Supported external messaging platforms for GOAT Bot channels.
+/// Supported external messaging platforms for GOAT Bot channels. `Sidecar` names a loopback
+/// HTTP+SSE sidecar slot; it owns no connection and is managed with the `*_sidecar_slot` ops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ChannelPlatform {
     Slack,
     Discord,
     Telegram,
+    Sidecar,
 }
 
 /// How a bot channel connection authenticates with its upstream platform.
@@ -427,6 +434,16 @@ pub enum BotChannelOp {
         platform: ChannelPlatform,
         connection_id: String,
     },
+    /// Lists the loopback sidecar slots with their saved settings and live status.
+    ListSidecarSlots,
+    /// Creates or updates one sidecar slot. Carries the write-only bearer token, so it stays local.
+    UpsertSidecarSlot { slot: SidecarSlotInput },
+    /// Reopens the slot's event stream without telling the sidecar to shut down.
+    ReconnectSidecarSlot { slot_id: String },
+    /// Sends `POST /shutdown` to the sidecar, then starts the slot again.
+    StopAndRestartSidecarSlot { slot_id: String },
+    /// Stops the slot (`POST /shutdown`), deletes its settings and its bearer token.
+    RemoveSidecarSlot { slot_id: String },
 }
 
 /// Unified bot channel result returned in `CommandValue.bot_channel`.
@@ -466,6 +483,12 @@ pub enum BotChannelResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         remote_revoke_warning: Option<String>,
+    },
+    SidecarSlots {
+        slots: Vec<SidecarSlotView>,
+    },
+    SidecarSlot {
+        slot: SidecarSlotView,
     },
 }
 

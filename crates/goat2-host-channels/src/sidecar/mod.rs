@@ -30,7 +30,7 @@ pub use goat2_contracts::sidecar::{
     SidecarSlotState, SidecarSlotSummary,
 };
 pub use registry::{MAX_SIDECAR_SLOTS, SidecarRegistry};
-pub use slot::{ExternalBotSidecar, SidecarSlot};
+pub use slot::{ExternalBotSidecar, SidecarCursorProvider, SidecarSlot};
 pub use sse::{MAX_SSE_RETRY_MS, MIN_SSE_RETRY_MS, SseDecoder, SseEvent};
 
 /// Alias for an inbound external bot sidecar event envelope.
