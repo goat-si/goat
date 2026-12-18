@@ -67,6 +67,10 @@ use errors::{
 pub const MAX_PEN_SERVICE_TIMEOUT_MS: u64 = 120_000;
 /// At most this many direct addresses per dial (the Go bridge's `checkNode`).
 pub const MAX_PEN_SERVICE_DIRECT: u32 = 16;
+/// Hard cap on simultaneously open pairing streams per `PenPairingService`.
+pub const MAX_OPEN_PAIRINGS: usize = 32;
+/// Hard cap on simultaneously subscribed account rooms per `PenPairingService`.
+pub const MAX_OPEN_ACCOUNT_ROOMS: usize = 32;
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 const FIRST_FRAME_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -370,9 +374,24 @@ fn take_dial_key(mut dial: PenServiceDial) -> (PenServiceDial, Zeroizing<String>
 
 fn shutdown_runtime(rt: Runtime) {
     // Never shut a runtime down from one of its own workers (Tokio panics), and never make the caller wait on it.
-    let _ = std::thread::Builder::new()
+    let slot = Arc::new(Mutex::new(Some(rt)));
+    let worker_slot = Arc::clone(&slot);
+    if std::thread::Builder::new()
         .name("goat-pen-pairing-drop".into())
-        .spawn(move || rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT));
+        .spawn(move || {
+            if let Some(rt) = worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+            }
+        })
+        .is_err()
+        && let Some(rt) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+    {
+        if Handle::try_current().is_ok() {
+            rt.shutdown_background();
+        } else {
+            rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+        }
+    }
 }
 
 /// Forwards a room's events to the foreign sink under its room id; a failing or panicking sink is contained.
@@ -430,6 +449,12 @@ impl PenPairingService {
         let (dial, dial_key) = take_dial_key(dial);
         let invite_secret_b64 = Zeroizing::new(invite_secret_b64);
         self.guarded(|| {
+            if self.inner.tables().pairings.len() >= MAX_OPEN_PAIRINGS {
+                return Err(PenServiceError::new(
+                    codes::PAIR_REQUEST,
+                    "pairing: too many open pairing streams",
+                ));
+            }
             let secret = decode_key_32(&invite_secret_b64, "invite secret")?;
             let (opts, identity) = self.dial_options(&dial, &dial_key)?;
             let inner = &self.inner;
@@ -459,6 +484,14 @@ impl PenPairingService {
                 drop(t);
                 pair.close();
                 return Err(shut_down());
+            }
+            if t.pairings.len() >= MAX_OPEN_PAIRINGS {
+                drop(t);
+                pair.close();
+                return Err(PenServiceError::new(
+                    codes::PAIR_REQUEST,
+                    "pairing: too many open pairing streams",
+                ));
             }
             t.pairings.insert(opened.pairing_id.clone(), pair);
             Ok(opened)
@@ -811,6 +844,12 @@ impl PenPairingService {
         let (room_key_b64, entitlement) =
             (Zeroizing::new(room_key_b64), Zeroizing::new(entitlement));
         self.guarded(|| {
+            if self.inner.tables().rooms.len() >= MAX_OPEN_ACCOUNT_ROOMS {
+                return Err(PenServiceError::new(
+                    codes::ACCOUNT_ROOM,
+                    "account room: too many open rooms",
+                ));
+            }
             let identity = identity_from_key(&noise_key_b64)?;
             let room_key = decode_room_key(&room_key_b64).map_err(|_| invalid("room key"))?;
             let handle = self.handle()?;
@@ -837,6 +876,14 @@ impl PenPairingService {
                 drop(t);
                 sub.stop();
                 return Err(shut_down());
+            }
+            if t.rooms.len() >= MAX_OPEN_ACCOUNT_ROOMS {
+                drop(t);
+                sub.stop();
+                return Err(PenServiceError::new(
+                    codes::ACCOUNT_ROOM,
+                    "account room: too many open rooms",
+                ));
             }
             t.rooms.insert(room_id.clone(), sub);
             Ok(room_id)
@@ -958,5 +1005,59 @@ impl PenPairingService {
             self.close_all();
             Ok(())
         });
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    struct NoopRoomEvents;
+    impl PenAccountRoomEvents for NoopRoomEvents {
+        fn on_presence(&self, _: String, _: String) {}
+        fn on_state(&self, _: String, _: String) {}
+        fn on_error(&self, _: String, _: String) {}
+    }
+
+    #[test]
+    fn account_room_table_enforces_max_open_rooms_cap() {
+        let mut cfg = default_pen_pairing_config();
+        cfg.allow_loopback = true;
+        cfg.enforce_relay_allowlist = false;
+        let svc = PenPairingService::new(cfg);
+        let id = pen_pairing_new_identity().expect("id");
+        let noise_key = id.noise_key_b64.expect("noise key");
+        let room_key = encode_b64url(&[7u8; 32]);
+        let sink: Arc<dyn PenAccountRoomEvents> = Arc::new(NoopRoomEvents);
+
+        let mut rooms = Vec::new();
+        for i in 0..MAX_OPEN_ACCOUNT_ROOMS {
+            let rid = svc
+                .subscribe_account_room(
+                    noise_key.clone(),
+                    format!("acct-{i}"),
+                    room_key.clone(),
+                    "http://127.0.0.1:9".into(),
+                    String::new(),
+                    Arc::clone(&sink),
+                )
+                .unwrap_or_else(|e| panic!("room #{i} should subscribe within cap: {e:?}"));
+            rooms.push(rid);
+        }
+        let err = svc
+            .subscribe_account_room(
+                noise_key,
+                "acct-overflow".into(),
+                room_key,
+                "http://127.0.0.1:9".into(),
+                String::new(),
+                sink,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), codes::ACCOUNT_ROOM);
+        for rid in rooms {
+            svc.stop_account_room(rid);
+        }
+        svc.shutdown();
     }
 }

@@ -4,14 +4,15 @@
 //! time, and foreign [`NativeClientWakeListener`] callbacks and drops execute unlocked inside
 //! `catch_unwind`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::Instant;
 
 use goat2_client_core::pipeline::NativeClientRuntime;
 
-use crate::cache::ConversationCache;
+use crate::cache::{CacheWriteClass, CacheWriteOp, ConversationCache};
 use crate::cache_shell_ffi::{CacheShellHandle, FfiShellCard};
 use crate::composer_outbox_ffi::ComposerOutboxHandle;
 use crate::core_platform_ffi::{
@@ -30,9 +31,16 @@ use crate::markdown_ffi::{FfiMarkdownSnapshot, StreamingMarkdownSession};
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_transport_ffi::PenTransportManager;
 use crate::rpc_ffi::{FfiRpcAttachOutcome, HostRpcClientHandle};
-use crate::supervisor_ffi::SupervisorHandle;
+use crate::supervisor_ffi::{FfiSupervisorCommand, SupervisorHandle};
 use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
 use crate::workspace_ffi::WorkspaceHandle;
+
+pub(crate) const MAX_DIRTY_SHELL_CARDS: usize = 2_048;
+pub(crate) const MAX_KNOWN_SHELL_CARDS: usize = 4_096;
+pub(crate) const MAX_BUFFERED_VISIBLE_META: usize = 256;
+const MAX_DEFERRED_SUPERVISOR_COMMANDS: usize = 64;
+const MAX_PENDING_DB_BASELINES: usize = 128;
+const MAX_TRACKED_BASELINE_SCOPES: usize = 512;
 
 use super::convert::{surface_to_thread_key_core, surface_to_thread_key_ffi};
 use super::metrics::AtomicBoundaryMetrics;
@@ -59,9 +67,11 @@ pub(crate) struct RuntimeState {
     listener: Option<(u64, Arc<dyn NativeClientWakeListener>)>,
     pub(crate) wake_armed: bool,
     pub(crate) wake_generation: u64,
-    pub(crate) dirty_shell_cards: BTreeMap<(String, String), FfiShellCard>,
-    pub(crate) known_shell_cards: BTreeMap<(String, String), (bool, bool)>,
-    pub(crate) buffered_visible_meta: BTreeMap<(String, String), BufferedVisibleMeta>,
+    touch_seq: u64,
+    pub(crate) dirty_shell_cards: BTreeMap<(String, String), (u64, FfiShellCard)>,
+    pub(crate) known_shell_cards: BTreeMap<(String, String), (u64, bool, bool)>,
+    pub(crate) buffered_visible_meta: BTreeMap<(String, String), (u64, BufferedVisibleMeta)>,
+    pub(crate) deferred_supervisor_commands: VecDeque<FfiSupervisorCommand>,
 }
 
 impl RuntimeState {
@@ -72,10 +82,107 @@ impl RuntimeState {
             listener: None,
             wake_armed: true,
             wake_generation: 0,
+            touch_seq: 0,
             dirty_shell_cards: BTreeMap::new(),
             known_shell_cards: BTreeMap::new(),
             buffered_visible_meta: BTreeMap::new(),
+            deferred_supervisor_commands: VecDeque::new(),
         }
+    }
+
+    fn next_touch(&mut self) -> u64 {
+        self.touch_seq = self.touch_seq.wrapping_add(1);
+        self.touch_seq
+    }
+
+    pub(crate) fn insert_known_shell_card(
+        &mut self,
+        key: (String, String),
+        is_running: bool,
+        needs_you: bool,
+    ) -> Option<(bool, bool)> {
+        if !self.known_shell_cards.contains_key(&key)
+            && self.known_shell_cards.len() >= MAX_KNOWN_SHELL_CARDS
+            && let Some(oldest) = self
+                .known_shell_cards
+                .iter()
+                .min_by_key(|(_, (t, _, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.known_shell_cards.remove(&oldest);
+        }
+        let touch = self.next_touch();
+        self.known_shell_cards
+            .insert(key, (touch, is_running, needs_you))
+            .map(|(_, r, n)| (r, n))
+    }
+
+    pub(crate) fn insert_dirty_shell_card(&mut self, key: (String, String), card: FfiShellCard) {
+        if !self.dirty_shell_cards.contains_key(&key)
+            && self.dirty_shell_cards.len() >= MAX_DIRTY_SHELL_CARDS
+            && let Some(oldest) = self
+                .dirty_shell_cards
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.dirty_shell_cards.remove(&oldest);
+        }
+        let touch = self.next_touch();
+        self.dirty_shell_cards.insert(key, (touch, card));
+    }
+
+    pub(crate) fn requeue_dirty_shell_card_if_absent(
+        &mut self,
+        key: (String, String),
+        card: FfiShellCard,
+    ) {
+        if self.dirty_shell_cards.contains_key(&key) {
+            return;
+        }
+        self.insert_dirty_shell_card(key, card);
+    }
+
+    pub(crate) fn upsert_buffered_visible_meta(
+        &mut self,
+        key: (String, String),
+        item_id: String,
+        first_offset_utf16: u64,
+        is_final: bool,
+    ) {
+        let touch = self.next_touch();
+        if let Some((entry_touch, meta)) = self.buffered_visible_meta.get_mut(&key) {
+            *entry_touch = touch;
+            meta.is_final |= is_final;
+            return;
+        }
+        if self.buffered_visible_meta.len() >= MAX_BUFFERED_VISIBLE_META
+            && let Some(oldest) = self
+                .buffered_visible_meta
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.buffered_visible_meta.remove(&oldest);
+        }
+        self.buffered_visible_meta.insert(
+            key,
+            (
+                touch,
+                BufferedVisibleMeta {
+                    item_id,
+                    first_offset_utf16,
+                    is_final,
+                },
+            ),
+        );
+    }
+
+    pub(crate) fn push_deferred_supervisor_command(&mut self, cmd: FfiSupervisorCommand) {
+        if self.deferred_supervisor_commands.len() >= MAX_DEFERRED_SUPERVISOR_COMMANDS {
+            self.deferred_supervisor_commands.pop_front();
+        }
+        self.deferred_supervisor_commands.push_back(cmd);
     }
 
     pub(crate) fn take_wake(&mut self) -> Option<PendingWake> {
@@ -110,11 +217,347 @@ pub(crate) struct ActiveMarkdownSlot {
     pub(crate) session: Arc<StreamingMarkdownSession>,
 }
 
+struct DbPersistQueue {
+    /// Bounded coalesced conversation baseline writes (keyed by scope -> `(touch, submitted_gen, seq, payload)`).
+    baselines: BTreeMap<String, (u64, u64, u64, Vec<u8>)>,
+    /// Bounded monotonic high-water committed sequence per scope (`scope -> (touch, highest_seq)`),
+    /// preventing delayed offloaded writes from regressing newer synchronous writes.
+    committed_seqs: BTreeMap<String, (u64, u64)>,
+    touch_seq: u64,
+    flush_dirty_cards: bool,
+    in_flight: bool,
+    shutdown: bool,
+}
+
+impl DbPersistQueue {
+    fn next_touch(&mut self) -> u64 {
+        self.touch_seq = self.touch_seq.wrapping_add(1);
+        self.touch_seq
+    }
+
+    fn committed_seq(&self, scope: &str) -> Option<u64> {
+        self.committed_seqs.get(scope).map(|(_, seq)| *seq)
+    }
+
+    fn record_committed_seq(&mut self, scope: &str, seq: u64) {
+        let touch = self.next_touch();
+        if let Some((entry_touch, existing)) = self.committed_seqs.get_mut(scope) {
+            *entry_touch = touch;
+            if seq > *existing {
+                *existing = seq;
+            }
+            return;
+        }
+        if self.committed_seqs.len() >= MAX_TRACKED_BASELINE_SCOPES
+            && let Some(oldest) = self
+                .committed_seqs
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.committed_seqs.remove(&oldest);
+        }
+        self.committed_seqs.insert(scope.to_owned(), (touch, seq));
+    }
+}
+
+struct DbPersistShared {
+    queue: Mutex<DbPersistQueue>,
+    work_cv: Condvar,
+    idle_cv: Condvar,
+}
+
+/// Dedicated lazy single-thread SQLite persistence worker offloading blocking WAL writes off the
+/// 2-thread Pen Tokio worker pool (`goat-pen-rs`) so heartbeats and frames never stall.
+pub(crate) struct DbPersistWorker {
+    shared: Arc<DbPersistShared>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl DbPersistWorker {
+    fn new() -> Self {
+        Self {
+            shared: Arc::new(DbPersistShared {
+                queue: Mutex::new(DbPersistQueue {
+                    baselines: BTreeMap::new(),
+                    committed_seqs: BTreeMap::new(),
+                    touch_seq: 0,
+                    flush_dirty_cards: false,
+                    in_flight: false,
+                    shutdown: false,
+                }),
+                work_cv: Condvar::new(),
+                idle_cv: Condvar::new(),
+            }),
+            thread: Mutex::new(None),
+        }
+    }
+
+    fn ensure_started(&self, inner_weak: &Weak<MegazordInner>) {
+        let mut guard = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        let weak = Weak::clone(inner_weak);
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("goat-db-writer".into())
+            .spawn(move || db_persist_worker_loop(shared, weak))
+        {
+            *guard = Some(handle);
+        }
+    }
+
+    pub(crate) fn enqueue_conversation_baseline(
+        &self,
+        inner_weak: &Weak<MegazordInner>,
+        scope: String,
+        submitted_gen: u64,
+        seq: u64,
+        payload: Vec<u8>,
+    ) {
+        {
+            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if q.shutdown {
+                return;
+            }
+            if q.committed_seq(&scope).is_some_and(|committed| seq < committed) {
+                return;
+            }
+            if let Some((_, existing_gen, existing_seq, _)) = q.baselines.get(&scope)
+                && (*existing_gen > submitted_gen
+                    || (*existing_gen == submitted_gen && *existing_seq > seq))
+            {
+                return;
+            }
+            if !q.baselines.contains_key(&scope)
+                && q.baselines.len() >= MAX_PENDING_DB_BASELINES
+                && let Some(oldest) = q
+                    .baselines
+                    .iter()
+                    .min_by_key(|(_, (t, _, _, _))| *t)
+                    .map(|(k, _)| k.clone())
+            {
+                q.baselines.remove(&oldest);
+            }
+            let touch = q.next_touch();
+            q.baselines
+                .insert(scope, (touch, submitted_gen, seq, payload));
+            self.shared.work_cv.notify_one();
+        }
+        self.ensure_started(inner_weak);
+    }
+
+    /// Execute a synchronous baseline write serialized against offloaded writes for the same scope,
+    /// discarding any older queued offloaded baseline and rejecting stale sequences.
+    pub(crate) fn write_conversation_baseline_sync(
+        &self,
+        inner: &MegazordInner,
+        scope: String,
+        conv_gen: u64,
+        seq: u64,
+        payload: Vec<u8>,
+    ) {
+        let _serial = inner
+            .conv_write_serial
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        {
+            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if q.committed_seq(&scope).is_some_and(|committed| seq < committed) {
+                return;
+            }
+            if let Some((_, pending_gen, pending_seq, _)) = q.baselines.get(&scope) {
+                if *pending_gen > conv_gen || (*pending_gen == conv_gen && *pending_seq > seq) {
+                    return;
+                }
+                q.baselines.remove(&scope);
+            }
+        }
+        if !inner.cache_writes_enabled.load(Ordering::Acquire) {
+            return;
+        }
+        if inner
+            .conversation_cache
+            .write(
+                conv_gen,
+                CacheWriteClass::Optional,
+                CacheWriteOp::ReplaceBaseline {
+                    scope: scope.clone(),
+                    seq,
+                    payload,
+                },
+            )
+            .is_ok()
+        {
+            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.record_committed_seq(&scope, seq);
+        }
+    }
+
+    pub(crate) fn enqueue_flush_dirty_cards(&self, inner_weak: &Weak<MegazordInner>) {
+        {
+            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if q.shutdown {
+                return;
+            }
+            q.flush_dirty_cards = true;
+            self.shared.work_cv.notify_one();
+        }
+        self.ensure_started(inner_weak);
+    }
+
+    /// Non-blockingly discard queued optional baselines and dirty card signals before signaling pools.
+    pub(crate) fn clear_queued(&self) {
+        let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.baselines.clear();
+        q.flush_dirty_cards = false;
+    }
+
+    /// Wait until any in-flight DB worker op finishes, bounded by a shared absolute `deadline`.
+    pub(crate) fn wait_idle_until(&self, deadline: Instant) {
+        let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        while q.in_flight {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            let (next_q, wait_res) = self
+                .shared
+                .idle_cv
+                .wait_timeout(q, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            q = next_q;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        {
+            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.shutdown = true;
+            q.baselines.clear();
+            q.flush_dirty_cards = false;
+            self.shared.work_cv.notify_all();
+        }
+        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(h) = handle
+            && h.thread().id() != std::thread::current().id()
+        {
+            let _ = h.join();
+        }
+    }
+}
+
+fn db_persist_worker_loop(shared: Arc<DbPersistShared>, inner_weak: Weak<MegazordInner>) {
+    loop {
+        let next_job = {
+            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if q.shutdown {
+                    return;
+                }
+                if q.flush_dirty_cards {
+                    q.flush_dirty_cards = false;
+                    q.in_flight = true;
+                    break Some(None);
+                }
+                if let Some(oldest_scope) = q
+                    .baselines
+                    .iter()
+                    .min_by_key(|(_, (t, _, _, _))| *t)
+                    .map(|(k, _)| k.clone())
+                    && let Some((_, submitted_gen, seq, payload)) = q.baselines.remove(&oldest_scope)
+                {
+                    q.in_flight = true;
+                    break Some(Some((oldest_scope, submitted_gen, seq, payload)));
+                }
+                q = shared
+                    .work_cv
+                    .wait(q)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        };
+
+        let Some(inner) = inner_weak.upgrade() else {
+            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.in_flight = false;
+            shared.idle_cv.notify_all();
+            return;
+        };
+
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if !inner.cache_writes_enabled.load(Ordering::Acquire) {
+                return;
+            }
+            match next_job {
+                Some(None) => {
+                    let _ = inner.flush_dirty_shell_cards_sync();
+                }
+                Some(Some((scope, submitted_gen, seq, payload))) => {
+                    let _serial = inner
+                        .conv_write_serial
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let stale = {
+                        let q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        q.committed_seq(&scope)
+                            .is_some_and(|committed| seq < committed)
+                    };
+                    if stale
+                        || !inner.cache_writes_enabled.load(Ordering::Acquire)
+                        || inner.conversation_cache.generation() != submitted_gen
+                    {
+                        return;
+                    }
+                    if inner
+                        .conversation_cache
+                        .write(
+                            submitted_gen,
+                            CacheWriteClass::Optional,
+                            CacheWriteOp::ReplaceBaseline {
+                                scope: scope.clone(),
+                                seq,
+                                payload,
+                            },
+                        )
+                        .is_ok()
+                    {
+                        let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        q.record_committed_seq(&scope, seq);
+                    }
+                }
+                None => {}
+            }
+        }));
+
+        let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.in_flight = false;
+        shared.idle_cv.notify_all();
+    }
+}
+
 pub(crate) struct MegazordInner {
-    /// Level 1 lock serializing dual-SQLite lifecycle transitions (`will_resign_active`,
-    /// `quiesce_and_close`, `background_time_expiring`, `resume_writes`, `shutdown`). Never
-    /// acquired by `ingest_raw_frame_internal` or held across foreign callbacks.
+    /// Lightweight Level 1 lock serializing non-blocking dual-SQLite lifecycle flag/generation
+    /// transitions. NEVER held across blocking SQLite drains, Pen shutdown, or foreign callbacks.
     pub(crate) lifecycle: Mutex<()>,
+    /// Monotonic epoch incremented on every lifecycle transition so stale post-drain stages and
+    /// reports can never clobber a newer `resume_writes` or return a false `safe_to_suspend`.
+    pub(crate) lifecycle_epoch: AtomicU64,
+    /// Latched once `shutdown_internal` begins so re-entrant `resume_writes` / `will_resign_active`
+    /// cannot resurrect supervisor/failback state after terminal shutdown started.
+    pub(crate) shutdown_started: AtomicBool,
+    /// Set only after both SQLite pools finish closing in `shutdown_internal`.
+    pub(crate) shutdown_complete: AtomicBool,
+    /// Serializes sync and offloaded conversation baseline writes so stale offloaded sequences
+    /// can never overwrite a newer synchronous write for the same scope.
+    pub(crate) conv_write_serial: Mutex<()>,
+    pub(crate) self_weak: Weak<MegazordInner>,
+    pub(crate) db_worker: DbPersistWorker,
     pub(crate) pen: Arc<PenTransportManager>,
     pub(crate) supervisor: Arc<SupervisorHandle>,
     pub(crate) rpc: Arc<HostRpcClientHandle>,
@@ -146,6 +589,8 @@ pub(crate) struct MegazordInner {
 
 impl Drop for MegazordInner {
     fn drop(&mut self) {
+        self.cache_writes_enabled.store(false, Ordering::SeqCst);
+        self.db_worker.shutdown();
         // Extract any remaining foreign listener before dropping unlocked inside `catch_unwind`
         // so a panicking foreign destructor can never unwind across Rust drop paths.
         let listener = self
@@ -189,8 +634,14 @@ impl MegazordInner {
             }
         })?;
 
-        Ok(Arc::new(Self {
+        Ok(Arc::new_cyclic(|weak| Self {
             lifecycle: Mutex::new(()),
+            lifecycle_epoch: AtomicU64::new(0),
+            shutdown_started: AtomicBool::new(false),
+            shutdown_complete: AtomicBool::new(false),
+            conv_write_serial: Mutex::new(()),
+            self_weak: Weak::clone(weak),
+            db_worker: DbPersistWorker::new(),
             pen,
             supervisor: SupervisorHandle::new(),
             rpc: HostRpcClientHandle::new(),
@@ -547,6 +998,54 @@ impl MegazordInner {
     pub(crate) fn shrink_runtime(&self) -> Result<(), FfiNativeClientError> {
         let mut guard = self.lock_runtime()?;
         guard.runtime.shrink_to_fit();
+        guard.known_shell_cards.clear();
+        guard.deferred_supervisor_commands.shrink_to_fit();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    fn dummy_card(env: &str, thr: &str) -> FfiShellCard {
+        FfiShellCard {
+            environment_id: env.into(),
+            thread_id: thr.into(),
+            kind: "thread".into(),
+            title: "t".into(),
+            subtitle: String::new(),
+            project_id: "default".into(),
+            status: "ready".into(),
+            owned: true,
+            unread_count: 0,
+            sort_ts_ms: 1,
+            json_blob: "{}".into(),
+        }
+    }
+
+    #[test]
+    fn runtime_state_maps_enforce_hard_caps() {
+        let mut st = RuntimeState::new();
+        for i in 0..(MAX_KNOWN_SHELL_CARDS + 100) {
+            st.insert_known_shell_card(("e".into(), format!("k-{i}")), false, false);
+        }
+        assert_eq!(st.known_shell_cards.len(), MAX_KNOWN_SHELL_CARDS);
+
+        for i in 0..(MAX_DIRTY_SHELL_CARDS + 100) {
+            let tid = format!("d-{i}");
+            st.insert_dirty_shell_card(("e".into(), tid.clone()), dummy_card("e", &tid));
+        }
+        assert_eq!(st.dirty_shell_cards.len(), MAX_DIRTY_SHELL_CARDS);
+
+        for i in 0..(MAX_BUFFERED_VISIBLE_META + 50) {
+            st.upsert_buffered_visible_meta(
+                ("e".into(), format!("b-{i}")),
+                "item".into(),
+                0,
+                false,
+            );
+        }
+        assert_eq!(st.buffered_visible_meta.len(), MAX_BUFFERED_VISIBLE_META);
     }
 }
