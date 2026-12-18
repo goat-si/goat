@@ -13,11 +13,12 @@ import {
   isProductionRust,
   isTestCode,
   normalizeRepoPath,
+  rustProductionMask,
   scriptKindFor,
 } from "./ratchet-source.ts";
 import {
   analyzeSqliteGuards,
-  extractRustFunctionsFromSource,
+  extractResolvedRustModuleFunctions,
   isProductionTs,
   maskSwiftOrKotlin,
   type RustFnBlock,
@@ -200,45 +201,163 @@ export function listPerfGuardRepoFiles(repoRoot: string): string[] {
   return [...unique].sort();
 }
 
+interface RustModuleInfo {
+  readonly file: string;
+  readonly crateIdent: string;
+  readonly modPath: string;
+  readonly modStem: string;
+  readonly isCrateTopLevel: boolean;
+}
+
+interface RustUseItem {
+  readonly path: readonly string[];
+  readonly alias: string | undefined;
+}
+
+function splitTopLevelCommas(input: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "{") depth++;
+    else if (ch === "}" && depth > 0) depth--;
+    else if (ch === "," && depth === 0) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(input.slice(start));
+  return parts;
+}
+
+function expandRustUseTree(tree: string, prefix: readonly string[] = []): RustUseItem[] {
+  const trimmed = tree.trim();
+  if (!trimmed || trimmed.startsWith("<")) return [];
+  const braceIdx = trimmed.indexOf("{");
+  if (braceIdx >= 0) {
+    const closeIdx = trimmed.lastIndexOf("}");
+    if (closeIdx <= braceIdx) return [];
+    const head = trimmed.slice(0, braceIdx).trim().replace(/::$/u, "");
+    const headSegs = head
+      ? head
+          .split("::")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    const nextPrefix = [...prefix, ...headSegs];
+    const inner = trimmed.slice(braceIdx + 1, closeIdx);
+    const out: RustUseItem[] = [];
+    for (const part of splitTopLevelCommas(inner)) {
+      out.push(...expandRustUseTree(part, nextPrefix));
+    }
+    return out;
+  }
+  const asMatch = /^(.*?)\s+as\s+([A-Za-z_][A-Za-z0-9_]*)$/u.exec(trimmed);
+  const rawPath = (asMatch ? asMatch[1] : trimmed).trim();
+  if (!rawPath || rawPath.includes("<")) return [];
+  const alias = asMatch?.[2];
+  const segs = rawPath
+    .split("::")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segs.length === 0) return [];
+  if (segs.length === 1 && segs[0] === "self") {
+    return prefix.length > 0 ? [{ path: prefix, alias }] : [];
+  }
+  return [{ path: [...prefix, ...segs], alias }];
+}
+
+function parseRustModuleInfo(filePath: string): RustModuleInfo | undefined {
+  const norm = normalizeRepoPath(filePath);
+  const m = /^crates\/([^/]+)\/src\/(.+)\.rs$/u.exec(norm);
+  if (!m) return undefined;
+  const crateDir = m[1];
+  const rel = m[2];
+  if (!crateDir || !rel || rel === "lib" || rel === "main") return undefined;
+  const crateIdent = crateDir.replaceAll("-", "_");
+  const modPath = (rel.endsWith("/mod") ? rel.slice(0, -4) : rel).replaceAll("/", "::");
+  if (!modPath) return undefined;
+  const modStem = modPath.split("::").at(-1);
+  if (!modStem) return undefined;
+  return {
+    file: norm,
+    crateIdent,
+    modPath,
+    modStem,
+    isCrateTopLevel: !modPath.includes("::"),
+  };
+}
+
 export function measurePerfGuards(repo: PerfGuardRepo): Readonly<Record<PerfGuardId, PerfGuardFinding[]>> {
   const byGuard = {} as Record<PerfGuardId, PerfGuardFinding[]>;
   for (const id of PERF_GUARD_IDS) byGuard[id] = [];
 
-  // Index Rust helper functions per directory lazily for directories containing WAL opens,
-  // so cross-module calls (e.g. search/mod.rs -> search/sqlite.rs::configure_auto_vacuum)
+  // Index Rust helper modules (same-directory siblings AND cross-crate shared modules under
+  // crates/) lazily for files containing WAL opens, so calls like
+  // `search/sqlite.rs::configure_auto_vacuum` or `sqlite_space::prefer_incremental(&conn)`
   // verify actual pragma writes inside helper bodies instead of guessing by name.
   const rustFilesByDir = new Map<string, string[]>();
+  const rustModulesByCrateAndPath = new Map<string, RustModuleInfo>();
+  const rustModulesByStem = new Map<string, RustModuleInfo[]>();
   for (const file of repo.files) {
     if (!file.endsWith(".rs") || !isProductionRust(file)) continue;
-    const dir = NodePath.posix.dirname(normalizeRepoPath(file));
+    const norm = normalizeRepoPath(file);
+    const dir = NodePath.posix.dirname(norm);
     const list = rustFilesByDir.get(dir);
     if (list) list.push(file);
     else rustFilesByDir.set(dir, [file]);
+
+    const modInfo = parseRustModuleInfo(norm);
+    if (modInfo !== undefined) {
+      rustModulesByCrateAndPath.set(`${modInfo.crateIdent}::${modInfo.modPath}`, modInfo);
+      const byStem = rustModulesByStem.get(modInfo.modStem);
+      if (byStem) byStem.push(modInfo);
+      else rustModulesByStem.set(modInfo.modStem, [modInfo]);
+    }
   }
-  const dirRustFnsCache = new Map<string, ReadonlyMap<string, readonly RustFnBlock[]>>();
+  const rustModuleFnsCache = new Map<string, readonly RustFnBlock[]>();
+  const readModuleFns = (filePath: string): readonly RustFnBlock[] => {
+    const norm = normalizeRepoPath(filePath);
+    let cached = rustModuleFnsCache.get(norm);
+    if (cached !== undefined) return cached;
+    const text = repo.read(filePath);
+    cached =
+      text !== undefined && /journal_size_limit|auto_vacuum/iu.test(text)
+        ? extractResolvedRustModuleFunctions(text)
+        : [];
+    rustModuleFnsCache.set(norm, cached);
+    return cached;
+  };
   const siblingFnsFor = (
     rustFile: string,
     callerText: string,
   ): ReadonlyMap<string, readonly RustFnBlock[]> => {
     const normCaller = normalizeRepoPath(rustFile);
     const dir = NodePath.posix.dirname(normCaller);
-    let dirEntries = dirRustFnsCache.get(dir);
-    if (dirEntries === undefined) {
-      const byFile = new Map<string, readonly RustFnBlock[]>();
-      for (const sibling of rustFilesByDir.get(dir) ?? []) {
-        const siblingText = repo.read(sibling);
-        if (siblingText === undefined || !/journal_size_limit|auto_vacuum/iu.test(siblingText)) continue;
-        byFile.set(normalizeRepoPath(sibling), extractRustFunctionsFromSource(siblingText));
-      }
-      dirEntries = byFile;
-      dirRustFnsCache.set(dir, dirEntries);
-    }
+    const callerCode = rustProductionMask(callerText, false);
+    const callerCrateMatch = /^crates\/([^/]+)\/src\//u.exec(normCaller);
+    const callerCrateIdent = callerCrateMatch?.[1]?.replaceAll("-", "_");
+
     const map = new Map<string, RustFnBlock[]>();
-    for (const [siblingPath, fns] of dirEntries) {
+    const addHelper = (key: string, fn: RustFnBlock): void => {
+      const list = map.get(key);
+      if (list) {
+        if (!list.includes(fn)) list.push(fn);
+      } else {
+        map.set(key, [fn]);
+      }
+    };
+
+    const sameDirStems = new Set<string>();
+    for (const sibling of rustFilesByDir.get(dir) ?? []) {
+      const siblingPath = normalizeRepoPath(sibling);
       if (siblingPath === normCaller) continue;
       const modStem = NodePath.posix.basename(siblingPath, ".rs");
       const moduleQualifier = modStem === "mod" ? "super" : modStem;
-      for (const fn of fns) {
+      sameDirStems.add(moduleQualifier);
+      if (!new RegExp(`\\b${moduleQualifier}\\s*::`, "u").test(callerCode)) continue;
+      for (const fn of readModuleFns(sibling)) {
         // Only link a sibling helper when the caller imports it from THAT sibling module
         // (`use ...::<mod>::<fn>`, `use ...::<mod>::{..., <fn>, ...}`, or `use ...::<mod>::*` + call)
         // or invokes it qualified (`<mod>::<fn>(`), preventing cross-module same-name collisions.
@@ -246,18 +365,125 @@ export function measurePerfGuards(repo: PerfGuardRepo): Readonly<Record<PerfGuar
           new RegExp(
             `\\buse\\b[^;]*\\b${moduleQualifier}::(?:\\{[^}]*\\b${fn.name}\\b[^}]*\\}|${fn.name}\\b)`,
             "u",
-          ).test(callerText) ||
-          (new RegExp(`\\buse\\b[^;]*\\b${moduleQualifier}::\\*`, "u").test(callerText) &&
-            new RegExp(`\\b${fn.name}\\s*\\(`, "u").test(callerText));
+          ).test(callerCode) ||
+          (new RegExp(`\\buse\\b[^;]*\\b${moduleQualifier}::\\*`, "u").test(callerCode) &&
+            new RegExp(`\\b${fn.name}\\s*\\(`, "u").test(callerCode));
         const qualifiedCall = new RegExp(`\\b${moduleQualifier}::${fn.name}\\s*\\(`, "u").test(
-          callerText,
+          callerCode,
         );
-        if (!useFromSibling && !qualifiedCall) continue;
-        const list = map.get(fn.name);
-        if (list) list.push(fn);
-        else map.set(fn.name, [fn]);
+        if (useFromSibling) addHelper(fn.name, fn);
+        if (qualifiedCall) addHelper(`${moduleQualifier}::${fn.name}`, fn);
       }
     }
+
+    // Collect qualified `<qual>::<fn>(` calls in the caller so cross-crate modules only
+    // resolve helpers actually invoked under that qualifier.
+    const qualifiedCalls = new Map<string, Set<string>>();
+    for (const m of callerCode.matchAll(
+      /\b([A-Za-z_][A-Za-z0-9_]*)\s*::\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(/gu,
+    )) {
+      const qual = m[1];
+      const fnName = m[2];
+      if (!qual || !fnName) continue;
+      let set = qualifiedCalls.get(qual);
+      if (set === undefined) {
+        set = new Set();
+        qualifiedCalls.set(qual, set);
+      }
+      set.add(fnName);
+    }
+
+    // 1. Resolve explicit `use` imports of cross-crate / crate-level helper modules & functions.
+    const resolvedQualifiers = new Set<string>(sameDirStems);
+    const explicitlyImportedStems = new Set<string>();
+    for (const m of callerCode.matchAll(/\buse\s+([^;]+);/gu)) {
+      const useBody = m[1];
+      if (!useBody) continue;
+      for (const item of expandRustUseTree(useBody)) {
+        const segs = [...item.path];
+        if (segs.length < 2) continue;
+        if (segs[0] === "crate" && callerCrateIdent !== undefined) {
+          segs[0] = callerCrateIdent;
+        }
+        const leaf = item.alias ?? segs.at(-1);
+        if (leaf && leaf !== "*" && leaf !== "self") {
+          explicitlyImportedStems.add(leaf);
+        }
+
+        // Module import: `use goat2_thread_store::sqlite_space;` (or `... as alias`)
+        const modInfo = rustModulesByCrateAndPath.get(segs.join("::"));
+        if (modInfo !== undefined && modInfo.file !== normCaller) {
+          const localQual = item.alias ?? modInfo.modStem;
+          resolvedQualifiers.add(localQual);
+          const called = qualifiedCalls.get(localQual);
+          if (called !== undefined && called.size > 0) {
+            for (const fn of readModuleFns(modInfo.file)) {
+              if (called.has(fn.name)) addHelper(`${localQual}::${fn.name}`, fn);
+            }
+          }
+          continue;
+        }
+
+        // Direct item or glob import: `use goat2_thread_store::sqlite_space::{prefer_incremental, *};`
+        if (segs.length >= 3) {
+          const parentInfo = rustModulesByCrateAndPath.get(segs.slice(0, -1).join("::"));
+          const importedItem = segs.at(-1);
+          if (parentInfo !== undefined && parentInfo.file !== normCaller && importedItem) {
+            for (const fn of readModuleFns(parentInfo.file)) {
+              if (importedItem === "*") {
+                if (new RegExp(`\\b${fn.name}\\s*\\(`, "u").test(callerCode)) {
+                  addHelper(fn.name, fn);
+                }
+              } else if (fn.name === importedItem) {
+                addHelper(item.alias ?? fn.name, fn);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Resolve fully qualified inline calls (`goat2_thread_store::sqlite_space::prefer_incremental(`
+    // or `crate::sqlite_space::prefer_incremental(`).
+    for (const m of callerCode.matchAll(
+      /\b([A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*){2,})\s*(?:::<[^>]*>)?\s*\(/gu,
+    )) {
+      const full = m[1];
+      if (!full) continue;
+      const segs = full.split(/\s*::\s*/u);
+      if (segs.length < 3) continue;
+      if (segs[0] === "crate" && callerCrateIdent !== undefined) {
+        segs[0] = callerCrateIdent;
+      }
+      const fnName = segs.at(-1);
+      const modQual = segs.at(-2);
+      const modInfo = rustModulesByCrateAndPath.get(segs.slice(0, -1).join("::"));
+      if (modInfo !== undefined && modInfo.file !== normCaller && fnName && modQual) {
+        resolvedQualifiers.add(modQual);
+        for (const fn of readModuleFns(modInfo.file)) {
+          if (fn.name === fnName) addHelper(`${modQual}::${fn.name}`, fn);
+        }
+      }
+    }
+
+    // 3. Fallback for unqualified-crate `<mod>::<fn>(` calls (e.g. re-exported or prelude-imported
+    // shared module like `sqlite_space::prefer_incremental(&conn)`), ONLY when no same-dir sibling,
+    // local `mod <qual>`, or explicit `use <other_crate>::...::<qual>` shadows it AND there is a
+    // unique crate-top-level `crates/*/src/<qual>.rs` (or `/src/<qual>/mod.rs`) in the workspace.
+    for (const [qual, calledFns] of qualifiedCalls) {
+      if (resolvedQualifiers.has(qual) || explicitlyImportedStems.has(qual)) continue;
+      if (new RegExp(`\\bmod\\s+${qual}\\b`, "u").test(callerCode)) continue;
+      const candidates = (rustModulesByStem.get(qual) ?? []).filter(
+        (m) => m.isCrateTopLevel && m.file !== normCaller,
+      );
+      if (candidates.length !== 1) continue;
+      const target = candidates[0];
+      if (!target) continue;
+      for (const fn of readModuleFns(target.file)) {
+        if (calledFns.has(fn.name)) addHelper(`${qual}::${fn.name}`, fn);
+      }
+    }
+
     return map;
   };
 

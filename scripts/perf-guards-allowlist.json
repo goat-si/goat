@@ -3,44 +3,9 @@
   "guards": {
     "sqlite-wal-missing-pragmas": [
       {
-        "file": "apps/mobile/src/persistence/hot-shell-store.ts",
-        "site": "apps/mobile/src/persistence/hot-shell-store.ts#wal:createSqliteSyncKvBackend:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in createSqliteSyncKvBackend missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "apps/mobile/src/persistence/hot-shell-store.ts",
-        "site": "apps/mobile/src/persistence/hot-shell-store.ts#wal:createSqliteSyncKvBackend:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in createSqliteSyncKvBackend missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "apps/mobile/src/persistence/mobile-database.ts",
-        "site": "apps/mobile/src/persistence/mobile-database.ts#wal:makeAvailable>try:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in makeAvailable>try missing PRAGMA auto_vacuum write)"
-      },
-      {
         "file": "apps/mobile/src/persistence/mobile-database.ts",
         "site": "apps/mobile/src/persistence/mobile-database.ts#wal:makeAvailable>try:journal_size_limit",
         "reason": "Pre-existing baseline (SQLite WAL open in makeAvailable>try missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-client-cache/src/connection.rs",
-        "site": "crates/goat2-client-cache/src/connection.rs#wal:configure:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn configure missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-host-bot/src/bot/proactive/store.rs",
-        "site": "crates/goat2-host-bot/src/bot/proactive/store.rs#wal:connect:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn connect missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-engines/src/providers/usage_ledger/ledger_db.rs",
-        "site": "crates/goat2-host-engines/src/providers/usage_ledger/ledger_db.rs#wal:open_checked:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_checked missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-host-engines/src/providers/usage_ledger/ledger_db.rs",
-        "site": "crates/goat2-host-engines/src/providers/usage_ledger/ledger_db.rs#wal:open_checked:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_checked missing PRAGMA journal_size_limit write)"
       },
       {
         "file": "crates/goat2-host-memory/src/memory/bot_notes/index.rs",
@@ -78,11 +43,6 @@
         "reason": "Pre-existing baseline (SQLite WAL open in fn init_conn missing PRAGMA journal_size_limit write)"
       },
       {
-        "file": "crates/goat2-host-search/src/search/mod.rs",
-        "site": "crates/goat2-host-search/src/search/mod.rs#wal:open_path:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_path missing PRAGMA journal_size_limit write)"
-      },
-      {
         "file": "crates/goat2-host-store/src/artifacts/sqlite.rs",
         "site": "crates/goat2-host-store/src/artifacts/sqlite.rs#wal:configure:auto_vacuum",
         "reason": "Pre-existing baseline (SQLite WAL open in fn configure missing PRAGMA auto_vacuum write)"
@@ -106,39 +66,9 @@
         "file": "crates/goat2-thread-store/src/limit_auto_resume.rs",
         "site": "crates/goat2-thread-store/src/limit_auto_resume.rs#wal:open:journal_size_limit",
         "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-thread-store/src/remote_card_cache.rs",
-        "site": "crates/goat2-thread-store/src/remote_card_cache.rs#wal:open:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-thread-store/src/remote_card_cache.rs",
-        "site": "crates/goat2-thread-store/src/remote_card_cache.rs#wal:open:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
       }
     ],
     "sqlite-length-cast-blob": [
-      {
-        "file": "apps/mobile/src/persistence/mobile-database.ts",
-        "site": "apps/mobile/src/persistence/mobile-database.ts#blob:length(cast(payload as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(payload AS BLOB)))"
-      },
-      {
-        "file": "apps/mobile/src/persistence/mobile-database.ts",
-        "site": "apps/mobile/src/persistence/mobile-database.ts#blob:length(cast(payload as blob))#2",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(payload AS BLOB)))"
-      },
-      {
-        "file": "apps/mobile/src/persistence/mobile-database.ts",
-        "site": "apps/mobile/src/persistence/mobile-database.ts#blob:length(cast(payload as blob))#3",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(payload AS BLOB)))"
-      },
-      {
-        "file": "apps/mobile/src/persistence/mobile-database.ts",
-        "site": "apps/mobile/src/persistence/mobile-database.ts#blob:length(cast(payload as blob))#4",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(payload AS BLOB)))"
-      },
       {
         "file": "crates/goat2-host-screen/src/screen/journal/steps.rs",
         "site": "crates/goat2-host-screen/src/screen/journal/steps.rs#blob:length(cast(key as blob))#1",
@@ -426,35 +356,8 @@
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (subscribe))"
       }
     ],
-    "uniffi-strong-self-listener": [
-      {
-        "file": "apps/mobile/modules/goat-pen-rs/android/src/main/java/expo/modules/goatpenrs/GoatClientCoreBridge.kt",
-        "site": "apps/mobile/modules/goat-pen-rs/android/src/main/java/expo/modules/goatpenrs/GoatClientCoreBridge.kt#uniffi:subscribe#1",
-        "reason": "Pre-existing baseline (Strong Kotlin UniFFI listener retain cycle (.subscribe(this); wrap in a weak proxy)"
-      },
-      {
-        "file": "apps/mobile/modules/goat-pen-rs/android/src/main/java/expo/modules/goatpenrs/GoatClientCoreBridge.kt",
-        "site": "apps/mobile/modules/goat-pen-rs/android/src/main/java/expo/modules/goatpenrs/GoatClientCoreBridge.kt#uniffi:subscribeActivity#1",
-        "reason": "Pre-existing baseline (Strong Kotlin UniFFI listener retain cycle (.subscribeActivity(this); wrap in a weak proxy)"
-      },
-      {
-        "file": "apps/mobile/modules/goat-pen-rs/ios/GoatClientCoreBridge.swift",
-        "site": "apps/mobile/modules/goat-pen-rs/ios/GoatClientCoreBridge.swift#uniffi:subscribe#1",
-        "reason": "Pre-existing baseline (Strong Swift UniFFI listener retain cycle (.subscribe(listener: self); wrap in a weak proxy)"
-      },
-      {
-        "file": "apps/mobile/modules/goat-pen-rs/ios/GoatClientCoreBridge.swift",
-        "site": "apps/mobile/modules/goat-pen-rs/ios/GoatClientCoreBridge.swift#uniffi:subscribeActivity#1",
-        "reason": "Pre-existing baseline (Strong Swift UniFFI listener retain cycle (.subscribeActivity(listener: self); wrap in a weak proxy)"
-      }
-    ],
-    "rpc-protocol-racefirst-pull": [
-      {
-        "file": "packages/client-runtime/src/rpc/protocol.ts",
-        "site": "packages/client-runtime/src/rpc/protocol.ts#rpc:makeWsRpcSocketProtocol>reader>pull:raceFirst#1",
-        "reason": "Pre-existing baseline (Avoid Effect.raceFirst on per-frame reader.pull in RPC protocol)"
-      }
-    ],
+    "uniffi-strong-self-listener": [],
+    "rpc-protocol-racefirst-pull": [],
     "mobile-unpaused-setinterval": [
       {
         "file": "apps/mobile/src/components/ui/useSecretReveal.ts",

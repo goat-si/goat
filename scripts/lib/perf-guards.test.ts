@@ -163,6 +163,79 @@ describe("perf-guards: Guard 1 (sqlite-wal-missing-pragmas)", () => {
     assert.ok(threeFileWal[0]?.site.endsWith(":auto_vacuum"));
   });
 
+  test("resolves cross-crate sqlite_space helpers by verifying actual pragma writes in their bodies", () => {
+    const crossCrateRepo = makeVirtualRepo({
+      "crates/goat2-host-kit/src/sqlite_space.rs": `
+        pub fn prefer_incremental(conn: &Connection) -> Result<()> {
+          conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+          Ok(())
+        }
+        pub fn noop(conn: &Connection) -> Result<()> {
+          let _ = conn.pragma_query_value(None, "auto_vacuum", |r| r.get::<_, i64>(0))?;
+          Ok(())
+        }
+      `,
+      "crates/goat2-host-bot/src/bot/proactive/store.rs": `
+        use goat2_host_kit::sqlite_space;
+        fn prefer_incremental(_conn: &Connection) -> Result<()> { Ok(()) }
+        pub fn connect_good(conn: &Connection) -> Result<()> {
+          sqlite_space::prefer_incremental(conn)?;
+          conn.pragma_update(None, "journal_mode", "WAL")?;
+          conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
+          Ok(())
+        }
+        pub fn connect_noop(conn: &Connection) -> Result<()> {
+          sqlite_space::noop(conn)?;
+          conn.pragma_update(None, "journal_mode", "WAL")?;
+          conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
+          Ok(())
+        }
+        pub fn connect_local_shadow(conn: &Connection) -> Result<()> {
+          prefer_incremental(conn)?;
+          conn.pragma_update(None, "journal_mode", "WAL")?;
+          conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
+          Ok(())
+        }
+      `,
+    });
+    const findings = measurePerfGuards(crossCrateRepo)["sqlite-wal-missing-pragmas"];
+    assert.deepEqual(
+      findings.map((f) => f.site).sort(),
+      [
+        "crates/goat2-host-bot/src/bot/proactive/store.rs#wal:connect_local_shadow:auto_vacuum",
+        "crates/goat2-host-bot/src/bot/proactive/store.rs#wal:connect_noop:auto_vacuum",
+      ],
+    );
+
+    // Cross-crate collision guard: importing `crate_a::sqlite_space` must never resolve
+    // a pragma-writing `noop` from an unrelated `crate_b::sqlite_space`.
+    const collisionRepo = makeVirtualRepo({
+      "crates/crate-a/src/sqlite_space.rs": `
+        pub fn noop(_conn: &Connection) -> Result<()> { Ok(()) }
+      `,
+      "crates/crate-b/src/sqlite_space.rs": `
+        pub fn noop(conn: &Connection) -> Result<()> {
+          conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+          Ok(())
+        }
+      `,
+      "crates/goat2-caller/src/store.rs": `
+        use crate_a::sqlite_space;
+        pub fn connect(conn: &Connection) -> Result<()> {
+          sqlite_space::noop(conn)?;
+          conn.pragma_update(None, "journal_mode", "WAL")?;
+          conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
+          Ok(())
+        }
+      `,
+    });
+    const collisionFindings = measurePerfGuards(collisionRepo)["sqlite-wal-missing-pragmas"];
+    assert.deepEqual(
+      collisionFindings.map((f) => f.site),
+      ["crates/goat2-caller/src/store.rs#wal:connect:auto_vacuum"],
+    );
+  });
+
   test("ignores Rust comments and #[cfg(test)] blocks", () => {
     const rustDocAndTest = `
       //! Uses PRAGMA journal_mode = WAL in docs.
