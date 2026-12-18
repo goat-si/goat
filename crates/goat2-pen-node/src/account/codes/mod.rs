@@ -6,15 +6,35 @@
 
 #[allow(dead_code)] // Bound-book transitions await the membership lock/commit integration.
 mod book;
+#[allow(dead_code)] // Used when the code-join handler is installed.
+mod validate;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::Account;
 use crate::runtime::{Core, Install};
 
 /// This part's settings.
-#[derive(Debug, Clone, Default)]
-pub struct Options {}
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Maximum lifetime of a pending code join.
+    pub code_join_ttl: Duration,
+    /// Deadline for the joiner's initial hello.
+    pub code_join_hello_timeout: Duration,
+    /// Lifetime of a rendezvous without renewal.
+    pub rendezvous_ttl: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            code_join_ttl: Duration::from_secs(600),
+            code_join_hello_timeout: Duration::from_secs(5),
+            rendezvous_ttl: Duration::from_secs(600),
+        }
+    }
+}
 
 /// This part's state.
 #[derive(Debug, Default)]
