@@ -1,20 +1,20 @@
 import SwiftUI
 
 public struct LibraryTabView: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
+    @State private var viewModel = LibraryViewModel()
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
     }
 
     public var body: some View {
-        let palette = GoatColorPalette.resolved(for: colorScheme)
         VStack(spacing: 0) {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
-                trailingSymbol: "gearshape",
-                trailingAccessibilityLabel: "Connections and pairing",
+                trailingSymbol: "plus",
+                trailingAccessibilityLabel: "Pair new machine",
                 onAccountTap: { workspace.isMachinePickerPresented = true },
                 onTrailingTap: { workspace.presentPairing() }
             ) {
@@ -27,82 +27,102 @@ public struct LibraryTabView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-                    identitySummaryCard(palette: palette)
+                    if let error = viewModel.actionErrorMessage {
+                        Text(error)
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.danger.color)
+                    }
 
-                    switch workspace.loadState {
-                    case .idle, .loading:
-                        HStack(spacing: 10) {
-                            ProgressView().tint(palette.primary.color)
-                            Text("Loading library sections")
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                        }
-                        .padding(GoatTokens.Layout.cardPadding)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .goatCardStyle(palette)
-                    case .failed(let message):
+                    ConnectedMachinesSettingsCard(
+                        machines: workspace.snapshot?.machines ?? [],
+                        activeMachineID: workspace.snapshot?.activeMachine?.id,
+                        onManageHosts: { workspace.isMachinePickerPresented = true },
+                        onPairNew: { workspace.presentPairing() }
+                    )
+
+                    if let sections = workspace.snapshot?.librarySections, !sections.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Library offline")
-                                .font(GoatTokens.Typography.rowTitle)
-                                .foregroundStyle(palette.foreground.color)
-                            Text(message)
-                                .font(GoatTokens.Typography.caption)
+                            Text("Workspace library")
+                                .font(GoatTokens.Typography.sectionTitle)
                                 .foregroundStyle(palette.foregroundMuted.color)
-                            Button("Retry") {
-                                Task { await workspace.refresh() }
-                            }
-                            .font(GoatTokens.Typography.pill)
-                            .foregroundStyle(palette.primaryForeground.color)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(palette.primary.color)
-                            .clipShape(Capsule())
-                            .goatMinTouchTarget()
-                        }
-                        .padding(GoatTokens.Layout.cardPadding)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .goatCardStyle(palette)
-                    case .loaded(let snapshot):
-                        LazyVStack(spacing: 10) {
-                            ForEach(snapshot.librarySections) { section in
-                                libraryRow(section, palette: palette)
+                                .padding(.horizontal, 4)
+
+                            ForEach(sections) { section in
+                                libraryRow(section)
                             }
                         }
                     }
+
+                    settingsContent
                 }
                 .padding(GoatTokens.Layout.screenHorizontalPadding)
             }
             .refreshable {
                 await workspace.refresh()
+                await viewModel.load(using: workspace.client, identity: workspace.identity)
             }
         }
         .background(palette.screen.color)
-    }
-
-    private func identitySummaryCard(palette: GoatColorPalette) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(workspace.identity.displayName)
-                    .font(GoatTokens.Typography.sectionTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Spacer()
-                Text(workspace.identity.penChannel.rawValue.uppercased())
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(palette.groupedCard.color)
-                    .clipShape(Capsule())
+        .task {
+            if case .idle = viewModel.settingsState {
+                await viewModel.load(using: workspace.client, identity: workspace.identity)
+                if let savedAppearance = viewModel.settings?.appearance {
+                    workspace.applyAppearance(savedAppearance)
+                }
             }
-            Text(workspace.identity.bundleIdentifier)
-                .font(GoatTokens.Typography.mono)
-                .foregroundStyle(palette.foregroundMuted.color)
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
     }
 
-    private func libraryRow(_ section: LibrarySectionSummary, palette: GoatColorPalette) -> some View {
+    @ViewBuilder
+    private var settingsContent: some View {
+        switch viewModel.settingsState {
+        case .idle, .loading:
+            GoatLoadingSkeletonView(label: "Loading device settings", rowCount: 2)
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Device settings offline")
+                    .font(GoatTokens.Typography.rowTitle)
+                    .foregroundStyle(palette.foreground.color)
+                Text(message)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                GoatPrimaryButton("Retry") {
+                    Task { await viewModel.load(using: workspace.client, identity: workspace.identity) }
+                }
+            }
+            .padding(GoatTokens.Layout.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .goatCardStyle(palette)
+        case .loaded(let settings):
+            NotificationPrivacySettingsCard(selectedMode: settings.notificationPrivacy) { mode in
+                Task { await viewModel.updateNotificationPrivacy(mode, using: workspace.client) }
+            }
+
+            AppearanceSettingsCard(selectedPreference: settings.appearance) { pref in
+                Task {
+                    if let saved = await viewModel.updateAppearance(pref, using: workspace.client) {
+                        workspace.applyAppearance(saved)
+                    }
+                }
+            }
+
+            StorageAndCacheCard(
+                storage: settings.storage,
+                clearState: viewModel.cacheClearState
+            ) {
+                Task { await viewModel.clearVolatileCache(using: workspace.client) }
+            }
+
+            DiagnosticsAndBuildCard(
+                diagnostics: settings.diagnostics,
+                cutoverState: workspace.cutoverState
+            ) {
+                Task { await workspace.retryCutoverMigration() }
+            }
+        }
+    }
+
+    private func libraryRow(_ section: LibrarySectionSummary) -> some View {
         HStack(spacing: 12) {
             Image(systemName: section.sfSymbol)
                 .font(.system(size: 18, weight: .medium))

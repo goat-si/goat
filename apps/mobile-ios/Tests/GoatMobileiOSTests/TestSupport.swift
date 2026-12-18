@@ -1,40 +1,46 @@
 import Foundation
 @testable import GoatMobileiOSCore
 
-/// Release-safe test fixture implementation of `GoatCoreClientProtocol` living strictly inside `Tests/`.
+/// Release-safe test fixture implementation of `GoatCoreClientProtocol` supporting deterministic
+/// in-flight send pausing and error injection for concurrency tests.
 final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     private let lock = NSLock()
-    private var snapshot: WorkspaceSnapshot
-    private var messagesByThreadID: [String: [ThreadMessageItem]]
+    private let inner: PreviewGoatCoreClient
     private var sendGate: CheckedContinuation<Void, Never>?
     private var sendPausedWaiter: CheckedContinuation<Void, Never>?
     private var isSendPaused: Bool = false
     private var resumeRequestedEarly: Bool = false
     var pauseNextSend: Bool = false
-    var forcedError: GoatCoreError?
+    var forcedError: GoatCoreError? {
+        get { inner.forcedError }
+        set { inner.forcedError = newValue }
+    }
 
     init(snapshot: WorkspaceSnapshot = TestGoatCoreClient.sampleSnapshot) {
-        self.snapshot = snapshot
-        self.messagesByThreadID = [
-            "thr-ios-scaffold": [
-                ThreadMessageItem(
-                    id: "msg-1",
-                    role: .user,
-                    authorLabel: "You",
-                    body: "Verify 0xdead10cc quiesce and ProMotion 120Hz feed anchor.",
-                    timestampLabel: "12:41",
-                    isStreaming: false
-                ),
-                ThreadMessageItem(
-                    id: "msg-2",
-                    role: .assistant,
-                    authorLabel: "Build Bot",
-                    body: "SQLite WAL quiesce verified across 50 background/foreground cycles with zero open handles.",
-                    timestampLabel: "12:42",
-                    isStreaming: false
-                ),
-            ],
-        ]
+        self.inner = PreviewGoatCoreClient(
+            snapshot: snapshot,
+            page2Threads: [],
+            messagesByThreadID: [
+                "thr-ios-scaffold": [
+                    ThreadMessageItem(
+                        id: "msg-1",
+                        role: .user,
+                        authorLabel: "You",
+                        body: "Verify 0xdead10cc quiesce and ProMotion 120Hz feed anchor.",
+                        timestampLabel: "12:41",
+                        isStreaming: false
+                    ),
+                    ThreadMessageItem(
+                        id: "msg-2",
+                        role: .assistant,
+                        authorLabel: "Build Bot",
+                        body: "SQLite WAL quiesce verified across 50 background/foreground cycles with zero open handles.",
+                        timestampLabel: "12:42",
+                        isStreaming: false
+                    ),
+                ],
+            ]
+        )
     }
 
     static var sampleSnapshot: WorkspaceSnapshot {
@@ -119,9 +125,7 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     func waitUntilSendPaused() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let alreadyPaused = lock.withLock { () -> Bool in
-                if isSendPaused {
-                    return true
-                }
+                if isSendPaused { return true }
                 sendPausedWaiter = continuation
                 return false
             }
@@ -145,44 +149,75 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     }
 
     func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {
-        if let err = lock.withLock({ forcedError }) { throw err }
-        return lock.withLock { snapshot }
+        try await inner.loadWorkspaceSnapshot()
     }
 
     func selectMachine(id: String) async throws -> WorkspaceSnapshot {
-        if let err = lock.withLock({ forcedError }) { throw err }
-        return try lock.withLock {
-            guard let target = snapshot.machines.first(where: { $0.id == id }) else {
-                throw GoatCoreError.environmentOffline(environmentID: id)
-            }
-            snapshot = WorkspaceSnapshot(
-                accountInitials: snapshot.accountInitials,
-                activeMachine: target,
-                machines: snapshot.machines,
-                bots: snapshot.bots,
-                threads: snapshot.threads,
-                inboxItems: snapshot.inboxItems,
-                librarySections: snapshot.librarySections
-            )
-            return snapshot
-        }
+        try await inner.selectMachine(id: id)
+    }
+
+    func reconnectMachine(id: String) async throws -> MachineSummary {
+        try await inner.reconnectMachine(id: id)
+    }
+
+    func removeMachine(id: String) async throws -> WorkspaceSnapshot {
+        try await inner.removeMachine(id: id)
+    }
+
+    func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
+        try await inner.pairMachine(input: input)
+    }
+
+    func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary {
+        try await inner.launchBotPrompt(botID: botID, prompt: prompt, modelID: modelID)
+    }
+
+    func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult {
+        try await inner.searchThreads(query: query)
+    }
+
+    func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {
+        try await inner.setThreadPinned(threadID: threadID, isPinned: isPinned)
+    }
+
+    func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary {
+        try await inner.setThreadArchived(threadID: threadID, isArchived: isArchived)
+    }
+
+    func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
+        try await inner.resolveDecision(decisionID: decisionID, action: action)
+    }
+
+    func answerDecision(decisionID: String, answer: String) async throws {
+        try await inner.answerDecision(decisionID: decisionID, answer: answer)
+    }
+
+    func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
+        try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel)
+    }
+
+    func unsnoozeInboxItem(itemID: String) async throws {
+        try await inner.unsnoozeInboxItem(itemID: itemID)
+    }
+
+    func markInboxItemRead(itemID: String) async throws {
+        try await inner.markInboxItemRead(itemID: itemID)
+    }
+
+    func markAllInboxRead() async throws {
+        try await inner.markAllInboxRead()
     }
 
     func loadThreadDetail(threadID: String) async throws -> ThreadDetailSnapshot {
-        if let err = lock.withLock({ forcedError }) { throw err }
-        return try lock.withLock {
-            guard let summary = snapshot.threads.first(where: { $0.id == threadID }) else {
-                throw GoatCoreError.rpcFailure(message: "Thread \(threadID) not found")
-            }
-            return ThreadDetailSnapshot(
-                summary: summary,
-                messages: messagesByThreadID[threadID] ?? [],
-                activeModelLabel: "Default"
-            )
-        }
+        try await inner.loadThreadDetail(threadID: threadID)
     }
 
-    func sendMessage(threadID: String, text: String) async throws -> ThreadMessageItem {
+    func sendMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        configuration: ComposerConfiguration?
+    ) async throws -> ThreadMessageItem {
         let shouldPause = lock.withLock { () -> Bool in
             if pauseNextSend {
                 pauseNextSend = false
@@ -210,45 +245,54 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                 }
             }
         }
-        if let err = lock.withLock({ forcedError }) { throw err }
-        let message = ThreadMessageItem(
-            id: "msg-\(UUID().uuidString.prefix(8))",
-            role: .user,
-            authorLabel: "You",
-            body: text,
-            timestampLabel: "Now",
-            isStreaming: false
+        return try await inner.sendMessage(
+            threadID: threadID,
+            text: text,
+            attachments: attachments,
+            configuration: configuration
         )
-        lock.withLock {
-            messagesByThreadID[threadID, default: []].append(message)
-        }
-        return message
     }
 
-    func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
-        if let err = lock.withLock({ forcedError }) { throw err }
-        lock.withLock {
-            let remaining = snapshot.inboxItems.filter { $0.id != decisionID }
-            snapshot = WorkspaceSnapshot(
-                accountInitials: snapshot.accountInitials,
-                activeMachine: snapshot.activeMachine,
-                machines: snapshot.machines,
-                bots: snapshot.bots,
-                threads: snapshot.threads,
-                inboxItems: remaining,
-                librarySections: snapshot.librarySections
-            )
-        }
+    func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot {
+        try await inner.stopThreadRun(threadID: threadID)
     }
 
-    func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
-        if let err = lock.withLock({ forcedError }) { throw err }
-        return MachineSummary(
-            id: "paired-1",
-            name: "Paired Host",
-            transportLabel: "Pen Relay",
-            status: .online,
-            activeThreadCount: 0
-        )
+    func updateComposerConfiguration(
+        threadID: String,
+        configuration: ComposerConfiguration
+    ) async throws -> ComposerConfiguration {
+        try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration)
+    }
+
+    func queueOutboxMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem]
+    ) async throws -> OutboxMessageEntry {
+        try await inner.queueOutboxMessage(threadID: threadID, text: text, attachments: attachments)
+    }
+
+    func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
+        try await inner.retryOutboxMessage(entryID: entryID)
+    }
+
+    func cancelOutboxMessage(entryID: String) async throws {
+        try await inner.cancelOutboxMessage(entryID: entryID)
+    }
+
+    func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot {
+        try await inner.loadLibrarySettings(identity: identity)
+    }
+
+    func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode {
+        try await inner.updateNotificationPrivacy(mode)
+    }
+
+    func updateAppearancePreference(_ preference: AppearancePreference) async throws -> AppearancePreference {
+        try await inner.updateAppearancePreference(preference)
+    }
+
+    func clearVolatileCache() async throws -> StorageCacheBreakdown {
+        try await inner.clearVolatileCache()
     }
 }

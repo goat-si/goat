@@ -4,7 +4,7 @@ import SwiftUI
 /// - Compact width (`< 720pt`): floating neutral dock (`29pt` radius) with `Bots`, `Threads`, `Inbox`, `Library`.
 /// - Regular / iPad width (`>= 720pt`): `NavigationSplitView` sidebar + primary column + thread detail column.
 public struct WorkspaceShellView: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.goatPalette) private var palette
     @Bindable public var viewModel: WorkspaceViewModel
 
     public init(viewModel: WorkspaceViewModel) {
@@ -12,14 +12,13 @@ public struct WorkspaceShellView: View {
     }
 
     public var body: some View {
-        let palette = GoatColorPalette.resolved(for: colorScheme)
         GeometryReader { proxy in
             let useSplitView = proxy.size.width >= GoatTokens.Layout.iPadSplitBreakpoint
             Group {
                 if useSplitView {
-                    iPadSplitShell(palette: palette)
+                    iPadSplitShell
                 } else {
-                    iPhoneCompactShell(palette: palette)
+                    iPhoneCompactShell
                 }
             }
             .background(palette.screen.color.ignoresSafeArea())
@@ -28,29 +27,33 @@ public struct WorkspaceShellView: View {
             PairingSheetView(
                 viewModel: PairingViewModel(
                     client: viewModel.client,
-                    identity: viewModel.identity
+                    identity: viewModel.identity,
+                    migrator: viewModel.migrator
                 ),
                 onPaired: {
                     Task { await viewModel.refresh() }
                 }
             )
+            .environment(\.goatPalette, palette)
         }
-        .confirmationDialog(
-            "Switch Machine",
-            isPresented: $viewModel.isMachinePickerPresented,
-            titleVisibility: .visible
-        ) {
-            if let machines = viewModel.snapshot?.machines {
-                ForEach(machines) { machine in
-                    Button("\(machine.name) (\(machine.transportLabel))") {
-                        Task { await viewModel.selectMachine(id: machine.id) }
-                    }
+        .sheet(isPresented: $viewModel.isMachinePickerPresented) {
+            MachineSwitcherSheetView(
+                machines: viewModel.snapshot?.machines ?? [],
+                activeMachineID: viewModel.snapshot?.activeMachine?.id,
+                onSelect: { machine in
+                    Task { await viewModel.selectMachine(id: machine.id) }
+                },
+                onReconnect: { machine in
+                    Task { await viewModel.reconnectMachine(id: machine.id) }
+                },
+                onRemove: { machine in
+                    Task { await viewModel.removeMachine(id: machine.id) }
+                },
+                onPairNew: {
+                    viewModel.presentPairing()
                 }
-            }
-            Button("Pair new machine") {
-                viewModel.presentPairing()
-            }
-            Button("Cancel", role: .cancel) {}
+            )
+            .environment(\.goatPalette, palette)
         }
         .task {
             if case .idle = viewModel.loadState {
@@ -61,16 +64,17 @@ public struct WorkspaceShellView: View {
 
     // MARK: - iPhone Compact Shell (< 720pt)
 
-    private func iPhoneCompactShell(palette: GoatColorPalette) -> some View {
+    private var iPhoneCompactShell: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
-                    tabContent(palette: palette)
+                    statusBanners
+                    tabContent
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.bottom, 74)
 
-                floatingGlassDock(palette: palette)
+                floatingGlassDock
                     .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
                     .padding(.bottom, 10)
             }
@@ -81,7 +85,7 @@ public struct WorkspaceShellView: View {
         }
     }
 
-    private func floatingGlassDock(palette: GoatColorPalette) -> some View {
+    private var floatingGlassDock: some View {
         HStack(spacing: 4) {
             ForEach(WorkspaceTab.allCases) { tab in
                 let isSelected = viewModel.selectedTab == tab
@@ -90,21 +94,23 @@ public struct WorkspaceShellView: View {
                 } label: {
                     VStack(spacing: 3) {
                         ZStack(alignment: .topTrailing) {
-                            tabGlyph(for: tab, isSelected: isSelected, palette: palette)
+                            tabGlyph(for: tab, isSelected: isSelected)
                                 .frame(width: 22, height: 22)
 
                             if tab.showsAttentionDot(needsYouCount: viewModel.needsYouCount) {
-                                Circle()
-                                    .fill(palette.attention.color)
-                                    .frame(
-                                        width: GoatTokens.Layout.attentionDotSize,
-                                        height: GoatTokens.Layout.attentionDotSize
-                                    )
+                                Text("\(viewModel.needsYouCount)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(palette.primaryForeground.color)
+                                    .goatTabularDigits()
+                                    .padding(.horizontal, 4)
+                                    .frame(minWidth: 16, minHeight: 16)
+                                    .background(palette.attention.color)
+                                    .clipShape(Capsule())
                                     .overlay(
-                                        Circle()
+                                        Capsule()
                                             .strokeBorder(palette.card.color, lineWidth: 1.5)
                                     )
-                                    .offset(x: 4, y: -2)
+                                    .offset(x: 10, y: -5)
                             }
                         }
                         Text(tab.title)
@@ -117,11 +123,7 @@ public struct WorkspaceShellView: View {
                     .frame(maxWidth: .infinity)
                     .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
                     .padding(.vertical, 6)
-                    .background(
-                        isSelected
-                            ? palette.groupedCard.color
-                            : Color.clear
-                    )
+                    .background(isSelected ? palette.groupedCard.color : Color.clear)
                     .clipShape(Capsule())
                     .contentShape(Rectangle())
                 }
@@ -143,14 +145,14 @@ public struct WorkspaceShellView: View {
 
     // MARK: - iPad Adaptive Split Shell (>= 720pt)
 
-    private func iPadSplitShell(palette: GoatColorPalette) -> some View {
+    private var iPadSplitShell: some View {
         NavigationSplitView {
             List(WorkspaceTab.allCases, selection: Binding(
                 get: { viewModel.selectedTab },
                 set: { if let next = $0 { viewModel.selectedTab = next } }
             )) { tab in
                 HStack(spacing: 12) {
-                    tabGlyph(for: tab, isSelected: viewModel.selectedTab == tab, palette: palette)
+                    tabGlyph(for: tab, isSelected: viewModel.selectedTab == tab)
                         .frame(width: 20, height: 20)
                     Text(tab.title)
                         .font(GoatTokens.Typography.rowTitle)
@@ -176,35 +178,59 @@ public struct WorkspaceShellView: View {
             }
             .navigationTitle(viewModel.identity.displayName)
         } content: {
-            tabContent(palette: palette)
-                .background(palette.screen.color)
+            VStack(spacing: 0) {
+                statusBanners
+                tabContent
+            }
+            .background(palette.screen.color)
         } detail: {
             if let threadID = viewModel.selectedThreadID {
                 ThreadDetailView(viewModel: viewModel.detailViewModel(for: threadID))
             } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "text.alignleft")
-                        .font(.system(size: 28, weight: .regular))
-                        .foregroundStyle(palette.iconMuted.color)
-                    Text("Select a thread")
-                        .font(GoatTokens.Typography.rowTitle)
-                        .foregroundStyle(palette.foreground.color)
-                    Text("Choose a thread or bot conversation from the list to inspect activity and reply.")
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 300)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                GoatEmptyStateView(
+                    symbolName: "text.alignleft",
+                    title: "Select a thread",
+                    subtitle: "Choose a thread or bot conversation from the list to inspect activity and reply."
+                )
                 .background(palette.screen.color)
             }
         }
     }
 
-    // MARK: - Shared Tab Router
+    // MARK: - Status Banners & Tab Router
 
     @ViewBuilder
-    private func tabContent(palette: GoatColorPalette) -> some View {
+    private var statusBanners: some View {
+        if viewModel.cutoverState.needsAttentionBanner {
+            KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
+                Task { await viewModel.retryCutoverMigration() }
+            }
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.top, 8)
+        }
+
+        if let bannerMessage = viewModel.connectionBannerMessage {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(palette.danger.color)
+                Text(bannerMessage)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(2)
+                Spacer()
+                GoatSecondaryButton("Pair") {
+                    viewModel.presentPairing()
+                }
+            }
+            .padding(GoatTokens.Layout.cardPadding)
+            .goatCardStyle(palette)
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.top, 8)
+        }
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
         switch viewModel.selectedTab {
         case .bots:
             BotsTabView(workspace: viewModel)
@@ -218,11 +244,7 @@ public struct WorkspaceShellView: View {
     }
 
     @ViewBuilder
-    private func tabGlyph(
-        for tab: WorkspaceTab,
-        isSelected: Bool,
-        palette: GoatColorPalette
-    ) -> some View {
+    private func tabGlyph(for tab: WorkspaceTab, isSelected: Bool) -> some View {
         let tint = isSelected ? palette.primary.color : palette.iconMuted.color
         if tab.usesCustomGoatGlyph {
             GoatBotGlyphView(size: 20, inkColor: tint, eyeColor: palette.card.color)

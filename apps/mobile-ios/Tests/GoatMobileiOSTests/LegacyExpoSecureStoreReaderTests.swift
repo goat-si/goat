@@ -43,7 +43,7 @@ final class FakeProtectedDataProvider: ProtectedDataAvailabilityProvider, @unche
     }
 }
 
-private final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable {
+final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable {
     struct EntryKey: Hashable {
         let service: String
         let accountData: Data

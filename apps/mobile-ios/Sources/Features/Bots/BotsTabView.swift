@@ -1,28 +1,7 @@
-import Foundation
-import Observation
 import SwiftUI
 
-/// Presentation ViewModel for the Bots tab (ready to bind `GoatBotRosterCore` from M2-A).
-@Observable
-@MainActor
-public final class BotsViewModel {
-    public var searchQuery: String = ""
-
-    public init() {}
-
-    public func filteredBots(from bots: [BotRosterItem]) -> [BotRosterItem] {
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return bots }
-        return bots.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmed)
-                || $0.roleSummary.localizedCaseInsensitiveContains(trimmed)
-                || $0.machineName.localizedCaseInsensitiveContains(trimmed)
-        }
-    }
-}
-
 public struct BotsTabView: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel = BotsViewModel()
 
@@ -31,12 +10,11 @@ public struct BotsTabView: View {
     }
 
     public var body: some View {
-        let palette = GoatColorPalette.resolved(for: colorScheme)
         VStack(spacing: 0) {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
                 trailingSymbol: "plus",
-                trailingAccessibilityLabel: "Pair machine or add bot",
+                trailingAccessibilityLabel: "Pair machine or launch bot",
                 onAccountTap: { workspace.isMachinePickerPresented = true },
                 onTrailingTap: { workspace.presentPairing() }
             ) {
@@ -45,196 +23,111 @@ public struct BotsTabView: View {
                 }
             }
 
+            filterBar
             Divider().overlay(palette.border.color)
 
-            content(palette: palette)
+            content
         }
         .background(palette.screen.color)
+        .sheet(item: $viewModel.launchingBot) { bot in
+            BotQuickPromptSheetView(bot: bot, viewModel: viewModel) {
+                Task {
+                    if let created = await viewModel.submitQuickLaunch(using: workspace.client) {
+                        await workspace.refresh()
+                        workspace.openThread(id: created.id)
+                    }
+                }
+            }
+            .environment(\.goatPalette, palette)
+        }
+    }
+
+    private var filterBar: some View {
+        VStack(spacing: 8) {
+            GoatSearchField("Search bots or schedules", text: $viewModel.searchQuery)
+
+            HStack(spacing: 8) {
+                GoatFilterChip(
+                    "Owned only",
+                    isSelected: viewModel.ownedAgentsOnly
+                ) {
+                    viewModel.ownedAgentsOnly.toggle()
+                }
+                if let bots = workspace.snapshot?.bots {
+                    Text("\(viewModel.activeWorkingCount(in: bots)) running · \(viewModel.scheduledCount(in: bots)) scheduled")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.bottom, 10)
     }
 
     @ViewBuilder
-    private func content(palette: GoatColorPalette) -> some View {
+    private var content: some View {
         switch workspace.loadState {
         case .idle, .loading:
-            loadingState(palette: palette)
+            GoatLoadingSkeletonView(label: "Loading bots", rowCount: 3)
         case .failed(let message):
-            errorState(message: message, palette: palette)
+            GoatErrorStateView(
+                title: "Bots unavailable",
+                message: message,
+                onRetry: { Task { await workspace.refresh() } },
+                secondaryTitle: "Pair machine",
+                onSecondary: { workspace.presentPairing() }
+            )
         case .loaded(let snapshot):
             let bots = viewModel.filteredBots(from: snapshot.bots)
             if bots.isEmpty {
-                emptyState(palette: palette)
+                GoatEmptyStateView(
+                    symbolName: "cpu",
+                    title: viewModel.searchQuery.isEmpty && !viewModel.ownedAgentsOnly
+                        ? "No bots on this machine"
+                        : "No matching bots",
+                    subtitle: viewModel.searchQuery.isEmpty && !viewModel.ownedAgentsOnly
+                        ? "Pair a GOAT 2 host to see active bots, routines, and quick-launch prompts."
+                        : "Clear the search or OwnedAgentsOnly filter to see all bots.",
+                    actionTitle: viewModel.searchQuery.isEmpty && !viewModel.ownedAgentsOnly
+                        ? "Pair a machine"
+                        : "Clear filters",
+                    onAction: {
+                        if viewModel.searchQuery.isEmpty && !viewModel.ownedAgentsOnly {
+                            workspace.presentPairing()
+                        } else {
+                            viewModel.searchQuery = ""
+                            viewModel.ownedAgentsOnly = false
+                        }
+                    }
+                )
             } else {
                 ScrollView {
                     LazyVStack(spacing: GoatTokens.Layout.sectionSpacing) {
                         ForEach(bots) { bot in
-                            botRow(bot, palette: palette)
+                            BotRosterRowCard(
+                                bot: bot,
+                                onOpenThread: {
+                                    if let threadID = bot.activeThreadID {
+                                        workspace.openThread(id: threadID)
+                                    } else {
+                                        viewModel.beginQuickLaunch(for: bot)
+                                    }
+                                },
+                                onQuickPrompt: {
+                                    viewModel.beginQuickLaunch(for: bot)
+                                }
+                            )
                         }
                     }
                     .padding(GoatTokens.Layout.screenHorizontalPadding)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .refreshable {
                     await workspace.refresh()
                 }
             }
         }
-    }
-
-    private func botRow(_ bot: BotRosterItem, palette: GoatColorPalette) -> some View {
-        Button {
-            if let threadID = bot.activeThreadID {
-                workspace.openThread(id: threadID)
-            }
-        } label: {
-            HStack(spacing: 12) {
-                ZStack(alignment: .topTrailing) {
-                    GoatBotGlyphView(
-                        size: 36,
-                        inkColor: palette.icon.color,
-                        eyeColor: palette.card.color
-                    )
-                    .padding(6)
-                    .background(palette.groupedCard.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                    if bot.needsYou {
-                        Circle()
-                            .fill(palette.attention.color)
-                            .frame(
-                                width: GoatTokens.Layout.attentionDotSize,
-                                height: GoatTokens.Layout.attentionDotSize
-                            )
-                            .offset(x: 2, y: -2)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(bot.name)
-                            .font(GoatTokens.Typography.rowTitle)
-                            .foregroundStyle(palette.foreground.color)
-                            .lineLimit(1)
-                        Circle()
-                            .fill(activityColor(bot.activityState, palette: palette))
-                            .frame(width: 7, height: 7)
-                    }
-                    Text(bot.roleSummary)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(2)
-                    Text(bot.machineName)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                }
-
-                Spacer(minLength: 8)
-
-                if bot.unreadCount > 0 {
-                    Text("\(bot.unreadCount)")
-                        .font(GoatTokens.Typography.badge)
-                        .foregroundStyle(palette.primaryForeground.color)
-                        .goatTabularDigits()
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(palette.primary.color)
-                        .clipShape(Capsule())
-                }
-            }
-            .padding(GoatTokens.Layout.cardPadding)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .goatCardStyle(palette)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func activityColor(_ state: BotActivityState, palette: GoatColorPalette) -> Color {
-        switch state {
-        case .working:
-            return palette.statusOnline.color
-        case .needsAttention:
-            return palette.attention.color
-        case .idle:
-            return palette.iconMuted.color
-        case .offline:
-            return palette.danger.color
-        }
-    }
-
-    private func loadingState(palette: GoatColorPalette) -> some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .tint(palette.primary.color)
-            Text("Loading bots")
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func emptyState(palette: GoatColorPalette) -> some View {
-        VStack(spacing: 12) {
-            GoatBotGlyphView(size: 38, inkColor: palette.iconMuted.color, eyeColor: palette.screen.color)
-            Text("No bots on this machine")
-                .font(GoatTokens.Typography.rowTitle)
-                .foregroundStyle(palette.foreground.color)
-            Text("Pair a GOAT 2 host to see active bots and start conversations.")
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 280)
-            Button("Pair a machine") {
-                workspace.presentPairing()
-            }
-            .font(GoatTokens.Typography.pill)
-            .foregroundStyle(palette.primaryForeground.color)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 11)
-            .background(palette.primary.color)
-            .clipShape(Capsule())
-            .goatMinTouchTarget()
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func errorState(message: String, palette: GoatColorPalette) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(palette.warning.color)
-            Text("Bots unavailable")
-                .font(GoatTokens.Typography.rowTitle)
-                .foregroundStyle(palette.foreground.color)
-            Text(message)
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 300)
-            HStack(spacing: 10) {
-                Button("Retry") {
-                    Task { await workspace.refresh() }
-                }
-                .font(GoatTokens.Typography.pill)
-                .foregroundStyle(palette.primaryForeground.color)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-                .background(palette.primary.color)
-                .clipShape(Capsule())
-                .goatMinTouchTarget()
-
-                Button("Pair machine") {
-                    workspace.presentPairing()
-                }
-                .font(GoatTokens.Typography.pill)
-                .foregroundStyle(palette.foreground.color)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(palette.groupedCard.color)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: 1))
-                .goatMinTouchTarget()
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

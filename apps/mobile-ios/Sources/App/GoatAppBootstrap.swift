@@ -1,7 +1,7 @@
 import Foundation
 
-/// Preparatory M2-B runtime bootstrap container wiring `GoatAppIdentity` (including explicit `penChannel`),
-/// `ProtectedDataGate`, `LegacyExpoSecureStoreReader`, and `GoatSuspensionDriver`.
+/// Runtime bootstrap container wiring `GoatAppIdentity` (including explicit `penChannel`),
+/// `ProtectedDataGate`, `LegacyExpoSecureStoreReader`, `LegacyExpoSecureStoreMigrator`, and `GoatSuspensionDriver`.
 ///
 /// When `M2-A` (`native/ios/Packages/GoatMobileKit`) and `M1-INT` (`GoatClientCore` UniFFI) land,
 /// `GoatPenCore` attaches its `ConversationCache` `SuspensionQuiesceParticipant` to `suspensionCoordinator`
@@ -10,6 +10,7 @@ public final class GoatAppBootstrap: Sendable {
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate
     public let legacySecureStoreReader: LegacyExpoSecureStoreReader
+    public let legacySecureStoreMigrator: LegacyExpoSecureStoreMigrator
     public let suspensionCoordinator: SerialSuspensionCoordinator
     public let suspensionDriver: GoatSuspensionDriver
 
@@ -22,9 +23,14 @@ public final class GoatAppBootstrap: Sendable {
     ) {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
-        self.legacySecureStoreReader = LegacyExpoSecureStoreReader(
+        let reader = LegacyExpoSecureStoreReader(
             accessGroup: identity.keychainAccessGroup,
             backend: keychainBackend,
+            protectedDataGate: protectedDataGate
+        )
+        self.legacySecureStoreReader = reader
+        self.legacySecureStoreMigrator = LegacyExpoSecureStoreMigrator(
+            reader: reader,
             protectedDataGate: protectedDataGate
         )
         self.suspensionCoordinator = suspensionCoordinator

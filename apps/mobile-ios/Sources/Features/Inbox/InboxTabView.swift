@@ -1,22 +1,28 @@
 import SwiftUI
 
 public struct InboxTabView: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
+    @State private var viewModel = InboxViewModel()
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
     }
 
     public var body: some View {
-        let palette = GoatColorPalette.resolved(for: colorScheme)
         VStack(spacing: 0) {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
-                trailingSymbol: "arrow.clockwise",
-                trailingAccessibilityLabel: "Refresh inbox",
+                trailingSymbol: "checkmark.circle",
+                trailingAccessibilityLabel: "Mark all inbox items read",
                 onAccountTap: { workspace.isMachinePickerPresented = true },
-                onTrailingTap: { Task { await workspace.refresh() } }
+                onTrailingTap: {
+                    Task {
+                        if await viewModel.markAllRead(using: workspace.client) {
+                            await workspace.refresh()
+                        }
+                    }
+                }
             ) {
                 HStack(spacing: 8) {
                     Text("Inbox")
@@ -35,165 +41,145 @@ public struct InboxTabView: View {
                 }
             }
 
+            if let items = workspace.snapshot?.inboxItems {
+                bucketFilterBar(items: items)
+            }
             Divider().overlay(palette.border.color)
 
-            content(palette: palette)
+            if let error = viewModel.actionErrorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(palette.danger.color)
+                    Text(error)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.danger.color)
+                    Spacer()
+                }
+                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.vertical, 8)
+            }
+
+            content
         }
         .background(palette.screen.color)
     }
 
+    private func bucketFilterBar(items: [InboxDecisionItem]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                GoatFilterChip(
+                    "All",
+                    count: items.count,
+                    isSelected: viewModel.filterSelection == .allBuckets
+                ) {
+                    viewModel.filterSelection = .allBuckets
+                }
+                ForEach(InboxPriorityBucket.allCases) { bucket in
+                    GoatFilterChip(
+                        bucket.rawValue,
+                        count: viewModel.count(for: bucket, in: items),
+                        isSelected: viewModel.filterSelection == .bucket(bucket)
+                    ) {
+                        viewModel.filterSelection = .bucket(bucket)
+                    }
+                }
+            }
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.bottom, 10)
+        }
+    }
+
     @ViewBuilder
-    private func content(palette: GoatColorPalette) -> some View {
+    private var content: some View {
         switch workspace.loadState {
         case .idle, .loading:
-            VStack(spacing: 12) {
-                ProgressView().tint(palette.primary.color)
-                Text("Checking decisions")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            GoatLoadingSkeletonView(label: "Checking priority inbox", rowCount: 3)
         case .failed(let message):
-            VStack(spacing: 12) {
-                Image(systemName: "tray.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(palette.warning.color)
-                Text("Inbox unavailable")
-                    .font(GoatTokens.Typography.rowTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Text(message)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 300)
-                Button("Retry") {
-                    Task { await workspace.refresh() }
-                }
-                .font(GoatTokens.Typography.pill)
-                .foregroundStyle(palette.primaryForeground.color)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-                .background(palette.primary.color)
-                .clipShape(Capsule())
-                .goatMinTouchTarget()
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            GoatErrorStateView(
+                symbolName: "tray.fill",
+                title: "Inbox unavailable",
+                message: message,
+                onRetry: { Task { await workspace.refresh() } }
+            )
         case .loaded(let snapshot):
-            if snapshot.inboxItems.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle")
-                        .font(.system(size: 28, weight: .regular))
-                        .foregroundStyle(palette.statusOnline.color)
-                    Text("All caught up")
-                        .font(GoatTokens.Typography.rowTitle)
-                        .foregroundStyle(palette.foreground.color)
-                    Text("Approvals, questions, and pull request reviews awaiting you appear here.")
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 280)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            let sections = viewModel.sections(from: snapshot.inboxItems)
+            if sections.isEmpty {
+                GoatEmptyStateView(
+                    symbolName: "checkmark.circle",
+                    title: "All caught up",
+                    subtitle: "Approvals, questions, running updates, and snoozed items appear here by priority."
+                )
             } else {
                 ScrollView {
-                    LazyVStack(spacing: GoatTokens.Layout.sectionSpacing) {
-                        ForEach(snapshot.inboxItems) { item in
-                            decisionCard(item, palette: palette)
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        ForEach(sections) { section in
+                            VStack(alignment: .leading, spacing: 10) {
+                                InboxBucketSectionHeader(bucket: section.bucket, count: section.items.count)
+                                ForEach(section.items) { item in
+                                    InboxDecisionCard(
+                                        item: item,
+                                        isBusy: viewModel.inFlightItemIDs.contains(item.id),
+                                        answerDraft: Binding(
+                                            get: { viewModel.draftAnswer(for: item.id) },
+                                            set: { viewModel.setDraftAnswer($0, for: item.id) }
+                                        ),
+                                        onApprove: {
+                                            Task {
+                                                if await viewModel.resolve(itemID: item.id, action: .approve, using: workspace.client) {
+                                                    await workspace.refresh()
+                                                }
+                                            }
+                                        },
+                                        onDeny: {
+                                            Task {
+                                                if await viewModel.resolve(itemID: item.id, action: .deny, using: workspace.client) {
+                                                    await workspace.refresh()
+                                                }
+                                            }
+                                        },
+                                        onAnswer: { answer in
+                                            Task {
+                                                if await viewModel.submitAnswer(itemID: item.id, answer: answer, using: workspace.client) {
+                                                    await workspace.refresh()
+                                                }
+                                            }
+                                        },
+                                        onSnooze: {
+                                            Task {
+                                                if await viewModel.snooze(itemID: item.id, using: workspace.client) {
+                                                    await workspace.refresh()
+                                                }
+                                            }
+                                        },
+                                        onUnsnooze: {
+                                            Task {
+                                                if await viewModel.unsnooze(itemID: item.id, using: workspace.client) {
+                                                    await workspace.refresh()
+                                                }
+                                            }
+                                        },
+                                        onMarkRead: {
+                                            Task {
+                                                if await viewModel.markRead(itemID: item.id, using: workspace.client) {
+                                                    await workspace.refresh()
+                                                }
+                                            }
+                                        },
+                                        onOpenThread: {
+                                            workspace.openThread(id: item.threadID)
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                     .padding(GoatTokens.Layout.screenHorizontalPadding)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .refreshable {
                     await workspace.refresh()
                 }
             }
         }
-    }
-
-    private func decisionCard(_ item: InboxDecisionItem, palette: GoatColorPalette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(palette.attention.color)
-                    .frame(
-                        width: GoatTokens.Layout.attentionDotSize,
-                        height: GoatTokens.Layout.attentionDotSize
-                    )
-                Text(item.sourceLabel)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                if item.requiresBiometricApproval {
-                    Image(systemName: "faceid")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-                Spacer()
-                Text(item.ageLabel)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
-            }
-
-            Text(item.title)
-                .font(GoatTokens.Typography.rowTitle)
-                .foregroundStyle(palette.foreground.color)
-
-            Text(item.summary)
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-
-            HStack(spacing: 10) {
-                Button {
-                    Task { await workspace.resolveDecision(id: item.id, action: .approve) }
-                } label: {
-                    Text("Approve")
-                        .font(GoatTokens.Typography.pill)
-                        .foregroundStyle(palette.primaryForeground.color)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                        .background(palette.primary.color)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Task { await workspace.resolveDecision(id: item.id, action: .deny) }
-                } label: {
-                    Text("Deny")
-                        .font(GoatTokens.Typography.pill)
-                        .foregroundStyle(palette.foreground.color)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                        .background(palette.groupedCard.color)
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                        )
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    workspace.openThread(id: item.threadID)
-                } label: {
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .background(palette.groupedCard.color)
-                        .clipShape(Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open thread")
-            }
-        }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
     }
 }

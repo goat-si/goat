@@ -1,63 +1,7 @@
-import Foundation
-import Observation
 import SwiftUI
 
-public enum PairingSubmissionState: Sendable, Equatable {
-    case idle
-    case submitting
-    case paired(MachineSummary)
-    case failed(String)
-}
-
-@Observable
-@MainActor
-public final class PairingViewModel {
-    public let client: any GoatCoreClientProtocol
-    public let identity: GoatAppIdentity
-
-    public var pairingLinkText: String = ""
-    public var manualCodeText: String = ""
-    public private(set) var submissionState: PairingSubmissionState = .idle
-
-    public init(
-        client: any GoatCoreClientProtocol,
-        identity: GoatAppIdentity = .current()
-    ) {
-        self.client = client
-        self.identity = identity
-    }
-
-    public func submitPairingLink() async {
-        let trimmed = pairingLinkText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            submissionState = .failed("Paste a pairing link before connecting.")
-            return
-        }
-        await submit(.pairingURI(trimmed))
-    }
-
-    public func submitManualCode() async {
-        let trimmed = manualCodeText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            submissionState = .failed("Enter a pairing code before connecting.")
-            return
-        }
-        await submit(.manualCode(trimmed))
-    }
-
-    private func submit(_ input: PairingMethodInput) async {
-        submissionState = .submitting
-        do {
-            let machine = try await client.pairMachine(input: input)
-            submissionState = .paired(machine)
-        } catch {
-            submissionState = .failed(error.localizedDescription)
-        }
-    }
-}
-
 public struct PairingSheetView: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable public var viewModel: PairingViewModel
     public let onPaired: () -> Void
@@ -68,104 +12,17 @@ public struct PairingSheetView: View {
     }
 
     public var body: some View {
-        let palette = GoatColorPalette.resolved(for: colorScheme)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
-                            GoatBotGlyphView(
-                                size: 28,
-                                inkColor: palette.icon.color,
-                                eyeColor: palette.card.color
-                            )
-                            Text("Pair a GOAT 2 host")
-                                .font(GoatTokens.Typography.headerTitle)
-                                .foregroundStyle(palette.foreground.color)
-                        }
-                        Text("Connect using a Pen 2 pairing link or manual code. Preview scheme: \(viewModel.identity.urlScheme)://")
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
+                    headerCard
+                    KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
+                        Task { await viewModel.retryCutoverMigration() }
                     }
-                    .padding(18)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Paste pairing link")
-                            .font(GoatTokens.Typography.sectionTitle)
-                            .foregroundStyle(palette.foreground.color)
-                        TextField("\(viewModel.identity.urlScheme)://pair/...", text: $viewModel.pairingLinkText)
-                            .font(GoatTokens.Typography.mono)
-                            .padding(12)
-                            .background(palette.groupedCard.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                            )
-                        Button {
-                            Task {
-                                await viewModel.submitPairingLink()
-                                if case .paired = viewModel.submissionState {
-                                    onPaired()
-                                    dismiss()
-                                }
-                            }
-                        } label: {
-                            Text("Connect via link")
-                                .font(GoatTokens.Typography.pill)
-                                .foregroundStyle(palette.primaryForeground.color)
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                                .background(palette.primary.color)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(18)
-                    .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Manual pairing code")
-                            .font(GoatTokens.Typography.sectionTitle)
-                            .foregroundStyle(palette.foreground.color)
-                        TextField("Enter code", text: $viewModel.manualCodeText)
-                            .font(GoatTokens.Typography.mono)
-                            .padding(12)
-                            .background(palette.groupedCard.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                            )
-                        Button {
-                            Task {
-                                await viewModel.submitManualCode()
-                                if case .paired = viewModel.submissionState {
-                                    onPaired()
-                                    dismiss()
-                                }
-                            }
-                        } label: {
-                            Text("Connect with code")
-                                .font(GoatTokens.Typography.pill)
-                                .foregroundStyle(palette.foreground.color)
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                                .background(palette.groupedCard.color)
-                                .clipShape(Capsule())
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(18)
-                    .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
-
-                    statusBanner(palette: palette)
+                    methodPicker
+                    activeInputCard
+                    routePreviewCard
+                    statusBanner
                 }
                 .padding(GoatTokens.Layout.screenHorizontalPadding)
             }
@@ -177,47 +34,230 @@ public struct PairingSheetView: View {
                         .foregroundStyle(palette.foreground.color)
                 }
             }
+            .task {
+                if case .idle = viewModel.cutoverState {
+                    await viewModel.runCutoverMigration(waitForUnlock: false)
+                }
+            }
+        }
+    }
+
+    private var headerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                GoatBotGlyphView(
+                    size: 28,
+                    inkColor: palette.icon.color,
+                    eyeColor: palette.card.color
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pair a GOAT 2 host")
+                        .font(GoatTokens.Typography.headerTitle)
+                        .foregroundStyle(palette.foreground.color)
+                    Text("Scheme: \(viewModel.identity.urlScheme):// · Channel: \(viewModel.identity.penChannel.rawValue)")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
+            Text("Scan a desktop QR code, paste a Pen 2 pairing URL, or enter a 6-character pairing code.")
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
+    }
+
+    private var methodPicker: some View {
+        HStack(spacing: 8) {
+            ForEach(PairingInputTab.allCases) { tab in
+                GoatFilterChip(
+                    tab.rawValue,
+                    isSelected: viewModel.selectedInputTab == tab
+                ) {
+                    viewModel.selectedInputTab = tab
+                    viewModel.resetState()
+                }
+            }
+            Spacer()
         }
     }
 
     @ViewBuilder
-    private func statusBanner(palette: GoatColorPalette) -> some View {
+    private var activeInputCard: some View {
+        switch viewModel.selectedInputTab {
+        case .qrScan:
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(palette.icon.color)
+                    Text("Scan or paste QR payload")
+                        .font(GoatTokens.Typography.sectionTitle)
+                        .foregroundStyle(palette.foreground.color)
+                }
+                Text("Point the camera at Settings -> Mobile Pairing on your computer, or paste the scanned URI below.")
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                TextField("\(viewModel.identity.urlScheme)://pair?host=192.168.1.42:47021", text: $viewModel.qrPayloadText)
+                    .font(GoatTokens.Typography.mono)
+                    .padding(12)
+                    .background(palette.groupedCard.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
+                GoatPrimaryButton(
+                    "Connect scanned QR",
+                    systemImage: "qrcode",
+                    isFullWidth: true,
+                    isDisabled: viewModel.submissionState.isBusy
+                ) {
+                    Task {
+                        await viewModel.submitQRPayload()
+                        finishIfPaired()
+                    }
+                }
+            }
+            .padding(18)
+            .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
+
+        case .pairingLink:
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Paste pairing link")
+                    .font(GoatTokens.Typography.sectionTitle)
+                    .foregroundStyle(palette.foreground.color)
+                TextField("\(viewModel.identity.urlScheme)://pair/...", text: $viewModel.pairingLinkText)
+                    .font(GoatTokens.Typography.mono)
+                    .padding(12)
+                    .background(palette.groupedCard.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
+                GoatPrimaryButton(
+                    "Connect via link",
+                    systemImage: "link",
+                    isFullWidth: true,
+                    isDisabled: viewModel.submissionState.isBusy
+                ) {
+                    Task {
+                        await viewModel.submitPairingLink()
+                        finishIfPaired()
+                    }
+                }
+            }
+            .padding(18)
+            .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
+
+        case .manualCode:
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Manual pairing code")
+                    .font(GoatTokens.Typography.sectionTitle)
+                    .foregroundStyle(palette.foreground.color)
+                TextField("Enter 6+ character code", text: $viewModel.manualCodeText)
+                    .font(GoatTokens.Typography.mono)
+                    .padding(12)
+                    .background(palette.groupedCard.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
+                GoatPrimaryButton(
+                    "Connect with code",
+                    systemImage: "key",
+                    isFullWidth: true,
+                    isDisabled: viewModel.submissionState.isBusy
+                ) {
+                    Task {
+                        await viewModel.submitManualCode()
+                        finishIfPaired()
+                    }
+                }
+            }
+            .padding(18)
+            .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
+        }
+    }
+
+    private var routePreviewCard: some View {
+        let preview = viewModel.activeRoutePreview
+        return HStack(spacing: 10) {
+            GoatRouteBadge(routeKind: preview.routeKind)
+            Text(preview.detailText)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(GoatTokens.Layout.cardPadding)
+        .goatCardStyle(palette)
+    }
+
+    @ViewBuilder
+    private var statusBanner: some View {
         switch viewModel.submissionState {
         case .idle:
             EmptyView()
+        case .validating:
+            progressBanner("Validating pairing payload...")
         case .submitting:
-            HStack(spacing: 10) {
-                ProgressView().tint(palette.primary.color)
-                Text("Pairing with host...")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-            }
-            .padding(GoatTokens.Layout.cardPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .goatCardStyle(palette)
+            progressBanner("Establishing encrypted session...")
+        case .reconnecting(let name):
+            progressBanner("Reconnecting to \(name)...")
         case .paired(let machine):
             HStack(spacing: 8) {
                 Circle()
                     .fill(palette.statusOnline.color)
                     .frame(width: 8, height: 8)
-                Text("Paired with \(machine.name)")
+                Text("Paired with \(machine.name) via \(machine.routeKind.rawValue)")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foreground.color)
             }
             .padding(GoatTokens.Layout.cardPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .goatCardStyle(palette)
+        case .offline(let reason):
+            errorBanner(symbol: "wifi.slash", tint: palette.warning.color, text: reason)
+        case .authExpired(let reason):
+            errorBanner(symbol: "key.slash", tint: palette.danger.color, text: reason)
         case .failed(let reason):
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.circle")
-                    .foregroundStyle(palette.danger.color)
-                Text(reason)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.danger.color)
-            }
-            .padding(GoatTokens.Layout.cardPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .goatCardStyle(palette)
+            errorBanner(symbol: "exclamationmark.circle", tint: palette.danger.color, text: reason)
+        }
+    }
+
+    private func progressBanner(_ label: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView().tint(palette.primary.color)
+            Text(label)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+        }
+        .padding(GoatTokens.Layout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .goatCardStyle(palette)
+    }
+
+    private func errorBanner(symbol: String, tint: Color, text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+            Text(text)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(tint)
+        }
+        .padding(GoatTokens.Layout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .goatCardStyle(palette)
+    }
+
+    private func finishIfPaired() {
+        if case .paired = viewModel.submissionState {
+            onPaired()
+            dismiss()
         }
     }
 }

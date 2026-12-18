@@ -1,0 +1,144 @@
+import Foundation
+import Observation
+
+@Observable
+@MainActor
+public final class PairingViewModel {
+    public let client: any GoatCoreClientProtocol
+    public let identity: GoatAppIdentity
+    public let migrator: LegacyExpoSecureStoreMigrator?
+
+    public var selectedInputTab: PairingInputTab = .qrScan
+    public var qrPayloadText: String = ""
+    public var pairingLinkText: String = ""
+    public var manualCodeText: String = ""
+    public private(set) var submissionState: PairingSubmissionState = .idle
+    public private(set) var cutoverState: KeychainCutoverMigrationState = .idle
+
+    public init(
+        client: any GoatCoreClientProtocol,
+        identity: GoatAppIdentity = .current(),
+        migrator: LegacyExpoSecureStoreMigrator? = nil
+    ) {
+        self.client = client
+        self.identity = identity
+        self.migrator = migrator
+    }
+
+    public var activeRoutePreview: PairingRoutePreview {
+        switch selectedInputTab {
+        case .qrScan:
+            return PairingRoutePreview.infer(from: qrPayloadText)
+        case .pairingLink:
+            return PairingRoutePreview.infer(from: pairingLinkText)
+        case .manualCode:
+            return PairingRoutePreview(
+                routeKind: .penRelay,
+                detailText: "Manual code exchanges pairing ticket via Pen 2 relay"
+            )
+        }
+    }
+
+    public func submitQRPayload() async {
+        let trimmed = qrPayloadText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            submissionState = .failed("Scan or paste a GOAT QR payload before connecting.")
+            return
+        }
+        await submit(.qrPayload(trimmed))
+    }
+
+    public func submitPairingLink() async {
+        let trimmed = pairingLinkText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            submissionState = .failed("Paste a pairing link before connecting.")
+            return
+        }
+        await submit(.pairingURI(trimmed))
+    }
+
+    public func submitManualCode() async {
+        let trimmed = manualCodeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            submissionState = .failed("Enter a pairing code before connecting.")
+            return
+        }
+        await submit(.manualCode(trimmed))
+    }
+
+    public func reconnect(machine: MachineSummary) async -> MachineSummary? {
+        submissionState = .reconnecting(machineName: machine.name)
+        do {
+            let reconnected = try await client.reconnectMachine(id: machine.id)
+            submissionState = .paired(reconnected)
+            return reconnected
+        } catch let error as GoatCoreError {
+            apply(coreError: error)
+            return nil
+        } catch {
+            submissionState = .failed(error.localizedDescription)
+            return nil
+        }
+    }
+
+    public func runCutoverMigration(waitForUnlock: Bool = false) async {
+        guard let migrator else { return }
+        if !waitForUnlock && !migrator.isProtectedDataAvailableNow {
+            cutoverState = .waitingForDeviceUnlock
+            return
+        }
+        cutoverState = .migrating
+        cutoverState = await migrator.runMigration(waitForUnlock: waitForUnlock)
+    }
+
+    public func retryCutoverMigration() async {
+        await runCutoverMigration(waitForUnlock: true)
+    }
+
+    public func resetState() {
+        submissionState = .idle
+    }
+
+    private func submit(_ input: PairingMethodInput) async {
+        submissionState = .validating
+        if let validationError = validate(input) {
+            submissionState = .failed(validationError)
+            return
+        }
+        submissionState = .submitting
+        do {
+            let machine = try await client.pairMachine(input: input)
+            submissionState = .paired(machine)
+        } catch let error as GoatCoreError {
+            apply(coreError: error)
+        } catch {
+            submissionState = .failed(error.localizedDescription)
+        }
+    }
+
+    private func validate(_ input: PairingMethodInput) -> String? {
+        switch input {
+        case .qrPayload(let raw):
+            return raw.contains("://") ? nil : "QR payload must contain a valid pairing URL."
+        case .pairingURI(let uri):
+            return uri.contains("://")
+                ? nil
+                : "Enter a valid pairing link (e.g. \(identity.urlScheme)://pair/...)."
+        case .manualCode(let code):
+            return code.count >= 6 ? nil : "Pairing code must be at least 6 characters."
+        }
+    }
+
+    private func apply(coreError: GoatCoreError) {
+        switch coreError {
+        case .environmentOffline(let env):
+            submissionState = .offline("Host \(env) is unreachable. Verify it is awake and on network.")
+        case .authExpired(let env):
+            submissionState = .authExpired("Pairing credentials for \(env) expired. Scan a fresh QR or link.")
+        case .invalidPairingInput(let reason):
+            submissionState = .failed(reason)
+        case .coreBindingNotAttached, .rpcFailure:
+            submissionState = .failed(coreError.localizedDescription)
+        }
+    }
+}

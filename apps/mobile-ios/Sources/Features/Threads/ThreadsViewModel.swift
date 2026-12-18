@@ -1,0 +1,165 @@
+import Foundation
+import Observation
+
+/// Presentation ViewModel for the Threads tab supporting FTS-ready search, project-grouped vs flat mode,
+/// machine/status/`OwnedAgentsOnly` filters, pin/archive/unarchive reverse states, and keyset pagination.
+@Observable
+@MainActor
+public final class ThreadsViewModel {
+    public var searchQuery: String = ""
+    public var filterScope: ThreadsFilterScope = .all
+    public var layoutMode: ThreadsLayoutMode = .grouped
+    public var selectedMachineID: String?
+    public var ownedAgentsOnly: Bool = false
+
+    public private(set) var pagedItems: [ThreadSummary] = []
+    public private(set) var nextCursor: String?
+    public private(set) var hasMore: Bool = false
+    public private(set) var isLoadingMore: Bool = false
+    public private(set) var hasSyncedRemoteSearch: Bool = false
+    public private(set) var actionErrorMessage: String?
+
+    public init() {}
+
+    public var activeSearchQuery: ThreadSearchQuery {
+        let runState: ThreadRunState? = (filterScope == .active) ? .running : nil
+        return ThreadSearchQuery(
+            query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
+            machineID: selectedMachineID,
+            runState: runState,
+            ownedAgentsOnly: ownedAgentsOnly,
+            includeArchived: filterScope == .archived,
+            cursor: nil,
+            limit: 20
+        )
+    }
+
+    public func resolvedThreads(from snapshotThreads: [ThreadSummary]) -> [ThreadSummary] {
+        let base = hasSyncedRemoteSearch ? pagedItems : snapshotThreads
+        return filteredThreads(from: base)
+    }
+
+    public func filteredThreads(from threads: [ThreadSummary]) -> [ThreadSummary] {
+        let scoped = threads.filter { thread in
+            if ownedAgentsOnly && !thread.isOwnedAgent {
+                return false
+            }
+            if let selectedMachineID, !selectedMachineID.isEmpty, thread.machineID != selectedMachineID {
+                return false
+            }
+            switch filterScope {
+            case .all:
+                return !thread.isArchived
+            case .active:
+                return !thread.isArchived && (thread.runState == .running || thread.runState == .needsApproval)
+            case .pinned:
+                return !thread.isArchived && thread.isPinned
+            case .archived:
+                return thread.isArchived
+            }
+        }
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return scoped }
+        return scoped.filter {
+            $0.title.localizedCaseInsensitiveContains(trimmed)
+                || $0.projectName.localizedCaseInsensitiveContains(trimmed)
+                || $0.previewText.localizedCaseInsensitiveContains(trimmed)
+                || $0.machineName.localizedCaseInsensitiveContains(trimmed)
+        }
+    }
+
+    public func groupedByProject(from threads: [ThreadSummary]) -> [(project: String, items: [ThreadSummary])] {
+        let filtered = filteredThreads(from: threads)
+        var order: [String] = []
+        var map: [String: [ThreadSummary]] = [:]
+        for item in filtered {
+            if map[item.projectName] == nil {
+                order.append(item.projectName)
+            }
+            map[item.projectName, default: []].append(item)
+        }
+        return order.map { ($0, map[$0] ?? []) }
+    }
+
+    public func executeSearch(using client: any GoatCoreClientProtocol) async {
+        actionErrorMessage = nil
+        do {
+            let page = try await client.searchThreads(query: activeSearchQuery)
+            pagedItems = page.items
+            nextCursor = page.nextCursor
+            hasMore = page.hasMore
+            hasSyncedRemoteSearch = true
+        } catch {
+            actionErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func loadMore(using client: any GoatCoreClientProtocol) async {
+        guard !isLoadingMore, let cursor = nextCursor else { return }
+        isLoadingMore = true
+        actionErrorMessage = nil
+        defer { isLoadingMore = false }
+
+        let nextQuery = ThreadSearchQuery(
+            query: activeSearchQuery.query,
+            machineID: activeSearchQuery.machineID,
+            runState: activeSearchQuery.runState,
+            ownedAgentsOnly: activeSearchQuery.ownedAgentsOnly,
+            includeArchived: activeSearchQuery.includeArchived,
+            cursor: cursor,
+            limit: activeSearchQuery.limit
+        )
+        do {
+            let page = try await client.searchThreads(query: nextQuery)
+            var seen = Set(pagedItems.map(\.id))
+            var merged = pagedItems
+            for item in page.items where !seen.contains(item.id) {
+                seen.insert(item.id)
+                merged.append(item)
+            }
+            pagedItems = merged
+            nextCursor = page.nextCursor
+            hasMore = page.hasMore
+            hasSyncedRemoteSearch = true
+        } catch {
+            actionErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func togglePin(thread: ThreadSummary, using client: any GoatCoreClientProtocol) async -> ThreadSummary? {
+        actionErrorMessage = nil
+        do {
+            let updated = try await client.setThreadPinned(threadID: thread.id, isPinned: !thread.isPinned)
+            replacePagedItem(updated)
+            return updated
+        } catch {
+            actionErrorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func toggleArchive(thread: ThreadSummary, using client: any GoatCoreClientProtocol) async -> ThreadSummary? {
+        actionErrorMessage = nil
+        do {
+            let updated = try await client.setThreadArchived(threadID: thread.id, isArchived: !thread.isArchived)
+            replacePagedItem(updated)
+            return updated
+        } catch {
+            actionErrorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func clearAllFilters() {
+        searchQuery = ""
+        filterScope = .all
+        selectedMachineID = nil
+        ownedAgentsOnly = false
+    }
+
+    private func replacePagedItem(_ updated: ThreadSummary) {
+        if let idx = pagedItems.firstIndex(where: { $0.id == updated.id }) {
+            pagedItems[idx] = updated
+        }
+    }
+}

@@ -1,235 +1,372 @@
 import Foundation
 
-#if DEBUG
-/// Strictly `#if DEBUG` fixture client for SwiftUI `#Preview` canvases. Never compiled into Release builds.
+/// Deterministic in-memory `GoatCoreClientProtocol` strictly for unit tests and explicit Preview/Demo mode.
+///
+/// Production app launch (`GoatMobileiOSApp` / `GoatAppRootView`) ALWAYS defaults to `UnconfiguredGoatCoreClient`
+/// until `M3-INT` attaches live UniFFI + `GoatMobileKit` handles.
 public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
-    private let lock = NSLock()
-    private var snapshot: WorkspaceSnapshot
-    private var messagesByThreadID: [String: [ThreadMessageItem]]
-    public var forcedError: GoatCoreError?
+    let lock = NSLock()
+    var snapshot: WorkspaceSnapshot
+    var page2Threads: [ThreadSummary]
+    var messagesByThreadID: [String: [ThreadMessageItem]]
+    var composerConfigByThreadID: [String: ComposerConfiguration]
+    var outboxEntriesByID: [String: OutboxMessageEntry]
+    var streamingActiveByThreadID: [String: Bool]
+    var notificationPrivacy: NotificationPrivacyMode = .safeGeneric
+    var appearancePreference: AppearancePreference = .system
+    var storageBreakdown: StorageCacheBreakdown
 
-    public init(snapshot: WorkspaceSnapshot = PreviewGoatCoreClient.sampleSnapshot) {
+    public var forcedError: GoatCoreError?
+    public var simulateOfflineForThreadIDs: Set<String> = []
+
+    public init(
+        snapshot: WorkspaceSnapshot = PreviewGoatCoreFixtures.sampleSnapshot,
+        page2Threads: [ThreadSummary] = PreviewGoatCoreFixtures.samplePage2Threads,
+        messagesByThreadID: [String: [ThreadMessageItem]] = PreviewGoatCoreFixtures.sampleMessagesByThreadID
+    ) {
         self.snapshot = snapshot
-        self.messagesByThreadID = [
-            "thr-ios-scaffold": [
-                ThreadMessageItem(
-                    id: "msg-1",
-                    role: .user,
-                    authorLabel: "You",
-                    body: "Verify 0xdead10cc quiesce and ProMotion 120Hz feed anchor.",
-                    timestampLabel: "12:41",
-                    isStreaming: false
-                ),
-                ThreadMessageItem(
-                    id: "msg-2",
-                    role: .assistant,
-                    authorLabel: "Build Bot",
-                    body: "SQLite WAL quiesce verified across 50 background/foreground cycles with zero open handles.",
-                    timestampLabel: "12:42",
-                    isStreaming: false
-                ),
-            ],
-        ]
+        self.page2Threads = page2Threads
+        self.messagesByThreadID = messagesByThreadID
+        self.composerConfigByThreadID = [:]
+        self.outboxEntriesByID = [:]
+        self.streamingActiveByThreadID = ["thr-ios-scaffold": true]
+        self.storageBreakdown = StorageCacheBreakdown(
+            volatileRenderCacheBytes: 1_842_000,
+            volatileMediaThumbnailBytes: 4_210_000,
+            volatileOfflineThreadsBytes: 918_400,
+            durableMetadataCount: snapshot.machines.count + 4,
+            pairedMachineCredentialsCount: snapshot.machines.count,
+            lastClearedLabel: nil
+        )
     }
 
     public static var sampleSnapshot: WorkspaceSnapshot {
-        let primaryMachine = MachineSummary(
-            id: "mac-studio",
-            name: "mac-studio",
-            transportLabel: "Direct LAN",
-            status: .online,
-            activeThreadCount: 3
-        )
-        let secondaryMachine = MachineSummary(
-            id: "cc-linux-01",
-            name: "cc-linux-01",
-            transportLabel: "Pen Relay",
-            status: .online,
-            activeThreadCount: 1
-        )
-        return WorkspaceSnapshot(
-            accountInitials: "J",
-            activeMachine: primaryMachine,
-            machines: [primaryMachine, secondaryMachine],
-            bots: [
-                BotRosterItem(
-                    id: "bot-main",
-                    name: "GOAT",
-                    roleSummary: "Coordinating native iOS M2-B scaffold",
-                    machineName: "mac-studio",
-                    activityState: .working,
-                    needsYou: true,
-                    unreadCount: 1,
-                    activeThreadID: "thr-ios-scaffold"
-                ),
-                BotRosterItem(
-                    id: "bot-review",
-                    name: "Reviewer",
-                    roleSummary: "Ready for M2-B audit",
-                    machineName: "cc-linux-01",
-                    activityState: .idle,
-                    needsYou: false,
-                    unreadCount: 0,
-                    activeThreadID: nil
-                ),
-            ],
-            threads: [
-                ThreadSummary(
-                    id: "thr-ios-scaffold",
-                    title: "M2-B SwiftUI Preview App Scaffold",
-                    projectName: "goat",
-                    machineName: "mac-studio",
-                    previewText: "SQLite WAL quiesce verified across 50 cycles.",
-                    updatedRelativeLabel: "2m",
-                    runState: .running,
-                    unreadCount: 1,
-                    isPinned: true
-                ),
-                ThreadSummary(
-                    id: "thr-keychain",
-                    title: "Keychain Cutover Contract",
-                    projectName: "goat",
-                    machineName: "mac-studio",
-                    previewText: "Protected data gate ready for iOS 18.",
-                    updatedRelativeLabel: "18m",
-                    runState: .needsApproval,
-                    unreadCount: 0,
-                    isPinned: false
-                ),
-            ],
-            inboxItems: [
-                InboxDecisionItem(
-                    id: "dec-1",
-                    threadID: "thr-keychain",
-                    kind: .approval,
-                    title: "Approve production signing verification",
-                    summary: "Confirm U9ATA49N28 Keychain access group configuration.",
-                    sourceLabel: "mac-studio",
-                    ageLabel: "4m",
-                    requiresBiometricApproval: true
-                ),
-            ],
-            librarySections: [
-                LibrarySectionSummary(id: "notes", title: "Notes", subtitle: "Workspace markdown notes", sfSymbol: "doc.text", itemCount: 12),
-                LibrarySectionSummary(id: "artifacts", title: "Artifacts", subtitle: "Generated specs and visuals", sfSymbol: "square.stack.3d.up", itemCount: 8),
-                LibrarySectionSummary(id: "pull-requests", title: "Pull Requests", subtitle: "Open reviews and CI checks", sfSymbol: "arrow.triangle.pull", itemCount: 4),
-                LibrarySectionSummary(id: "media-studio", title: "Media Studio", subtitle: "Generated assets and previews", sfSymbol: "photo.on.rectangle.angled", itemCount: 6),
-                LibrarySectionSummary(id: "usage", title: "Usage", subtitle: "Token and quota telemetry", sfSymbol: "chart.bar", itemCount: 2),
-                LibrarySectionSummary(id: "archive", title: "Archive", subtitle: "Completed threads", sfSymbol: "archivebox", itemCount: 19),
-            ]
-        )
+        PreviewGoatCoreFixtures.sampleSnapshot
     }
 
+    // MARK: - Workspace & Connections
+
     public func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {
-        if let err = lock.withLock({ forcedError }) { throw err }
+        try checkForcedError()
         return lock.withLock { snapshot }
     }
 
     public func selectMachine(id: String) async throws -> WorkspaceSnapshot {
-        if let err = lock.withLock({ forcedError }) { throw err }
+        try checkForcedError()
         return try lock.withLock {
             guard let target = snapshot.machines.first(where: { $0.id == id }) else {
                 throw GoatCoreError.environmentOffline(environmentID: id)
             }
-            snapshot = WorkspaceSnapshot(
-                accountInitials: snapshot.accountInitials,
-                activeMachine: target,
-                machines: snapshot.machines,
-                bots: snapshot.bots,
-                threads: snapshot.threads,
-                inboxItems: snapshot.inboxItems,
-                librarySections: snapshot.librarySections
-            )
+            if target.status == .authExpired {
+                throw GoatCoreError.authExpired(environmentID: target.name)
+            }
+            snapshot = copySnapshot(activeMachine: target)
             return snapshot
         }
     }
 
-    public func loadThreadDetail(threadID: String) async throws -> ThreadDetailSnapshot {
-        if let err = lock.withLock({ forcedError }) { throw err }
+    public func reconnectMachine(id: String) async throws -> MachineSummary {
+        try checkForcedError()
         return try lock.withLock {
-            guard let summary = snapshot.threads.first(where: { $0.id == threadID }) else {
-                throw GoatCoreError.rpcFailure(message: "Thread \(threadID) not found")
+            guard let index = snapshot.machines.firstIndex(where: { $0.id == id }) else {
+                throw GoatCoreError.environmentOffline(environmentID: id)
             }
-            return ThreadDetailSnapshot(
-                summary: summary,
-                messages: messagesByThreadID[threadID] ?? [],
-                activeModelLabel: "Default"
+            let current = snapshot.machines[index]
+            let updated = MachineSummary(
+                id: current.id,
+                name: current.name,
+                transportLabel: current.transportLabel,
+                status: .online,
+                activeThreadCount: current.activeThreadCount,
+                routeKind: current.routeKind,
+                hostAddress: current.hostAddress,
+                latencyMillis: current.routeKind == .directLAN ? 5 : 22
             )
+            var machines = snapshot.machines
+            machines[index] = updated
+            let active = snapshot.activeMachine?.id == updated.id ? updated : snapshot.activeMachine
+            snapshot = copySnapshot(activeMachine: active, machines: machines)
+            return updated
         }
     }
 
-    public func sendMessage(threadID: String, text: String) async throws -> ThreadMessageItem {
-        if let err = lock.withLock({ forcedError }) { throw err }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Message cannot be empty")
-        }
-        let message = ThreadMessageItem(
-            id: "msg-\(UUID().uuidString.prefix(8))",
-            role: .user,
-            authorLabel: "You",
-            body: trimmed,
-            timestampLabel: "Now",
-            isStreaming: false
-        )
-        lock.withLock {
-            messagesByThreadID[threadID, default: []].append(message)
-        }
-        return message
-    }
-
-    public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
-        if let err = lock.withLock({ forcedError }) { throw err }
-        lock.withLock {
-            let remaining = snapshot.inboxItems.filter { $0.id != decisionID }
-            snapshot = WorkspaceSnapshot(
-                accountInitials: snapshot.accountInitials,
-                activeMachine: snapshot.activeMachine,
-                machines: snapshot.machines,
-                bots: snapshot.bots,
-                threads: snapshot.threads,
-                inboxItems: remaining,
-                librarySections: snapshot.librarySections
-            )
+    public func removeMachine(id: String) async throws -> WorkspaceSnapshot {
+        try checkForcedError()
+        return lock.withLock {
+            let remaining = snapshot.machines.filter { $0.id != id }
+            let active = snapshot.activeMachine?.id == id ? remaining.first : snapshot.activeMachine
+            snapshot = copySnapshot(activeMachine: active, machines: remaining)
+            return snapshot
         }
     }
 
     public func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
-        if let err = lock.withLock({ forcedError }) { throw err }
-        let label: String
-        switch input {
-        case .pairingURI(let uri):
-            let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.contains("://") else {
-                throw GoatCoreError.invalidPairingInput(reason: "Enter a valid pairing link (e.g. goat2-native://pair/...).")
-            }
-            label = "Paired via Link"
-        case .manualCode(let code):
-            let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.count >= 6 else {
-                throw GoatCoreError.invalidPairingInput(reason: "Pairing code must be at least 6 characters.")
-            }
-            label = "Paired via Code"
-        }
+        try checkForcedError()
+        let parsed = try parsePairing(input)
         let machine = MachineSummary(
-            id: "paired-\(UUID().uuidString.prefix(6))",
-            name: label,
-            transportLabel: "Pen Relay",
+            id: "paired-\(parsed.slug)",
+            name: parsed.name,
+            transportLabel: parsed.route.rawValue,
             status: .online,
-            activeThreadCount: 0
+            activeThreadCount: 0,
+            routeKind: parsed.route,
+            hostAddress: parsed.hostAddress,
+            latencyMillis: parsed.route == .directLAN ? 6 : 38
         )
         lock.withLock {
-            snapshot = WorkspaceSnapshot(
-                accountInitials: snapshot.accountInitials,
-                activeMachine: machine,
-                machines: [machine] + snapshot.machines,
-                bots: snapshot.bots,
-                threads: snapshot.threads,
-                inboxItems: snapshot.inboxItems,
-                librarySections: snapshot.librarySections
+            let machines = [machine] + snapshot.machines.filter { $0.id != machine.id }
+            snapshot = copySnapshot(activeMachine: machine, machines: machines)
+            storageBreakdown = StorageCacheBreakdown(
+                volatileRenderCacheBytes: storageBreakdown.volatileRenderCacheBytes,
+                volatileMediaThumbnailBytes: storageBreakdown.volatileMediaThumbnailBytes,
+                volatileOfflineThreadsBytes: storageBreakdown.volatileOfflineThreadsBytes,
+                durableMetadataCount: storageBreakdown.durableMetadataCount + 1,
+                pairedMachineCredentialsCount: machines.count,
+                lastClearedLabel: storageBreakdown.lastClearedLabel
             )
         }
         return machine
     }
+
+    // MARK: - Bots
+
+    public func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary {
+        try checkForcedError()
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Enter a prompt before launching.")
+        }
+        return try lock.withLock {
+            guard let bot = snapshot.bots.first(where: { $0.id == botID }) else {
+                throw GoatCoreError.rpcFailure(message: "Bot \(botID) not found.")
+            }
+            let threadID = "thr-\(bot.id)-\(snapshot.threads.count + 1)"
+            let title = String(trimmed.prefix(48))
+            let thread = ThreadSummary(
+                id: threadID,
+                title: title,
+                projectName: "goat",
+                machineName: bot.machineName,
+                previewText: trimmed,
+                updatedRelativeLabel: "Now",
+                runState: .running,
+                unreadCount: 0,
+                isPinned: false,
+                isArchived: false,
+                isOwnedAgent: bot.isOwnedAgent,
+                machineID: bot.machineName
+            )
+            snapshot = copySnapshot(threads: [thread] + snapshot.threads)
+            messagesByThreadID[threadID] = [
+                ThreadMessageItem(
+                    id: "msg-launch-\(threadID)",
+                    role: .user,
+                    authorLabel: "You",
+                    body: trimmed,
+                    timestampLabel: "Now",
+                    isStreaming: false
+                ),
+            ]
+            if let modelID, let model = PreviewGoatCoreFixtures.sampleModels.first(where: { $0.id == modelID }) {
+                composerConfigByThreadID[threadID] = ComposerConfiguration(
+                    modelID: model.id,
+                    modelLabel: model.displayName,
+                    effort: .high,
+                    mode: .auto
+                )
+            }
+            streamingActiveByThreadID[threadID] = true
+            return thread
+        }
+    }
+
+    // MARK: - Threads
+
+    public func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult {
+        try checkForcedError()
+        return lock.withLock {
+            let combined = snapshot.threads + (query.cursor == "cursor-page-2" ? page2Threads : [])
+            let allAvailable = snapshot.threads + page2Threads
+            let source = query.cursor == nil ? snapshot.threads : combined
+            let filtered = filterThreads(source, by: query)
+            let totalFiltered = filterThreads(allAvailable, by: query).count
+            let hasMore = (query.cursor == nil) && !filterThreads(page2Threads, by: query).isEmpty
+            return ThreadPageResult(
+                items: filtered,
+                nextCursor: hasMore ? "cursor-page-2" : nil,
+                hasMore: hasMore,
+                totalCount: totalFiltered
+            )
+        }
+    }
+
+    public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {
+        try checkForcedError()
+        return try updateThread(id: threadID) { old in
+            ThreadSummary(
+                id: old.id,
+                title: old.title,
+                projectName: old.projectName,
+                machineName: old.machineName,
+                previewText: old.previewText,
+                updatedRelativeLabel: old.updatedRelativeLabel,
+                runState: old.runState,
+                unreadCount: old.unreadCount,
+                isPinned: isPinned,
+                isArchived: old.isArchived,
+                isOwnedAgent: old.isOwnedAgent,
+                machineID: old.machineID
+            )
+        }
+    }
+
+    public func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary {
+        try checkForcedError()
+        return try updateThread(id: threadID) { old in
+            ThreadSummary(
+                id: old.id,
+                title: old.title,
+                projectName: old.projectName,
+                machineName: old.machineName,
+                previewText: old.previewText,
+                updatedRelativeLabel: old.updatedRelativeLabel,
+                runState: old.runState,
+                unreadCount: old.unreadCount,
+                isPinned: isArchived ? false : old.isPinned,
+                isArchived: isArchived,
+                isOwnedAgent: old.isOwnedAgent,
+                machineID: old.machineID
+            )
+        }
+    }
+
+    // MARK: - Priority Inbox
+
+    public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
+        try checkForcedError()
+        lock.withLock {
+            let remaining = snapshot.inboxItems.filter { $0.id != decisionID }
+            snapshot = copySnapshot(inboxItems: remaining)
+            markInlineApprovalResolved(decisionID: decisionID, label: action == .approve ? "Approved" : "Denied")
+        }
+    }
+
+    public func answerDecision(decisionID: String, answer: String) async throws {
+        try checkForcedError()
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
+        }
+        lock.withLock {
+            let remaining = snapshot.inboxItems.filter { $0.id != decisionID }
+            snapshot = copySnapshot(inboxItems: remaining)
+            markInlineAskAnswered(decisionID: decisionID, answer: trimmed)
+        }
+    }
+
+    public func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
+        try checkForcedError()
+        lock.withLock {
+            let updated = snapshot.inboxItems.map { item -> InboxDecisionItem in
+                guard item.id == itemID else { return item }
+                return InboxDecisionItem(
+                    id: item.id,
+                    threadID: item.threadID,
+                    kind: item.kind,
+                    title: item.title,
+                    summary: item.summary,
+                    sourceLabel: item.sourceLabel,
+                    ageLabel: item.ageLabel,
+                    requiresBiometricApproval: item.requiresBiometricApproval,
+                    bucket: .snoozed,
+                    isUnread: item.isUnread,
+                    snoozeUntilLabel: "Snoozed (\(durationLabel))",
+                    questionPrompt: item.questionPrompt,
+                    quickAnswerOptions: item.quickAnswerOptions
+                )
+            }
+            snapshot = copySnapshot(inboxItems: updated)
+        }
+    }
+
+    public func unsnoozeInboxItem(itemID: String) async throws {
+        try checkForcedError()
+        lock.withLock {
+            let updated = snapshot.inboxItems.map { item -> InboxDecisionItem in
+                guard item.id == itemID else { return item }
+                let restoredBucket: InboxPriorityBucket = switch item.kind {
+                case .approval, .question, .pullRequestReview, .runFailure: .needsYou
+                case .runningUpdate: .running
+                case .completedResult: .unreadDone
+                }
+                return InboxDecisionItem(
+                    id: item.id,
+                    threadID: item.threadID,
+                    kind: item.kind,
+                    title: item.title,
+                    summary: item.summary,
+                    sourceLabel: item.sourceLabel,
+                    ageLabel: item.ageLabel,
+                    requiresBiometricApproval: item.requiresBiometricApproval,
+                    bucket: restoredBucket,
+                    isUnread: true,
+                    snoozeUntilLabel: nil,
+                    questionPrompt: item.questionPrompt,
+                    quickAnswerOptions: item.quickAnswerOptions
+                )
+            }
+            snapshot = copySnapshot(inboxItems: updated)
+        }
+    }
+
+    public func markInboxItemRead(itemID: String) async throws {
+        try checkForcedError()
+        lock.withLock {
+            let updated = snapshot.inboxItems.compactMap { item -> InboxDecisionItem? in
+                guard item.id == itemID else { return item }
+                if item.bucket == .unreadDone { return nil }
+                return InboxDecisionItem(
+                    id: item.id,
+                    threadID: item.threadID,
+                    kind: item.kind,
+                    title: item.title,
+                    summary: item.summary,
+                    sourceLabel: item.sourceLabel,
+                    ageLabel: item.ageLabel,
+                    requiresBiometricApproval: item.requiresBiometricApproval,
+                    bucket: item.bucket,
+                    isUnread: false,
+                    snoozeUntilLabel: item.snoozeUntilLabel,
+                    questionPrompt: item.questionPrompt,
+                    quickAnswerOptions: item.quickAnswerOptions
+                )
+            }
+            snapshot = copySnapshot(inboxItems: updated)
+        }
+    }
+
+    public func markAllInboxRead() async throws {
+        try checkForcedError()
+        lock.withLock {
+            let updated = snapshot.inboxItems.compactMap { item -> InboxDecisionItem? in
+                if item.bucket == .unreadDone { return nil }
+                return InboxDecisionItem(
+                    id: item.id,
+                    threadID: item.threadID,
+                    kind: item.kind,
+                    title: item.title,
+                    summary: item.summary,
+                    sourceLabel: item.sourceLabel,
+                    ageLabel: item.ageLabel,
+                    requiresBiometricApproval: item.requiresBiometricApproval,
+                    bucket: item.bucket,
+                    isUnread: false,
+                    snoozeUntilLabel: item.snoozeUntilLabel,
+                    questionPrompt: item.questionPrompt,
+                    quickAnswerOptions: item.quickAnswerOptions
+                )
+            }
+            snapshot = copySnapshot(inboxItems: updated)
+        }
+    }
 }
-#endif

@@ -3,7 +3,7 @@ import SwiftUI
 /// Shared `52pt` top header across Bots, Threads, Inbox, and Library tabs so tab switches never shift chrome.
 /// Mirrors `apps/mobile/src/features/workspace/WorkspaceTabHeader.tsx:21-91`.
 public struct WorkspaceTabHeader<CenterContent: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.goatPalette) private var palette
 
     public let accountInitials: String
     public let trailingSymbol: String
@@ -29,7 +29,6 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     }
 
     public var body: some View {
-        let palette = GoatColorPalette.resolved(for: colorScheme)
         HStack(spacing: 8) {
             Button(action: onAccountTap) {
                 Text(accountInitials)
@@ -75,9 +74,9 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     }
 }
 
-/// Neutral chrome pill displaying the active machine and semantic connectivity indicator.
+/// Neutral chrome pill displaying the active machine, route badge icon, and semantic connectivity dot.
 public struct WorkspaceMachinePill: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.goatPalette) private var palette
 
     public let machine: MachineSummary?
     public let onTap: () -> Void
@@ -88,16 +87,20 @@ public struct WorkspaceMachinePill: View {
     }
 
     public var body: some View {
-        let palette = GoatColorPalette.resolved(for: colorScheme)
         Button(action: onTap) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(statusColor(palette: palette))
+                    .fill(statusColor)
                     .frame(width: 8, height: 8)
                 Text(machine?.name ?? "Pair a machine")
                     .font(GoatTokens.Typography.pill)
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
+                if let routeKind = machine?.routeKind {
+                    Image(systemName: routeKind.sfSymbol)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.iconMuted.color)
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.iconMuted.color)
@@ -113,17 +116,17 @@ public struct WorkspaceMachinePill: View {
         }
         .buttonStyle(.plain)
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-        .accessibilityLabel(machine.map { "Active machine \($0.name)" } ?? "Pair a machine")
+        .accessibilityLabel(machine.map { "Active machine \($0.name), \($0.routeKind.rawValue)" } ?? "Pair a machine")
     }
 
-    private func statusColor(palette: GoatColorPalette) -> Color {
+    private var statusColor: Color {
         guard let machine else { return palette.iconMuted.color }
         switch machine.status {
         case .online:
             return palette.statusOnline.color
         case .connecting, .degraded:
             return palette.attention.color
-        case .offline:
+        case .offline, .authExpired:
             return palette.danger.color
         }
     }
