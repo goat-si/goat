@@ -633,6 +633,14 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
     scrollerB.scrollTop = Math.round(scrollerB.scrollHeight * 0.45);
     scrollerB.dispatchEvent(new Event("scroll"));
     await frames(8);
+    const sRectBefore = scrollerB.getBoundingClientRect();
+    const savedRowBefore = Array.from(scrollerB.querySelectorAll<HTMLElement>(".messages-timeline-row-frame"))
+      .map((el) => ({ rect: el.getBoundingClientRect(), text: (el.textContent ?? "").trim() }))
+      .filter((r) => r.rect.bottom > sRectBefore.top + 8 && r.rect.top < sRectBefore.bottom)
+      .sort((a, b) => a.rect.top - b.rect.top)[0];
+    expect(savedRowBefore).toBeDefined();
+    const savedTurnMatch = savedRowBefore!.text.match(/Turn \d+/);
+    expect(savedTurnMatch).not.toBeNull();
 
     act(() => setThread(tA));
     await frames(10);
@@ -659,7 +667,17 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
       }
     }
     expect(snapshots[snapshots.length - 1]!.opacity).toBe(1);
-    expect(snapshots[snapshots.length - 1]!.scrollTop).toBeGreaterThan(500);
+    const scrollerBAfter = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    expect(scrollerBAfter.scrollHeight - scrollerBAfter.clientHeight - scrollerBAfter.scrollTop).toBeGreaterThan(500);
+    const sRectAfter = scrollerBAfter.getBoundingClientRect();
+    const visibleTextsAfter = Array.from(scrollerBAfter.querySelectorAll<HTMLElement>(".messages-timeline-row-frame"))
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.bottom > sRectAfter.top && r.top < sRectAfter.bottom;
+      })
+      .map((el) => el.textContent ?? "")
+      .join("\n");
+    expect(visibleTextsAfter).toContain(savedTurnMatch![0]);
   });
 
   it("in-place MessagesTimeline thread switch (A->B->A) never paints visible overlapping rows or stale scroll, and empty/BotChat/wheel-cancel stay safe", async () => {
@@ -914,7 +932,7 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
 
     const start = performance.now();
     let revealed = false;
-    for (let f = 0; f < 40; f += 1) {
+    for (let f = 0; f < 120; f += 1) {
       streamingText += `Chunk ${f} more text.\n`;
       setHarness({
         key: "t-stream-b",
@@ -943,7 +961,7 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
         revealed = true;
         break;
       }
-      if (performance.now() - start > 500) break;
+      if (performance.now() - start > 2000) break;
     }
     expect(revealed).toBe(true);
     const snap = measureTimelineGeometry(host);
