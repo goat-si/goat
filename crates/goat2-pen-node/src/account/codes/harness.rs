@@ -345,20 +345,16 @@ pub(crate) fn go_bin() -> PathBuf {
     .clone()
 }
 
-/// A Go child process with a scratch `HOME`, killed and reaped on drop unless it ended.
+/// A Go child process with a scratch `HOME`, killed and reaped on drop unless it ended. The `Child` handle is kept
+/// until it is reaped, so a kill can never reach a reused pid.
 pub(crate) struct GoChild {
-    pub(crate) pid: i32,
-    pub(crate) exit: std::sync::mpsc::Receiver<Option<i32>>,
-    pub(crate) ended: bool,
+    child: std::process::Child,
 }
 
 impl Drop for GoChild {
     fn drop(&mut self) {
-        if !self.ended {
-            // SAFETY: a signal to this test's own child, which the reaper thread has not reported reaped.
-            unsafe { libc::kill(self.pid, libc::SIGKILL) };
-            let _ = self.exit.recv_timeout(Duration::from_secs(60));
-        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -374,15 +370,6 @@ fn go_command(root: &Path) -> Command {
         .env("GOAT2_PEN_RELAY_RECOVERY", "off")
         .env("GOAT2_PEN_DIRECT", "off");
     cmd
-}
-
-fn reap(mut child: std::process::Child) -> (i32, std::sync::mpsc::Receiver<Option<i32>>) {
-    let pid = i32::try_from(child.id()).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait().ok().and_then(|s| s.code()));
-    });
-    (pid, rx)
 }
 
 impl GoChild {
@@ -421,12 +408,7 @@ impl GoChild {
             let _ = StdBufReader::new(ready).read_line(&mut s);
             let _ = tx.send(s);
         });
-        let (pid, exit) = reap(child);
-        let d = GoChild {
-            pid,
-            exit,
-            ended: false,
-        };
+        let d = GoChild { child };
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(120)).unwrap(),
             "ready\n"
@@ -443,12 +425,7 @@ impl GoChild {
             .stderr(Stdio::null());
         let mut child = cmd.spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
-        let (pid, exit) = reap(child);
-        let g = GoChild {
-            pid,
-            exit,
-            ended: false,
-        };
+        let g = GoChild { child };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
             let mut r = StdBufReader::new(stdout);
@@ -470,11 +447,19 @@ impl GoChild {
         (g, format!("http://{addr}"))
     }
 
-    /// Waits for the child to end by itself.
+    /// Waits (up to 60 s, polling) for the child to end by itself; its exit code.
     pub(crate) fn wait_end(&mut self) -> Option<i32> {
-        let code = self.exit.recv_timeout(Duration::from_secs(60)).unwrap();
-        self.ended = true;
-        code
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                return s.code();
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the Go child did not end"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
