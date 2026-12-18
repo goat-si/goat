@@ -497,7 +497,12 @@ describe("resolveExternalDistributionPlan and formatting", () => {
         [SCRIPT_PATH, "--dry-run", "--build-number", "777"],
         { env: cleanEnv, encoding: "utf8" },
       );
-      if (process.platform === "darwin") {
+      if (process.platform === "darwin" && uploadDryRun.status !== 0) {
+        // Every build links goat-pen-rs (mobile Pen L3-A): with no ready artifacts and no Rust iOS toolchain in the
+        // isolated HOME, even the dry run refuses, naming what is missing.
+        assert.equal(uploadDryRun.status, 1);
+        assert.match(uploadDryRun.stderr, /goat-pen-rs is required but this Mac cannot build it/);
+      } else if (process.platform === "darwin") {
         assert.equal(uploadDryRun.status, 0, uploadDryRun.stderr);
         assert.match(uploadDryRun.stdout, /Planned external TestFlight distribution: SKIPPED \(missing ASC API key\)/);
         assert.match(uploadDryRun.stdout, /targetGroup: GOAT 2 Beta/);
@@ -896,36 +901,23 @@ describe("planGoatPenRs", () => {
     assert.equal(planGoatPenRs({ mode: "required", ready: false, preflight: available }).action, "build");
   });
 
-  it("leaves goat-pen-rs out in auto mode when this Mac cannot build it, and says why", () => {
-    const plan = planGoatPenRs({ mode: "auto", ready: false, preflight: unavailable });
-    assert.equal(plan.action, "skip");
-    assert.match(plan.message, /aarch64-apple-ios.*GOAT_MOBILE_REQUIRE_PEN_RS=1/);
-  });
-
-  it("fails in required mode when this Mac cannot build it", () => {
-    assert.throws(
-      () => planGoatPenRs({ mode: "required", ready: false, preflight: unavailable }),
-      /goat-pen-rs is required \(GOAT_MOBILE_REQUIRE_PEN_RS=1\) but this Mac cannot build it: Rust target\(s\) not installed/,
-    );
-  });
-
-  it("never links with GOAT_MOBILE_LINK_PEN_RS=0", () => {
-    assert.deepEqual(planGoatPenRs({ mode: "off", ready: true, preflight: unused }), {
-      action: "skip",
-      message: "goat-pen-rs left out (GOAT_MOBILE_LINK_PEN_RS=0).",
-    });
-  });
-
-  it("hands prebuild a strict link after a link or build and an explicit leave-out after a skip", () => {
-    for (const action of ["link", "build"] as const) {
-      assert.deepEqual(goatPenRsPrebuildSettings({ action, message: "" }), {
-        GOAT_MOBILE_LINK_PEN_RS: undefined,
-        GOAT_MOBILE_REQUIRE_PEN_RS: "1",
-      });
+  it("fails in every mode when this Mac cannot build it (mobile Pen L3-A: goat-pen-rs is required)", () => {
+    for (const mode of ["auto", "required"] as const) {
+      assert.throws(
+        () => planGoatPenRs({ mode, ready: false, preflight: unavailable }),
+        /goat-pen-rs is required but this Mac cannot build it: Rust target\(s\) not installed/,
+      );
     }
-    assert.deepEqual(goatPenRsPrebuildSettings({ action: "skip", message: "" }), {
-      GOAT_MOBILE_LINK_PEN_RS: "0",
-      GOAT_MOBILE_REQUIRE_PEN_RS: undefined,
+  });
+
+  it("refuses GOAT_MOBILE_LINK_PEN_RS=0", () => {
+    assert.throws(() => planGoatPenRs({ mode: "off", ready: true, preflight: unused }), /GOAT_MOBILE_LINK_PEN_RS=0 is not supported/);
+  });
+
+  it("always hands prebuild a strict link", () => {
+    assert.deepEqual(goatPenRsPrebuildSettings(), {
+      GOAT_MOBILE_LINK_PEN_RS: undefined,
+      GOAT_MOBILE_REQUIRE_PEN_RS: "1",
     });
   });
 });

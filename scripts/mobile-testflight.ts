@@ -793,7 +793,7 @@ async function main(): Promise<void> {
   }
   NodeProcess.stdout.write(`\n${penRsPlan.message}\n`);
   if (penRsPlan.action === "build") run(GOAT_PEN_RS_BUILD, ["ios"], at);
-  for (const [name, value] of Object.entries(goatPenRsPrebuildSettings(penRsPlan))) {
+  for (const [name, value] of Object.entries(goatPenRsPrebuildSettings())) {
     if (value === undefined) delete env[name];
     else env[name] = value;
   }

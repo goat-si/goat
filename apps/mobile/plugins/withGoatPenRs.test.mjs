@@ -9,7 +9,7 @@ const require = NodeModule.createRequire(import.meta.url);
 const { compileModsAsync } = require("expo/config-plugins");
 const { getConfig } = require("expo/config");
 const withGoatPenRs = require("./withGoatPenRs.cjs");
-const { excludeFromPodfile, excludeFromSettingsGradle, includeInPodfile, includeInSettingsGradle } = withGoatPenRs;
+const { includeInPodfile, includeInSettingsGradle } = withGoatPenRs;
 
 const MOBILE_ROOT = NodePath.resolve(import.meta.dirname, "..");
 // expo-widgets' own prebuild step that adds the widget extension's target to the Podfile (withIosWidgets uses it).
@@ -54,6 +54,13 @@ async function prebuildWith(decideLink, files = {}, options = {}) {
   };
 }
 
+/** The exclude lines prebuilds before mobile Pen L3-A wrote for an unlinked build. */
+const LEGACY_POD_LINE = "  use_expo_modules!(exclude: ['goat-pen-rs']) # @generated goat-pen-rs exclude";
+const LEGACY_SETTINGS_LINE = "expoAutolinking.exclude = ['goat-pen-rs'] // @generated goat-pen-rs exclude";
+const legacyPodfile = () => templateFile("ios/Podfile").replace(/^  use_expo_modules!$/m, LEGACY_POD_LINE);
+const legacySettings = () =>
+  templateFile("android/settings.gradle").replace(/^expoAutolinking\.useExpoModules\(\)$/m, LEGACY_SETTINGS_LINE + "\nexpoAutolinking.useExpoModules()");
+
 const decision = (link) => (platform) => ({ platform, mode: "auto", link, problems: [], message: "test decision" });
 
 describe("withGoatPenRs", () => {
@@ -68,31 +75,42 @@ describe("withGoatPenRs", () => {
     expect(out.settings).toBe(templateFile("android/settings.gradle"));
   });
 
-  it("excludes goat-pen-rs from both platforms' autolinking when the artifacts are not ready", async () => {
-    const out = await prebuildWith(decision(false));
-    expect(out.podfile).toMatch(/^  use_expo_modules!\(exclude: \['goat-pen-rs'\]\) # @generated goat-pen-rs exclude$/m);
-    expect(out.podfile).not.toMatch(/^\s*use_expo_modules!\s*$/m);
-    const lines = out.settings.split("\n");
-    const exclude = lines.indexOf("expoAutolinking.exclude = ['goat-pen-rs'] // @generated goat-pen-rs exclude");
-    expect(exclude).toBeGreaterThanOrEqual(0);
-    expect(lines[exclude + 1]).toBe("expoAutolinking.useExpoModules()");
+  it("fails the prebuild when a decision would leave goat-pen-rs out (mobile Pen L3-A: no Go fallback)", async () => {
+    await expect(prebuildWith(decision(false))).rejects.toThrow(/goat-pen-rs is required, but this (ios|android) build would leave it out/);
   });
 
-  it("excludes goat-pen-rs from the app target only and leaves expo-widgets' widget target to its own exclude", async () => {
-    // use_expo_modules_widgets! resolves every module (it evaluates each podspec, goat-pen-rs's included) and links only
-    // expo, expo-widgets and @expo/ui into the extension; an exclude passed to it would be overwritten and re-link the rest.
-    for (const link of [false, true]) {
-      const { podfile } = await prebuildWith(decision(link), {}, { widgets: true });
-      const widgetBlock = podfile.slice(podfile.indexOf('target "' + WIDGETS_TARGET + '" do'));
-      expect(widgetBlock).toMatch(/^ {4}use_expo_modules_widgets!$/m);
-      expect(widgetBlock).not.toContain("goat-pen-rs");
-      const appBlock = podfile.slice(0, podfile.indexOf('target "' + WIDGETS_TARGET + '" do'));
-      expect(appBlock.includes("use_expo_modules!(exclude: ['goat-pen-rs'])")).toBe(!link);
+  it("decides in required mode whatever the environment asks for", async () => {
+    const seen = [];
+    await prebuildWith((platform, options) => {
+      seen.push([platform, options.env.GOAT_MOBILE_REQUIRE_PEN_RS]);
+      return decision(true)(platform);
+    });
+    expect(seen.sort()).toEqual([["android", "1"], ["ios", "1"]]);
+  });
+
+  it("refuses GOAT_MOBILE_LINK_PEN_RS=0", async () => {
+    const previous = process.env.GOAT_MOBILE_LINK_PEN_RS;
+    process.env.GOAT_MOBILE_LINK_PEN_RS = "0";
+    try {
+      await expect(prebuildWith(decision(true))).rejects.toThrow(/GOAT_MOBILE_LINK_PEN_RS=0 is not supported/);
+    } finally {
+      if (previous === undefined) delete process.env.GOAT_MOBILE_LINK_PEN_RS;
+      else process.env.GOAT_MOBILE_LINK_PEN_RS = previous;
     }
   });
 
-  it("removes an earlier exclude when a prebuild without --clean now links", async () => {
-    const excluded = await prebuildWith(decision(false));
+  it("leaves expo-widgets' widget target to its own linking", async () => {
+    // use_expo_modules_widgets! resolves every module and links only expo, expo-widgets and @expo/ui into the extension.
+    const { podfile } = await prebuildWith(decision(true), {}, { widgets: true });
+    const widgetBlock = podfile.slice(podfile.indexOf('target "' + WIDGETS_TARGET + '" do'));
+    expect(widgetBlock).toMatch(/^ {4}use_expo_modules_widgets!$/m);
+    expect(podfile).not.toContain("goat-pen-rs");
+  });
+
+  it("removes the exclude an older prebuild wrote, once, on a prebuild without --clean", async () => {
+    const excluded = { podfile: legacyPodfile(), settings: legacySettings() };
+    expect(excluded.podfile).toContain(LEGACY_POD_LINE);
+    expect(excluded.settings).toContain(LEGACY_SETTINGS_LINE);
     const out = await prebuildWith(decision(true), excluded);
     expect(out.podfile).toBe(templateFile("ios/Podfile"));
     expect(out.settings).toBe(templateFile("android/settings.gradle"));
@@ -100,20 +118,11 @@ describe("withGoatPenRs", () => {
     expect(includeInSettingsGradle(templateFile("android/settings.gradle"))).toBe(templateFile("android/settings.gradle"));
   });
 
-  it("fails the prebuild in strict mode instead of excluding", async () => {
+  it("fails the prebuild when the artifacts are not ready", async () => {
     const strict = () => {
       throw new Error("goat-pen-rs ios artifacts are not ready (test)");
     };
     await expect(prebuildWith(strict)).rejects.toThrow(/artifacts are not ready/);
-  });
-
-  it("edits each file once and refuses a template without its anchor line", () => {
-    const podfile = excludeFromPodfile(templateFile("ios/Podfile"));
-    expect(excludeFromPodfile(podfile)).toBe(podfile);
-    const settings = excludeFromSettingsGradle(templateFile("android/settings.gradle"));
-    expect(excludeFromSettingsGradle(settings)).toBe(settings);
-    expect(() => excludeFromPodfile("target 'App' do\nend\n")).toThrow(/use_expo_modules!/);
-    expect(() => excludeFromSettingsGradle("include ':app'\n")).toThrow(/useExpoModules/);
   });
 });
 

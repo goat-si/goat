@@ -1,6 +1,5 @@
 const {
   AndroidConfig,
-  WarningAggregator,
   withAndroidManifest,
   withAppBuildGradle,
   withInfoPlist,
@@ -12,7 +11,6 @@ const {
 const { MODULE_NAME, decideLink } = require("../modules/goat-pen-rs/scripts/link-state.cjs");
 
 const PLUGIN = "withGoatPenRs";
-const MARKER = "@generated goat-pen-rs exclude";
 /**
  * The link decision, written into the app for native code that runs before JS: goat-pen's startup subscriber and
  * activity package skip the Go relay preload when the Rust library is linked (it answers the list itself). Mobile Pen
@@ -22,45 +20,36 @@ const INFO_PLIST_LINKED_KEY = "GoatPenRsLinked";
 const MANIFEST_LINKED_KEY = "si.goat.pen.rs_linked";
 
 /**
- * Links goat-pen-rs (the phone's Rust library: the Rust client core and the conversation cache) only into builds whose
- * native artifacts match the sources (modules/goat-pen-rs/scripts/link-state.cjs). Otherwise Expo autolinking leaves
- * the module out and the app runs as it did before goat-pen-rs was linked; GOAT_MOBILE_REQUIRE_PEN_RS=1 (or
- * GOAT_MOBILE_LINK_PEN_RS=1) makes that a prebuild error instead, Debug builds can opt out with GOAT_MOBILE_LINK_PEN_RS=0. Release checks run on the app itself.
+ * Links goat-pen-rs (the phone's Rust library: the Pen transport and services, the client core and the conversation
+ * cache) into every build. Mobile Pen L3-A: the app has no Go fallback, so a build whose native artifacts do not match
+ * the sources (modules/goat-pen-rs/scripts/link-state.cjs) fails the prebuild, GOAT_MOBILE_LINK_PEN_RS=0 is refused, and
+ * the autolinking exclude an older prebuild wrote ("@generated goat-pen-rs exclude") is removed. Release checks also run on the app itself.
  */
-function excludeFromPodfile(contents) {
-  if (contents.includes(MARKER)) return contents;
-  const anchor = /^([ \t]*)use_expo_modules!([ \t]*)$/m.exec(contents);
-  if (!anchor) throw new Error(PLUGIN + ": the Podfile has no bare \"use_expo_modules!\" line to add the exclude to.");
-  const replacement = anchor[1] + "use_expo_modules!(exclude: ['" + MODULE_NAME + "']) # " + MARKER;
-  return contents.slice(0, anchor.index) + replacement + contents.slice(anchor.index + anchor[0].length);
-}
 
-function excludeFromSettingsGradle(contents) {
-  if (contents.includes(MARKER)) return contents;
-  const anchor = /^([ \t]*)expoAutolinking\.useExpoModules\(\)[ \t]*$/m.exec(contents);
-  if (!anchor) {
-    throw new Error(PLUGIN + ": settings.gradle has no \"expoAutolinking.useExpoModules()\" line to add the exclude before.");
-  }
-  const line = anchor[1] + "expoAutolinking.exclude = ['" + MODULE_NAME + "'] // " + MARKER + "\n";
-  return contents.slice(0, anchor.index) + line + contents.slice(anchor.index);
-}
-
-/** Undoes excludeFromPodfile: a prebuild without --clean that now links must not keep an earlier exclude. */
+/** Removes the exclude an older prebuild wrote: a prebuild without --clean must never keep it. */
 function includeInPodfile(contents) {
   return contents.replace(/^([ \t]*)use_expo_modules!\(exclude: \['goat-pen-rs'\]\) # @generated goat-pen-rs exclude$/m, "$1use_expo_modules!");
 }
 
-/** Undoes excludeFromSettingsGradle. */
+/** The same for settings.gradle. */
 function includeInSettingsGradle(contents) {
   return contents.replace(/^[ \t]*expoAutolinking\.exclude = \['goat-pen-rs'\] \/\/ @generated goat-pen-rs exclude\n/m, "");
 }
 
-/** The decision for one platform; throws in strict mode, warns when auto mode leaves the module out. */
+/**
+ * The decision for one platform, always in required mode: artifacts that are not ready throw (link-state.cjs names the
+ * build command), and so do the opt-out and a decision that would leave the module out.
+ */
 function decide(decideFn, platform, env) {
-  const decision = decideFn(platform, { env });
+  if ((env.GOAT_MOBILE_LINK_PEN_RS || "").trim() === "0") {
+    throw new Error(
+      PLUGIN + ": GOAT_MOBILE_LINK_PEN_RS=0 is not supported: every build links " + MODULE_NAME + " (the app runs Pen on " +
+        "Rust only). Build its artifacts with apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh " + platform + ".",
+    );
+  }
+  const decision = decideFn(platform, { env: { ...env, GOAT_MOBILE_REQUIRE_PEN_RS: "1" } });
   if (!decision.link) {
-    if (platform === "ios") WarningAggregator.addWarningIOS(PLUGIN, decision.message);
-    else WarningAggregator.addWarningAndroid(PLUGIN, decision.message);
+    throw new Error(PLUGIN + ": " + MODULE_NAME + " is required, but this " + platform + " build would leave it out: " + decision.message);
   }
   return decision;
 }
@@ -93,8 +82,8 @@ function withGoatPenRs(config, props = {}) {
     return next;
   });
   config = withPodfile(config, (next) => {
-    const contents = next.modResults.contents;
-    next.modResults.contents = decided("ios").link ? includeInPodfile(contents) : excludeFromPodfile(contents);
+    decided("ios");
+    next.modResults.contents = includeInPodfile(next.modResults.contents);
     return next;
   });
   config = withInfoPlist(config, (next) => {
@@ -106,17 +95,13 @@ function withGoatPenRs(config, props = {}) {
     return next;
   });
   return withSettingsGradle(config, (next) => {
-    const contents = next.modResults.contents;
-    next.modResults.contents = decided("android").link
-      ? includeInSettingsGradle(contents)
-      : excludeFromSettingsGradle(contents);
+    decided("android");
+    next.modResults.contents = includeInSettingsGradle(next.modResults.contents);
     return next;
   });
 }
 
 module.exports = withGoatPenRs;
-module.exports.excludeFromPodfile = excludeFromPodfile;
-module.exports.excludeFromSettingsGradle = excludeFromSettingsGradle;
 module.exports.includeInPodfile = includeInPodfile;
 module.exports.includeInSettingsGradle = includeInSettingsGradle;
 module.exports.setInfoPlistLinked = setInfoPlistLinked;
@@ -124,7 +109,7 @@ module.exports.setManifestLinked = setManifestLinked;
 module.exports.INFO_PLIST_LINKED_KEY = INFO_PLIST_LINKED_KEY;
 module.exports.MANIFEST_LINKED_KEY = MANIFEST_LINKED_KEY;
 
-// App-level checks run even when a previous Debug prebuild excluded the optional native module.
+// App-level checks also run on a project an older prebuild generated with the module excluded.
 const PHASE = "Verify Rust client core";
 const IOS_GATE = [
   'set -eu',

@@ -49,9 +49,14 @@ afterEach(() => {
   for (const root of projectRoots.splice(0)) NodeFS.rmSync(root, { recursive: true, force: true });
 });
 
+/** The goat-pen-rs exclude prebuilds before mobile Pen L3-A wrote for an unlinked build; withGoatPenRs now removes it. */
+const LEGACY_PEN_RS_EXCLUDE = "expoAutolinking.exclude = ['goat-pen-rs'] // @generated goat-pen-rs exclude";
+const legacySettings = () =>
+  templateFile("android/settings.gradle").replace(/^expoAutolinking\.useExpoModules\(\)$/m, LEGACY_PEN_RS_EXCLUDE + "\nexpoAutolinking.useExpoModules()");
+
 async function prebuildAndroid({
   enabled,
-  withPenRsExcluded = false,
+  withPenRs = false,
   penRsFirst = false,
   files = {},
 } = {}) {
@@ -84,10 +89,10 @@ async function prebuildAndroid({
   const applySelfUpdate = (cfg) => withAndroidSelfUpdate(cfg, { enabled });
   const applyPenRs = (cfg) =>
     withGoatPenRs(cfg, {
-      decideLink: () => ({ platform: "android", mode: "auto", link: !withPenRsExcluded, problems: [], message: "test" }),
+      decideLink: () => ({ platform: "android", mode: "required", link: true, problems: [], message: "test" }),
     });
 
-  if (withPenRsExcluded) {
+  if (withPenRs) {
     // Match app.config.ts registration order: selfUpdate before penRs (so LIFO runs penRs first, selfUpdate second).
     config = penRsFirst ? applySelfUpdate(applyPenRs(config)) : applyPenRs(applySelfUpdate(config));
   } else {
@@ -122,7 +127,7 @@ async function prebuildAndroid({
 }
 
 describe("withAndroidSelfUpdate", () => {
-  it("is registered before withGoatPenRs in app.config.ts so LIFO keeps both excludes", () => {
+  it("is registered before withGoatPenRs in app.config.ts so LIFO keeps the updater exclude", () => {
     const { exp } = getConfig(MOBILE_ROOT, { skipSDKVersionRequirement: true });
     const pluginNames = (exp.plugins ?? []).map((entry) => (Array.isArray(entry) ? entry[0] : entry));
     const selfUpdateIdx = pluginNames.indexOf("./plugins/withAndroidSelfUpdate.cjs");
@@ -145,31 +150,24 @@ describe("withAndroidSelfUpdate", () => {
     expect(out.appBuildGradle).not.toContain("goat-android-self-update-guard");
   });
 
-  it("coexists with withGoatPenRs exclusion in app.config.ts order so both modules stay excluded", async () => {
-    const out = await prebuildAndroid({ enabled: false, withPenRsExcluded: true, penRsFirst: false });
+  it("keeps the updater exclude while withGoatPenRs removes an older goat-pen-rs exclude, in app.config.ts order", async () => {
+    const out = await prebuildAndroid({ enabled: false, withPenRs: true, files: { settings: legacySettings() } });
     const lines = out.settings.split("\n");
-    const penRsIdx = lines.findIndex((line) => line.includes("@generated goat-pen-rs exclude"));
     const updaterIdx = lines.findIndex((line) => line.includes("@generated goat-android-updater exclude"));
     const useIdx = lines.findIndex((line) => line.trim() === "expoAutolinking.useExpoModules()");
-    expect(penRsIdx).toBeGreaterThanOrEqual(0);
-    expect(updaterIdx).toBeGreaterThan(penRsIdx);
+    expect(out.settings).not.toContain("@generated goat-pen-rs exclude");
+    expect(updaterIdx).toBeGreaterThanOrEqual(0);
     expect(useIdx).toBeGreaterThan(updaterIdx);
   });
 
-  it("keeps goat-android-updater exclude after withGoatPenRs on a non-clean penRs linked -> unlinked prebuild", async () => {
-    const first = await prebuildAndroid({ enabled: false, withPenRsExcluded: false });
-    const second = await prebuildAndroid({
-      enabled: false,
-      withPenRsExcluded: true,
-      files: first,
-    });
+  it("keeps one updater exclude across non-clean prebuilds that also run withGoatPenRs", async () => {
+    const first = await prebuildAndroid({ enabled: false, withPenRs: true, files: { settings: legacySettings() } });
+    const second = await prebuildAndroid({ enabled: false, withPenRs: true, penRsFirst: true, files: first });
     const lines = second.settings.split("\n");
-    const penRsIdx = lines.findIndex((line) => line.includes("@generated goat-pen-rs exclude"));
+    expect(lines.filter((line) => line.includes("@generated goat-android-updater exclude"))).toHaveLength(1);
+    expect(second.settings).not.toContain("@generated goat-pen-rs exclude");
     const updaterIdx = lines.findIndex((line) => line.includes("@generated goat-android-updater exclude"));
-    const useIdx = lines.findIndex((line) => line.trim() === "expoAutolinking.useExpoModules()");
-    expect(penRsIdx).toBeGreaterThanOrEqual(0);
-    expect(updaterIdx).toBeGreaterThan(penRsIdx);
-    expect(useIdx).toBeGreaterThan(updaterIdx);
+    expect(lines.findIndex((line) => line.trim() === "expoAutolinking.useExpoModules()")).toBeGreaterThan(updaterIdx);
   });
 
   it("enables native module, REQUEST_INSTALL_PACKAGES, scoped FileProvider, and Play AAB bundle guard when enabled", async () => {
@@ -200,14 +198,14 @@ describe("withAndroidSelfUpdate", () => {
     expect(disabledOut.appBuildGradle).not.toContain("goat-android-self-update-guard");
   });
 
-  it("cleanly transitions enabled false -> true on non-clean prebuild and preserves goat-pen-rs exclude", async () => {
-    const disabledOut = await prebuildAndroid({ enabled: false, withPenRsExcluded: true });
+  it("cleanly transitions enabled false -> true on non-clean prebuild and drops an older goat-pen-rs exclude", async () => {
+    const disabledOut = await prebuildAndroid({ enabled: false, withPenRs: true, files: { settings: legacySettings() } });
     const enabledOut = await prebuildAndroid({
       enabled: true,
-      withPenRsExcluded: true,
+      withPenRs: true,
       files: disabledOut,
     });
-    expect(enabledOut.settings).toContain("@generated goat-pen-rs exclude");
+    expect(enabledOut.settings).not.toContain("@generated goat-pen-rs exclude");
     expect(enabledOut.settings).not.toContain("@generated goat-android-updater exclude");
     expect(enabledOut.manifest).toContain(REQUEST_INSTALL_PERMISSION);
     expect(enabledOut.manifest).not.toMatch(/REQUEST_INSTALL_PACKAGES[^>]*tools:node="remove"/);

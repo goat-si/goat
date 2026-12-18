@@ -38,6 +38,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { GOAT_PEN_RS_BUILD, goatPenRsLinkState } from "./lib/mobile-goat-pen-rs.ts";
 
 // Relative path: the Node-only CI step runs this with bare Node and no node_modules.
 import {
@@ -407,6 +408,12 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
       }
       case "prebuild": {
         if (!preflighted) return fail("a build step was planned without the disk preflight");
+        // Every build links goat-pen-rs (mobile Pen L3-A): artifacts that do not match the sources are built first, and
+        // the prebuild fails when this Mac cannot build them. They are local module files, so they feed the fingerprint.
+        if (!goatPenRsLinkState.artifactState("ios").ready) {
+          run([GOAT_PEN_RS_BUILD, "ios"], { timeoutMs: 3_600_000 });
+          snap = await snapshot(ctx);
+        }
         if (!prebuildNeeded(repo, snap.fingerprint)) break;
         const cmd = prebuildCommand(repo, expoCli(repo));
         run(cmd.argv, { cwd: cmd.cwd, timeoutMs: 1_800_000 });
