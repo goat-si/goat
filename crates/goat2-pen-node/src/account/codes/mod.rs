@@ -31,6 +31,10 @@ mod seams;
 mod serve;
 mod status;
 #[cfg(test)]
+mod go_tests;
+#[cfg(test)]
+mod harness;
+#[cfg(test)]
 mod testport;
 mod validate;
 
