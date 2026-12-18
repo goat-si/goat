@@ -1397,9 +1397,7 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     let fittedHeight = textView.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
       - textView.textContainerInset.top - textView.textContainerInset.bottom
     let measuredHeight = min(lineHeight * 4, fittedHeight)
-    let width = fittedHeight <= lineHeight + 0.5
-      ? textView.layoutManager.usedRect(for: textView.textContainer).width
-      : 0
+    let width = fittedHeight <= lineHeight + 0.5 ? singleLineWidth() : 0
     let nextSize = CGSize(width: ceil(width), height: ceil(measuredHeight))
     guard abs(nextSize.width - lastContentSize.width) > 0.5 ||
       abs(nextSize.height - lastContentSize.height) > 0.5 else {
@@ -1407,6 +1405,16 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     }
     lastContentSize = nextSize
     onComposerContentSizeChange(["width": nextSize.width, "height": nextSize.height])
+  }
+
+  /// How wide the editor's one line is laid out. JS compares it with the compact slot's wrap width
+  /// to keep a line that wrapped there in the expanded composer; `usedRect(for:)` spans the whole
+  /// text container, so every line read as exactly as wide as the editor.
+  private func singleLineWidth() -> CGFloat {
+    let layout = textView.layoutManager
+    let glyphs = layout.glyphRange(for: textView.textContainer)
+    guard glyphs.length > 0 else { return 0 }
+    return layout.boundingRect(forGlyphRange: glyphs, in: textView.textContainer).width
   }
 
   private func decode<T: Decodable>(_ type: T.Type, from json: String) -> T? {

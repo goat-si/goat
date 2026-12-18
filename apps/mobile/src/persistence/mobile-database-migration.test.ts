@@ -17,8 +17,15 @@ const native = vi.hoisted(() => {
     `${decodeURIComponent(directory.value.replace(/^file:\/\//, ""))}/${name}`;
   const databases = new Map<
     string,
-    { name: string; closeAsync: () => Promise<void>; execAsync: (sql: string) => Promise<void> }
+    {
+      name: string;
+      closeAsync: () => Promise<void>;
+      execAsync: (sql: string) => Promise<void>;
+      getFirstAsync: (sql: string) => Promise<{ user_version: number } | null>;
+    }
   >();
+  // PRAGMA user_version of each database by name (0 unless a test sets it).
+  const userVersions = new Map<string, number>();
   return {
     files,
     events,
@@ -27,6 +34,7 @@ const native = vi.hoisted(() => {
     failDelete,
     pathOf,
     databases,
+    userVersions,
     backup: vi.fn(
       async (_databases: { sourceDatabase: { name: string }; destDatabase: { name: string } }) => {
         events.push("backup");
@@ -42,6 +50,10 @@ const native = vi.hoisted(() => {
         },
         execAsync: async (sql: string) => {
           events.push(`exec:${sql}`);
+        },
+        getFirstAsync: async (sql: string) => {
+          events.push(`read:${sql}`);
+          return { user_version: userVersions.get(name) ?? 0 };
         },
       };
       databases.set(name, database);
@@ -130,6 +142,7 @@ beforeEach(() => {
   native.files.clear();
   native.events.length = 0;
   native.databases.clear();
+  native.userVersions.clear();
   native.directory.value = "file:///sqlite";
   native.nextMove.value = "done";
   native.failDelete.clear();
@@ -169,13 +182,70 @@ describe("mobile SQLite namespace copy", () => {
       "create:goat-client.db.publishing",
       "move:goat-client.db",
       "delete:goat-client.db.publishing",
+      "create:goat-client.db.legacy-copied",
       "open:goat-client.db",
     ]);
     expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
     native.events.length = 0;
     await openMigratedMobileDatabase();
-    expect(native.events).toEqual(["open:goat-client.db"]);
+    // Not yet migrated by the app (user_version 0): the legacy database stays.
+    expect(native.events).toEqual(["open:goat-client.db", "read:PRAGMA user_version"]);
+    expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
     expect(native.backup).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes the legacy database once a later launch finds the copy migrated", async () => {
+    put(LEGACY_MOBILE_DATABASE_NAME, "rows kept from the old name");
+    put(`${LEGACY_MOBILE_DATABASE_NAME}-wal`);
+    // Even an old database already at the verified schema stays on the launch that copies it.
+    native.userVersions.set("goat-client.db", 2);
+    await openMigratedMobileDatabase();
+    expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
+    expect(native.events).not.toContain("read:PRAGMA user_version");
+
+    native.events.length = 0;
+    await openMigratedMobileDatabase();
+    expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(false);
+    expect(has(`${LEGACY_MOBILE_DATABASE_NAME}-wal`)).toBe(false);
+    expect(has("goat-client.db.legacy-copied")).toBe(false);
+    // The main file goes before its WAL.
+    expect(native.events.indexOf(`delete:${LEGACY_MOBILE_DATABASE_NAME}`)).toBeLessThan(
+      native.events.indexOf(`delete:${LEGACY_MOBILE_DATABASE_NAME}-wal`),
+    );
+    expect(native.files.get(native.pathOf("goat-client.db"))).toBe("rows kept from the old name");
+    expect(native.backup).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a legacy database that no record shows this version copied", async () => {
+    // Migrated by an older version: goat-client.db is at the verified schema, no copy record.
+    put(LEGACY_MOBILE_DATABASE_NAME, "rows kept from the old name");
+    put("goat-client.db", "rows");
+    native.userVersions.set("goat-client.db", 2);
+    await openMigratedMobileDatabase();
+    await openMigratedMobileDatabase();
+    expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
+    expect(native.events).not.toContain("read:PRAGMA user_version");
+  });
+
+  it("keeps the legacy database while a publication is unfinished or a delete fails", async () => {
+    put(LEGACY_MOBILE_DATABASE_NAME, "rows kept from the old name");
+    put("goat-client.db", "partial");
+    put("goat-client.db.publishing");
+    native.userVersions.set("goat-client.db", 2);
+    await openMigratedMobileDatabase();
+    // The rebuild ran on this launch, so nothing is removed yet.
+    expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
+    native.failDelete.add(LEGACY_MOBILE_DATABASE_NAME);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const database = await openMigratedMobileDatabase();
+      expect(database).toBe(native.databases.get("goat-client.db"));
+      expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+    await openMigratedMobileDatabase();
+    expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(false);
   });
 
   it("retries a failed unpublished backup and closes both handles", async () => {
@@ -201,6 +271,7 @@ describe("mobile SQLite namespace copy", () => {
     put(LEGACY_MOBILE_DATABASE_NAME);
     await openMigratedMobileDatabase();
     expect(native.events).toEqual(["open:goat-client.db"]);
+    expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
     expect(native.backup).not.toHaveBeenCalled();
   });
 
@@ -316,5 +387,14 @@ describe("mobile SQLite namespace copy", () => {
     expect(native.files.get(native.pathOf("goat-client.db"))).toBe("rows the app wrote");
     expect(has("goat-client.db.publishing")).toBe(false);
     expect(native.backup).not.toHaveBeenCalled();
+  });
+
+  it("finishes a cleanup that removed the main legacy file but not its WAL", async () => {
+    put("goat-client.db", "rows");
+    put(`${LEGACY_MOBILE_DATABASE_NAME}-wal`);
+    put("goat-client.db.legacy-copied");
+    await openMigratedMobileDatabase();
+    expect(has(`${LEGACY_MOBILE_DATABASE_NAME}-wal`)).toBe(false);
+    expect(has("goat-client.db.legacy-copied")).toBe(false);
   });
 });

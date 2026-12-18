@@ -69,15 +69,12 @@ impl Goat2PhoneEngine {
                     {
                         return Err(map_discovery_error(&first_err.error));
                     } else {
-                        return Err(PhoneError::new(
-                            "device_not_found",
-                            "Requested phone device is not connected.",
-                            Effect::NotSent,
-                        )
-                        .with_next_step(
-                            "Connect or boot the phone device and retry screen.phone().",
-                        )
-                        .with_raw_code(SafeRefusalCode::parse_or_unknown("device_not_found")));
+                        let mut candidates = vec![explicit];
+                        candidates.extend(alias.as_deref().filter(|a| *a != explicit));
+                        let complete = report.errors.is_empty();
+                        return Err(self
+                            .unplugged_device_refusal(ctx, &candidates, complete)
+                            .await);
                     }
                 }
             }
@@ -179,6 +176,16 @@ impl Goat2PhoneEngine {
             .then(|| receipt.snapshot_id.clone())
             .flatten();
         let mut reply = map_receipt(receipt, false)?;
+        // #6348: report the curtain the input gate reads (`check_privacy_curtain`), so observe never
+        // says false while input is refused `privacy_curtain_active`.
+        if let Some(trigger) = self
+            .curtain_trigger(&binding.device_id)
+            .or((curtain_before.active || curtain_after.active).then_some("paused"))
+            && let Some(obj) = reply.value.as_object_mut()
+        {
+            obj.insert("privacyCurtainActive".into(), json!(true));
+            obj.insert("privacyCurtainTrigger".into(), json!(trigger));
+        }
         if let Some(ref snapshot_id) = confirmed_snapshot
             && let Some(obj) = reply.value.as_object_mut()
             && !obj.contains_key("snapshotId")

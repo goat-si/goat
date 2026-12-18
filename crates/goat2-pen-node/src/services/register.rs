@@ -117,6 +117,12 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall) {
         abort_all(doomed);
         old
     });
+    if let (Some(old), Some(ev)) = (&old, svc.client_events()) {
+        // The old registration's client sessions start closing before anything is written to either holder
+        // (`services.go:533-537`, `d.spawn(func() { d.endRegistration(old) })`).
+        let id = old.id.clone();
+        tokio::spawn(async move { ev.registration_ended(&id).await });
+    }
     if reg.queue.failed() {
         // the gate closed between the admission and the book's add: the registration never serves
         abort_all(svc.book.end(&reg));
@@ -144,10 +150,17 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall) {
     serve_ops(&svc, &core, &reg, &mut reader).await;
     reg.queue.fail();
     abort_all(svc.book.end(&reg));
+    // `endRegistration` (`services.go:549-556`) beside the holder's close-out (Go's `discardAndClose` runs on its own).
+    let ended = async {
+        if let Some(ev) = svc.client_events() {
+            ev.registration_ended(&reg.id).await;
+        }
+    };
+    let closed_out = reg
+        .queue
+        .close_out(&mut reader, svc.limits.holder_drain, core.stop_signal());
+    tokio::join!(ended, closed_out);
     core.release(live);
-    reg.queue
-        .close_out(&mut reader, svc.limits.holder_drain, core.stop_signal())
-        .await;
     core.poke_reach();
     drop(slot);
 }
@@ -165,7 +178,7 @@ async fn serve_ops(svc: &Arc<Services>, core: &Arc<Core>, reg: &Arc<Reg>, reader
             () = reg.queue.dead() => return,
             _ = stop.stopped() => return,
         };
-        let Some(e) = ops::handle(svc, core, reg, &line) else {
+        let Some(e) = ops::handle(svc, core, reg, &line).await else {
             return;
         };
         // a phone listed or dropped, a pairing invite made or cancelled

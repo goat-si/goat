@@ -1,0 +1,88 @@
+//! Throwaway RSA keys for the push provider tests. ring cannot generate RSA keys and no other RSA generator is a
+//! dependency, so these were made once with `openssl genpkey -algorithm RSA` for these tests only; they sign nothing
+//! outside them. EC and Ed25519 test keys are generated per run with ring. Uses no crate-internal paths, so the
+//! integration tests include this file with `#[path]`.
+#![allow(dead_code)]
+
+/// A 2048-bit RSA key as PKCS#8 (`PRIVATE KEY`), the form Google's service account files use.
+pub const RSA_2048_PKCS8: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQC4KBPHenEeB2nN
+tZIRw9qXPS7S7vhUHTKCPcDOyDMc5Dk0E+OcBauQ66RlliBpJgrNgKMvqgEazUwo
+uP1km5fIFrzvTnp9/SjWAM3w2osdHgt1FBdPJeP83dxSW6+3S5vtr5EG/1RQyOZT
+SUP4VDDrxtBKkegyS9jlbYM2Rv/4h8ZUsVbft/7BOFk51mL5//bhgjNH5DY/Y6ey
+/3Y8NoVZUOdrzVKuFAO3/Ne7YBXvc7sO60ZoVfIqOK1xzPl3q69gufH9ztWN62tr
+nMjWWtdvGKvf8CpHkq3KTWgSSSMPU1sgCTtth8fQmK1h/X9GK8LZFoOasUcWfZjw
+foCiLa8DAgMBAAECggEADAyTProELLLPeWYn6IGoC701ExgPp3FBnMPtmZn/viQw
+mfezLMIyN4kzeHIaLMcQbeG8y6GT8Oz9zqxL6AlGJRFXy1CXMycdRONIljm2YHFW
+zpJB9CvGfwUFJV5aYOPRj/uswYhzO9XpPAnPKLBZgxO/DSH+z0unJVvE+ggrN1eO
+R2XK168UnPOxwyXbqaRKeeD64mZqV2ZjQyMYhgaq7f7hjtXmQ+LUOKGDVd5LlGNm
+Y+KEZUy6QxdQFJ0R+kcxerFctLsZ7gjx2d0kNrI1jKyHZW4ZKjEXWWO1o9ZXMnv5
+2S6MkJ6sinzBgVWe878ETW0RF1sd/idhNipjbVy8AQKBgQDz7pTxysYC583++Q3e
+WycNOldut1f6XyQDuLNu2WfKY4NN2zmCNdxVWjGSXCpNEfK0CxvhoOvrVDrFIzOv
+8ECRsiS6JwwuMbQE13f2szXHPjMVpUdSkc/+q2WARVPLTTefoi4cFdgyEUvlHLRB
+za1lppXje31QmqiaFX0KVHuoKwKBgQDBRG9dlzfvqxGX7yJhTpx83eLXd6JmCUeZ
+21mpOryGJPqFpDEfK0G0XmgrI+OMhqO6KXzAA4a1pxeCV12renP3XEOVFktUql+G
+43zQ8/SSKwqY+lTd5tHgKqnftVFXOzt5RfOde1A7aMZVwf63Lht+16ynf+guSdbx
+oP/vJ3oQiQKBgQCDG/QwddWyEBe3ePPMVOALixUdbCw8ZVC9M1Q2O2I+9PfJLBCf
+/QUdVyoXybPu0rvJq8LjphPH2/DurroEUbTS2pZE++HfHlXs2EchcTdxjOv2MWzB
+Y6AQ+NzIcfrU5f8ErS3taIxYdNV/Ist8JumRHlWn/GLhpQ8EKpKXr8r7GwKBgQCX
+SeD7nHJXFMzS6Ik7LvRk8rSuAqKHyV/ZWtIXHTmSsMPDdcJWKeBnNzfH/XIVARiN
+lAhprtj2vfQzPfy/TT4WNo1Y2Xjir/PTfaSpVS7wdOz4z407n4JPPlZ4HlGsPVvT
+FSUc8/jcaKpJW3DvKBKx+lbXT9MK2RZ/U47FQVvWMQKBgQDSQTriqd0MbyJFlNoK
+nkkOd5MdOaa+LOyddfnqhllBJuhLe+bSeK4TFG14G7JOei8JgtWDN4T8Cr2VZO9z
+IFmvb2rtkO+24LKliE8Blkp+f9HT56D42mgzUWB59XHzizSUOGGmlUZZJapxYqtG
+I5YhDh4yOaBqyR12RmvuWQenPQ==
+-----END PRIVATE KEY-----
+";
+
+/// The same key as PKCS#1 (`RSA PRIVATE KEY`), which Go's `fcmParseKey` also accepts.
+pub const RSA_2048_PKCS1: &str = "\
+-----BEGIN RSA PRIVATE KEY-----
+MIIEpQIBAAKCAQEAuCgTx3pxHgdpzbWSEcPalz0u0u74VB0ygj3AzsgzHOQ5NBPj
+nAWrkOukZZYgaSYKzYCjL6oBGs1MKLj9ZJuXyBa87056ff0o1gDN8NqLHR4LdRQX
+TyXj/N3cUluvt0ub7a+RBv9UUMjmU0lD+FQw68bQSpHoMkvY5W2DNkb/+IfGVLFW
+37f+wThZOdZi+f/24YIzR+Q2P2Onsv92PDaFWVDna81SrhQDt/zXu2AV73O7DutG
+aFXyKjitccz5d6uvYLnx/c7Vjetra5zI1lrXbxir3/AqR5Ktyk1oEkkjD1NbIAk7
+bYfH0JitYf1/RivC2RaDmrFHFn2Y8H6Aoi2vAwIDAQABAoIBAAwMkz66BCyyz3lm
+J+iBqAu9NRMYD6dxQZzD7ZmZ/74kMJn3syzCMjeJM3hyGizHEG3hvMuhk/Ds/c6s
+S+gJRiURV8tQlzMnHUTjSJY5tmBxVs6SQfQrxn8FBSVeWmDj0Y/7rMGIczvV6TwJ
+zyiwWYMTvw0h/s9LpyVbxPoIKzdXjkdlytevFJzzscMl26mkSnng+uJmaldmY0Mj
+GIYGqu3+4Y7V5kPi1Dihg1XeS5RjZmPihGVMukMXUBSdEfpHMXqxXLS7Ge4I8dnd
+JDayNYysh2VuGSoxF1ljtaPWVzJ7+dkujJCerIp8wYFVnvO/BE1tERdbHf4nYTYq
+Y21cvAECgYEA8+6U8crGAufN/vkN3lsnDTpXbrdX+l8kA7izbtlnymODTds5gjXc
+VVoxklwqTRHytAsb4aDr61Q6xSMzr/BAkbIkuicMLjG0BNd39rM1xz4zFaVHUpHP
+/qtlgEVTy003n6IuHBXYMhFL5Ry0Qc2tZaaV43t9UJqomhV9ClR7qCsCgYEAwURv
+XZc376sRl+8iYU6cfN3i13eiZglHmdtZqTq8hiT6haQxHytBtF5oKyPjjIajuil8
+wAOGtacXglddq3pz91xDlRZLVKpfhuN80PP0kisKmPpU3ebR4Cqp37VRVzs7eUXz
+nXtQO2jGVcH+ty4bftesp3/oLknW8aD/7yd6EIkCgYEAgxv0MHXVshAXt3jzzFTg
+C4sVHWwsPGVQvTNUNjtiPvT3ySwQn/0FHVcqF8mz7tK7yavC46YTx9vw7q66BFG0
+0tqWRPvh3x5V7NhHIXE3cYzr9jFswWOgEPjcyHH61OX/BK0t7WiMWHTVfyLLfCbp
+kR5Vp/xi4aUPBCqSl6/K+xsCgYEAl0ng+5xyVxTM0uiJOy70ZPK0rgKih8lf2VrS
+Fx05krDDw3XCVingZzc3x/1yFQEYjZQIaa7Y9r30Mz38v00+FjaNWNl44q/z032k
+qVUu8HTs+M+NO5+CTz5WeB5RrD1b0xUlHPP43GiqSVtw7ygSsfpW10/TCtkWf1OO
+xUFb1jECgYEA0kE64qndDG8iRZTaCp5JDneTHTmmvizsnXX56oZZQSboS3vm0niu
+ExRteBuyTnovCYLVgzeE/Aq9lWTvcyBZr29q7ZDvtuCypYhPAZZKfn/R0+eg+Npo
+M1FgefVx84s0lDhhppVGWSWqcWKrRiOWIQ4eMjmgaskddkZr7lkHpz0=
+-----END RSA PRIVATE KEY-----
+";
+
+/// A 1024-bit RSA key as PKCS#8: below Go's 2048-bit floor.
+pub const RSA_1024_PKCS8: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIICdQIBADANBgkqhkiG9w0BAQEFAASCAl8wggJbAgEAAoGBALlrjLjJ2lGfaUBU
+8oUuirbtBx2B0fIexCpKnV8x6STwhSi5wt172S+xlzsVzsWTsqllZrjQMagcSeLf
+RnZUE9PaAgA+NOQQOdXdmFOsanUTbjZKIu2Y0zxXxq65FVEdtxscq1Oax/pvNVUb
+iFhJvpdUIoEnkUCVQYpedqrCDciXAgMBAAECgYA45h8Nyat8Jq32ttqhMfIRRlVL
+ob3aTcSmsbTvNHK2CjTilXaN3uZ780RUNlH4YWWPA/Xsur6yNtQZkaiewRhAATI3
+Ct2/6HWMUr7sUXHyTbm81J6V9pYmY/G7ZlLc91KiX+0KIC6G7/XQCWeynaYROn+T
+V+1ejD0V2q+qoQCf+QJBAO+JtWlopi3hFbDrHNbbOidiqT/5LgA0VL81HyqvSwfB
+GL6V9bqIYXTmdaS5J6CbZiojMrSyJ+Udme3IqG6e/HsCQQDGKblFIxJPFnWAGgYd
+QrRZ/O45SCbD7/ClNRCeUdGP5ojBwwHTw+4ujXNQEIeSgjsfuimhCCE8A+KyA0qv
+Cu+VAkBv3IJQaGN6d2uWxCUinRwqOmPJkUcPJ2EQLfGREG1cgKtajVNEud2xJtJ3
+i1PbJ9btBKTwR2ZkE4/HwHYPusUzAkAUUOzEsM7MuvG6+3ALCe6xlyPZTZNj3TKf
+zWvxv1Or3CfDLbn/OwQtU6Ux3S/5Dk7/dreT4eB+ZauVMo8ymP1tAkA2Uz4jp6UF
+wz0wUX0XN1f1JVAvN7PEOLc1TPIwVZ/bNZ7g7wSvAVrjuOKGToDaHlbNAXRT3vDD
+y1jtZtOMYI8m
+-----END PRIVATE KEY-----
+";

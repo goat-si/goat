@@ -148,7 +148,7 @@ pub fn require_remote_launch_folder(
         ErrorCode::InvalidRequest,
         "remote_target_folder_required",
         format!(
-            "{lead} It never falls back to that host's home folder. For coding work pass cwd or projectId with workspaceStrategy: {{type: \"worktree\", baseRef: \"<branch>\"}}."
+            "{lead} It never falls back to that host's home folder. For coding work pass cwd or projectId with workspaceStrategy: {{type: \"worktree\"}} (optionally with baseRef: \"<ref>\")."
         ),
         false,
     ))

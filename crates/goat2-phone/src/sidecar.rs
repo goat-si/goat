@@ -34,7 +34,7 @@ mod control_rpc;
 mod ios_handle;
 mod lifecycle;
 mod secret_fill;
-mod uds;
+pub(crate) mod uds;
 pub mod winpipe;
 pub use ios_handle::PhysicalIosSidecarHandle;
 pub use lifecycle::{GRACEFUL_SHUTDOWN_GRACE, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer};

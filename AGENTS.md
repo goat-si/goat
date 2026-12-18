@@ -222,6 +222,16 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   than 7 days, the CocoaPods cache, `~/.gradle/caches` when no Gradle is running, and AVD `snapshots/` when no emulator
   is running. Never deletes the shared devices themselves or a booted/running one.
 
+#### Fast mobile UI iteration loop (owner 2026-12-19)
+
+Never run slow `clean`, full Release, IPA, or signed APK rebuilds on every UI tweak. Match the loop to the mobile surface and keep builds incremental:
+
+- **Native iOS (`apps/mobile-ios`, SwiftUI):** Use incremental Debug `xcodebuild` with a persistent `-derivedDataPath` (`~/.cache/goat2/derived/<lane>`), keep the shared simulator (`GOAT Dev iPhone`) open while iterating (shut it down when the task finishes), and verify live UI and Korean IME via `$phone-use` (`device.open` + `screen.phone()`). For 2–5 s visual inspection without a simulator cycle, run fast headless SwiftUI snapshot PNG tests (`UIHostingController`/`ImageRenderer` via `swift test` or `xcodebuild test-without-building`).
+- **Native Android (`apps/mobile-android`, Jetpack Compose):** Use headless JVM Compose screenshot / Robolectric rendering (5–10 s on Linux/CI without an emulator or signing) and incremental `./gradlew installDebug --build-cache` + `$phone-use` (`screen.phone()`) for live checks.
+- **React Native (`apps/mobile`):** Reuse one cached Debug dev-client per native fingerprint (`pnpm mobile:dev-client --platform ios --ensure`), iterate with Metro Fast Refresh (`npx expo start --dev-client`), and inspect/drive through `$phone-use`.
+- **Final Release builds:** Reserve clean, Release Hermes, Xcode archive/IPA, and signed Gradle builds for the final pre-release QA/TestFlight/Beta pass (plus tier 4 PR evidence on the pushed head) and native-layer changes — never inner-loop UI edits.
+- **Rebuild circuit breaker:** Max one build per unchanged native layer; diagnose logs before retrying.
+
 ### 9. Toolchains are owner-only (owner 2026-11-29)
 
 Lanes never run `rustup install/update/self update`, `rustup toolchain ...`, `rustup component add`, `brew upgrade`, `nvm install`, `cargo install` of shared tools, or anything that rewrites a shared toolchain: a lane's rustup call raced another lane's build on juns-macbook-pro and left Rust 1.95 half-installed (missing libcompiler_builtins). If a lane needs a toolchain change, it asks the owner, who does it when no build runs on that machine.

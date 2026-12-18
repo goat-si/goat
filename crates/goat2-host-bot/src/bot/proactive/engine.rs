@@ -567,6 +567,14 @@ pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn()
     let Ok(store) = ProactiveStore::open(&host.options().data_dir) else {
         return;
     };
+    {
+        let upkeep = store.clone();
+        match tokio::task::spawn_blocking(move || upkeep.maintain_storage()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!(%error, "proactive store upkeep deferred"),
+            Err(error) => tracing::debug!(%error, "proactive store upkeep did not run"),
+        }
+    }
     let mut recovery_pending = true;
     let wake = host.bot_services().proactive.wake.clone();
     let shutdown = host.bot_services().proactive.shutdown.clone();

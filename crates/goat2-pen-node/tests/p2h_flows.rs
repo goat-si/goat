@@ -134,15 +134,24 @@ async fn temporary_web_grants_are_checked_spent_and_revoked() {
         json!({"sessions": []})
     );
 
-    // End to end, P2-D's canonical-length check refuses every payload with a grant (4400) until admission compares
-    // the raw line (devlog X-2 decision 8); the desk's decision above is what Go makes.
+    // End to end: admission reads a grant's line as Go reads it (devlog X-2 decision 8, P2-2b), so the desk's decision
+    // above stands and the browser reaches the program with its temporary web identity line (`identityline.go:99-125`).
     let g = grant(&h, &phone, &browser, "s9", "n9");
+    let s = h
+        .open(&browser, KIND_SESSION, &with_grant(g), None)
+        .await
+        .expect("a temporary web session is admitted end to end");
+    let j = h.program.line(0).await;
+    assert_eq!(j["v"], 2, "{j}");
+    assert_eq!(j["tempWeb"]["sessionId"], "s9");
+    assert_eq!(j["tempWeb"]["noisePub"], browser.noise_pub_b64().as_str());
     assert_eq!(
-        h.open(&browser, KIND_SESSION, &with_grant(g), None)
-            .await
-            .err(),
-        Some(Refused::Code(4400))
+        j["tempWeb"]["approverPhoneId"],
+        H::entry(&phone).id.as_str()
     );
+    assert_eq!(j["stream"], "goat2");
+    s.send_data(b"ping").await.unwrap();
+    assert_eq!(s.recv_data().await.unwrap(), b"ping");
     h.node.stop().await;
 }
 

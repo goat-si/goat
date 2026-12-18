@@ -96,7 +96,7 @@ pub(crate) async fn join(
     id: &PenIdentity,
     ch: ChannelTag,
     name: &str,
-    failed_closed: &(dyn Fn() -> Option<String> + Sync),
+    stop: &(dyn Fn() -> Option<String> + Sync),
 ) -> Result<(String, Vec<Record>), String> {
     let m = lines.read().await?;
     if m.t == "refused" {
@@ -107,10 +107,11 @@ pub(crate) async fn join(
         return Err("join: expected an offer".into());
     }
     let card = Card::make(id, ch, &m.mesh, &m.inviter, &m.nonce, name).map_err(|e| e.0)?;
-    // D7a: a node that failed closed meanwhile sends no card, so the other machine signs nothing
-    if let Some(r) = failed_closed() {
+    // D7a: a node that failed closed meanwhile sends no card, so the other machine signs nothing; nor does a node whose
+    // account deletion began since the join started (`stop` gives the text, `codejoin.go:689-695`)
+    if let Some(why) = stop() {
         lines.link().close(close_code::NORMAL).await;
-        return Err(format!("this node failed closed: {r}"));
+        return Err(why);
     }
     lines
         .write(&Msg {

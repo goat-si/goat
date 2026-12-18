@@ -3,7 +3,9 @@
 //! verified connection of a node that has not failed closed (P2-A's gates). `relays` is P2-C's op.
 //!
 //! Owner: lane P2-B (membership). Ports the cases of `pen/internal/daemon/control.go:291-590` for these ops and
-//! `ops.go` (`setOwner`, `revoke`, `rename`), `account.go:381-403` (`setLock`).
+//! `ops.go` (`setOwner`, `revoke`, `rename`), `account.go:381-403` (`setLock`). `lock on` signs account state:
+//! it is refused ([`LOCK_ON_REFUSED`]) unless the daemon honours account state (`Settings::honour_accounts`, D7a
+//! lifted with the account lane).
 
 use std::sync::Arc;
 
@@ -36,7 +38,8 @@ pub const OPS: &[&str] = &[
     "lock",
 ];
 
-/// The refusal of `lock on` until P2-G: a lock-on record is account state D7a refuses.
+/// The refusal of `lock on` on a daemon that does not honour account state: a lock-on record is account state D7a
+/// refuses.
 pub const LOCK_ON_REFUSED: &str = "lock mode is account state goat2-pen-rust cannot honour yet (D7a), so it signs no lock; run the Go goat2-pen on this home to turn it on";
 
 /// Registers every op of [`OPS`].
@@ -121,19 +124,24 @@ const SAME_OWNER: &str = "\u{0}same owner";
 
 impl Membership {
     /// `revoke`: signs a revoke of `subject` (a member's signPub) and pushes it. A key already revoked can be revoked
-    /// again as compromised (a machine found stolen after it left).
+    /// again as compromised (a machine found stolen after it left). The revoked node's push devices are revoked
+    /// through the account lane before the push (`ops.go:60-63`).
     pub(crate) async fn revoke(
         self: &Arc<Self>,
         subject: &str,
         compromised: bool,
     ) -> Result<Option<Vec<PushResult>>, String> {
         let v = self.core.view();
-        if !(v.members.contains_key(subject) || compromised && v.revoked.contains_key(subject)) {
-            return Err(
-                "not a current member (a revoked one can only be revoked again with --compromised)"
-                    .into(),
-            );
-        }
+        let target = match (v.members.get(subject), v.revoked.get(subject)) {
+            (Some(m), _) => m.node_id.clone(),
+            (None, Some(m)) if compromised => m.node_id.clone(),
+            _ => {
+                return Err(
+                    "not a current member (a revoked one can only be revoked again with --compromised)"
+                        .into(),
+                );
+            }
+        };
         if subject == self.self_key() {
             return Err("to remove this node, use goat2-pen leave".into());
         }
@@ -145,6 +153,11 @@ impl Membership {
                 ..RecordFields::default()
             },
         )?;
+        if !target.is_empty()
+            && let Some(h) = self.account_hooks()
+        {
+            h.revoked(&target).await;
+        }
         Ok(self.push_all().await)
     }
 
@@ -256,7 +269,8 @@ impl Membership {
     }
 
     /// `setLock`: signs a lock record once every member runs pen 1.1. Turning lock mode on signs an account-state
-    /// record D7a refuses, so it is refused here before any effect until P2-G.
+    /// record: on a daemon that does not honour account state D7a refuses it, so it is refused here before any effect;
+    /// on one that does, on and off are Go's.
     pub(crate) async fn set_lock(
         self: &Arc<Self>,
         on: bool,
@@ -268,7 +282,7 @@ impl Membership {
         if on && v.locked && v.explicit_lock {
             return Ok(None);
         }
-        if on {
+        if on && !self.core.settings().honour_accounts {
             return Err(LOCK_ON_REFUSED.into());
         }
         self.require_v11("lock mode changes").await?;

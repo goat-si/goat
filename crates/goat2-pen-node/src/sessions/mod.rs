@@ -24,6 +24,7 @@ mod accept;
 pub mod desk;
 mod lane;
 pub mod live;
+pub mod members;
 pub mod meter;
 pub mod race;
 mod respond;

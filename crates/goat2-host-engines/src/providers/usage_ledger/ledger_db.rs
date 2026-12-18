@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, TimeZone, Utc};
 use goat2_contracts::UsageLedgerSnapshot as WireSnapshot;
+use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
 use super::aggregate::{SnapshotAccumulator, WindowAccumulator};
@@ -54,6 +55,12 @@ const QUICK_CHECK_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// Fingerprint value meaning "no legacy file".
 pub(super) const FINGERPRINT_ABSENT: &str = "absent";
+/// Set when the one VACUUM that turns an older `auto_vacuum = NONE` file into an incremental one
+/// failed for a reason other than a busy lock (a full disk, say), so later scans do not repeat it.
+const META_AUTO_VACUUM_CONVERSION: &str = "auto_vacuum_conversion";
+/// Files above this size keep `auto_vacuum = NONE`: the conversion rewrites the whole file through
+/// the WAL while it holds the write lock.
+const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -624,11 +631,64 @@ impl LedgerDb {
         }
         let result = self.scan_in_txn(store, config, pricing, full_sweep);
         match result {
-            Ok(done) => Ok(done),
+            Ok(done) => {
+                self.after_scan_hygiene();
+                Ok(done)
+            }
             Err(err) => {
                 if let Err(reload) = self.recover(store) {
                     return Err(format!("{err}; reload failed: {reload}"));
                 }
+                Err(err)
+            }
+        }
+    }
+
+    /// Space and WAL hygiene after a committed scan, on the scan's blocking worker: an older
+    /// `auto_vacuum = NONE` file gets its one VACUUM to INCREMENTAL, then freelist pages above the
+    /// shared budget go back to the file system (a bounded batch) and the WAL is truncated when no
+    /// other connection holds it. Scans delete and rewrite event rows and rebuild rollups, so without
+    /// this the file and its WAL stay at their high-water mark. Failures only skip the work.
+    fn after_scan_hygiene(&self) {
+        if !self.conn.is_autocommit() {
+            return;
+        }
+        if let Err(err) = self.convert_legacy_auto_vacuum() {
+            tracing::debug!(%err, "usage ledger auto_vacuum conversion skipped");
+        }
+        if let Err(err) = sqlite_space::maintain(&self.conn) {
+            tracing::debug!(%err, "usage ledger space reclaim deferred");
+        }
+    }
+
+    fn convert_legacy_auto_vacuum(&self) -> rusqlite::Result<()> {
+        if sqlite_space::read_free_space(&self.conn)?.incremental
+            || meta_get(&self.conn, META_AUTO_VACUUM_CONVERSION)?.is_some()
+        {
+            return Ok(());
+        }
+        match sqlite_space::convert_to_incremental(&self.conn, AUTO_VACUUM_CONVERSION_MAX_BYTES) {
+            Ok(converted) => {
+                if converted {
+                    tracing::info!("usage ledger database converted to incremental auto_vacuum");
+                }
+                Ok(())
+            }
+            // Another connection's transaction: a later scan tries again.
+            Err(err)
+                if matches!(
+                    err.sqlite_error_code(),
+                    Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                Err(err)
+            }
+            Err(err) => {
+                meta_set(
+                    &self.conn,
+                    META_AUTO_VACUUM_CONVERSION,
+                    &format!("failed at {}", now_secs()),
+                )?;
                 Err(err)
             }
         }
@@ -1252,6 +1312,8 @@ fn open_checked(db_path: &Path) -> Result<Opened, OpenFailure> {
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let conn = Connection::open_with_flags(db_path, flags).map_err(classify)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(classify)?;
+    // Before WAL writes the first page: a new (or rebuilt) file starts incremental.
+    sqlite_space::prefer_incremental(&conn).map_err(classify)?;
     let mode: String = conn
         .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
         .map_err(classify)?;
@@ -1262,6 +1324,12 @@ fn open_checked(db_path: &Path) -> Result<Opened, OpenFailure> {
     }
     conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = FILE;")
         .map_err(classify)?;
+    conn.pragma_update(
+        None,
+        "journal_size_limit",
+        sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
+    )
+    .map_err(classify)?;
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(classify)?;

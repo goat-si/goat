@@ -20,9 +20,11 @@ import {
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useIsFocused } from "@react-navigation/native";
 import * as DateTime from "effect/DateTime";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 
 import { useReduceMotionEnabled } from "../../lib/appState";
+import { usePaneVisible } from "../../lib/paneVisibility";
+import { useSyncExternalStoreWhileVisible } from "../../lib/useSyncExternalStoreWhileVisible";
 import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { useDeadlinePassed, useNowAfter } from "../../lib/clock";
 import { filterMobileBotTurnItems } from "../../lib/mobileInternalTurnNotice";
@@ -128,10 +130,12 @@ export function useMobileGoatBotFaceMotion(
   const active = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const focused = useIsFocused();
+  // Each iOS workspace tab renders the same routes, so a face in a hidden tab still reads focused.
+  const paneVisible = usePaneVisible();
   const [label] = useState(nextFaceLabel);
   const eligible = faceMotionEligible({
     state,
-    visible: onScreen && focused,
+    visible: onScreen && focused && paneVisible,
     active,
     reducedMotion,
   });
@@ -142,6 +146,7 @@ export function useMobileGoatBotFaceMotion(
     faceMotionArbiter.claim(label, effectiveRank, since);
     return () => faceMotionArbiter.release(label);
   }, [eligible, label, effectiveRank, since]);
-  const owner = useSyncExternalStore(faceMotionArbiter.subscribe, faceMotionArbiter.owner);
+  // A face in a hidden tab cannot move, so it does not follow which face holds the motion either.
+  const owner = useSyncExternalStoreWhileVisible(faceMotionArbiter.subscribe, faceMotionArbiter.owner);
   return eligible && owner === label ? goatBotFaceMotion(state, seed) : null;
 }
