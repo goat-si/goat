@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -159,11 +159,21 @@ struct PoolKey {
     protocols: Protocols,
 }
 
-/// The connections to one gateway. The lock is held while dialing, so concurrent first requests share one HTTP/2
-/// connection instead of racing to open many.
+/// The connections to one gateway. `idle` is locked only to take or put back a connection, never across an await,
+/// so giving a connection back never waits for a dial. `dial` is held while dialing (inside the request's total
+/// timeout), so concurrent first requests share one HTTP/2 connection instead of racing to open many.
 #[derive(Default)]
 struct Pool {
-    state: Mutex<PoolState>,
+    idle: StdMutex<PoolState>,
+    dial: Mutex<()>,
+}
+
+impl Pool {
+    fn idle(&self) -> StdMutexGuard<'_, PoolState> {
+        self.idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 #[derive(Default)]
@@ -283,7 +293,7 @@ impl PushHttpClient {
         // cut short by the deadline still yields an answer here.
         let (body, complete) = read_bounded(response.into_body(), deadline).await;
         if complete && let Some(tx) = conn {
-            Self::release_h1(&pool, tx).await;
+            Self::release_h1(&pool, tx);
         }
         Ok(GatewayResponse { status, body })
     }
@@ -398,39 +408,57 @@ impl PushHttpClient {
         reuse: bool,
     ) -> Result<(Conn, bool), TransportError> {
         let idle = self.inner.timeouts.idle_conn;
-        let mut st = pool.state.lock().await;
         if reuse {
-            if let Some((tx, last)) = st.h2.as_mut() {
-                if !tx.is_closed() && last.elapsed() < idle {
-                    *last = Instant::now();
-                    return Ok((Conn::H2(tx.clone()), true));
-                }
-                st.h2 = None;
-            }
-            while let Some((mut tx, since)) = st.h1_idle.pop() {
-                if tx.is_closed() || since.elapsed() >= idle {
-                    continue;
-                }
-                // An idle HTTP/1.1 connection is ready at once unless the server closed it.
-                if tx.ready().await.is_ok() {
-                    return Ok((Conn::H1(tx), true));
-                }
+            if let Some(conn) = Self::pooled(pool, idle).await {
+                return Ok((conn, true));
             }
         } else {
-            st.h2 = None;
+            pool.idle().h2 = None;
+        }
+        let _dialing = pool.dial.lock().await;
+        // Another request may have opened (or given back) a connection while this one waited to dial.
+        if reuse && let Some(conn) = Self::pooled(pool, idle).await {
+            return Ok((conn, true));
         }
         let conn = self.dial(key.protocols, target).await?;
         if let Conn::H2(tx) = &conn {
-            st.h2 = Some((tx.clone(), Instant::now()));
+            pool.idle().h2 = Some((tx.clone(), Instant::now()));
         }
         Ok((conn, false))
     }
 
-    async fn release_h1(pool: &Pool, tx: http1::SendRequest<Full<Bytes>>) {
+    /// The shared HTTP/2 connection, or an idle HTTP/1.1 one, when open and not idle too long.
+    async fn pooled(pool: &Pool, idle: Duration) -> Option<Conn> {
+        loop {
+            let mut tx = {
+                let mut st = pool.idle();
+                if let Some((tx, last)) = st.h2.as_mut() {
+                    if !tx.is_closed() && last.elapsed() < idle {
+                        *last = Instant::now();
+                        return Some(Conn::H2(tx.clone()));
+                    }
+                    st.h2 = None;
+                }
+                loop {
+                    let (tx, since) = st.h1_idle.pop()?;
+                    if !tx.is_closed() && since.elapsed() < idle {
+                        break tx;
+                    }
+                }
+            };
+            // An idle HTTP/1.1 connection is ready at once unless the server closed it; the pool is not locked here.
+            if tx.ready().await.is_ok() {
+                return Some(Conn::H1(tx));
+            }
+        }
+    }
+
+    /// Gives an HTTP/1.1 connection back to the pool; never waits (the idle lock is held only for the push).
+    fn release_h1(pool: &Pool, tx: http1::SendRequest<Full<Bytes>>) {
         if tx.is_closed() {
             return;
         }
-        let mut st = pool.state.lock().await;
+        let mut st = pool.idle();
         if st.h1_idle.len() < MAX_IDLE_PER_HOST {
             st.h1_idle.push((tx, Instant::now()));
         }

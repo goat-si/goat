@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use goat2_pen_proto::strictjson::{self, Fields, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use super::registry::{Device, FlushTimer, State, take_keyed};
@@ -230,17 +230,36 @@ impl State {
 }
 
 /// One device's part of a notify, planned under the state lock and acted on after the dedupe write.
-struct Step {
+struct Step<'a> {
     device: String,
     instance: u64,
     key: [u8; 16],
-    coalesce: bool,
+    /// The delivery queue slot reserved for the device; None: the notification joins its coalescing window. A slot
+    /// not used (the notify failed, or the device went away) goes back to the queue when this is dropped.
+    slot: Option<mpsc::Permit<'a, Job>>,
+}
+
+/// The queued delivery of `msg` to `d`.
+fn job(d: &Device, account: &str, device: &str, msg: PushMessage) -> Job {
+    Job {
+        account: account.to_string(),
+        device: device.to_string(),
+        target: PushTarget {
+            platform: d.platform.clone(),
+            environment: d.env.clone(),
+            token: d.token.clone(),
+        },
+        msg,
+    }
 }
 
 impl Shared {
     /// `notify`: rings the doorbell for `n.account`'s devices. Every device is planned first; the new dedupe entries
     /// are made durable with one write; then the plan is acted on, so an acknowledged event stays a duplicate after a
     /// crash or restart whatever its timestamp.
+    ///
+    /// The plan reserves a queue slot for every delivery before the dedupe write (Go only samples the free room): a
+    /// coalescing flush running in between cannot take it, so an event durably marked seen is always queued.
     pub(super) fn notify(self: &Arc<Self>, n: Notify) -> Result<PushNotifyResult, NotifyError> {
         let mut res = PushNotifyResult::default();
         let now = self.now();
@@ -294,7 +313,6 @@ impl Shared {
             if st.seen.len() + fresh > self.cfg.dedupe_entries {
                 return Err(NotifyError::Busy);
             }
-            let mut room = self.jobs.capacity();
             for id in devices {
                 let key = dedupe_key(&n.account, &n.event_id, &id);
                 let seen = st.seen_at(&key, now);
@@ -317,7 +335,7 @@ impl Shared {
                         device: id,
                         instance,
                         key,
-                        coalesce: true,
+                        slot: None,
                     });
                     continue;
                 }
@@ -330,17 +348,16 @@ impl Shared {
                     continue;
                 }
                 // Not remembered when the queue has no room: the host may retry the event.
-                if room == 0 {
+                let Ok(slot) = self.jobs.try_reserve() else {
                     res.unavailable += 1;
                     bump(&self.counters.dropped);
                     continue;
-                }
-                room -= 1;
+                };
                 plan.push(Step {
                     device: id,
                     instance,
                     key,
-                    coalesce: false,
+                    slot: Some(slot),
                 });
             }
         }
@@ -364,7 +381,7 @@ impl Shared {
                         continue;
                     }
                 };
-                if step.coalesce {
+                let Some(slot) = step.slot else {
                     d.pending = Some(msg.clone());
                     if d.timer.is_none() {
                         let after = d.coalesce_until.map_or(0, |until| until - now);
@@ -373,11 +390,8 @@ impl Shared {
                     res.coalesced += 1;
                     bump(&self.counters.coalesced);
                     continue;
-                }
-                if !self.enqueue(d, &n.account, &step.device, msg.clone()) {
-                    res.unavailable += 1;
-                    continue;
-                }
+                };
+                slot.send(job(d, &n.account, &step.device, msg.clone()));
                 if coalescing {
                     d.coalesce_until = Some(now + dur_ns(self.cfg.coalesce_window));
                 }
@@ -395,21 +409,23 @@ impl Shared {
 
     /// `enqueueLocked`: queues a delivery for `d`, or counts it dropped when the queue is full.
     fn enqueue(&self, d: &Device, account: &str, device: &str, msg: PushMessage) -> bool {
-        let job = Job {
-            account: account.to_string(),
-            device: device.to_string(),
-            target: PushTarget {
-                platform: d.platform.clone(),
-                environment: d.env.clone(),
-                token: d.token.clone(),
-            },
-            msg,
-        };
-        if self.jobs.try_send(job).is_ok() {
+        if self.jobs.try_send(job(d, account, device, msg)).is_ok() {
             return true;
         }
         bump(&self.counters.dropped);
         false
+    }
+
+    /// Fires `device`'s coalescing flush now, as its timer does when the window ends.
+    #[cfg(test)]
+    pub(super) fn fire_flush(&self, account: &str, device: &str) {
+        let id = self
+            .state()
+            .device(account, device)
+            .and_then(|d| d.timer.as_ref().map(|t| t.id));
+        if let Some(id) = id {
+            self.flush(account, device, id);
+        }
     }
 
     /// `armFlushLocked`: sends the device's latest coalesced bot_reply when its window ends (`after` nanoseconds).

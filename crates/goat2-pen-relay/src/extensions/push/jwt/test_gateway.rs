@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -110,6 +110,7 @@ pub struct Gateway {
     pub roots: RootCertStore,
     seen: Arc<Mutex<Vec<Seen>>>,
     connections: Arc<AtomicUsize>,
+    stall: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -145,9 +146,11 @@ impl Gateway {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let per_path = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
         let connections = Arc::new(AtomicUsize::new(0));
+        let stall = Arc::new(AtomicBool::new(false));
         let task = {
             let seen = seen.clone();
             let connections = connections.clone();
+            let stall = stall.clone();
             tokio::spawn(async move {
                 // Connection tasks live in this set, so aborting the accept task ends them all.
                 let mut conns = JoinSet::new();
@@ -156,6 +159,14 @@ impl Gateway {
                         return;
                     };
                     connections.fetch_add(1, Ordering::SeqCst);
+                    if stall.load(Ordering::SeqCst) {
+                        // Held open without a TLS handshake until the gateway stops.
+                        conns.spawn(async move {
+                            let _held = tcp;
+                            std::future::pending::<()>().await;
+                        });
+                        continue;
+                    }
                     let acceptor = acceptor.clone();
                     let respond = respond.clone();
                     let seen = seen.clone();
@@ -227,6 +238,7 @@ impl Gateway {
             roots,
             seen,
             connections,
+            stall,
             task,
         }
     }
@@ -251,6 +263,11 @@ impl Gateway {
     /// TCP connections accepted so far.
     pub fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
+    }
+
+    /// Connections accepted from now on never get a TLS handshake (a dial stuck in it).
+    pub fn stall_new_connections(&self) {
+        self.stall.store(true, Ordering::SeqCst);
     }
 
     /// Stops the listener and drops every open connection.

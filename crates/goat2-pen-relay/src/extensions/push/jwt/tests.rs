@@ -555,3 +555,63 @@ fn p3d_test_clock_starts_where_go_starts() {
     let c: Arc<TestClock> = TestClock::new();
     assert_eq!(unix_seconds(Clock::now(&*c)), 1_800_000_000);
 }
+
+/// P2-11: a request gives its HTTP/1.1 connection back to the pool without waiting for another request's dial. While a
+/// second request is stuck in its TLS handshake, the first one, answered, returns within its own total timeout, and
+/// its connection is reused afterwards.
+#[tokio::test]
+async fn p3d_client_returns_a_connection_without_waiting_for_a_dial() {
+    let (answering_tx, mut answering) = tokio::sync::mpsc::unbounded_channel();
+    let gw = Gateway::start(
+        Alpn::Http1,
+        responder(move |_, n| {
+            let _ = answering_tx.send(());
+            let r = Reply::body(200, "ok");
+            if n == 0 {
+                r.delayed(Duration::from_millis(300))
+            } else {
+                r
+            }
+        }),
+    )
+    .await;
+    let timeouts = PushHttpTimeouts {
+        total: Duration::from_secs(2),
+        ..PushHttpTimeouts::default()
+    };
+    let c = PushHttpClient::with_roots_and_timeouts(gw.roots.clone(), timeouts);
+    let url = format!("{}/token", gw.url);
+    let post = |c: PushHttpClient, url: String| async move {
+        let started = std::time::Instant::now();
+        let r = c
+            .post(Protocols::Http2OrHttp1, &url, &[], b"a=b".to_vec())
+            .await;
+        (
+            r.map(|r| r.status).map_err(|e| e.to_string()),
+            started.elapsed(),
+        )
+    };
+    let first = tokio::spawn(post(c.clone(), url.clone()));
+    tokio::time::timeout(Duration::from_secs(5), answering.recv())
+        .await
+        .expect("the gateway did not see the first request");
+    gw.stall_new_connections();
+    let second = tokio::spawn(post(c.clone(), url.clone()));
+    crate::extensions::push::service::testutil::wait_for(
+        "the second dial reaches the gateway",
+        || gw.connections() == 2,
+    )
+    .await;
+
+    let (status, elapsed) = first.await.unwrap();
+    assert_eq!(status, Ok(200));
+    assert!(
+        elapsed < timeouts.total,
+        "the answered request took {elapsed:?}, past its total timeout"
+    );
+    let (status, _) = second.await.unwrap();
+    assert_eq!(status, Err("client timeout exceeded".to_string()));
+    let (status, _) = post(c, url).await;
+    assert_eq!(status, Ok(200));
+    assert_eq!(gw.connections(), 2, "the first connection was not pooled");
+}

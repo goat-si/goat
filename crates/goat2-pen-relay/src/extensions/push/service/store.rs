@@ -7,6 +7,12 @@
 //!
 //! The journal and the dedupe file are written at explicit offsets, never opened for append: on Windows an append-only
 //! handle cannot be truncated (#5557), and the dedupe file is closed before its replacement, which Windows needs too.
+//!
+//! Two deliberate differences from Go. Start-up loads every stored registration and tombstone whatever the configured
+//! limits (Go's `load` skips the ones over the limits, and the start-up compaction then deletes them for good, so a
+//! restart with lower limits loses ownership and replay state); the limits apply to new registrations only. And on
+//! unix a failed directory flush after an atomic rename is an error (Go ignores it): compaction then keeps the journal
+//! and retries, and no dedupe record goes into a replaced `.seen` file until its directory is flushed.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -51,6 +57,9 @@ pub(super) struct SeenIo {
     /// Its good length, where the next record is written.
     pub(super) size: u64,
     pub(super) broken: bool,
+    /// A compaction may have renamed a new file into place without flushing the directory: flush it before the file is
+    /// reopened and written, or a crash could bring back the old file without the records written since.
+    pub(super) dir_unsynced: bool,
 }
 
 #[cfg(test)]
@@ -59,14 +68,18 @@ pub(super) type WriteHook = std::sync::Arc<dyn Fn(&Path, &[u8]) -> io::Result<()
 pub(super) type OpenHook = std::sync::Arc<dyn Fn(&Path) -> io::Result<File> + Send + Sync>;
 #[cfg(test)]
 pub(super) type SyncHook = std::sync::Arc<dyn Fn(&Path, &File) -> io::Result<()> + Send + Sync>;
+#[cfg(test)]
+pub(super) type DirSyncHook = std::sync::Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
-/// Go's unexported test hooks (`writeAtomicHook`, `openSeenHook`, `syncHook`).
+/// Go's unexported test hooks (`writeAtomicHook`, `openSeenHook`, `syncHook`), and `dir_sync`, which replaces the
+/// directory flush after an atomic rename.
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct IoHooks {
     pub(super) write_atomic: Option<WriteHook>,
     pub(super) open_seen: Option<OpenHook>,
     pub(super) sync: Option<SyncHook>,
+    pub(super) dir_sync: Option<DirSyncHook>,
 }
 
 /// One device in the snapshot, or one journal line (`pushStoreDevice`, `pushStoreTombstone`, `pushJournalEntry`).
@@ -276,12 +289,28 @@ fn write_at(f: &File, b: &[u8], offset: u64) -> io::Result<()> {
 }
 
 /// `writeFileAtomic`: a 0600 temp file beside `path` (`.<name>.tmp-<random>`), written and fsynced, renamed over
-/// `path`, then the directory fsynced. A failure removes the temp file and leaves `path` as it was.
+/// `path`, then the directory fsynced. A failure before the rename removes the temp file and leaves `path` as it was;
+/// a failed directory flush after it is an error too (see [`sync_dir`]), with `path` already replaced.
+/// The store goes through [`Shared::write_atomic`]; tests call this from their write hooks.
+#[cfg(test)]
 pub(super) fn write_file_atomic(path: &Path, b: &[u8]) -> io::Result<()> {
-    let dir = match path.parent() {
+    write_file_atomic_with(path, b, sync_dir)
+}
+
+/// The directory holding `path`.
+fn parent_dir(path: &Path) -> PathBuf {
+    match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
-    };
+    }
+}
+
+fn write_file_atomic_with(
+    path: &Path,
+    b: &[u8],
+    sync_dir: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let dir = parent_dir(path);
     let base = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -297,7 +326,22 @@ pub(super) fn write_file_atomic(path: &Path, b: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(e);
     }
-    if let Ok(d) = File::open(&dir) {
+    sync_dir(&dir)
+}
+
+/// Flushes `dir`, so a rename into it survives a crash. On unix a failure is returned (Go ignores it): the caller
+/// must not rely on the rename until a later flush succeeds. Windows cannot open a directory as a file to flush it;
+/// there this keeps Go's behaviour (try, ignore the result) and NTFS's own metadata journaling is all there is.
+#[cfg(unix)]
+pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| with_path("sync", dir, e))
+}
+
+#[cfg(not(unix))]
+pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
+    if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
     }
     Ok(())
@@ -327,6 +371,7 @@ impl Shared {
             write_atomic: h.write_atomic.clone(),
             open_seen: h.open_seen.clone(),
             sync: h.sync.clone(),
+            dir_sync: h.dir_sync.clone(),
         }
     }
 
@@ -335,7 +380,15 @@ impl Shared {
         if let Some(h) = self.hooks().write_atomic {
             return h(path, b);
         }
-        write_file_atomic(path, b)
+        write_file_atomic_with(path, b, |dir| self.sync_dir(dir))
+    }
+
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(h) = self.hooks().dir_sync {
+            return h(dir);
+        }
+        sync_dir(dir)
     }
 
     /// `syncIOLocked`: flushes the journal or the dedupe file at `path` to disk.
@@ -358,6 +411,12 @@ impl Shared {
 
     /// `load`: the snapshot, then the journal replayed over it. A missing file is empty; entries that fail validation
     /// are skipped. Runs before any task starts.
+    ///
+    /// Every valid registration and unexpired tombstone is loaded, even past `max_devices_per_account` or
+    /// `max_devices` (a restart with lower limits). Skipping them, as Go's `load` does (`push.go:1486-1500`), would
+    /// lose them for good: start-up compacts what was loaded and empties the journal. Holding them keeps every owner
+    /// and every replay timestamp; the limits refuse new registrations (and tombstones) until the count drops below
+    /// them, and existing registrations can still refresh or unregister.
     pub(super) fn load(&self) -> Result<(), String> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
@@ -430,12 +489,6 @@ impl Shared {
         {
             return;
         }
-        if st.device(&e.account_id, &e.device_id).is_none()
-            && (st.account_len(&e.account_id) >= self.cfg.max_devices_per_account
-                || st.devices >= self.cfg.max_devices)
-        {
-            return;
-        }
         let d = Device {
             platform: e.platform.clone(),
             env: e.environment.clone(),
@@ -456,7 +509,8 @@ impl Shared {
         st.remove(&e.account_id, &e.device_id);
         let k = Key::new(&e.account_id, &e.device_id);
         let until = from_unix_ms(e.until_ms);
-        if now < until && st.tomb_room(&k, now, self.cfg.max_devices) {
+        // No room check (see `load`): an unexpired tombstone is what keeps an older register refused.
+        if now < until {
             st.tombs.insert(
                 k,
                 Tomb {
@@ -573,7 +627,9 @@ impl Shared {
     }
 
     /// `compactStoreIOLocked`: snapshots the registrations and tombstones briefly under the state lock, then encodes,
-    /// writes the snapshot atomically and empties the journal outside it.
+    /// writes the snapshot atomically and empties the journal outside it. The journal is emptied only once the
+    /// snapshot's rename is durable (directory flushed): if any step of the write fails, the journal keeps every
+    /// entry, `journaled` is not reset, and the next entry retries the compaction.
     pub(super) fn compact_store(&self, j: &mut JournalIo) -> io::Result<()> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
@@ -658,7 +714,7 @@ impl Shared {
         if s.broken {
             return Err(StoreFailed);
         }
-        if s.file.is_none() && self.open_seen(s).is_err() {
+        if s.file.is_none() && self.reopen_seen(s).is_err() {
             bump(&self.counters.save_failures);
             return Err(StoreFailed);
         }
@@ -681,6 +737,19 @@ impl Shared {
         Ok(())
     }
 
+    /// Reopens the dedupe file after a compaction left none open, first flushing its directory if that compaction may
+    /// have renamed a replacement into place without a durable directory entry.
+    fn reopen_seen(&self, s: &mut SeenIo) -> io::Result<()> {
+        let Some(paths) = &self.cfg.store else {
+            return Ok(());
+        };
+        if s.dir_unsynced {
+            self.sync_dir(&parent_dir(&paths.seen))?;
+            s.dir_unsynced = false;
+        }
+        self.open_seen(s)
+    }
+
     fn rollback_seen(&self, s: &mut SeenIo) {
         bump(&self.counters.save_failures);
         let Some(paths) = &self.cfg.store else {
@@ -697,7 +766,8 @@ impl Shared {
 
     /// `compactSeenIOLocked`: snapshots the live dedupe entries briefly under the state lock, rewrites the file
     /// atomically outside it, and reopens it. The file is closed before the replace (Windows refuses to rename over
-    /// an open file); if the write fails, the old file stays and the next append reopens it.
+    /// an open file); if the write fails, the file at the path (the old one, or the replacement when only the directory
+    /// flush failed) is reopened by the next append, after its directory is flushed.
     pub(super) fn compact_seen(&self, s: &mut SeenIo) -> io::Result<()> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
@@ -716,7 +786,11 @@ impl Shared {
             (b, n)
         };
         s.file = None;
-        self.write_atomic(&paths.seen, &b)?;
+        if let Err(e) = self.write_atomic(&paths.seen, &b) {
+            s.dir_unsynced = true;
+            return Err(e);
+        }
+        s.dir_unsynced = false;
         // A failed reopen leaves no file open (not broken): the next notify reopens it once the cause clears.
         self.open_seen(s)?;
         s.size = b.len() as u64;
