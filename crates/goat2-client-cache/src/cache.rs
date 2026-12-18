@@ -16,7 +16,7 @@ use crate::stats::TxTimes;
 use crate::writer::{Command, WriterCancel, WriterHandle};
 use crate::{
     CacheConfig, CacheStats, CheckpointResult, LifecycleOutcome, Phase, QuiesceOutcome,
-    QuiesceReport, store,
+    QuiesceReport, TrimReport, store,
 };
 
 /// After the deadline, interrupts are repeated this often until every admitted operation has returned: an
@@ -122,6 +122,14 @@ impl Shared {
                 _ => st.drain.completed += 1,
             }
         }
+        self.cv.notify_all();
+    }
+
+    /// Called by the writer after a trim, before replying. A trim is admitted like a write (a drain waits for it and
+    /// cancels it at the deadline) but is not counted as a drained or cancelled write.
+    pub(crate) fn maintenance_finished(&self) {
+        let mut st = lock(&self.state);
+        st.pending_writes = st.pending_writes.saturating_sub(1);
         self.cv.notify_all();
     }
 
@@ -253,6 +261,66 @@ impl ClientCache {
             tx_p99_micros: times.p99_micros(),
             tx_max_micros: times.max_micros(),
             close_failures: self.shared.counters.close_failures.load(Ordering::SeqCst),
+            wal_bytes: crate::writer::wal_bytes(&crate::writer::wal_path(&self.shared.path)),
+            incomplete_checkpoints: self
+                .shared
+                .counters
+                .incomplete_checkpoints
+                .load(Ordering::Relaxed),
+            wal_truncations: self.shared.counters.wal_truncations.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Memory pressure (iOS memory warning, Android onTrimMemory): closes idle reader connections, then on the
+    /// writer thread runs `incremental_vacuum`, a TRUNCATE checkpoint that resets the WAL and cuts the `-wal` file to
+    /// zero bytes (it never waits on a reader), and `PRAGMA shrink_memory`. Never opens the file: with nothing open,
+    /// or while draining or quiescent, it returns `ran: false` at once. Blocks while queued writes ahead of it run;
+    /// call it from a background queue like every other method.
+    pub fn trim_memory(&self) -> TrimReport {
+        let not_run = TrimReport {
+            ran: false,
+            closed_readers: 0,
+            checkpoint: None,
+            vacuumed_pages: 0,
+            wal_bytes_before: 0,
+            wal_bytes_after: 0,
+        };
+        let (idle, sender) = {
+            let mut st = lock(&self.shared.state);
+            if !matches!(st.phase, Phase::Active | Phase::Quiescing | Phase::Resuming) {
+                return not_run;
+            }
+            let Some(inner) = st.inner.as_mut() else {
+                return not_run;
+            };
+            let idle = std::mem::take(&mut inner.idle_readers);
+            inner.readers_open -= idle.len();
+            let sender = inner.writer.sender();
+            st.pending_writes += 1;
+            // A reader slot freed: a read waiting for one may open a fresh connection now.
+            self.shared.cv.notify_all();
+            (idle, sender)
+        };
+        let closed_readers = u32::try_from(idle.len()).unwrap_or(u32::MAX);
+        // Closed outside the state lock; each close releases its page cache and its file handles.
+        drop(idle);
+        let (reply, result) = std::sync::mpsc::sync_channel(1);
+        if sender.send(Command::Trim { reply }).is_err() {
+            self.shared.maintenance_finished();
+            return TrimReport {
+                closed_readers,
+                ..not_run
+            };
+        }
+        match result.recv().ok().flatten() {
+            Some(report) => TrimReport {
+                closed_readers,
+                ..report
+            },
+            None => TrimReport {
+                closed_readers,
+                ..not_run
+            },
         }
     }
 

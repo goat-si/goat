@@ -107,6 +107,24 @@ fn every_connection_is_wal_persistent_without_close_checkpoint() {
                 .expect("db_config"),
             "{name}: NO_CKPT_ON_CLOSE"
         );
+        // Bounded memory and WAL on every connection: journal_size_limit is per connection in SQLite.
+        let cache_size: i64 = conn
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .expect("cache_size");
+        assert_eq!(cache_size, -crate::connection::PAGE_CACHE_KIB, "{name}");
+        let journal_limit: i64 = conn
+            .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+            .expect("journal_size_limit");
+        assert_eq!(journal_limit, config.journal_size_limit_bytes, "{name}");
+        let mmap: i64 = conn
+            .query_row("PRAGMA mmap_size", [], |r| r.get(0))
+            .unwrap_or(0);
+        assert_eq!(mmap, 0, "{name}");
+        // SQLite PRAGMA auto_vacuum: 2 = INCREMENTAL (set before the schema of a new file).
+        let auto_vacuum: i64 = conn
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .expect("auto_vacuum");
+        assert_eq!(auto_vacuum, 2, "{name}");
     }
     let query_only: i64 = reader
         .conn()
