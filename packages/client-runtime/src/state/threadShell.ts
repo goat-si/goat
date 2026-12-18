@@ -532,13 +532,25 @@ export function createEnvironmentThreadShellAtoms(input: {
       }
       const samePositions = slice?.unique === true && slice.listed.length === listedThreads.length &&
         listedThreads.every((thread, position) => thread.id === slice.listed[position]?.id);
-      // A repeated id resolves to its last row, just as it does in the index.
-      const index = samePositions ? null : get(environmentThreadIndexAtom(environmentId));
+      // A repeated id resolves to its last row, just as it does in the index. Build any
+      // duplicate lookup directly from `listedThreads` instead of reading `environmentThreadIndexAtom`
+      // so `quietThreadShellsAtom` never hits a diamond glitch against a stale index atom.
+      let lastById: Map<ThreadId, OrchestrationV2ThreadShell> | null = null;
+      if (!samePositions && listedThreads.length > 1) {
+        const seen = new Set<ThreadId>();
+        for (const listed of listedThreads) {
+          if (seen.has(listed.id)) {
+            lastById = new Map(listedThreads.map((row) => [row.id, row] as const));
+            break;
+          }
+          seen.add(listed.id);
+        }
+      }
       const rows: QuietRow[] = [];
       const shells: EnvironmentThreadShell[] = [];
       let moved: Map<ThreadId, QuietRow> | undefined;
       for (const [position, listed] of listedThreads.entries()) {
-        const thread = index?.get(listed.id) ?? listed;
+        const thread = lastById?.get(listed.id) ?? listed;
         const request = subagentRequests.get(thread.id);
         let previous = slice?.listed[position]?.id === listed.id ? slice.rows[position] : undefined;
         if (slice && slice.listed[position]?.id !== listed.id) {
@@ -557,7 +569,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         shells.push(shell);
         next.push(shell);
       }
-      quietSlices.set(environmentId, { listed: listedThreads, unique: index === null || index.size === listedThreads.length, requests: subagentRequests, rows, shells });
+      quietSlices.set(environmentId, { listed: listedThreads, unique: lastById === null, requests: subagentRequests, rows, shells });
     }
     for (const id of quietSlices.keys()) if (!active.has(id)) quietSlices.delete(id);
     if (arrayElementsEqual(previousQuietThreadShells, next)) return previousQuietThreadShells;
