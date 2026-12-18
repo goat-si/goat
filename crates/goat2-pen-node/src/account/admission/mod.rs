@@ -9,6 +9,8 @@ use std::sync::Arc;
 use super::Account;
 use crate::runtime::{Core, Install};
 
+mod forgets;
+
 /// This part's settings.
 #[derive(Debug, Clone, Default)]
 pub struct Options {}
