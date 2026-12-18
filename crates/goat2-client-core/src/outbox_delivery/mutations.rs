@@ -8,9 +8,14 @@ use crate::outbox_delivery::{OutboxDeliveryError, OutboxEntryStatus};
 
 impl OutboxDeliveryEngine {
     /// Reserve a queued unsent entry for editing so dispatch skips it until committed or cancelled.
+    ///
+    /// Enforces exact `(environment_id, scope_id)` ownership and rejects competing reservations
+    /// while `is_editing` is already true.
     pub fn begin_editing_entry(
         &mut self,
         entry_id: &str,
+        expected_environment_id: &str,
+        expected_scope_id: &str,
         now_ms: u64,
     ) -> Result<OutboxEntry, OutboxDeliveryError> {
         let entry =
@@ -19,11 +24,24 @@ impl OutboxDeliveryEngine {
                 .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
                     entry_id: entry_id.to_owned(),
                 })?;
+        if entry.environment_id != expected_environment_id || entry.scope_id != expected_scope_id {
+            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
+                reason: format!(
+                    "outbox entry `{entry_id}` belongs to `{}:{}` and cannot be edited from `{expected_environment_id}:{expected_scope_id}`",
+                    entry.environment_id, entry.scope_id
+                ),
+            }));
+        }
         if entry.status != OutboxEntryStatus::Queued || entry.lifetime_attempts > 0 {
             return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
                 reason: format!(
                     "outbox entry `{entry_id}` can only be reserved for edit while Queued and never dispatched"
                 ),
+            }));
+        }
+        if entry.is_editing {
+            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
+                reason: format!("outbox entry `{entry_id}` is already reserved for editing"),
             }));
         }
         entry.is_editing = true;
@@ -33,10 +51,14 @@ impl OutboxDeliveryEngine {
         Ok(snapshot)
     }
 
-    /// Release an active edit reservation on `entry_id` so dispatch may proceed.
+    /// Release an active edit reservation on `entry_id` ONLY when the caller proves exact
+    /// `(environment_id, scope_id, client_request_id)` ownership.
     pub fn cancel_editing_entry(
         &mut self,
         entry_id: &str,
+        expected_environment_id: &str,
+        expected_scope_id: &str,
+        expected_client_request_id: &str,
         now_ms: u64,
     ) -> Result<OutboxEntry, OutboxDeliveryError> {
         let entry =
@@ -45,6 +67,16 @@ impl OutboxDeliveryEngine {
                 .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
                     entry_id: entry_id.to_owned(),
                 })?;
+        if entry.environment_id != expected_environment_id
+            || entry.scope_id != expected_scope_id
+            || entry.client_request_id != expected_client_request_id
+        {
+            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
+                reason: format!(
+                    "cannot release edit reservation on `{entry_id}`: ownership mismatch"
+                ),
+            }));
+        }
         if entry.is_editing {
             entry.is_editing = false;
             entry.updated_at_ms = now_ms;
@@ -54,6 +86,55 @@ impl OutboxDeliveryEngine {
         } else {
             Ok(entry.clone())
         }
+    }
+
+    /// Commit an edited payload against a reserved queued entry, verifying exact
+    /// `(environment_id, scope_id, client_request_id)` ownership and active reservation.
+    #[allow(clippy::too_many_arguments)] // reason: atomic ownership-verified edit commit
+    pub fn commit_edit_before_send(
+        &mut self,
+        entry_id: &str,
+        expected_environment_id: &str,
+        expected_scope_id: &str,
+        expected_client_request_id: &str,
+        new_payload_json: String,
+        new_attachment_paths: Vec<String>,
+        now_ms: u64,
+    ) -> Result<OutboxEntry, OutboxDeliveryError> {
+        validate_payload_and_attachments(&new_payload_json, &new_attachment_paths)?;
+        let entry =
+            self.entries
+                .get_mut(entry_id)
+                .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
+                    entry_id: entry_id.to_owned(),
+                })?;
+        if entry.environment_id != expected_environment_id
+            || entry.scope_id != expected_scope_id
+            || entry.client_request_id != expected_client_request_id
+        {
+            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
+                reason: format!(
+                    "cannot commit edit on `{entry_id}`: ownership or request-ID mismatch"
+                ),
+            }));
+        }
+        if !entry.is_editing
+            || entry.status != OutboxEntryStatus::Queued
+            || entry.lifetime_attempts > 0
+        {
+            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
+                reason: format!(
+                    "outbox entry `{entry_id}` is not an active unattempted edit reservation"
+                ),
+            }));
+        }
+        entry.payload_json = new_payload_json;
+        entry.attachment_paths = new_attachment_paths;
+        entry.is_editing = false;
+        entry.updated_at_ms = now_ms;
+        let snapshot = entry.clone();
+        self.push_updated(snapshot.clone());
+        Ok(snapshot)
     }
 
     /// Cancel an entry that is not currently `InFlight`. If the entry was ever dispatched, its
@@ -96,8 +177,9 @@ impl OutboxDeliveryEngine {
         Ok(removed)
     }
 
-    /// Edit an outbox entry strictly before its first send attempt (`Queued` with
-    /// `lifetime_attempts == 0`), atomically releasing any edit reservation.
+    /// Edit an unreserved outbox entry strictly before its first send attempt (`Queued` with
+    /// `lifetime_attempts == 0` and `!is_editing`). Reserved entries must commit via
+    /// [`Self::commit_edit_before_send`].
     pub fn edit_before_send(
         &mut self,
         entry_id: &str,
@@ -112,6 +194,13 @@ impl OutboxDeliveryEngine {
                 .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
                     entry_id: entry_id.to_owned(),
                 })?;
+        if entry.is_editing {
+            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
+                reason: format!(
+                    "outbox entry `{entry_id}` is reserved by an active editor; commit via the owning edit session"
+                ),
+            }));
+        }
         if entry.status != OutboxEntryStatus::Queued || entry.lifetime_attempts > 0 {
             return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
                 reason: format!(
@@ -121,7 +210,6 @@ impl OutboxDeliveryEngine {
         }
         entry.payload_json = new_payload_json;
         entry.attachment_paths = new_attachment_paths;
-        entry.is_editing = false;
         entry.updated_at_ms = now_ms;
         let snapshot = entry.clone();
         self.push_updated(snapshot.clone());

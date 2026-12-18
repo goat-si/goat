@@ -335,4 +335,18 @@ fn imported_snooze_without_start_timestamp_keeps_questions_and_runtime_errors_vi
     store.mark_read(&key, 2_000, 2_000).unwrap();
     let after_unsnooze = store.unsnooze_item(&key, 3_000).unwrap();
     assert_eq!(after_unsnooze.bucket, ActivityBucket::Settled);
+
+    // Host read watermark advancing while snoozed is also preserved on unsnooze.
+    let key2 = ActivityItemKey::new("env-1", "t-host-read-snoozed");
+    let mut item2 = base_item("env-1", "t-host-read-snoozed", ActivityTab::Threads);
+    item2.last_activity_at_ms = 300;
+    store.upsert_item(item2.clone(), 310).unwrap();
+    store.snooze_item(&key2, 310, 9_000).unwrap();
+    item2.snoozed_at_ms = Some(310);
+    item2.snoozed_until_ms = Some(9_000);
+    item2.last_read_at_ms = Some(320);
+    store.upsert_item(item2, 330).unwrap();
+    let unsnoozed2 = store.unsnooze_item(&key2, 340).unwrap();
+    assert_eq!(unsnoozed2.last_read_at_ms, Some(320));
+    assert_eq!(unsnoozed2.bucket, ActivityBucket::Settled);
 }

@@ -50,11 +50,7 @@ pub fn validate_attachment_path(raw: &str) -> Result<String, ComposerError> {
             reason: "attachment path must not be empty".into(),
         });
     }
-    if trimmed.contains('\0')
-        || trimmed.contains('\\')
-        || trimmed.contains('\r')
-        || trimmed.contains('\n')
-    {
+    if contains_ascii_control(trimmed) || trimmed.contains('\\') {
         return Err(ComposerError::InvalidAttachmentPath {
             reason: "attachment path contains forbidden control or backslash characters".into(),
         });
@@ -121,12 +117,7 @@ fn validate_raw_and_decoded_uri_segments(raw_path: &str) -> Result<(), ComposerE
             });
         }
         let decoded = decode_percent_strict(raw_seg)?;
-        if decoded.contains('\0')
-            || decoded.contains('\\')
-            || decoded.contains('/')
-            || decoded.contains('\r')
-            || decoded.contains('\n')
-        {
+        if contains_ascii_control(&decoded) || decoded.contains('\\') || decoded.contains('/') {
             return Err(ComposerError::InvalidAttachmentPath {
                 reason:
                     "decoded attachment URI segment contains forbidden separator or control char"
@@ -311,6 +302,10 @@ fn is_uuid_segment(segment: &str) -> bool {
         }
     }
     true
+}
+
+fn contains_ascii_control(input: &str) -> bool {
+    input.bytes().any(|b| b < 0x20 || b == 0x7f)
 }
 
 fn is_valid_sha256_hex(hex: &str) -> bool {

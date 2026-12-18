@@ -85,6 +85,13 @@ impl ActivityInboxStore {
                 if input.snoozed_at_ms.is_some() {
                     prev_snooze.snoozed_at_ms = input.snoozed_at_ms;
                 }
+                if let Some(incoming_read) = input.last_read_at_ms {
+                    prev_snooze.previous_last_read_at_ms = Some(
+                        prev_snooze
+                            .previous_last_read_at_ms
+                            .map_or(incoming_read, |prev| prev.max(incoming_read)),
+                    );
+                }
                 Some(prev_snooze)
             }
             (Some(until_ms), _) => {

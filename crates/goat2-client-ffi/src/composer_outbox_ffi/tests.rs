@@ -357,3 +357,160 @@ fn composer_outbox_handle_releases_foreign_listeners_outside_mutex() {
     assert!(handle.unsubscribe_wake(sub2));
     assert_eq!(dropped.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn edit_reservations_enforce_env_scope_cancel_invalidation_and_hydrate_original_attachments() {
+    let handle = ComposerOutboxHandle::new();
+    let key_a = FfiComposerDraftKey {
+        environment_id: "env-A".into(),
+        scope_id: "thr-1".into(),
+    };
+    let key_b = FfiComposerDraftKey {
+        environment_id: "env-B".into(),
+        scope_id: "thr-1".into(),
+    };
+
+    // Enqueue message in env-A with original.txt attachment.
+    handle
+        .set_draft_text(key_a.clone(), "orig msg".into(), 1_000)
+        .unwrap();
+    handle
+        .add_attachment(
+            key_a.clone(),
+            FfiComposerAttachment {
+                attachment_id: "att-orig".into(),
+                file_path: "file:///documents/t3-composer-attachments/original.txt".into(),
+                file_name: "original.txt".into(),
+                mime_type: "text/plain".into(),
+                byte_size: 128,
+                sha256_hex: "c".repeat(64),
+                staged_at_ms: 1_000,
+            },
+            1_000,
+        )
+        .unwrap();
+    handle
+        .submit_draft_to_outbox(
+            key_a.clone(),
+            "entry-A".into(),
+            "req-A".into(),
+            FfiOutboxEntryKind::ThreadMessage,
+            false,
+            1_010,
+        )
+        .unwrap();
+
+    // User starts writing an unrelated unsent draft in env-A with other-draft.txt.
+    handle
+        .set_draft_text(key_a.clone(), "unrelated draft".into(), 1_020)
+        .unwrap();
+    handle
+        .add_attachment(
+            key_a.clone(),
+            FfiComposerAttachment {
+                attachment_id: "att-other".into(),
+                file_path: "file:///documents/t3-composer-attachments/other-draft.txt".into(),
+                file_name: "other-draft.txt".into(),
+                mime_type: "text/plain".into(),
+                byte_size: 256,
+                sha256_hex: "d".repeat(64),
+                staged_at_ms: 1_020,
+            },
+            1_020,
+        )
+        .unwrap();
+
+    // 1) Cross-env edit from env-B MUST be rejected with zero spurious outbox changes.
+    handle.drain_outbox_changes(0).unwrap();
+    assert!(matches!(
+        handle.begin_editing_outbox_entry(key_b, "entry-A".into(), "hijack".into(), 1_030),
+        Err(FfiOutboxError::Conflict { .. })
+    ));
+    assert_eq!(handle.handle_stats().unwrap().outbox_pending_changes, 0);
+
+    // 2) Legitimate edit in env-A hydrates original.txt (NOT other-draft.txt!) and stashes unrelated draft.
+    let edit_state = handle
+        .begin_editing_outbox_entry(key_a.clone(), "entry-A".into(), "edited msg".into(), 1_040)
+        .unwrap();
+    assert_eq!(edit_state.attachments.len(), 1);
+    assert_eq!(edit_state.attachments[0].file_name, "original.txt");
+
+    // Failed second edit on same entry MUST NOT release active reservation.
+    assert!(matches!(
+        handle.begin_editing_outbox_entry(key_a.clone(), "entry-A".into(), "dup".into(), 1_045),
+        Err(FfiOutboxError::Conflict { .. })
+    ));
+    assert!(
+        handle
+            .take_ready_for_dispatch("env-A".into(), 1, 1_050, 4)
+            .unwrap()
+            .is_empty()
+    );
+
+    // 3) Commit edit -> dispatches edited msg WITH original.txt, and restores unrelated draft with other-draft.txt!
+    handle
+        .submit_draft_to_outbox(
+            key_a.clone(),
+            "unused".into(),
+            "unused".into(),
+            FfiOutboxEntryKind::ThreadMessage,
+            false,
+            1_060,
+        )
+        .unwrap();
+    let restored_draft = handle.get_draft(key_a.clone()).unwrap().unwrap();
+    assert_eq!(restored_draft.text, "unrelated draft");
+    assert_eq!(restored_draft.attachments.len(), 1);
+    assert_eq!(restored_draft.attachments[0].file_name, "other-draft.txt");
+
+    let dispatched = handle
+        .take_ready_for_dispatch("env-A".into(), 1, 1_070, 4)
+        .unwrap();
+    assert_eq!(dispatched.len(), 1);
+    assert!(dispatched[0].payload_json.contains("edited msg"));
+    assert_eq!(
+        dispatched[0].attachment_paths,
+        vec!["file:///documents/t3-composer-attachments/original.txt".to_owned()]
+    );
+
+    // 4) Cancelling a reserved entry invalidates its edit session so reusing entry_id cannot be overwritten.
+    handle
+        .submit_draft_to_outbox(
+            key_a.clone(),
+            "reusable-id".into(),
+            "req-first".into(),
+            FfiOutboxEntryKind::ThreadMessage,
+            false,
+            1_080,
+        )
+        .unwrap();
+    handle
+        .begin_editing_outbox_entry(key_a.clone(), "reusable-id".into(), "editing".into(), 1_090)
+        .unwrap();
+    handle
+        .cancel_outbox_entry("reusable-id".into(), 1_100)
+        .unwrap();
+    // Stale edit session is gone; draft was cleared since no pre-edit draft existed.
+    assert!(handle.get_draft(key_a.clone()).unwrap().is_none());
+
+    // Enqueue a brand-new message reusing `reusable-id` with `req-second`.
+    handle
+        .set_draft_text(key_a.clone(), "brand new msg".into(), 1_110)
+        .unwrap();
+    handle
+        .submit_draft_to_outbox(
+            key_a,
+            "reusable-id".into(),
+            "req-second".into(),
+            FfiOutboxEntryKind::ThreadMessage,
+            false,
+            1_120,
+        )
+        .unwrap();
+    let listed = handle
+        .list_outbox_entries(Some("env-A".into()), Some("thr-1".into()))
+        .unwrap();
+    let newest = listed.iter().find(|e| e.entry_id == "reusable-id").unwrap();
+    assert_eq!(newest.client_request_id, "req-second");
+    assert!(newest.payload_json.contains("brand new msg"));
+}

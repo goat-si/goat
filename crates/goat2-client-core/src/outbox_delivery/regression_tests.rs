@@ -201,8 +201,47 @@ fn editing_reservation_blocks_dispatch_and_fifo_followers_until_committed_or_can
         )
         .unwrap();
 
-    let reserved = engine.begin_editing_entry("e1", 1_050).unwrap();
+    // Cross-environment or cross-scope edit reservation MUST be rejected.
+    assert!(matches!(
+        engine.begin_editing_entry("e1", "env-OTHER", "thr-1", 1_040),
+        Err(OutboxDeliveryError::Contract(
+            CoreContractError::Conflict { .. }
+        ))
+    ));
+    assert!(matches!(
+        engine.begin_editing_entry("e1", "env-1", "thr-OTHER", 1_045),
+        Err(OutboxDeliveryError::Contract(
+            CoreContractError::Conflict { .. }
+        ))
+    ));
+
+    let reserved = engine
+        .begin_editing_entry("e1", "env-1", "thr-1", 1_050)
+        .unwrap();
     assert!(reserved.is_editing);
+
+    // Competing reservation on already-editing entry MUST be rejected without releasing it.
+    assert!(matches!(
+        engine.begin_editing_entry("e1", "env-1", "thr-1", 1_060),
+        Err(OutboxDeliveryError::Contract(
+            CoreContractError::Conflict { .. }
+        ))
+    ));
+    assert!(engine.get_entry("e1").unwrap().is_editing);
+
+    // Non-owner cancel_editing_entry or direct edit_before_send MUST be rejected.
+    assert!(matches!(
+        engine.cancel_editing_entry("e1", "env-1", "thr-1", "wrong-req", 1_070),
+        Err(OutboxDeliveryError::Contract(
+            CoreContractError::Conflict { .. }
+        ))
+    ));
+    assert!(matches!(
+        engine.edit_before_send("e1", "{\"text\":\"bypass\"}".into(), vec![], 1_080),
+        Err(OutboxDeliveryError::Contract(
+            CoreContractError::Conflict { .. }
+        ))
+    ));
 
     // While e1 is reserved for editing, NEITHER e1 NOR its FIFO follower e2 may dispatch.
     assert!(
@@ -212,9 +251,31 @@ fn editing_reservation_blocks_dispatch_and_fifo_followers_until_committed_or_can
             .is_empty()
     );
 
-    // Committing edit clears reservation and unlocks dispatch with edited payload.
+    // Owning commit clears reservation and unlocks dispatch with edited payload.
+    assert!(matches!(
+        engine.commit_edit_before_send(
+            "e1",
+            "env-1",
+            "thr-1",
+            "wrong-req",
+            "{\"text\":\"v2\"}".into(),
+            vec![],
+            1_140,
+        ),
+        Err(OutboxDeliveryError::Contract(
+            CoreContractError::Conflict { .. }
+        ))
+    ));
     let committed = engine
-        .edit_before_send("e1", "{\"text\":\"v2\"}".into(), vec![], 1_150)
+        .commit_edit_before_send(
+            "e1",
+            "env-1",
+            "thr-1",
+            "req-1",
+            "{\"text\":\"v2\"}".into(),
+            vec![],
+            1_150,
+        )
         .unwrap();
     assert!(!committed.is_editing);
     let dispatched = engine

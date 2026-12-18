@@ -5,6 +5,7 @@
 //! `crates/goat2-client-ffi/src/composer_outbox_ffi/**`.
 //! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
+mod edit_session;
 mod handle;
 mod outbox_types;
 mod state;

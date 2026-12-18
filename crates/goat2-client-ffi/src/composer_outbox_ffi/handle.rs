@@ -262,16 +262,7 @@ impl ComposerOutboxHandle {
         let core_key: ComposerDraftKey = key.into();
         let (cleared, wake) = {
             let mut guard = self.lock_state_composer()?;
-            let prev_edit = guard
-                .composer
-                .get_draft(&core_key)
-                .and_then(|s| s.editing_outbox_entry_id.clone());
-            let cleared = guard
-                .composer
-                .clear_draft(&core_key, preserve_model_selection, now_ms);
-            if let Some(edit_id) = prev_edit {
-                let _ = guard.outbox.cancel_editing_entry(&edit_id, now_ms);
-            }
+            let cleared = guard.clear_draft_atomic(&core_key, preserve_model_selection, now_ms);
             let wake = guard.take_wake();
             (cleared, wake)
         };
@@ -421,12 +412,16 @@ impl ComposerOutboxHandle {
         entry_id: String,
         now_ms: u64,
     ) -> Result<FfiOutboxEntry, FfiOutboxError> {
-        self.mutate_outbox(|outbox| {
-            outbox
-                .cancel_entry(&entry_id, now_ms)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
+        let (removed, wake) = {
+            let mut guard = self.lock_state_outbox()?;
+            let removed = guard.cancel_outbox_entry_atomic(&entry_id, now_ms)?;
+            let wake = guard.take_wake();
+            (removed, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(removed.into())
     }
 
     pub fn edit_outbox_entry_before_send(

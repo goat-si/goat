@@ -396,6 +396,28 @@ impl ComposerStore {
         })
     }
 
+    /// Atomically replace the complete draft state for `state.key` (used when hydrating an
+    /// outbox edit session or restoring a stashed pre-edit draft).
+    pub fn replace_draft_state(
+        &mut self,
+        mut state: ComposerDraftState,
+    ) -> Result<ComposerDraftState, ComposerError> {
+        validate_draft_key(&state.key)?;
+        validate_draft_text(&state.draft.text)?;
+        self.ensure_capacity(&state.key)?;
+        for attachment in &state.attachments {
+            validate_attachment_manifest(attachment)?;
+        }
+        state.draft.attachment_paths = state
+            .attachments
+            .iter()
+            .map(|a| a.file_path.clone())
+            .collect();
+        self.drafts.insert(state.key.clone(), state.clone());
+        self.push_updated(state.clone());
+        Ok(state)
+    }
+
     /// Clear text, attachments, and reply/edit context after successful send while preserving
     /// the thread's chosen `model_selection` if `preserve_model_selection` is true and a selection
     /// actually exists (avoiding retaining empty shells that consume draft capacity).
