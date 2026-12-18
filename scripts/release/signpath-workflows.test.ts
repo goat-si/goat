@@ -593,7 +593,7 @@ NodeTest.test("Windows cross-build cache: ci.yml warms it on goat2 with the rele
     }
   }
   // A Windows leg that builds natively (GOAT2_WINDOWS_HOSTED_XBUILD off) restores nothing on stable either; Linux keeps its cache.
-  for (const [yml, jobId] of [[releaseYml, "desktop_other"], [windowsYml, "desktop_windows"]]) {
+  for (const [yml, jobId] of [[releaseYml, "desktop_other"], [windowsYml, "desktop_windows"]] as const) {
     const step = jobSteps(releaseJobBlock(yml, jobId)).get("Restore the Rust build cache") ?? "";
     for (const platform of ["windows", "linux"]) {
       for (const channel of ["nightly", "stable"]) {
