@@ -209,11 +209,13 @@ vi.mock("expo", () => ({
 }));
 
 const {
-  THREAD_LIST_ROW_VIEWABILITY_CONFIG,
   ThreadListPaneVisibleContext,
   ThreadListV2Duration,
 } = await import("./thread-list-pane-clock");
-const { THREAD_LIST_ROW_VIEWABILITY_ID } = await import("./thread-list-row-visibility");
+const {
+  THREAD_LIST_ROW_VIEWABILITY_CONFIG,
+  THREAD_LIST_ROW_VIEWABILITY_ID,
+} = await import("./thread-list-row-visibility");
 const { ThreadListV2Nested } = await import("./thread-list-v2-group-rows");
 const { ThreadListV2WorkingSpinner } = await import("./thread-list-v2-row-meta");
 const { ThreadListV2Row } = await import("./thread-list-v2-items");
