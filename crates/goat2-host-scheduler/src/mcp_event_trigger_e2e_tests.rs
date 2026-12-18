@@ -754,36 +754,19 @@ async fn thread_event_watcher_unsubscribes_under_steady_card_traffic() {
 #[tokio::test]
 async fn a_completion_before_the_subscription_of_a_routine_written_in_the_store_still_fires() {
     use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::ThreadCompleted;
-    // A routine written straight to the store (as a restore does) has no opt-in hook: the slow
-    // recheck subscribes only after the producer's run has completed, and the seed replays it.
-    let fixture = Fixture::start_with(0, Duration::from_secs(2)).await;
+    // A routine written straight to the store (as a restore does) has no opt-in hook. It is
+    // written once the producer's run has completed, stamped before that run, so only the seed of
+    // the recheck's subscription can replay the completion.
+    let fixture = Fixture::start_with(0, Duration::from_millis(200)).await;
+    // One second back: card times may be stored at whole seconds.
+    let before_ms = fixture.host.scheduled_tasks().now_ms() - 1_000;
+    let thread = fixture.produce_thread().await;
+    assert!(!fixture.thread_watch.is_subscribed());
     let watcher = fixture.routine_written_in_store(
         "On completion",
         thread_schedule(ThreadCompleted, None),
-        None,
+        Some(before_ms),
     );
-    assert!(!fixture.thread_watch.is_subscribed());
-    let producer = fixture.routine_in(
-        "default",
-        "Producer",
-        StoredSchedule::Interval {
-            every_ms: 86_400_000,
-        },
-    );
-    fixture
-        .host
-        .scheduled_tasks()
-        .run_now(&fixture.host, &producer.scheduled_task_id, None)
-        .await
-        .unwrap();
-    let produced = fixture
-        .wait_for_succeeded_runs(&producer.scheduled_task_id, 1)
-        .await;
-    let thread = produced
-        .last_run
-        .as_ref()
-        .and_then(|run| run.thread_id.clone())
-        .unwrap();
     let fired = fixture
         .wait_for_succeeded_runs(&watcher.scheduled_task_id, 1)
         .await;

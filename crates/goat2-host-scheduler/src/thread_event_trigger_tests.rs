@@ -122,6 +122,17 @@ fn waiting_requests_fire_on_a_new_kind_or_more_open_asks_and_skip_unknown_kinds(
         kinds(&diff_card(Some(&two), &c)),
         vec![StoredThreadEventKind::ThreadNeedsInput]
     );
+    // Answering the newer question shows the older approval again: one fewer open, nothing new.
+    let asked = advance(&two, &c);
+    needs(&mut c, RequestKind::Approval, T10, 1);
+    assert!(diff_card(Some(&asked), &c).is_empty());
+    // The approval answered and a question opened between two changes: a new request.
+    let answered = advance(&asked, &c);
+    needs(&mut c, RequestKind::Question, T10, 1);
+    assert_eq!(
+        kinds(&diff_card(Some(&answered), &c)),
+        vec![StoredThreadEventKind::ThreadNeedsInput]
+    );
     for kind in [
         RequestKind::Signin,
         RequestKind::Decision,

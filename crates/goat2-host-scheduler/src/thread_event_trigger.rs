@@ -191,7 +191,9 @@ pub fn safe_generic_payload(
     payload
 }
 
-/// The events a card change carries relative to `previous` (`None`: a thread not seen before).
+/// The events a card change carries relative to `previous` (`None`: a thread not seen before). A
+/// waiting request fires when more requests are open, or when the kind changed without fewer open:
+/// answering the newest of two requests shows the older one's kind again, which is no new request.
 pub fn diff_card(previous: Option<&ThreadSnapshot>, card: &ThreadCard) -> Vec<CardEvent> {
     let empty = ThreadSnapshot::default();
     let previous = previous.unwrap_or(&empty);
@@ -215,8 +217,9 @@ pub fn diff_card(previous: Option<&ThreadSnapshot>, card: &ThreadCard) -> Vec<Ca
     }
     if let Some(needs) = &card.needs_you
         && let Some(kind) = request_event_kind(&needs.kind)
-        && (previous.needs_kind.as_deref() != Some(needs.kind.as_str())
-            || card.open_asks > previous.open_asks)
+        && (card.open_asks > previous.open_asks
+            || (previous.needs_kind.as_deref() != Some(needs.kind.as_str())
+                && card.open_asks >= previous.open_asks))
     {
         events.push((
             kind,

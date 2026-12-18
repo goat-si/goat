@@ -248,11 +248,20 @@ Review rounds with Astra 6.3 (`high`, service tier `default`) on the delta:
      of clock slack, instead of the processing time.
    - P2s fixed alongside: `UsageLimit` fires nothing, and the per-thread pull request map holds
      only the pull requests the last overlay listed.
+3. Round 3 (`9b2292c2d917`) passed with 0 P0/P1 (no lock-order inversion, reference cycle or
+   stranded subscription found). Of its findings, the next commit fixes the P2 where answering the
+   newer of two open requests showed the older one's kind again and fired it as new: a waiting
+   request now fires only when more requests are open, or when the kind changed without fewer
+   open. The P3 store-replay test is now deterministic, because the routine is written after the
+   producer's completion with an earlier time.
 
 Remaining gaps on thread events:
 
-1. P2: beyond 20,000 tracked threads, new threads are not tracked (no eviction).
-2. P3: a request opened after the oldest open one is replayed with the oldest one's time, so a
-   routine created between the two does not see it on replay (the live path sees it).
+1. P2: beyond 20,000 tracked threads, new threads are not tracked (no eviction), and a seed
+   overlays every stored card and builds its whole replay before the 256-event queue cap applies.
+2. P2: the card exposes only the newest open request's kind and the oldest one's time. On replay, a
+   request opened after the oldest open one carries the oldest one's time, so a routine created
+   between the two does not see it (for example an approval opened after an older question). The
+   live path sees each new request.
 3. P3: a routine written straight to the store (archive restore) waits up to 5 seconds for the
    recheck, and a request opened and answered inside that window is not replayed.
