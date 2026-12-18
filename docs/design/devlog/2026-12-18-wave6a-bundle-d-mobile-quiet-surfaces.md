@@ -58,7 +58,31 @@ branches load.
 
 ## Verification
 
-Filled in on the final head; see the PR description for the run on that head.
+App code is final at `d6845799a6d`. The commit that adds this section changes only this file.
+
+- Red first: on the base source, the new and changed assertions fail in all 8 touched test files: thread list Done/hues,
+  Fleet border/checkmark, thread groups, Library rows, Inbox tray, Git sheet `fitToContents`, Memory segmented
+  control, route retention button. With the change they pass. The retention busy-guard test is a pin, and the base passes it
+  too.
+- `vp test run --project unit --project react --maxWorkers=4` in `apps/mobile` (the whole mobile suite, which includes
+  `colorClassCoverage.test.ts` and `nativeHeaderTopInset.test.ts`): 1225 files, 12185 passed, 1 skipped, exit 0.
+- `pnpm --filter @goat/mobile typecheck`, `pnpm check:ratchets`, `pnpm check:i18n`: exit 0.
+- `node scripts/check-discipline.ts 0bf5b9d895d HEAD` (the merge base): 0 findings. `origin/goat2` moved during the run, and the
+  branch merges into the new tip without conflict (`git merge-tree`).
+- Release Hermes simulator build of the Dev variant (`main.jsbundle`: Hermes bytecode v99) with the dev-channel Pen
+  framework and the goat-pen-rs iOS artifacts, `-jobs 3`, on `iPhone 17e`. The phone was paired to a scratch seeded GOAT Dev
+  host (`scripts/mobile-paired-e2e.ts --udid … --host-bin <GOAT 2 Nightly 20261218.1 goat2-host>`). The installed
+  `~/.local/bin/goat2-host` was older than the harness and refused the `lanConnections` setting. Past splash into the live UI.
+  Light and Dark screenshots at the untouched resting position: thread list (D1), Fleet switcher (D3), Settings > Memory > Configure
+  and its retention menu (D4), and Library memory (D8). They are attached to the PR, and none is committed.
+- Phone Use drove every step. Files were saved with `xcrun simctl io … screenshot` as a reported fallback, because
+  `device.screenshot` returns the image without a file. Raw-coordinate swipes were refused by the phone policy guard, so the
+  list was not scrolled.
+- Seen on the simulator and outside this PR: after switching Light to Dark inside the running app, the thread list header,
+  chips and folder labels kept Light ink until the app restarted.
+- NOT RUN: Android emulator (D5 is Android-only; Android builds run on lidge only). D5 is covered by
+  `GitBranchesSheet.test.tsx` on the Android path. NOT RUN on the simulator: D2 (the seeded host has no `Input`/`Request`
+  rows), D6 (no pending approval in the seed) and D7 (no thread groups in the seed). Their unit tests cover them.
 
 ## Review
 
