@@ -123,15 +123,16 @@ export const workspaceSelectionCheck: WorkspaceSelectionCheck = {
   pullRequest: (selection) => !environmentRemoved(selection.environmentId),
 };
 
-/** Whether the window lays the workspace out in columns, by the rule the layout itself uses. */
+/** Whether the window lays the workspace out in native UIKit split columns. */
 export function workspaceHasColumns() {
   const metrics = currentNativeLayoutMetrics();
+  if (!nativeWorkspaceColumnsSupportedFor(metrics)) return false;
   const { width, height } = metrics ?? Dimensions.get("window");
   return deriveLayout({
     width,
     height,
     nativeMetrics: metrics,
-    nativeWorkspace: nativeWorkspaceColumnsSupportedFor(metrics),
+    nativeWorkspace: true,
   }).usesSplitView;
 }
 

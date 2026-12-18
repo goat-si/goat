@@ -185,15 +185,29 @@ final class GoatImageViewerNavigation: UINavigationController {
     overrideUserInterfaceStyle = .dark
     view.backgroundColor = .clear
     if #unavailable(iOS 26.0) {
-      // Before iOS 26 bars at the scroll edge are transparent; iOS 26 gives them its edge blur instead.
+      // Before iOS 26 bars at the scroll edge are transparent; apply Recessed Precision opaque
+      // dark chrome and neutral white tint so controls never fall back to system blue.
+      let barBg = UIColor(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 13.0 / 255.0, alpha: 1.0)
+      let barBorder = UIColor(white: 1.0, alpha: 0.11)
       let bar = UINavigationBarAppearance()
-      bar.configureWithDefaultBackground()
+      bar.configureWithOpaqueBackground()
+      bar.backgroundColor = barBg
+      bar.shadowColor = barBorder
+      bar.titleTextAttributes = [.foregroundColor: UIColor.white]
+      navigationBar.standardAppearance = bar
       navigationBar.scrollEdgeAppearance = bar
+      navigationBar.compactAppearance = bar
       navigationBar.compactScrollEdgeAppearance = bar
+      navigationBar.tintColor = .white
       let tools = UIToolbarAppearance()
-      tools.configureWithDefaultBackground()
+      tools.configureWithOpaqueBackground()
+      tools.backgroundColor = barBg
+      tools.shadowColor = barBorder
+      toolbar.standardAppearance = tools
       toolbar.scrollEdgeAppearance = tools
+      toolbar.compactAppearance = tools
       toolbar.compactScrollEdgeAppearance = tools
+      toolbar.tintColor = .white
     }
     setNavigationBarHidden(true, animated: false)
     setToolbarHidden(true, animated: false)

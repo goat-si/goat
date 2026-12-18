@@ -188,9 +188,15 @@ describe("native foreground relay startup", () => {
     expect(subscriber).toContain("DispatchQueue.global(qos: .utility).async(execute: work)");
   });
 
-  it("is autolinkable on Android and schedules only from activity construction", () => {
+  it("is autolinkable on Android and schedules from the listener's onCreate, never from activity construction", () => {
     expect(activity).toContain("import expo.modules.core.interfaces.Package");
-    expect(activity).toMatch(/class GoatPenStartupPackage : Package[^]*createReactActivityLifecycleListeners[^]*penRelayStartup.schedule[^]*thread\([^]*work\(\)/);
+    // Expo calls createReactActivityLifecycleListeners inside MainActivity.<init>(), before attachBaseContext: any call
+    // on activityContext there throws a NullPointerException (goat2-android-v0.1.0-beta.20261218.1 crashed on launch).
+    const create = /override fun createReactActivityLifecycleListeners\(activityContext: Context\)[^=]*=\s*([^\n]*)/.exec(activity);
+    expect(create?.[1]).toBe("listOf(PenRelayPreloadListener(penRelayStartup))");
+    const code = activity.replace(/\/\*[^]*?\*\/|\/\/.*$/gm, "");
+    expect(code.match(/activityContext/g)).toHaveLength(1);
+    expect(code).toMatch(/class PenRelayPreloadListener[^]*override fun onCreate\(activity: Activity, savedInstanceState: Bundle\?\) \{\s*val app = activity\.applicationContext\s*startup\.schedule \{ work ->[^]*thread\([^]*shouldPreloadGoRelays\(linkedMetaData\(app\)\)[^]*work\(\)/);
     expect(activity).not.toContain("createApplicationLifecycleListeners");
   });
 

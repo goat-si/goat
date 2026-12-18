@@ -157,7 +157,7 @@ export function museDockBottomClearance(input: {
 
 /**
  * Computes workspace tab list bottom clearance for both the floating Muse dock (iOS and Android
- * phones) and docked tablet/split-view chrome (Android navigation rail).
+ * phones) and docked tablet/split-view chrome (iPad floating/sidebar tab bar and Android rail).
  */
 export function resolveWorkspaceTabBottomClearance(input: {
   readonly platform: string;
@@ -177,6 +177,13 @@ export function resolveWorkspaceTabBottomClearance(input: {
           });
     }
     return input.workspaceBottomClearance ?? Math.max(input.bottomInset, 16);
+  }
+  if (
+    input.usesFloatingDock === false &&
+    input.workspaceBottomClearance !== undefined &&
+    input.workspaceBottomClearance > 0
+  ) {
+    return input.workspaceBottomClearance;
   }
   return museDockBottomClearance({
     bottomInset: input.bottomInset,

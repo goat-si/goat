@@ -13,6 +13,11 @@ describe("main window webPreferences", () => {
       webviewTag: true,
       disableHtmlFullscreenWindowResize: true,
       v8CacheOptions: "bypassHeatCheck",
+      spellcheck: false,
     });
+  });
+
+  it("turns off the Chromium spellchecker, which underlines Korean, identifiers and CLI flags in the composer", () => {
+    assert.equal(mainWindowWebPreferences("/app/dist/preload.cjs").spellcheck, false);
   });
 });

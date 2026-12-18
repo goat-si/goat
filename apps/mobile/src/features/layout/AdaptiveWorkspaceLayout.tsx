@@ -463,7 +463,7 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
     (tab: WorkspaceTab | "settings", options?: { readonly columns?: boolean }) => {
       const current = latestRef.current;
       const opened = openWorkspaceTabOnRootStack(current.navigation, tab, currentWorkspaceSelections(), {
-        columns: Platform.OS === "ios" && (options?.columns ?? current.layout.usesSplitView),
+        columns: Platform.OS === "ios" && nativeWorkspace && (options?.columns ?? current.layout.usesSplitView),
         check: workspaceSelectionCheck,
         seedPullRequest: withKnownPullRequestSummary,
       });
@@ -472,7 +472,7 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
         setOverlaySidebar((prev) => ({ ...prev, visible: true, keepOpenFor: opened.opened }));
       }
     },
-    [],
+    [nativeWorkspace],
   );
   const handleOpenSettings = useCallback(() => openWorkspaceTab("settings"), [openWorkspaceTab]);
   const handleSelectDetail = useCallback(

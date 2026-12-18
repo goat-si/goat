@@ -30,6 +30,11 @@ final class GoatSegmentedControlView: ExpoView {
     super.init(appContext: appContext)
     addSubview(control)
     control.addTarget(self, action: #selector(selectionChanged), for: .valueChanged)
+    if #unavailable(iOS 26.0) {
+      control.layer.cornerCurve = .continuous
+      control.clipsToBounds = true
+    }
+    updateColors()
   }
 
   override func layoutSubviews() {
@@ -51,6 +56,7 @@ final class GoatSegmentedControlView: ExpoView {
   }
 
   private func updateColors() {
+    control.tintColor = textColor
     control.setTitleTextAttributes([.foregroundColor: mutedColor], for: .normal)
     control.setTitleTextAttributes([.foregroundColor: textColor], for: .selected)
   }

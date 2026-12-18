@@ -14,6 +14,8 @@ import { useKeyboardState } from "react-native-keyboard-controller";
 
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
+import { useSafeGT } from "../../i18n/safeGT";
+import { flattenThemeColor, themeColorWithContrast } from "../../lib/mobileTheme";
 import { decisionInbox } from "../../state/threads";
 import { useWorkspaceConnectionState } from "../../state/workspace";
 import { liveInboxBadgeCount } from "../decisions/inboxBadge";
@@ -23,6 +25,7 @@ import {
   androidWorkspaceTabNavigationState,
   type AndroidWorkspaceNavigationTab,
 } from "./android-workspace-tabs";
+import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import { beginWorkspaceTabSelection } from "./workspace-tab-switch";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
@@ -50,6 +53,13 @@ interface NativeNavigationProps extends ViewProps {
   readonly unselectedColor: number;
   readonly actionColor: number;
   readonly actionContentColor: number;
+  readonly attentionColor: number;
+  readonly attentionContentColor: number;
+  readonly tabLabels: Readonly<Record<string, string>>;
+  readonly newThreadLabel: string;
+  readonly navigationLabel: string;
+  readonly closeNavigationLabel: string;
+  readonly pendingBadgeLabel: string;
   readonly onTabSelected: (
     event: NativeSyntheticEvent<{ readonly tab: AndroidWorkspaceNavigationTab }>,
   ) => void;
@@ -76,6 +86,7 @@ type AndroidWorkspaceNavigationProps = {
 function AndroidWorkspaceNavigationContent(
   props: AndroidWorkspaceNavigationProps & { readonly rail: boolean },
 ) {
+  const gt = useSafeGT();
   const workspace = useWorkspaceTabs()!;
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
@@ -96,6 +107,24 @@ function AndroidWorkspaceNavigationContent(
   const rail = props.rail;
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail);
+  const attentionColor = flattenThemeColor(
+    colors["--color-attention"] ?? colors["--color-primary"],
+    containerColor,
+  );
+  const attentionContentColor = themeColorWithContrast(
+    colors["--color-primary-foreground"],
+    attentionColor,
+    4.5,
+  );
+  const tabLabels = {
+    bots: localizedWorkspaceTabLabel("bots", gt),
+    threads: localizedWorkspaceTabLabel("threads", gt),
+    inbox: localizedWorkspaceTabLabel("inbox", gt),
+    library: localizedWorkspaceTabLabel("library", gt),
+    settings: gt("Settings"),
+  };
+  const pendingBadgeLabel =
+    inboxBadgeCount > 0 ? gt("{count} pending", { count: inboxBadgeCount }) : "";
   const selectedTab = selectedNavigationTab(
     order,
     workspace.state.selectedTab,
@@ -130,6 +159,13 @@ function AndroidWorkspaceNavigationContent(
         unselectedColor={nativeColor(unselectedColor)}
         actionColor={nativeColor(colors["--color-primary"])}
         actionContentColor={nativeColor(colors["--color-primary-foreground"])}
+        attentionColor={nativeColor(attentionColor)}
+        attentionContentColor={nativeColor(attentionContentColor)}
+        tabLabels={tabLabels}
+        newThreadLabel={gt("New thread")}
+        navigationLabel={gt("Navigation")}
+        closeNavigationLabel={gt("Close")}
+        pendingBadgeLabel={pendingBadgeLabel}
         onTabSelected={(event) => {
           Keyboard.dismiss();
           beginWorkspaceTabSelection();

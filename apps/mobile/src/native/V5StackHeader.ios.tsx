@@ -8,6 +8,7 @@ import { StyleSheet } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { isDuoDevice } from "../lib/device-type";
 import { useMobileNavigationTheme } from "../lib/useMobileNavigationTheme";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "./native-glass";
 import { useDeviceType, useNativeLayoutMetrics } from "../native/native-layout-metrics";
 import {
   SearchBar,
@@ -94,7 +95,11 @@ function convertMenu(menu: MenuInput, id: string): StackHeaderMenuIOS {
   return { id, type: "menu", title: menu.title, children };
 }
 
-function convertItems(items: NativeStackHeaderItem[], prefix: string): HeaderItem[] {
+function convertItems(
+  items: NativeStackHeaderItem[],
+  prefix: string,
+  defaultTintColor?: string,
+): HeaderItem[] {
   return items.map((item, index): HeaderItem => {
     const id =
       item.type === "spacing" ? `${prefix}:${index}` : (item.identifier ?? `${prefix}:${index}`);
@@ -121,7 +126,7 @@ function convertItems(items: NativeStackHeaderItem[], prefix: string): HeaderIte
           menu: item.disabled ? undefined : convertMenu(item.menu, `${id}:menu`),
           disabled: item.disabled,
           variant: item.variant,
-          tintColor: item.tintColor,
+          tintColor: item.tintColor ?? defaultTintColor,
           hidesSharedBackground: item.hidesSharedBackground,
         };
       case "button":
@@ -137,7 +142,7 @@ function convertItems(items: NativeStackHeaderItem[], prefix: string): HeaderIte
           visibilityPriority:
             item.visibilityPriority === "default" ? "standard" : item.visibilityPriority,
           variant: item.variant,
-          tintColor: item.tintColor,
+          tintColor: item.tintColor ?? defaultTintColor,
           hidesSharedBackground: item.hidesSharedBackground,
         };
     }
@@ -158,14 +163,21 @@ export function V5StackHeader(props: {
   const deviceType = useDeviceType();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const searchRef = useRef<SearchBarCommands>(null);
-  const itemProps = { tintColor: options.headerTintColor, canGoBack: props.canGoBack };
-  const leading = convertItems(options.unstable_headerLeftItems?.(itemProps) ?? [], "leading");
+  const resolvedTintColor =
+    options.headerTintColor ?? (NATIVE_LIQUID_GLASS_SUPPORTED ? undefined : theme.colors.text);
+  const itemProps = { tintColor: resolvedTintColor, canGoBack: props.canGoBack };
+  const leading = convertItems(
+    options.unstable_headerLeftItems?.(itemProps) ?? [],
+    "leading",
+    resolvedTintColor,
+  );
   const trailing = convertItems(
     [
       ...(options.unstable_headerCenterItems?.() ?? []),
       ...(options.unstable_headerRightItems?.(itemProps) ?? []),
     ],
     "trailing",
+    resolvedTintColor,
   );
   const toolbar = options.unstable_headerToolbarItems?.() ?? [];
   const mailSearch = toolbar.find(
@@ -178,7 +190,7 @@ export function V5StackHeader(props: {
     if (item.type === "mailSearchToolbar") return [];
     if (item.type === "searchBarPlacement")
       return [{ type: "item", id: `toolbar-search:${index}`, searchBarPlacement: true }];
-    return convertItems([item], `toolbar:${index}`);
+    return convertItems([item], `toolbar:${index}`, resolvedTintColor);
   });
   if (mailSearch) {
     if (mailSearch.filterMenu)
@@ -189,6 +201,7 @@ export function V5StackHeader(props: {
           type: "sfSymbol",
           name: mailSearch.filterSystemImageName ?? "line.3.horizontal.decrease",
         },
+        tintColor: resolvedTintColor,
         menu: convertMenu(mailSearch.filterMenu, "filter-menu"),
       });
     if (bottomSearch) {
@@ -204,6 +217,7 @@ export function V5StackHeader(props: {
         id: mailSearch.composeButtonId ?? "compose",
         identifier: "workspace-trailing-action",
         icon: { type: "sfSymbol", name: mailSearch.composeSystemImageName ?? "square.and.pencil" },
+        tintColor: resolvedTintColor,
         onPress: mailSearch.onComposePress,
       });
   }
@@ -229,6 +243,7 @@ export function V5StackHeader(props: {
       id: "workspace-compose",
       title: "New task",
       icon: { type: "sfSymbol", name: "square.and.pencil" },
+      tintColor: resolvedTintColor,
       onPress: props.onCompose,
     };
     if (trailing.length)
@@ -266,7 +281,7 @@ export function V5StackHeader(props: {
   const title = typeof options.headerTitle === "string" ? options.headerTitle : options.title;
   const titleElement =
     typeof options.headerTitle === "function"
-      ? options.headerTitle({ children: title ?? "", tintColor: options.headerTintColor })
+      ? options.headerTitle({ children: title ?? "", tintColor: resolvedTintColor })
       : undefined;
   const searchOptions = options.headerSearchBarOptions;
   const autofocusRef = searchOptions?.ref ?? searchRef;
@@ -310,7 +325,7 @@ export function V5StackHeader(props: {
               nativeMetrics.height > nativeMetrics.width
             ? "never"
             : options.unstable_headerMinimizationBehavior,
-        tintColor: options.headerTintColor,
+        tintColor: resolvedTintColor,
         searchBar:
           mailSearch || searchOptions ? (
             <SearchBar
@@ -321,6 +336,15 @@ export function V5StackHeader(props: {
               allowToolbarIntegration={searchOptions?.allowToolbarIntegration ?? true}
               placement={bottomSearch ? "integrated" : (searchOptions?.placement ?? "automatic")}
               placeholder={mailSearch?.placeholder ?? searchOptions?.placeholder ?? "Search"}
+              tintColor={searchOptions?.tintColor ?? resolvedTintColor}
+              textColor={
+                searchOptions?.textColor ??
+                (NATIVE_LIQUID_GLASS_SUPPORTED ? undefined : theme.colors.text)
+              }
+              headerIconColor={
+                searchOptions?.headerIconColor ??
+                (NATIVE_LIQUID_GLASS_SUPPORTED ? undefined : theme.colors.text)
+              }
               onFocus={(event) => {
                 searchOptions?.onFocus?.(event);
               }}

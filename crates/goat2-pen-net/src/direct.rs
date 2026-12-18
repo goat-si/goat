@@ -392,7 +392,12 @@ impl DirectServer {
                 key: key.clone(),
             };
             let me = self.clone();
-            tokio::spawn(async move { me.serve_conn(io, remote).await });
+            // A connection still in HTTP is one of the server's tasks: it ends with the server's life and `wait`
+            // waits for it, as Go's `srv.Close` closes connections still in HTTP. Refused (closed) once life ended.
+            let _ = self.go_live(
+                true,
+                Box::pin(async move { me.serve_conn(io, remote).await }),
+            );
         }
     }
 
@@ -408,7 +413,11 @@ impl DirectServer {
             .serve_connection(TokioIo::new(io), svc)
             .with_upgrades();
         // The request (headers and body) and its answer are bounded; an upgraded socket keeps its own timers.
-        let _ = timeout(&*self.env.clock, DIRECT_PENDING_TIMEOUT, conn).await;
+        // The end of the server's life closes a connection still in HTTP at once; an upgraded socket has left it.
+        tokio::select! {
+            _ = timeout(&*self.env.clock, DIRECT_PENDING_TIMEOUT, conn) => {}
+            () = self.opts.life.cancelled() => {}
+        }
     }
 
     fn handle(
@@ -650,5 +659,62 @@ impl AsyncWrite for CountedTcp {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    /// A connection still in HTTP (half a request) is closed by the end of the server's life, and `wait` returns only
+    /// after it (Go's `srv.Close`); it never keeps answering until the pending timeout.
+    #[tokio::test]
+    async fn the_end_of_life_closes_connections_still_in_http() {
+        let life = Cancel::new();
+        let ds = DirectServer::new(
+            NetEnv::system(),
+            DirectOptions {
+                node_id: "n".into(),
+                noise_pub: "k".into(),
+                accept: AcceptQueue::new(),
+                life: life.clone(),
+                logf: None,
+                private_peers_only: false,
+                ping_interval: Duration::ZERO,
+                pong_timeout: Duration::ZERO,
+            },
+        );
+        let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = ln.local_addr().unwrap();
+        let serving = tokio::spawn({
+            let ds = ds.clone();
+            async move { ds.serve(ln).await }
+        });
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        c.write_all(b"GET /v1/node HTTP/1.1\r\nHost: x\r\n")
+            .await
+            .unwrap();
+        // the server took the connection before the life ends
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ds.connections() == 0 {
+            assert!(Instant::now() < deadline, "the connection was not accepted");
+            tokio::task::yield_now().await;
+        }
+        life.cancel();
+        serving.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), ds.wait())
+            .await
+            .expect("wait returns once the connection is closed");
+        let mut b = [0u8; 64];
+        let n = tokio::time::timeout(Duration::from_secs(2), c.read(&mut b))
+            .await
+            .expect("the half request is closed, not left to its pending timeout");
+        // closed: EOF, or a reset when the half request was still unread; never an answer
+        match n {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("{other:?}: {}", String::from_utf8_lossy(&b)),
+        }
     }
 }

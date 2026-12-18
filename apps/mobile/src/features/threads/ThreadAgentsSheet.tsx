@@ -26,6 +26,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import { environmentThreadDetails } from "../../state/threads";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions, nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
 import {
@@ -169,7 +170,8 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
           >
             {content}
             <NativeHeader
-              backgroundColor="rgba(0,0,0,0)"
+              backgroundColor={NATIVE_LIQUID_GLASS_SUPPORTED ? "rgba(0,0,0,0)" : undefined}
+              backgroundColorClassName={NATIVE_LIQUID_GLASS_SUPPORTED ? undefined : "bg-sheet-solid"}
               tintColorClassName="accent-foreground"
               headerRightBarButtonItems={[
                 {
@@ -181,12 +183,12 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
                 },
               ]}
               hideBackButton
-              hideShadow={false}
+              hideShadow={!NATIVE_LIQUID_GLASS_SUPPORTED}
               title={gt("Agents")}
               titleColorClassName="accent-foreground"
               titleFontSize={18}
-              titleFontWeight="800"
-              translucent
+              titleFontWeight="600"
+              translucent={NATIVE_LIQUID_GLASS_SUPPORTED}
             />
           </NativeScreen>
         </ScreenStack>

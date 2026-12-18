@@ -2,6 +2,7 @@ import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { View } from "react-native";
 import { IconButton } from "../../components/ui/IconButton";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { ThreadInspectorHistory } from "./useThreadHistoryMenu";
 
@@ -20,7 +21,9 @@ export function ThreadInspectorHeader(
 ) {
   return (
     <>
-      <NativeStackScreenOptions options={{ headerShown: true, headerTransparent: true }} />
+      <NativeStackScreenOptions
+        options={{ headerShown: true, headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED }}
+      />
       <SheetHeader
         title={props.title}
         subtitle={props.subtitle}

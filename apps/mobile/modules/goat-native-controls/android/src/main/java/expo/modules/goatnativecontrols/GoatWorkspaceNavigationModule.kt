@@ -7,6 +7,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,14 +18,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -60,7 +62,9 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -119,6 +123,27 @@ class GoatWorkspaceNavigationModule : Module() {
       Prop("actionContentColor") { view: GoatWorkspaceNavigationView, value: Int ->
         view.actionContentColor = value
       }
+      Prop("attentionColor") { view: GoatWorkspaceNavigationView, value: Int ->
+        view.attentionColor = value
+      }
+      Prop("attentionContentColor") { view: GoatWorkspaceNavigationView, value: Int ->
+        view.attentionContentColor = value
+      }
+      Prop("tabLabels") { view: GoatWorkspaceNavigationView, value: Map<String, String> ->
+        view.tabLabels = value
+      }
+      Prop("newThreadLabel") { view: GoatWorkspaceNavigationView, value: String ->
+        view.newThreadLabel = value
+      }
+      Prop("navigationLabel") { view: GoatWorkspaceNavigationView, value: String ->
+        view.navigationLabel = value
+      }
+      Prop("closeNavigationLabel") { view: GoatWorkspaceNavigationView, value: String ->
+        view.closeNavigationLabel = value
+      }
+      Prop("pendingBadgeLabel") { view: GoatWorkspaceNavigationView, value: String ->
+        view.pendingBadgeLabel = value
+      }
       Prop("inboxBadgeCount") { view: GoatWorkspaceNavigationView, value: Int ->
         view.inboxBadgeCount = value
       }
@@ -154,6 +179,13 @@ class GoatWorkspaceNavigationView(
   var unselectedColor by mutableStateOf(0)
   var actionColor by mutableStateOf(0)
   var actionContentColor by mutableStateOf(0)
+  var attentionColor by mutableStateOf(0)
+  var attentionContentColor by mutableStateOf(0)
+  var tabLabels by mutableStateOf<Map<String, String>>(emptyMap())
+  var newThreadLabel by mutableStateOf("")
+  var navigationLabel by mutableStateOf("")
+  var closeNavigationLabel by mutableStateOf("")
+  var pendingBadgeLabel by mutableStateOf("")
   var inboxBadgeCount by mutableStateOf(0)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -201,19 +233,30 @@ class GoatWorkspaceNavigationView(
                     onClick = { onTabSelected(mapOf("tab" to tab)) },
                     icon = { tabIcon(tab) },
                     label = {
-                      // autoSize isn't in Text's element equality; re-key so new bounds apply.
+                      // INV-07 12sp hard floor: keep fixed 12sp at small text scales; autoSize only scales down to 12sp.
+                      val maxFontSp = resolveNavigationLabelMaxSp(12f, textScale)
                       key(textScale) {
-                        Text(
-                          tabTitle(tab),
-                          maxLines = 1,
-                          softWrap = false,
-                          overflow = TextOverflow.Ellipsis,
-                          autoSize = TextAutoSize.StepBased(
-                            minFontSize = (8 * textScale).sp,
-                            maxFontSize = (12 * textScale).sp,
-                            stepSize = 0.5.sp,
-                          ),
-                        )
+                        if (maxFontSp <= MIN_LABEL_FONT_SP) {
+                          Text(
+                            tabTitle(tab),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            fontSize = MIN_LABEL_FONT_SP.sp,
+                          )
+                        } else {
+                          Text(
+                            tabTitle(tab),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            autoSize = TextAutoSize.StepBased(
+                              minFontSize = MIN_LABEL_FONT_SP.sp,
+                              maxFontSize = maxFontSp.sp,
+                              stepSize = 0.5.sp,
+                            ),
+                          )
+                        }
                       }
                     },
                     colors = NavigationBarItemDefaults.colors(
@@ -276,7 +319,7 @@ class GoatWorkspaceNavigationView(
       val fraction = progress.coerceIn(0f, 1f)
       if (fraction > 0f) {
         Scrim(
-          contentDescription = "Close navigation rail",
+          contentDescription = resolvedCloseNavigationLabel(),
           onClick = { expanded = false },
           alpha = { fraction },
         )
@@ -300,8 +343,18 @@ class GoatWorkspaceNavigationView(
             modifier = Modifier
               .size(menuButtonSize)
               .semantics {
-                contentDescription =
-                  if (expanded) "Collapse navigation rail" else "Expand navigation rail"
+                contentDescription = resolvedNavigationLabel(expanded)
+                if (expanded) {
+                  collapse {
+                    expanded = false
+                    true
+                  }
+                } else {
+                  expand {
+                    expanded = true
+                    true
+                  }
+                }
               },
           ) {
             Icon(
@@ -312,38 +365,58 @@ class GoatWorkspaceNavigationView(
             )
           }
         }
-        if (selectedTab == "threads") {
-          newThreadButton(
-            fraction = fraction,
-            railInset = railInset,
-            expandedWidth = expandedWidth,
+        // Constrained horizontal fold bands (< 320dp, e.g. 292dp) scroll the destination list
+        // while keeping full 48dp touch targets and pinning Settings at the bottom when tall.
+        BoxWithConstraints(Modifier.weight(1f)) {
+          val verticalLayout = computeRailVerticalLayout(
+            availableHeightDp = maxHeight.value,
+            compactRail = compactRail,
+            hasNewThread = selectedTab == "threads",
+            primaryTabCount = primaryTabs.size,
+            hasSettings = settingsTab != null,
+          )
+          val destinationScrollState = rememberScrollState()
+          Column(
+            Modifier
+              .fillMaxHeight()
+              .verticalScroll(destinationScrollState),
           ) {
-            expanded = false
-            onNewThread(emptyMap<String, Any>())
-          }
-        }
-        Spacer(Modifier.height(if (compactRail) 16.dp else 20.dp))
-        primaryTabs.forEach { tab ->
-          railItem(
-            tab = tab,
-            fraction = fraction,
-            railInset = railInset,
-            expandedWidth = expandedWidth,
-          ) {
-            expanded = false
-            onTabSelected(mapOf("tab" to tab))
-          }
-        }
-        Spacer(Modifier.weight(1f))
-        if (settingsTab != null) {
-          railItem(
-            tab = settingsTab,
-            fraction = fraction,
-            railInset = railInset,
-            expandedWidth = expandedWidth,
-          ) {
-            expanded = false
-            onTabSelected(mapOf("tab" to settingsTab))
+            if (selectedTab == "threads") {
+              newThreadButton(
+                fraction = fraction,
+                railInset = railInset,
+                expandedWidth = expandedWidth,
+              ) {
+                expanded = false
+                onNewThread(emptyMap<String, Any>())
+              }
+            }
+            Spacer(Modifier.height(verticalLayout.topGapDp.dp))
+            primaryTabs.forEach { tab ->
+              railItem(
+                tab = tab,
+                fraction = fraction,
+                railInset = railInset,
+                expandedWidth = expandedWidth,
+              ) {
+                expanded = false
+                onTabSelected(mapOf("tab" to tab))
+              }
+            }
+            if (verticalLayout.bottomSpacerDp > 0f) {
+              Spacer(Modifier.height(verticalLayout.bottomSpacerDp.dp))
+            }
+            if (settingsTab != null) {
+              railItem(
+                tab = settingsTab,
+                fraction = fraction,
+                railInset = railInset,
+                expandedWidth = expandedWidth,
+              ) {
+                expanded = false
+                onTabSelected(mapOf("tab" to settingsTab))
+              }
+            }
           }
         }
       }
@@ -361,6 +434,7 @@ class GoatWorkspaceNavigationView(
     val fabSize = if (compactRail) COMPACT_FAB_SIZE else FAB_SIZE
     val iconSize = if (compactRail) COMPACT_FAB_ICON_SIZE else ICON_SIZE
     val labelWidth = expandedWidth - railInset * 2 - (fabSize - iconSize) / 2 - iconSize - LABEL_GAP
+    val actionLabel = resolvedNewThreadLabel()
     Surface(
       onClick = onClick,
       enabled = newEnabled,
@@ -373,7 +447,7 @@ class GoatWorkspaceNavigationView(
         .height(fabSize)
         .width(lerp(fabSize, expandedWidth - railInset * 2, fraction))
         .alpha(if (newEnabled) 1f else DISABLED_ALPHA)
-        .semantics { contentDescription = "New thread" },
+        .semantics { contentDescription = actionLabel },
     ) {
       Row(
         Modifier.padding(start = (fabSize - iconSize) / 2).clipToBounds(),
@@ -384,7 +458,7 @@ class GoatWorkspaceNavigationView(
           contentDescription = null,
           modifier = Modifier.size(iconSize),
         )
-        railLabel("New thread", fraction, maxWidth = labelWidth)
+        railLabel(actionLabel, fraction, maxWidth = labelWidth)
       }
     }
   }
@@ -404,7 +478,8 @@ class GoatWorkspaceNavigationView(
     val selected = selectedTab == tab
     val title = expandedTabTitle(tab)
     val badgeCount = if (tab == "inbox" && inboxBadgeCount > 0) inboxBadgeCount else 0
-    val accessibilityLabel = if (badgeCount > 0) "$title, $badgeCount pending" else title
+    val accessibilityLabel =
+      if (badgeCount > 0) "$title, ${resolvedPendingBadgeLabel(badgeCount)}" else title
     val tint = Color(if (selected) selectedColor else unselectedColor)
     val visualSize = if (compactRail) COMPACT_ITEM_VISUAL_SIZE else ITEM_HEIGHT
     val touchHeight = if (compactRail) COMPACT_ITEM_TOUCH_HEIGHT else ITEM_HEIGHT + 4.dp
@@ -460,18 +535,19 @@ class GoatWorkspaceNavigationView(
     }
     if (badgeCount > 0) {
       val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
-      val badgeContainer = if (dark) BADGE_DARK_CONTAINER else BADGE_LIGHT_CONTAINER
-      val badgeContent = if (dark) BADGE_DARK_CONTENT else BADGE_LIGHT_CONTENT
+      val (badgeContainerArgb, badgeContentArgb) =
+        resolveNavigationBadgeColors(dark, attentionColor, attentionContentColor)
+      val badgeDescription = resolvedPendingBadgeLabel(badgeCount)
       BadgedBox(
         badge = {
           Badge(
-            containerColor = badgeContainer,
-            contentColor = badgeContent,
+            containerColor = Color(badgeContainerArgb),
+            contentColor = Color(badgeContentArgb),
             modifier = Modifier.semantics {
-              contentDescription = "$badgeCount pending"
+              contentDescription = badgeDescription
             },
           ) {
-            Text(badgeText, maxLines = 1, softWrap = false)
+            Text(badgeText, fontSize = MIN_LABEL_FONT_SP.sp, maxLines = 1, softWrap = false)
           }
         },
       ) {
@@ -489,43 +565,73 @@ class GoatWorkspaceNavigationView(
     color: Color = Color.Unspecified,
     maxWidth: Dp = RAIL_LABEL_WIDTH,
   ) {
-    // autoSize isn't in Text's element equality; re-key so new bounds apply.
+    // INV-07 12sp hard floor: autoSize only scales down to 12sp; omit StepBased when max <= 12sp.
+    val maxFontSp = resolveNavigationLabelMaxSp(14f, textScale)
+    val labelModifier = Modifier
+      .padding(start = LABEL_GAP)
+      // Sized against the open rail, not the animating row, so autosize settles once.
+      .wrapContentWidth(Alignment.Start, unbounded = true)
+      .widthIn(max = maxWidth)
+      .alpha(labelAlpha(fraction))
+      .clearAndSetSemantics {}
     key(textScale) {
-      Text(
-        text,
-        Modifier
-          .padding(start = LABEL_GAP)
-          // Sized against the open rail, not the animating row, so autosize settles once.
-          .wrapContentWidth(Alignment.Start, unbounded = true)
-          .widthIn(max = maxWidth)
-          .alpha(labelAlpha(fraction))
-          .clearAndSetSemantics {},
-        color = color,
-        style = MaterialTheme.typography.labelLarge,
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Ellipsis,
-        autoSize = TextAutoSize.StepBased(
-          minFontSize = (10 * textScale).sp,
-          maxFontSize = (14 * textScale).sp,
-          stepSize = 0.5.sp,
-        ),
-      )
+      if (maxFontSp <= MIN_LABEL_FONT_SP) {
+        Text(
+          text,
+          labelModifier,
+          color = color,
+          style = MaterialTheme.typography.labelLarge,
+          fontSize = MIN_LABEL_FONT_SP.sp,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis,
+        )
+      } else {
+        Text(
+          text,
+          labelModifier,
+          color = color,
+          style = MaterialTheme.typography.labelLarge,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis,
+          autoSize = TextAutoSize.StepBased(
+            minFontSize = MIN_LABEL_FONT_SP.sp,
+            maxFontSize = maxFontSp.sp,
+            stepSize = 0.5.sp,
+          ),
+        )
+      }
     }
   }
 
-  private fun tabTitle(tab: String) = when (tab) {
-    "bots" -> "Bots"
-    "threads" -> "Threads"
-    "inbox" -> "Inbox"
-    "library" -> "Library"
-    "pullRequests" -> "Pulls"
-    "usage" -> "Usage"
-    else -> "Settings"
-  }
+  private fun tabTitle(tab: String): String =
+    tabLabels[tab]?.takeIf { it.isNotBlank() } ?: when (tab) {
+      "bots" -> "Bots"
+      "threads" -> "Threads"
+      "inbox" -> "Inbox"
+      "library" -> "Library"
+      "pullRequests" -> "Pulls"
+      "usage" -> "Usage"
+      else -> "Settings"
+    }
 
-  private fun expandedTabTitle(tab: String) =
-    if (tab == "pullRequests") "Pull requests" else tabTitle(tab)
+  private fun expandedTabTitle(tab: String): String =
+    tabLabels[tab]?.takeIf { it.isNotBlank() }
+      ?: if (tab == "pullRequests") "Pull requests" else tabTitle(tab)
+
+  private fun resolvedNewThreadLabel(): String =
+    newThreadLabel.takeIf { it.isNotBlank() } ?: "New thread"
+
+  private fun resolvedNavigationLabel(expanded: Boolean): String =
+    navigationLabel.takeIf { it.isNotBlank() }
+      ?: if (expanded) "Collapse navigation rail" else "Expand navigation rail"
+
+  private fun resolvedCloseNavigationLabel(): String =
+    closeNavigationLabel.takeIf { it.isNotBlank() } ?: "Close navigation rail"
+
+  private fun resolvedPendingBadgeLabel(count: Int): String =
+    pendingBadgeLabel.takeIf { it.isNotBlank() } ?: "$count pending"
 
   @Composable
   private fun tabIconPainter(tab: String) = painterResource(
@@ -564,14 +670,83 @@ class GoatWorkspaceNavigationView(
     val RAIL_SHADOW = 6.dp
     val RAIL_EXPANDED_SHAPE = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
     const val DISABLED_ALPHA = 0.4f
-    // Matches GOAT 2 Needs-you/Unread accent tokens (#0169CC light / #3B9EFF dark).
-    val BADGE_LIGHT_CONTAINER = Color(0xFF0169CC)
-    val BADGE_LIGHT_CONTENT = Color(0xFFFFFFFF)
-    val BADGE_DARK_CONTAINER = Color(0xFF3B9EFF)
-    val BADGE_DARK_CONTENT = Color(0xFF020203)
-
+    const val MIN_LABEL_FONT_SP = 12f
     // Labels fade in over the second half of the widening, once there is room for them, and
     // fade out over the first half of the narrowing, before the surface clips them.
     fun labelAlpha(fraction: Float) = ((fraction - 0.5f) / 0.5f).coerceIn(0f, 1f)
   }
+}
+
+internal data class RailVerticalLayout(
+  val topGapDp: Float,
+  val bottomSpacerDp: Float,
+  val contentHeightDp: Float,
+  val scrolls: Boolean,
+)
+
+internal const val RAIL_ITEM_HEIGHT_DP = 48f
+internal const val RAIL_STANDARD_ITEM_TOUCH_HEIGHT_DP = 52f
+internal const val RAIL_COMPACT_ITEM_TOUCH_HEIGHT_DP = 48f
+internal const val RAIL_STANDARD_FAB_TOTAL_HEIGHT_DP = 58f
+internal const val RAIL_COMPACT_FAB_TOTAL_HEIGHT_DP = 46f
+internal const val RAIL_SHORT_HEIGHT_THRESHOLD_DP = 320f
+internal const val RECESSED_ATTENTION_LIGHT_CONTAINER = 0xFF9A4708.toInt()
+internal const val RECESSED_ATTENTION_LIGHT_CONTENT = 0xFFFFFFFF.toInt()
+internal const val RECESSED_ATTENTION_DARK_CONTAINER = 0xFFFCD34D.toInt()
+internal const val RECESSED_ATTENTION_DARK_CONTENT = 0xFF15171B.toInt()
+
+internal fun computeRailVerticalLayout(
+  availableHeightDp: Float,
+  compactRail: Boolean,
+  hasNewThread: Boolean,
+  primaryTabCount: Int,
+  hasSettings: Boolean,
+): RailVerticalLayout {
+  val boundedAvailable = availableHeightDp.coerceAtLeast(0f)
+  val fabHeightDp = if (hasNewThread) {
+    if (compactRail) RAIL_COMPACT_FAB_TOTAL_HEIGHT_DP else RAIL_STANDARD_FAB_TOTAL_HEIGHT_DP
+  } else {
+    0f
+  }
+  val topGapDp = when {
+    boundedAvailable < RAIL_SHORT_HEIGHT_THRESHOLD_DP -> 8f
+    compactRail -> 16f
+    else -> 20f
+  }
+  val itemTouchHeightDp =
+    if (compactRail) RAIL_COMPACT_ITEM_TOUCH_HEIGHT_DP else RAIL_STANDARD_ITEM_TOUCH_HEIGHT_DP
+  val totalItems = primaryTabCount.coerceAtLeast(0) + if (hasSettings) 1 else 0
+  val contentHeightDp = fabHeightDp + topGapDp + itemTouchHeightDp * totalItems
+  val bottomSpacerDp = (boundedAvailable - contentHeightDp).coerceAtLeast(0f)
+  return RailVerticalLayout(
+    topGapDp = topGapDp,
+    bottomSpacerDp = bottomSpacerDp,
+    contentHeightDp = contentHeightDp,
+    scrolls = contentHeightDp > boundedAvailable,
+  )
+}
+
+internal fun resolveNavigationLabelMaxSp(baseSp: Float, textScale: Float): Float =
+  (baseSp * textScale).coerceAtLeast(12f)
+
+internal fun resolveNavigationBadgeColors(
+  dark: Boolean,
+  attentionColor: Int,
+  attentionContentColor: Int,
+): Pair<Int, Int> {
+  val container = if (attentionColor != 0) {
+    attentionColor
+  } else if (dark) {
+    RECESSED_ATTENTION_DARK_CONTAINER
+  } else {
+    RECESSED_ATTENTION_LIGHT_CONTAINER
+  }
+  val content = if (attentionContentColor != 0) {
+    attentionContentColor
+  } else if (dark) {
+    RECESSED_ATTENTION_DARK_CONTENT
+  } else {
+    RECESSED_ATTENTION_LIGHT_CONTENT
+  }
+  return container to content
 }

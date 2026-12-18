@@ -35,6 +35,7 @@ export function createSidebarHeaderItems(input: {
   readonly filterIcon: string;
   readonly filterMenu: HomeListFilterMenu;
   readonly onOpenSettings: () => void;
+  readonly tintColor?: string | undefined;
 }): NativeStackHeaderItem[] {
   return [
     withNativeGlassHeaderItem({
@@ -43,6 +44,7 @@ export function createSidebarHeaderItems(input: {
       label: "",
       accessibilityLabel: "Filter threads",
       icon: sfSymbolIcon(input.filterIcon),
+      ...(input.tintColor !== undefined ? { tintColor: input.tintColor } : {}),
       menu: {
         title: input.filterMenu.title,
         items: toNativeHeaderMenuItems(input.filterMenu.items),
@@ -54,6 +56,7 @@ export function createSidebarHeaderItems(input: {
       label: "Settings",
       accessibilityLabel: "Open settings",
       icon: sfSymbolIcon("gearshape"),
+      ...(input.tintColor !== undefined ? { tintColor: input.tintColor } : {}),
       onPress: input.onOpenSettings,
     }),
   ];

@@ -67,7 +67,6 @@ import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { MobileBotProfileAvatar, useMobileBotRoster } from "../goat-bot";
 import { WorkspaceBotGlyph } from "./WorkspaceBotGlyph";
-import { museDockBottomClearance } from "./WorkspaceMuseDock";
 import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
 
 type InboxKindFilter = "all" | "approval" | "user_input" | "decision" | "handoff" | "secret";
@@ -343,18 +342,15 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
   const demo = useMobilePreviewDemoState();
 
   const floatingDockClearance = useWorkspaceFloatingDockClearance();
-  const bottomClearance =
-    Platform.OS === "android"
-      ? resolveWorkspaceTabBottomClearance({
-          platform: Platform.OS,
-          bottomInset: insets.bottom,
-          showsComposer: false,
-          workspaceBottomClearance: floatingDockClearance,
-        })
-      : museDockBottomClearance({
-          bottomInset: insets.bottom,
-          showsComposer: false,
-        });
+  const workspaceTabs = useWorkspaceTabs();
+  const bottomClearance = resolveWorkspaceTabBottomClearance({
+    platform: Platform.OS,
+    bottomInset: insets.bottom,
+    showsComposer: false,
+    usesFloatingDock: Platform.OS === "android" ? undefined : workspaceTabs?.usesFloatingDock,
+    workspaceBottomClearance:
+      Platform.OS === "android" ? floatingDockClearance : workspaceTabs?.bottomClearance,
+  });
 
   const badgeCount = liveInboxBadgeCount({
     demoEnabled: demo.enabled,

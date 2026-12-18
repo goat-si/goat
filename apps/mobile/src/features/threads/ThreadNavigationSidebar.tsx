@@ -147,6 +147,7 @@ function ThreadNavigationSidebarPane(
 ) {
   const { themeVariables: materialTheme } = useAppearancePreferences();
   const drawerColor = materialTheme["--color-drawer"];
+  const drawerForeground = materialTheme["--color-drawer-foreground"];
 
   const workspace = useWorkspaceTabs();
   const insets = useSafeAreaInsets();
@@ -699,10 +700,12 @@ function ThreadNavigationSidebarPane(
     onEnvironmentChange: setSelectedEnvironmentId,
     onProjectChange: setSelectedProjectKey,
   });
+  const sidebarTintColor = NATIVE_LIQUID_GLASS_SUPPORTED ? undefined : drawerForeground;
   const nativeHeaderItems = createSidebarHeaderItems({
     filterIcon,
     filterMenu,
     onOpenSettings: props.onOpenSettings,
+    tintColor: sidebarTintColor,
   });
   const listEmpty = props.searchQuery.trim() && paging.failed ? null : (
     <ThreadNavigationSidebarEmpty
@@ -719,14 +722,18 @@ function ThreadNavigationSidebarPane(
     return (
       <>
         <NativeStackScreenOptions
-          optionsVersion={[nativeHeaderItems, props.width]}
+          optionsVersion={[nativeHeaderItems, props.width, drawerColor, drawerForeground]}
           options={{
             ...getConnectionAwareBrandHeaderOptions({
               headerWidth: props.width,
               trailingItemCount: nativeHeaderItems.length,
               onOpenEnvironments: props.onOpenEnvironmentSettings,
-              fallbackTitleStyle: { fontSize: 18, fontWeight: "800" },
+              fallbackTitleStyle: { fontSize: 18, fontWeight: "600" },
             }),
+            headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
+              ? { backgroundColor: "transparent" }
+              : { backgroundColor: drawerColor },
+            headerTintColor: sidebarTintColor,
             headerSearchBarOptions: {
               ref: searchBarRef,
               autoCapitalize: "none",
@@ -735,6 +742,13 @@ function ThreadNavigationSidebarPane(
               obscureBackground: false,
               placeholder: "Search",
               placement: "stacked",
+              ...(sidebarTintColor !== undefined
+                ? {
+                    tintColor: sidebarTintColor,
+                    textColor: sidebarTintColor,
+                    headerIconColor: sidebarTintColor,
+                  }
+                : {}),
               onCancelButtonPress: () => {
                 props.onSearchQueryChange("");
               },
@@ -766,10 +780,8 @@ function ThreadNavigationSidebarPane(
                 itemsAreEqual={threadListV2ListItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
-                automaticallyAdjustsScrollIndicatorInsets={NATIVE_LIQUID_GLASS_SUPPORTED}
-                contentInsetAdjustmentBehavior={
-                  NATIVE_LIQUID_GLASS_SUPPORTED ? "automatic" : "never"
-                }
+                automaticallyAdjustsScrollIndicatorInsets
+                contentInsetAdjustmentBehavior="automatic"
                 contentContainerStyle={[
                   styles.threadListContent,
                   Platform.OS === "android" ? { paddingHorizontal: 6 } : null,

@@ -19,6 +19,7 @@ import {
   hasExplicitBackgroundClass,
   supportsNativeLiquidGlass,
 } from "../../lib/native-glass-capability";
+import { LEGACY_PRE_IOS26_PREVIEW } from "../../native/native-glass";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { GlassBackdrop } from "./GlassBackdrop";
 
@@ -77,7 +78,9 @@ export function GlassSurface({
   const isAndroid = Platform.OS === "android";
   const useLiquidGlass = liquidGlass === true && glassEffectStyle !== "none";
   const supportsGlass =
-    useLiquidGlass && supportsNativeLiquidGlass(Platform.OS, isGlassEffectAPIAvailable());
+    useLiquidGlass &&
+    !LEGACY_PRE_IOS26_PREVIEW &&
+    supportsNativeLiquidGlass(Platform.OS, isGlassEffectAPIAvailable());
   const hasIosFallbackShadow = chrome !== "none" && !isAndroid;
   const hasAndroidBoxShadow =
     chrome !== "none" && androidSupportsBoxShadow(Platform.OS, Platform.Version);

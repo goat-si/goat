@@ -17,6 +17,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions, nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
 import { environmentThreadShells } from "../../state/threads";
@@ -101,7 +102,8 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           >
             {content}
             <NativeHeader
-              backgroundColor="rgba(0,0,0,0)"
+              backgroundColor={NATIVE_LIQUID_GLASS_SUPPORTED ? "rgba(0,0,0,0)" : undefined}
+              backgroundColorClassName={NATIVE_LIQUID_GLASS_SUPPORTED ? undefined : "bg-sheet-solid"}
               tintColorClassName="accent-foreground"
               headerRightBarButtonItems={[
                 {
@@ -113,12 +115,12 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                 },
               ]}
               hideBackButton
-              hideShadow={false}
+              hideShadow={!NATIVE_LIQUID_GLASS_SUPPORTED}
               title={gt("Background work")}
               titleColorClassName="accent-foreground"
               titleFontSize={18}
-              titleFontWeight="800"
-              translucent
+              titleFontWeight="600"
+              translucent={NATIVE_LIQUID_GLASS_SUPPORTED}
             />
           </NativeScreen>
         </ScreenStack>

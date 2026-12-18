@@ -176,6 +176,9 @@ vi.mock("../../features/threads/ThreadComputerUseHistory", () => ({
 vi.mock("./useToolbarLayout", () => ({
   useToolbarLayout: () => ({ paddingTop: 0, paddingBottom: 0 }),
 }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("../../features/layout/workspace-sidebar-toolbar", () => ({
   AndroidWorkspaceSidebarButton: () => null,

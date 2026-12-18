@@ -20,7 +20,7 @@ final class GoatScrollEdgeBleedView: ExpoView {
   /// `overflow` style changes, so it stays off while bleeding.
   private var containerClipped: Bool?
   private weak var observedWindow: UIWindow?
-  private var windowTraitRegistration: (any UITraitChangeRegistration)?
+  private var windowTraitRegistration: AnyObject?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -50,8 +50,10 @@ final class GoatScrollEdgeBleedView: ExpoView {
 
   private func observeWindowTraits() {
     guard observedWindow !== window else { return }
-    if let observedWindow, let windowTraitRegistration {
-      observedWindow.unregisterForTraitChanges(windowTraitRegistration)
+    if #available(iOS 17.0, *),
+       let observedWindow,
+       let registration = windowTraitRegistration as? (any UITraitChangeRegistration) {
+      observedWindow.unregisterForTraitChanges(registration)
     }
     observedWindow = window
     windowTraitRegistration = nil
@@ -61,7 +63,7 @@ final class GoatScrollEdgeBleedView: ExpoView {
         UITraitCollection.systemTraitsAffectingVerticalBarEdge
       ) { [weak self] (_: UIWindow, _: UITraitCollection) in
         self?.setNeedsLayout()
-      }
+      } as AnyObject
     }
     #endif
   }

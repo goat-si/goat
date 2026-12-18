@@ -8,6 +8,7 @@ import { AndroidWorkspaceSidebarButton } from "../../features/layout/workspace-s
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { AndroidScreenHeader } from "./AndroidScreenHeader";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu";
+import { useAndroidHeaderHorizontalInsets } from "./androidHeaderInsets.android";
 import { ScreenHeaderButton } from "./ScreenHeaderButton.android";
 import { SymbolView } from "./AppSymbol";
 import { Menu } from "./Menu";
@@ -22,6 +23,12 @@ export function AppBar(props: AppBarProps) {
   const { paddingTop, paddingBottom } = useToolbarLayout();
   const { scale, buttonSize, iconSize, smallIconSize } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
+  const {
+    setContainerRef: setSearchHeaderRef,
+    measure: measureSearchHeaderInsets,
+    left: searchInsetLeft,
+    right: searchInsetRight,
+  } = useAndroidHeaderHorizontalInsets({ edgeTouchingByDefault: true });
   const inputRef = useRef<TextInputInstance>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const searching = search !== undefined && (searchOpen || search.value.length > 0);
@@ -36,8 +43,13 @@ export function AppBar(props: AppBarProps) {
     return true;
   });
   const lastMenu = props.menus?.at(-1);
+  // Unify trailing ellipsis and terminal options menus with collapsed header actions so narrow
+  // split columns never render two adjacent menu buttons.
   const mergedTrailingEllipsisMenu =
-    search?.mode !== "inline" && lastMenu?.icon === "ellipsis" ? lastMenu : undefined;
+    search?.mode !== "inline" &&
+    (lastMenu?.icon === "ellipsis" || lastMenu?.icon === "terminal")
+      ? lastMenu
+      : undefined;
   const renderedMenus = mergedTrailingEllipsisMenu ? props.menus?.slice(0, -1) : props.menus;
   const menuView = renderedMenus?.map((menu) => {
     const actions = androidHeaderMenuActions(menu.items);
@@ -104,10 +116,14 @@ export function AppBar(props: AppBarProps) {
       <>
         {options}
         <View
-          className="border-b border-header-border bg-header px-3"
+          ref={setSearchHeaderRef}
+          onLayout={measureSearchHeaderInsets}
+          className="border-b border-header-border bg-header"
           style={{
             paddingTop,
             paddingBottom: 8.75 * scale,
+            paddingLeft: 12 + searchInsetLeft,
+            paddingRight: 12 + searchInsetRight,
             borderBottomWidth: 0,
           }}
         >
@@ -155,6 +171,10 @@ export function AppBar(props: AppBarProps) {
                     : search.placeholder
                 }
                 placeholderTextColorClassName="accent-placeholder"
+                selectionColorClassName="accent-focus/32"
+                cursorColorClassName="accent-focus"
+                selectionHandleColorClassName="accent-focus"
+                underlineColorAndroid="transparent"
                 className="flex-1 text-base font-sans text-header-foreground"
                 style={{ paddingVertical: 7 * scale }}
               />
@@ -171,6 +191,7 @@ export function AppBar(props: AppBarProps) {
       subtitle={props.subtitle}
       onBack={props.onBack}
       leading={props.sidebar !== false ? <AndroidWorkspaceSidebarButton /> : undefined}
+      leadingIsSplitSidebar={props.sidebar !== false}
       hideBottomBorder={props.hideBottomBorder}
       compact={props.compact}
       actions={
@@ -215,9 +236,16 @@ export function AppBar(props: AppBarProps) {
           </View>
           {searching ? (
             <View
+              ref={setSearchHeaderRef}
+              onLayout={measureSearchHeaderInsets}
               className="absolute inset-0 bg-header"
-              // Match Material TopAppBar's navigation inset so the back button stays put.
-              style={{ paddingTop, paddingBottom, paddingHorizontal: 4 }}
+              // Match Material TopAppBar's navigation inset and respect landscape display cutouts.
+              style={{
+                paddingTop,
+                paddingBottom,
+                paddingLeft: 4 + searchInsetLeft,
+                paddingRight: 4 + searchInsetRight,
+              }}
             >
               <View className="flex-1 flex-row items-center gap-1">
                 <ScreenHeaderButton

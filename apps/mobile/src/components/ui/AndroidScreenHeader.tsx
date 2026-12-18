@@ -1,7 +1,7 @@
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import { Column, Row, Text as NativeText, RNHostView } from "@expo/ui/jetpack-compose";
 import { weight } from "@expo/ui/jetpack-compose/modifiers";
-import { use, useState, type ReactNode } from "react";
+import { use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useWindowDimensions, View } from "react-native";
 
 import type { AppSymbolName } from "./AppSymbol";
@@ -9,13 +9,16 @@ import type { AppBarMenu } from "./AppBar.types";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu";
+import { useAndroidHeaderHorizontalInsets } from "./androidHeaderInsets.android";
 import {
   mergeAndroidHeaderOverflowMenu,
+  resolveAndroidHeaderDirectActionLimit,
   splitAndroidHeaderActions,
 } from "./headerMenu.android";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import { WorkspaceSettledContentWidthContext } from "../../features/layout/workspace-content-width";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useAndroidControlSizing } from "./useAndroidControlSizing";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { useControlTheme } from "./useControlTheme";
 import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
@@ -53,6 +56,8 @@ export function AndroidScreenHeader(props: {
   readonly overflowMenu?: AppBarMenu;
   readonly leadingMenus?: ReactNode;
   readonly leading?: ReactNode;
+  /** True when `leading` is the split-view sidebar toggle (hidden on phones without split view). */
+  readonly leadingIsSplitSidebar?: boolean;
   readonly trailing?: ReactNode;
   readonly trailingSlotCount?: number;
   readonly onBack?: () => void;
@@ -68,10 +73,24 @@ export function AndroidScreenHeader(props: {
   const inFormSheet = use(RoutedFormSheetContext);
   const settledContentWidth = use(WorkspaceSettledContentWidthContext);
   const { width: windowWidth, fontScale } = useWindowDimensions();
+  const { buttonSize } = useAndroidControlSizing();
+  const slotWidth = Math.max(48, buttonSize);
   const { paddingTop, paddingBottom } = useToolbarLayout(props.embedded || inFormSheet);
-  const leadingSlotCount = (props.onBack ? 1 : 0) + (props.leading ? 1 : 0);
+  const {
+    setContainerRef: setHeaderContainerRef,
+    measure: measureHeaderInsets,
+    left: horizontalInsetLeft,
+    right: horizontalInsetRight,
+  } = useAndroidHeaderHorizontalInsets({
+    edgeTouchingByDefault: !props.embedded && !inFormSheet && settledContentWidth === null,
+  });
+  const horizontalInsetTotal = horizontalInsetLeft + horizontalInsetRight;
+  const leadingVisible =
+    Boolean(props.leading) && (!props.leadingIsSplitSidebar || settledContentWidth !== null);
+  const leadingSlotCount = (props.onBack ? 1 : 0) + (leadingVisible ? 1 : 0);
+  const hasOverflowMenu = Boolean(props.overflowMenu);
   const trailingSlots =
-    (props.trailingSlotCount ?? (props.trailing ? 1 : 0)) + (props.overflowMenu ? 1 : 0);
+    (props.trailingSlotCount ?? (props.trailing ? 1 : 0)) + (hasOverflowMenu ? 1 : 0);
   const initialWidth =
     settledContentWidth !== null
       ? settledContentWidth
@@ -79,14 +98,74 @@ export function AndroidScreenHeader(props: {
         ? windowWidth
         : 0;
   const [measuredWidth, setMeasuredWidth] = useState(initialWidth);
+  const latestMeasuredWidthRef = useRef<number | null>(null);
   const effectiveMeasuredWidth = measuredWidth > 0 ? measuredWidth : initialWidth;
+  const availableBarWidth = Math.max(0, effectiveMeasuredWidth - horizontalInsetTotal);
   const headerActions = props.actions ?? [];
-  const { visibleActions, overflowActions } = splitAndroidHeaderActions(headerActions, {
-    width: effectiveMeasuredWidth,
+  const headerActionCount = headerActions.length;
+  const headerOverflowOnlyCount = headerActions.filter((action) => action.overflowOnly).length;
+  const budgetForWidth = (width: number) => ({
+    width: Math.max(0, width - horizontalInsetTotal),
     leadingSlotCount,
     trailingSlotCount: trailingSlots,
     fontScale,
+    slotWidth,
+    hasOverflowMenu,
   });
+  const { visibleActions, overflowActions } = splitAndroidHeaderActions(headerActions, {
+    width: availableBarWidth,
+    leadingSlotCount,
+    trailingSlotCount: trailingSlots,
+    fontScale,
+    slotWidth,
+    hasOverflowMenu,
+  });
+
+  // oxlint-disable-next-line goat/react-effect-budget -- reconcile cached onLayout width when action budget inputs change
+  useLayoutEffect(() => {
+    const latest = latestMeasuredWidthRef.current;
+    if (latest === null || latest <= 0 || latest === measuredWidth) return;
+    const inlineCount = headerActionCount - headerOverflowOnlyCount;
+    const shapeActions: ReadonlyArray<{ readonly overflowOnly?: boolean }> = [
+      ...Array.from({ length: inlineCount }, () => ({})),
+      ...Array.from({ length: headerOverflowOnlyCount }, () => ({ overflowOnly: true })),
+    ];
+    const currentBudget = {
+      width: Math.max(0, (measuredWidth > 0 ? measuredWidth : initialWidth) - horizontalInsetTotal),
+      leadingSlotCount,
+      trailingSlotCount: trailingSlots,
+      fontScale,
+      slotWidth,
+      hasOverflowMenu,
+    };
+    const latestBudget = {
+      width: Math.max(0, latest - horizontalInsetTotal),
+      leadingSlotCount,
+      trailingSlotCount: trailingSlots,
+      fontScale,
+      slotWidth,
+      hasOverflowMenu,
+    };
+    const currentVisible = splitAndroidHeaderActions(shapeActions, currentBudget).visibleActions.length;
+    const latestVisible = splitAndroidHeaderActions(shapeActions, latestBudget).visibleActions.length;
+    const currentLimit = resolveAndroidHeaderDirectActionLimit(currentBudget);
+    const latestLimit = resolveAndroidHeaderDirectActionLimit(latestBudget);
+    if (currentVisible !== latestVisible || currentLimit !== latestLimit) {
+      setMeasuredWidth(latest);
+    }
+  }, [
+    headerActionCount,
+    headerOverflowOnlyCount,
+    measuredWidth,
+    initialWidth,
+    horizontalInsetTotal,
+    leadingSlotCount,
+    trailingSlots,
+    fontScale,
+    slotWidth,
+    hasOverflowMenu,
+  ]);
+
   const mergedOverflow =
     overflowActions.length > 0 || props.overflowMenu
       ? mergeAndroidHeaderOverflowMenu(overflowActions, props.overflowMenu)
@@ -94,35 +173,39 @@ export function AndroidScreenHeader(props: {
 
   return (
     <View
+      ref={setHeaderContainerRef}
       onLayout={(event) => {
+        measureHeaderInsets();
         const nextWidth = event.nativeEvent.layout.width;
+        if (nextWidth > 0) {
+          latestMeasuredWidthRef.current = nextWidth;
+        }
         setMeasuredWidth((previous) => {
-          const prevVisible = splitAndroidHeaderActions(headerActions, {
-            width: previous > 0 ? previous : initialWidth,
-            leadingSlotCount,
-            trailingSlotCount: trailingSlots,
-            fontScale,
-          }).visibleActions.length;
-          const nextVisible = splitAndroidHeaderActions(headerActions, {
-            width: nextWidth,
-            leadingSlotCount,
-            trailingSlotCount: trailingSlots,
-            fontScale,
-          }).visibleActions.length;
-          return prevVisible === nextVisible && previous > 0 ? previous : nextWidth;
+          const prevWidth = previous > 0 ? previous : initialWidth;
+          const prevBudget = budgetForWidth(prevWidth);
+          const nextBudget = budgetForWidth(nextWidth);
+          const prevVisible = splitAndroidHeaderActions(headerActions, prevBudget).visibleActions.length;
+          const nextVisible = splitAndroidHeaderActions(headerActions, nextBudget).visibleActions.length;
+          const prevLimit = resolveAndroidHeaderDirectActionLimit(prevBudget);
+          const nextLimit = resolveAndroidHeaderDirectActionLimit(nextBudget);
+          return prevVisible === nextVisible && prevLimit === nextLimit && previous > 0
+            ? previous
+            : nextWidth;
         });
       }}
       className="border-b border-header-border bg-header"
       style={{
         paddingTop,
         paddingBottom,
+        paddingLeft: horizontalInsetLeft,
+        paddingRight: horizontalInsetRight,
         borderBottomWidth: props.hideBottomBorder ? 0 : undefined,
       }}
     >
       <NativeAppBar
         singleLine={props.compact}
         navigationIcon={
-          props.onBack || props.leading ? (
+          props.onBack || leadingVisible ? (
             <View collapsable={false} className="flex-row items-center">
               {props.onBack ? (
                 <IconButton
@@ -133,7 +216,7 @@ export function AndroidScreenHeader(props: {
                 />
               ) : null}
 
-              {props.leading}
+              {leadingVisible ? props.leading : null}
             </View>
           ) : undefined
         }
@@ -205,7 +288,8 @@ export function AndroidScreenHeader(props: {
                   <View
                     key={action.accessibilityLabel}
                     accessibilityLabel={action.accessibilityLabel}
-                    className="size-12 items-center justify-center"
+                    className="items-center justify-center"
+                    style={{ width: slotWidth, height: slotWidth }}
                   >
                     <AppActivityIndicator colorClassName="accent-header-foreground" />
                   </View>

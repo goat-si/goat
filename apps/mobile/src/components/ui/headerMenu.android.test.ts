@@ -60,6 +60,85 @@ describe("Android header 3-tier action budget & overflow menu merge", () => {
     expect(overflowActions).toHaveLength(1);
   });
 
+  it("collapses to 0 direct actions + unified overflow on narrow 320dp columns with 66dp scaled buttons", () => {
+    const twoActions: ReadonlyArray<{
+      readonly accessibilityLabel: string;
+      readonly onPress: () => void;
+      readonly overflowOnly?: boolean;
+    }> = [
+      { accessibilityLabel: "Browse mode", onPress: () => {} },
+      { accessibilityLabel: "Close terminal", onPress: () => {} },
+    ];
+    // 320dp split column with Back + Sidebar (2 leading) + Terminal options (1 trailing, hasOverflowMenu: true)
+    // and 66dp scaled buttons: 3 * 66 = 198dp chrome, leaving 122dp (< 66 + 92) -> 0 direct + unified menu.
+    expect(
+      resolveAndroidHeaderDirectActionLimit({
+        width: 320,
+        leadingSlotCount: 2,
+        trailingSlotCount: 1,
+        slotWidth: 66,
+        hasOverflowMenu: true,
+      }),
+    ).toBe(0);
+    const split = splitAndroidHeaderActions(twoActions, {
+      width: 320,
+      leadingSlotCount: 2,
+      trailingSlotCount: 1,
+      slotWidth: 66,
+      hasOverflowMenu: true,
+    });
+    expect(split.visibleActions).toHaveLength(0);
+    expect(split.overflowActions).toHaveLength(2);
+
+    // 320dp with 1 leading + 1 trailing + 66dp buttons + fontScale 1.4 also collapses to 0 direct.
+    const scaledSplit = splitAndroidHeaderActions(twoActions, {
+      width: 320,
+      leadingSlotCount: 1,
+      trailingSlotCount: 1,
+      slotWidth: 66,
+      fontScale: 1.4,
+      hasOverflowMenu: true,
+    });
+    expect(scaledSplit.visibleActions).toHaveLength(0);
+    expect(scaledSplit.overflowActions).toHaveLength(2);
+  });
+
+  it("never wraps a single standalone inline action into an overflow menu", () => {
+    const singleAction: ReadonlyArray<{
+      readonly accessibilityLabel: string;
+      readonly onPress: () => void;
+      readonly overflowOnly?: boolean;
+    }> = [{ accessibilityLabel: "Refresh", onPress: () => {} }];
+    const split = splitAndroidHeaderActions(singleAction, {
+      width: 170,
+      leadingSlotCount: 0,
+      trailingSlotCount: 0,
+      slotWidth: 48,
+      hasOverflowMenu: false,
+    });
+    expect(split.visibleActions).toHaveLength(1);
+    expect(split.overflowActions).toHaveLength(0);
+  });
+
+  it("deduplicates collapsed overflow actions already present in caller menu by handler and selected state", () => {
+    const onToggleBrowse = vi.fn();
+    const onClose = vi.fn();
+    const merged = mergeAndroidHeaderOverflowMenu(
+      [
+        { accessibilityLabel: "Browse mode", selected: false, onPress: onToggleBrowse },
+        { accessibilityLabel: "Close terminal", onPress: onClose },
+      ],
+      {
+        title: "Terminal options",
+        icon: "terminal",
+        items: [
+          { id: "browse", title: "Localized browse", selected: false, onPress: onToggleBrowse },
+        ],
+      },
+    );
+    expect(merged.actions.map((a) => a.title)).toEqual(["Close terminal", "Localized browse"]);
+  });
+
   it("remaps overflow and caller menu IDs disjointly so literal o:0 / nested IDs never collide", () => {
     const overflowPress = vi.fn();
     const disabledOverflowPress = vi.fn();

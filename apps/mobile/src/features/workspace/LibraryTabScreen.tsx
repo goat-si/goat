@@ -52,7 +52,7 @@ import {
   WorkspaceTabHeaderTitle,
 } from "./WorkspaceTabHeader";
 import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
-import { museDockBottomClearance } from "./WorkspaceMuseDock";
+import { useWorkspaceTabs } from "./workspace-tabs-context";
 import {
   androidInlineSearchBackAction,
   resolveWorkspaceTabBottomClearance,
@@ -251,18 +251,15 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   });
 
   const floatingDockClearance = useWorkspaceFloatingDockClearance();
-  const bottomClearance =
-    Platform.OS === "android"
-      ? resolveWorkspaceTabBottomClearance({
-          platform: Platform.OS,
-          bottomInset: insets.bottom,
-          showsComposer: false,
-          workspaceBottomClearance: floatingDockClearance,
-        })
-      : museDockBottomClearance({
-          bottomInset: insets.bottom,
-          showsComposer: false,
-        });
+  const workspaceTabs = useWorkspaceTabs();
+  const bottomClearance = resolveWorkspaceTabBottomClearance({
+    platform: Platform.OS,
+    bottomInset: insets.bottom,
+    showsComposer: false,
+    usesFloatingDock: Platform.OS === "android" ? undefined : workspaceTabs?.usesFloatingDock,
+    workspaceBottomClearance:
+      Platform.OS === "android" ? floatingDockClearance : workspaceTabs?.bottomClearance,
+  });
 
   const machineLabel = demoEnabled
     ? segment === "files"

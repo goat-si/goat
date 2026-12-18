@@ -59,6 +59,9 @@ it.each([
     ]);
     expect(config.icon).toBe("../../assets/goat2/goat2-ios-1024.png");
     expect(config.ios?.icon).toBe("../../assets/goat2/goat2-ios-1024.png");
+    expect(config.ios?.infoPlist?.GOATLegacyPreIos26PreviewAllowed).toBe(
+      value === "development" ? true : undefined,
+    );
   },
 );
 

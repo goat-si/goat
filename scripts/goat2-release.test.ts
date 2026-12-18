@@ -1,10 +1,13 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
   computeBaseVersionFromReleases,
   computeNextNightlyVersion,
+  createLiveReleaseGatePorts,
   DEFAULT_RELEASES_REPO,
   DEFAULT_SOURCE_REPO,
   FULL_CI_HINT,
@@ -801,4 +804,68 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
   const releaseYml = NodeFS.readFileSync(new URL("../.github/workflows/goat2-release.yml", import.meta.url), "utf8");
   const jqList = `[${REQUIRED_CI_JOBS.map((name) => JSON.stringify(name)).join(", ")}]`;
   NodeAssert.ok(releaseYml.includes(jqList), `goat2-release.yml prepare must require ${jqList}`);
+});
+
+// Live ports read child stdout through spawnSync, whose default maxBuffer is 1 MiB. On 2026-12-18 the slurped
+// goat2-releases list passed 2.39 MiB and every release cut died with ENOBUFS. These outputs are about 3 MiB.
+const LARGE_OUTPUT_BYTES = 3 * 1024 * 1024;
+
+/**
+ * Runs `run` with a fresh temp folder first on PATH (for gh/git shims), then restores PATH and removes the folder.
+ * The live ports spawn with that folder as cwd, so shims read their fixtures by relative name.
+ */
+function withShimDirOnPath<T>(run: (dir: string) => Promise<T>): Promise<T> {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-release-test-"));
+  const previousPath = process.env.PATH;
+  process.env.PATH = previousPath === undefined ? dir : `${dir}${NodePath.delimiter}${previousPath}`;
+  return run(dir).finally(() => {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+NodeTest.test("live listPublishedReleases reads a slurped gh api release list larger than 1 MiB", { skip: process.platform === "win32" ? "POSIX gh shim" : false }, async () => {
+  const body = "x".repeat(10 * 1024);
+  const count = Math.ceil(LARGE_OUTPUT_BYTES / body.length);
+  const page = Array.from({ length: count }, (_, i) => ({
+    tag_name: `goat2-v0.1.0-nightly.20261101.${i + 1}`,
+    name: `GOAT 2 Nightly ${i + 1}`,
+    draft: false,
+    prerelease: true,
+    body,
+  }));
+  const json = JSON.stringify([page]);
+  NodeAssert.ok(json.length > LARGE_OUTPUT_BYTES);
+  await withShimDirOnPath(async (dir) => {
+    NodeFS.writeFileSync(NodePath.join(dir, "releases.json"), json);
+    NodeFS.writeFileSync(NodePath.join(dir, "gh"), "#!/bin/sh\nexec /bin/cat releases.json\n", { mode: 0o755 });
+    const ports = createLiveReleaseGatePorts({ repo: DEFAULT_SOURCE_REPO, releasesRepo: DEFAULT_RELEASES_REPO, cwd: dir });
+    const releases = await ports.listPublishedReleases();
+    NodeAssert.equal(releases.length, count);
+    NodeAssert.deepEqual(releases[0], { tagName: "goat2-v0.1.0-nightly.20261101.1", name: "GOAT 2 Nightly 1", draft: false, prerelease: true });
+  });
+});
+
+NodeTest.test("live listExistingTags reads git output larger than 1 MiB", { skip: process.platform === "win32" ? "POSIX git shim" : false }, async () => {
+  const count = 60_000;
+  const tags = Array.from({ length: count }, (_, i) => `goat2-v0.1.0-nightly.20261101.${i + 1}`).join("\n");
+  NodeAssert.ok(tags.length > 1024 * 1024);
+  await withShimDirOnPath(async (dir) => {
+    NodeFS.writeFileSync(NodePath.join(dir, "tags.txt"), tags);
+    NodeFS.writeFileSync(NodePath.join(dir, "git"), '#!/bin/sh\nif [ "$1" = tag ]; then exec /bin/cat tags.txt; fi\n', { mode: 0o755 });
+    const ports = createLiveReleaseGatePorts({ repo: DEFAULT_SOURCE_REPO, releasesRepo: DEFAULT_RELEASES_REPO, cwd: dir });
+    const existing = await ports.listExistingTags();
+    NodeAssert.equal(existing.length, count);
+  });
+});
+
+NodeTest.test("live runLocalGate passes a gate that prints more than 1 MiB", async () => {
+  const ports = createLiveReleaseGatePorts({ repo: DEFAULT_SOURCE_REPO, releasesRepo: DEFAULT_RELEASES_REPO, cwd: process.cwd() });
+  const result = await ports.runLocalGate({
+    id: "large-output",
+    command: process.execPath,
+    args: ["-e", `process.stdout.write("x".repeat(${LARGE_OUTPUT_BYTES}))`],
+  });
+  NodeAssert.deepEqual(result, { ok: true });
 });

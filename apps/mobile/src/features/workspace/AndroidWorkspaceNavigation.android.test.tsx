@@ -26,7 +26,10 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("react-native", () => ({
   Keyboard: { dismiss: () => {} },
-  processColor: () => 0xff112233,
+  processColor: (value: string) => {
+    const match = /^#([0-9a-f]{6})$/i.exec(value);
+    return match ? Number.parseInt(`ff${match[1]}`, 16) : 0;
+  },
   View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
 }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -60,13 +63,14 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     themeAppearance: "light",
     themeVariables: {
-      "--color-primary": "#0000ff",
+      "--color-primary": "#15171b",
       "--color-primary-foreground": "#ffffff",
-      "--color-screen": "#ffffff",
-      "--color-header": "#f5f5f5",
-      "--color-header-foreground": "#111111",
-      "--color-secondary": "#e5e5e5",
-      "--color-secondary-foreground": "#111111",
+      "--color-attention": "#9a4708",
+      "--color-screen": "#fbfcfd",
+      "--color-header": "#f1f2f4",
+      "--color-header-foreground": "#15171b",
+      "--color-secondary": "#eff1f5",
+      "--color-secondary-foreground": "#15171b",
     },
   }),
 }));
@@ -118,7 +122,25 @@ describe("AndroidWorkspaceNavigation.android", () => {
     await act(async () => {
       root.render(createElement(AndroidWorkspaceNavigation, { onNewThread: () => {} }));
     });
-    expect(mocks.nativeProps.at(-1)).toMatchObject({ rail: false, inboxBadgeCount: 4 });
+    expect(mocks.nativeProps.at(-1)).toMatchObject({
+      rail: false,
+      inboxBadgeCount: 4,
+      attentionColor: 0xff9a4708,
+      attentionContentColor: 0xffffffff,
+      newThreadLabel: "New thread",
+      navigationLabel: "Navigation",
+      closeNavigationLabel: "Close",
+      pendingBadgeLabel: "4 pending",
+      tabLabels: {
+        bots: "Bots",
+        threads: "Threads",
+        inbox: "Inbox",
+        library: "Library",
+        settings: "Settings",
+      },
+    });
+    expect(mocks.nativeProps.at(-1)?.attentionColor).not.toBe(0xff0169cc);
+    expect(mocks.nativeProps.at(-1)?.attentionColor).not.toBe(0xff3b9eff);
 
     mocks.demoEnabled = true;
     mocks.demoInboxLength = 7;
@@ -136,6 +158,7 @@ describe("AndroidWorkspaceNavigation.android", () => {
       rail: true,
       compactRail: true,
       inboxBadgeCount: 7,
+      pendingBadgeLabel: "7 pending",
     });
     // Unfolded split-view rail must not subscribe to useKeyboardState.
     expect(mocks.keyboardHookCalls).toBe(0);

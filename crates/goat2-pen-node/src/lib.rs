@@ -9,6 +9,19 @@
 //!
 //! Until the default flips, the node writes only what Go reads (D7) and refuses a home whose security state it cannot
 //! honour yet (D7a). Layer 3; never depends on a `goat2-host*` crate (D10) or on `quinn`.
+//!
+//! The contracts the lanes share (P2-A, `docs/design/devlog/2026-12-18-pen-host-rust-migration-p2-a-runtime-control.md`):
+//!
+//! - [`runtime::Core`], shared as `Arc<Core>`: keys, home, config, the published view, the relay and direct boards,
+//!   the bus, the ports and the dial pool. Only `std::sync` locks, never held across an `.await`.
+//! - [`runtime::Core::commit_mesh`]: the single mesh writer, with the D7a transition check before every commit and
+//!   Go's save-failure rule (in memory and published, not acknowledged, retried).
+//! - [`runtime::Core::admit`]: the admission gate every session, listener and stream registers with, so a revoke or
+//!   the fail-closed state closes it synchronously, before the bus announces it.
+//! - [`runtime::Event`] on [`runtime::Bus`]: view changes, revokes, link changes, fail-closed and shutdown.
+//! - [`runtime::Lane`] / [`runtime::Install`]: a lane registers its control ops ([`control::OpHandler`] over an owned
+//!   [`control::ControlConn`]), its ports, the features it serves and its tasks; the integrator adds
+//!   `daemon.install(&lane)` to `goat2-pen-cli`'s `up` verb.
 
 pub mod account;
 pub mod clients;
@@ -20,3 +33,7 @@ pub mod membership;
 pub mod runtime;
 pub mod services;
 pub mod sessions;
+
+pub use runtime::{
+    Core, Daemon, DaemonError, Event, Install, Lane, Options, StopReason, preflight,
+};

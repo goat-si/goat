@@ -43,6 +43,7 @@ private struct ComposerControlledDocumentPayload: Decodable {
 private struct ComposerThemePayload: Decodable {
   let text: String
   let placeholder: String
+  let tint: String?
 }
 
 private enum ComposerEnterBehavior: String {
@@ -489,7 +490,8 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
   private var requestedSelectionValue: String?
   private var theme = ComposerThemePayload(
     text: "#262626",
-    placeholder: "#8e8e93"
+    placeholder: "#8e8e93",
+    tint: nil
   )
   private var fontFamily = "System"
   private var fontSize: CGFloat = 14
@@ -1244,7 +1246,7 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
   private func applyTheme() {
     textView.textColor = UIColor(composerHex: theme.text) ?? .label
     placeholderLabel.textColor = UIColor(composerHex: theme.placeholder) ?? .placeholderText
-    tintColor = UIColor.systemBlue
+    tintColor = UIColor(composerHex: theme.tint) ?? UIColor(composerHex: theme.text) ?? .label
   }
 
   private func emitTextChange() {

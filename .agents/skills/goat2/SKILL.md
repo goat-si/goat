@@ -24,6 +24,7 @@ capability runs the wiring check below before it claims done.
 | **Cleanup** | Freeing disk, removing a finished worktree, refreshing an old checkout | `scripts/sweep-lane.sh --list`, `kache clean --dry-run` | [cleanup](references/cleanup.md) |
 | **Machine setup** | A build machine lacks kache, Go or a toolchain | `scripts/dev-machine-check.sh` | [machine setup](references/machine-setup.md) |
 | **UI design system** | Creating, changing or reviewing UI in `apps/web`, `apps/desktop`, `apps/mobile`, `packages/provider-icons`, `packages/bot-face`, `packages/goat2-client`, `packages/shared` or Inline Visualize (`crates/goat2-host-assets`) | root [DESIGN.md](../../../DESIGN.md) and [MOTION.md](../../../docs/MOTION.md), then the module | [design system](references/design-system.md) |
+| **Mobile native boundary** | Editing any `apps/mobile` header, tab, rail, layout, scroll container, sheet, keyboard flow, or native module (`apps/mobile/modules/*`) | answer the 5 ownership questions + obey `MNB-01`..`MNB-10` | [mobile native boundary](references/mobile-native-boundary.md) |
 | **Mobile E2E** | Simulator or emulator proof for an `apps/mobile` change: isolated seeded GOAT Dev host, real pairing, target screen | `node scripts/mobile-paired-e2e.ts --platform ios --open-thread fix` | [test-goat-mobile](../test-goat-mobile/SKILL.md) |
 | **Wiring check** | A new capability, flag or screen, before it is called done | the four layers below | this file |
 
@@ -33,6 +34,7 @@ capability runs the wiring check below before it claims done.
 2. Run `scripts/disk-preflight.sh` before any heavy build; it refuses below 40 GB free.
 3. Read GOAT 1 first: whatever GOAT 1 already does, lift it ([GOAT 1 lifts](references/v1-lift.md)).
 4. Prove a fix red-first: a test that fails on the old code and passes with the fix.
+5. **Mandatory mobile boundary check:** Before editing any `apps/mobile` header, tab, layout, scroll, sheet, keyboard, or native module, read [mobile-native-boundary.md](references/mobile-native-boundary.md), answer its 5 ownership questions, and obey `MNB-01`..`MNB-10`.
 
 ## House defaults
 

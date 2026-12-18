@@ -67,9 +67,9 @@ import { BotsTabNewBotSheet } from "./deferredBotHomeParts";
 import { botStatusLine, rosterEpochToken, rosterSessionKey, useRosterShells } from "./BotsTabScreen.rosterStatus";
 import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
+import { useWorkspaceTabs } from "./workspace-tabs-context";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph } from "./WorkspaceBotGlyph";
-import { museDockBottomClearance } from "./WorkspaceMuseDock";
 import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
 
 type FleetSwitcherSheetProps = {
@@ -447,18 +447,15 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
   const pinComputer = roster.environmentId === null ? "" : String(roster.environmentId);
   const customPinnedIds = useMobileBotPinnedIds(pinComputer);
   const floatingDockClearance = useWorkspaceFloatingDockClearance();
-  const bottomClearance =
-    Platform.OS === "android"
-      ? resolveWorkspaceTabBottomClearance({
-          platform: Platform.OS,
-          bottomInset: insets.bottom,
-          showsComposer: true,
-          workspaceBottomClearance: floatingDockClearance,
-        })
-      : museDockBottomClearance({
-          bottomInset: insets.bottom,
-          showsComposer: true,
-        });
+  const workspaceTabs = useWorkspaceTabs();
+  const bottomClearance = resolveWorkspaceTabBottomClearance({
+    platform: Platform.OS,
+    bottomInset: insets.bottom,
+    showsComposer: true,
+    usesFloatingDock: Platform.OS === "android" ? undefined : workspaceTabs?.usesFloatingDock,
+    workspaceBottomClearance:
+      Platform.OS === "android" ? floatingDockClearance : workspaceTabs?.bottomClearance,
+  });
 
   const environmentLabelById = new Map<string, string>();
   for (const env of workspace.environments) {

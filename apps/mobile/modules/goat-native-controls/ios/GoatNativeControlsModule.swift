@@ -14,15 +14,29 @@ public final class GoatNativeControlsModule: Module {
   private let filePreviewActivity = NSLock()
   private var finishedFilePreview: String?
 
+  /// Dev-only simulator preview flag (`--legacy-ios25-preview`) gated behind an Info.plist key
+  /// that `app.config.ts` emits exclusively for `APP_VARIANT=development` (never preview/production).
+  static var isLegacyPreIos26PreviewEnabled: Bool {
+    guard Bundle.main.object(forInfoDictionaryKey: "GOATLegacyPreIos26PreviewAllowed") as? Bool == true else {
+      return false
+    }
+    return ProcessInfo.processInfo.arguments.contains("--legacy-ios25-preview")
+  }
+
   public func definition() -> ModuleDefinition {
     Events("videoPlaybackChange")
     Constants {
-      if #available(iOS 26.0, *) {
-        return [
-          "supportsWorkspaceColumns": NSClassFromString("RNSSplitHostComponentView") != nil,
-        ]
+      let legacyPreview = Self.isLegacyPreIos26PreviewEnabled
+      let supportsColumns: Bool
+      if !legacyPreview, #available(iOS 26.0, *) {
+        supportsColumns = NSClassFromString("RNSSplitHostComponentView") != nil
+      } else {
+        supportsColumns = false
       }
-      return ["supportsWorkspaceColumns": false]
+      return [
+        "supportsWorkspaceColumns": supportsColumns,
+        "legacyPreIos26Preview": legacyPreview,
+      ]
     }
     View(GoatSegmentedControlView.self) {
       ViewName("SegmentedControl")
@@ -42,6 +56,10 @@ public final class GoatNativeControlsModule: Module {
       Prop("tabs") { (view: GoatSidebarTabBarView, value: [String]) in view.tabs = value }
       Prop("selectedTab") { (view: GoatSidebarTabBarView, value: String) in view.selectedTab = value }
       Prop("selectedColor") { (view: GoatSidebarTabBarView, value: UIColor) in view.selectedColor = value }
+      Prop("mutedColor") { (view: GoatSidebarTabBarView, value: UIColor) in view.mutedColor = value }
+      Prop("barBackgroundColor") { (view: GoatSidebarTabBarView, value: UIColor) in view.barBackgroundColor = value }
+      Prop("barBorderColor") { (view: GoatSidebarTabBarView, value: UIColor) in view.barBorderColor = value }
+      Prop("selectedFillColor") { (view: GoatSidebarTabBarView, value: UIColor) in view.selectedFillColor = value }
       Prop("showsCompose") { (view: GoatSidebarTabBarView, value: Bool) in view.showsCompose = value }
       Prop("compact") { (view: GoatSidebarTabBarView, value: Bool) in view.compact = value }
       Prop("appearance") { (view: GoatSidebarTabBarView, value: String) in view.appearance = value }

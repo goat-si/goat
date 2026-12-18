@@ -224,7 +224,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/interoptest/main.go",
             "pen/mobile/failback.go",
             "pen/conformance-vectors/01-noise-handshake.json",
-            # goat2-mobile-transport src/pen/wire.rs embeds the relay lists with include_str!.
+            # goat2-pen-proto src/pen/wire.rs (re-exported by goat2-mobile-transport) embeds the relay lists.
             "pen/internal/relays/release.txt",
         ):
             with self.subTest(path=path):
@@ -289,7 +289,13 @@ class CiSelectRustCratesTests(unittest.TestCase):
         )
         self.assertEqual(data["mode"], "scoped")
         self.assertEqual(data["touched"], ["goat2-pen-discovery", "goat2-pen-net", "goat2-pen-proto", "goat2-pen-store"])
-        self.assertEqual(set(data["crates"]), self.PEN_RUST_CRATES)
+        # The check set adds reverse dependencies: since gate X-1 the phone transport depends on goat2-pen-proto, so
+        # it and everything above it are checked too.
+        phone = json.loads(
+            self.run_cached("--changed-stdin", stdin_text="crates/goat2-mobile-transport/src/lib.rs\n").stdout
+        )
+        self.assertIn("goat2-client-ffi", phone["crates"])
+        self.assertEqual(set(data["crates"]), self.PEN_RUST_CRATES | set(phone["crates"]))
 
     def test_the_node_crate_selects_itself_and_the_cli_only(self) -> None:
         # goat2-pen-node (layer 3, P2-0) is used only by goat2-pen-cli; no host or phone crate depends on it (D10).
@@ -460,6 +466,16 @@ class PrRustTestShardTests(unittest.TestCase):
     def test_a_transport_change_also_runs_the_ffi_harness(self) -> None:
         self.assertEqual(self.plan("crates/goat2-mobile-transport/src/pen/failback.rs"), {
             "core": ["cargo test --locked --no-fail-fast -p goat2-client-ffi -p goat2-mobile-transport"],
+        })
+
+    def test_a_shared_proto_change_also_runs_the_phone_tests_that_pin_it(self) -> None:
+        # Gate X-1 moved the phone's identity, noise, wire, stream and login modules into goat2-pen-proto.
+        self.assertEqual(self.plan("crates/goat2-pen-proto/src/pen/noise.rs"), {
+            "core": ["cargo test --locked --no-fail-fast -p goat2-client-ffi -p goat2-mobile-transport -p goat2-pen-proto"],
+        })
+        # Its host-only modules do not reach the phone.
+        self.assertEqual(self.plan("crates/goat2-pen-proto/src/control.rs"), {
+            "core": ["cargo test --locked --no-fail-fast -p goat2-pen-proto"],
         })
 
     def test_a_host_vector_change_runs_the_pen_rust_crates_that_read_it(self) -> None:

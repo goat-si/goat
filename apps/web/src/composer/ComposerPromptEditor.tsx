@@ -321,6 +321,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             "aria-label": ariaLabel,
             "aria-multiline": "true",
             "aria-placeholder": placeholder,
+            // Prompts mix Korean, identifiers and CLI flags; the browser spellchecker underlines them all in red.
+            spellcheck: "false",
             ...(title ? { title } : {}),
             ...(disabled ? { "aria-disabled": "true", "aria-readonly": "true" } : {}),
             "data-testid": "composer-editor",

@@ -272,7 +272,12 @@ function WorkspaceRootBody(props: {
   const compactTabs = useCompactWorkspaceTabs();
   const enabled = useEnabledNavigationTabs();
   const sidebarTabs = useSidebarWorkspaceTabs();
-  const sidebarPicker = sidebarTabs === "picker" || (deviceType === "pad" && layout.usesSplitView);
+  // On JS-split iPad (`primaryColumn === null`), WorkspaceRootScreen renders inside the right
+  // detail pane rather than the left sidebar, so keep its Recessed Precision screen surface and
+  // avoid extra top safe-area padding reserved for a native primary column.
+  const sidebarPicker =
+    sidebarTabs === "picker" ||
+    (primaryColumn !== null && deviceType === "pad" && layout.usesSplitView);
   const sidebarNavigation =
     primaryColumn !== null &&
     (layout.usesSplitView ||
@@ -369,8 +374,13 @@ function WorkspaceRootBody(props: {
               ? keyboardHeight + 64
               : Math.max(insets.bottom, 12) + workspaceToolbarHeight(tab.searchMode) + 16;
   const context = useMemo(
-    () => ({ ...workspace, bottomClearance, bottomSafeArea: insets.bottom }),
-    [workspace, bottomClearance, insets.bottom],
+    () => ({
+      ...workspace,
+      bottomClearance,
+      bottomSafeArea: insets.bottom,
+      usesFloatingDock: usesMuseDock,
+    }),
+    [workspace, bottomClearance, insets.bottom, usesMuseDock],
   );
 
   const nativeTitle = settingsOpen

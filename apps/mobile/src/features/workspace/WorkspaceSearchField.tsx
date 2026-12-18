@@ -1,5 +1,5 @@
 import type { Ref } from "react";
-import { Keyboard, Pressable, TextInput, View, type TextInputInstance } from "react-native";
+import { Keyboard, Platform, Pressable, TextInput, View, type TextInputInstance } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
 import { useSafeGT } from "../../i18n/safeGT";
@@ -44,6 +44,10 @@ export function WorkspaceSearchField({
           accessibilityLabel={label}
           placeholder={label}
           placeholderTextColor={placeholderStyle.color}
+          selectionColorClassName={Platform.OS === "android" ? "accent-focus/32" : undefined}
+          cursorColorClassName={Platform.OS === "android" ? "accent-focus" : undefined}
+          selectionHandleColorClassName={Platform.OS === "android" ? "accent-focus" : undefined}
+          underlineColorAndroid={Platform.OS === "android" ? "transparent" : undefined}
           value={props.query}
           onChangeText={props.onChangeQuery}
           onFocus={props.onFocus}
@@ -60,7 +64,11 @@ export function WorkspaceSearchField({
             accessibilityRole="button"
             accessibilityLabel={gt("Clear search")}
             onPress={props.onClear}
-            className="size-[44px] items-center justify-center"
+            className={
+              Platform.OS === "android"
+                ? "size-[48px] items-center justify-center"
+                : "size-[44px] items-center justify-center"
+            }
           >
             <SymbolView name="xmark.circle.fill" size={18} tintColorClassName="accent-icon-muted" />
           </Pressable>

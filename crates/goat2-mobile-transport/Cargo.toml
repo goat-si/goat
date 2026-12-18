@@ -10,10 +10,11 @@ publish = false
 [lints]
 workspace = true
 
-# Layer 0: a pure transport crate with no workspace dependencies (docs/structure/41_host_crates.md,
-# scripts/check-layers.py).
+# Layer 0: a pure transport crate (docs/structure/41_host_crates.md, scripts/check-layers.py). Its one workspace
+# dependency is goat2-pen-proto (layer 0), which holds the shared Pen protocol modules since gate X-1.
 [package.metadata.goat2]
 layer = 0
+same_layer_deps = ["goat2-pen-proto"]
 
 [features]
 default = ["quic"]
@@ -30,12 +31,11 @@ required-features = ["quic"]
 # chacha20poly1305.
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64.workspace = true
-blake2 = { version = "0.10.6", default-features = false }
-chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
-data-encoding = "2"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["fast", "zeroize"] }
 futures-util.workspace = true
 getrandom = "0.4"
+# The Pen identity, noise, wire, stream and login modules, re-exported from src/pen/mod.rs (gate X-1).
+goat2-pen-proto.workspace = true
 hmac.workspace = true
 # HTTP/1.1 for the phone services (src/svc). L2-A: one bounded client for the pairing stream, the room key GET, the
 # login service, push and the account room's credential-safe WebSocket upgrade. L2-B: client sessions over Pen streams
@@ -43,7 +43,6 @@ hmac.workspace = true
 http-body-util = "0.1.5"
 hyper = { version = "1.13", default-features = false, features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
-ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh"] }
 quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 serde.workspace = true
@@ -53,7 +52,6 @@ subtle = "2.6"
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
-x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize.workspace = true
 zstd = "0.13"
 
