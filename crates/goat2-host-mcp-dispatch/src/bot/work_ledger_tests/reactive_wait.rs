@@ -183,3 +183,149 @@ async fn a_launched_worker_that_reported_progress_gets_the_stall_window() {
     );
     host.shutdown().await;
 }
+
+fn run_started(host: &Host, thread: &ThreadId, run: &str) {
+    host.append(
+        thread,
+        vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: RunId::new(run),
+            input_ids: Vec::new(),
+            generation: 1,
+            engine_ref: None,
+        })],
+    )
+    .unwrap();
+}
+
+fn run_finished(host: &Host, thread: &ThreadId, run: &str, outcome: goat2_contracts::RunOutcome) {
+    host.append(
+        thread,
+        vec![LogEvent::RunFinished(finished(run, outcome, false))],
+    )
+    .unwrap();
+}
+
+/// A registered child of `worker`, started now (its `child.started` on the worker's log).
+fn start_child(host: &Host, worker: &ThreadId, title: &str) -> ThreadId {
+    let child = crate::core::commands::create_thread(
+        host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::Worker,
+            title: title.into(),
+            bot_id: None,
+            parent: Some(ParentRef {
+                thread_id: worker.clone(),
+                by_item_id: ItemId::new(format!("item-{title}")),
+                wake_policy: Default::default(),
+            }),
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine(),
+        },
+    )
+    .unwrap();
+    host.append(
+        worker,
+        vec![LogEvent::ChildStarted(ChildStarted {
+            child_thread_id: child.id.clone(),
+            task: title.into(),
+            by_item_id: ItemId::new(format!("item-{title}")),
+        })],
+    )
+    .unwrap();
+    child.id
+}
+
+fn child_done(host: &Host, worker: &ThreadId, child: &ThreadId) {
+    host.append(
+        worker,
+        vec![LogEvent::ChildReported(ChildReported {
+            child_thread_id: child.clone(),
+            child_run_id: Some(RunId::new("run-child")),
+            status: ChildResultStatus::Completed,
+            summary: "done".into(),
+            child_cursor: ThreadCursor {
+                epoch: host.store().thread_epoch(child).unwrap(),
+                seq: 1,
+            },
+        })],
+    )
+    .unwrap();
+}
+
+/// C-gate review P1-1: with real log lines the run end goes through the catch-up, and a quick
+/// child can report and wake the worker before any tick. Run 1 ended with its child in flight
+/// (its own log says so), run 2 went on and reported: no silent death, in one catch-up or two.
+#[tokio::test]
+async fn a_worker_that_waited_on_a_quick_child_and_went_on_is_no_silent_death() {
+    use crate::api::OriginReportStatus::Completed;
+    use goat2_contracts::RunOutcome;
+    for two_looks in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let now = watchdog::now_ms();
+        watchdog::reconcile(&host, now);
+        let (bot_thread, w) = launched(&host, "Orchestrate");
+        run_started(&host, &w.id, "run-1");
+        let child = start_child(&host, &w.id, "Subtask");
+        run_finished(&host, &w.id, "run-1", RunOutcome::Completed);
+        let mut alerts = Vec::new();
+        if two_looks {
+            watchdog::reconcile(&host, now + 1);
+            work_ledger::with(&host, |l| {
+                let e = l.entry_for_thread(&w.id).expect("run 1 watched");
+                assert_eq!(e.state, WorkState::Ended);
+                assert!(e.waiting_until_ms.is_some(), "it ended to wait");
+            });
+            alerts.extend(watchdog::tick(&host, now + 3 * MIN));
+            work_ledger::with(&host, |l| l.card_cursor = Some(0));
+        }
+        child_done(&host, &w.id, &child);
+        tick_ms().await;
+        run_started(&host, &w.id, "run-2");
+        tick_ms().await;
+        child_report(&host, &bot_thread, &w.id, Completed, None).await;
+        run_finished(&host, &w.id, "run-2", RunOutcome::Completed);
+        watchdog::reconcile(&host, now + 2);
+        for at in [3, 10, HOUR / MIN] {
+            alerts.extend(watchdog::tick(&host, now + at * MIN));
+        }
+        assert!(alerts.is_empty(), "two looks {two_looks}: {alerts:?}");
+        work_ledger::with(&host, |l| {
+            assert!(
+                l.entry_for_thread(&w.id).is_none(),
+                "two looks {two_looks}: settled"
+            )
+        });
+        host.shutdown().await;
+    }
+}
+
+/// C-gate review P1-2: what is in flight now says nothing of an older run's end. A run that
+/// failed unreported stays a silent death when the worker's next run starts a child.
+#[tokio::test]
+async fn a_failed_run_is_still_a_silent_death_when_a_later_run_hands_work_on() {
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let (_, w) = launched(&host, "Flaky");
+    run_started(&host, &w.id, "run-1");
+    run_finished(&host, &w.id, "run-1", RunOutcome::Failed);
+    watchdog::reconcile(&host, now + 1);
+    tick_ms().await;
+    run_started(&host, &w.id, "run-2");
+    start_child(&host, &w.id, "Retry part");
+    work_ledger::with(&host, |l| l.card_cursor = Some(0));
+    watchdog::reconcile(&host, now + 2);
+    let alerts = watchdog::tick(&host, now + 3 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &w.id),
+        "{alerts:?}"
+    );
+    host.shutdown().await;
+}

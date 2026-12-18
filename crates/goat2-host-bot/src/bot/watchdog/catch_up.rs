@@ -14,6 +14,34 @@ pub struct RunEnd {
     pub start_exact: bool,
     /// True when this run opened a `RequestKind::UsageLimit` request (`usage_limit:<gen>:<run_id>`).
     pub usage_limited: bool,
+    /// The run completed (not failed, stopped or interrupted).
+    pub completed: bool,
+    /// Children the worker started were in flight at this run's end (its log: started before
+    /// the `run.finished` line and not reported before it), so it ended to wait for them.
+    pub handed_on: bool,
+}
+
+/// Whether a child of the worker was in flight at log position `end_seq`: `events` are the
+/// worker's `child.started` (true) and `child.reported` (false) lines read, by seq; `running` the
+/// children unreported now. A child with no line before `end_seq` was in flight then when its
+/// first line after it is a report, or, with none, when it is unreported now.
+fn children_in_flight_at(
+    events: &[(u64, ThreadId, bool)],
+    running: &[ThreadId],
+    end_seq: u64,
+) -> bool {
+    let ids: std::collections::HashSet<&ThreadId> =
+        events.iter().map(|e| &e.1).chain(running.iter()).collect();
+    ids.into_iter().any(|child| {
+        let mine = || events.iter().filter(move |e| &e.1 == child);
+        match mine().filter(|e| e.0 < end_seq).last() {
+            Some(&(_, _, started)) => started,
+            None => match mine().find(|e| e.0 > end_seq) {
+                Some(&(_, _, started)) => !started,
+                None => running.contains(child),
+            },
+        }
+    })
 }
 
 /// Every run of `thread` that finished at or after `since_ms`, oldest first, each with its
@@ -34,6 +62,9 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
     };
     let mut before = last + 1;
     let mut ends: Vec<RunEnd> = Vec::new();
+    // The `run.finished` seq of each end in `ends`, and the worker's child lines read.
+    let mut end_seqs: Vec<u64> = Vec::new();
+    let mut child_lines: Vec<(u64, ThreadId, bool)> = Vec::new();
     let mut starts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut usage_limited_runs: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -51,16 +82,27 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
             let at = rfc3339_ms(&line.at);
             match &line.event {
                 LogEvent::RunFinished(f) => match at {
-                    Some(at) if at >= since_ms => ends.push(RunEnd {
-                        run_id: f.run_id.to_string(),
-                        at_ms: at,
-                        started_at_ms: None,
-                        by_person: f.stopped_by == Some(goat2_contracts::StoppedBy::Person),
-                        start_exact: false,
-                        usage_limited: false,
-                    }),
+                    Some(at) if at >= since_ms => {
+                        end_seqs.push(line.seq);
+                        ends.push(RunEnd {
+                            run_id: f.run_id.to_string(),
+                            at_ms: at,
+                            started_at_ms: None,
+                            by_person: f.stopped_by == Some(goat2_contracts::StoppedBy::Person),
+                            start_exact: false,
+                            usage_limited: false,
+                            completed: f.outcome == goat2_contracts::RunOutcome::Completed,
+                            handed_on: false,
+                        });
+                    }
                     _ => past_window = true,
                 },
+                LogEvent::ChildStarted(c) => {
+                    child_lines.push((line.seq, c.child_thread_id.clone(), true));
+                }
+                LogEvent::ChildReported(c) => {
+                    child_lines.push((line.seq, c.child_thread_id.clone(), false));
+                }
                 LogEvent::RunStarted(s) => {
                     if let Some(at) = at {
                         starts.insert(s.run_id.to_string(), at);
@@ -84,6 +126,22 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
         let all_started = ends.iter().all(|e| starts.contains_key(&e.run_id));
         if !older || (past_window && all_started) {
             break;
+        }
+    }
+    if !child_lines.is_empty()
+        || host
+            .store()
+            .fold(thread)
+            .is_some_and(|f| !f.running_child_ids.is_empty())
+    {
+        child_lines.sort_by_key(|e| e.0);
+        let running = host
+            .store()
+            .fold(thread)
+            .map(|f| f.running_child_ids)
+            .unwrap_or_default();
+        for (end, seq) in ends.iter_mut().zip(&end_seqs) {
+            end.handed_on = children_in_flight_at(&child_lines, &running, *seq);
         }
     }
     ends.reverse();
@@ -163,10 +221,17 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
     if fresh.is_empty() {
         return Some(false);
     }
+    let idle = card.active_run_id.is_none();
     // Each run that ended without the person stopping it: did its own result reach the bot?
-    // And, when it did not, did it say it goes on waiting (until when: [note_waiting]'s rule)?
-    let stall = stall_ms(host);
-    type Judged = (work_ledger::RunWatch, bool, u64, bool, Option<i64>);
+    // And, when it did not, did it end to wait (waiting.rs), and did the worker go on since?
+    struct Judged {
+        watch: work_ledger::RunWatch,
+        reported: bool,
+        scanned: u64,
+        usage_limited: bool,
+        waiting_until: Option<i64>,
+        went_on: bool,
+    }
     let judged: Vec<Judged> = fresh
         .iter()
         .filter(|(e, _)| !e.by_person && Some(&e.run_id) != active.as_ref())
@@ -178,17 +243,27 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 until_ms: *until_ms,
             };
             let seen = report_seen(host, &parent, card, Some(&watch), 0);
-            let waiting_until = seen.waiting_report_at_ms.map(|at| at + stall);
-            (
+            let latest = Some(&e.run_id) == latest_id.as_ref();
+            let went_on = !latest || active.is_some();
+            let waiting_until = waiting_until(
+                host,
+                &card.id,
+                e.completed,
+                e.handed_on,
+                latest && idle,
+                seen.waiting_report_at_ms,
+                now_ms,
+            );
+            Judged {
                 watch,
-                seen.reported,
-                seen.scanned,
-                e.usage_limited,
+                reported: seen.reported,
+                scanned: seen.scanned,
+                usage_limited: e.usage_limited,
                 waiting_until,
-            )
+                went_on,
+            }
         })
         .collect();
-    let idle = card.active_run_id.is_none();
     let waiting_limit = has_open_usage_limit(host, card);
     let mut queued = false;
     work_ledger::with(host, |l| {
@@ -197,6 +272,8 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
             // Each later run bounds the earlier ones still waiting for their reports.
             if let Some(start) = e.started_at_ms {
                 l.bound_older_runs(&card.id, start);
+                // ...and supersedes the earlier ones that ended to wait (waiting.rs).
+                l.supersede_waiting(&card.id, start);
             }
             // The worker went on after the person's stop (a later run ended, or one runs now):
             // the stop blocks the work and the bot is told, but the lane stays the worker's;
@@ -220,7 +297,15 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 }
             }
         }
-        for (watch, reported, scanned, usage_limited, waiting_until) in judged {
+        for Judged {
+            watch,
+            reported,
+            scanned,
+            usage_limited,
+            waiting_until,
+            went_on,
+        } in judged
+        {
             let latest = Some(&watch.run_id) == latest_id.as_ref();
             let run_id = watch.run_id.clone();
             if latest && idle && waiting_limit {
@@ -241,6 +326,10 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                     queued = true;
                 }
             } else if !reported && !usage_limited {
+                if waiting_until.is_some() && went_on {
+                    // It ended to wait and the worker went on: its result is a later run's.
+                    continue;
+                }
                 l.record_ended(&bot, &card.title, &card.id, watch, now_ms, scanned);
             }
             if !reported && let Some(until) = waiting_until {

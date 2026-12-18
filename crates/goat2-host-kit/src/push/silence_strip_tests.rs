@@ -27,6 +27,10 @@ fn strip_keeps_answers_that_only_mention_roles_or_tags() {
         "\u{60}\u{60}\u{60}\nuser\n<USER_REQUEST>\nhi\n</USER_REQUEST>\n\u{60}\u{60}\u{60}\nThat is the template.",
         "[GOAT watchdog: SILENT_DEATH] fired for your worker; I restarted it.",
         "assistant\nHello",
+        // A lone tag that is not Antigravity's envelope is ordinary XML (C-gate review P2).
+        "Here is the request:\n<user_query id=\"1\">hi</user_query>",
+        // A longer outer fence keeps a shorter inner one as code (C-gate review P2).
+        "\u{60}\u{60}\u{60}\u{60}\n\u{60}\u{60}\u{60}\nuser\n<USER_REQUEST>\nhi\n\u{60}\u{60}\u{60}\n\u{60}\u{60}\u{60}\u{60}\nThat is the template.",
     ] {
         assert_eq!(strip_leaked_turn_echo(answer), answer, "{answer:?}");
     }

@@ -62,7 +62,7 @@ use reports::{is_waiting_report, rfc3339_ms, run_of};
 use rows::has_open_usage_limit;
 pub(crate) use rows::publish_rows;
 pub use rows::work_rows;
-use waiting::{ReportSeen, note_waiting, stall_ms};
+use waiting::{ReportSeen, extend_waiting, waiting_until};
 
 // --- On the host -----------------------------------------------------------------------------
 
@@ -370,10 +370,21 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                 }
             });
             if !seen.reported {
-                // Judged at the run end too: a worker whose children finish within a tick
-                // goes on before the next tick looks.
-                let run_id = run.as_ref().map(|r| r.run_id.as_str());
-                note_waiting(host, thread, run_id, seen.waiting_report_at_ms, now_ms);
+                // Judged at the run end, as it happens: did it end to wait (waiting.rs)?
+                let completed = card.latest_run_outcome == Some(LatestRunOutcome::Completed);
+                let until = waiting_until(
+                    host,
+                    thread,
+                    completed,
+                    false,
+                    true,
+                    seen.waiting_report_at_ms,
+                    now_ms,
+                );
+                if let Some(until) = until {
+                    let run_id = run.as_ref().map(|r| r.run_id.as_str());
+                    work_ledger::with(host, |l| l.waiting(thread, run_id, until));
+                }
             }
         }
     }
@@ -492,20 +503,22 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
     if work_ledger::with(host, |l| l.catch_up_retry) {
         reconcile(host, now_ms);
     }
-    type Pending = (u64, ThreadId, Option<work_ledger::RunWatch>, u64);
+    type Pending = (u64, ThreadId, Option<work_ledger::RunWatch>, u64, bool);
     let ended: Vec<Pending> = work_ledger::with(host, |l| {
         l.entries
             .iter()
             .filter(|e| e.state == WorkState::Ended)
             .filter_map(|e| {
-                e.thread_id
-                    .clone()
-                    .map(|t| (e.seq, t, e.run.clone(), e.report_checked_seq))
+                e.thread_id.clone().map(|t| {
+                    let marked = e.waiting_until_ms.is_some();
+                    (e.seq, t, e.run.clone(), e.report_checked_seq, marked)
+                })
             })
             .collect()
     });
     // Each ended run is settled by its own report (a later run's report does not settle it).
-    for (seq, thread, run, checked) in ended {
+    // One that ended to wait keeps waiting while its work is in flight (waiting.rs).
+    for (seq, thread, run, checked, marked) in ended {
         let Some(card) = host.store().card(&thread) else {
             continue;
         };
@@ -514,15 +527,25 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         };
         let seen = report_seen(host, &parent, &card, run.as_ref(), checked);
         work_ledger::with(host, |l| l.settle_ended(seq, seen.reported, seen.scanned));
-        if !seen.reported {
-            let run_id = run.as_ref().map(|r| r.run_id.as_str());
-            if note_waiting(host, &thread, run_id, seen.waiting_report_at_ms, now_ms) {
-                host.bot_services()
-                    .work
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .dirty = true;
-            }
+        if seen.reported {
+            continue;
+        }
+        // A progress / needs_input report of this very run, found late.
+        let mut changed = seen.waiting_report_at_ms.is_some_and(|at| {
+            work_ledger::with(host, |l| {
+                let until = at + l.config.stall_ms;
+                l.mark_waiting(seq, until)
+            })
+        });
+        if marked {
+            changed |= extend_waiting(host, seq, &thread, now_ms);
+        }
+        if changed {
+            host.bot_services()
+                .work
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .dirty = true;
         }
     }
     release_unstarted(host, now_ms);

@@ -19,7 +19,7 @@ fn leaked_no_reply_with_echoed_watchdog_prompt_is_silent_as_a_whole() {
         "[SILENT]\nuser\n<USER_REQUEST>\n",
         "\u{60}NO_REPLY\u{60}\nuser\n<USER_REQUEST>\n",
         "No response.\nmodel\n<user_query>\n",
-        "NO_REPLY\nuser",
+        "NO_REPLY\nuser\n \n<USER_REQUEST>",
     ] {
         assert!(is_no_reply_placeholder(variant), "{variant:?}");
     }
@@ -61,6 +61,9 @@ fn answers_around_markers_stay_answers() {
         "[silent]",
         "(NO_REPORT)",
         "No.",
+        // A role line alone after a marker is no echo: it needs the template's tag after it.
+        "No response.\nUser:\nPlease retry",
+        "NO_REPLY\nuser",
     ] {
         assert!(!is_no_reply_placeholder(answer), "{answer:?}");
     }
@@ -94,6 +97,22 @@ fn stream_hold_drops_a_marker_followed_by_a_leaked_echo() {
         (vec!["NO_REPLY\n<USER_RE", "QUEST>\nhi"], None),
         (vec!["NO_REPLY\n[GO", "AT watchdog: STALLED] x"], None),
         (vec!["\u{60}NO_REPLY\u{60}"], None),
+        // Split whitespace between the role line and the tag (C-gate review P2).
+        (vec!["NO_REPLY\nuser\n ", "<USER_REQUEST>\nhi"], None),
+        // Wrapped markers arriving in pieces (C-gate review P1-3: a first backtick released them).
+        (vec!["\u{60}", "NO_", "REPLY\u{60}"], None),
+        (
+            vec!["\u{60}\u{60}\u{60}", "\nNO_REPLY\n", "\u{60}\u{60}\u{60}"],
+            None,
+        ),
+        (
+            vec![
+                "\u{60}\u{60}\u{60}text\nNO_RE",
+                "PLY\n\u{60}\u{60}",
+                "\u{60}",
+            ],
+            None,
+        ),
     ] {
         let mut hold = BotNoReplyStreamHold::new();
         for chunk in chunks {
@@ -119,6 +138,23 @@ fn stream_hold_releases_a_marker_line_followed_by_a_real_answer_without_loss() {
         answer.push("Here"),
         StreamHoldAction::Emit("NO_REPLY\n\nHere".into())
     );
+
+    let mut role_then_answer = BotNoReplyStreamHold::new();
+    assert_eq!(
+        role_then_answer.push("No response.\nUser:\n"),
+        StreamHoldAction::Holding
+    );
+    assert_eq!(
+        role_then_answer.push("Please retry"),
+        StreamHoldAction::Emit("No response.\nUser:\nPlease retry".into())
+    );
+
+    let mut code = BotNoReplyStreamHold::new();
+    assert_eq!(code.push("\u{60}"), StreamHoldAction::Holding);
+    assert_eq!(
+        code.push("cargo test\u{60} passes"),
+        StreamHoldAction::Emit("\u{60}cargo test\u{60} passes".into())
+    );
 }
 
 #[test]
@@ -135,6 +171,13 @@ fn prefix_check_holds_marker_then_echo_prefixes_only() {
         ("NO_REPLY\nHi", false),
         ("NO_REPLY\nusers", false),
         ("NO_REPLY\n<div>", false),
+        ("NO_REPLY\nuser\nHello", false),
+        ("\u{60}", true),
+        ("\u{60}\u{60}\u{60}", true),
+        ("\u{60}\u{60}\u{60}rust", true),
+        ("\u{60}NO_REP", true),
+        ("\u{60}Hello", false),
+        ("\u{60}\u{60}\u{60}rust\nfn main() {}", false),
     ] {
         assert_eq!(
             could_be_no_reply_placeholder_prefix(input),

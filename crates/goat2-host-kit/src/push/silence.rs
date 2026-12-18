@@ -122,49 +122,138 @@ fn is_goat_wake_line(line: &str) -> bool {
     line.trim_start().starts_with(GOAT_WAKE_PREFIX)
 }
 
-/// Whether `rest` (what follows a no-reply marker line) starts with a leaked turn echo: its first
-/// non-empty line is a role line, a prompt-template tag or a GOAT system wake. Loose on purpose:
-/// after a marker that says "no reply", none of these is an answer to anyone.
-pub fn starts_with_turn_echo(rest: &str) -> bool {
-    rest.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .is_some_and(|line| {
-            is_turn_echo_role_line(line) || is_turn_echo_tag_line(line) || is_goat_wake_line(line)
+/// How far what follows a no-reply marker line is a leaked turn echo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnEcho {
+    No,
+    /// Nothing decides it yet: blank lines, a role line alone, or a line that may still become a
+    /// template tag or a GOAT wake.
+    Possible,
+    Confirmed,
+}
+
+fn prefix_of(word: &str, part: &str) -> bool {
+    word.len() >= part.len()
+        && word
+            .get(..part.len())
+            .is_some_and(|w| w.eq_ignore_ascii_case(part))
+}
+
+/// Whether an unfinished line may still become a template tag or a GOAT wake line, or (unless a
+/// role line came already) a role line.
+fn may_start_echo_line(partial: &str, after_role: bool) -> bool {
+    if partial.len() > BOT_NO_REPLY_HOLD_MAX_BYTES {
+        return false;
+    }
+    let p = partial.trim();
+    if p.is_empty() {
+        return true;
+    }
+    let role = p.strip_suffix(':').unwrap_or(p);
+    (!after_role && TURN_ECHO_ROLES.iter().any(|r| prefix_of(r, role)))
+        || p.strip_prefix('<').is_some_and(|rest| {
+            let name = rest.strip_prefix('/').unwrap_or(rest);
+            TURN_ECHO_TAGS.iter().any(|t| prefix_of(t, name))
         })
+        || GOAT_WAKE_PREFIX.starts_with(p)
+}
+
+/// Classifies `rest`, what follows a no-reply marker line: a leaked turn echo is a template tag
+/// or a GOAT wake opening its first non-empty line, or a role line whose next non-empty line is
+/// one. A role line alone is not enough (`No response.\nUser:\nPlease retry` is an answer).
+fn classify_turn_echo(rest: &str) -> TurnEcho {
+    let mut after_role = false;
+    for raw in rest.split_inclusive('\n') {
+        let complete = raw.ends_with('\n');
+        let line = raw.trim();
+        if line.is_empty() {
+            if complete {
+                continue;
+            }
+            return TurnEcho::Possible;
+        }
+        if is_turn_echo_tag_line(line) || is_goat_wake_line(line) {
+            return TurnEcho::Confirmed;
+        }
+        if !complete {
+            return if may_start_echo_line(raw, after_role) {
+                TurnEcho::Possible
+            } else {
+                TurnEcho::No
+            };
+        }
+        if !after_role && is_turn_echo_role_line(line) {
+            after_role = true;
+            continue;
+        }
+        return TurnEcho::No;
+    }
+    TurnEcho::Possible
+}
+
+/// Whether `rest` (what follows a no-reply marker line) is a leaked turn echo
+/// ([classify_turn_echo]): after a marker that says "no reply", none of it is an answer.
+pub fn starts_with_turn_echo(rest: &str) -> bool {
+    classify_turn_echo(rest) == TurnEcho::Confirmed
+}
+
+/// A code fence line: its character and how many open it (three or more backticks or tildes).
+fn fence_of(line: &str) -> Option<(char, usize)> {
+    let c = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = line.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
+/// Follows code fences line by line (CommonMark: a fence closes with the same character, at
+/// least as many of it, and nothing after). Returns whether `line` (trimmed) is fence or code.
+fn fenced(fence: &mut Option<(char, usize)>, line: &str) -> bool {
+    match (*fence, fence_of(line)) {
+        (Some((c, n)), Some((lc, ln)))
+            if lc == c && ln >= n && line[ln * c.len_utf8()..].trim().is_empty() =>
+        {
+            *fence = None;
+            true
+        }
+        (Some(_), _) => true,
+        (None, Some(open)) => {
+            *fence = Some(open);
+            true
+        }
+        (None, None) => false,
+    }
+}
+
+/// Antigravity's own turn envelope opening a line: cut even without a role line before it.
+fn is_envelope_open_line(line: &str) -> bool {
+    line.starts_with("<USER_REQUEST>") || line.starts_with("<ADDITIONAL_METADATA>")
 }
 
 /// Byte offset of the line where a leaked turn echo starts in `text`, outside fenced code: a role
 /// line ([TURN_ECHO_ROLES]) whose next non-empty line is a prompt-template tag or a GOAT system
-/// wake, or a prompt-template tag opening a line. Strict, so a real answer that only mentions a
-/// role or a tag keeps every word: the line must be the template's own shape.
+/// wake, or Antigravity's `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` opening a line. Strict, so a
+/// real answer that only mentions a role or a tag keeps every word.
 pub fn leaked_turn_echo_start(text: &str) -> Option<usize> {
-    let mut in_fence: Option<&str> = None;
+    let mut fence: Option<(char, usize)> = None;
     let mut offset = 0;
     let mut role_line_at: Option<usize> = None;
     for line in text.split_inclusive('\n') {
         let at = offset;
         offset += line.len();
         let trimmed = line.trim();
-        if let Some(fence) = in_fence {
-            if trimmed.starts_with(fence) {
-                in_fence = None;
-            }
-            continue;
-        }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = Some(&trimmed[..3]);
+        if fenced(&mut fence, trimmed) {
             role_line_at = None;
             continue;
         }
         if trimmed.is_empty() {
             continue;
         }
-        if is_turn_echo_tag_line(trimmed) && !trimmed.trim_start_matches('<').starts_with('/') {
-            return Some(role_line_at.unwrap_or(at));
+        if let Some(role_at) = role_line_at
+            && (is_turn_echo_tag_line(trimmed) || is_goat_wake_line(trimmed))
+        {
+            return Some(role_at);
         }
-        if role_line_at.is_some() && is_goat_wake_line(trimmed) {
-            return role_line_at;
+        if is_envelope_open_line(trimmed) {
+            return Some(at);
         }
         role_line_at = is_turn_echo_role_line(trimmed).then_some(at);
     }
@@ -401,62 +490,60 @@ pub fn could_be_no_reply_placeholder_prefix(buf: &str) -> bool {
     if buf.len() > BOT_NO_REPLY_HOLD_MAX_BYTES {
         return false;
     }
-    could_be_silent_prefix(buf) || could_be_no_reply_phrase_prefix(buf)
-}
-
-/// The first line after a complete marker line in a streamed reply, and whether a line break
-/// already ends it. None when the buffer does not start with a complete marker line.
-fn echo_line_after_marker(buf: &str) -> Option<(&str, bool)> {
-    let (first, rest) = first_line_and_rest(buf)?;
-    if !is_whole_placeholder(first) {
-        return None;
+    if could_be_silent_prefix(buf) || could_be_no_reply_phrase_prefix(buf) {
+        return true;
     }
-    let rest = rest.trim_start();
-    Some(match rest.split_once('\n') {
-        Some((line, _)) => (line.trim(), true),
-        None => (rest, false),
+    // A marker may come wrapped (`[is_no_reply_placeholder]`): hold its opening too.
+    marker_opening_rest(buf).is_some_and(|inner| {
+        // The closing wrap may be arriving (`NO_REPLY\n``).
+        let inner = inner.trim_end_matches(|c: char| {
+            c.is_whitespace()
+                || c == '~'
+                || MARKER_WRAPPING.contains(&c)
+                || MARKER_CLOSING.contains(&c)
+        });
+        inner.is_empty() || could_be_silent_prefix(inner) || could_be_no_reply_phrase_prefix(inner)
     })
 }
 
-/// Whether a streamed reply is a marker line followed by a leaked turn echo that is already sure
-/// ([starts_with_turn_echo]): a whole role line, or a tag or GOAT wake opening the line. All the
-/// rest of such a reply is held and dropped.
+/// What follows the opening a wrapped marker may start with: backticks, quotes or emphasis, or a
+/// whole code fence line (```, ```text). `Some("")` while only such an opening has arrived
+/// (a fence line still open: short and without spaces); None when `buf` has no such opening.
+fn marker_opening_rest(buf: &str) -> Option<&str> {
+    let t = buf.trim_start();
+    if fence_of(t).is_some() {
+        return match t.split_once('\n') {
+            Some((_, rest)) => Some(rest),
+            None => (t.len() <= 16 && !t.contains(char::is_whitespace)).then_some(""),
+        };
+    }
+    let inner = t.trim_start_matches(|c: char| c.is_whitespace() || MARKER_WRAPPING.contains(&c));
+    (inner.len() != t.len()).then_some(inner)
+}
+
+/// What follows a complete marker line at the start of a streamed reply ([classify_turn_echo]);
+/// None when the reply does not start with one.
+fn marker_then_echo(buf: &str) -> Option<TurnEcho> {
+    let (first, rest) = first_line_and_rest(buf)?;
+    is_whole_placeholder(first).then(|| classify_turn_echo(rest))
+}
+
+/// Whether a streamed reply is a marker line followed by a leaked turn echo that is already sure:
+/// all the rest of such a reply is held and dropped.
 fn is_confirmed_marker_then_echo(buf: &str) -> bool {
-    echo_line_after_marker(buf).is_some_and(|(line, complete)| {
-        (complete && is_turn_echo_role_line(line))
-            || is_turn_echo_tag_line(line)
-            || is_goat_wake_line(line)
-    })
+    marker_then_echo(buf) == Some(TurnEcho::Confirmed)
 }
 
 /// Whether a streamed reply that starts with a complete marker line may still turn into a leaked
-/// turn echo once more text arrives (`NO_REPLY\nus`, `NO_REPLY\n<USER_RE`, `NO_REPLY\n[GO`). The
-/// unfinished line is bounded by [BOT_NO_REPLY_HOLD_MAX_BYTES].
+/// turn echo once more text arrives (`NO_REPLY\nus`, `NO_REPLY\nuser\n<USER_RE`, `NO_REPLY\n[GO`).
+/// What is held after the marker is bounded by twice [BOT_NO_REPLY_HOLD_MAX_BYTES].
 fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
-    let Some((line, complete)) = echo_line_after_marker(buf) else {
-        return false;
-    };
-    if line.is_empty() || is_confirmed_marker_then_echo(buf) {
-        return true;
+    match marker_then_echo(buf) {
+        Some(TurnEcho::Confirmed) => true,
+        Some(TurnEcho::Possible) => first_line_and_rest(buf)
+            .is_some_and(|(_, rest)| rest.len() <= 2 * BOT_NO_REPLY_HOLD_MAX_BYTES),
+        _ => false,
     }
-    if complete || line.len() > BOT_NO_REPLY_HOLD_MAX_BYTES {
-        return false;
-    }
-    let role = line.strip_suffix(':').unwrap_or(line);
-    let starts_role = TURN_ECHO_ROLES.iter().any(|r| {
-        r.len() >= role.len()
-            && r.get(..role.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(role))
-    });
-    let starts_tag = line.strip_prefix('<').is_some_and(|rest| {
-        let name = rest.strip_prefix('/').unwrap_or(rest);
-        TURN_ECHO_TAGS.iter().any(|t| {
-            t.len() >= name.len()
-                && t.get(..name.len())
-                    .is_some_and(|p| p.eq_ignore_ascii_case(name))
-        })
-    });
-    starts_role || starts_tag || GOAT_WAKE_PREFIX.starts_with(line)
 }
 
 /// Holds the opening prefix of a streamed bot reply while it still matches any no-reply

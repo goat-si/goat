@@ -16,22 +16,20 @@
 
 /// Role lines of a prompt template, alone on a line (an optional colon after).
 const ROLES: [&str; 4] = ["user", "human", "model", "assistant"];
-/// Tags that open a turn in a provider's prompt template (case-insensitive).
-const TAGS: [&str; 9] = [
+/// Tags that open a user turn in a provider's prompt template (case-insensitive): Antigravity's
+/// envelope and the user-turn wrappers of other agents. Kept narrow: every ACP thread goes
+/// through this guard.
+const TAGS: [&str; 5] = [
     "user_request",
     "additional_metadata",
     "user_query",
     "user_input",
     "user_message",
-    "user_prompt",
-    "user_instructions",
-    "system-reminder",
-    "environment_context",
 ];
 /// The longest line start held back while it may still become a role or tag line.
 const MAX_HELD_LINE: usize = 64;
 /// How much of the current output line is kept to recognize a code fence.
-const FENCE_PROBE: usize = 8;
+const FENCE_PROBE: usize = 32;
 
 #[derive(Debug, Default)]
 pub(crate) struct EchoGuard {
@@ -39,10 +37,13 @@ pub(crate) struct EchoGuard {
     held: String,
     /// An echo started: the rest of the segment is dropped.
     dropping: bool,
-    /// Inside a fenced code block of the kept text.
-    in_fence: bool,
+    /// The open code fence of the kept text: its character and length (CommonMark: it closes
+    /// with the same character, at least as many, and nothing after).
+    fence: Option<(char, usize)>,
     /// The start of the current output line (at most [FENCE_PROBE] bytes), across chunks.
     line_start: String,
+    /// The current output line is longer than [FENCE_PROBE] (so it cannot close a fence).
+    line_long: bool,
 }
 
 fn role_line(line: &str) -> bool {
@@ -72,22 +73,35 @@ fn prefix_of_any(partial: &str, words: &[&str]) -> bool {
 
 /// Whether an unfinished line may still become a role line.
 fn may_become_role(partial: &str) -> bool {
+    if partial.len() > MAX_HELD_LINE {
+        return false;
+    }
     let p = partial.trim();
+    if p.is_empty() {
+        // Indentation before a role line.
+        return true;
+    }
     let p = p.strip_suffix(':').unwrap_or(p);
-    !partial.trim().is_empty() && partial.len() <= MAX_HELD_LINE && prefix_of_any(p, &ROLES)
+    prefix_of_any(p, &ROLES)
 }
 
 /// Whether an unfinished line may still become a tag line.
 fn may_become_tag(partial: &str) -> bool {
     let p = partial.trim_start();
     p.len() <= MAX_HELD_LINE
-        && p.strip_prefix('<')
-            .is_some_and(|name| name.is_empty() || prefix_of_any(name, &TAGS))
+        && (p.is_empty()
+            || p.strip_prefix('<')
+                .is_some_and(|name| name.is_empty() || prefix_of_any(name, &TAGS)))
 }
 
-fn fence_line(line: &str) -> bool {
-    let t = line.trim_start();
-    t.starts_with("\u{60}\u{60}\u{60}") || t.starts_with("~~~")
+/// A code fence line: its character and how many open it (three or more backticks or tildes).
+fn fence_of(line: &str) -> Option<(char, usize)> {
+    let c = line
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '\u{60}' | '~'))?;
+    let n = line.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
 }
 
 impl EchoGuard {
@@ -96,15 +110,24 @@ impl EchoGuard {
         out.push_str(piece);
         for c in piece.chars() {
             if self.line_start.len() + c.len_utf8() > FENCE_PROBE {
+                self.line_long = true;
                 break;
             }
             self.line_start.push(c);
         }
         if complete {
-            if fence_line(&self.line_start) {
-                self.in_fence = !self.in_fence;
+            let line = self.line_start.trim();
+            match (self.fence, fence_of(line)) {
+                (Some((c, n)), Some((lc, ln)))
+                    if lc == c && ln >= n && !self.line_long && line[ln..].trim().is_empty() =>
+                {
+                    self.fence = None;
+                }
+                (None, Some(open)) => self.fence = Some(open),
+                _ => {}
             }
             self.line_start.clear();
+            self.line_long = false;
         }
     }
 
@@ -128,7 +151,7 @@ impl EchoGuard {
                 None => (rest, false),
             };
             rest = &rest[line.len()..];
-            if !at_line_start || self.in_fence {
+            if !at_line_start || self.fence.is_some() {
                 self.emit(&mut out, line, complete);
                 at_line_start = complete;
                 continue;
@@ -219,6 +242,15 @@ mod tests {
         let chars: Vec<String> = whole.chars().map(String::from).collect();
         let refs: Vec<&str> = chars.iter().map(String::as_str).collect();
         assert_eq!(kept(&refs), "NO_REPLY\n");
+        // Whitespace split off before the tag, or indenting the role line (C-gate review P2).
+        assert_eq!(
+            kept(&["NO_REPLY\nuser\n ", "<USER_REQUEST>\nhi"]),
+            "NO_REPLY\n"
+        );
+        assert_eq!(
+            kept(&["NO_REPLY\n ", " user\n", "<USER_REQUEST>"]),
+            "NO_REPLY\n"
+        );
     }
 
     #[test]
@@ -241,6 +273,11 @@ mod tests {
             "a\nus",
             "model\n<div>",
             "<USER_REQUEST> alone, no role line",
+            // A longer outer fence keeps a shorter inner one as code (C-gate review P2).
+            "\u{60}\u{60}\u{60}\u{60}\n\u{60}\u{60}\u{60}\nuser\n<USER_REQUEST>\n\u{60}\u{60}\u{60}\n\u{60}\u{60}\u{60}\u{60}\nDone.",
+            "~~~\n\u{60}\u{60}\u{60}\nuser\n<USER_REQUEST>\n~~~\nDone.",
+            "user\n<system-reminder>\nnot a user turn",
+            "  indented\n    user list",
         ] {
             assert_eq!(kept(&[answer]), answer, "{answer:?}");
             let chars: Vec<String> = answer.chars().map(String::from).collect();

@@ -256,6 +256,49 @@ impl WorkLedger {
         changed
     }
 
+    /// [Self::waiting] for the ended entry `seq`.
+    pub fn mark_waiting(&mut self, seq: u64, until_ms: i64) -> bool {
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.seq == seq && e.state == WorkState::Ended)
+        else {
+            return false;
+        };
+        if e.waiting_until_ms.is_some_and(|at| at >= until_ms) {
+            return false;
+        }
+        e.waiting_until_ms = Some(until_ms);
+        true
+    }
+
+    /// The ended entry `seq` already waits on purpose: it waits until `until_ms` (never earlier
+    /// than before). An entry that does not wait is left alone.
+    pub fn extend_waiting(&mut self, seq: u64, until_ms: i64) -> bool {
+        let marked = self
+            .entries
+            .iter()
+            .any(|e| e.seq == seq && e.waiting_until_ms.is_some());
+        marked && self.mark_waiting(seq, until_ms)
+    }
+
+    /// A run of the worker started at `started_at_ms`: its ended runs that ended to wait
+    /// ([WorkEntry::waiting_until_ms]) and started before it are superseded (their result is a
+    /// later run's) and leave the ledger. Returns whether any did.
+    pub fn supersede_waiting(&mut self, thread: &ThreadId, started_at_ms: i64) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| {
+            !(e.thread_id.as_ref() == Some(thread)
+                && e.state == WorkState::Ended
+                && e.waiting_until_ms.is_some()
+                && e.run
+                    .as_ref()
+                    .and_then(|r| r.started_at_ms)
+                    .is_some_and(|s| s < started_at_ms))
+        });
+        self.entries.len() != before
+    }
+
     /// The worker made progress: resets its stall clock and its stall alert.
     pub fn progress(&mut self, thread: &ThreadId, now_ms: i64) -> bool {
         let Some(e) = self

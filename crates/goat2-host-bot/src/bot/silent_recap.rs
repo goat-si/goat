@@ -269,9 +269,14 @@ pub(crate) fn resolve_fallback_summary(
     worker_thread_id: &ThreadId,
     existing_summary: &str,
 ) -> String {
-    let trimmed = existing_summary.trim();
+    // A turn echo the agent leaked after its summary is never part of it.
+    let trimmed = strip_leaked_turn_echo(existing_summary.trim()).trim();
     if !trimmed.is_empty() && !is_no_reply_placeholder(trimmed) {
-        return existing_summary.to_owned();
+        return if trimmed.len() == existing_summary.trim().len() {
+            existing_summary.to_owned()
+        } else {
+            trimmed.to_owned()
+        };
     }
     build_silent_recap(host, worker_thread_id)
         .map(|recap| recap.format_for_fallback())
