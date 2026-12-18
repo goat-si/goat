@@ -137,7 +137,7 @@ pub fn has_forbidden_auth_query(query: Option<&str>) -> bool {
     };
     query_pairs(Some(q)).iter().any(|(k, _)| {
         matches!(
-            go_lower(trim(k)).as_str(),
+            go_lower(trim(&lossy(k))).as_str(),
             "ticket"
                 | "ws_ticket"
                 | "wsticket"

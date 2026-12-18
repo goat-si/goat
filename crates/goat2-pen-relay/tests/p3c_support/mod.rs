@@ -308,7 +308,11 @@ async fn answer(
     let bytes = if first_frame_only && status == 200 {
         // The catch-up: every chunk up to and including the "synced" marker (Go's first flush).
         let mut acc = Vec::new();
-        while let Some(Ok(f)) = body.frame().await {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while let Some(Ok(f)) = tokio::time::timeout_at(deadline, body.frame())
+            .await
+            .expect("the stream's catch-up never reached its synced marker")
+        {
             acc.extend_from_slice(&f.into_data().unwrap_or_default());
             let text = String::from_utf8_lossy(&acc);
             if text.contains(r#""type":"synced""#) {

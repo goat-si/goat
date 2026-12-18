@@ -812,8 +812,13 @@ pub fn misc_cases(cases: &mut Vec<Value>) {
         ("query_bad_escape", json!([]), "token=%zz&a=1"),
         ("query_semicolon", json!([]), "a=1;token=2"),
         ("query_plus", json!([]), "+access_token+=1"),
+        ("query_over_limit", json!([]), "token=x&&&&LIMIT"),
+        ("query_at_limit", json!([]), "token=x&&&LIMIT"),
     ];
     for (id, h, q) in sp {
+        let q = q
+            .replace("&&&&LIMIT", &"&".repeat(10_000))
+            .replace("&&&LIMIT", &"&".repeat(9_999));
         cases.push(json!({"id": format!("sp_{id}"), "kind": "subproto", "headers": h, "query": q, "server": {"now": NOW}}));
     }
 }

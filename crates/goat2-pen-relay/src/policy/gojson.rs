@@ -327,9 +327,9 @@ pub fn set_time(dst: &mut GoTime, raw: Raw<'_>) -> Decoded<()> {
 }
 
 /// Go's `float64` JSON encoding (`encoding/json` `floatEncoder`): the shortest decimal that reads back to `f`, in
-/// exponent form below 1e-6 and from 1e21 up, with `e-07` written `e-7`. The digits come from Ryu (through
-/// `serde_json`), as Go's `strconv` takes them: where two shortest decimals are equally near, Rust's own formatter can pick
-/// the other one. `None` for NaN and infinities, which Go refuses.
+/// exponent form below 1e-6 and from 1e21 up, with `e-07` written `e-7`. The digits come from `serde_json`'s
+/// shortest formatter (`zmij` in the locked version), which picks Go's `strconv` digits: where two shortest decimals are
+/// equally near, Rust's own formatter can pick the other one. `None` for NaN and infinities, which Go refuses.
 pub fn go_float(f: f64) -> Option<String> {
     if !f.is_finite() {
         return None;

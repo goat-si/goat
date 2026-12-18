@@ -77,17 +77,17 @@ No manifest, lockfile, crate root or other lane folder changed; no new dependenc
 On `feat/p3-c-relay-policy` over `63f13bd1`, Linux x86_64 (the PR carries the exact head):
 
 - `cargo test --locked -p goat2-pen-relay` -> exit 0: lib 55 passed (P3-0's 17 and P3-C's 38), `p3c_admission` 6,
-  `p3c_go_parity` 1 (192 cases, all equal to Go), 0 failed, 0 ignored.
+  `p3c_go_parity` 1 (195 cases, all equal to Go), 0 failed, 0 ignored.
 - `p3c_go_parity` runs `go test -overlay` with `tests/p3c_oracle/oracle_test.go` added to
   `pen/internal/relayserver` (Go 1.26.11 through `GOTOOLCHAIN=auto`), with a cleared environment. It compares:
   entitlement verification on 62 hand-built tokens (case-folded, repeated and `null` members, escapes, invalid
   scopes and ids, skew edges, `exp` of `i64::MAX`, bad headers, kids, signatures and base64, a newline inside a
   segment, repeated `scopes` arrays that reuse or free earlier elements) with Go's error text and the scope flags; entitlement and JWT signing byte for byte; 28 JWT verifications
-  and the control-route bearer rules; 23 `time.Time` JSON values; 26 floats (shortest-digit ties included); 13 source keys; 10 subprotocol and query
-  cases; and 35 step sequences: the revocation push (auth, 405, 413, bad JSON, empty and expired events, escapes,
+  and the control-route bearer rules; 23 `time.Time` JSON values; 26 floats (shortest-digit ties included); 13 source keys; 12 subprotocol and query
+  cases (Go's 10,000-field query limit included); and 38 step sequences: the revocation push (auth, 405, 413, bad JSON, empty and expired events, escapes,
   clamps), the stream's catch-up chunk (cursors by header and query, other epochs, SSE, a stale cursor, auth, 500 for
   equal tokens), observe, a full store (507), owner slots (claim, refresh, conflict, stale, tombstones, expiry,
-  transfer with a repeated `next`, get, capacity), WS tickets (CORS, origins, methods, query refusal, bearer, scopes,
+  transfer with a repeated `next`, get with non-UTF-8 and over-limit queries, capacity), WS tickets (CORS, origins, methods, query refusal, bearer, scopes,
   proxy claims, media types, strict bodies, the size cap, minting, single-use consumption, node and origin binding,
   expiry, per-account cap, per-source rate, disabled tunnel), client and uplink admission in open, required,
   single-mesh and verifier-less relays, entitlement revocations by jti, account and node, metering (allowance, cap,
@@ -100,7 +100,7 @@ On `feat/p3-c-relay-policy` over `63f13bd1`, Linux x86_64 (the PR carries the ex
   `gofmt -l crates/goat2-pen-relay/tests/p3c_oracle` -> nothing.
 - `python3 scripts/check-layers.py --manifests` and `cargo metadata --format-version 1 --no-deps --locked | python3
   scripts/check-layers.py` -> `check-layers: ok, 74 crates, 0 without a layer, 0 layer violations` (both).
-- `node scripts/check-discipline.ts` -> `discipline: 0 finding(s)`. `git diff --check` -> clean. Largest new file 789
+- `node scripts/check-discipline.ts` -> `discipline: 0 finding(s)`. `git diff --check` -> clean. Largest new file 824
   lines; no `.unwrap()`, `.expect(`, `todo!` or `unimplemented!` outside tests in `policy/` or `accounting/`.
 
 NOT RUN: `pnpm check:ratchets` (needs `node_modules`, not installed in the scratch clone; the two ratchets this diff
@@ -124,10 +124,21 @@ has a test that fails on the code before it (checked by putting the old code bac
   off come back with a longer one. Modelled by `gojson::GoSlice` (freed by `[]` or `null`, `decode.go` `array`). Parity
   cases `restore_reuse_accounts` (Go `used=42`), `restore_reuse_cleared`, `ent_scopes_reuse`, `ent_scopes_cleared`.
 - P1 `go_float` used Rust's formatter, which picks the other shortest decimal on an exact tie (`1000000000000000.25`: Go
-  `.2`, Rust `.3`), changing signed payloads. Digits now come from Ryu through `serde_json` in Go's notation. Parity cases
+  `.2`, Rust `.3`), changing signed payloads. Digits now come from `serde_json`'s shortest
+  formatter (`zmij` in the locked version) in Go's notation. Parity cases
   `floats` (ties added) and `sign_float_tie`.
 - P2: `Subprotocols`' `Debug` hides the ticket; the oracle compares integers exactly; `write_meter` streams through a
   buffer and sorts outside the book's lock; `QuotaBook::acquire` documents Go's prune threshold.
+
+Round 2, same reviewer and settings, on `502eda81`: REQUEST CHANGES, 0 P0 and 1 P1, fixed; the five round-1 fixes
+confirmed (the reviewer also compared 343 more repeated-array combinations and 215,506 floats with Go: no difference).
+
+- P1 query strings: Go's `url.ParseQuery` answers an empty map past 10,000 `&`-separated fields (`net/url/url.go:941-962`,
+  the `urlmaxqueryparams` default), and keeps values as bytes. `http::query_pairs` now counts fields first and returns
+  bytes; `GET /owner-slot` treats an id that is not UTF-8 as no match (it had matched a slot claimed for U+FFFD).
+  Parity cases `owner_slot_queries`, `sp_query_over_limit`, `sp_query_at_limit`; both fixes fail with the old code.
+- P2: the stream encodes snapshot lines one at a time as it sends them; the quota prune comment says what Go does; the
+  parity harness bounds its wait for the catch-up's `synced` marker; devlog counts and the formatter name corrected.
 
 ## Open Gaps
 

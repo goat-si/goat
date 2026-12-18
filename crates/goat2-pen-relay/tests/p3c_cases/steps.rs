@@ -140,6 +140,74 @@ pub fn step_cases(cases: &mut Vec<Value>) {
             "",
         )
     };
+    let many = "&".repeat(10_000);
+    let at_limit = "&".repeat(9_999);
+    let auth = || json!([["Authorization", "Bearer adm"]]);
+    cases.push(steps(
+        "owner_slot_queries",
+        json!({"now": n, "admin": "adm", "stream": "str"}),
+        vec![
+            http(
+                "claim",
+                "POST",
+                "/owner-slot/claim",
+                auth(),
+                r#"{"accountId":"\ufffd","lineageId":"L","generation":1}"#,
+            ),
+            http(
+                "claim",
+                "POST",
+                "/owner-slot/claim",
+                auth(),
+                r#"{"accountId":"a","lineageId":"L","generation":1}"#,
+            ),
+            http("get", "GET", "/owner-slot?accountId=%FF", auth(), ""),
+            http(
+                "get",
+                "GET",
+                "/owner-slot?accountId=%FF&accountId=%EF%BF%BD",
+                auth(),
+                "",
+            ),
+            http("get", "GET", "/owner-slot?accountId=%EF%BF%BD", auth(), ""),
+            http("get", "GET", "/owner-slot?accountId=%20%FF%20", auth(), ""),
+            http(
+                "get",
+                "GET",
+                &format!("/owner-slot?accountId=a{many}"),
+                auth(),
+                "",
+            ),
+            http(
+                "get",
+                "GET",
+                &format!("/owner-slot?accountId=a{at_limit}"),
+                auth(),
+                "",
+            ),
+            http(
+                "push",
+                "POST",
+                "/revocations/push",
+                auth(),
+                r#"{"jti":"x"}"#,
+            ),
+            http(
+                "stream",
+                "GET",
+                &format!("/revocations/stream?after=1{many}"),
+                json!([["Authorization", "Bearer str"]]),
+                "",
+            ),
+            http(
+                "stream",
+                "GET",
+                &format!("/revocations/stream?after=1{at_limit}"),
+                json!([["Authorization", "Bearer str"]]),
+                "",
+            ),
+        ],
+    ));
     cases.push(steps("owner_slots", json!({"now": n, "admin": "adm", "maxOwnerSlots": 2}), vec![
         http("claim", "POST", "/owner-slot/claim", json!([]), "{}"),
         http("claim", "GET", "/owner-slot/claim", adm.clone(), ""),

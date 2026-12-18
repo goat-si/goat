@@ -70,7 +70,7 @@ pub fn parse_resume_cursor(headers: &HeaderMap, query: Option<&str>) -> (String,
     if !trim(&last).is_empty() {
         return parse_cursor(&last);
     }
-    let after = query_get(query, "after");
+    let after = super::gostr::lossy(&query_get(query, "after"));
     if !trim(&after).is_empty() {
         return parse_cursor(&after);
     }
@@ -178,9 +178,31 @@ impl StreamLoop {
         true
     }
 
-    async fn run(mut self, first: Vec<Vec<u8>>) {
+    /// Sends a snapshot's events one line at a time, encoding each as it goes (Go's loop over the snapshot).
+    async fn send_events(
+        &mut self,
+        stop: &mut watch::Receiver<bool>,
+        events: &[RevocationEvent],
+    ) -> bool {
+        for ev in events {
+            let line = event_line(ev, &self.epoch, self.sse).unwrap_or_default();
+            if !self.send(stop, line).await {
+                return false;
+            }
+            self.last_sent = self.last_sent.max(ev.event_id);
+        }
+        true
+    }
+
+    async fn run(mut self, snapshot: Vec<RevocationEvent>, latest: u64) {
         let mut stop = self.rev.stop.subscribe();
-        if *stop.borrow_and_update() || !self.send_all(&mut stop, first).await {
+        if *stop.borrow_and_update() || !self.send_events(&mut stop, &snapshot).await {
+            return;
+        }
+        drop(snapshot);
+        self.last_sent = self.last_sent.max(latest);
+        let synced = control_line("synced", &self.epoch, latest, self.sse);
+        if !self.send(&mut stop, synced).await {
             return;
         }
         let start = tokio::time::Instant::now() + self.keepalive;
@@ -196,25 +218,32 @@ impl StreamLoop {
                         continue;
                     }
                     self.last_sent = ev.event_id;
-                    event_line(&ev, &self.epoch, self.sse).into_iter().collect()
+                    Some(event_line(&ev, &self.epoch, self.sse).into_iter().collect())
                 }
                 r = self.sub.resync.recv() => {
                     if r.is_none() {
                         return;
                     }
-                    let now = GoTime::from_system(self.clock.now());
-                    let (snap, latest) = self.rev.store().snapshot_since(0, now);
-                    let mut out = vec![control_line("resync", &self.epoch, latest, self.sse)];
-                    for ev in &snap {
-                        out.extend(event_line(ev, &self.epoch, self.sse));
-                        self.last_sent = self.last_sent.max(ev.event_id);
-                    }
-                    self.last_sent = self.last_sent.max(latest);
-                    out.push(control_line("synced", &self.epoch, latest, self.sse));
-                    out
+                    None
                 }
                 _ = ticker.tick() => {
-                    vec![if self.sse { b": keepalive\n\n".to_vec() } else { b"{\"type\":\"keepalive\"}\n".to_vec() }]
+                    Some(vec![if self.sse { b": keepalive\n\n".to_vec() } else { b"{\"type\":\"keepalive\"}\n".to_vec() }])
+                }
+            };
+            let lines = match lines {
+                Some(lines) => lines,
+                None => {
+                    // A subscriber that lost events catches up from a full snapshot (Go's resync case).
+                    let now = GoTime::from_system(self.clock.now());
+                    let (snap, latest) = self.rev.store().snapshot_since(0, now);
+                    let resync = control_line("resync", &self.epoch, latest, self.sse);
+                    if !self.send(&mut stop, resync).await
+                        || !self.send_events(&mut stop, &snap).await
+                    {
+                        return;
+                    }
+                    self.last_sent = self.last_sent.max(latest);
+                    vec![control_line("synced", &self.epoch, latest, self.sse)]
                 }
             };
             if !self.send_all(&mut stop, lines).await {
@@ -412,14 +441,6 @@ impl Policy {
             },
         );
         reply.set("cache-control", b"no-store");
-        let mut first = Vec::new();
-        let mut last_sent = 0u64;
-        for ev in &resume.snapshot {
-            first.extend(event_line(ev, &resume.epoch, sse));
-            last_sent = last_sent.max(ev.event_id);
-        }
-        last_sent = last_sent.max(resume.latest);
-        first.push(control_line("synced", &resume.epoch, resume.latest, sse));
         let (tx, rx) = mpsc::channel(1);
         let looped = StreamLoop {
             rev: Arc::clone(&self.revocations),
@@ -427,11 +448,11 @@ impl Policy {
             sub: resume.sub,
             epoch: resume.epoch,
             sse,
-            last_sent,
+            last_sent: 0,
             keepalive: self.config.revocation_keepalive(),
             out: tx,
         };
-        tokio::spawn(looped.run(first));
+        tokio::spawn(looped.run(resume.snapshot, resume.latest));
         reply.stream(200, rx)
     }
 }
@@ -439,6 +460,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::http::MAX_QUERY_FIELDS;
 
     #[test]
     fn cursors_parse_as_go() {
@@ -447,7 +469,15 @@ mod tests {
         assert_eq!(parse_cursor("ep:x"), (String::new(), 0));
         assert_eq!(parse_cursor("+5"), (String::new(), 0));
         assert_eq!(format_cursor("", 3), "3");
-        assert_eq!(query_get(Some("a=1&after=e%3A9&after=2"), "after"), "e:9");
-        assert_eq!(query_get(Some("after=%zz;x"), "after"), "");
+        assert_eq!(query_get(Some("a=1&after=e%3A9&after=2"), "after"), b"e:9");
+        assert_eq!(query_get(Some("after=%zz;x"), "after"), b"");
+        let many = format!("after=7{}", "&".repeat(MAX_QUERY_FIELDS));
+        assert_eq!(
+            query_get(Some(&many), "after"),
+            b"",
+            "10001 fields: Go answers an empty map"
+        );
+        let limit = format!("after=7{}", "&".repeat(MAX_QUERY_FIELDS - 1));
+        assert_eq!(query_get(Some(&limit), "after"), b"7");
     }
 }

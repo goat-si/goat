@@ -624,12 +624,16 @@ impl Policy {
         if req.method() != Method::GET {
             return Reply::new().error(405, "method not allowed");
         }
-        let account = query_get(req.uri().query(), "accountId");
-        let account = trim(&account);
+        let raw = query_get(req.uri().query(), "accountId");
+        let account = super::gostr::trim_space(&raw);
         if account.is_empty() {
             return Reply::new().error(400, "missing accountId");
         }
-        match self.owner_slot(account) {
+        // Go compares bytes: an id that is not UTF-8 matches no slot (every stored id came from decoded JSON).
+        match std::str::from_utf8(account)
+            .ok()
+            .and_then(|a| self.owner_slot(a))
+        {
             Some(st) => slot_ok(&st, None),
             None => Reply::new().error(404, "not found"),
         }

@@ -135,20 +135,28 @@ pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a [u8] {
     headers.get(name).map_or(&b""[..], HeaderValue::as_bytes)
 }
 
-/// `r.URL.Query().Get(key)`: the first value of `key` in the raw query, decoded as Go's `url.ParseQuery` decodes
-/// (a pair whose key or value does not decode is skipped; so is one holding a `;`).
-pub fn query_get(query: Option<&str>, key: &str) -> String {
+/// Go's `url.ParseQuery` refuses a query of more than this many `&`-separated fields (`defaultMaxParams`, the
+/// `urlmaxqueryparams` default for a Go 1.26 module), and `URL.Query` then answers an empty map.
+pub const MAX_QUERY_FIELDS: usize = 10_000;
+
+/// `r.URL.Query().Get(key)`: the first value of `key`, as bytes (Go keeps invalid UTF-8), or empty.
+pub fn query_get(query: Option<&str>, key: &str) -> Vec<u8> {
     query_pairs(query)
         .into_iter()
-        .find(|(k, _)| k == key)
+        .find(|(k, _)| k == key.as_bytes())
         .map(|(_, v)| v)
         .unwrap_or_default()
 }
 
-/// `url.ParseQuery`'s pairs, in order.
-pub fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
+/// `url.ParseQuery`'s pairs, in order, as bytes: none when the query has more than [`MAX_QUERY_FIELDS`] fields (empty
+/// ones count); a field holding a `;`, or whose key or value does not unescape, is skipped.
+pub fn query_pairs(query: Option<&str>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let q = query.unwrap_or("");
+    if q.matches('&').count() + 1 > MAX_QUERY_FIELDS {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    for part in query.unwrap_or("").split('&') {
+    for part in q.split('&') {
         if part.is_empty() || part.contains(';') {
             continue;
         }
@@ -160,8 +168,8 @@ pub fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
     out
 }
 
-/// `url.QueryUnescape`: `+` is a space, `%XX` a byte; a bad escape fails. Invalid UTF-8 becomes U+FFFD.
-fn unescape_query(s: &str) -> Option<String> {
+/// `url.QueryUnescape`: `+` is a space, `%XX` a byte; a bad escape fails.
+fn unescape_query(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -184,7 +192,7 @@ fn unescape_query(s: &str) -> Option<String> {
             }
         }
     }
-    Some(String::from_utf8_lossy(&out).into_owned())
+    Some(out)
 }
 
 #[cfg(test)]

@@ -281,8 +281,9 @@ impl QuotaBook {
     }
 
     /// `acquireQuotaKeyLocked`: the key's buckets, held once more. As in Go, a full map is pruned of idle entries no room
-    /// holds at most every [`PRUNE_EVERY`], and a new key is added even when the map stays full: the bound is the
-    /// accounts' rooms, which the core caps.
+    /// holds at most every [`PRUNE_EVERY`], and a new key is added even when the map stays full. Entries outlive their rooms
+    /// only while they are refilling or have refused something; [`QuotaBook::prune`] and the next full-map prune drop
+    /// the idle ones.
     pub fn acquire(&self, key: &str) -> Arc<QuotaAccount> {
         let now = self.now();
         let mut b = self.lock();
