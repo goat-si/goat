@@ -1,15 +1,14 @@
 package si.goat.mobile.core
 
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Boundary between the thin Jetpack Compose UI shell and the Rust UniFFI runtime (`M1-INT`)
  * plus extracted Android core libraries (`M2-A`).
  *
  * All connection orchestration, outbox delivery, SQLite projections, and pairing crypto belong
- * behind this interface so Compose holds presentation state only.
+ * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
+ * UniFFI handles with zero screen rewrites.
  */
 interface GoatCoreClient {
     val penChannel: PenChannel
@@ -18,6 +17,8 @@ interface GoatCoreClient {
 
     val pairingState: StateFlow<PairingState>
 
+    val preferences: StateFlow<AppPreferences>
+
     fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?>
 
     /** Live streaming token stream for a single thread, observed inside leaf composables only. */
@@ -25,109 +26,83 @@ interface GoatCoreClient {
 
     suspend fun refreshWorkspace(): CoreActionResult
 
+    // Pairing & host connection management
     suspend fun submitPairingLink(rawLink: String): CoreActionResult
 
+    suspend fun switchActiveHost(hostId: String): CoreActionResult
+
+    suspend fun reconnectActiveHost(): CoreActionResult
+
+    suspend fun disconnectHost(hostId: String): CoreActionResult
+
+    suspend fun removeHost(hostId: String): CoreActionResult
+
+    // Bots
+    suspend fun launchBotQuickPrompt(botId: String, prompt: String): Pair<CoreActionResult, String?>
+
+    // Threads
+    suspend fun createThread(title: String? = null, botId: String? = null): Pair<CoreActionResult, String?>
+
+    suspend fun toggleThreadPin(threadId: String): CoreActionResult
+
+    suspend fun setThreadArchived(threadId: String, archived: Boolean): CoreActionResult
+
+    suspend fun loadMoreThreads(): CoreActionResult
+
+    // Priority Inbox
+    suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult
+
+    suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult
+
+    suspend fun snoozeInboxItem(itemId: String, durationLabel: String): CoreActionResult
+
+    suspend fun unsnoozeInboxItem(itemId: String): CoreActionResult
+
+    suspend fun markInboxItemRead(itemId: String): CoreActionResult
+
+    suspend fun markAllInboxRead(): CoreActionResult
+
+    // Thread detail, composer & outbox
     suspend fun sendMessage(threadId: String, text: String): CoreActionResult
 
-    suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult
-}
+    suspend fun sendMessageWithOptions(
+        threadId: String,
+        text: String,
+        selection: ComposerSelection,
+        attachments: List<ComposerAttachment>,
+    ): CoreActionResult
 
-/**
- * Honest default binding used in the M2-C scaffold before `M1-INT` UniFFI `.so` + Kotlin bindings
- * and `M2-A` `native/android/libs` modules are linked. Never fabricates fake data or fake success.
- */
-class UnboundGoatCoreClient(
-    override val penChannel: PenChannel = PenChannel.fromBuildConfig(),
-    private val unboundReason: String = DEFAULT_UNBOUND_REASON,
-) : GoatCoreClient {
+    suspend fun stopThreadRun(threadId: String): CoreActionResult
 
-    private val _workspace = MutableStateFlow(
-        WorkspaceSnapshot(
-            connectionState = CoreConnectionState.Unbound(unboundReason),
-            activeEnvironmentName = null,
-            accountInitial = "G",
-            needsYouCount = 0,
-            bots = emptyList(),
-            threads = emptyList(),
-            inboxItems = emptyList(),
-            librarySections = DEFAULT_LIBRARY_SECTIONS,
-        ),
-    )
-    override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
+    suspend fun updateComposerSelection(
+        threadId: String,
+        selection: ComposerSelection,
+    ): CoreActionResult
 
-    private val _pairingState = MutableStateFlow<PairingState>(
-        PairingState.Unbound(unboundReason),
-    )
-    override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
+    suspend fun respondToInlineApproval(
+        threadId: String,
+        approvalId: String,
+        approve: Boolean,
+    ): CoreActionResult
 
-    private val emptyThread = MutableStateFlow<ThreadDetailSnapshot?>(null).asStateFlow()
-    private val emptyDelta = MutableStateFlow("").asStateFlow()
+    suspend fun answerInlineAsk(
+        threadId: String,
+        askId: String,
+        answer: String,
+    ): CoreActionResult
 
-    override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = emptyThread
+    suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
 
-    override fun observeStreamingDelta(threadId: String): StateFlow<String> = emptyDelta
+    suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult
 
-    override suspend fun refreshWorkspace(): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
+    suspend fun clearThreadUnreadBelow(threadId: String): CoreActionResult
 
-    override suspend fun submitPairingLink(rawLink: String): CoreActionResult {
-        if (rawLink.isBlank()) {
-            return CoreActionResult.Rejected("Enter a GOAT 2 pairing link or code.")
-        }
-        return CoreActionResult.Unavailable(unboundReason)
-    }
+    // Library / Settings & Volatile Cache
+    suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult
 
-    override suspend fun sendMessage(threadId: String, text: String): CoreActionResult {
-        if (text.isBlank()) {
-            return CoreActionResult.Rejected("Message text cannot be empty.")
-        }
-        return CoreActionResult.Unavailable(unboundReason)
-    }
+    suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult
 
-    override suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
+    suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult
 
-    companion object {
-        const val DEFAULT_UNBOUND_REASON =
-            "Rust client core (M1-INT) is not linked into this scaffold build yet."
-
-        val DEFAULT_LIBRARY_SECTIONS: List<LibrarySectionSummary> = listOf(
-            LibrarySectionSummary(
-                id = LibrarySectionId.NOTES,
-                title = "Notes",
-                subtitle = "Shared project notes and drafts",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.ARTIFACTS,
-                title = "Artifacts",
-                subtitle = "Saved reports, diagrams, and previews",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.PULL_REQUESTS,
-                title = "Pull Requests",
-                subtitle = "Open reviews and merge checks",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.MEDIA_STUDIO,
-                title = "Media Studio",
-                subtitle = "Generated images and captures",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.USAGE,
-                title = "Usage",
-                subtitle = "Provider quotas and token ledger",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.ARCHIVE,
-                title = "Archive",
-                subtitle = "Archived threads across environments",
-                itemCount = null,
-            ),
-        )
-    }
+    suspend fun clearVolatileCache(): CoreActionResult
 }

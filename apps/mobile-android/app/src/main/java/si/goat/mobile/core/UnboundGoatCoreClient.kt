@@ -1,0 +1,247 @@
+package si.goat.mobile.core
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/**
+ * Honest default binding used before `M1-INT` UniFFI `.so` + Kotlin bindings and `M2-A`
+ * `native/android/libs` modules are linked. Never fabricates fake host data or fake remote success.
+ */
+class UnboundGoatCoreClient(
+    override val penChannel: PenChannel = PenChannel.fromBuildConfig(),
+    private val unboundReason: String = DEFAULT_UNBOUND_REASON,
+) : GoatCoreClient {
+
+    private val _workspace = MutableStateFlow(
+        WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Unbound(unboundReason),
+            activeEnvironmentName = null,
+            accountInitial = "G",
+            needsYouCount = 0,
+            bots = emptyList(),
+            threads = emptyList(),
+            inboxItems = emptyList(),
+            librarySections = DEFAULT_LIBRARY_SECTIONS,
+            hosts = emptyList(),
+            cacheSummary = ClientCacheSummary(
+                volatileBytes = 0L,
+                cachedThreadsCount = 0,
+                cachedMessagesCount = 0,
+                durableMetadataPreserved = true,
+            ),
+        ),
+    )
+    override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
+
+    private val _pairingState = MutableStateFlow<PairingState>(
+        PairingState.Unbound(unboundReason),
+    )
+    override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
+
+    private val _preferences = MutableStateFlow(AppPreferences())
+    override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
+
+    private val emptyThread = MutableStateFlow<ThreadDetailSnapshot?>(null).asStateFlow()
+    private val emptyDelta = MutableStateFlow("").asStateFlow()
+
+    override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = emptyThread
+
+    override fun observeStreamingDelta(threadId: String): StateFlow<String> = emptyDelta
+
+    override suspend fun refreshWorkspace(): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun submitPairingLink(rawLink: String): CoreActionResult {
+        if (rawLink.isBlank()) {
+            return CoreActionResult.Rejected("Enter a GOAT 2 pairing link or code.")
+        }
+        return CoreActionResult.Unavailable(unboundReason)
+    }
+
+    override suspend fun switchActiveHost(hostId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun reconnectActiveHost(): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun disconnectHost(hostId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun removeHost(hostId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun launchBotQuickPrompt(
+        botId: String,
+        prompt: String,
+    ): Pair<CoreActionResult, String?> {
+        if (prompt.isBlank()) {
+            return CoreActionResult.Rejected("Enter a prompt to launch this bot.") to null
+        }
+        return CoreActionResult.Unavailable(unboundReason) to null
+    }
+
+    override suspend fun createThread(
+        title: String?,
+        botId: String?,
+    ): Pair<CoreActionResult, String?> = CoreActionResult.Unavailable(unboundReason) to null
+
+    override suspend fun toggleThreadPin(threadId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun setThreadArchived(threadId: String, archived: Boolean): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun loadMoreThreads(): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult {
+        if (answer.isBlank()) {
+            return CoreActionResult.Rejected("Enter an answer before submitting.")
+        }
+        return CoreActionResult.Unavailable(unboundReason)
+    }
+
+    override suspend fun snoozeInboxItem(itemId: String, durationLabel: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun unsnoozeInboxItem(itemId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun markInboxItemRead(itemId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun markAllInboxRead(): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun sendMessage(threadId: String, text: String): CoreActionResult {
+        if (text.isBlank()) {
+            return CoreActionResult.Rejected("Message text cannot be empty.")
+        }
+        return CoreActionResult.Unavailable(unboundReason)
+    }
+
+    override suspend fun sendMessageWithOptions(
+        threadId: String,
+        text: String,
+        selection: ComposerSelection,
+        attachments: List<ComposerAttachment>,
+    ): CoreActionResult {
+        if (text.isBlank() && attachments.isEmpty()) {
+            return CoreActionResult.Rejected("Message text cannot be empty.")
+        }
+        return CoreActionResult.Unavailable(unboundReason)
+    }
+
+    override suspend fun stopThreadRun(threadId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun updateComposerSelection(
+        threadId: String,
+        selection: ComposerSelection,
+    ): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun respondToInlineApproval(
+        threadId: String,
+        approvalId: String,
+        approve: Boolean,
+    ): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun answerInlineAsk(
+        threadId: String,
+        askId: String,
+        answer: String,
+    ): CoreActionResult {
+        if (answer.isBlank()) {
+            return CoreActionResult.Rejected("Select or type an answer first.")
+        }
+        return CoreActionResult.Unavailable(unboundReason)
+    }
+
+    override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult =
+        CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun clearThreadUnreadBelow(threadId: String): CoreActionResult =
+        CoreActionResult.Accepted
+
+    override suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult {
+        _preferences.update { it.copy(themeMode = mode) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
+        _preferences.update { it.copy(dynamicColorEnabled = enabled) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult {
+        _preferences.update { it.copy(notificationPrivacy = mode) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun clearVolatileCache(): CoreActionResult {
+        _workspace.update { current ->
+            current.copy(
+                cacheSummary = current.cacheSummary.copy(
+                    volatileBytes = 0L,
+                    cachedThreadsCount = 0,
+                    cachedMessagesCount = 0,
+                    durableMetadataPreserved = true,
+                    lastClearedLabel = "Just now",
+                ),
+            )
+        }
+        return CoreActionResult.Accepted
+    }
+
+    companion object {
+        const val DEFAULT_UNBOUND_REASON =
+            "Rust client core (M1-INT) is not linked into this scaffold build yet."
+
+        val DEFAULT_LIBRARY_SECTIONS: List<LibrarySectionSummary> = listOf(
+            LibrarySectionSummary(
+                id = LibrarySectionId.NOTES,
+                title = "Notes",
+                subtitle = "Shared project notes and drafts",
+                itemCount = null,
+            ),
+            LibrarySectionSummary(
+                id = LibrarySectionId.ARTIFACTS,
+                title = "Artifacts",
+                subtitle = "Saved reports, diagrams, and previews",
+                itemCount = null,
+            ),
+            LibrarySectionSummary(
+                id = LibrarySectionId.PULL_REQUESTS,
+                title = "Pull Requests",
+                subtitle = "Open reviews and merge checks",
+                itemCount = null,
+            ),
+            LibrarySectionSummary(
+                id = LibrarySectionId.MEDIA_STUDIO,
+                title = "Media Studio",
+                subtitle = "Generated images and captures",
+                itemCount = null,
+            ),
+            LibrarySectionSummary(
+                id = LibrarySectionId.USAGE,
+                title = "Usage",
+                subtitle = "Provider quotas and token ledger",
+                itemCount = null,
+            ),
+            LibrarySectionSummary(
+                id = LibrarySectionId.ARCHIVE,
+                title = "Archive",
+                subtitle = "Archived threads across environments",
+                itemCount = null,
+            ),
+        )
+    }
+}

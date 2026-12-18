@@ -1,7 +1,7 @@
 package si.goat.mobile.core
 
 /**
- * Presentation-only models projected across the [GoatCoreClient] seam.
+ * Core workspace presentation models projected across the [GoatCoreClient] seam.
  *
  * Models containing standard Kotlin collections intentionally omit Compose `@Immutable`
  * annotations so strong-skipping stability checks remain truthful.
@@ -14,10 +14,22 @@ sealed interface CoreConnectionState {
 
     data class Connecting(val targetLabel: String) : CoreConnectionState
 
+    data class Reconnecting(
+        val targetLabel: String,
+        val attempt: Int = 1,
+    ) : CoreConnectionState
+
+    data class AuthExpired(
+        val environmentName: String,
+        val message: String,
+    ) : CoreConnectionState
+
     data class Connected(
         val environmentId: String,
         val environmentName: String,
         val transportLabel: String,
+        val routeKind: ConnectionRouteKind = ConnectionRouteKind.PEN_RELAY,
+        val latencyMs: Int? = null,
     ) : CoreConnectionState
 
     data class Error(
@@ -34,6 +46,22 @@ enum class BotRunStatus {
     OFFLINE,
 }
 
+enum class BotScheduleOutcome {
+    SUCCESS,
+    RUNNING,
+    FAILED,
+    PAUSED,
+}
+
+data class BotScheduleSummary(
+    val id: String,
+    val name: String,
+    val cadenceLabel: String,
+    val nextRunLabel: String,
+    val lastOutcome: BotScheduleOutcome,
+    val enabled: Boolean = true,
+)
+
 data class BotSummary(
     val id: String,
     val name: String,
@@ -41,6 +69,10 @@ data class BotSummary(
     val status: BotRunStatus,
     val statusDetail: String,
     val activeThreadCount: Int,
+    val isOwnedByMe: Boolean = true,
+    val roleSummary: String = "",
+    val defaultModelLabel: String = "Claude Sonnet 4",
+    val schedules: List<BotScheduleSummary> = emptyList(),
 )
 
 enum class PullRequestBadgeState {
@@ -60,13 +92,35 @@ data class ThreadSummary(
     val isRunning: Boolean = false,
     val pullRequestState: PullRequestBadgeState? = null,
     val pullRequestNumber: Int? = null,
+    val environmentId: String = "",
+    val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
+    val isOwnedByMe: Boolean = true,
+    val botId: String? = null,
+    val lastMessagePreview: String = "",
+    val updatedEpochMs: Long = 0L,
 )
+
+data class ThreadPageCursor(
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
+)
+
+enum class InboxBucket(val label: String) {
+    NEEDS_YOU("Needs You"),
+    RUNNING("Running"),
+    UNREAD_DONE("Unread Done"),
+    SNOOZED("Snoozed"),
+}
 
 enum class InboxItemKind {
     APPROVAL,
     DECISION,
+    QUESTION,
     MENTION,
     FAILURE,
+    RUN_ACTIVE,
+    RUN_DONE,
 }
 
 data class InboxItem(
@@ -78,6 +132,13 @@ data class InboxItem(
     val kind: InboxItemKind,
     val createdRelativeLabel: String,
     val requiresAction: Boolean,
+    val bucket: InboxBucket = if (requiresAction) InboxBucket.NEEDS_YOU else InboxBucket.UNREAD_DONE,
+    val isRead: Boolean = false,
+    val snoozedUntilLabel: String? = null,
+    val questionPrompt: String? = null,
+    val answerOptions: List<String> = emptyList(),
+    val commandPreview: String? = null,
+    val resolvedLabel: String? = null,
 )
 
 enum class LibrarySectionId {
@@ -105,52 +166,9 @@ data class WorkspaceSnapshot(
     val threads: List<ThreadSummary>,
     val inboxItems: List<InboxItem>,
     val librarySections: List<LibrarySectionSummary>,
+    val hosts: List<HostConnectionSummary> = emptyList(),
+    val threadPagination: ThreadPageCursor = ThreadPageCursor(),
+    val cacheSummary: ClientCacheSummary = ClientCacheSummary(),
+    val isOffline: Boolean = false,
+    val isLoading: Boolean = false,
 )
-
-enum class ThreadMessageKind(val wireName: String) {
-    USER("user"),
-    ASSISTANT("assistant"),
-    TOOL("tool"),
-    SYSTEM("system"),
-}
-
-data class ThreadFeedItem(
-    val id: String,
-    val kind: ThreadMessageKind,
-    val authorLabel: String,
-    val body: String,
-    val timestampLabel: String,
-    val isStreaming: Boolean = false,
-) {
-    /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
-    val compositeKey: String get() = "${kind.wireName}:$id"
-}
-
-data class ThreadDetailSnapshot(
-    val threadId: String,
-    val title: String,
-    val environmentName: String,
-    val modelLabel: String,
-    val isStreaming: Boolean,
-    val items: List<ThreadFeedItem>,
-)
-
-sealed interface PairingState {
-    data class Unbound(val reason: String) : PairingState
-
-    data object Ready : PairingState
-
-    data class Submitting(val sourceLabel: String) : PairingState
-
-    data class Failed(val message: String) : PairingState
-
-    data class Paired(val environmentName: String) : PairingState
-}
-
-sealed interface CoreActionResult {
-    data object Accepted : CoreActionResult
-
-    data class Unavailable(val reason: String) : CoreActionResult
-
-    data class Rejected(val message: String) : CoreActionResult
-}

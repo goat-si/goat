@@ -23,15 +23,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,8 +38,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,20 +48,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 /**
  * 120Hz-ready thread detail surface:
  * - `LazyColumn(reverseLayout = true)` with composite keys (`kind:id`) + `contentType`.
- * - `derivedStateOf { listState.canScrollBackward }` for jump-to-latest pill without per-pixel recomposition.
- * - Active streaming text batched via `withFrameNanos` and read strictly in a leaf composable
- *   without `animateItem()` on the streaming item.
- * - `imePadding()` + `navigationBarsPadding()` for smooth keyboard transitions.
+ * - `derivedStateOf { listState.canScrollBackward }` for jump-to-bottom pill with unread count.
+ * - Streaming tail batched via `withFrameNanos` inside leaf composable without `animateItem()`.
+ * - Full composer with `imePadding()`, `@mention` / `/slash` autocomplete, model/effort/mode
+ *   picker, attachments, stop/send, and offline outbox retry/cancel.
  */
 @Composable
 fun ThreadDetailScreen(
@@ -77,21 +69,33 @@ fun ThreadDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val detail by remember(coreClient, threadId) {
-        coreClient.observeThread(threadId)
-    }.collectAsStateWithLifecycle()
-    val streamingFlow = remember(coreClient, threadId) {
-        coreClient.observeStreamingDelta(threadId)
+    val scope = rememberCoroutineScope()
+    val viewModel = remember(coreClient, threadId) {
+        ThreadViewModel(threadId = threadId, coreClient = coreClient, scope = scope)
     }
-    val framePacedStreamState = rememberFramePacedStreamingText(streamingFlow)
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
 
     val listState = rememberLazyListState()
-    val showJumpToLatest by remember(listState) {
+    val showJumpToBottom by remember(listState) {
         derivedStateOf { listState.canScrollBackward }
     }
-    val scope = rememberCoroutineScope()
-    var draftText by rememberSaveable(threadId) { mutableStateOf("") }
-    var composerFeedback by remember(threadId) { mutableStateOf<String?>(null) }
+
+    if (state.showModelPickerSheet) {
+        ComposerModelPickerSheet(
+            models = state.availableModels,
+            selection = state.composerSelection,
+            onSelect = viewModel::updateComposerSelection,
+            onDismiss = viewModel::dismissModelPicker,
+        )
+    }
+
+    if (state.showAttachPickerSheet) {
+        ComposerAttachPickerSheet(
+            onAddAttachment = viewModel::addAttachment,
+            onDismiss = viewModel::dismissAttachPicker,
+        )
+    }
 
     Column(
         modifier = modifier
@@ -101,52 +105,21 @@ fun ThreadDetailScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(GoatTokens.HeaderRowHeight)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (onNavigateBack != null) {
-                IconButton(
-                    onClick = onNavigateBack,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = colors.foreground,
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(
-                    text = detail?.title ?: "Thread",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val subtitle = detail?.let { "${it.environmentName} · ${it.modelLabel}" }
-                    ?: "Waiting for core runtime"
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        ThreadDetailHeader(
+            title = state.title,
+            subtitle = if (state.hasSnapshot) {
+                "${state.environmentName} · ${state.modelLabel}"
+            } else {
+                "Waiting for core runtime"
+            },
+            isStreaming = state.isStreaming,
+            onNavigateBack = onNavigateBack,
+        )
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val items = detail?.items.orEmpty()
-            if (items.isEmpty()) {
+            if (state.items.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -169,7 +142,7 @@ fun ThreadDetailScreen(
                                 color = colors.foreground,
                             )
                             Text(
-                                text = "This surface binds to Rust ThreadSessionHandle and GoatThreadFeedCore in M3-B.",
+                                text = "Send a message, mention a bot with @, or run a /slash command to start streaming output.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
                             )
@@ -177,7 +150,6 @@ fun ThreadDetailScreen(
                     }
                 }
             } else {
-                // Reverse layout expects newest items first (index 0 at bottom).
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -186,187 +158,164 @@ fun ThreadDetailScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(
-                        items = items,
+                        items = state.items,
                         key = { item -> item.compositeKey },
                         contentType = { item -> item.kind },
                     ) { item ->
-                        // Streaming items intentionally omit animateItem() to avoid 120Hz layout thrash.
                         ThreadFeedRow(
                             item = item,
                             streamingState = if (item.isStreaming) framePacedStreamState else null,
+                            isToolExpanded = item.id in state.expandedToolCallIds,
+                            draftAskAnswer = item.ask?.let { state.draftAskAnswers[it.askId] }.orEmpty(),
+                            onToggleToolExpanded = { viewModel.toggleToolCallExpanded(item.id) },
+                            onRespondApproval = viewModel::respondToApproval,
+                            onAskDraftChange = viewModel::updateAskDraft,
+                            onSubmitAskAnswer = viewModel::submitAskAnswer,
+                            onCopyCode = { /* clipboard write handled in component */ },
                         )
                     }
                 }
             }
 
-            if (showJumpToLatest) {
-                SmallFloatingActionButton(
+            if (showJumpToBottom || state.unreadBelowCount > 0) {
+                JumpToBottomPill(
+                    unreadCount = state.unreadBelowCount,
                     onClick = {
+                        viewModel.markScrolledToBottom()
                         scope.launch { listState.animateScrollToItem(0) }
                     },
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary,
-                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(16.dp)
-                        .size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Jump to latest message",
-                    )
-                }
+                        .padding(16.dp),
+                )
+            }
+        }
+
+        if (state.outbox.isNotEmpty()) {
+            OutboxQueueSection(
+                items = state.outbox,
+                onRetry = viewModel::retryOutbox,
+                onCancel = viewModel::cancelOutbox,
+            )
+        }
+
+        if (state.autocompleteSuggestions.isNotEmpty()) {
+            ComposerAutocompletePanel(
+                suggestions = state.autocompleteSuggestions,
+                onSelect = viewModel::applySuggestion,
+            )
+        }
+
+        if (state.feedbackMessage != null) {
+            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                GoatFeedbackBanner(
+                    message = state.feedbackMessage.orEmpty(),
+                    isWarning = true,
+                    onDismiss = viewModel::dismissFeedback,
+                )
             }
         }
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.screen)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (composerFeedback != null) {
-                Text(
-                    text = composerFeedback.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = {
-                        draftText = it
-                        composerFeedback = null
-                    },
-                    placeholder = { Text("Message GOAT 2") },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.focus,
-                        unfocusedBorderColor = colors.border,
-                        focusedContainerColor = colors.card,
-                        unfocusedContainerColor = colors.card,
-                        focusedTextColor = colors.foreground,
-                        unfocusedTextColor = colors.foreground,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-
-                Surface(
-                    onClick = {
-                        val outgoing = draftText
-                        scope.launch {
-                            when (val result = coreClient.sendMessage(threadId, outgoing)) {
-                                CoreActionResult.Accepted -> {
-                                    draftText = ""
-                                    composerFeedback = null
-                                }
-
-                                is CoreActionResult.Unavailable -> composerFeedback = result.reason
-                                is CoreActionResult.Rejected -> composerFeedback = result.message
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    color = colors.primary,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = "Send message",
-                            tint = colors.onPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-        }
+        ThreadComposerBar(
+            state = state,
+            onDraftChange = viewModel::updateDraftText,
+            onSend = viewModel::sendMessage,
+            onStop = viewModel::stopRun,
+            onOpenModelPicker = viewModel::openModelPicker,
+            onOpenAttachPicker = viewModel::openAttachPicker,
+            onRemoveAttachment = viewModel::removeAttachment,
+        )
     }
 }
 
 @Composable
-private fun ThreadFeedRow(
-    item: ThreadFeedItem,
-    streamingState: State<String>?,
+private fun ThreadDetailHeader(
+    title: String,
+    subtitle: String,
+    isStreaming: Boolean,
+    onNavigateBack: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
-    val surfaceColor = when (item.kind) {
-        ThreadMessageKind.USER -> colors.groupedCard
-        ThreadMessageKind.ASSISTANT -> colors.card
-        ThreadMessageKind.TOOL -> colors.groupedCard
-        ThreadMessageKind.SYSTEM -> colors.screen
-    }
-
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = surfaceColor,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = Modifier.fillMaxWidth(),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(GoatTokens.HeaderRowHeight)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        if (onNavigateBack != null) {
+            IconButton(
+                onClick = onNavigateBack,
+                modifier = Modifier.size(GoatTokens.MinTouchTarget),
             ) {
-                Text(
-                    text = item.authorLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foregroundMuted,
-                )
-                Text(
-                    text = item.timestampLabel,
-                    style = GoatTokens.TabularNumericStyle,
-                    color = colors.foregroundTertiary,
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.action_back),
+                    tint = colors.foreground,
                 )
             }
+        }
 
-            if (streamingState != null) {
-                StreamingBodyLeaf(
-                    baseBody = item.body,
-                    streamingState = streamingState,
-                )
-            } else {
-                Text(
-                    text = item.body,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.foreground,
-                )
-            }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (isStreaming) "$subtitle · Streaming" else subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isStreaming) colors.statusOnline else colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
-/**
- * Leaf composable isolating high-frequency streaming token reads so parent feed rows do not
- * recompose on every incoming delta.
- */
 @Composable
-private fun StreamingBodyLeaf(
-    baseBody: String,
-    streamingState: State<String>,
+private fun JumpToBottomPill(
+    unreadCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val delta = streamingState.value
-    Text(
-        text = if (delta.isEmpty()) baseBody else baseBody + delta,
-        style = MaterialTheme.typography.bodyLarge,
-        color = GoatTheme.colors.foreground,
-    )
+    val colors = GoatTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(24.dp),
+        color = colors.primary,
+        contentColor = colors.onPrimary,
+        modifier = modifier.height(GoatTokens.MinTouchTarget),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Jump to latest message",
+                tint = colors.onPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+            if (unreadCount > 0) {
+                Text(
+                    text = "$unreadCount new",
+                    style = GoatTokens.TabularNumericStyle,
+                    color = colors.onPrimary,
+                )
+            }
+        }
+    }
 }
 
 /**
