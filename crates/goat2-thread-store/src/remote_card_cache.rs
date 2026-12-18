@@ -214,7 +214,10 @@ impl RemoteCardCache {
     }
 
     /// Applies a peer delta, authenticated name and eviction atomically.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one peer change (node, generation, epoch, seq, cards, removals, name, eviction cap) commits as one unit"
+    )]
     pub fn apply_peer_delta(
         &mut self,
         node_id: &str,
@@ -237,7 +240,10 @@ impl RemoteCardCache {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one peer change (node, generation, epoch, seq, cards, removals, name, eviction cap) commits as one unit"
+    )]
     fn apply_delta_inner(
         &mut self,
         node_id: &str,
@@ -348,7 +354,10 @@ impl RemoteCardCache {
     }
 
     /// Installs a peer snapshot, authenticated name and eviction atomically.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one peer change (node, generation, epoch, seq, cards, removals, name, eviction cap) commits as one unit"
+    )]
     pub fn replace_peer_snapshot(
         &mut self,
         node_id: &str,
@@ -369,7 +378,10 @@ impl RemoteCardCache {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one peer change (node, generation, epoch, seq, cards, removals, name, eviction cap) commits as one unit"
+    )]
     fn replace_snapshot(
         &mut self,
         node_id: &str,

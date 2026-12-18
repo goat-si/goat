@@ -33,7 +33,7 @@ fn wait_for_wal_at_most(db: &Path, limit: u64, after: &str) {
             "the -wal is still {} bytes after {after} (limit {limit})",
             wal_bytes(db)
         );
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::yield_now();
     }
 }
 

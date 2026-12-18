@@ -14,10 +14,11 @@ class WeakForwarderTest {
     forwarder.invoke { it.calls++ }
     assertEquals(1, receiver!!.calls)
     receiver = null
-    repeat(100) {
-      if (weak.get() == null) return@repeat
+    // Bounded GC poll (up to 10 s): a collection has no readiness signal to wait for.
+    val deadline = System.nanoTime() + 10_000_000_000L
+    while (weak.get() != null && System.nanoTime() < deadline) {
       System.gc()
-      Thread.sleep(10)
+      Thread.yield()
     }
     assertNull(weak.get())
     assertFalse(forwarder.invoke { it.calls++ })
