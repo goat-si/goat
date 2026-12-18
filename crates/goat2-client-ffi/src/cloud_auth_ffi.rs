@@ -17,6 +17,7 @@
 //! - Never holds internal locks across foreign [`SecretStoreBridge`] or [`DpopSignerBridge`] calls.
 
 mod marker;
+mod marker_fs;
 mod types;
 mod vault_tx;
 
@@ -41,7 +42,9 @@ use goat2_client_core::cloud_auth::{
     TokenVault, compute_jwk_thumbprint, mint_dpop_proof,
 };
 use goat2_client_core::contracts::DpopSigner;
-use marker::{StateMarkerKind, marker_path_for, read_state_marker, resolve_state_dir};
+use marker::{
+    StateRecord, clear_state_record, marker_path_for, read_state_record, resolve_state_dir,
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
@@ -228,27 +231,26 @@ impl CloudAuthManagerHandle {
 
     /// Restore any persisted cloud session from the platform secret store.
     ///
-    /// Inspects the namespace-isolated durable state marker first so any incomplete teardown or
-    /// interrupted `sign_in` blocks cold-start restore until wipe completes or explicit `sign_in`.
+    /// Enforces positive commit evidence: any bundle tagged with a `commit_id` is restored ONLY if
+    /// the per-namespace state record is `StateRecord::Committed { commit_id }` with an exact match.
     pub fn restore_session(
         &self,
         now_ms: u64,
     ) -> Result<Option<FfiCloudSessionMeta>, FfiCloudAuthError> {
         let lease = self.with_session(|s| s.begin_restore_op().map_err(FfiCloudAuthError::from))?;
 
-        match read_state_marker(&self.marker_path, &self.vault_namespace) {
-            Ok(Some(kind)) => {
-                let revoked = matches!(kind, StateMarkerKind::Wipe { revoked: true });
+        let state_record = match read_state_record(&self.marker_path, &self.vault_namespace) {
+            Ok(Some(StateRecord::PendingWipe { revoked })) => {
                 let _ = self.with_session(|s| {
                     s.cancel_vault_op(lease);
                     let _ = s.latch_pending_wipe(revoked);
                     Ok(())
                 });
                 return Err(FfiCloudAuthError::Conflict {
-                    reason: "pending credential operation must complete before restore".into(),
+                    reason: "pending credential wipe must complete before restore".into(),
                 });
             }
-            Ok(None) => {}
+            Ok(other) => other,
             Err(err) => {
                 let _ = self.with_session(|s| {
                     s.cancel_vault_op(lease);
@@ -256,10 +258,10 @@ impl CloudAuthManagerHandle {
                 });
                 return Err(err);
             }
-        }
+        };
 
         let loaded = match Self::catch_io(|| {
-            TokenVault::load_session_for(self.secret_store.as_ref(), &self.vault_namespace)
+            TokenVault::load_session_with_commit(self.secret_store.as_ref(), &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         }) {
             Ok(val) => val,
@@ -272,14 +274,39 @@ impl CloudAuthManagerHandle {
             }
         };
 
+        let verified_tokens = match (loaded, state_record) {
+            (None, Some(StateRecord::Committed { .. })) => {
+                let _ = clear_state_record(&self.marker_path, &self.vault_namespace);
+                None
+            }
+            (None, None) => None,
+            (Some((tokens, Some(bundle_tx))), Some(StateRecord::Committed { commit_id }))
+                if bundle_tx == commit_id =>
+            {
+                Some(tokens)
+            }
+            (Some((tokens, None)), None) => Some(tokens),
+            (Some(_), _) => {
+                let _ = self.with_session(|s| {
+                    s.cancel_vault_op(lease);
+                    let _ = s.latch_pending_wipe(false);
+                    Ok(())
+                });
+                return Err(FfiCloudAuthError::Conflict {
+                    reason: "stored credentials lack matching positive commit record".into(),
+                });
+            }
+            (None, Some(StateRecord::PendingWipe { .. })) => unreachable!(),
+        };
+
         let meta = self.with_session(|s| {
-            s.finish_restore_op(lease, loaded, now_ms)
+            s.finish_restore_op(lease, verified_tokens, now_ms)
                 .map_err(FfiCloudAuthError::from)
         })?;
         Ok(meta.map(Into::into))
     }
 
-    /// Persist and activate a newly authenticated cloud session with two-phase durable WAL state.
+    /// Persist and activate a newly authenticated cloud session with positive-commit two-phase WAL.
     pub fn sign_in(
         &self,
         tokens: Arc<FfiCloudTokensInput>,
@@ -290,7 +317,7 @@ impl CloudAuthManagerHandle {
             s.begin_sign_in_op(&core_tokens)
                 .map_err(FfiCloudAuthError::from)
         })?;
-        self.persist_tokens_with_wal(lease, StateMarkerKind::SignIn, true, &core_tokens)?;
+        self.persist_tokens_with_commit(lease, true, &core_tokens)?;
         let applied = self.with_session(|s| {
             s.finish_sign_in_op(lease, core_tokens, now_ms)
                 .map_err(FfiCloudAuthError::from)
@@ -338,7 +365,7 @@ impl CloudAuthManagerHandle {
         })
     }
 
-    /// Atomically persist and commit rotated tokens for a winning `ticket` behind a durable WAL marker.
+    /// Atomically persist and commit rotated tokens for a winning `ticket` with positive-commit WAL.
     pub fn commit_refresh(
         &self,
         ticket: FfiRefreshTicket,
@@ -351,7 +378,7 @@ impl CloudAuthManagerHandle {
             s.begin_commit_refresh_op(core_ticket, &core_tokens)
                 .map_err(FfiCloudAuthError::from)
         })?;
-        self.persist_tokens_with_wal(lease, StateMarkerKind::Refresh, false, &core_tokens)?;
+        self.persist_tokens_with_commit(lease, false, &core_tokens)?;
         let committed = self.with_session(|s| {
             s.finish_commit_refresh_op(lease, core_ticket, core_tokens, now_ms)
                 .map_err(FfiCloudAuthError::from)

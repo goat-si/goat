@@ -112,6 +112,8 @@ struct PersistedTokenBundleRef<'a> {
     expires_at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     dpop_thumbprint: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit_id: Option<&'a str>,
 }
 
 /// Deserialization wrapper that holds secrets inside [`Zeroizing<String>`] from the moment serde
@@ -136,6 +138,8 @@ struct PersistedTokenBundleOwned {
     expires_at_ms: u64,
     #[serde(default)]
     dpop_thumbprint: Option<String>,
+    #[serde(default)]
+    commit_id: Option<String>,
 }
 
 /// Stateless persistence adapter storing one atomic versioned bundle per `vault_namespace`.
@@ -171,8 +175,27 @@ impl TokenVault {
         vault_namespace: &str,
         tokens: &StoredCloudTokens,
     ) -> Result<(), CloudAuthError> {
+        Self::save_session_with_commit(store, vault_namespace, tokens, None)
+    }
+
+    /// Atomically persist validated tokens tagged with an optional non-secret `commit_id` for
+    /// positive two-phase commit verification on restore.
+    pub fn save_session_with_commit(
+        store: &dyn SecretStore,
+        vault_namespace: &str,
+        tokens: &StoredCloudTokens,
+        commit_id: Option<&str>,
+    ) -> Result<(), CloudAuthError> {
         validate_vault_namespace(vault_namespace)?;
         tokens.validate()?;
+        if let Some(id) = commit_id
+            && (id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(CloudAuthError::Contract(CoreContractError::InvalidInput {
+                field: "commit_id".into(),
+                reason: "must be 1..=128 ASCII hex characters".into(),
+            }));
+        }
 
         let bundle = PersistedTokenBundleRef {
             v: TOKEN_BUNDLE_VERSION,
@@ -181,6 +204,7 @@ impl TokenVault {
             refresh_token: tokens.refresh_token.as_deref().map(String::as_str),
             expires_at_ms: tokens.expires_at_ms,
             dpop_thumbprint: tokens.dpop_thumbprint.as_deref(),
+            commit_id,
         };
         let encoded_tokens = Zeroizing::new(serde_json::to_string(&bundle).map_err(|_| {
             CloudAuthError::Contract(CoreContractError::InvalidJson {
@@ -206,6 +230,15 @@ impl TokenVault {
         store: &dyn SecretStore,
         vault_namespace: &str,
     ) -> Result<Option<StoredCloudTokens>, CloudAuthError> {
+        Self::load_session_with_commit(store, vault_namespace)
+            .map(|opt| opt.map(|(tokens, _)| tokens))
+    }
+
+    /// Load and validate the atomic cloud token bundle together with its optional `commit_id`.
+    pub fn load_session_with_commit(
+        store: &dyn SecretStore,
+        vault_namespace: &str,
+    ) -> Result<Option<(StoredCloudTokens, Option<String>)>, CloudAuthError> {
         validate_vault_namespace(vault_namespace)?;
         let key = Self::tokens_key(vault_namespace);
         let Some(raw_tokens) = store.get_secret(&key)? else {
@@ -224,6 +257,14 @@ impl TokenVault {
                 reason: "unsupported cloud token bundle version".into(),
             }));
         }
+        if let Some(id) = bundle.commit_id.as_deref()
+            && (id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(CloudAuthError::Contract(CoreContractError::InvalidJson {
+                context: "cloud_tokens".into(),
+                reason: "stored cloud token bundle commit_id is malformed".into(),
+            }));
+        }
         let tokens = StoredCloudTokens {
             account_id: bundle.account_id,
             access_token: bundle.access_token.0,
@@ -232,7 +273,7 @@ impl TokenVault {
             dpop_thumbprint: bundle.dpop_thumbprint,
         };
         tokens.validate()?;
-        Ok(Some(tokens))
+        Ok(Some((tokens, bundle.commit_id)))
     }
 
     /// Delete the primary atomic token bundle (and legacy metadata key) for the default namespace.

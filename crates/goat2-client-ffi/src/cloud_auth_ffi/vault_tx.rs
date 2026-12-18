@@ -1,78 +1,102 @@
-//! Two-phase durable WAL persistence and teardown helpers for [`CloudAuthManagerHandle`] (`M1-B`).
+//! Positive-commit two-phase WAL persistence and teardown helpers for [`CloudAuthManagerHandle`] (`M1-B`).
 //!
-//! Ensures every `sign_in` and `commit_refresh` write is staged behind a durable per-namespace
-//! marker, treats `SecretStore::set_secret` errors/panics as indeterminate unless readback proves
-//! storage strictly unchanged, and guarantees durable recovery evidence remains on disk if
-//! finalization or rollback fails.
+//! Crash-safety invariant:
+//! - Every bundle persisted by `sign_in` or `commit_refresh` carries a unique CSPRNG `commit_id`.
+//! - Restoration requires matching positive commit evidence (`StateRecord::Committed { commit_id }`).
+//! - Therefore rollback safety NEVER relies on allocating or writing a new file after an I/O fault:
+//!   - Failed/panicking `set_secret` calls ALWAYS run readback (even when a prior record exists)
+//!     and invalidate live credentials unless storage is proven byte-for-byte unchanged.
+//!   - Failed commit publication either fails pre-rename (old record does not match `commit_id`)
+//!     or destroys the un-synced commit file via zero-allocation `unlink`.
+//!   - Failed teardown `PendingWipe` publication revokes any prior `Committed` record via
+//!     zero-allocation `unlink` before attempting `SecretStore` wipe.
 
 use crate::cloud_auth_ffi::marker::{
-    StateMarkerKind, clear_state_marker, read_state_marker, write_state_marker,
+    StateRecord, clear_state_record, generate_commit_id, preflight_trusted_state_dir,
+    publish_state_record, read_state_record, revoke_commit_record_without_alloc,
 };
 use crate::cloud_auth_ffi::{CloudAuthManagerHandle, FfiCloudAuthError};
 use goat2_client_core::cloud_auth::{StoredCloudTokens, TokenVault, VaultOpLease};
 
 impl CloudAuthManagerHandle {
-    /// Persist `core_tokens` behind a durable WAL marker (`PendingSignIn` or `PendingRefresh`).
+    /// Persist `core_tokens` tagged with a fresh CSPRNG `commit_id`, then publish positive commit
+    /// evidence (`StateRecord::Committed { commit_id }`) as the single unambiguous commit point.
     ///
-    /// On any failure this method releases `lease` (cancelling when storage is proven unchanged, or
-    /// invalidating live credentials + tickets and latching recovery otherwise) before returning
-    /// `Err`. On `Ok(())`, `lease` remains held for the caller's in-memory commit step.
-    pub(super) fn persist_tokens_with_wal(
+    /// On any failure this method releases `lease` before returning `Err`. On `Ok(())`, `lease`
+    /// remains held for the caller's in-memory commit step.
+    pub(super) fn persist_tokens_with_commit(
         &self,
         lease: VaultOpLease,
-        marker_kind: StateMarkerKind,
-        allow_prior_marker: bool,
+        allow_prior_wipe: bool,
         core_tokens: &StoredCloudTokens,
     ) -> Result<(), FfiCloudAuthError> {
-        let prior_marker = match read_state_marker(&self.marker_path, &self.vault_namespace) {
+        let prior_record = match read_state_record(&self.marker_path, &self.vault_namespace) {
             Ok(prior) => prior,
             Err(err) => {
                 self.cancel_lease_best_effort(lease);
                 return Err(err);
             }
         };
-        if !allow_prior_marker && prior_marker.is_some() {
+        if !allow_prior_wipe && matches!(prior_record, Some(StateRecord::PendingWipe { .. })) {
             self.cancel_lease_best_effort(lease);
             return Err(FfiCloudAuthError::Conflict {
                 reason: "pending credential operation must complete before refresh commit".into(),
             });
         }
 
-        if let Err(err) = write_state_marker(&self.marker_path, &self.vault_namespace, marker_kind)
-        {
+        if let Err(err) = preflight_trusted_state_dir(&self.marker_path) {
             self.cancel_lease_best_effort(lease);
             return Err(err);
         }
 
+        let commit_id = match generate_commit_id() {
+            Ok(id) => id,
+            Err(err) => {
+                self.cancel_lease_best_effort(lease);
+                return Err(err);
+            }
+        };
+
         if let Err(save_err) = Self::catch_io(|| {
-            TokenVault::save_session_for(
+            TokenVault::save_session_with_commit(
                 self.secret_store.as_ref(),
                 &self.vault_namespace,
                 core_tokens,
+                Some(&commit_id),
             )
             .map_err(FfiCloudAuthError::from)
         }) {
-            return Err(self.handle_indeterminate_write_error(lease, prior_marker, save_err));
+            return Err(self.handle_indeterminate_write_error(lease, prior_record, save_err));
         }
 
-        if let Err(clear_err) = clear_state_marker(&self.marker_path, &self.vault_namespace) {
+        // Single unambiguous commit point: publish matching positive commit evidence.
+        if let Err(commit_err) = publish_state_record(
+            &self.marker_path,
+            &self.vault_namespace,
+            &StateRecord::Committed { commit_id },
+        ) {
             let rollback_res = Self::catch_io(|| {
                 TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
                     .map_err(FfiCloudAuthError::from)
             });
-            self.latch_recovery_best_effort(lease);
+            let prior_revoked = matches!(
+                prior_record,
+                Some(StateRecord::PendingWipe { revoked: true })
+            );
+            self.latch_recovery_best_effort(lease, prior_revoked);
             return Err(match rollback_res {
-                Ok(()) => clear_err,
+                Ok(()) => commit_err,
                 Err(FfiCloudAuthError::SecretStoreLocked { .. }) => {
                     FfiCloudAuthError::SecretStoreLocked {
                         reason:
-                            "credential finalization and secret store rollback blocked while locked"
+                            "credential commit publication and secret store rollback blocked while locked"
                                 .into(),
                     }
                 }
                 Err(_) => FfiCloudAuthError::SecretStoreFailed {
-                    reason: "credential finalization failed and secret store rollback failed"
-                        .into(),
+                    reason:
+                        "credential commit publication failed and secret store rollback failed"
+                            .into(),
                 },
             });
         }
@@ -80,49 +104,65 @@ impl CloudAuthManagerHandle {
         Ok(())
     }
 
-    /// Handle a failed `set_secret` (reported error or contained panic) as indeterminate until
-    /// readback confirms storage is strictly identical to live in-memory tokens.
+    /// Always verify storage via readback on a failed `set_secret` (even if a prior record existed).
+    /// Preserves live state ONLY when no `PendingWipe` was active and storage is proven strictly
+    /// identical to both live tokens and prior positive commit evidence.
     fn handle_indeterminate_write_error(
         &self,
         lease: VaultOpLease,
-        prior_marker: Option<StateMarkerKind>,
+        prior_record: Option<StateRecord>,
         save_err: FfiCloudAuthError,
     ) -> FfiCloudAuthError {
-        if let Some(prior) = prior_marker {
-            let _ = write_state_marker(&self.marker_path, &self.vault_namespace, prior);
-            self.cancel_lease_best_effort(lease);
-            return save_err;
-        }
+        let prior_wipe_revoked = match &prior_record {
+            Some(StateRecord::PendingWipe { revoked }) => Some(*revoked),
+            _ => None,
+        };
 
         let readback = Self::catch_io(|| {
-            TokenVault::load_session_for(self.secret_store.as_ref(), &self.vault_namespace)
+            TokenVault::load_session_with_commit(self.secret_store.as_ref(), &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         });
-        let unchanged = match readback {
-            Ok(observed) => self
-                .with_session(|s| Ok(s.matches_live_tokens(&observed)))
-                .unwrap_or(false),
-            Err(_) => false,
+        let unchanged = if prior_wipe_revoked.is_some() {
+            false
+        } else {
+            match readback {
+                Ok(observed) => {
+                    let (observed_tokens, observed_tx) = match observed {
+                        Some((tokens, tx)) => (Some(tokens), tx),
+                        None => (None, None),
+                    };
+                    let tokens_match = self
+                        .with_session(|s| Ok(s.matches_live_tokens(&observed_tokens)))
+                        .unwrap_or(false);
+                    let tx_matches = match (&observed_tokens, &observed_tx, &prior_record) {
+                        (None, None, _) => true,
+                        (
+                            Some(_),
+                            Some(obs_id),
+                            Some(StateRecord::Committed { commit_id: prev_id }),
+                        ) => obs_id == prev_id,
+                        (Some(_), None, None) => true,
+                        _ => false,
+                    };
+                    tokens_match && tx_matches
+                }
+                Err(_) => false,
+            }
         };
 
         if unchanged {
-            if clear_state_marker(&self.marker_path, &self.vault_namespace).is_err() {
-                self.latch_recovery_best_effort(lease);
-                return FfiCloudAuthError::SecretStoreFailed {
-                    reason: "credential write failed and transaction marker cleanup failed".into(),
-                };
-            }
             self.cancel_lease_best_effort(lease);
             return save_err;
         }
 
-        // Indeterminate or mutated storage: retain durable WAL marker on disk, attempt rollback
-        // wipe, invalidate live credentials & tickets, and latch recovery fail-closed.
+        // Indeterminate or mutated storage: positive commit evidence for the new bundle was NEVER
+        // published (and any stricter PendingWipe remains intact). Attempt rollback wipe, drop live
+        // credentials & tickets, and latch recovery.
         let rollback_res = Self::catch_io(|| {
             TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         });
-        self.latch_recovery_best_effort(lease);
+        self.latch_recovery_best_effort(lease, prior_wipe_revoked.unwrap_or(false));
         match rollback_res {
             Ok(()) => save_err,
             Err(FfiCloudAuthError::SecretStoreLocked { .. }) => {
@@ -144,20 +184,24 @@ impl CloudAuthManagerHandle {
                 .map_err(FfiCloudAuthError::from)
         })?;
 
-        // Always attempt credential deletion even if marker creation fails, while surfacing any
-        // error and retaining the failure latch so credentials never remain restorable.
-        let marker_write_res = write_state_marker(
+        let marker_write_res = publish_state_record(
             &self.marker_path,
             &self.vault_namespace,
-            StateMarkerKind::Wipe { revoked },
+            &StateRecord::PendingWipe { revoked },
         );
+        if marker_write_res.is_err() {
+            // Zero-allocation fallback (e.g. RLIMIT_FSIZE=0/ENOSPC): destroy positive commit
+            // evidence so persisted credentials cannot be restored even if delete_secret is locked.
+            let _ = revoke_commit_record_without_alloc(&self.marker_path, &self.vault_namespace);
+        }
+
         let wipe_res = Self::catch_io(|| {
             TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
                 .map_err(FfiCloudAuthError::from)
         });
 
         let final_res = match (marker_write_res, wipe_res) {
-            (Ok(()), Ok(())) => clear_state_marker(&self.marker_path, &self.vault_namespace),
+            (Ok(()), Ok(())) => clear_state_record(&self.marker_path, &self.vault_namespace),
             (Err(marker_err), Ok(())) => Err(marker_err),
             (_, Err(wipe_err)) => Err(wipe_err),
         };
@@ -176,9 +220,12 @@ impl CloudAuthManagerHandle {
         });
     }
 
-    fn latch_recovery_best_effort(&self, lease: VaultOpLease) {
+    fn latch_recovery_best_effort(&self, lease: VaultOpLease, preserve_revoked: bool) {
         let _ = self.with_session(|s| {
             s.fail_sign_in_and_latch_recovery(lease);
+            if preserve_revoked {
+                let _ = s.latch_pending_wipe(true);
+            }
             Ok(())
         });
     }

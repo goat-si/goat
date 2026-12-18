@@ -1,7 +1,7 @@
 //! Cross-handle, authoritative-store, forwarding-proxy, policy-binding, namespace/marker-isolation,
 //! and hardened marker-file / directory-trust regression tests (`M1-B` Rounds 2–5).
 
-use crate::cloud_auth_ffi::marker::{marker_path_for, read_state_marker};
+use crate::cloud_auth_ffi::marker::{marker_path_for, read_state_record};
 use crate::cloud_auth_ffi::tests::{MockDpopBridge, MockSecretBridge, SENTINEL_ACCESS, test_env};
 use crate::cloud_auth_ffi::{
     CloudAuthManagerHandle, FfiCloudAuthError, FfiCloudSessionState, FfiCloudTokensInput,
@@ -346,7 +346,7 @@ fn distinct_namespaces_and_case_variants_isolate_keys_and_markers_in_shared_stat
 
     let alpha_marker = marker_path_for(shared_dir.path(), "test.iso.Alpha");
     assert!(
-        read_state_marker(&alpha_marker, "test.iso.Alpha")
+        read_state_record(&alpha_marker, "test.iso.Alpha")
             .unwrap()
             .is_some(),
         "Alpha's pending-wipe marker must survive sign-ins on Beta and case-variant alpha"
@@ -426,7 +426,7 @@ fn unwritable_state_dir_still_wipes_store_and_enforces_dir_trust_and_nofollow() 
     }
     let oversized_path = marker_path_for(&bad_dir, "test.oversized");
     std::fs::write(&oversized_path, vec![b'a'; 5000]).unwrap();
-    assert!(read_state_marker(&oversized_path, "test.oversized").is_err());
+    assert!(read_state_record(&oversized_path, "test.oversized").is_err());
 
     #[cfg(unix)]
     {
@@ -437,7 +437,7 @@ fn unwritable_state_dir_still_wipes_store_and_enforces_dir_trust_and_nofollow() 
         std::fs::write(&target, b"{}").unwrap();
         let sym_path = marker_path_for(&bad_dir, "test.symlink");
         std::os::unix::fs::symlink(&target, &sym_path).unwrap();
-        assert!(read_state_marker(&sym_path, "test.symlink").is_err());
+        assert!(read_state_record(&sym_path, "test.symlink").is_err());
 
         // Prove platform O_NOFOLLOW | O_NONBLOCK rejects opening symlink directly at kernel level.
         let flags = platform_nofollow_nonblock_flags();
