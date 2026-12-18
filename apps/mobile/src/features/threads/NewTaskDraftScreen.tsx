@@ -85,6 +85,7 @@ import {
   isModelSelectionUnavailable,
   resolveSelectableModelSelection,
 } from "../../lib/modelOptions";
+import { extractThreadOutboxConflictCode } from "../../state/thread-outbox-model";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   useRemoteConnections,
@@ -132,7 +133,7 @@ export function NewTaskDraftScreen(props: {
   readonly draftId?: string;
   readonly incomingShareId?: string;
 }) {
-  const [creationMetadata] = useState(makeTurnCommandMetadata);
+  const [creationMetadata, setCreationMetadata] = useState(makeTurnCommandMetadata);
   const loadedProjects = useNewTaskProjects();
   const initialLocation =
     props.initialProjectRef?.environmentId && props.initialProjectRef.projectId
@@ -934,17 +935,13 @@ export function NewTaskDraftScreen(props: {
     return message.messageId;
   }
 
-  async function startOnFleetMachine(
-    draftKey: string,
-  ): Promise<import("@goat2/contracts").MessageId | null> {
+  async function startOnFleetMachine(draftKey: string): Promise<import("@goat2/contracts").MessageId | null> {
     if (!fleetTarget) return null;
     const draft = getComposerDraftSnapshot(draftKey);
     const alertFailure = (machine: string, error: unknown) =>
       Dialog.alert(
         gt("Could not start the thread on {machine}", { machine }),
-        error instanceof Error && error.message.trim().length > 0
-          ? error.message
-          : gt("{machine} did not answer. Try again.", { machine }),
+        error instanceof Error && error.message.trim().length > 0 ? error.message : gt("{machine} did not answer. Try again.", { machine }),
       );
     flow.setSubmitting(true);
     let uploadedAttachments: Awaited<ReturnType<typeof prepareFleetStartAttachments>> = [];
@@ -954,8 +951,7 @@ export function NewTaskDraftScreen(props: {
           environmentId: fleetTarget.transportEnvironmentId,
           draftKey,
           attachments: draft.attachments,
-          supportsImageUploads:
-            selectedEnvironmentServerConfig?.environment.capabilities.attachmentUploads !== false,
+          supportsImageUploads: selectedEnvironmentServerConfig?.environment.capabilities.attachmentUploads !== false,
         }),
       );
       if (AsyncResult.isFailure(uploaded)) {
@@ -965,7 +961,7 @@ export function NewTaskDraftScreen(props: {
       }
       uploadedAttachments = uploaded.value;
     }
-    const start = flow.buildFleetThreadStart(creationMetadata, uploadedAttachments);
+    const start = flow.buildFleetThreadStart(creationMetadata, uploadedAttachments, draft);
     if (start === null) {
       flow.setSubmitting(false);
       return null;
@@ -973,7 +969,12 @@ export function NewTaskDraftScreen(props: {
     const result = await startFleetThread({ environmentId: start.transportEnvironmentId, input: start.input });
     flow.setSubmitting(false);
     if (!AsyncResult.isSuccess(result)) {
-      if (!isAtomCommandInterrupted(result)) alertFailure(start.machineLabel, squashAtomCommandFailure(result));
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        // Rotate commandId on definite refusal so editing the draft (e.g. removing an oversized file) retries cleanly without idempotency_conflict.
+        if (extractThreadOutboxConflictCode(error) !== "unknown_outcome") setCreationMetadata(makeTurnCommandMetadata());
+        alertFailure(start.machineLabel, error);
+      }
       return null;
     }
     rememberExecutionMachine(props.primaryHost ?? start.transportEnvironmentId, fleetTarget.environmentId);
@@ -981,8 +982,9 @@ export function NewTaskDraftScreen(props: {
     promptInputRef.current?.blur();
     navigation.dispatch(CommonActions.setParams(submittedThreadParams(String(start.transportEnvironmentId), String(created))));
     abortComposerDraftOperations(draftKey);
+    const draftSnapshot = getComposerDraftSnapshot(draftKey);
     clearComposerDraftContent(draftKey, { clearModelSelection: true, clearWorkspaceSelection: true });
-    if (draft.attachments.length > 0) scheduleUnusedComposerAttachmentCleanup(draft.attachments);
+    if (draftSnapshot.attachments.length > 0) scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
     return start.input.message.messageId;
   }
 

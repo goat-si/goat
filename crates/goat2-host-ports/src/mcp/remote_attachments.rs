@@ -47,7 +47,8 @@ mod ui_start;
 pub use send::{forward, forward_agent_files, forward_start};
 pub use ui_start::{
     forward_ui_start_attachments, map_ui_start_remote_error, prepare_ui_start_command,
-    ui_start_owned, ui_start_peer_prefix, verify_ui_start_peer_attachments,
+    ui_start_attachments_denied, ui_start_owned, ui_start_peer_prefix,
+    verify_ui_start_peer_attachments,
 };
 
 /// Send on the exact peer stream already selected and fenced by the caller.
@@ -495,10 +496,11 @@ async fn offer_into(
         let record = record.clone();
         let prefix = prefix.clone();
         let sha256 = sha256.clone();
+        let peer_id = peer.node_id.clone();
         tokio::task::spawn_blocking(move || {
             let open_after = uploads.now_ms().saturating_add(URL_MARGIN_MS);
             (
-                uploads.keyed_uploads(&record, &prefix, &sha256, open_after),
+                uploads.keyed_uploads(&record, Some(&peer_id), &prefix, &sha256, open_after),
                 open_after,
             )
         })
@@ -537,8 +539,9 @@ async fn offer_into(
             let target = target.clone();
             let record = record.clone();
             let request = request.clone();
+            let peer_id = peer.node_id.clone();
             tokio::task::spawn_blocking(move || {
-                let url = uploads.create(target.as_ref(), &key, request)?;
+                let url = uploads.create_for_peer(target.as_ref(), &peer_id, &key, request)?;
                 let stored = uploads.stored_upload(&record, &url.attachment_id);
                 Ok::<_, CreateError>((url, stored))
             })

@@ -192,7 +192,7 @@ export function buildNewTaskFleetThreadStart(input: {
   const { target, project, draft, metadata, serverConfig } = input;
   if (target === null || project === null || draft === null) return null;
   const uploadedAttachments = input.uploadedAttachments ?? [];
-  if (draft.attachments.length > 0 && uploadedAttachments.length === 0) return null;
+  if (uploadedAttachments.length !== draft.attachments.length) return null;
   const text = draft.text.trim();
   const modelSelection =
     resolveSelectableModelSelection(serverConfig, draft.modelSelection ?? null, project.id) ??

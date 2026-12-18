@@ -20,7 +20,8 @@ pub fn ui_start_peer_prefix(peer_node_id: &str) -> String {
     )
 }
 
-/// Whether every attachment named in `UiStartRequest.attachments` is a draft upload staged by `peer_node_id`.
+/// Whether every attachment named in `UiStartRequest.attachments` is a draft upload staged by
+/// Pen-authenticated `peer_node_id` (checked via non-client-controlled `peer_owner` + key prefix).
 pub fn ui_start_owned(
     uploads: &AttachmentUploads,
     peer_node_id: &str,
@@ -29,10 +30,21 @@ pub fn ui_start_owned(
     let record = crate::assets::uploads::draft_thread_id();
     let prefix = ui_start_peer_prefix(peer_node_id);
     attachments.iter().all(|a| {
-        uploads
-            .upload_key(&record, &a.id)
-            .is_some_and(|key| key.starts_with(&prefix))
+        uploads.upload_peer_owner(&record, &a.id).as_deref() == Some(peer_node_id)
+            && uploads
+                .upload_key(&record, &a.id)
+                .is_some_and(|key| key.starts_with(&prefix))
     })
+}
+
+/// Fail-closed refusal when `UiStartRequest.attachments` are not owned by the authenticated peer.
+pub fn ui_start_attachments_denied() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "not_allowed",
+        "attachments were not uploaded by this peer",
+        false,
+    )
 }
 
 /// Off-thread verification that every attachment in `UiStartRequest.attachments` belongs to `peer_node_id`.
@@ -119,6 +131,8 @@ pub async fn forward_ui_start_attachments<H: AttachmentSender>(
             true,
         ));
     }
+    // `UiStartThread` has not been sent yet, so any pre-start attachment transfer refusal is
+    // passing (never cached in the relaying host's dedupe table) and retries after fixing the draft.
     let forwarded = forward_start(
         host,
         client,
@@ -127,10 +141,7 @@ pub async fn forward_ui_start_attachments<H: AttachmentSender>(
         attachments,
     )
     .await
-    .map_err(|err| {
-        let passing = err.retryable;
-        (err, passing)
-    })?;
+    .map_err(|err| (err, true))?;
     request.attachments = Some(forwarded);
     Ok(())
 }

@@ -17,6 +17,7 @@ import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import type { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import type {
+  ComposerDraft,
   ComposerDraftInsertion,
   ComposerDraftWorkspaceSelection,
 } from "../../state/use-composer-drafts";
@@ -109,6 +110,7 @@ export type NewTaskFlowContextValue = {
   readonly buildFleetThreadStart: (
     metadata: TurnCommandMetadata,
     uploadedAttachments?: ReadonlyArray<UploadedMobileAttachment | ChatAttachment>,
+    draftSnapshot?: ComposerDraft,
   ) => NewTaskFleetThreadStart | null;
   readonly switchingToEnvironmentId: EnvironmentId | null;
   readonly setSelectedModelKey: (

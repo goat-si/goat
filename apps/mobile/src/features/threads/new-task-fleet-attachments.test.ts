@@ -140,8 +140,8 @@ describe("mobile fleet remote start with attachments", () => {
     expect(start?.input.message.attachments).toEqual([uploadedImage]);
   });
 
-  it("refuses to build a fleet start that would silently drop un-uploaded draft attachments", () => {
-    const start = buildNewTaskFleetThreadStart({
+  it("refuses to build a fleet start that would silently drop all or some un-uploaded draft attachments", () => {
+    const noneUploaded = buildNewTaskFleetThreadStart({
       target,
       project,
       draft: makeDraft("Has attachment", [imageDraft]),
@@ -153,6 +153,20 @@ describe("mobile fleet remote start with attachments", () => {
       defaultRuntimeMode: "full-access",
       startFromOrigin: false,
     });
-    expect(start).toBeNull();
+    expect(noneUploaded).toBeNull();
+
+    const partialUploaded = buildNewTaskFleetThreadStart({
+      target,
+      project,
+      draft: makeDraft("Has two attachments", [imageDraft, fileDraft]),
+      uploadedAttachments: [uploadedImage],
+      resolveWorkspace: () => ({ mode: "local", branch: null, worktreePath: null }),
+      metadata,
+      serverConfig,
+      fallbackModel: modelSelection,
+      defaultRuntimeMode: "full-access",
+      startFromOrigin: false,
+    });
+    expect(partialUploaded).toBeNull();
   });
 });

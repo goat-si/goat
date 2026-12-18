@@ -141,28 +141,27 @@ pub(super) async fn handle_ui_start(
             Ok(prepared) => prepared,
             Err(refused) => return refused,
         };
+    let mut attachments_verified = true;
     if let Some(attachments) = attachments {
-        let has_receipt = svc
+        // Only skip ownership verification for a settled, fingerprint-matching receipt (never removed).
+        let settled_replay = svc
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .persisted
             .ui_launch_receipts
-            .contains_key(&key);
-        if !has_receipt
-            && !crate::mcp::remote_attachments::verify_ui_start_peer_attachments(
-                host.inner.files.uploads().clone(),
-                peer.node_id.clone(),
-                attachments,
-            )
-            .await
+            .get(&key)
+            .is_some_and(|r| r.fingerprint == fingerprint && r.reply.is_some());
+        if settled_replay {
+            attachments_verified = false;
+        } else if !crate::mcp::remote_attachments::verify_ui_start_peer_attachments(
+            host.inner.files.uploads().clone(),
+            peer.node_id.clone(),
+            attachments,
+        )
+        .await
         {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "not_allowed",
-                "attachments were not uploaded by this peer",
-                false,
-            );
+            return crate::mcp::remote_attachments::ui_start_attachments_denied();
         }
     }
     Box::pin(run_ui_start(
@@ -172,14 +171,12 @@ pub(super) async fn handle_ui_start(
         fingerprint,
         &client_request_id,
         command,
+        attachments_verified,
     ))
     .await
 }
 
-/// The owner's durable start for a person on another machine (`key` is peer-scoped): the first
-/// arrival reserves a persisted receipt and runs `command`; a repeat with the same key and
-/// arguments waits for or replays that outcome (across restarts too), different arguments
-/// conflict, and a reservation without an outcome after a restart answers unknown_outcome.
+/// The owner's durable start for a person on another machine (`key` is peer-scoped).
 pub(super) async fn run_ui_start(
     host: &Host,
     placer: &str,
@@ -187,6 +184,7 @@ pub(super) async fn run_ui_start(
     fingerprint: String,
     correlation_id: &str,
     command: goat2_contracts::ClientFrame,
+    attachments_verified: bool,
 ) -> SurfaceResult {
     if host
         .inner
@@ -253,6 +251,9 @@ pub(super) async fn run_ui_start(
                 );
             }
         } else {
+            if !attachments_verified {
+                return crate::mcp::remote_attachments::ui_start_attachments_denied();
+            }
             if admission.is_some() {
                 return SurfaceResult::err(
                     ErrorCode::Unavailable,
@@ -417,6 +418,7 @@ pub(super) async fn ui_side_chat_start(
         fingerprint,
         &client_request_id,
         command,
+        true,
     ))
     .await
     {

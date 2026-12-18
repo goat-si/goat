@@ -796,11 +796,11 @@ export function NewTaskFlowProvider(
     };
   };
 
-  const buildFleetThreadStart: NewTaskFlowContextValue["buildFleetThreadStart"] = (metadata, uploadedAttachments) =>
+  const buildFleetThreadStart: NewTaskFlowContextValue["buildFleetThreadStart"] = (metadata, uploadedAttachments, draftSnapshot) =>
     buildNewTaskFleetThreadStart({
       target: fleetTarget,
       project: selectedProject,
-      draft: selectedProjectDraftKey ? getComposerDraftSnapshot(selectedProjectDraftKey) : null,
+      draft: draftSnapshot ?? (selectedProjectDraftKey ? getComposerDraftSnapshot(selectedProjectDraftKey) : null),
       uploadedAttachments,
       resolveWorkspace: resolveWorkspaceSelection,
       metadata,

@@ -65,8 +65,17 @@ vi.mock("../../components/ui/ScreenScrollView", () => ({}));
 vi.mock("../../native/NativeScrollViewMarker", () => ({}));
 vi.mock("../../native/native-glass", () => ({}));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "id" }));
+let nextCommandSeq = 0;
 vi.mock("../../lib/commandMetadata", () => ({
-  makeTurnCommandMetadata: () => ({ threadId: "draft", commandId: "cmd-1", messageId: "msg-1", createdAt: "2026-12-18T00:00:00Z" }),
+  makeTurnCommandMetadata: () => {
+    nextCommandSeq += 1;
+    return {
+      threadId: `draft-${nextCommandSeq}`,
+      commandId: `cmd-${nextCommandSeq}`,
+      messageId: `msg-${nextCommandSeq}`,
+      createdAt: "2026-12-18T00:00:00Z",
+    };
+  },
 }));
 vi.mock("../../lib/useThreadContextHosts", () => ({ useThreadContextHosts: () => [] }));
 vi.mock("../../lib/modelOptions", () => ({
@@ -141,6 +150,7 @@ vi.mock("./new-task-flow-provider", () => ({
 }));
 
 beforeEach(() => {
+  nextCommandSeq = 0;
   vi.clearAllMocks();
 });
 
@@ -169,7 +179,7 @@ it("uploads draft attachments to the paired transport host and starts the fleet 
         attachments: mocks.draft.attachments,
       }),
     );
-    expect(mocks.buildFleetThreadStart).toHaveBeenCalledWith(expect.anything(), uploaded);
+    expect(mocks.buildFleetThreadStart).toHaveBeenCalledWith(expect.anything(), uploaded, mocks.draft);
     expect(mocks.start).toHaveBeenCalledWith({
       environmentId: "studio",
       input: { message: { messageId: "msg-1", attachments: uploaded } },
@@ -181,7 +191,7 @@ it("uploads draft attachments to the paired transport host and starts the fleet 
   }
 });
 
-it("keeps the draft and shows an alert when uploading or starting on the fleet machine fails", async () => {
+it("keeps the draft, rotates commandId on definite refusal, and preserves commandId on unknown_outcome", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   mocks.prepareFleetStartAttachments.mockRejectedValueOnce(new Error("Upload timed out"));
   const container = document.createElement("div");
@@ -193,21 +203,38 @@ it("keeps the draft and shows an alert when uploading or starting on the fleet m
     expect(mocks.start).not.toHaveBeenCalled();
     expect(mocks.clearDraft).not.toHaveBeenCalled();
 
+    // Definite refusal rotates commandId so editing and retrying does not idempotency_conflict.
     mocks.alert.mockClear();
-    mocks.prepareFleetStartAttachments.mockResolvedValueOnce([{ type: "image", id: "att_1" }]);
-    mocks.buildFleetThreadStart.mockReturnValueOnce({
+    mocks.prepareFleetStartAttachments.mockResolvedValue([{ type: "image", id: "att_1" }]);
+    mocks.buildFleetThreadStart.mockImplementation((meta) => ({
       transportEnvironmentId: "studio",
       machineLabel: "Cloud",
       threadId: "goat2-remote:cloud:draft",
-      input: { message: { messageId: "msg-1" } },
-    });
-    mocks.start.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Update Cloud to start a thread with attachments."))));
+      input: { message: { messageId: meta.messageId }, commandId: meta.commandId },
+    }));
+    mocks.start.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Update Cloud to start a thread with attachments."))),
+    );
     await act(async () => container.querySelector("button")!.click());
+    const firstCommandId = mocks.buildFleetThreadStart.mock.calls[0]?.[0]?.commandId;
     expect(mocks.alert).toHaveBeenCalledWith(
       "Could not start the thread on Cloud",
       "Update Cloud to start a thread with attachments.",
     );
     expect(mocks.clearDraft).not.toHaveBeenCalled();
+
+    // Next attempt after definite refusal gets a rotated commandId; unknown_outcome keeps it.
+    mocks.start.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail({ _tag: "Goat2ResultUnknownError", message: "Lost reply" })),
+    );
+    await act(async () => container.querySelector("button")!.click());
+    const rotatedCommandId = mocks.buildFleetThreadStart.mock.calls[1]?.[0]?.commandId;
+    expect(rotatedCommandId).not.toBe(firstCommandId);
+
+    mocks.start.mockResolvedValueOnce(AsyncResult.success({ threadId: "goat2-remote:cloud:t-2" }));
+    await act(async () => container.querySelector("button")!.click());
+    const retryAfterUnknownId = mocks.buildFleetThreadStart.mock.calls[2]?.[0]?.commandId;
+    expect(retryAfterUnknownId).toBe(rotatedCommandId);
   } finally {
     await act(() => root.unmount());
   }

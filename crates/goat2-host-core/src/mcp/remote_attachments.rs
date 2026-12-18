@@ -8,7 +8,7 @@ use goat2_host_ports::mcp::remote_attachments as transfer;
 pub use transfer::Grant;
 pub(crate) use transfer::{
     forward, forward_agent_files, forward_ui_start_attachments, map_ui_start_remote_error,
-    prepare_ui_start_command, verify_ui_start_peer_attachments,
+    prepare_ui_start_command, ui_start_attachments_denied, verify_ui_start_peer_attachments,
 };
 
 use super::remote_dispatch::{
