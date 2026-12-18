@@ -107,7 +107,7 @@ Other event types reach an injectable app event sink, which B-05 can wire from a
 | 4 | `1d4cfa7d1b` | FAIL (2 P0, 2 P1) | `7919de0271` |
 | 5 | `7919de0271` | FAIL (0 P0, 1 P1) | `5d956b8092` |
 | 6 | `5d956b8092` | FAIL (0 P0, 1 P1, 3 P2) | `2038b296e5` |
-| 7 | `ROUND7_HEAD` | ROUND7_VERDICT | |
+| 7 | `93e683094c` | PASS (0 P0, 0 P1, 0 P2) | |
 
 Decisions taken in response (each has a regression test in
 `crates/goat2-host-channels/src/sidecar_bridge/tests.rs`):
@@ -181,7 +181,42 @@ Decisions taken in response (each has a regression test in
 
 ## Verification Proofs
 
-Filled in at Check, below.
+All runs are fresh at `93e683094c` (the round-7 reviewed head; later commits touch this devlog
+only), sequential on a 4-core, 15 GB VM with `CARGO_INCREMENTAL=0`.
+
+| Check | Result |
+|---|---|
+| `cargo test -p goat2-host-channels` | 372 passed, 0 failed (sidecar filter 61/61; 9 repeated runs green) |
+| `cargo test -p goat2-contracts` | 914 passed, 0 failed |
+| `cargo test -p goat2-host-ws` | 540 passed, 0 failed, 1 ignored |
+| `cargo test -p goat2-host-ports` | 396 passed, 0 failed |
+| `cargo test -p goat2-host-peer --lib remote_settings` | 15 passed |
+| `cargo test -p goat2-host-core --lib` (sidecar, sender note, Telegram, bot channel sink, human priority, bot write filters) | 29 passed |
+| `cargo check --workspace --all-targets` | ok |
+| `cargo clippy` on the five changed crates, `--all-targets -D warnings` | ok (`-j 1`; a `-j 3` run was killed by the memory cgroup) |
+| `python3 scripts/check-layers.py --manifests` | ok, 74 crates, 0 violations |
+| `@goat2/client` typecheck + tests | 2605 passed |
+| `client-runtime` typecheck + `unifiedBotChannelMethods.test.ts` | 6 passed (vitest under the pinned Node 26.12.1; the VM's default Node 22 is refused by the runtime guard) |
+| `@goat/mobile` typecheck | ok, no `apps/mobile` edits |
+| `apps/web` typecheck | ok |
+| `apps/web` unit tests, `src/settings` + `src/host/fake-host` | 838 passed |
+| `apps/web` full unit suite (`--maxWorkers=2`) | 8825 passed, 7 failed in 4 files (see below) |
+| `node scripts/check-web-i18n.ts` | 9 languages, 0 missing keys, 0 problems |
+| `node scripts/check-ratchets.ts` | ok; no ceiling raised (6 ratchets lowerable, not lowered here) |
+
+Full web suite failures, none in files this branch touches. `developerSettings.test.tsx` (4),
+`ProofTimelineCard.test.tsx` (1) and `liveVoiceV2.test.ts` (1) fail the same way on the exact
+base `7bb5251463`. `recessedPrecisionGate.test.ts` (1) hits its 5 s timeout while scanning every
+web file on this VM; with `--testTimeout=120000` it passes 5/5, and the matching ratchet
+`recessed-precision-web-invariants` is 0/0.
+
+Red to green: each C-gate fix has a regression test that fails with the fix removed. Round 5:
+the unreadable-store and failed-restore tests fail under the old rollback. Round 6: both
+credential-revision tests fail without the revision comparison, and the three new web tests
+fail without the UI changes.
+
+Screenshots (Playwright, fake host `?fake=settings-channels`): Settings › Channels in light and
+dark, the sidecar section in light and dark, and the add form.
 
 ## Open Gaps
 
