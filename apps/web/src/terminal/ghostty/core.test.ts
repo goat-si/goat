@@ -520,3 +520,185 @@ describe("GhosttyTerminalCore scrollback", () => {
     }
   });
 });
+
+describe("GhosttyTerminalCore scratch reuse & fast paths", () => {
+  it("reuses WASM scratch storage across steady-state writes, input, scroll, point mapping, and selection queries", async () => {
+    const core = await GhosttyTerminalCore.create(
+      40,
+      10,
+      8,
+      16,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    try {
+      const runtime = await loadGhosttyRuntime();
+      core.write("hello world\r\n".repeat(15));
+      core.write("\x1b[?1000;1004;1006;2004h");
+      core.snapshot();
+
+      const allocSpy = vi.spyOn(runtime, "alloc");
+      const freeSpy = vi.spyOn(runtime, "free");
+      const callSpy = vi.spyOn(runtime, "call");
+
+      core.write("short output\r\n");
+      core.write(new TextEncoder().encode("short bytes"));
+      const keyEvent = {
+        code: "KeyA",
+        key: "a",
+        repeat: false,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        isComposing: false,
+        getModifierState: () => false,
+      } as unknown as KeyboardEvent;
+      expect(core.encodeKey(keyEvent)).toBe("a");
+      expect(core.encodeKey(keyEvent, "release")).toBe("");
+      expect(core.encodeFocus(true)).toBe("\x1b[I");
+      expect(core.encodeFocus(false)).toBe("\x1b[O");
+      expect(core.encodePaste("hello paste")).toBe("\x1b[200~hello paste\x1b[201~");
+      expect(
+        core.encodeMouse({
+          action: "press",
+          button: 1,
+          mods: 0,
+          x: 12,
+          y: 20,
+          screenWidth: 320,
+          screenHeight: 160,
+          cellWidth: 8,
+          cellHeight: 16,
+          paddingLeft: 4,
+          paddingRight: 4,
+          paddingTop: 4,
+          paddingBottom: 4,
+          anyButtonPressed: true,
+        }),
+      ).toContain("\x1b[<");
+      core.scroll(-2);
+      core.scrollToBottom();
+      const screenPt = core.viewportPointToScreen(0, 0);
+      expect(screenPt).not.toBeNull();
+      expect(core.screenPointToViewport(screenPt!.x, screenPt!.y)).toEqual({ x: 0, y: 0 });
+      core.setSelection({ x: 0, y: 0 }, { x: 4, y: 0 });
+      expect(core.selectionRange()).not.toBeNull();
+      expect(core.hasSelection()).toBe(true);
+      core.clearSelection();
+      expect(core.hasSelection()).toBe(false);
+
+      const wasmAllocCalls = callSpy.mock.calls.filter(
+        ([name]) => name === "ghostty_wasm_alloc_u8_array" || name === "ghostty_wasm_alloc_usize",
+      );
+      expect(allocSpy).not.toHaveBeenCalled();
+      expect(freeSpy).not.toHaveBeenCalled();
+      expect(wasmAllocCalls).toEqual([]);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it("checks selection presence without decoding text and distinguishes empty-cell selections", async () => {
+    const core = await GhosttyTerminalCore.create(
+      40,
+      10,
+      8,
+      16,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    try {
+      core.write("hello");
+      expect(core.hasSelection()).toBe(false);
+
+      // Selecting empty trailing cells has a range but zero formatted text.
+      core.setSelection({ x: 10, y: 0 }, { x: 15, y: 0 });
+      expect(core.hasSelection()).toBe(false);
+
+      core.setSelection({ x: 0, y: 0 }, { x: 4, y: 0 });
+      const textSpy = vi.spyOn(core, "selectionText");
+      expect(core.hasSelection()).toBe(true);
+      expect(textSpy).not.toHaveBeenCalled();
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it("skips key-encoder WASM calls on release when Kitty report-event-types is disabled", async () => {
+    const core = await GhosttyTerminalCore.create(
+      40,
+      10,
+      8,
+      16,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    try {
+      const runtime = await loadGhosttyRuntime();
+      const keyEvent = {
+        code: "KeyA",
+        key: "a",
+        repeat: false,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        isComposing: false,
+        getModifierState: () => false,
+      } as unknown as KeyboardEvent;
+
+      const callSpy = vi.spyOn(runtime, "call");
+      expect(core.encodeKey(keyEvent, "release")).toBe("");
+      expect(callSpy.mock.calls.some(([name]) => name === "ghostty_key_encoder_encode")).toBe(false);
+
+      // Enable Kitty report-event-types (flag bit 2) and verify release encoding still works.
+      core.write("\x1b[>11u");
+      callSpy.mockClear();
+      expect(core.encodeKey(keyEvent, "release")).toBe("\x1b[97;1:3u");
+      expect(callSpy.mock.calls.some(([name]) => name === "ghostty_key_encoder_encode")).toBe(true);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it("avoids allocating a throwaway empty grid before full-refresh snapshot reads", async () => {
+    const core = await GhosttyTerminalCore.create(
+      20,
+      5,
+      8,
+      16,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    try {
+      const emptyCellSpy = vi.spyOn(
+        core as unknown as { emptyCell: () => unknown },
+        "emptyCell",
+      );
+      core.resetAndWrite("line 1\r\nline 2");
+      const snap = core.snapshot();
+      expect(snap.rowData[0]?.text).toBe("line 1");
+      expect(snap.rowData[1]?.text).toBe("line 2");
+      expect(emptyCellSpy).not.toHaveBeenCalled();
+    } finally {
+      core.dispose();
+    }
+  });
+});

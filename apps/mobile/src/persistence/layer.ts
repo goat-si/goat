@@ -7,12 +7,20 @@ import * as MobilePreferences from "./mobile-preferences";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import * as MobileStorage from "./mobile-storage";
 
-const layerBase = Layer.merge(MobileDatabase.layer, MobileSecureStorage.layer);
-const layerDependent = Layer.mergeAll(
-  MobilePreferences.layer,
-  MobileStorage.layer,
+/** Keychain-backed storage only (no SQLite open/migration). */
+export const secureLayer = Layer.provideMerge(MobileStorage.layer, MobileSecureStorage.layer);
+
+/** Boot-critical persistence: database + preferences, sharing secureLayer when provided. */
+export const bootLayer = MobilePreferences.layer.pipe(
+  Layer.provideMerge(MobileDatabase.layer),
+);
+
+/** Heavy SQLite cache stores (environment shells & pull requests) provided on top of MobileDatabase. */
+export const cacheLayer = Layer.mergeAll(
   EnvironmentCacheStore.layer,
   PullRequestCacheStore.layer,
-).pipe(Layer.provide(layerBase));
+);
 
-export const layer = Layer.merge(layerBase, layerDependent);
+const layerBootFull = bootLayer.pipe(Layer.provideMerge(secureLayer));
+
+export const layer = cacheLayer.pipe(Layer.provideMerge(layerBootFull));

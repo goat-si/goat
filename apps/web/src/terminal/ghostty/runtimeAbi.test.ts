@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { GhosttyRuntime } from "./runtime";
 
 import wasmDataUrl from "./vendor/ghostty-vt.wasm?inline";
 import writePtyWasmDataUrl from "./vendor/ghostty-write-pty.wasm?inline";
@@ -88,5 +89,29 @@ describe("vendored libghostty-vt WebAssembly", () => {
     call("ghostty_terminal_free", terminal);
     call("ghostty_wasm_free_opaque", terminalSlot);
     call("ghostty_wasm_free_u8_array", options, 8);
+  });
+
+  it("uses WebAssembly.instantiateStreaming for application/wasm responses and exposes allocUninitialized", async () => {
+    const mainWasm = decodeWasmDataUrl(wasmDataUrl);
+    const ptyWasm = decodeWasmDataUrl(writePtyWasmDataUrl);
+    const streamingSpy = vi.spyOn(WebAssembly, "instantiateStreaming");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      const bytes = url.includes("write-pty") ? ptyWasm : mainWasm;
+      return new Response(bytes as BufferSource, {
+        status: 200,
+        headers: { "content-type": "application/wasm" },
+      });
+    });
+    try {
+      const runtime = await GhosttyRuntime.load();
+      expect(streamingSpy).toHaveBeenCalledTimes(2);
+      const pointer = runtime.allocUninitialized(32);
+      expect(pointer).toBeGreaterThan(0);
+      runtime.free(pointer, 32);
+    } finally {
+      fetchSpy.mockRestore();
+      streamingSpy.mockRestore();
+    }
   });
 });

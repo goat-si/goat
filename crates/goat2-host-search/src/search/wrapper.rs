@@ -489,6 +489,14 @@ impl ThreadStore for SearchingStore {
         self.inner.card_count()
     }
 
+    fn card_status_counts(&self) -> crate::store::CardStatusCounts {
+        self.inner.card_status_counts()
+    }
+
+    fn stop_background_work(&self) -> bool {
+        self.inner.stop_background_work()
+    }
+
     fn cards_after(&self, after: Option<&goat2_contracts::CardCursor>) -> CardsAfter {
         self.inner.cards_after(after)
     }

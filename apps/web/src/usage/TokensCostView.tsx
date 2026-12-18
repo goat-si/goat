@@ -54,7 +54,7 @@ export interface TokensCostViewProps {
   readonly chartKind?: UsageChartKind;
   readonly longRangeView?: UsageLongRangeView;
   readonly onChartViewChange?: (view: UsageChartView) => void;
-  /** Shown under the totals hero: the machines a fleet ledger covers. */
+  /** Shown last, after the chart, totals, models and sessions: the machines a fleet ledger covers. */
   readonly machineBreakdown?: ReactNode;
   readonly ledgerGeneratedAt?: string | null;
   readonly timestampFormat?: TimestampFormat;
@@ -503,8 +503,6 @@ export function TokensCostView({
             </div>
           </section>
 
-          {machineBreakdown}
-
           {showHeatmap || hasSeries ? (
             <section
               aria-label={t("usage.tokens.dailyChart")}
@@ -706,6 +704,9 @@ export function TokensCostView({
               </ul>
             </section>
           ) : null}
+
+          {/* A fleet can list dozens of machines, so they go last and never push the chart below the fold. */}
+          {machineBreakdown}
         </>
       )}
 

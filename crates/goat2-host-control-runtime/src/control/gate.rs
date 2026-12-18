@@ -10,18 +10,21 @@
 //!   (person runs only) / Decline and return `SurfaceResult::NeedsHuman` without burning
 //!   `clientRequestId`.
 //! - `bot.create`, `bot.update`: dedicated single-call scope `bot.write`
-//!   (`bot.write:create:<digest>` and `bot.write:update:<botId>:<digest>`). ALWAYS requires
-//!   explicit person approval regardless of runtime mode (including `RuntimeMode::FullAccess`),
-//!   offers `Accept` / `Decline` only (never `AcceptForSession`, and never silently covered by a
-//!   prior `settings.write` "Always allow"), and names `botId` in the `bot.update` approval
-//!   prompt.
+//!   (`bot.write:create:<digest>` and `bot.write:update:<botId>:<digest>`). Inside
+//!   `RuntimeMode::FullAccess`, executes directly for a run the person stands behind
+//!   (`lifted_for_person_full_access`; respecting any prior same-run `Decline`); other runs and
+//!   modes require explicit single-call person approval, offer `Accept` /
+//!   `Decline` only (never `AcceptForSession`, and never silently covered by a prior
+//!   `settings.write` "Always allow"), and name `botId` in the `bot.update` approval prompt.
 //! - `machine.forget`: isolated scope `machine.forget` (`Accept` / `Decline` only; never silently
 //!   covered by a prior `settings.write` "Always allow"). Inside `RuntimeMode::FullAccess`,
 //!   executes directly.
-//! - `machine.trust`: ALWAYS requires explicit person approval regardless of runtime mode
-//!   (including `RuntimeMode::FullAccess`), offers `Accept` / `Decline` only (never
-//!   `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding, and
-//!   names both identifiers in the approval prompt.
+//! - `machine.trust`: isolated single-call scope `machine.trust:<penNodeId>:<deviceId>`. Inside
+//!   `RuntimeMode::FullAccess`, executes directly for a run the person stands behind (respecting
+//!   any prior same-run `Decline`); other runs and modes require explicit person approval, offer
+//!   `Accept` / `Decline` only
+//!   (never `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding,
+//!   and name both identifiers in the approval prompt.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,6 +42,8 @@ const PREFIX: &str = "grant_";
 const SETTINGS_WRITE_SCOPE: &str = "settings.write";
 const MACHINE_FORGET_SCOPE: &str = "machine.forget";
 const BOT_WRITE_SCOPE: &str = "bot.write";
+
+mod full_access;
 
 /// The runtime mode as the composer picker names it.
 fn runtime_mode_label(mode: &goat2_contracts::RuntimeMode) -> &'static str {
@@ -76,11 +81,11 @@ impl GatePolicy {
                 };
                 Ok(Self {
                     scope: format!("{BOT_WRITE_SCOPE}:create:{digest}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow this agent to create a bot?".to_owned(),
                     detail: "The agent wants to create a new bot via bot.create. Approve only if you verified the requested bot configuration; approval applies only to this exact single call.".to_owned(),
-                    handoff_title: "Creating a bot always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
+                    handoff_title: "Creating a bot needs a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
                 })
             }
             "bot.update" => {
@@ -159,14 +164,14 @@ impl GatePolicy {
                     .unwrap_or_default();
                 Ok(Self {
                     scope: format!("{BOT_WRITE_SCOPE}:update:{bot_id}:{digest}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow this agent to update bot configuration?".to_owned(),
                     detail: format!(
                         "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, instructions, or runtime mode changes).{mode_detail}{machine_detail} Approve only if you verified the requested changes."
                     ),
                     handoff_title: format!(
-                        "Updating bot '{bot_id}' always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Updating bot '{bot_id}' needs a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
                     ),
                 })
             }
@@ -191,14 +196,14 @@ impl GatePolicy {
                 }
                 Ok(Self {
                     scope: format!("machine.trust:{pen_node_id}:{device_id}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Trust changed machine identity?".to_owned(),
                     detail: format!(
                         "The agent wants to bind device '{device_id}' to Pen node '{pen_node_id}' via machine.trust, replacing any previous binding. Approve only if you verified this machine's identity on the alert."
                     ),
                     handoff_title: format!(
-                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' always requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' needs a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
                     ),
                 })
             }
@@ -740,8 +745,12 @@ pub async fn fence_and_authorize_write(
     if host.is_thread_in_plan_mode(&caller.thread_id) {
         return Err(plan_mode_read_only(path));
     }
-    if policy.full_access_bypass && matches!(runtime_mode, RuntimeMode::FullAccess) {
-        return Ok(fenced);
+    if policy.full_access_bypass
+        && matches!(runtime_mode, RuntimeMode::FullAccess)
+        && (!full_access::lifted_for_person(path, target)
+            || crate::grants::full_access_person_run(host, caller).await)
+    {
+        return full_access::shortcut(host, caller, path, &policy, fenced).await;
     }
 
     let cloned_host = host.clone();

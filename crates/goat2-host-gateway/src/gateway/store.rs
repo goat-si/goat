@@ -27,6 +27,11 @@ use sqlite::{
     harden_sqlite_files, init_schema, maintain_sqlite_locked, migrate_webhook_secrets,
     open_hardened_sqlite, sidecar_path,
 };
+pub(in crate::gateway) use sqlite::{
+    harden_sqlite_files as harden_gateway_sqlite_files,
+    maintain_sqlite_locked as maintain_gateway_sqlite_locked,
+    open_hardened_sqlite as open_hardened_gateway_sqlite,
+};
 
 /// Value-free storage error for gateway SQLite persistence (never echoes secrets or row contents).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

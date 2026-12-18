@@ -227,6 +227,14 @@ it("does not trigger an extra render when onAccepted reports idsChanged=false", 
       });
     }
     expect(commits).not.toHaveBeenCalled();
+    // An accepted reset/batch with identical row IDs (even if idsChanged is true or omitted) must also skip re-render.
+    await act(async () => {
+      (state.accepted as unknown as (rows: { id: string }[], idsChanged?: boolean) => void)(
+        [...state.rows],
+        true,
+      );
+    });
+    expect(commits).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
   }

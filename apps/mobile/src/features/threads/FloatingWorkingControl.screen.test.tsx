@@ -143,7 +143,7 @@ afterEach(() => {
   cleanup = null;
 });
 
-async function renderCapsule(onStop = vi.fn()) {
+async function renderCapsule(onStop = vi.fn(), options: { readonly agentsOnly?: boolean } = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -151,18 +151,26 @@ async function renderCapsule(onStop = vi.fn()) {
     root.render(
       <FloatingWorkingControl
         colorScheme="dark"
-        status={backgroundFloatingStatus({
-          presentation: WAITING_ON_CHILD,
-          canOperateThread: true,
-          stopping: false,
-          onOpen: vi.fn(),
-          onStop,
-        })}
+        status={
+          options.agentsOnly
+            ? null
+            : backgroundFloatingStatus({
+                presentation: WAITING_ON_CHILD,
+                canOperateThread: true,
+                stopping: false,
+                onOpen: vi.fn(),
+                onStop,
+              })
+        }
         devicePreview={null}
         browserPreview={null}
         showScrollToEnd={false}
         onScrollToEnd={vi.fn()}
-        agents={{ label: "2/2", accessibilityLabel: "2 of 2 agents working" }}
+        agents={
+          options.agentsOnly
+            ? { label: "1/1", accessibilityLabel: "1 of 1 agents working" }
+            : { label: "2/2", accessibilityLabel: "2 of 2 agents working" }
+        }
         onOpenAgents={vi.fn()}
         queuedCount={0}
         onOpenQueue={vi.fn()}
@@ -190,6 +198,14 @@ function hitSize(button: HTMLElement): { width: number; height: number } {
   return { width: (style.minWidth ?? 0) + horizontal, height: (style.minHeight ?? 0) + vertical };
 }
 
+/** Rounded or tinted boxes drawn inside a capsule segment: each one reads as a pill in the pill. */
+function nestedPills(segment: Element): Element[] {
+  return [...segment.querySelectorAll("*")].filter((node) => {
+    const className = node.getAttribute("class") ?? "";
+    return className.includes("rounded-full") || className.includes("bg-subtle");
+  });
+}
+
 describe("FloatingWorkingControl capsule (waiting on a child task, host offline)", () => {
   it("leads with one waiting status and shows the people icon only once", async () => {
     const view = await renderCapsule();
@@ -201,7 +217,8 @@ describe("FloatingWorkingControl capsule (waiting on a child task, host offline)
     expect(view.querySelectorAll('[class*="w-px"]')).toHaveLength(0);
   });
 
-  it("renders the agent count as a compact chip with a spoken count", async () => {
+  // Owner report IMG_1049: the count sat in its own grey pill inside the glass capsule.
+  it("renders the agent count flat inside the capsule with a spoken count", async () => {
     const view = await renderCapsule();
 
     const chip = view.querySelector<HTMLButtonElement>(
@@ -211,7 +228,26 @@ describe("FloatingWorkingControl capsule (waiting on a child task, host offline)
     expect(chip?.dataset.role).toBe("button");
     expect(chip?.textContent).toBe("2/2");
     expect(chip?.querySelectorAll('[data-symbol="person.2"]')).toHaveLength(1);
-    expect(chip?.querySelector('[class*="rounded-full"]')).not.toBeNull();
+    expect(nestedPills(chip as HTMLButtonElement)).toEqual([]);
+    expect(chip?.className).not.toContain("rounded-full");
+    expect(chip?.className).not.toContain("bg-subtle");
+    expect(chip?.className).toContain("h-[44px]");
+    const size = hitSize(chip as HTMLButtonElement);
+    expect(size.height).toBeGreaterThanOrEqual(44);
+    expect(size.width).toBeGreaterThanOrEqual(44);
+  });
+
+  it("shows a lone agent count as one capsule with no inner pill", async () => {
+    const view = await renderCapsule(vi.fn(), { agentsOnly: true });
+
+    const chip = view.querySelector<HTMLButtonElement>(
+      'button[aria-label="1 of 1 agents working"]',
+    );
+    expect(chip?.textContent).toBe("1/1");
+    expect(view.querySelectorAll('[class*="bg-subtle"]')).toHaveLength(0);
+    for (const button of view.querySelectorAll("button")) {
+      expect(nestedPills(button)).toEqual([]);
+    }
   });
 
   it("makes Stop a neutral 44pt button that turns red only while pressed", async () => {
@@ -224,6 +260,9 @@ describe("FloatingWorkingControl capsule (waiting on a child task, host offline)
     const size = hitSize(stop as HTMLButtonElement);
     expect(size.height).toBeGreaterThanOrEqual(44);
     expect(size.width).toBeGreaterThanOrEqual(44);
+    // A flat action in the capsule: no grey or red pill behind the label, pressed or not.
+    expect(nestedPills(stop as HTMLButtonElement)).toEqual([]);
+    expect(stop?.className).not.toContain("rounded-full");
 
     const label = () => stop?.querySelector("span");
     expect(label()?.textContent).toBe("Stop");
@@ -233,6 +272,8 @@ describe("FloatingWorkingControl capsule (waiting on a child task, host offline)
       stop?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     });
     expect(label()?.className).toContain("text-danger-foreground");
+    expect(nestedPills(stop as HTMLButtonElement)).toEqual([]);
+    expect(stop?.className).not.toContain("bg-danger");
     await act(async () => {
       stop?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
     });

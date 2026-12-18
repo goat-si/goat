@@ -100,3 +100,22 @@ export function popoverSheetHeight(input: {
     : input.windowHeight * POPOVER_PHONE_MAX_FRACTION;
   return Math.round(Math.min(Math.max(0, input.contentHeight), cap));
 }
+
+// Android's form sheet already sits below the status bar, so the picker may take a little more.
+const EXPANDED_ANDROID_FRACTION = 0.85;
+
+/** The model picker stage's height: the same sheet at the tallest size the popover allows. */
+export function expandedSheetHeight(input: {
+  readonly windowHeight: number;
+  readonly isPad: boolean;
+  readonly platform: string;
+}): number {
+  if (input.platform === "android") {
+    return Math.round(input.windowHeight * EXPANDED_ANDROID_FRACTION);
+  }
+  return popoverSheetHeight({
+    contentHeight: Number.POSITIVE_INFINITY,
+    windowHeight: input.windowHeight,
+    isPad: input.isPad,
+  });
+}

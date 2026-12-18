@@ -25,7 +25,8 @@ import {
 } from "./model.ts";
 import { createImportedPhoneScene, loadDeviceModel } from "./modelScene.ts";
 export { preloadDeviceModel } from "./modelScene.ts";
-import { createPhoneScene, phoneDisplayLayout } from "./phoneScene.ts";
+import { createPhoneScene, phoneDisplayLayout, type ProjectedScreenRect } from "./phoneScene.ts";
+export type { ProjectedScreenRect };
 import {
   createAndroidFoldScene,
   DEFAULT_FOLD_INNER_ASPECT,
@@ -67,6 +68,7 @@ export function createPhoneViewer(options: {
   readonly onUnavailable: () => void;
   readonly onModelError?: (cause: unknown) => void;
   readonly onFramingAspect?: (aspect: number) => void;
+  readonly onScreenRect?: (rect: ProjectedScreenRect | null) => void;
   readonly profile?: DeviceShapeProfile;
   readonly model?: DeviceModelSource | null;
   readonly accessory?: DeviceAccessorySource | null;
@@ -200,6 +202,24 @@ export function createPhoneViewer(options: {
     globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
   let viewport = { width: 0, height: 0, pixelRatio: 1 };
   let drawingBuffer = { width: 0, height: 0, pixelRatio: 0 };
+  let lastScreenRect: ProjectedScreenRect | null | undefined;
+  const emitScreenRect = (next: ProjectedScreenRect | null) => {
+    if (!options.onScreenRect) return;
+    if (
+      lastScreenRect !== undefined &&
+      ((lastScreenRect === null && next === null) ||
+        (lastScreenRect !== null &&
+          next !== null &&
+          Math.abs(lastScreenRect.x - next.x) < 0.5 &&
+          Math.abs(lastScreenRect.y - next.y) < 0.5 &&
+          Math.abs(lastScreenRect.width - next.width) < 0.5 &&
+          Math.abs(lastScreenRect.height - next.height) < 0.5))
+    ) {
+      return;
+    }
+    lastScreenRect = next;
+    options.onScreenRect(next);
+  };
 
   let framingAspect: number | null = null;
   const fitBounds = new Box3();
@@ -279,6 +299,7 @@ export function createPhoneViewer(options: {
       framing.advance(now, reducedMotion());
       applyCamera();
       renderer.render(scene, camera);
+      emitScreenRect(phone.screenRect(camera, viewport.width, viewport.height));
       if (motion.needsFrame() || framing.needsFrame() || orientationTurn || foldTurn)
         scheduler.invalidate();
     } catch {
@@ -518,6 +539,7 @@ export function createPhoneViewer(options: {
     dispose() {
       if (disposed) return;
       disposed = true;
+      emitScreenRect(null);
       scheduler.dispose();
       flushDirectTextureToCanvas();
       scene.remove(phone.root);

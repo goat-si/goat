@@ -129,6 +129,34 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     let cfg = l.config;
     let mut out = Vec::new();
     let mut silent_remote: Vec<u64> = Vec::new();
+    // A run that ended to wait on purpose is superseded once its worker went on: a run of it is
+    // live, or a run that started after this one ended and is watched in its place. Run order
+    // is by start time (entry seqs are allocation order, which a catch-up does not keep).
+    let went_on = |e: &super::work_ledger::WorkEntry| {
+        let Some(thread) = &e.thread_id else {
+            return false;
+        };
+        let started = e.run.as_ref().and_then(|r| r.started_at_ms);
+        l.entries.iter().any(|o| {
+            o.seq != e.seq
+                && o.thread_id.as_ref() == Some(thread)
+                && match o.state {
+                    WorkState::Queued | WorkState::Running => o.remote.is_none(),
+                    WorkState::Ended => started.is_some_and(|s| {
+                        o.run
+                            .as_ref()
+                            .and_then(|r| r.started_at_ms)
+                            .is_some_and(|os| os > s)
+                    }),
+                }
+        })
+    };
+    let superseded: Vec<u64> = l
+        .entries
+        .iter()
+        .filter(|e| e.state == WorkState::Ended && e.waiting_until_ms.is_some() && went_on(e))
+        .map(|e| e.seq)
+        .collect();
     for e in &mut l.entries {
         match e.state {
             // No card here to show progress, asks or a run end: only the peer's reports do.
@@ -195,9 +223,14 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                 }
             }
             WorkState::Ended => {
+                let waited = e.waiting_until_ms;
+                if superseded.contains(&e.seq) {
+                    continue;
+                }
                 let due = e
                     .ended_at_ms
-                    .is_some_and(|at| now_ms - at >= cfg.silent_grace_ms);
+                    .is_some_and(|at| now_ms - at >= cfg.silent_grace_ms)
+                    && waited.is_none_or(|until| now_ms >= until);
                 if due && !e.silent_alerted {
                     e.silent_alerted = true;
                     if let Some(thread_id) = &e.thread_id {
@@ -213,8 +246,9 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
             WorkState::Queued => {}
         }
     }
-    l.entries
-        .retain(|e| !(e.state == WorkState::Ended && e.silent_alerted));
+    l.entries.retain(|e| {
+        !(e.state == WorkState::Ended && (e.silent_alerted || superseded.contains(&e.seq)))
+    });
     for seq in silent_remote {
         let Some(i) = l.entries.iter().position(|e| e.seq == seq) else {
             continue;

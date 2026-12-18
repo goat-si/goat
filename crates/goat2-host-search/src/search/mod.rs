@@ -566,6 +566,13 @@ impl SearchIndex {
         let legacy_auto_vacuum = configure_auto_vacuum(&write)?;
         write.pragma_update(None, "journal_mode", "WAL")?;
         write.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+        // A backfill burst or an FTS optimize can grow the WAL far past the autocheckpoint size;
+        // the next checkpoint cuts the file back to this limit instead of keeping it.
+        write.pragma_update(
+            None,
+            "journal_size_limit",
+            goat2_thread_store::sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
+        )?;
         // A cache: a crash may lose the last writes, and the catch-up at the next start repairs
         // them from appliedSeq. No fsync on the append path.
         write.pragma_update(None, "synchronous", "OFF")?;
@@ -663,6 +670,11 @@ impl SearchIndex {
         let needs_auto_vacuum_migration = legacy_auto_vacuum && migration_attempted.is_none();
         let read = Connection::open(path)?;
         read.busy_timeout(std::time::Duration::from_secs(5))?;
+        read.pragma_update(
+            None,
+            "journal_size_limit",
+            goat2_thread_store::sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
+        )?;
         configure_connection(&read)?;
         Ok(Self {
             path: path.to_owned(),

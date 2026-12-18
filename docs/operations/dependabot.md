@@ -1,6 +1,6 @@
 # Dependabot
 
-`.github/dependabot.yml` keeps the Rust (`/`), pnpm (`/`), Go (`/pen`, `/apps/mobile/modules/goat-pen/go`) and
+`.github/dependabot.yml` keeps the Rust (`/`), pnpm (`/`), Go (`/pen`) and
 GitHub Actions dependencies current on `goat2`. It runs once a week (Monday 09:00 KST), opens grouped PRs only (at most
 2 open per ecosystem, 3 for npm) and waits 7 days after a release before proposing it.
 

@@ -865,7 +865,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             onToolOutputCollapsedAtEnd={handleToolOutputCollapsedAtEnd}
             onContentOverflowChange={setContentOverflows}
             historyControls={historyControls}
-            hostFoldedTurns={hostFoldedTurnsByRunId(foldedTurns, foldPages, lines, projectedLines.branches.hasBranches ? projectedLines.branches.activeRunIds : undefined)} openRequestIds={projected.openRequestIds} {...(onExpandFoldedTurn ? { onExpandHostFoldedTurn: onExpandFoldedTurn } : {})}
+            hostFoldedTurns={hostFoldedTurnsByRunId(foldedTurns, foldPages, lines, projectedLines.branches.hasBranches ? projectedLines.branches.activeRunIds : undefined)} openRequestIds={projected.openRequestIds} answeredRequestIds={projected.answeredRequestIds} {...(onExpandFoldedTurn ? { onExpandHostFoldedTurn: onExpandFoldedTurn } : {})}
             {...(renderCuaOrHtmlRow ? { renderHtmlRender: renderCuaOrHtmlRow } : {})}
             {...(effectiveRowsFilter ? { rowsFilter: effectiveRowsFilter } : {})}
             footer={

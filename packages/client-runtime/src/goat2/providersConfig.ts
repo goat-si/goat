@@ -181,6 +181,51 @@ export interface Goat2ProviderStatusUpdate {
   readonly providerHandoff: boolean;
 }
 
+/** Structural equality of decoded JSON frame values. */
+function sameFrameValue(previous: unknown, next: unknown): boolean {
+  if (previous === next) return true;
+  if (typeof previous !== "object" || typeof next !== "object" || previous === null || next === null) {
+    return false;
+  }
+  if (Array.isArray(previous) || Array.isArray(next)) {
+    if (!Array.isArray(previous) || !Array.isArray(next) || previous.length !== next.length) return false;
+    for (let index = 0; index < previous.length; index += 1) {
+      if (!sameFrameValue(previous[index], next[index])) return false;
+    }
+    return true;
+  }
+  const before = previous as Record<string, unknown>;
+  const after = next as Record<string, unknown>;
+  let count = 0;
+  for (const key in after) {
+    if (!Object.hasOwn(after, key)) continue;
+    count += 1;
+    if (!Object.hasOwn(before, key) || !sameFrameValue(before[key], after[key])) return false;
+  }
+  for (const key in before) if (Object.hasOwn(before, key)) count -= 1;
+  return count === 0;
+}
+
+/**
+ * The same row apart from `probe.checkedAt`, which every probe rewrites. No client screen reads it from this feed
+ * (the v1 `checkedAt` and `cliCheckedAt` come from it), so such a row needs no new provider.
+ */
+export function sameProviderEntryExceptCheckStamp(previous: unknown, next: unknown): boolean {
+  if (previous === next) return true;
+  if (!isRecord(previous) || !isRecord(next) || !isRecord(previous.probe) || !isRecord(next.probe)) {
+    return sameFrameValue(previous, next);
+  }
+  const { probe: previousProbe, ...previousRest } = previous;
+  const { probe: nextProbe, ...nextRest } = next;
+  const { checkedAt: previousCheckedAt, ...previousProbeRest } = previousProbe;
+  const { checkedAt: nextCheckedAt, ...nextProbeRest } = nextProbe;
+  // A stamp that is not a string is a malformed row: only an equal row is the same.
+  if (typeof previousCheckedAt !== "string" || typeof nextCheckedAt !== "string") {
+    return sameFrameValue(previous, next);
+  }
+  return sameFrameValue(previousRest, nextRest) && sameFrameValue(previousProbeRest, nextProbeRest);
+}
+
 const EMPTY_PROVIDER_STATUS_UPDATE: Goat2ProviderStatusUpdate = {
   providerHandoff: false,
   event: {
@@ -192,31 +237,65 @@ const EMPTY_PROVIDER_STATUS_UPDATE: Goat2ProviderStatusUpdate = {
 
 /**
  * Stream v1 `providerStatuses` config events together with the host's `providerHandoff` flag.
+ *
+ * A frame whose rows differ from the previous frame's only in `probe.checkedAt` (a re-check) emits nothing:
+ * each such frame used to rebuild and schema-decode every provider and rewrite the cached server config.
+ * Rows that did not change keep their previous provider objects.
  */
 export function subscribeGoat2ProviderUpdates(
   wire: Wire,
 ): Stream.Stream<Goat2ProviderStatusUpdate, never> {
   return Stream.suspend(() => {
     let emitted = false;
+    /** The last frame emitted whose every row converted: only such a frame can make a later one redundant. */
+    let previousFrame: { readonly handoff: boolean; readonly entries: ReadonlyArray<unknown> } | undefined;
+    const previousRows = new Map<
+      string,
+      { readonly entry: unknown; readonly handoff: boolean; readonly provider: ServerProviderType }
+    >();
     return wire.subscribe({ type: "subscribe_providers" }).pipe(
       Stream.filter(
         (frame): frame is Extract<HostFrame, { type: "providers" }> => frame.type === "providers",
       ),
+      // Compare, convert and remember in one step per frame, in order: a separate filter ahead of this saw a whole
+      // burst against the frame before it and dropped a revert that followed a change.
       Stream.mapEffect((frame) =>
-        Effect.sync(() => {
-          emitted = true;
+        Effect.sync((): Goat2ProviderStatusUpdate | undefined => {
           const providerHandoff = frame.providerHandoff === true;
+          const previous = previousFrame;
+          if (
+            previous !== undefined &&
+            Array.isArray(frame.providers) &&
+            previous.handoff === providerHandoff &&
+            previous.entries.length === frame.providers.length &&
+            frame.providers.every((entry, index) => sameProviderEntryExceptCheckStamp(previous.entries[index], entry))
+          ) {
+            return undefined;
+          }
+          emitted = true;
           const providers: ServerProviderType[] = [];
           const entriesByInstanceId = new Map<string, ServerProviderEntry>();
           const rawProviders = Array.isArray(frame.providers) ? frame.providers : [];
           if (!Array.isArray(frame.providers)) {
             console.warn("[goat2] Ignoring malformed providers frame (providers)");
           }
+          const rows = new Map(previousRows);
+          previousRows.clear();
+          let converted = Array.isArray(frame.providers);
           for (const entry of rawProviders) {
             try {
-              providers.push(toV1ServerProvider(entry, { providerHandoff }));
+              const kept = isRecord(entry) ? rows.get(entry.instanceId) : undefined;
+              const provider =
+                kept !== undefined &&
+                kept.handoff === providerHandoff &&
+                sameProviderEntryExceptCheckStamp(kept.entry, entry)
+                  ? kept.provider
+                  : toV1ServerProvider(entry, { providerHandoff });
+              providers.push(provider);
+              previousRows.set(entry.instanceId, { entry, handoff: providerHandoff, provider });
               entriesByInstanceId.set(entry.instanceId, entry);
             } catch (error) {
+              converted = false;
               const instanceId = formatProviderInstanceIdForLog(
                 isRecord(entry) ? entry.instanceId : undefined,
               );
@@ -226,6 +305,7 @@ export function subscribeGoat2ProviderUpdates(
               );
             }
           }
+          previousFrame = converted ? { handoff: providerHandoff, entries: rawProviders } : undefined;
           wireProvidersState.set(wire, { providerHandoff, entriesByInstanceId });
           const listeners = wireProvidersListeners.get(wire);
           if (listeners !== undefined) {
@@ -248,6 +328,7 @@ export function subscribeGoat2ProviderUpdates(
           };
         }),
       ),
+      Stream.filter((update): update is Goat2ProviderStatusUpdate => update !== undefined),
       Stream.catch((error) =>
         error instanceof Goat2SubscriptionError
           ? Stream.fromEffect(

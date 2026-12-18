@@ -988,10 +988,7 @@ async fn peer_mux_multiplexes_requests_rejects_unauthorized_and_closes_on_revoca
 
     // 1. Sequential requests over the same stream.
     for seq_id in ["seq-1", "seq-2"] {
-        let req = PeerMuxRequest {
-            req_id: seq_id.to_owned(),
-            op: PeerMuxOp::HostStatus,
-        };
+        let req = PeerMuxRequest::new(seq_id.to_owned(), PeerMuxOp::HostStatus);
         ws.send(ClientMessage::Text(serde_json::to_string(&req).unwrap().into()))
             .await
             .unwrap();
@@ -1007,10 +1004,7 @@ async fn peer_mux_multiplexes_requests_rejects_unauthorized_and_closes_on_revoca
     // 1b. Authoritative drain_state updates are reflected live on /mesh/mux HostStatus.
     access.set_drain_state(DrainState::Cordoned);
     ws.send(ClientMessage::Text(
-        serde_json::to_string(&PeerMuxRequest {
-            req_id: "drain-check".to_owned(),
-            op: PeerMuxOp::HostStatus,
-        })
+        serde_json::to_string(&PeerMuxRequest::new("drain-check".to_owned(), PeerMuxOp::HostStatus))
         .unwrap()
         .into(),
     ))
@@ -1026,6 +1020,49 @@ async fn peer_mux_multiplexes_requests_rejects_unauthorized_and_closes_on_revoca
     );
     access.set_drain_state(DrainState::Active);
 
+    // 1c. A status whose slow-changing part the asker holds comes back without it; a stale or
+    // absent hash gets the whole status.
+    let ask = |id: &str, hash: Option<String>| PeerMuxRequest {
+        if_status_hash: hash,
+        ..PeerMuxRequest::new(id, PeerMuxOp::HostStatus)
+    };
+    ws.send(ClientMessage::Text(serde_json::to_string(&ask("hash-1", None)).unwrap().into()))
+        .await
+        .unwrap();
+    let full: PeerMuxResponse =
+        serde_json::from_value(next_frame(&mut ws).await.expect("full status")).unwrap();
+    let full_status = full.status.clone().expect("status");
+    let hash = full.status_hash.clone().expect("a new host sends the status hash");
+    assert_eq!(Some(hash.clone()), crate::ws::peer::peer_status_hash(&full_status));
+    assert!(!full.status_unchanged);
+    ws.send(ClientMessage::Text(
+        serde_json::to_string(&ask("hash-2", Some(hash.clone()))).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    let light_frame = next_frame(&mut ws).await.expect("unchanged status");
+    let light: PeerMuxResponse = serde_json::from_value(light_frame.clone()).unwrap();
+    assert!(light.ok && light.status_unchanged, "{light:?}");
+    assert_eq!(light.status_hash.as_deref(), Some(hash.as_str()));
+    let light_status = light.status.expect("the changing part");
+    assert!(light_status.capabilities.is_empty() && light_status.providers.is_empty());
+    assert_eq!(light_status.machine.node_id, "this-host");
+    assert!(
+        light_frame.to_string().len() < serde_json::to_string(&full).unwrap().len(),
+        "the unchanged answer is smaller"
+    );
+    let completed = light_status.with_stable_part_of(&full_status);
+    assert_eq!(completed.capabilities, full_status.capabilities);
+    ws.send(ClientMessage::Text(
+        serde_json::to_string(&ask("hash-3", Some("0".repeat(64)))).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    let stale: PeerMuxResponse =
+        serde_json::from_value(next_frame(&mut ws).await.expect("stale hash")).unwrap();
+    assert!(!stale.status_unchanged);
+    assert!(stale.status.expect("status").capabilities.iter().any(|c| c == MESH_CAP_MUX));
+
     // 2. Concurrent pipelined requests over the same stream (mix of HostStatus and Ping).
     let expected_ids = ["conc-1", "conc-2", "conc-3", "conc-4", "conc-ping"];
     for id in expected_ids {
@@ -1034,10 +1071,7 @@ async fn peer_mux_multiplexes_requests_rejects_unauthorized_and_closes_on_revoca
         } else {
             PeerMuxOp::HostStatus
         };
-        let req = PeerMuxRequest {
-            req_id: id.to_owned(),
-            op,
-        };
+        let req = PeerMuxRequest::new(id, op);
         ws.send(ClientMessage::Text(serde_json::to_string(&req).unwrap().into()))
             .await
             .unwrap();
@@ -1062,10 +1096,7 @@ async fn peer_mux_multiplexes_requests_rejects_unauthorized_and_closes_on_revoca
     // 3. Unrelated member churn does NOT close the stream.
     access.set_members(members(&["self", "p", "other"]));
     ws.send(ClientMessage::Text(
-        serde_json::to_string(&PeerMuxRequest {
-            req_id: "after-churn".to_owned(),
-            op: PeerMuxOp::Ping,
-        })
+        serde_json::to_string(&PeerMuxRequest::new("after-churn".to_owned(), PeerMuxOp::Ping))
         .unwrap()
         .into(),
     ))

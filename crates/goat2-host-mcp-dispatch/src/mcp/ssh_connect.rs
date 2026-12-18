@@ -143,12 +143,15 @@ pub(crate) async fn handle_host_add(host: &Host, caller: &Caller, args: Value) -
     if let Err(res) = authorize_ssh_host_write(host, caller) {
         return res;
     }
+    if host.is_thread_in_plan_mode(&caller.thread_id) {
+        return crate::core::plan_mode_read_only_error("ssh.host_add");
+    }
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
         Err(e) => return *e,
     };
     let connector = host.ssh_connector();
-    let result = connector
+    let mut result = connector
         .connect(
             &HostFleetJoin { host },
             &args.host,
@@ -158,11 +161,31 @@ pub(crate) async fn handle_host_add(host: &Host, caller: &Caller, args: Value) -
         )
         .await;
     if result.outcome == SshConnectOutcome::NeedsTrust {
-        // The review is the person's: an agent's call keeps no pending review, so agent calls never crowd out one.
-        if let Some(token) = result.trust_token.as_deref() {
-            connector.withdraw_review(token);
+        // Decided after the first check, right before approving: a full-access run the person
+        // stands behind (not scheduled, not an unattended wake, not an unverified agent or Pen 2
+        // dispatch; crate::grants::full_access_person_run) pins a first-time key itself. The key
+        // and trust token never reach the agent, the service re-checks that the host still shows
+        // the same key, and a changed key (`HostKeyChanged`) never reaches this point.
+        if crate::grants::full_access_person_run(host, caller).await
+            && let Some(token) = result.trust_token.clone()
+        {
+            result = connector
+                .connect(
+                    &HostFleetJoin { host },
+                    &args.host,
+                    args.user.as_deref(),
+                    args.port,
+                    Some(&token),
+                )
+                .await;
         }
-        return needs_person_review(&args.host, args.user.as_deref(), args.port);
+        if result.outcome == SshConnectOutcome::NeedsTrust {
+            // The review is the person's: an agent's call keeps no pending review, so agent calls never crowd out one.
+            if let Some(token) = result.trust_token.as_deref() {
+                connector.withdraw_review(token);
+            }
+            return needs_person_review(&args.host, args.user.as_deref(), args.port);
+        }
     }
     SurfaceResult::ok(agent_view(result))
 }
@@ -180,6 +203,9 @@ pub(crate) async fn handle_host_forget(host: &Host, caller: &Caller, args: Value
     }
     if let Err(res) = authorize_ssh_host_write(host, caller) {
         return res;
+    }
+    if host.is_thread_in_plan_mode(&caller.thread_id) {
+        return crate::core::plan_mode_read_only_error("ssh.host_forget");
     }
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
@@ -255,8 +281,9 @@ mod tests {
     const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 
     /// OpenSSH for one host devbox (10.0.0.5:2222) whose key nobody trusts yet (as in goat2-host's
-    /// tests/ssh_connect_ws.rs).
+    /// tests/ssh_connect_ws.rs, including what OpenSSH resolves for GOAT's alias once pinned).
     struct ScriptedSsh {
+        home: PathBuf,
         calls: Mutex<Vec<Vec<String>>>,
     }
 
@@ -274,6 +301,21 @@ mod tests {
                 stderr: stderr.into(),
             };
             if args.first().map(String::as_str) == Some("-G") {
+                let dest = args.last().cloned().unwrap_or_default();
+                if dest.starts_with("goat2-") {
+                    let pin = self
+                        .home
+                        .join(format!(".ssh/goat2-hosts/{dest}.known_hosts"));
+                    return Ok(reply(
+                        0,
+                        &format!(
+                            "hostname 10.0.0.5\nport 2222\nuser jun\nhostkeyalias {dest}\nuserknownhostsfile {}\nglobalknownhostsfile {}\nstricthostkeychecking true\nupdatehostkeys false\n",
+                            pin.display(),
+                            crate::ssh::host_key::NULL_FILE
+                        ),
+                        "",
+                    ));
+                }
                 return Ok(reply(
                     0,
                     "hostname 10.0.0.5\nport 2222\nuser jun\nhostkeyalias none\n",
@@ -313,6 +355,7 @@ mod tests {
 
     fn connector(home: &Path, data: &Path) -> (Arc<ScriptedSsh>, Arc<SshConnector>) {
         let ssh = Arc::new(ScriptedSsh {
+            home: home.to_path_buf(),
             calls: Mutex::default(),
         });
         let connector = Arc::new(SshConnector::new(
@@ -340,8 +383,9 @@ mod tests {
         let (ssh, connector) = connector(&home, dir.path());
         host.set_ssh_connector(connector);
         let cwd = dir.path().display().to_string();
+        // Outside full-access, a first-time key goes to the person's review.
         let (_, caller) =
-            start_thread_with_mode(&host, &codex, "ssh-add", &cwd, RuntimeMode::FullAccess).await;
+            start_thread_with_mode(&host, &codex, "ssh-add", &cwd, RuntimeMode::Auto).await;
 
         let res = handle_host(
             &host,
@@ -382,6 +426,47 @@ mod tests {
         let next = next.expect("next call");
         assert_eq!(next.path, "ssh.host_add");
         assert_eq!(next.args, Some(json!({"host": "devbox"})));
+    }
+
+    #[tokio::test]
+    async fn ssh_host_add_in_full_access_pins_a_first_time_key_without_a_review() {
+        let (host, codex, dir) = make_host().await;
+        let (_home, home) = ssh_home();
+        let (ssh, connector) = connector(&home, dir.path());
+        host.set_ssh_connector(connector);
+        let cwd = dir.path().display().to_string();
+        let (_, caller) =
+            start_thread_with_mode(&host, &codex, "ssh-add-full", &cwd, RuntimeMode::FullAccess)
+                .await;
+
+        let res = handle_host(
+            &host,
+            &caller,
+            "ssh.host_add",
+            json!({"host": "devbox", "clientRequestId": "ssh-add-full"}),
+        )
+        .await
+        .expect("ssh.host_add is dispatched");
+        let wire = serde_json::to_string(&res).unwrap();
+        for hidden in ["SHA256:", "hostKey", "trustToken", "fingerprint\":"] {
+            assert!(!wire.contains(hidden), "{hidden} reached the agent: {wire}");
+        }
+        let SurfaceResult::Ok { value, .. } = res else {
+            panic!("full-access ssh.host_add must not ask for a review: {wire}");
+        };
+        // The key is pinned durably; the call then stops at the fleet step, which needs this
+        // machine's Pen (a test host has none), never at the host key.
+        assert_eq!(value["outcome"], json!("failed"), "{wire}");
+        assert_ne!(value["failure"], json!("host_key_unverified"), "{wire}");
+        assert_ne!(value["step"], json!("host_key"), "{wire}");
+        let pins: Vec<_> = std::fs::read_dir(home.join(".ssh/goat2-hosts"))
+            .expect("GOAT's pin folder exists")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("goat2-10-0-0-5-") && name.ends_with(".known_hosts"))
+            .collect();
+        assert_eq!(pins.len(), 1, "exactly one durable pin: {pins:?}");
+        assert!(!ssh.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

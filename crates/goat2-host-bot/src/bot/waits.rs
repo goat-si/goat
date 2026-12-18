@@ -739,5 +739,118 @@ pub fn cancel_wait(
     SurfaceResult::ok(serde_json::json!({ "cancelled":true, "waitId":args.wait_id }))
 }
 
+/// UI/WS read hook: lists active durable waits and pending wakes, optionally filtered by botId.
+#[allow(clippy::result_large_err)] // reason: wire command error envelope
+pub fn list_waits_for_ui(
+    host: &Host,
+    bot_id: Option<&BotId>,
+) -> Result<goat2_contracts::BotWaitsSnapshot, crate::api::CommandError> {
+    let state = host
+        .bot_services()
+        .waits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !state.loaded {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "wait state could not be loaded",
+        ));
+    }
+    let waits = state
+        .entries
+        .iter()
+        .filter(|entry| bot_id.is_none_or(|id| &entry.bot_id == id))
+        .map(|entry| goat2_contracts::BotWaitItem {
+            wait_id: entry.wait_id.clone(),
+            bot_id: entry.bot_id.clone(),
+            thread_id: entry.thread.clone(),
+            worker_thread_id: entry.worker.clone(),
+            kind: condition_kind(&entry.condition).to_owned(),
+            target: target(&entry.condition),
+            label: entry.label.clone(),
+            state: "watching".to_owned(),
+            created_at: entry.created_at.clone(),
+            expires_at: entry.expires_at.clone(),
+            next_poll_at: entry.next_poll_at.clone(),
+            last_error: entry.last_error.clone(),
+            saw_text: matches!(entry.condition, WaitCondition::UrlMissing { .. })
+                .then_some(entry.saw_text),
+            fired_reason: entry.fired_reason.clone(),
+            fired_at: entry.fired_at.clone(),
+        })
+        .collect();
+    let pending_wakes = state
+        .pending
+        .iter()
+        .filter(|wake| bot_id.is_none_or(|id| &wake.effective_bot_id() == id))
+        .map(|wake| goat2_contracts::BotPendingWakeItem {
+            wait_id: wake.effective_wait_id(),
+            bot_id: wake.effective_bot_id(),
+            thread_id: wake.effective_thread(),
+            kind: wake.kind.clone(),
+            reason: wake.effective_reason(),
+            target: pending_target(wake),
+            label: wake.label.clone(),
+            fired_at: wake.fired_at.clone(),
+            attempts: wake.attempts,
+        })
+        .collect();
+    Ok(goat2_contracts::BotWaitsSnapshot {
+        waits,
+        pending_wakes,
+    })
+}
+
+/// UI/WS cancel hook: cancels an active durable wait by waitId and persists `bot-waits.json`.
+#[allow(clippy::result_large_err)] // reason: wire command error envelope
+pub fn cancel_wait_for_ui(
+    host: &Host,
+    wait_id: &str,
+) -> Result<goat2_contracts::BotWaitCancelResult, crate::api::CommandError> {
+    let trimmed = wait_id.trim();
+    if trimmed.is_empty() {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "waitId must be non-empty",
+        ));
+    }
+    let mut state = host
+        .bot_services()
+        .waits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !state.loaded {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "wait state could not be loaded",
+        ));
+    }
+    let Some(index) = state
+        .entries
+        .iter()
+        .position(|entry| entry.wait_id == trimmed)
+    else {
+        return Err(crate::api::CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::NotFound,
+            reason: "not_found".to_owned(),
+            message: "wait not found".to_owned(),
+            retryable: false,
+            details: None,
+        });
+    };
+    let entry = state.entries.remove(index);
+    if let Err(e) = save(&host.options().data_dir.join("bot-waits.json"), &state) {
+        state.entries.insert(index, entry);
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            format!("wait state could not be saved: {e}"),
+        ));
+    }
+    Ok(goat2_contracts::BotWaitCancelResult {
+        wait_id: trimmed.to_owned(),
+        cancelled: true,
+    })
+}
+
 #[cfg(test)]
 mod integration_tests;

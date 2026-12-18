@@ -1096,7 +1096,12 @@ export default function FilePreviewPanel({
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const canOpenIn = useFileOpenInTarget(environmentId, primaryEnvironmentId);
-  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const environmentAvailableEditors = useAtomValue(
+    serverEnvironment.availableEditorsAtom(environmentId),
+  );
+  const shellRevealInFileManager = useAtomValue(
+    serverEnvironment.shellRevealInFileManagerAtom(environmentId),
+  );
   const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
   const previewAvailable = usePreviewAvailable(environmentId);
   const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
@@ -1158,9 +1163,7 @@ export default function FilePreviewPanel({
   // A chat-linked folder reads as a file until its read settles, and revealing a
   // folder selects it in its parent instead of opening it, so reveal waits.
   const revealsInFileManager =
-    !isFolder &&
-    (file.data !== null || file.error !== null) &&
-    serverConfig?.shellRevealInFileManager === true;
+    !isFolder && (file.data !== null || file.error !== null) && shellRevealInFileManager;
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
   const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
@@ -1451,7 +1454,11 @@ export default function FilePreviewPanel({
               <OpenInPicker
                 environmentId={environmentId}
                 keybindings={keybindings}
-                availableEditors={serverConfig?.availableEditors ?? availableEditors}
+                availableEditors={
+                  environmentAvailableEditors && environmentAvailableEditors.length > 0
+                    ? environmentAvailableEditors
+                    : availableEditors
+                }
                 enableShortcut={openInShortcutEnabled}
                 openInCwd={absolutePath}
                 openInCwdIsFile={file.isFile}

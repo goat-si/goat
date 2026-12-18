@@ -53,6 +53,7 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "hard_denied_app" => "hard_denied_app",
         "blocked_bundle" => "blocked_bundle",
         "foreground_app_unknown" => "foreground_app_unknown",
+        "app_unresponsive" => "app_unresponsive",
         "foreground_changed" => "foreground_changed",
         "secure_screen_detected" => "secure_screen_detected",
         "secure_element_blocked" => "secure_element_blocked",
@@ -65,6 +66,8 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "coord_space_uncalibrated" => "coord_space_uncalibrated",
         "window_offscreen_transition" => "window_offscreen_transition",
         "uiautomation_connect_failed" => "uiautomation_connect_failed",
+        "deadline_exceeded" => "deadline_exceeded",
+        "developer_mode_disabled" => "developer_mode_disabled",
         other => secure_fill_refusal_code(other)
             .or_else(|| sensitive_surface_refusal_code(other))
             .or_else(|| transient_busy_code(other))
@@ -120,6 +123,9 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "window_not_ready" | "foreground_app_unknown" | "foreground_changed" => {
             Some("Wait for the intended app window to become active, then retry phone.observe().")
         }
+        "app_unresponsive" => Some(
+            "The foreground app did not answer accessibility queries in time and may be hung; nothing was sent. Report an app hang, or call phone.press('home') to leave it, then phone.observe().",
+        ),
         "secure_screen_detected" | "secure_element_blocked" => Some(
             "Ask the person to finish the secure step on the device before calling phone.observe().",
         ),
@@ -128,6 +134,9 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         ),
         "uiautomation_connect_failed" => Some(
             "Android UiAutomation could not connect; nothing was sent. Verify the emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
+        ),
+        "developer_mode_disabled" => Some(
+            "Enable Developer Mode on the iOS device: Settings -> Privacy & Security -> Developer Mode, restart the device and confirm, then retry phone.observe().",
         ),
         _ => None,
     }
@@ -156,5 +165,14 @@ mod tests {
             .expect("uiautomation_connect_failed recovery guidance");
         assert!(uiauto_step.contains("phone.observe()"));
         assert!(uiauto_step.contains("ADB"));
+
+        assert_eq!(
+            policy_denied_code("developer_mode_disabled"),
+            "developer_mode_disabled"
+        );
+        let devmode_step = recovery_next_step("developer_mode_disabled")
+            .expect("developer_mode_disabled recovery guidance");
+        assert!(devmode_step.contains("Settings"));
+        assert!(devmode_step.contains("Developer Mode"));
     }
 }

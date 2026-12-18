@@ -2,7 +2,9 @@
 
 use super::*;
 
-pub(super) fn open_hardened_sqlite(path: &Path) -> Result<Connection, GatewayStoreError> {
+pub(in crate::gateway) fn open_hardened_sqlite(
+    path: &Path,
+) -> Result<Connection, GatewayStoreError> {
     if path.as_os_str().is_empty() {
         return Err(GatewayStoreError::InvalidPath("database path is empty"));
     }
@@ -106,7 +108,11 @@ fn configure_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub(super) fn maintain_sqlite_locked(conn: &Connection, vacuum_pages: u32, truncate: bool) {
+pub(in crate::gateway) fn maintain_sqlite_locked(
+    conn: &Connection,
+    vacuum_pages: u32,
+    truncate: bool,
+) {
     // PRAGMA incremental_vacuum(N) treats N <= 0 as a full freelist vacuum, so guard N > 0.
     // It yields one row per freed page; step through all rows so up to N pages are reclaimed.
     if vacuum_pages > 0
@@ -286,7 +292,7 @@ fn restrict_file_0600(path: &Path) -> Result<(), GatewayStoreError> {
     }
 }
 
-pub(super) fn harden_sqlite_files(db_path: &Path) -> Result<(), GatewayStoreError> {
+pub(in crate::gateway) fn harden_sqlite_files(db_path: &Path) -> Result<(), GatewayStoreError> {
     #[cfg(unix)]
     {
         restrict_file_0600(db_path)?;

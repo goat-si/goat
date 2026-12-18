@@ -272,7 +272,8 @@ function AccountCard({
             data-usage-machine-pill={member.nodeId}
             onClick={() => onSelectMachine(member.nodeId)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2 py-0.5 text-[length:max(12px,0.75rem)] text-foreground/90 transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              // Borderless inside the bordered account card (FE-PILL-NEST-01): text at rest, a tonal fill on hover.
+              "inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[length:max(12px,0.75rem)] text-foreground/90 transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-(--surface-row-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               !member.online && "text-muted-foreground",
             )}
           >
@@ -292,7 +293,7 @@ function AccountCard({
             type="button"
             data-usage-machines-toggle={account.id}
             onClick={() => setExpanded((prev) => !prev)}
-            className="inline-flex items-center rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring tabular-nums"
+            className="inline-flex items-center rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-(--surface-row-hover) hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring tabular-nums"
           >
             {expanded
               ? t("usage.tokens.showFewer")

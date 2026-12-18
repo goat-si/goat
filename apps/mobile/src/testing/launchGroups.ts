@@ -4,7 +4,7 @@ import type { useThreadListV2LaunchGroups as Groups } from "../features/threads/
 /** Launch group expansion for screen tests that do not exercise it: nothing expanded, nothing saved. */
 export const useThreadListV2LaunchGroups = (): ReturnType<typeof Groups> => ({
   loaded: false,
-  state: { expanded: {}, showAll: new Set(), routeCollapsed: new Set() },
+  state: { expanded: {}, routeCollapsed: new Set() },
   toggle: () => {},
   showAll: () => {},
   reveal: () => {},

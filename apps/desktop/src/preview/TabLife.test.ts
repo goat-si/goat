@@ -233,7 +233,7 @@ it("BD-209: TabLife removes Electron's default -run-dialog OS sheet, auto-accept
   );
   assert.deepEqual(alertReply, [[true, ""]]);
   assert.equal(life.hasOpenDialog("tab-dialog"), false);
-  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 1, type: "alert", message: "게시물이 삭제되었습니다." });
+  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 1, type: "alert", message: "게시물이 삭제되었습니다.", origin: "https://blog.naver.com" });
   assert.deepEqual(life.recentAlerts("tab-dialog"), ["게시물이 삭제되었습니다."]);
 
   // 2. prompt is held open for tab.dialog(), second concurrent dialog queues FIFO, and answering promotes it.
@@ -243,7 +243,7 @@ it("BD-209: TabLife removes Electron's default -run-dialog OS sheet, auto-accept
     (ok: boolean, text: string) => promptReply.push([ok, text]),
   );
   assert.equal(life.hasOpenDialog("tab-dialog"), true);
-  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 2, type: "prompt", message: "Enter code" });
+  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 2, type: "prompt", message: "Enter code", origin: "https://example.com" });
 
   const concurrentReply: Array<[boolean, string]> = [];
   runDialog(
@@ -255,7 +255,7 @@ it("BD-209: TabLife removes Electron's default -run-dialog OS sheet, auto-accept
   assert.equal(life.answerJavaScriptDialog("tab-dialog", { accept: true, promptText: "456" }), true);
   assert.deepEqual(promptReply, [[true, "456"]]);
   assert.equal(life.hasOpenDialog("tab-dialog"), true);
-  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 3, type: "confirm", message: "second" });
+  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 3, type: "confirm", message: "second", origin: "https://example.com", url: "https://example.com/" });
   assert.equal(life.answerJavaScriptDialog("tab-dialog", { accept: false }), true);
   assert.deepEqual(concurrentReply, [[false, ""]]);
   assert.equal(life.hasOpenDialog("tab-dialog"), false);

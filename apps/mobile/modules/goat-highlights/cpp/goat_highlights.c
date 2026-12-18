@@ -21,6 +21,7 @@ struct w2c_env {
 
 static w2c_highlights instance;
 static struct w2c_env env = {&instance};
+static bool runtime_initialized = false;
 static bool instantiated = false;
 
 #include "generated/id_ranges.inc"
@@ -77,9 +78,16 @@ static void reset_instance(void) {
   instantiated = false;
 }
 
+void goat_highlights_trim_memory(void) {
+  reset_instance();
+}
+
 static void ensure_instance(void) {
   if (instantiated) return;
-  wasm_rt_init();
+  if (!runtime_initialized) {
+    wasm_rt_init();
+    runtime_initialized = true;
+  }
   wasm2c_highlights_instantiate(&instance, &env);
   instantiated = true;
 }

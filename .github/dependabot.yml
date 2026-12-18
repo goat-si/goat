@@ -225,7 +225,6 @@ updates:
   - package-ecosystem: gomod
     directories:
       - "/pen"
-      - "/apps/mobile/modules/goat-pen/go"
     target-branch: "goat2"
     schedule:
       interval: weekly
@@ -237,8 +236,7 @@ updates:
       default-days: 7
     commit-message:
       prefix: "chore(deps)"
-    # Indirect requirements too: goat-pen/go lists Pen's x/crypto, x/net, x/sys and flynn/noise as indirect, and they
-    # must keep up with /pen or a read-only go build of the mobile bridge fails.
+    # Indirect requirements too, so golang.org/x/text and the other indirect modules keep up with the direct ones.
     allow:
       - dependency-type: all
     groups:

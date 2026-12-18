@@ -227,7 +227,7 @@ vi.mock("@legendapp/list/react-native", () => {
       props.testID === "goat-bot-home-scroll" ? (
         <HomeList {...(props as unknown as HomeListProps)} />
       ) : (
-        <div>
+        <div data-testid="goat-bot-chat-list" data-scrolls-to-top={String(props.scrollsToTop ?? true)}>
           {props.data?.map((item) => (
             <div key={item.id}>{props.renderItem?.({ item })}</div>
           ))}
@@ -454,6 +454,18 @@ async function press(button: HTMLButtonElement | undefined) {
   expect(button).toBeDefined();
   await act(async () => button?.click());
 }
+
+// IMG_3454: a tap near the transparent header lands on the status bar, and UIKit's scroll-to-top threw the
+// reader to the oldest row of a long chat.
+it("the chat keeps the reader's place when the status bar is tapped", async () => {
+  session.routines = [];
+  session.tasks = [];
+  const view = await render([event({ kind: "routine", id: "r-1", name: "Daily check" })]);
+  const chat = view.container.querySelector('[data-testid="goat-bot-chat-list"]');
+  expect(chat).not.toBeNull();
+  expect(chat?.getAttribute("data-scrolls-to-top")).toBe("false");
+  await view.unmount();
+});
 
 it("a routine's event line opens Home with that routine scrolled into view, even from Library", async () => {
   session.routines = [routine("r-other", "Inbox sweep"), routine("r-1", "Daily check")];

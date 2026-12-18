@@ -1,4 +1,10 @@
 import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
+import {
+  clearActiveRustShellEnvironment,
+  invalidateActiveRustShellOnGlobalClear,
+} from "./rust-shell-persistence";
+import { getActiveRustShellStore } from "../persistence/rustShellStore";
+import { isRustShellStoreNative } from "../persistence/rustShellStoreTypes";
 import { loadExpo } from "../native/lazyNativeModules";
 import type { HotShellKvStore } from "../persistence/hot-shell-store";
 import {
@@ -255,12 +261,20 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
     await Promise.allSettled([...writes].flatMap(([write, id]) => id === environmentId ? [write] : []));
     const stored = await native.listScopes();
     await native.removeScopes(stored.filter((scope) => scopeEnvironment(scope) === environmentId));
+    if (getActiveRustShellStore() !== null || isRustShellStoreNative(native)) {
+      await clearActiveRustShellEnvironment(
+        environmentId,
+        async () => (isRustShellStoreNative(native) ? native : null),
+      );
+    }
     failedEnvironmentClears.delete(environmentId);
   };
   const clearAll = async () => {
     clearGeneration++;
     pending.clear();
+    const drainShell = invalidateActiveRustShellOnGlobalClear();
     writeIndex([]);
+    await drainShell;
     await runClearAll();
   };
   const clearEnvironment = async (environmentId: string) => {
@@ -382,14 +396,28 @@ export async function clearConversationCache(
   scope: { readonly type: "all" } | { readonly type: "environment"; readonly environmentId: string },
   resolveNative: () => Promise<ConversationCacheNative | null> = resolveConversationCacheNative,
 ): Promise<void> {
+  if (scope.type === "all") {
+    await invalidateActiveRustShellOnGlobalClear();
+  }
   if (launchCache !== null) {
     await (scope.type === "all" ? launchCache.clearAll() : launchCache.clearEnvironment(scope.environmentId));
     return;
   }
   const native = await resolveNative();
-  if (native === null) return;
+  if (native === null) {
+    if (scope.type === "environment" && getActiveRustShellStore() !== null) {
+      await clearActiveRustShellEnvironment(scope.environmentId, async () => null);
+    }
+    return;
+  }
   if (scope.type === "all") return native.clear();
   await native.start();
   const owned = (await native.listScopes()).filter((key) => scopeEnvironment(key) === scope.environmentId);
   if (owned.length > 0) await native.removeScopes(owned);
+  if (getActiveRustShellStore() !== null || isRustShellStoreNative(native)) {
+    await clearActiveRustShellEnvironment(
+      scope.environmentId,
+      async () => (isRustShellStoreNative(native) ? native : null),
+    );
+  }
 }

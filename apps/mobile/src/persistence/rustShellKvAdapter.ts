@@ -1,0 +1,336 @@
+/**
+ * Bounded Rust-backed `HotShellKvStore` adapter (`kv_entries`):
+ * - Bounded L0 in-memory cache (<= 256 entries, <= 512 KiB total, <= 256 KiB per value, TTL-checked)
+ * - `getStringAsync` read-through for evicted or oversized entries
+ * - Paginated hydration guarded by `clearEpoch` and per-key `keyVersion`
+ * - Serialized native writes + per-chunk staleness checks so multi-chunk batches never overwrite
+ *   newer committed values
+ * - Propagates permanent failures and throws `RustShellDeferredError` on lifecycle deferral.
+ */
+
+import type { HotShellKvStore } from "./hot-shell-store";
+import {
+  RUST_SHELL_MAX_KV_BATCH_BYTES,
+  RUST_SHELL_MAX_KV_OPS_PER_TX,
+  RustShellDeferredError,
+  type RustShellKvEntry,
+  type RustShellSaveOutcome,
+  type RustShellStoreNative,
+} from "./rustShellStoreTypes";
+
+const MAX_L0_CACHE_ENTRIES = 256;
+const MAX_L0_CACHE_VALUE_BYTES = 256 * 1024;
+const MAX_L0_CACHE_TOTAL_BYTES = 512 * 1024;
+const MAX_KEY_VERSION_ENTRIES = 2048;
+
+export interface RustShellKvAdapter {
+  readonly kv: HotShellKvStore;
+  /** Reads from L0 cache first and falls through to Rust `getKv` for evicted or oversized entries. */
+  readonly getStringAsync: (key: string) => Promise<string | null>;
+  /** Paginated hydration of all live KV entries matching `prefix` into the bounded L0 cache. */
+  readonly hydratePrefix: (prefix?: string, pageLimit?: number) => Promise<number>;
+  /** Clears all KV entries durably in Rust `kv_entries` and invalidates the L0 cache. */
+  readonly clearAllAsync: () => Promise<RustShellSaveOutcome>;
+  /** Flushes any pending KV writes that were deferred during background transitions. */
+  readonly flushPending: () => Promise<void>;
+  /** Drops the JS L0 memory cache on memory pressure without losing committed SQLite rows. */
+  readonly evictMemoryCache: () => void;
+  readonly drainInFlight: () => Promise<void>;
+  readonly invalidateForGlobalClear: () => void;
+  readonly pendingCount: () => number;
+}
+
+interface CachedKvSlot {
+  readonly value: string;
+  readonly expiresAtMs: number | null;
+  readonly bytes: number;
+}
+
+interface PendingKvSlot {
+  readonly value: string | null;
+  readonly version: number;
+  readonly updatedAtMs: number;
+}
+
+export function createRustShellKvAdapter(
+  native: RustShellStoreNative,
+  options?: {
+    readonly nowMs?: () => number;
+    readonly isEssential?: () => boolean;
+    readonly onClear?: () => void;
+    readonly onError?: (op: string, cause: unknown) => void;
+  },
+): RustShellKvAdapter {
+  const nowMs = options?.nowMs ?? (() => Date.now());
+  const isEssential = options?.isEssential ?? (() => false);
+  const cache = new Map<string, CachedKvSlot>();
+  let cacheTotalBytes = 0;
+  let clearEpoch = 0;
+  let nextKeyVersion = 0;
+  let evictedVersionFloor = 0;
+  const keyVersion = new Map<string, number>();
+  const pending = new Map<string, PendingKvSlot>();
+  let kvWriteTail: Promise<void> = Promise.resolve();
+
+  const serializeKvWrite = <T>(task: () => Promise<T>): Promise<T> => {
+    const next = kvWriteTail.then(task);
+    kvWriteTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  const bumpKey = (key: string): number => {
+    const version = (nextKeyVersion += 1);
+    if (keyVersion.has(key)) {
+      keyVersion.delete(key);
+    } else if (keyVersion.size >= MAX_KEY_VERSION_ENTRIES) {
+      // Only evict non-pending keys; record their version in `evictedVersionFloor` so concurrent
+      // hydration/read-through conservatively avoids overwriting any newer evicted write.
+      for (const [oldKey, oldVersion] of keyVersion) {
+        if (pending.has(oldKey)) continue;
+        keyVersion.delete(oldKey);
+        if (oldVersion > evictedVersionFloor) evictedVersionFloor = oldVersion;
+        break;
+      }
+    }
+    keyVersion.set(key, version);
+    return version;
+  };
+
+  const cacheEvict = (key: string): void => {
+    const existing = cache.get(key);
+    if (existing !== undefined) {
+      cache.delete(key);
+      cacheTotalBytes -= existing.bytes;
+    }
+  };
+
+  const cacheSet = (key: string, value: string, expiresAtMs: number | null): void => {
+    cacheEvict(key);
+    const bytes = value.length * 2;
+    if (bytes > MAX_L0_CACHE_VALUE_BYTES) return;
+    while (
+      cache.size >= MAX_L0_CACHE_ENTRIES ||
+      (cache.size > 0 && cacheTotalBytes + bytes > MAX_L0_CACHE_TOTAL_BYTES)
+    ) {
+      const oldest = cache.keys().next();
+      if (oldest.done) break;
+      cacheEvict(oldest.value);
+    }
+    cache.set(key, { value, expiresAtMs, bytes });
+    cacheTotalBytes += bytes;
+  };
+
+  const commitKey = (key: string, expectedEpoch: number, expectedSlot: PendingKvSlot): Promise<void> =>
+    serializeKvWrite(async () => {
+      if (clearEpoch !== expectedEpoch) return;
+      const entry = pending.get(key);
+      if (entry !== expectedSlot) return;
+      try {
+        const outcome =
+          entry.value === null
+            ? await native.deleteKv(key, isEssential())
+            : await native.putKv(
+                key,
+                entry.value,
+                entry.version,
+                entry.updatedAtMs,
+                null,
+                isEssential(),
+              );
+        if (outcome.status === "saved" && clearEpoch === expectedEpoch && pending.get(key) === entry) {
+          pending.delete(key);
+        }
+      } catch (cause) {
+        options?.onError?.("kv", cause);
+      }
+    });
+
+  const enqueue = (key: string, value: string | null): PendingKvSlot => {
+    const version = bumpKey(key);
+    if (value === null) cacheEvict(key);
+    else cacheSet(key, value, null);
+    const slot: PendingKvSlot = { value, version, updatedAtMs: nowMs() };
+    pending.set(key, slot);
+    return slot;
+  };
+
+  const flushBatchChunks = (
+    items: ReadonlyArray<readonly [key: string, slot: PendingKvSlot]>,
+    startEpoch: number,
+    essential: boolean,
+  ): Promise<void> =>
+    serializeKvWrite(async () => {
+      let chunkTracked: Array<readonly [string, PendingKvSlot]> = [];
+      let chunkBytes = 0;
+
+      const sendChunk = async (): Promise<void> => {
+        if (chunkTracked.length === 0) return;
+        if (clearEpoch !== startEpoch) return;
+        // Re-check every key immediately before submitting so superseded entries are never written.
+        const livePuts: Array<RustShellKvEntry> = [];
+        const liveDeletes: Array<string> = [];
+        const liveTracked: Array<readonly [string, PendingKvSlot]> = [];
+        for (const [key, slot] of chunkTracked) {
+          if (pending.get(key) !== slot) continue;
+          liveTracked.push([key, slot]);
+          if (slot.value === null) liveDeletes.push(key);
+          else {
+            livePuts.push({
+              key,
+              value: slot.value,
+              version: slot.version,
+              updatedAtMs: slot.updatedAtMs,
+              expiresAtMs: null,
+            });
+          }
+        }
+        chunkTracked = [];
+        chunkBytes = 0;
+        if (liveTracked.length === 0) return;
+        const outcome = await native.syncShellDelta([], [], livePuts, liveDeletes, essential);
+        if (outcome.status !== "saved") {
+          throw new RustShellDeferredError(outcome.reason);
+        }
+        if (clearEpoch === startEpoch) {
+          for (const [key, slot] of liveTracked) {
+            if (pending.get(key) === slot) pending.delete(key);
+          }
+        }
+      };
+
+      for (const [key, slot] of items) {
+        if (clearEpoch !== startEpoch) return;
+        if (pending.get(key) !== slot) continue;
+        const entryBytes = key.length + (slot.value === null ? 0 : slot.value.length * 3);
+        if (
+          chunkTracked.length >= RUST_SHELL_MAX_KV_OPS_PER_TX ||
+          (chunkTracked.length > 0 && chunkBytes + entryBytes > RUST_SHELL_MAX_KV_BATCH_BYTES)
+        ) {
+          await sendChunk();
+        }
+        chunkTracked.push([key, slot]);
+        chunkBytes += entryBytes;
+      }
+      await sendChunk();
+    });
+
+  const flushEntriesAsync = async (
+    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
+  ): Promise<void> => {
+    if (entries.length === 0) return;
+    const startEpoch = clearEpoch;
+    const deduped = new Map<string, PendingKvSlot>();
+    for (const [key, value] of entries) {
+      deduped.set(key, enqueue(key, value));
+    }
+    await flushBatchChunks([...deduped.entries()], startEpoch, isEssential());
+  };
+
+  const clearAllAsync = (): Promise<RustShellSaveOutcome> => {
+    clearEpoch += 1;
+    keyVersion.clear();
+    evictedVersionFloor = 0;
+    cache.clear();
+    cacheTotalBytes = 0;
+    pending.clear();
+    options?.onClear?.();
+    return serializeKvWrite(() => native.clearAllKv(true));
+  };
+
+  const kv: HotShellKvStore = {
+    getStringSync: (key) => {
+      const slot = cache.get(key);
+      if (slot === undefined) return null;
+      if (slot.expiresAtMs !== null && slot.expiresAtMs <= nowMs()) {
+        cacheEvict(key);
+        return null;
+      }
+      return slot.value;
+    },
+    setStringSync: (key, value) => {
+      const epoch = clearEpoch;
+      const slot = enqueue(key, value);
+      void commitKey(key, epoch, slot);
+    },
+    deleteKeySync: (key) => {
+      const epoch = clearEpoch;
+      const slot = enqueue(key, null);
+      void commitKey(key, epoch, slot);
+    },
+    clearAllSync: () => {
+      void clearAllAsync().catch((cause: unknown) => options?.onError?.("clearAllKv", cause));
+    },
+    flushBatchSync: (entries) => {
+      void flushEntriesAsync(entries).catch((cause: unknown) => options?.onError?.("kvBatch", cause));
+    },
+    flushBatchAsync: flushEntriesAsync,
+  };
+
+  return {
+    kv,
+    getStringAsync: async (key) => {
+      const pendingSlot = pending.get(key);
+      if (pendingSlot !== undefined) return pendingSlot.value;
+      const cached = kv.getStringSync(key);
+      if (cached !== null) return cached;
+      const startEpoch = clearEpoch;
+      const startWriteVersion = nextKeyVersion;
+      const entry = await native.getKv(key, nowMs());
+      if (entry === null) return null;
+      const latestVersion = keyVersion.get(key) ?? evictedVersionFloor;
+      if (clearEpoch === startEpoch && !pending.has(key) && latestVersion <= startWriteVersion) {
+        cacheSet(entry.key, entry.value, entry.expiresAtMs ?? null);
+      }
+      return entry.value;
+    },
+    hydratePrefix: async (prefix = "", pageLimit = 512) => {
+      const startEpoch = clearEpoch;
+      const limit = Math.max(1, Math.min(1024, Math.floor(pageLimit)));
+      let afterKey: string | null = null;
+      let loaded = 0;
+      while (true) {
+        const snapshotWriteVersion = nextKeyVersion;
+        const rows = await native.listKvPrefix(prefix, afterKey, nowMs(), limit);
+        if (clearEpoch !== startEpoch) return loaded;
+        for (const row of rows) {
+          if (pending.has(row.key)) continue;
+          const latestVersion = keyVersion.get(row.key) ?? evictedVersionFloor;
+          if (latestVersion > snapshotWriteVersion) continue;
+          cacheSet(row.key, row.value, row.expiresAtMs ?? null);
+          loaded += 1;
+        }
+        if (rows.length < limit) break;
+        const last = rows[rows.length - 1];
+        if (last === undefined) break;
+        afterKey = last.key;
+      }
+      return loaded;
+    },
+    clearAllAsync,
+    flushPending: async () => {
+      if (pending.size === 0) return;
+      const startEpoch = clearEpoch;
+      const items = [...pending.entries()];
+      await flushBatchChunks(items, startEpoch, true);
+    },
+    evictMemoryCache: () => {
+      cache.clear();
+      cacheTotalBytes = 0;
+    },
+    drainInFlight: async () => {
+      await kvWriteTail;
+    },
+    invalidateForGlobalClear: () => {
+      clearEpoch += 1;
+      keyVersion.clear();
+      evictedVersionFloor = 0;
+      cache.clear();
+      cacheTotalBytes = 0;
+      pending.clear();
+    },
+    pendingCount: () => pending.size,
+  };
+}

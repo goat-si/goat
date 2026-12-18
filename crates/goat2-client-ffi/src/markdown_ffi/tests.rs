@@ -1,0 +1,594 @@
+use super::*;
+
+fn collect_links(blocks: &[FfiMarkdownBlock]) -> Vec<&FfiMarkdownLink> {
+    let mut links = Vec::new();
+    for block in blocks {
+        for node in &block.nodes {
+            match &node.kind {
+                FfiMarkdownNodeKind::Paragraph { text }
+                | FfiMarkdownNodeKind::Heading { text, .. } => {
+                    links.extend(text.links.iter());
+                }
+                FfiMarkdownNodeKind::Table { header, rows, .. } => {
+                    for cell in header {
+                        links.extend(cell.text.links.iter());
+                    }
+                    for row in rows {
+                        for cell in &row.cells {
+                            links.extend(cell.text.links.iter());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    links
+}
+
+#[test]
+fn security_gate_red_green_blocks_file_percent_and_control_char_bypasses() {
+    // Baseline proof: raw core classifier allows `file:` as File, embedded C0 `\x01` as Relative,
+    // and percent-decoded CR/LF / NUL inside Email/File targets.
+    assert!(matches!(
+        goat2_client_markdown::classify_link("file:///etc/passwd"),
+        MarkdownLinkTarget::File { .. }
+    ));
+    assert!(matches!(
+        goat2_client_markdown::classify_link("java\u{0001}script:alert(1)"),
+        MarkdownLinkTarget::Relative { .. }
+    ));
+    assert!(matches!(
+        goat2_client_markdown::classify_link("mailto:a%0D%0Ab@example.org"),
+        MarkdownLinkTarget::Email { address } if address.contains("\r\n")
+    ));
+    assert!(matches!(
+        goat2_client_markdown::classify_link("./a%00b.txt"),
+        MarkdownLinkTarget::File { path, .. } if path.contains('\0')
+    ));
+
+    let dangerous_payloads = [
+        "javascript:alert(1)",
+        "JaVaScRiPt:alert(1)",
+        "java\tscript:alert(1)",
+        "java\nscript:alert(1)",
+        "java\rscript:alert(1)",
+        "java\u{0000}script:alert(1)",
+        "java\u{0001}script:alert(1)",
+        "java\u{000b}script:alert(1)",
+        " \u{0001}javascript:alert(1)",
+        "\u{feff}javascript:alert(1)",
+        "java\u{200b}script:alert(1)",
+        "java%73cript:alert(1)",
+        "%6a%61%76%61%73%63%72%69%70%74:alert(1)",
+        "vbscript:msgbox(1)",
+        "Vb\u{000c}ScRiPt:msgbox(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "DATA:image/svg+xml,<svg onload=alert(1)>",
+        "da\u{0007}ta:text/html,hi",
+        "file:///etc/passwd",
+        "FILE:///Users/me/.ssh/id_rsa",
+        "file:/etc/hosts",
+        "file://server/share/secret.txt",
+        "file%3A///tmp/test",
+        "fi\tle:///etc/passwd",
+        "fi\u{0001}le:///etc/passwd",
+        "\u{202e}file:///etc/passwd",
+        "https://example.com/\u{0000}evil",
+        "https://example.com/a\r\nX-Injected:1",
+        "mailto:a%0D%0Ab@example.org",
+        "./a%00b.txt",
+        "#section%0Ainjected",
+    ];
+
+    for payload in dangerous_payloads {
+        assert_eq!(
+            classify_markdown_link(payload),
+            MarkdownLinkTarget::Blocked {
+                reason: MarkdownLinkBlockedReason::DangerousScheme,
+            },
+            "classify_markdown_link failed to block {payload:?}"
+        );
+        assert_eq!(
+            ffi_classify_markdown_link(payload.to_owned()),
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::DangerousScheme,
+            },
+            "ffi_classify_markdown_link failed to block {payload:?}"
+        );
+        assert_eq!(
+            ffi_classify_markdown_image_src(payload.to_owned()),
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::DangerousScheme,
+            },
+            "ffi_classify_markdown_image_src failed to block {payload:?}"
+        );
+    }
+
+    // Verify consistent blocking inside parsed AST for both links and images (including percent-encoded bypasses).
+    let md = concat!(
+        "[xss](javascript:alert(1))\n\n",
+        "[lfi](file:///etc/passwd)\n\n",
+        "[ctrl](java&#x01;script:alert(1))\n\n",
+        "[pct_js](java%73cript:foo)\n\n",
+        "[pct_crlf](mailto:a%0D%0Ab@example.org)\n\n",
+        "[pct_nul](./a%00b.txt)\n\n",
+        "![svg](data:image/svg+xml,<svg/>)\n\n",
+        "![lfi_img](fi&#x09;le:///etc/passwd)\n\n",
+        "![js_img](vbscript:msgbox(1))\n\n",
+        "![abs_img](/etc/passwd)\n\n",
+        "![bad_web_img](https://)\n\n",
+        "![ok_img](https://cdn.goat.si/a.png)\n",
+    );
+    let doc = parse_markdown(md.to_owned()).expect("parse markdown");
+    let links = collect_links(&doc.blocks);
+    assert_eq!(links.len(), 12);
+    for blocked in &links[..9] {
+        assert_eq!(
+            blocked.target,
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::DangerousScheme,
+            },
+            "expected DangerousScheme for {:?}",
+            blocked.href
+        );
+    }
+    for unsupported in &links[9..11] {
+        assert_eq!(
+            unsupported.target,
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::UnsupportedScheme,
+            },
+            "expected UnsupportedScheme for {:?}",
+            unsupported.href
+        );
+    }
+    assert_eq!(
+        links[11].target,
+        FfiMarkdownLinkTarget::Web {
+            url: "https://cdn.goat.si/a.png".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn security_gate_validates_web_urls_and_restricts_images_to_web() {
+    for bad_web in [
+        "https:",
+        "https://",
+        "http:/local",
+        "https:///nohost",
+        "ftp://example.com",
+        "ftp%3A//example.com",
+        "f%74p://example.com",
+        "tel:123",
+        "ftp:42",
+        "tel%3A123",
+        "ftp%3A42",
+    ] {
+        assert_eq!(
+            ffi_classify_markdown_link(bad_web.to_owned()),
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::UnsupportedScheme,
+            },
+            "expected malformed web URL {bad_web:?} to be blocked"
+        );
+        assert_eq!(
+            ffi_classify_markdown_image_src(bad_web.to_owned()),
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::UnsupportedScheme,
+            },
+            "expected malformed image URL {bad_web:?} to be blocked"
+        );
+    }
+
+    assert_eq!(
+        ffi_classify_markdown_link("https://goat.si/docs".to_owned()),
+        FfiMarkdownLinkTarget::Web {
+            url: "https://goat.si/docs".to_owned(),
+        }
+    );
+    assert_eq!(
+        ffi_classify_markdown_link("mailto:team@goat.si".to_owned()),
+        FfiMarkdownLinkTarget::Email {
+            address: "team@goat.si".to_owned(),
+        }
+    );
+    assert_eq!(
+        ffi_classify_markdown_link("goat-thread://v1/thr_123".to_owned()),
+        FfiMarkdownLinkTarget::Thread {
+            thread_id: "thr_123".to_owned(),
+        }
+    );
+    assert!(matches!(
+        ffi_classify_markdown_link("src/main.rs:42".to_owned()),
+        FfiMarkdownLinkTarget::File {
+            line: Some(42),
+            network: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        ffi_classify_markdown_link("main.rs%3A42".to_owned()),
+        FfiMarkdownLinkTarget::File { .. } | FfiMarkdownLinkTarget::Relative { .. }
+    ));
+    assert_eq!(
+        ffi_classify_markdown_image_src("mailto:team@goat.si".to_owned()),
+        FfiMarkdownLinkTarget::Blocked {
+            reason: FfiMarkdownBlockedReason::UnsupportedScheme,
+        }
+    );
+    assert_eq!(
+        ffi_classify_markdown_image_src("goat-thread://v1/thr_123".to_owned()),
+        FfiMarkdownLinkTarget::Blocked {
+            reason: FfiMarkdownBlockedReason::UnsupportedScheme,
+        }
+    );
+    assert_eq!(
+        ffi_classify_markdown_link("   ".to_owned()),
+        FfiMarkdownLinkTarget::Blocked {
+            reason: FfiMarkdownBlockedReason::Empty,
+        }
+    );
+}
+
+#[test]
+fn streaming_session_tracks_monotonic_revisions_and_keeps_committed_prefix_immutable() {
+    let session = StreamingMarkdownSession::new();
+    assert_eq!(session.revision().unwrap(), 0);
+
+    // Wrong base is rejected without mutating state.
+    assert_eq!(
+        session.append_delta(1, "# Title\n".to_owned()).unwrap_err(),
+        FfiMarkdownError::RevisionMismatch {
+            expected: 0,
+            got: 1,
+        }
+    );
+    assert_eq!(session.revision().unwrap(), 0);
+
+    // Empty chunk validates base and does not advance revision.
+    let noop = session.append_delta(0, String::new()).unwrap();
+    assert_eq!(noop.revision, 0);
+    assert!(noop.patches.is_empty());
+
+    // Stream heading + blank line -> heading commits immediately!
+    let d1 = session
+        .append_delta(0, "# Hello\n\nFirst para".to_owned())
+        .unwrap();
+    assert_eq!(d1.revision, 1);
+    assert_eq!(d1.committed_count, 1);
+    assert_eq!(d1.newly_committed.len(), 1);
+    assert!(d1.newly_committed[0].closed);
+    let committed_heading_id = d1.newly_committed[0].id;
+    let committed_heading_rev = d1.newly_committed[0].rev;
+    assert_eq!(d1.tail_blocks.len(), 1);
+    assert!(!d1.tail_blocks[0].closed);
+
+    // Replaying base=0 now fails.
+    assert_eq!(
+        session.append_delta(0, " stale".to_owned()).unwrap_err(),
+        FfiMarkdownError::RevisionMismatch {
+            expected: 1,
+            got: 0,
+        }
+    );
+
+    // Stream tokens into the open tail: committed prefix is NOT re-emitted or re-rendered!
+    let closed_renders_before = d1.stats.closed_renders;
+    let mut rev = d1.revision;
+    for tok in [" graph", " with", " **bold**", " text"] {
+        let delta = session.append_delta(rev, tok.to_owned()).unwrap();
+        assert_eq!(delta.revision, rev + 1);
+        assert_eq!(delta.committed_count, 1);
+        assert!(delta.newly_committed.is_empty());
+        assert_eq!(delta.stats.closed_renders, closed_renders_before);
+        assert_eq!(delta.tail_blocks.len(), 1);
+        rev = delta.revision;
+    }
+
+    // Finish closes the remaining open tail.
+    let fin = session.finish(rev).unwrap();
+    assert_eq!(fin.revision, rev + 1);
+    assert!(fin.finished);
+    assert_eq!(fin.committed_count, 2);
+    assert!(fin.tail_blocks.is_empty());
+    assert_eq!(fin.newly_committed.len(), 1);
+
+    // Idempotent finish with current revision.
+    let fin2 = session.finish(fin.revision).unwrap();
+    assert_eq!(fin2.revision, fin.revision);
+    assert!(fin2.patches.is_empty());
+
+    // Snapshot preserves exact committed block identity & revision.
+    let snap = session.snapshot().unwrap();
+    assert_eq!(snap.revision, fin.revision);
+    assert!(snap.finished);
+    assert_eq!(snap.committed_blocks.len(), 2);
+    assert_eq!(snap.committed_blocks[0].id, committed_heading_id);
+    assert_eq!(snap.committed_blocks[0].rev, committed_heading_rev);
+    assert!(snap.tail_blocks.is_empty());
+
+    // Reset monotonically advances revision (never resets back to 0) and rejects old base.
+    let reset_snap = session.reset("Fresh start\n\nSecond".to_owned()).unwrap();
+    assert_eq!(reset_snap.revision, fin.revision + 1);
+    assert!(!reset_snap.finished);
+    assert_eq!(reset_snap.committed_blocks.len(), 1);
+    assert_eq!(reset_snap.tail_blocks.len(), 1);
+    assert_eq!(
+        session
+            .append_delta(fin.revision, "old".to_owned())
+            .unwrap_err(),
+        FfiMarkdownError::RevisionMismatch {
+            expected: reset_snap.revision,
+            got: fin.revision,
+        }
+    );
+}
+
+#[test]
+fn flat_ast_covers_all_required_block_and_inline_kinds() {
+    let md = concat!(
+        "## Heading *em*\n\n",
+        "Paragraph with **strong**, ~~strike~~, `code`, [link](https://goat.si), and ![pic](https://goat.si/p.png).\n\n",
+        "```rust\nfn main() {}\n```\n\n",
+        "> Quoted text\n\n",
+        "- [x] Done task\n",
+        "- [ ] Open task\n\n",
+        "| Col A | Col B |\n",
+        "|:------|------:|\n",
+        "| left  | right |\n\n",
+        "---\n",
+    );
+
+    let doc = parse_markdown(md.to_owned()).expect("parse full document");
+    assert_eq!(doc.blocks.len(), 7);
+
+    assert!(matches!(
+        &doc.blocks[0].nodes[0].kind,
+        FfiMarkdownNodeKind::Heading {
+            level: 2,
+            setext: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &doc.blocks[1].nodes[0].kind,
+        FfiMarkdownNodeKind::Paragraph { text }
+            if text.links.len() == 2
+                && text.runs.iter().any(|r| r.style & FFI_STYLE_STRONG != 0)
+                && text.runs.iter().any(|r| r.style & FFI_STYLE_STRIKETHROUGH != 0)
+                && text.runs.iter().any(|r| r.kind == FfiMarkdownRunKind::Code)
+                && text.runs.iter().any(|r| r.kind == FfiMarkdownRunKind::Image)
+    ));
+    assert!(matches!(
+        &doc.blocks[2].nodes[0].kind,
+        FfiMarkdownNodeKind::CodeBlock {
+            fenced: true,
+            fence_closed: true,
+            language: Some(lang),
+            code,
+            ..
+        } if lang == "rust" && code == "fn main() {}"
+    ));
+    assert!(matches!(
+        &doc.blocks[3].nodes[0].kind,
+        FfiMarkdownNodeKind::BlockQuote
+    ));
+    assert!(matches!(
+        &doc.blocks[4].nodes[0].kind,
+        FfiMarkdownNodeKind::ListBlock { ordered: false, .. }
+    ));
+    let tasks: Vec<Option<bool>> = doc.blocks[4]
+        .nodes
+        .iter()
+        .filter_map(|n| match n.kind {
+            FfiMarkdownNodeKind::ListItem { task } => Some(task),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tasks, vec![Some(true), Some(false)]);
+    assert!(matches!(
+        &doc.blocks[5].nodes[0].kind,
+        FfiMarkdownNodeKind::Table { alignments, header, rows }
+            if alignments == &[FfiMarkdownAlignment::Left, FfiMarkdownAlignment::Right]
+                && header.len() == 2
+                && rows.len() == 1
+                && rows[0].cells.len() == 2
+    ));
+    assert!(matches!(
+        &doc.blocks[6].nodes[0].kind,
+        FfiMarkdownNodeKind::ThematicBreak
+    ));
+}
+
+#[test]
+fn latex_math_ranges_handle_inline_display_single_backslash_escapes_and_utf16() {
+    let md = concat!(
+        "한국어 😀 $x^2 + y^2 = z^2$ 그리고 \\(a+b\\)\n\n",
+        "$$\\frac{1}{2}$$\n\n",
+        "\\[\\int_0^1 x\\,dx\\]\n\n",
+        "Costs $5 and $10, escaped \\$x\\$, and `$not_math$` only.\n",
+    );
+    let doc = parse_markdown(md.to_owned()).expect("parse math doc");
+    assert_eq!(doc.blocks.len(), 4);
+
+    // Block 0: inline $...$ and ordinary single-backslash \(...\) with CJK + emoji UTF-16 offsets.
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 2);
+    assert!(!text.math_ranges[0].display_mode);
+    assert_eq!(text.math_ranges[0].tex, "x^2 + y^2 = z^2");
+    let s0 = text.math_ranges[0].display;
+    assert_eq!(
+        &text.text[s0.byte_start as usize..s0.byte_end as usize],
+        "$x^2 + y^2 = z^2$"
+    );
+    assert_eq!(
+        s0.utf16_start,
+        text.text[..s0.byte_start as usize].encode_utf16().count() as u64
+    );
+    assert_eq!(
+        s0.utf16_end,
+        text.text[..s0.byte_end as usize].encode_utf16().count() as u64
+    );
+    assert!(!text.math_ranges[1].display_mode);
+    assert_eq!(text.math_ranges[1].tex, "a+b");
+
+    // Block 1: $$...$$ display math.
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[1].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 1);
+    assert!(text.math_ranges[0].display_mode);
+    assert_eq!(text.math_ranges[0].tex, "\\frac{1}{2}");
+
+    // Block 2: ordinary single-backslash \[...\] display math.
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[2].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 1);
+    assert!(text.math_ranges[0].display_mode);
+    assert_eq!(text.math_ranges[0].tex, "\\int_0^1 x,dx");
+
+    // Block 3: currency ($5 and $10), escaped \$x\$, and code span (`$not_math$`) produce zero math.
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[3].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert!(
+        text.math_ranges.is_empty(),
+        "unexpected math: {:?}",
+        text.math_ranges
+    );
+
+    // Entity-prefixed escapes preserve exact alignment across ASCII and multi-byte Unicode scalars
+    // without panicking or poisoning the session.
+    let entity_doc = parse_markdown(
+        "&amp; \\$x\\$ and &copy;한 \\$y\\$ and &#38;😀 \\(a+b\\) and &mdash;끝 \\[c+d\\]"
+            .to_owned(),
+    )
+    .expect("parse entity + unicode math");
+    let FfiMarkdownNodeKind::Paragraph { text } = &entity_doc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 2, "got {:?}", text.math_ranges);
+    assert!(!text.math_ranges[0].display_mode);
+    assert_eq!(text.math_ranges[0].tex, "a+b");
+    assert!(text.math_ranges[1].display_mode);
+    assert_eq!(text.math_ranges[1].tex, "c+d");
+
+    // Verify streaming session handles entity + Unicode + escapes + `&amp;amp;` cleanly.
+    let s = StreamingMarkdownSession::new();
+    let r1 = s
+        .append_delta(
+            0,
+            "&amp;한\\$z\\$ &copy;가\\(u+v\\) &amp;amp; \\$w\\$ &amp;amp; \\(p+q\\)".to_owned(),
+        )
+        .unwrap();
+    let FfiMarkdownNodeKind::Paragraph { text } = &r1.tail_blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 2, "got {:?}", text.math_ranges);
+    assert_eq!(text.math_ranges[0].tex, "u+v");
+    assert_eq!(text.math_ranges[1].tex, "p+q");
+
+    // Adjacent entities (`&copy;&copy;&amp;`) must keep exact escape alignment.
+    let adj_esc = parse_markdown("&copy;&copy;&amp; \\$x\\$".to_owned()).expect("adj esc");
+    let FfiMarkdownNodeKind::Paragraph { text } = &adj_esc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert!(text.math_ranges.is_empty(), "got {:?}", text.math_ranges);
+    let adj_math = parse_markdown("&copy;&copy;&amp; \\(u+v\\)".to_owned()).expect("adj math");
+    let FfiMarkdownNodeKind::Paragraph { text } = &adj_math.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 1, "got {:?}", text.math_ranges);
+    assert_eq!(text.math_ranges[0].tex, "u+v");
+
+    // Currency tokens before legitimate math must never absorb the subsequent formula.
+    let mixed = parse_markdown("$5 and $10 plus $x+y$".to_owned()).expect("parse currency+math");
+    let FfiMarkdownNodeKind::Paragraph { text } = &mixed.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 1, "got {:?}", text.math_ranges);
+    assert_eq!(text.math_ranges[0].tex, "x+y");
+}
+
+#[test]
+fn math_scanner_scales_linearly_on_adversarial_currency_and_unmatched_delimiters() {
+    // Previously quadratic on both `"$1 ".repeat(n)` AND `"$1 ".repeat(n) + "x$"`.
+    // Verify strictly linear O(N) work count deterministically without wall-clock sleeps.
+    for n in [250usize, 2_000, 8_000] {
+        let input = format!("{}x$", "$1 ".repeat(n));
+        let core_blocks = goat2_client_markdown::parse(&input);
+        let goat2_client_markdown::NodeKind::Paragraph { text } = &core_blocks[0].nodes[0].kind
+        else {
+            panic!("expected paragraph");
+        };
+        let (ranges, ops) = super::math::extract_math_ranges_counted(text, Some(&input));
+        assert!(ranges.is_empty(), "currency + trailing x$ must not pair");
+        assert!(
+            ops <= (input.len() as u64) * 6 + 64,
+            "non-linear work for n={n}: ops={ops}, len={}",
+            input.len()
+        );
+    }
+
+    let repeated_currency = "$1 ".repeat(16_000);
+    let doc = parse_markdown(repeated_currency).expect("parse 48 KiB currency");
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert!(text.math_ranges.is_empty());
+
+    // Unmatched `$$`, `\(`, `\[` delimiters also scan linearly.
+    let unmatched = "$$ ".repeat(4_000) + &"\\( ".repeat(4_000) + &"\\[ ".repeat(4_000);
+    let doc2 = parse_markdown(unmatched).expect("parse unmatched delimiters");
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc2.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert!(text.math_ranges.is_empty());
+
+    // Incremental appends on a streaming session with repeated currency + trailing `x$` stay fast.
+    let session = StreamingMarkdownSession::new();
+    let mut rev = 0u64;
+    let chunk = "$9 ".repeat(400);
+    for _ in 0..20 {
+        let delta = session.append_delta(rev, chunk.clone()).unwrap();
+        rev = delta.revision;
+        let FfiMarkdownNodeKind::Paragraph { text } = &delta.tail_blocks[0].nodes[0].kind else {
+            panic!("expected tail paragraph");
+        };
+        assert!(text.math_ranges.is_empty());
+    }
+    let tail_delta = session.append_delta(rev, "x$".to_owned()).unwrap();
+    let FfiMarkdownNodeKind::Paragraph { text } = &tail_delta.tail_blocks[0].nodes[0].kind else {
+        panic!("expected tail paragraph");
+    };
+    assert!(text.math_ranges.is_empty());
+}
+
+#[test]
+fn session_enforces_input_size_cap_without_mutating_state() {
+    assert!(matches!(
+        StreamingMarkdownSession::with_max_bytes(0),
+        Err(FfiMarkdownError::InvalidConfig { .. })
+    ));
+    let session = StreamingMarkdownSession::with_max_bytes(16).unwrap();
+    let d1 = session.append_delta(0, "hello ".to_owned()).unwrap();
+    assert_eq!(d1.revision, 1);
+    let err = session
+        .append_delta(1, "this exceeds sixteen bytes".to_owned())
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        FfiMarkdownError::InputTooLarge { max: 16, .. }
+    ));
+    assert_eq!(session.revision().unwrap(), 1);
+    assert!(matches!(
+        session.reset("01234567890123456789".to_owned()),
+        Err(FfiMarkdownError::InputTooLarge { max: 16, .. })
+    ));
+    assert_eq!(session.revision().unwrap(), 1);
+}

@@ -69,6 +69,13 @@ impl Desk for ClientsDesk {
                 psk: None,
                 ticket: None,
             },
+            DeskPath::Addrs => match c.admit_addrs(offer.remote, offer.conn) {
+                Ok(t) => Decision::Admit {
+                    psk: None,
+                    ticket: Some(Box::new(t)),
+                },
+                Err(r) => r.decision(),
+            },
             _ => Decision::Refuse { code: 0 },
         }
     }
@@ -84,6 +91,7 @@ impl Desk for ClientsDesk {
                 DeskPath::Client | DeskPath::ServicePair => c.serve_admitted(served).await,
                 DeskPath::AccountPhone => c.serve_account_phone(served.session).await,
                 DeskPath::AccountRoomKey => c.serve_room_key(served.session).await,
+                DeskPath::Addrs => c.serve_addrs(served.session, served.ticket).await,
                 _ => served.session.close(close_code::NOT_ADMITTED).await,
             }
         })

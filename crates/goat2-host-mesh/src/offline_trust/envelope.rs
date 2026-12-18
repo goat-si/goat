@@ -15,8 +15,8 @@
 //! key = HKDF-SHA256(ikm = uplink key, salt, info = "goat-offline-trust-v3/uplink"); AAD = AAD_PREFIX |
 //! header | signer_pub; signature = Ed25519(SIG_PREFIX | everything before the signature).
 //!
-//! The phone side (`pen/mobile/offline_outbox.go`) implements the same bytes; the interop tests pin
-//! both directions with fixtures produced by the other side.
+//! The phone side (Go oracle `pen/internal/phoneoracle/offline.go`, Rust `goat2-mobile-transport` `svc/outbox.rs`)
+//! implements the same bytes; the interop tests pin both directions with fixtures produced by the other side.
 
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral};

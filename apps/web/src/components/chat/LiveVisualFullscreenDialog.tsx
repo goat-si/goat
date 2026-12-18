@@ -27,17 +27,17 @@ import {
   buildLiveVisualShellHtml,
   buildLiveVisualShellUrl,
   canLoadLiveVisualShellRoute,
-} from "./liveVisualShell";
+} from "~/lib/liveVisual/liveVisualShell";
 import type { LiveVisualFixRequest, LiveVisualFollowUpRequest } from "./LiveVisualFrame";
 
 const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;
 const EXTERNAL_CHART_SCRIPT_STRIP_RE =
   /<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^"]*"|'[^']*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^']*')[^>]*>\s*<\/script>/gi;
 
-let vizChartRuntimeModulePromise: Promise<typeof import("./vizChartRuntimeLazy")> | null = null;
-function loadVizChartRuntimeModule(): Promise<typeof import("./vizChartRuntimeLazy")> {
+let vizChartRuntimeModulePromise: Promise<typeof import("~/lib/liveVisual/vizChartRuntimeLazy")> | null = null;
+function loadVizChartRuntimeModule(): Promise<typeof import("~/lib/liveVisual/vizChartRuntimeLazy")> {
   if (vizChartRuntimeModulePromise === null) {
-    vizChartRuntimeModulePromise = import("./vizChartRuntimeLazy").catch((err: unknown) => {
+    vizChartRuntimeModulePromise = import("~/lib/liveVisual/vizChartRuntimeLazy").catch((err: unknown) => {
       vizChartRuntimeModulePromise = null;
       throw err;
     });

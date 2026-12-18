@@ -1,0 +1,390 @@
+{
+  "$defs": {
+    "ScheduledTaskSchedule": {
+      "description": "Trigger configuration for a scheduled task.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "everyMs": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 60000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "interval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "everyMs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "timeOfDay": {
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+              "type": "string"
+            },
+            "type": {
+              "const": "fixed_time",
+              "type": "string"
+            },
+            "weekdays": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 7,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "timeOfDay"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "allowChecksWithoutPullRequest": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "dedupe": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookDedupe"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "filters": {
+              "items": {
+                "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+              },
+              "maxItems": 16,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "maxDeliveryAgeMinutes": {
+              "format": "uint32",
+              "maximum": 1440,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "signature": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookSignature"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "webhook",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScheduledTaskWebhookDedupe": {
+      "additionalProperties": false,
+      "description": "Deduplication and coalescing rules for webhook triggers.",
+      "properties": {
+        "coalesceKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coalesceWindowSeconds": {
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 10,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "replayKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScheduledTaskWebhookFilter": {
+      "additionalProperties": false,
+      "description": "Single JSON-path filter predicate for webhook triggers.",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/ScheduledTaskWebhookFilterOp"
+        },
+        "path": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "value": true
+      },
+      "required": [
+        "path",
+        "op"
+      ],
+      "type": "object"
+    },
+    "ScheduledTaskWebhookFilterOp": {
+      "description": "Predicate operators supported by webhook payload filters.",
+      "enum": [
+        "equals",
+        "notEquals",
+        "startsWith",
+        "in",
+        "exists"
+      ],
+      "type": "string"
+    },
+    "ScheduledTaskWebhookSignature": {
+      "additionalProperties": false,
+      "description": "Non-secret webhook signature verification metadata.",
+      "properties": {
+        "encoding": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "header": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "prefix": {
+          "maxLength": 64,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "secretRef": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secretSet": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "header"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineParseIssue": {
+      "description": "Non-fatal parse or validation issue for a file in `<dataDir>/team-routines/`.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "error"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineStepFailurePolicy": {
+      "description": "How a team routine reacts when an individual step fails.",
+      "enum": [
+        "abort",
+        "skip_dependents",
+        "continue"
+      ],
+      "type": "string"
+    },
+    "TeamRoutineStepView": {
+      "description": "Public wire representation of one step inside a declarative team routine.",
+      "properties": {
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependsOn": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "gateScript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "onFailure": {
+          "$ref": "#/$defs/TeamRoutineStepFailurePolicy"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "prompt",
+        "onFailure"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineView": {
+      "description": "Public wire representation of a declarative multi-bot team routine spec from `<dataDir>/team-routines/`.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "gateScript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "maxParallelSteps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "schedule": {
+          "$ref": "#/$defs/ScheduledTaskSchedule"
+        },
+        "sourceFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/TeamRoutineStepView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "enabled",
+        "schedule",
+        "maxParallelSteps",
+        "steps"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `list_team_routines`.",
+  "properties": {
+    "issues": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TeamRoutineParseIssue"
+      },
+      "type": "array"
+    },
+    "routines": {
+      "items": {
+        "$ref": "#/$defs/TeamRoutineView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "routines"
+  ],
+  "title": "TeamRoutinesListResult",
+  "type": "object"
+}

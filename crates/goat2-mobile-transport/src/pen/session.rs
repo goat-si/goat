@@ -1,5 +1,5 @@
 //! The closed set of sessions a phone opens to a node (contract "Sessions", "Service clients", "Service
-//! invites", "Direct listener" addresses, and the account phone admission of `pen/mobile/account_auth.go`).
+//! invites", "Direct listener" addresses, and the account phone admission of `pen/internal/phoneoracle/admit.go`).
 //!
 //! Every phone dial names one [`PenSession`]; [`PenSession::spec`] turns it into the handshake kind, the
 //! optional PSK, the message 1 payload and the relay channel, so no caller assembles those by hand.
@@ -11,7 +11,7 @@ use crate::pen::noise::{
 use crate::pen::wire::{ChannelTag, is_control_stream};
 use zeroize::Zeroizing;
 
-/// The stream of an account phone admission (`pen/mobile/account_auth.go` `AdmitAccountPhone`).
+/// The stream of an account phone admission (`pen/internal/phoneoracle/admit.go` `AccountPhoneStream`).
 pub const STREAM_ACCOUNT_PHONE: &str = "account-phone";
 /// The stream of a direct-address request (contract "Direct listener", direct addresses).
 pub const STREAM_ADDRS: &str = "addrs";

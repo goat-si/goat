@@ -288,6 +288,7 @@ impl PenLinks {
     ) -> RecordStatusOutcome {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let seq = count_as_activity.then(|| self.next_activity_seq());
+        let hash = peer_status_hash(status);
         let outcome = {
             let _reconcile = self
                 .reconcile_lock
@@ -317,6 +318,18 @@ impl PenLinks {
                 {
                     self.work_wake.notify_one();
                 }
+                let quiet = !status_busy(status)
+                    && hash.is_some()
+                    && m.last_status_hash == hash
+                    && m.last_status.as_ref().is_some_and(|held| {
+                        held.threads == status.threads && held.live_heads == status.live_heads
+                    });
+                m.quiet_polls = if quiet {
+                    m.quiet_polls.saturating_add(1)
+                } else {
+                    0
+                };
+                m.last_status_hash = hash;
                 m.last_status = Some(status.clone());
                 m.last_status_at = Some(std::time::Instant::now());
                 m.version_mismatch = false;
@@ -351,6 +364,49 @@ impl PenLinks {
         outcome
     }
 
+    /// A `statusUnchanged` answer completed from the status held for the member, when that is
+    /// still the one whose hash was sent; None otherwise (the caller asks again without a hash).
+    pub(super) fn complete_unchanged_status(
+        &self,
+        pen_node_id: &str,
+        sent_hash: Option<&str>,
+        status: PeerHostStatus,
+    ) -> Option<PeerHostStatus> {
+        let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        let m = held.get(pen_node_id)?;
+        if sent_hash.is_none() || m.last_status_hash.as_deref() != sent_hash {
+            return None;
+        }
+        Some(status.with_stable_part_of(m.last_status.as_ref()?))
+    }
+
+    /// When the status monitor next refreshes a linked member (see [STATUS_REFRESH_QUIET]).
+    pub(super) fn status_refresh_interval_for(&self, pen_node_id: &str) -> Duration {
+        let quiet_polls = self
+            .members
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .map_or(0, |m| m.quiet_polls);
+        if quiet_polls < QUIET_POLLS_TO_SLOW {
+            return STATUS_REFRESH_INTERVAL;
+        }
+        status_refresh_interval(quiet_polls, self.focus_pen_nodes().contains(pen_node_id))
+    }
+}
+
+/// The status refresh cadence of a linked machine after `quiet_polls` quiet statuses in a row.
+pub(super) fn status_refresh_interval(quiet_polls: u32, focused: bool) -> Duration {
+    if focused || quiet_polls < QUIET_POLLS_TO_SLOW {
+        STATUS_REFRESH_INTERVAL
+    } else if quiet_polls < 2 * QUIET_POLLS_TO_SLOW {
+        STATUS_REFRESH_QUIET
+    } else {
+        STATUS_REFRESH_IDLE
+    }
+}
+
+impl PenLinks {
     pub(super) fn focus_pen_nodes(&self) -> HashSet<String> {
         let folded = self
             .interests

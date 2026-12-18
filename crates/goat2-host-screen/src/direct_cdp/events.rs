@@ -2,14 +2,20 @@
 //! lifecycle and dialogs. Events are handled in order; anything that needs a CDP round trip runs
 //! in its own task so a slow call never holds up the next paused request.
 
+#[path = "events_transport.rs"]
+mod transport;
+
+#[cfg(test)]
+pub(crate) use transport::handle_transport_event;
+pub(crate) use transport::run_transport_events;
+
 use super::browser::{Browser, SessionRole};
 use super::guard::{self, PausedRequest};
-use super::tab::{FileChooserEvent, PendingDialog};
-use super::transport::{CdpEvent, CdpEvents, CdpTarget, TransportDetachReason, TransportEvent};
+use super::tab::{FileChooserEvent, PendingDialog, sanitize_dialog_location};
+use super::transport::{CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 /// Bounded COOP/process-swap reattach window for external tabs (PRD Part 6 §4.1).
@@ -38,167 +44,6 @@ pub(crate) async fn run(browser: Weak<Browser>, mut events: CdpEvents) {
     }
 }
 
-/// Event loop for external transports (`TransportEvent`) such as Chrome MV3 Native Messaging.
-#[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
-pub(crate) async fn run_transport_events(
-    browser: Weak<Browser>,
-    mut events: mpsc::UnboundedReceiver<TransportEvent>,
-) {
-    while let Some(event) = events.recv().await {
-        let Some(browser) = browser.upgrade() else {
-            return;
-        };
-        handle_transport_event(&browser, event);
-    }
-    if let Some(browser) = browser.upgrade() {
-        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-        let ids: Vec<String> = state.tabs.keys().cloned().collect();
-        for id in ids {
-            state.drop_tab(&id);
-        }
-        drop(state);
-        browser.attached.notify_waiters();
-    }
-}
-
-#[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
-pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEvent) {
-    match event {
-        TransportEvent::Cdp {
-            target,
-            method,
-            params,
-        } => {
-            let resolved_session = match (&target.external_tab_id, &target.session_id) {
-                (Some(ext_id), None) => {
-                    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-                    state
-                        .tabs
-                        .values()
-                        .find(|t| t.external_tab_id == Some(*ext_id))
-                        .map(|t| t.session_id.clone())
-                }
-                (_, Some(sid)) => Some(sid.clone()),
-                (None, None) => None,
-            };
-            handle_with_target(
-                browser,
-                CdpEvent {
-                    session_id: resolved_session,
-                    method,
-                    params,
-                },
-                Some(&target),
-            );
-        }
-        TransportEvent::Detached {
-            external_tab_id,
-            session_id,
-            reason,
-        } => {
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            let matched_tab_id = state
-                .tabs
-                .values()
-                .find(|t| {
-                    (external_tab_id.is_some() && t.external_tab_id == external_tab_id)
-                        || session_id.as_deref().is_some_and(|sid| t.session_id == sid)
-                })
-                .map(|t| t.tab_id.clone());
-            if let Some(tab_id) = matched_tab_id {
-                match reason {
-                    TransportDetachReason::CanceledByUser => {
-                        if let Some(tab) = state.tabs.get_mut(&tab_id) {
-                            tab.mark_user_in_control("canceled_by_user");
-                        }
-                    }
-                    TransportDetachReason::ReplacedWithDevtools => {
-                        if let Some(tab) = state.tabs.get_mut(&tab_id) {
-                            tab.mark_devtools_open();
-                        }
-                    }
-                    TransportDetachReason::TargetClosed => {
-                        // Distinguish internal COOP/renderer swap detach from permanent TabRemoved.
-                        if let Some(tab) = state.tabs.get_mut(&tab_id) {
-                            tab.enter_reattaching(Instant::now() + COOP_REATTACH_WINDOW);
-                        }
-                    }
-                    TransportDetachReason::TransportLost => {
-                        state.drop_tab(&tab_id);
-                    }
-                }
-            }
-        }
-        TransportEvent::HumanYield {
-            external_tab_id,
-            reason,
-        } => {
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(tab) = state
-                .tabs
-                .values_mut()
-                .find(|t| t.external_tab_id == Some(external_tab_id))
-            {
-                tab.mark_user_in_control(reason);
-            }
-        }
-        TransportEvent::HumanResume { external_tab_id } => {
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(tab) = state
-                .tabs
-                .values_mut()
-                .find(|t| t.external_tab_id == Some(external_tab_id))
-            {
-                tab.mark_human_resumed();
-            }
-        }
-        TransportEvent::TabUpdated {
-            external_tab_id,
-            url,
-            title,
-            status,
-            ..
-        } => {
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(tab) = state
-                .tabs
-                .values_mut()
-                .find(|t| t.external_tab_id == Some(external_tab_id))
-            {
-                if let Some(url) = url {
-                    tab.url = url;
-                }
-                if let Some(title) = title {
-                    tab.title = title;
-                }
-                if let Some(status) = status {
-                    tab.nav_phase = if status == "loading" {
-                        "loading"
-                    } else {
-                        "loaded"
-                    };
-                    if status == "complete" {
-                        tab.load_fired = true;
-                    }
-                }
-                tab.changed.notify_waiters();
-            }
-        }
-        TransportEvent::TabRemoved { external_tab_id } => {
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            let tab_id = state
-                .tabs
-                .values()
-                .find(|t| t.external_tab_id == Some(external_tab_id))
-                .map(|t| t.tab_id.clone());
-            if let Some(tab_id) = tab_id {
-                state.drop_tab(&tab_id);
-            }
-        }
-        TransportEvent::DownloadObserved { .. } => {}
-    }
-}
-
 fn str_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
@@ -212,11 +57,25 @@ fn tab_of_session(browser: &Browser, session: Option<&str>) -> Option<String> {
     }
 }
 
+/// The tab owning this main or child OOPIF session, if any.
+fn tab_of_session_or_child(browser: &Browser, session: Option<&str>) -> Option<String> {
+    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    match state.sessions.get(session?) {
+        Some(SessionRole::Tab(tab)) => Some(tab.clone()),
+        Some(SessionRole::Child { tab: Some(t), .. }) => Some(t.clone()),
+        _ => None,
+    }
+}
+
 fn handle(browser: &Arc<Browser>, event: CdpEvent) {
     handle_with_target(browser, event, None);
 }
 
-fn handle_with_target(browser: &Arc<Browser>, event: CdpEvent, raw_target: Option<&CdpTarget>) {
+pub(super) fn handle_with_target(
+    browser: &Arc<Browser>,
+    event: CdpEvent,
+    raw_target: Option<&CdpTarget>,
+) {
     let session = event.session_id.as_deref();
     let params = &event.params;
     match event.method.as_str() {
@@ -318,9 +177,10 @@ fn handle_with_target(browser: &Arc<Browser>, event: CdpEvent, raw_target: Optio
         | "Page.lifecycleEvent"
         | "Page.loadEventFired" => on_lifecycle(browser, session, &event.method, params),
         "Page.javascriptDialogOpening" => {
-            if let Some(tab) = tab_of_session(browser, session) {
+            if let Some(tab) = tab_of_session_or_child(browser, session) {
                 let kind = str_at(params, "/type").unwrap_or("alert").to_owned();
                 let message = crate::secrets::redact::replacement().to_owned();
+                let (origin, url) = sanitize_dialog_location(str_at(params, "/url"));
                 browser.with_tab(&tab, |t| {
                     t.dialog_seq = t.dialog_seq.saturating_add(1);
                     t.dialog = Some(PendingDialog {
@@ -329,25 +189,20 @@ fn handle_with_target(browser: &Arc<Browser>, event: CdpEvent, raw_target: Optio
                         // The dialog blocks the page's scripts, so the field values it might quote cannot
                         // be read to redact them: the message is withheld (its kind still shows).
                         message,
+                        origin,
+                        url,
                     });
                     t.changed.notify_waiters();
                 });
             }
         }
         "Page.javascriptDialogClosed" => {
-            if let Some(tab) = tab_of_session(browser, session) {
+            if let Some(tab) = tab_of_session_or_child(browser, session) {
                 browser.with_tab(&tab, |t| t.dialog = None);
             }
         }
         "Page.fileChooserOpened" => {
-            let tab = tab_of_session(browser, session).or_else(|| {
-                let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-                match state.sessions.get(session?) {
-                    Some(SessionRole::Child { tab: Some(t), .. }) => Some(t.clone()),
-                    _ => None,
-                }
-            });
-            if let Some(tab) = tab {
+            if let Some(tab) = tab_of_session_or_child(browser, session) {
                 let backend_node_id = params
                     .get("backendNodeId")
                     .and_then(Value::as_u64)

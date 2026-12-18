@@ -106,7 +106,8 @@ export function createMotionController(options: MotionControllerOptions = {}): M
   const applyRestAttribute = () => {
     const root = doc?.documentElement;
     if (!root) return;
-    if (clock.getSnapshot().resting) {
+    const snapshot = clock.getSnapshot();
+    if (snapshot.resting || !snapshot.pageVisible) {
       root.setAttribute("data-motion-rest", "true");
     } else {
       root.removeAttribute("data-motion-rest");

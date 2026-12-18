@@ -1,0 +1,194 @@
+import java.io.File
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+fun readConfigValue(propertyName: String, envName: String): String? =
+    providers.gradleProperty(propertyName).orNull?.takeIf { it.isNotBlank() }
+        ?: providers.environmentVariable(envName).orNull?.takeIf { it.isNotBlank() }
+
+val explicitVersionCode = readConfigValue("goatMobileVersionCode", "GOAT_MOBILE_BUILD_NUMBER")
+    ?.toIntOrNull()
+val configuredVersionCode = explicitVersionCode ?: 1
+val configuredVersionName = readConfigValue("goatMobileVersionName", "GOAT_MOBILE_VERSION")
+    ?: "1.0.0-native"
+
+val releaseKeystorePath = readConfigValue("goatAndroidKeystoreFile", "GOAT_ANDROID_KEYSTORE_FILE")
+val releaseKeystorePassword = readConfigValue("goatAndroidKeystorePassword", "GOAT_ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = readConfigValue("goatAndroidKeyAlias", "GOAT_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = readConfigValue("goatAndroidKeyPassword", "GOAT_ANDROID_KEY_PASSWORD")
+val hasReleaseSigning = releaseKeystorePath != null &&
+    releaseKeystorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
+android {
+    namespace = "si.goat.mobile"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "si.goat.goat2.native"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = configuredVersionCode
+        versionName = configuredVersionName
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        vectorDrawables {
+            useSupportLibrary = true
+        }
+    }
+
+    // Play App Signing / Beta keystore continuity: release signing is supplied exclusively via
+    // Gradle properties or CI environment variables (never committed). Without them, release builds
+    // remain unsigned rather than silently signing with a debug key.
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = File(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    flavorDimensions += "channel"
+    productFlavors {
+        // Side-by-side preview app (M2-M4): installs alongside RN si.goat.goat2.mobile
+        // while targeting PenChannel.RELEASE (production relay infrastructure).
+        create("preview") {
+            dimension = "channel"
+            isDefault = true
+            applicationId = "si.goat.goat2.native"
+            manifestPlaceholders["appName"] = "GOAT 2 Native"
+            manifestPlaceholders["appScheme"] = "goat2-native"
+            buildConfigField("String", "GOAT_PEN_CHANNEL", "\"release\"")
+            buildConfigField("String", "GOAT_APP_CHANNEL", "\"preview\"")
+        }
+
+        // Local development flavor: targets PenChannel.DEV.
+        create("dev") {
+            dimension = "channel"
+            applicationId = "si.goat.goat2.native.dev"
+            manifestPlaceholders["appName"] = "GOAT 2 Native Dev"
+            manifestPlaceholders["appScheme"] = "goat2-native-dev"
+            buildConfigField("String", "GOAT_PEN_CHANNEL", "\"dev\"")
+            buildConfigField("String", "GOAT_APP_CHANNEL", "\"dev\"")
+        }
+
+        // M5 cutover flavor: assumes si.goat.goat2.mobile in place with Play App Signing continuity.
+        create("production") {
+            dimension = "channel"
+            applicationId = "si.goat.goat2.mobile"
+            manifestPlaceholders["appName"] = "GOAT 2"
+            manifestPlaceholders["appScheme"] = "goat2"
+            buildConfigField("String", "GOAT_PEN_CHANNEL", "\"release\"")
+            buildConfigField("String", "GOAT_APP_CHANNEL", "\"production\"")
+        }
+    }
+
+    buildTypes {
+        debug {
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    packaging {
+        // Required for Android 15+ 16 KB ELF page-size alignment of uncompressed .so libraries
+        // (libgoat2_client_ffi.so, libjnidispatch.so, libghostty-vt, libgoat_highlights).
+        // Native C/Rust .so targets linked into this app must pass -Wl,-z,max-page-size=16384.
+        jniLibs {
+            useLegacyPackaging = false
+        }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.security.crypto)
+    implementation(libs.kotlinx.coroutines.android)
+
+    // Pinned 16 KB page-aligned JNA runtime required for UniFFI Rust bindings (M1-INT).
+    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+
+    debugImplementation(libs.androidx.compose.ui.tooling)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.kotlinx.coroutines.test)
+}
+
+// Aggregate alias so `./gradlew :app:testDebugUnitTest` runs unit tests across every channel flavor.
+tasks.register("testDebugUnitTest") {
+    group = "verification"
+    description = "Runs debug unit tests across preview, dev, and production flavors."
+    dependsOn(
+        "testPreviewDebugUnitTest",
+        "testDevDebugUnitTest",
+        "testProductionDebugUnitTest",
+    )
+}
+
+// Guard M5 production cutover releases against accidentally shipping default versionCode=1.
+tasks.matching { it.name == "assembleProductionRelease" || it.name == "bundleProductionRelease" }
+    .configureEach {
+        doFirst {
+            require(explicitVersionCode != null && explicitVersionCode > 1) {
+                "Production release builds require an explicit monotonic goatMobileVersionCode / " +
+                    "GOAT_MOBILE_BUILD_NUMBER > 1 exceeding the highest shipped RN versionCode."
+            }
+        }
+    }

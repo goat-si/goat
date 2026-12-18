@@ -1,0 +1,446 @@
+//! Unified, panic-contained, strictly synchronous UniFFI facade (`NativeClientHandle`).
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+use crate::cache::ConversationCache;
+use crate::cache_shell_ffi::CacheShellHandle;
+use crate::composer_outbox_ffi::ComposerOutboxHandle;
+use crate::core_platform_ffi::{
+    DeepLinkRouterHandle, DiagnosticsCollectorHandle, PreferencesStoreHandle,
+};
+use crate::domains_mvp_ffi::{
+    DiffReadStoreHandle, FilesStoreHandle, PrStoreHandle, TerminalStoreHandle,
+};
+use crate::domains_parity_ffi::{
+    GitWriteStoreHandle, LiveViewStoreHandle, MediaStudioStoreHandle, MemoryStoreHandle,
+    NotesStoreHandle,
+};
+use crate::engine::ClientCoreEngine;
+use crate::markdown_ffi::FfiMarkdownSnapshot;
+use crate::notifications_ffi::NotificationCoordinatorHandle;
+use crate::pen_transport_ffi::{PenOpenOptions, PenTransportManager};
+use crate::rpc_ffi::{
+    FfiRpcAttachOutcome, FfiRpcOutboundFrame, FfiRpcRequestSpec, HostRpcClientHandle,
+};
+use crate::supervisor_ffi::{FfiSupervisorCommand, SupervisorHandle};
+use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
+use crate::workspace_ffi::WorkspaceHandle;
+
+use super::pen_bridge::{InternalPenSocketBridge, pump_supervisor_commands_internal};
+use super::pipeline::MegazordInner;
+use super::types::{
+    FfiBoundaryMetrics, FfiNativeChangeBatch, FfiNativeClientConfig, FfiNativeClientError,
+    FfiNativeIngestOutcome, FfiNativeLifecycleReport, FfiNativeQuiesceReport, FfiNativeTrimReport,
+    NativeClientWakeListener,
+};
+
+/// Single unified Megazord UniFFI handle wiring all 10 M1 subsystems inside Rust with zero
+/// FFI ping-pong, coordinated dual-SQLite `0xdead10cc` lifecycle, and atomic boundary telemetry.
+#[derive(uniffi::Object)]
+pub struct NativeClientHandle {
+    inner: Arc<MegazordInner>,
+}
+
+fn guard_ffi<T>(
+    f: impl FnOnce() -> Result<T, FfiNativeClientError>,
+) -> Result<T, FfiNativeClientError> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(FfiNativeClientError::Internal {
+            reason: "panic caught at NativeClientHandle FFI boundary".into(),
+        })
+    })
+}
+
+#[uniffi::export]
+impl NativeClientHandle {
+    /// Construct a unified Megazord runtime coordinating all M1 subsystems and both SQLite stores.
+    #[uniffi::constructor]
+    pub fn new(config: FfiNativeClientConfig) -> Result<Arc<Self>, FfiNativeClientError> {
+        guard_ffi(|| {
+            let inner = MegazordInner::new(config)?;
+            Ok(Arc::new(Self { inner }))
+        })
+    }
+
+    // ---- Single coalesced wake & 64 KiB pull-drain surface ----
+
+    /// Register the single unified pull-drain wake listener. Wakes immediately if changes exist.
+    pub fn subscribe_wake(
+        &self,
+        listener: Arc<dyn NativeClientWakeListener>,
+    ) -> Result<u64, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.subscribe_wake_internal(listener))
+    }
+
+    /// Remove the active wake listener if its `subscription_id` matches.
+    pub fn unsubscribe_wake(&self, subscription_id: u64) -> Result<bool, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.unsubscribe_wake_internal(subscription_id))
+    }
+
+    /// Drain unified UI changes within `byte_budget` (`0` uses `64 KiB`). Re-arms wake when `!has_more`.
+    pub fn drain_changes(
+        &self,
+        byte_budget: u64,
+    ) -> Result<FfiNativeChangeBatch, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.drain_changes_internal(byte_budget))
+    }
+
+    /// Update the active visible UI surface across Supervisor, Workspace, ThreadSession, and Markdown.
+    pub fn set_active_surface(
+        &self,
+        surface: FfiClientSurface,
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.set_active_surface_internal(surface, now_ms))
+    }
+
+    // ---- Zero-ping-pong Pen / WS / RPC / Supervisor pipeline ----
+
+    /// Open a Pen transport socket wired directly into the Rust pipeline via `InternalPenSocketBridge`
+    /// so inbound frames NEVER bounce across FFI to Swift or Kotlin.
+    pub fn open_managed_socket(
+        &self,
+        environment_id: String,
+        options: PenOpenOptions,
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            if environment_id.trim().is_empty() {
+                return Err(FfiNativeClientError::InvalidInput {
+                    field: "environment_id".into(),
+                    reason: "must not be empty".into(),
+                });
+            }
+            let bridge = Arc::new(InternalPenSocketBridge::new(
+                Arc::downgrade(&self.inner),
+                environment_id,
+                now_ms,
+            ));
+            self.inner.pen.open_socket(options, bridge).map_err(|e| {
+                FfiNativeClientError::SubsystemFailed {
+                    subsystem: "pen_transport".into(),
+                    reason: e.to_string(),
+                }
+            })
+        })
+    }
+
+    /// Attach a transport socket directly across Supervisor, HostRpc, and Outbox in one Rust call.
+    pub fn attach_socket(
+        &self,
+        environment_id: String,
+        socket_id: String,
+        now_ms: u64,
+    ) -> Result<FfiRpcAttachOutcome, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            self.inner
+                .attach_socket_internal(&environment_id, &socket_id, now_ms)
+        })
+    }
+
+    /// Notify socket close directly across Supervisor and HostRpc in one Rust call.
+    pub fn on_socket_closed(
+        &self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+        close_code: Option<u16>,
+        reason: String,
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            self.inner.on_socket_closed_internal(
+                &environment_id,
+                &socket_id,
+                attachment_epoch,
+                close_code,
+                reason,
+                now_ms,
+            )
+        })
+    }
+
+    /// Encode and send a host JSON-RPC request directly over the managed Pen socket (or return
+    /// the encoded frame when sent over an external socket).
+    ///
+    /// Automatically normalizes M1-H2 logical domain method names (`notes.*`, `memory.*`,
+    /// `git.*`, `live_view.*`) onto the exact `goat2-contracts::ClientFrame` snake_case wire tags.
+    pub fn send_rpc_request(
+        &self,
+        mut spec: FfiRpcRequestSpec,
+        socket_id: String,
+        attachment_epoch: u64,
+        client_request_id: Option<String>,
+        send_via_pen: bool,
+        now_ms: u64,
+    ) -> Result<FfiRpcOutboundFrame, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            spec.method =
+                goat2_client_core::pipeline::canonical_host_ws_method(&spec.method).to_owned();
+            let outbound = self
+                .inner
+                .rpc
+                .begin_request(
+                    spec,
+                    socket_id.clone(),
+                    attachment_epoch,
+                    client_request_id,
+                    now_ms,
+                )
+                .map_err(|e| FfiNativeClientError::SubsystemFailed {
+                    subsystem: "rpc".into(),
+                    reason: e.to_string(),
+                })?;
+            if send_via_pen {
+                self.inner
+                    .pen
+                    .send_text(socket_id, outbound.payload_json.clone())
+                    .map_err(|e| FfiNativeClientError::SubsystemFailed {
+                        subsystem: "pen_transport".into(),
+                        reason: e.to_string(),
+                    })?;
+            }
+            Ok(outbound)
+        })
+    }
+
+    /// Drain pending Supervisor commands inside Rust, executing socket closes on Pen directly.
+    pub fn pump_supervisor_commands(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<FfiSupervisorCommand>, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| pump_supervisor_commands_internal(&self.inner, now_ms))
+    }
+
+    /// Ingest one raw host JSON frame directly through the Rust-internal zero-ping-pong pipeline.
+    pub fn ingest_raw_frame(
+        &self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+        raw_json: String,
+        now_ms: u64,
+    ) -> Result<FfiNativeIngestOutcome, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            self.inner.ingest_raw_frame_internal(
+                &environment_id,
+                &socket_id,
+                attachment_epoch,
+                raw_json,
+                now_ms,
+            )
+        })
+    }
+
+    /// Ingest a batch of raw host JSON frames in order inside one Rust call.
+    pub fn ingest_raw_batch(
+        &self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+        frames: Vec<String>,
+        now_ms: u64,
+    ) -> Result<u64, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            let mut processed = 0u64;
+            for raw_json in frames {
+                let _ = self.inner.ingest_raw_frame_internal(
+                    &environment_id,
+                    &socket_id,
+                    attachment_epoch,
+                    raw_json,
+                    now_ms,
+                )?;
+                processed = processed.saturating_add(1);
+            }
+            Ok(processed)
+        })
+    }
+
+    /// Flush due OPT-7 coalescing windows and dirty sibling shell cards inside Rust.
+    pub fn flush_coalesced(&self, now_ms: u64) -> Result<u64, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.flush_coalesced_internal(now_ms))
+    }
+
+    /// Read the active visible thread's incremental Markdown snapshot without crossing FFI per token.
+    pub fn active_markdown_snapshot(
+        &self,
+    ) -> Result<Option<FfiMarkdownSnapshot>, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.active_markdown_snapshot_internal())
+    }
+
+    // ---- Coordinated dual-SQLite 0xdead10cc lifecycle ----
+
+    pub fn will_resign_active(
+        &self,
+        now_ms: u64,
+    ) -> Result<FfiNativeLifecycleReport, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.will_resign_active_internal(now_ms))
+    }
+
+    /// Atomically quiesce and close BOTH `conversations.sqlite` and sibling `shell-store.sqlite`
+    /// plus freeze supervisor/workspace activity (`safe_to_suspend == true` proves 0 open FDs).
+    pub fn quiesce_and_close(
+        &self,
+        deadline_ms: u64,
+        now_ms: u64,
+    ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.quiesce_and_close_internal(deadline_ms, now_ms))
+    }
+
+    pub fn did_enter_background(
+        &self,
+        now_ms: u64,
+    ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.quiesce_and_close_internal(20, now_ms))
+    }
+
+    pub fn background_time_expiring(
+        &self,
+        now_ms: u64,
+    ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.background_time_expiring_internal(now_ms))
+    }
+
+    /// Advance lifecycle generation and resume writes across BOTH SQLite pools and Supervisor.
+    pub fn resume_writes(
+        &self,
+        now_ms: u64,
+    ) -> Result<FfiNativeLifecycleReport, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.resume_writes_internal(now_ms))
+    }
+
+    pub fn trim_memory(
+        &self,
+        keep_active_surface: bool,
+    ) -> Result<FfiNativeTrimReport, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.trim_memory_internal(keep_active_surface))
+    }
+
+    pub fn shutdown(&self, now_ms: u64) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.shutdown_internal(now_ms))
+    }
+
+    // ---- Lock-free FFI boundary telemetry ----
+
+    /// Read lock-free atomic FFI boundary telemetry without perturbing `ffi_calls_total`.
+    pub fn ffi_metrics(&self) -> FfiBoundaryMetrics {
+        self.inner.metrics.snapshot()
+    }
+
+    /// Reset atomic FFI boundary telemetry counters at the start of a benchmark window.
+    pub fn reset_ffi_metrics(&self) {
+        self.inner.metrics.reset();
+    }
+
+    // ---- Subsystem handle accessors (100% backward-compatible direct access) ----
+
+    pub fn pen_transport(&self) -> Arc<PenTransportManager> {
+        Arc::clone(&self.inner.pen)
+    }
+
+    pub fn supervisor(&self) -> Arc<SupervisorHandle> {
+        Arc::clone(&self.inner.supervisor)
+    }
+
+    pub fn rpc(&self) -> Arc<HostRpcClientHandle> {
+        Arc::clone(&self.inner.rpc)
+    }
+
+    pub fn engine(&self) -> Arc<ClientCoreEngine> {
+        Arc::clone(&self.inner.engine)
+    }
+
+    pub fn workspace(&self) -> Arc<WorkspaceHandle> {
+        Arc::clone(&self.inner.workspace)
+    }
+
+    pub fn thread_session(&self) -> Arc<ThreadSessionHandle> {
+        Arc::clone(&self.inner.thread_session)
+    }
+
+    pub fn composer_outbox(&self) -> Arc<ComposerOutboxHandle> {
+        Arc::clone(&self.inner.composer_outbox)
+    }
+
+    pub fn conversation_cache(&self) -> Arc<ConversationCache> {
+        Arc::clone(&self.inner.conversation_cache)
+    }
+
+    pub fn shell_cache(&self) -> Arc<CacheShellHandle> {
+        Arc::clone(&self.inner.shell_cache)
+    }
+
+    pub fn diff_read(&self) -> Arc<DiffReadStoreHandle> {
+        Arc::clone(&self.inner.diff_read)
+    }
+
+    pub fn files(&self) -> Arc<FilesStoreHandle> {
+        Arc::clone(&self.inner.files)
+    }
+
+    pub fn terminal(&self) -> Arc<TerminalStoreHandle> {
+        Arc::clone(&self.inner.terminal)
+    }
+
+    pub fn prs(&self) -> Arc<PrStoreHandle> {
+        Arc::clone(&self.inner.prs)
+    }
+
+    pub fn git_write(&self) -> Arc<GitWriteStoreHandle> {
+        Arc::clone(&self.inner.git_write)
+    }
+
+    pub fn notes(&self) -> Arc<NotesStoreHandle> {
+        Arc::clone(&self.inner.notes)
+    }
+
+    pub fn memory(&self) -> Arc<MemoryStoreHandle> {
+        Arc::clone(&self.inner.memory)
+    }
+
+    pub fn media_studio(&self) -> Arc<MediaStudioStoreHandle> {
+        Arc::clone(&self.inner.media_studio)
+    }
+
+    pub fn live_view(&self) -> Arc<LiveViewStoreHandle> {
+        Arc::clone(&self.inner.live_view)
+    }
+
+    pub fn deep_links(&self) -> Arc<DeepLinkRouterHandle> {
+        Arc::clone(&self.inner.deep_links)
+    }
+
+    pub fn preferences(&self) -> Arc<PreferencesStoreHandle> {
+        Arc::clone(&self.inner.preferences)
+    }
+
+    pub fn diagnostics(&self) -> Arc<DiagnosticsCollectorHandle> {
+        Arc::clone(&self.inner.diagnostics)
+    }
+
+    pub fn notifications(&self) -> Arc<NotificationCoordinatorHandle> {
+        Arc::clone(&self.inner.notifications)
+    }
+}

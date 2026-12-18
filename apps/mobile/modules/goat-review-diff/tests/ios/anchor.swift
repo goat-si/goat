@@ -1,5 +1,5 @@
 // Exercise the real UIScrollView/geometry update path with a preceding large file.
-private extension GoatReviewDiffView {
+private extension GoatReviewDiffCoreView {
   func checkRowAnchoring() throws {
     frame = CGRect(x: 0, y: 0, width: 390, height: 600)
     layoutSubviews()
@@ -50,4 +50,4 @@ private extension GoatReviewDiffView {
     print("Passed viewport row anchors for wrap, font, width, intra-row clamp, initial file, and reset")
   }
 }
-try GoatReviewDiffView().checkRowAnchoring()
+try GoatReviewDiffCoreView().checkRowAnchoring()

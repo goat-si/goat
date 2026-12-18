@@ -456,6 +456,56 @@ mod tests {
         assert_eq!(decide(Some(ui_access), TargetProbe::AccessDenied, 7), None);
     }
 
+    /// #5973. Observe reads a closed bound window from its handle: a live window names its
+    /// owner, a destroyed one names none.
+    #[cfg(windows)]
+    #[test]
+    fn a_destroyed_window_has_no_owner() {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowExW(
+                ex_style: u32,
+                class: *const u16,
+                name: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                parent: isize,
+                menu: isize,
+                instance: isize,
+                param: *mut std::ffi::c_void,
+            ) -> isize;
+            fn DestroyWindow(hwnd: isize) -> i32;
+        }
+        const HWND_MESSAGE: isize = -3;
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: a message-only STATIC window; the class name is NUL-terminated and outlives
+        // the call.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                0,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(hwnd, 0);
+        assert_eq!(window_owner_pid(hwnd as u64), Some(std::process::id()));
+        // SAFETY: destroys the window this thread created above, once.
+        assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+        assert_eq!(window_owner_pid(hwnd as u64), None);
+    }
+
     #[test]
     fn probes_the_live_window_owner() {
         // A bound window that still exists is checked through its live owner, never a stale pid.

@@ -1,7 +1,7 @@
 use std::ffi::{c_int, c_void};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, ffi};
@@ -9,12 +9,20 @@ use rusqlite::{Connection, OpenFlags, ffi};
 use crate::CacheConfig;
 use crate::error::CacheError;
 
+/// SQLite page cache per connection, in KiB (`PRAGMA cache_size` takes a negative KiB count). SQLite's default is
+/// also 2 MiB, but the pragma pins it so no build option or later default can grow it on the phone.
+pub(crate) const PAGE_CACHE_KIB: i64 = 2_000;
+
 /// Live connection and transaction counts shared by every connection of one cache.
 #[derive(Default)]
 pub(crate) struct Counters {
     pub open: AtomicU32,
     pub transactions: AtomicU32,
     pub close_failures: AtomicU32,
+    /// Checkpoints that left WAL frames behind (a reader, here or in another process, still used them).
+    pub incomplete_checkpoints: AtomicU64,
+    /// TRUNCATE checkpoints that reset the WAL and cut the `-wal` file to zero bytes.
+    pub wal_truncations: AtomicU64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +99,20 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
     }
     // No memory-mapped database pages: every file access goes through the handles that close() releases.
     conn.pragma_update(None, "mmap_size", 0)?;
+    // Bounded page cache on every connection (writer and each reader), and the WAL size limit on every connection:
+    // journal_size_limit is per connection, and a checkpoint run by any of them truncates to its own value.
+    conn.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
+    conn.pragma_update(None, "journal_size_limit", config.journal_size_limit_bytes)?;
+    if role == Role::Writer {
+        // Only on a brand-new, empty file (ensure_schema creates the tables after this). On an existing file the pragma
+        // starts a write transaction, so a reopen would fail while another process holds the write lock; an older
+        // file keeps its mode and `incremental_vacuum` is then a no-op (converting it needs a VACUUM of the whole file,
+        // which no suspension deadline bounds).
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        if pages == 0 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
+    }
     let mode: String = match role {
         Role::Writer => conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?,
         Role::Reader => conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?,
@@ -101,10 +123,10 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
     match role {
         Role::Writer => {
             conn.pragma_update(None, "synchronous", "NORMAL")?;
-            conn.pragma_update(None, "journal_size_limit", config.journal_size_limit_bytes)?;
             // No checkpoint inside COMMIT: COMMIT runs under the epoch gate, so an automatic checkpoint there would
             // stall resume_writes for its whole length. The writer checkpoints PASSIVE between writes instead
-            // (writer.rs CHECKPOINT_EVERY), where the drain can cancel and interrupt it.
+            // (writer.rs CHECKPOINT_EVERY) and TRUNCATE once the -wal passes journal_size_limit, where the drain can
+            // cancel and interrupt it.
             conn.pragma_update(None, "wal_autocheckpoint", 0)?;
         }
         Role::Reader => conn.pragma_update(None, "query_only", true)?,

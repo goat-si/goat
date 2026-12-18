@@ -2,6 +2,7 @@
 // app's desktop shell started (v1's primary target), connected once the host has sent its provider list.
 import { useContext, useSyncExternalStore } from "react";
 import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { EnvironmentId, type ServerProvider } from "@goat2/contracts";
 import type {
   ConnectionCatalogEntry,
@@ -68,11 +69,23 @@ function presentation(
   };
 }
 
-function useLocal(): EnvironmentPresentation {
-  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(GOAT2_ENVIRONMENT_ID));
+function useLocal(enabled = true): EnvironmentPresentation {
+  const serverConfig = useAtomValue(
+    serverEnvironment.configValueAtom(enabled ? GOAT2_ENVIRONMENT_ID : null),
+  );
   const palettePort = usePalettePort();
-  return presentation(serverConfig, palettePort === null ? null : palettePort.connected);
+  const connectedOverride = palettePort === null ? null : palettePort.connected;
+  return presentation(serverConfig, connectedOverride);
 }
+
+const CONNECTED_LOCAL_ENVIRONMENT_IDS: ReadonlyArray<EnvironmentId> = [GOAT2_ENVIRONMENT_ID];
+const EMPTY_PROVIDERS_MAP: ReadonlyMap<EnvironmentId, ReadonlyArray<ServerProvider>> = new Map();
+const environmentProvidersMapAtom: Atom.Atom<
+  ReadonlyMap<EnvironmentId, ReadonlyArray<ServerProvider>>
+> = Atom.make((get) => {
+  const providers = get(serverEnvironment.providersIgnoringCheckedAtAtom(GOAT2_ENVIRONMENT_ID));
+  return providers ? new Map([[GOAT2_ENVIRONMENT_ID, providers]]) : EMPTY_PROVIDERS_MAP;
+}).pipe(Atom.withLabel("goat2:environment-providers-map"));
 
 const NO_SUBSCRIBE = () => () => {};
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
@@ -190,15 +203,15 @@ export function usePrimaryEnvironmentId(): EnvironmentId | null {
   return GOAT2_ENVIRONMENT_ID;
 }
 
-/** v1 environments.ts:48-50 (providersByEnvironmentAtom): the one environment's provider list. */
+/** v1 environments.ts:48-50 (providersByEnvironmentAtom): the one environment's provider list, stable across check-stamp-only ticks. */
 export function useEnvironmentProviders(): ReadonlyMap<EnvironmentId, ReadonlyArray<ServerProvider>> {
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(GOAT2_ENVIRONMENT_ID));
-  return new Map(providers ? [[GOAT2_ENVIRONMENT_ID, providers]] : []);
+  return useAtomValue(environmentProvidersMapAtom);
 }
 
 export function useEnvironment(environmentId: EnvironmentId | null): EnvironmentPresentation | null {
-  const local = useLocal();
-  return environmentId === GOAT2_ENVIRONMENT_ID ? local : null;
+  const isLocal = environmentId === GOAT2_ENVIRONMENT_ID;
+  const local = useLocal(isLocal);
+  return isLocal ? local : null;
 }
 
 export function usePrimaryEnvironment(): EnvironmentPresentation | null {
@@ -207,8 +220,7 @@ export function usePrimaryEnvironment(): EnvironmentPresentation | null {
 
 /** wp7: GOAT 2's one environment is connected while the host is. */
 export function useConnectedEnvironmentIds(): ReadonlyArray<EnvironmentId> {
-  const id = usePrimaryEnvironmentId();
-  return id === null ? [] : [id];
+  return CONNECTED_LOCAL_ENVIRONMENT_IDS;
 }
 
 /** P3-F (lifted FilePreviewPanel "Open in browser"): the host's HTTP origin for GOAT 2's environment (v1

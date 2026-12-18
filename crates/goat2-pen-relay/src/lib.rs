@@ -49,3 +49,4 @@ pub use error::Error;
 pub use hooks::{Hooks, NoHooks, ReadKind, Role};
 pub use route::Route;
 pub use service::{Body, MemoryPressure, Peer, RelayService};
+pub use transport::{CapAdmission, CapListener, CoreMeterState, CoreRelayFactory, Relay, Wiring};

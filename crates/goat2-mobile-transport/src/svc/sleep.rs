@@ -1,5 +1,5 @@
-//! Sleep ingress v2, the phone side of `pen/mobile/sleep_ingress.go` and
-//! `pen/mobile/sleep_ingress_ack.go`, as a pure core (the relay HTTP calls live elsewhere).
+//! Sleep ingress v2, the phone side of the envelopes in `pen/internal/phoneoracle/sleep.go` (the Go phone
+//! client's queue and acks were deleted in mobile Pen L3-B), as a pure core (the relay HTTP calls live elsewhere).
 //!
 //! Envelopes are sealed to the phone's static P-256 key: ephemeral P-256 ECDH, HKDF-SHA256 (salt =
 //! ephemeral | recipient, info `pen-sleep-ingress-p256-v1`) and AES-256-GCM.

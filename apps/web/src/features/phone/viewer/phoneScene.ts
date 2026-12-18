@@ -211,12 +211,14 @@ export function createPhoneScene(
     SCREEN_HEIGHT,
     () => activeLayout,
   );
+  const screenRect = createDisplayScreenRect(display, orientation, screenWidth, SCREEN_HEIGHT);
   return {
     root,
     orientation,
     width,
     height,
     screenPoint,
+    screenRect,
     setDisplay(nextTexture: Texture, nextLayout: PhoneDisplayLayout) {
       activeLayout = nextLayout;
       screenMaterial.map = nextTexture;
@@ -259,6 +261,62 @@ export function updateDisplayUv(
     );
   }
   uv.needsUpdate = true;
+}
+
+export interface ProjectedScreenRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function createDisplayScreenRect(
+  display: Mesh,
+  orientation: Group,
+  width: number,
+  height: number,
+) {
+  const center = new Vector3();
+  const front = new Vector3();
+  const toCamera = new Vector3();
+  const corner = new Vector3();
+  display.geometry.computeBoundingBox();
+  const z = display.position.z + (display.geometry.boundingBox?.max.z ?? 0);
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const corners = [
+    [-halfW, -halfH],
+    [halfW, -halfH],
+    [-halfW, halfH],
+    [halfW, halfH],
+  ] as const;
+  return (camera: Camera, viewportWidth: number, viewportHeight: number): ProjectedScreenRect | null => {
+    if (viewportWidth <= 0 || viewportHeight <= 0) return null;
+    orientation.updateWorldMatrix(true, true);
+    camera.updateMatrixWorld(true);
+    center.set(0, 0, z).applyMatrix4(orientation.matrixWorld);
+    front.set(0, 0, z + 1).applyMatrix4(orientation.matrixWorld).sub(center);
+    toCamera.copy(camera.position).sub(center);
+    if (front.dot(toCamera) <= 0) return null;
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const [cx, cy] of corners) {
+      corner.set(cx, cy, z).applyMatrix4(orientation.matrixWorld).project(camera);
+      const px = (corner.x * 0.5 + 0.5) * viewportWidth;
+      const py = (0.5 - corner.y * 0.5) * viewportHeight;
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    const rectWidth = maxX - minX;
+    const rectHeight = maxY - minY;
+    if (!(rectWidth > 0 && rectHeight > 0)) return null;
+    return { x: minX, y: minY, width: rectWidth, height: rectHeight };
+  };
 }
 
 export function createDisplayProjection(

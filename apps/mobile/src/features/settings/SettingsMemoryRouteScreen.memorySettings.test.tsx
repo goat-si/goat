@@ -3,6 +3,8 @@
 import { act, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+// The Memory settings menu row draws a native chevron; SF Symbols / Tabler glyphs draw nothing here.
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./components/SettingsMotion", () => ({
   SettingsSectionEntrance: ({ children }: { readonly children?: ReactNode }) => <>{children}</>,
   SettingsDisclosure: (props: {
@@ -127,6 +129,9 @@ it("wires memory, retention, L1 approval and automatic Dreaming to the host sett
   expect(update).toHaveBeenLastCalledWith({ memoryEnabled: false });
   await act(async () => { control(view.container, L1)!.click(); });
   expect(update).toHaveBeenLastCalledWith({ memoryDreamRequireL1Approval: false });
+  // Retention is a menu row (PHIL-05): its choices appear only after the row opens the menu.
+  expect(anyButton(view.container, "30 days")).toBeUndefined();
+  await view.click("Keep daily notes, 90 days");
   await view.click("30 days");
   expect(update).toHaveBeenLastCalledWith({ memoryEpisodicRetention: "30d" });
   expect(update).toHaveBeenCalledTimes(4);
@@ -194,6 +199,9 @@ it.each([
   expect(view.container.textContent).toContain("Automatic dreaming");
   expect(view.container.textContent).toContain("Allowed");
   expect(anyButton(view.container, "30 days")).toBeUndefined();
+  // Read-only hosts show the retention value without a menu trigger.
+  expect(view.container.textContent).toContain("Keep daily notes 90 days");
+  expect(anyButton(view.container, "Keep daily notes")).toBeUndefined();
   expect(update).not.toHaveBeenCalled();
 });
 

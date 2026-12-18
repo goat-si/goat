@@ -16,17 +16,8 @@ pub(super) fn remote_binding_refused() -> PhoneError {
     )
 }
 
-pub(super) fn privacy_curtain_error() -> PhoneError {
-    let token = SafeRefusalCode::parse_or_unknown("privacy_curtain_active");
-    PhoneError::new(
-        "privacy_curtain_active",
-        "Privacy curtain is active; phone operation was refused before sending.",
-        Effect::NotSent,
-    )
-    .with_next_step("Wait for the privacy curtain to clear before observing or acting.")
-    .with_raw_code(token.clone())
-    .with_detail(token)
-}
+/// A curtain the device itself reported (not the host gate, see `phone_engine_curtain.rs`).
+const PRIVACY_CURTAIN_NEXT_STEP: &str = "Call phone.observe() until privacyCurtainActive is false, then retry. If a person is using the phone or a secure step is on screen, wait for them to finish.";
 
 pub(super) fn current_unix_epoch_ms() -> u64 {
     std::time::SystemTime::now()
@@ -212,6 +203,8 @@ fn policy_code(code: &str) -> &str {
         | "secure_field_requires_fill_secret"
         | "control_disabled"
         | "foreground_app_unknown"
+        | "app_unresponsive"
+        | "stale_observation"
         | "foreground_changed"
         | "sensitive_window_visible"
         | "recents_sensitive_preview"
@@ -226,7 +219,9 @@ fn policy_code(code: &str) -> &str {
         | "driver_busy"
         | "input_busy"
         | "window_offscreen_transition"
-        | "uiautomation_connect_failed" => code,
+        | "uiautomation_connect_failed"
+        | "deadline_exceeded"
+        | "developer_mode_disabled" => code,
         _ => "policy_denied",
     }
 }
@@ -250,7 +245,9 @@ pub(super) fn classify_diagnostic_cause(receipt: &CommandReceipt) -> &'static st
         text.push_str(&field.to_ascii_lowercase());
     }
 
-    if text.contains("dex_not_bundled")
+    if goat2_phone::is_developer_mode_disabled_text(&text) {
+        "developer_mode_disabled"
+    } else if text.contains("dex_not_bundled")
         || (text.contains("dex")
             && (text.contains("not bundled")
                 || text.contains("missing")
@@ -304,6 +301,7 @@ fn log_unclassified_receipt(raw_code: &str, receipt: &CommandReceipt) {
         "policy_denied" => "policy_denied",
         "window_offscreen_transition" => "window_offscreen_transition",
         "uiautomation_connect_failed" => "uiautomation_connect_failed",
+        "developer_mode_disabled" => "developer_mode_disabled",
         _ => "unrecognized_code",
     };
     let verdict: &'static str = match receipt.verdict {
@@ -350,7 +348,7 @@ pub(super) fn map_receipt(
         }
         (CommandVerdict::Refused, ActionEffect::NotSent)
         | (CommandVerdict::Confirmed, ActionEffect::NotSent) => {
-            let raw = match receipt.error_code.as_deref() {
+            let mut raw = match receipt.error_code.as_deref() {
                 Some("policy_denied") => policy_code(
                     receipt
                         .detail
@@ -361,6 +359,14 @@ pub(super) fn map_receipt(
                 Some(code) => code,
                 None => "phone_refused",
             };
+            if goat2_phone::is_developer_mode_disabled_code(raw)
+                || (matches!(
+                    raw,
+                    "transport_error" | "mount_failed" | "command_failed" | "phone_refused"
+                ) && classify_diagnostic_cause(&receipt) == "developer_mode_disabled")
+            {
+                raw = goat2_phone::DEVELOPER_MODE_DISABLED_CODE;
+            }
             if raw == "transport_error" || static_refusal_info(raw).0 == "phone_refused" {
                 log_unclassified_receipt(raw, &receipt);
             }
@@ -401,8 +407,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "privacy_curtain_active" => (
             "privacy_curtain_active",
-            "Privacy curtain is active; phone action was refused before sending.",
-            "Wait for the privacy curtain to clear.",
+            "The phone reported its privacy curtain (a person using it, or a protected step on screen); phone action was refused before sending.",
+            PRIVACY_CURTAIN_NEXT_STEP,
+        ),
+        "stale_observation" => (
+            "stale_observation",
+            "The screen changed since the last observation, so the phone refused the input; nothing was sent.",
+            "Call phone.observe() and act on the fresh snapshot right away, in the same cell. On a screen that keeps updating, target an element that stays put (tab bar, header) by its fresh ref.",
         ),
         "stale_control_epoch" => (
             "stale_control_epoch",
@@ -488,6 +499,11 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone automation sidecar is not provisioned or unavailable on this host.",
             "Install or bundle the agent-iphone sidecar (or enable GOAT2_PHONE_AUTO_INSTALL=1) and retry screen.phone().",
         ),
+        "adb_unavailable" => (
+            "phone_unavailable",
+            "The Android ADB server could not be reached by the phone automation sidecar; nothing was sent.",
+            "Start the ADB server (`adb start-server`), verify `adb devices` and `ANDROID_ADB_SERVER_PORT`, then retry screen.phone().",
+        ),
         "sidecar_abi_unsupported" => (
             "phone_unavailable",
             "The phone automation sidecar (agent-iphone) cannot start on this host: this OS's system libraries are older than the sidecar build requires (detail names the missing version). Nothing was sent to the phone.",
@@ -538,6 +554,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The foreground app could not be identified.",
             "Ask the person to bring an allowed app to the foreground, then call phone.observe() to verify it.",
         ),
+        "app_unresponsive" => (
+            "app_unresponsive",
+            "The foreground app is too slow to answer accessibility queries, so it could not be identified; nothing was sent.",
+            goat2_phone::recovery_next_step("app_unresponsive").unwrap_or(
+                "The app may be hung. Report an app hang, or call phone.press('home') to leave it, then phone.observe().",
+            ),
+        ),
         "foreground_changed" => (
             "foreground_changed",
             "The foreground app changed since the last observation.",
@@ -570,8 +593,8 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "deadline_exceeded" => (
             "deadline_exceeded",
-            "Too little time is left in this cell to wait on the phone; nothing was sent.",
-            "Wait in a new cell, which starts with a fresh time budget.",
+            "Too little time is left in this cell to wait on the phone or see an input's outcome; nothing was sent.",
+            "Continue in a new cell, which starts with a fresh time budget; on a physical phone give it more with limits.cellWallMs.",
         ),
         "uiautomation_busy" | "accessibility_busy" => (
             "uiautomation_busy",
@@ -657,6 +680,12 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             goat2_phone::recovery_next_step("uiautomation_connect_failed").unwrap_or(
                 "Verify the Android emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
             ),
+        ),
+        "developer_mode_disabled" => (
+            "developer_mode_disabled",
+            "Developer Mode is off on this iOS device; nothing was sent.",
+            goat2_phone::recovery_next_step("developer_mode_disabled")
+                .unwrap_or(goat2_phone::DEVELOPER_MODE_REMEDIATION),
         ),
         _ => (
             "phone_refused",
@@ -798,16 +827,41 @@ pub(super) fn reconcile_describe_summary(
     }
 }
 
-pub(super) fn find_device_match<'a>(
+fn strip_android_transport_prefix(requested: &str) -> Option<&str> {
+    let trimmed = requested.trim();
+    for prefix in ["android:", "adb:"] {
+        if let Some(head) = trimmed.get(..prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+        {
+            let rest = trimmed[prefix.len()..].trim();
+            if !rest.is_empty() {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
+fn match_device_in<'a>(
     devices: &'a [DeviceDescriptor],
     requested: &str,
+    android_only: bool,
 ) -> Option<&'a DeviceDescriptor> {
+    let eligible = |d: &&DeviceDescriptor| {
+        !android_only
+            || matches!(
+                d.platform,
+                goat2_phone::Platform::AndroidEmulator | goat2_phone::Platform::PhysicalAndroid
+            )
+    };
     devices
         .iter()
+        .filter(eligible)
         .find(|d| d.device_id == requested)
         .or_else(|| {
             devices
                 .iter()
+                .filter(eligible)
                 .find(|d| d.device_id.eq_ignore_ascii_case(requested))
         })
         .or_else(|| {
@@ -824,9 +878,37 @@ pub(super) fn find_device_match<'a>(
         })
 }
 
+pub(super) fn find_device_match<'a>(
+    devices: &'a [DeviceDescriptor],
+    requested: &str,
+) -> Option<&'a DeviceDescriptor> {
+    let trimmed = requested.trim();
+    match_device_in(devices, trimmed, false).or_else(|| {
+        strip_android_transport_prefix(trimmed)
+            .and_then(|stripped| match_device_in(devices, stripped, true))
+    })
+}
+
+const DISCOVERY_ERR_SCAN_BYTES: usize = 4096;
+
 pub(super) fn map_discovery_error(err: &str) -> PhoneError {
     if let Some(failure) = goat2_phone::SidecarFailure::parse(err) {
         return sidecar_failure_refusal(&failure);
+    }
+    let mut end = err.len().min(DISCOVERY_ERR_SCAN_BYTES);
+    while end > 0 && !err.is_char_boundary(end) {
+        end -= 1;
+    }
+    let lower = err[..end].to_ascii_lowercase();
+    if lower.contains("adb")
+        && (lower.contains("connection refused")
+            || lower.contains("econnrefused")
+            || lower.contains("list_devices")
+            || lower.contains("5037")
+            || lower.contains("smart-socket")
+            || lower.contains("adb server"))
+    {
+        return refusal("adb_unavailable");
     }
     let (code, message, next_step) = static_refusal_info("phone_unavailable");
     let token = SafeRefusalCode::parse_or_unknown("phone_unavailable");

@@ -16,7 +16,7 @@ import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStri
 import { ControlPill } from "../../components/ui/ControlPill";
 import { cn } from "../../lib/cn";
 import type { DraftComposerImageAttachment } from "../../lib/composerImages";
-import { convertPastedImagesToAttachments, pickComposerImages } from "../../lib/composerImages";
+import { convertPastedImagesToAttachments, pickComposerDraftImages } from "../../lib/composerImages";
 import { useNativePaste } from "../../lib/useNativePaste";
 import { retainComposerAttachmentFile } from "../../lib/composerAttachmentFiles";
 import { releaseUnusedComposerAttachmentFiles } from "../../state/use-composer-drafts";
@@ -193,7 +193,7 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
   async function handlePickImages(): Promise<void> {
     const signal = pickerLifetime.current?.signal;
     if (!signal || signal.aborted) return;
-    const result = await pickComposerImages({ existingCount: attachments.length });
+    const result = await pickComposerDraftImages({ existingCount: attachments.length });
     if (result.images.length > 0) {
       addImages(result.images, signal);
     }

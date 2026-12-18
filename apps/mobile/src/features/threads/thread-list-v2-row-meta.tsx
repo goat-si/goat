@@ -6,6 +6,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
+import { useThreadListRowVisible } from "./thread-list-row-visibility";
 import type { ThreadListV2Status } from "./threadListV2";
 import { folderName } from "./thread-list-v2-label";
 
@@ -15,6 +16,10 @@ interface StatusLabel {
   readonly className: string;
   readonly iconTintClassName: string;
 }
+/**
+ * Row status words. Needs-you states (Input, Request) share the needs-you signal, running work stays
+ * muted ink, and a finished row shows no status word at all: unread is the title's weight (INV-08).
+ */
 export const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLabel>> = {
   approval: {
     label: "Approval",
@@ -25,14 +30,14 @@ export const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLa
   input: {
     label: "Input",
     icon: "questionmark.bubble",
-    className: "text-adaptive-indigo-600-300",
-    iconTintClassName: "accent-adaptive-indigo-600-300",
+    className: "text-focus",
+    iconTintClassName: "accent-focus",
   },
   request: {
     label: "Request",
     icon: "person.crop.circle",
-    className: "text-adaptive-fuchsia-600-300",
-    iconTintClassName: "accent-adaptive-fuchsia-600-300",
+    className: "text-focus",
+    iconTintClassName: "accent-focus",
   },
   working: {
     label: "Working",
@@ -59,12 +64,6 @@ export const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLa
     iconTintClassName: "accent-warning-foreground",
   },
 };
-export const DONE_STATUS_LABEL: StatusLabel = {
-  label: "Done",
-  icon: "checkmark.circle",
-  className: "text-adaptive-emerald-700-300",
-  iconTintClassName: "accent-adaptive-emerald-700-300",
-};
 
 const SPINNER_SIZE = 13;
 // The native small indicator is 20pt; scaled, it matches the 13pt status icons.
@@ -72,6 +71,7 @@ const SPINNER_SCALE = SPINNER_SIZE / 20;
 
 /** The working status icon: a native indicator, animated off the JS thread like the system's own. */
 export function ThreadListV2WorkingSpinner(props: { readonly tintClassName: string }) {
+  const animating = useThreadListRowVisible();
   return (
     <View
       style={{
@@ -83,6 +83,7 @@ export function ThreadListV2WorkingSpinner(props: { readonly tintClassName: stri
     >
       <AppActivityIndicator
         accessibilityElementsHidden
+        animating={animating}
         importantForAccessibility="no"
         size="small"
         colorClassName={props.tintClassName}

@@ -301,6 +301,8 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
         "host_memory",
         // Memory and Dreaming settings a paired phone may change (#5921).
         "host_memory_settings",
+        // Model picker stars a paired phone may save (#6330).
+        "model_favorites",
         "usage_ledger",
         "bot_chat_tabs",
         // An owner phone's model change of a Pool-mapped Hub bot, relayed by this host.
@@ -317,6 +319,10 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
             .iter()
             .map(|cap| json!(cap)),
     );
+    caps.as_array_mut().unwrap().extend([
+        json!(goat2_contracts::LAUNCH_PAGES_CAPABILITY),
+        json!(goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY),
+    ]);
     if goat2_host::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()) {
         caps.as_array_mut().unwrap().push(json!("push/1"));
     }

@@ -8,6 +8,10 @@ import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import si.goat.mobile.androidupdater.AbiSelector
+import si.goat.mobile.androidupdater.ApkDownloadManager
+import si.goat.mobile.androidupdater.ApkInstaller
+import si.goat.mobile.androidupdater.UpdaterException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher

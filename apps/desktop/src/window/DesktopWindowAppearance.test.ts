@@ -1,6 +1,7 @@
 // The window's first colour, painted before the page loads: GOAT 2's own background, or the kept theme's when the
 // page reported one (did-change-theme-color) in an earlier run and it fits the window's light or dark look.
 import assert from "node:assert/strict";
+import type * as Electron from "electron";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,10 +12,13 @@ import {
   DEFAULT_DARK_WINDOW_BACKGROUND,
   DEFAULT_LIGHT_WINDOW_BACKGROUND,
   getInitialWindowBackgroundColor,
+  getWindowTitleBarOptions,
   isDarkWindowBackground,
+  macosWindowButtonPosition,
   normalizeWindowBackground,
   readWindowBackground,
   rememberWindowBackground,
+  syncMacosWindowButtons,
   syncTitleBarOverlay,
   writeWindowBackground,
 } from "./DesktopWindowAppearance.ts";
@@ -153,3 +157,45 @@ describe("isDarkWindowBackground & syncTitleBarOverlay", () => {
     assert.equal(syncTitleBarOverlay(throwing, true, "linux"), false);
   });
 });
+
+describe("macOS traffic lights in the zoomed top bar", () => {
+  function fakeWindow(zoomFactor: number, fullScreen = false) {
+    const positions: Array<{ x: number; y: number }> = [];
+    const win = {
+      isDestroyed: () => false,
+      isFullScreen: () => fullScreen,
+      setWindowButtonPosition: (position: { x: number; y: number }) => positions.push(position),
+      webContents: { getZoomFactor: () => zoomFactor },
+    };
+    return { win: win as unknown as Electron.BrowserWindow, positions };
+  }
+
+  it("starts the buttons at x 16 and centres them in the 40 px top bar", () => {
+    assert.deepEqual(getWindowTitleBarOptions(false, "darwin"), {
+      titleBarStyle: "hiddenInset",
+      trafficLightPosition: { x: 16, y: 13 },
+    });
+  });
+
+  it("keeps x at 16 window points at every zoom and centres y in the zoomed bar", () => {
+    for (const [zoom, y] of [[0.75, 8], [0.8, 9], [0.9, 11], [1, 13], [1.25, 18]] as const) {
+      const { win, positions } = fakeWindow(zoom);
+      syncMacosWindowButtons(win);
+      assert.deepEqual(positions, [{ x: 16, y }], "zoom " + zoom);
+    }
+  });
+
+  it("never asks for a y above the window's top edge at a very small zoom", () => {
+    const { win, positions } = fakeWindow(0.25);
+    syncMacosWindowButtons(win);
+    assert.deepEqual(positions, [{ x: 16, y: 0 }]);
+    assert.deepEqual(macosWindowButtonPosition(Number.NaN), { x: 16, y: 13 });
+  });
+
+  it("leaves the buttons alone in full screen, where macOS hides them", () => {
+    const { win, positions } = fakeWindow(1, true);
+    syncMacosWindowButtons(win);
+    assert.deepEqual(positions, []);
+  });
+});
+

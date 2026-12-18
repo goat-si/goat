@@ -171,3 +171,99 @@ async fn fold_settled_turns_is_opt_in_lossless_and_keeps_the_latest_turn_whole()
         "{folded_bytes} vs {plain_bytes}"
     );
 }
+
+/// One settled turn of about 210 KB, almost all reasoning and command lines.
+fn append_heavy_turn(store: &LaneAStore, n: usize) {
+    let id = ThreadId::from("t");
+    let run = format!("heavy_{n}");
+    let mut events = vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+        run_id: run.as_str().into(),
+        input_ids: vec![],
+        generation: 1,
+        engine_ref: None,
+    })];
+    for step in 0..6 {
+        events.push(item(&run, &format!("{run}_r{step}"), json!({"type": "reasoning", "text": format!("step {step} ").repeat(5_000), "streaming": false})));
+        events.push(item(
+            &run,
+            &format!("{run}_c{step}"),
+            json!({"type": "command_execution", "input": "cargo test --workspace", "exitCode": 0}),
+        ));
+    }
+    events.push(item(&run, &format!("{run}_a"), json!({"type": "assistant_message", "messageId": format!("{run}_a"), "text": "Turn done: the tests pass and the plan is updated. ".repeat(4), "streaming": false})));
+    events.push(LogEvent::RunFinished(goat2_contracts::RunFinished {
+        stopped_by: None,
+        run_id: run.as_str().into(),
+        outcome: goat2_contracts::RunOutcome::Completed,
+        reason: None,
+        token_usage: None,
+        model_unavailable: None,
+    }));
+    store.append(&id, events).unwrap();
+}
+
+/// A folded fresh replay pays its byte budget only for the lines it sends: the older turns' tool
+/// work it leaves out no longer crowds the latest turns out of a desktop cold open, while the
+/// unfolded replay keeps its budget exactly as before and the sent bytes stay within budget.
+#[test]
+fn folded_fresh_replay_charges_only_the_lines_it_sends_against_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LaneAStore::open(dir.path()).unwrap().0;
+    let id = ThreadId::from("t");
+    store.create(&id, created()).unwrap();
+    for n in 1..=10 {
+        append_heavy_turn(&store, n);
+    }
+    let last = store.last_seq(&id).unwrap();
+    let turns = |lines: &[(LogLine, usize)]| {
+        lines
+            .iter()
+            .filter(|(line, _)| matches!(line.event, LogEvent::RunStarted(_)))
+            .count()
+    };
+    let budget = super::super::TailBudget::default();
+    assert!(
+        budget.max_bytes < 10 * 200_000,
+        "the log must exceed the budget"
+    );
+
+    // Unfolded: the budget cuts the older turns, as before.
+    let plain = super::super::replay::replay(&store, &id, None, None, budget).unwrap();
+    let plain_turns = turns(&plain.lines);
+    assert!(plain_turns < 10, "{plain_turns} turns unfolded");
+
+    // Folded: every turn up to max_turns fits, because the left-out lines cost nothing.
+    let folded_budget = budget.with_fold_settled(Some(true));
+    let folded = super::super::replay::replay(&store, &id, None, None, folded_budget).unwrap();
+    assert_eq!(turns(&folded.lines), 10, "all ten turns open folded");
+    assert_eq!(
+        folded.folded.len(),
+        9,
+        "nine settled turns before the latest fold"
+    );
+    for digest in &folded.folded {
+        assert_eq!(digest.omitted_items, 12, "{digest:?}");
+    }
+    assert_eq!(folded.last, last);
+    // What goes out for the turns before the latest stays within the budget.
+    let latest_start = folded
+        .lines
+        .iter()
+        .rposition(|(line, _)| matches!(line.event, LogEvent::RunStarted(_)))
+        .unwrap();
+    // The checkpoint right before the latest turn opens the always-whole latest part, as in an
+    // unfolded replay; every line older than it counts against the budget.
+    let boundary = latest_start - 1;
+    assert!(matches!(
+        folded.lines[boundary].0.event,
+        LogEvent::Checkpoint(_)
+    ));
+    let older_sent: usize = folded.lines[..boundary]
+        .iter()
+        .map(|(_, bytes)| bytes)
+        .sum();
+    assert!(
+        older_sent <= budget.max_bytes,
+        "{older_sent} bytes sent for older turns"
+    );
+}

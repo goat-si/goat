@@ -380,6 +380,17 @@ decisionFreeText?: boolean,
  */
 push?: boolean,
 /**
+ * This host pages quiet launched threads per launcher (capability
+ * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
+ * `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+ */
+launchPages?: boolean,
+/**
+ * This host serves cursor-paged all-threads / per-machine listing across the fleet
+ * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+ */
+fleetThreadPages?: boolean,
+/**
  * This host serves images, files and pages of a thread on another machine
  * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
  * this host streams its bytes over the direct peer link. Clients send `machine` on them only

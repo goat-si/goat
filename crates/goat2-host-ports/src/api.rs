@@ -717,6 +717,15 @@ pub trait WsHost: Send + Sync + 'static {
     fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
         None
     }
+    /// Every live heads delta after `(store_epoch, digest_seq)` under this machine's id, oldest first, while the
+    /// tracker still keeps them all (the `live_heads` mux op with `liveHeadsSince`). None: answer the whole digest.
+    fn live_heads_deltas_since(
+        &self,
+        _store_epoch: u64,
+        _digest_seq: u64,
+    ) -> Option<Vec<goat2_mesh::live_heads::LiveHeadDelta>> {
+        None
+    }
     /// The providers list as it is now, without subscribing (subscribing starts the initial
     /// probes).
     fn current_providers(&self) -> crate::providers::ProviderList {

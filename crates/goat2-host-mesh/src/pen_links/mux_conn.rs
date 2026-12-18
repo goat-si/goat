@@ -185,9 +185,11 @@ impl MuxPeerConn {
             (std::time::Instant::now(), seq);
     }
 
-    pub(super) async fn request(
+    /// Send one request on the stream and wait for its answer (the request's id is assigned
+    /// here).
+    pub(super) async fn request_with(
         &self,
-        op: PeerMuxOp,
+        mut req: PeerMuxRequest,
         seq: u64,
     ) -> Result<MuxReply, PeerStatusError> {
         self.touch(seq);
@@ -197,11 +199,9 @@ impl MuxPeerConn {
             ));
         }
         let req_id = format!("mux-{}", self.next_req_seq.fetch_add(1, Ordering::Relaxed));
-        let encoded = serde_json::to_string(&PeerMuxRequest {
-            req_id: req_id.clone(),
-            op,
-        })
-        .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
+        req.req_id.clone_from(&req_id);
+        let encoded =
+            serde_json::to_string(&req).map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
         let bytes_out = encoded.len() as u64;
 
         let (tx, rx) = tokio::sync::oneshot::channel();

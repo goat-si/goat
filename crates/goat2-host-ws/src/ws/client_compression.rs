@@ -23,10 +23,13 @@
 //!   zstd; zstd decoding enforces `window_log_max(23)` (8 MiB window) and reads at most
 //!   `declared_decoded_len + 1` bytes, refusing any mismatch or non-UTF-8 output.
 //! - **Async offload**: frames `>= 256 KiB` compress/decompress on `tokio::task::spawn_blocking`.
+//! - **Bounded encoder memory**: compression contexts come from two small process-wide pools
+//!   (raw and dictionary, [POOL_IDLE_MAX] idle each) instead of one pair per thread, and each
+//!   frame uses the smallest window that covers it (2^17 up to 2^23). A context used for a frame
+//!   over 512 KiB is dropped after it, so the idle ones stay small.
 
-use std::cell::RefCell;
 use std::io::Read as _;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use goat2_contracts::{CLIENT_WS_ZSTD_DICT, limits};
 use serde::Deserialize;
@@ -55,6 +58,12 @@ pub const MIN_COMPRESS_BYTES_DICT: usize = 64;
 pub const OFFLOAD_BYTES: usize = 256 * 1024;
 /// Maximum zstd window log during both encoding and decoding (2^23 = 8 MiB).
 pub const ZSTD_WINDOW_LOG_MAX: u32 = goat2_mobile_transport::frame::ZSTD_WINDOW_LOG_MAX;
+/// Idle compression contexts kept per pool (raw and dictionary) for the next frames.
+pub const POOL_IDLE_MAX: usize = 4;
+/// Smallest window log a frame is compressed with (frames up to 128 KiB).
+const WINDOW_LOG_MIN: u32 = 17;
+/// A context used with a larger window than this (a frame over 512 KiB) is not kept idle.
+const POOL_KEEP_WINDOW_LOG_MAX: u32 = 19;
 
 /// Negotiated `client_ws.zstd/1` mode for one WebSocket connection.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -241,14 +250,91 @@ static DICT_ENCODER: LazyLock<zstd::dict::EncoderDictionary<'static>> =
 static DICT_DECODER: LazyLock<zstd::dict::DecoderDictionary<'static>> =
     LazyLock::new(|| zstd::dict::DecoderDictionary::copy(CLIENT_WS_ZSTD_DICT));
 
-thread_local! {
-    static RAW_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
-    static DICT_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
+/// zstd compression contexts alive now (pooled, in use, or held by a thread).
+static LIVE_COMPRESSORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many zstd compression contexts this process holds now (tests and diagnostics).
+#[doc(hidden)]
+pub fn live_compressors() -> usize {
+    LIVE_COMPRESSORS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// A compression context counted in [LIVE_COMPRESSORS] while it lives.
+struct CountedCompressor(zstd::bulk::Compressor<'static>);
+
+impl CountedCompressor {
+    fn new(c: zstd::bulk::Compressor<'static>) -> Self {
+        LIVE_COMPRESSORS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(c)
+    }
+}
+
+impl Drop for CountedCompressor {
+    fn drop(&mut self) {
+        LIVE_COMPRESSORS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Idle compression contexts of one kind, shared by every thread.
+struct CompressorPool {
+    idle: Mutex<Vec<CountedCompressor>>,
+    make: fn() -> Option<CountedCompressor>,
+}
+
+impl CompressorPool {
+    /// Compress `raw` with an idle context (or a new one), then keep the context for the next
+    /// frame when the pool has room and its window was small.
+    fn compress(&self, raw: &[u8]) -> Option<Vec<u8>> {
+        let window = window_log_for(raw.len());
+        let idle = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
+        let mut c = match idle {
+            Some(c) => c,
+            None => (self.make)()?,
+        };
+        c.0.window_log(window).ok()?;
+        let packed = c.0.compress(raw).ok();
+        if window <= POOL_KEEP_WINDOW_LOG_MAX {
+            let mut idle = self.idle.lock().unwrap_or_else(|p| p.into_inner());
+            if idle.len() < POOL_IDLE_MAX {
+                idle.push(c);
+            }
+        }
+        packed
+    }
+}
+
+static RAW_POOL: CompressorPool = CompressorPool {
+    idle: Mutex::new(Vec::new()),
+    make: new_raw_compressor,
+};
+
+static DICT_POOL: CompressorPool = CompressorPool {
+    idle: Mutex::new(Vec::new()),
+    make: new_dict_compressor,
+};
+
+/// The smallest window log covering `len` bytes, within [WINDOW_LOG_MIN]..=[ZSTD_WINDOW_LOG_MAX].
+fn window_log_for(len: usize) -> u32 {
+    let needed = usize::BITS - len.saturating_sub(1).leading_zeros();
+    needed.clamp(WINDOW_LOG_MIN, ZSTD_WINDOW_LOG_MAX)
+}
+
+fn new_raw_compressor() -> Option<CountedCompressor> {
+    let mut c = zstd::bulk::Compressor::new(LEVEL).ok()?;
+    configure_compressor(&mut c).ok()?;
+    Some(CountedCompressor::new(c))
+}
+
+fn new_dict_compressor() -> Option<CountedCompressor> {
+    let mut c = zstd::bulk::Compressor::with_prepared_dictionary(&DICT_ENCODER).ok()?;
+    configure_compressor(&mut c).ok()?;
+    Some(CountedCompressor::new(c))
 }
 
 fn configure_compressor(compressor: &mut zstd::bulk::Compressor<'_>) -> std::io::Result<()> {
     // Omit redundant 4-byte dict ID (negotiation pins the exact dict SHA-256) and checksum;
-    // keep exact content size and cap windowLog at 23 (8 MiB) so clients can validate strictly.
+    // keep exact content size and cap windowLog at 23 (8 MiB) so clients can validate strictly
+    // (each frame then sets the smallest window that covers it).
     compressor.include_dictid(false)?;
     compressor.include_checksum(false)?;
     compressor.include_contentsize(true)?;
@@ -257,27 +343,11 @@ fn configure_compressor(compressor: &mut zstd::bulk::Compressor<'_>) -> std::io:
 }
 
 fn compress_raw(raw: &[u8]) -> Option<Vec<u8>> {
-    RAW_COMPRESSOR.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            let mut c = zstd::bulk::Compressor::new(LEVEL).ok()?;
-            configure_compressor(&mut c).ok()?;
-            *slot = Some(c);
-        }
-        slot.as_mut()?.compress(raw).ok()
-    })
+    RAW_POOL.compress(raw)
 }
 
 fn compress_dict(raw: &[u8]) -> Option<Vec<u8>> {
-    DICT_COMPRESSOR.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            let mut c = zstd::bulk::Compressor::with_prepared_dictionary(&DICT_ENCODER).ok()?;
-            configure_compressor(&mut c).ok()?;
-            *slot = Some(c);
-        }
-        slot.as_mut()?.compress(raw).ok()
-    })
+    DICT_POOL.compress(raw)
 }
 
 fn write_envelope(tag: u8, decoded_len: usize, payload: &[u8]) -> Option<Vec<u8>> {

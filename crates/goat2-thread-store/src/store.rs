@@ -24,8 +24,10 @@ use crate::log::{self, LOG_FILE, PendingRepair, Repair, Tail, TailError};
 use crate::segment;
 use crate::syncgroup::SyncGroup;
 
+mod card_counts;
 mod cold;
 mod compact;
+mod compact_queue;
 mod create;
 mod file_identity;
 mod gate_delete;
@@ -39,6 +41,7 @@ mod rows;
 mod types;
 mod write;
 
+pub use card_counts::CardStatusCounts;
 pub use cold::{ColdPolicy, ColdReport};
 pub use file_identity::*;
 use types::injected;
@@ -208,7 +211,7 @@ struct Shared {
     index: Index,
     epoch: Epoch,
     next_card_seq: u64,
-    cards: HashMap<ThreadId, ThreadCard>,
+    cards: card_counts::CardSet,
     /// cardSeq of the latest deletion in this process (0: none). A cursor before it is reset.
     last_deletion_seq: u64,
     subs: Vec<SyncSender<CardUpdate>>,
@@ -390,6 +393,8 @@ pub struct Store {
     creating_done: std::sync::Condvar,
     /// Test hook: a compaction waits on both barriers right before it writes its segment.
     compact_pause: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+    /// Compactions planned by appends, run by the background worker once one is started.
+    compact_queue: Arc<compact_queue::CompactQueue>,
     /// Log syncs share drive cache flushes across threads (Apple group commit).
     sync_group: SyncGroup,
     /// Open append handles, at most [StoreOptions::max_open_logs] (least recently used closed).
@@ -640,6 +645,7 @@ fn read_card_file(dir: &Path) -> Result<Option<CardFile>> {
 
 impl Drop for Store {
     fn drop(&mut self) {
+        self.compact_queue.stop();
         if !self.crashed.load(std::sync::atomic::Ordering::Relaxed) {
             let _ = self.flush();
         }
@@ -672,6 +678,11 @@ pub mod testing {
     /// the pause off.
     pub fn pause_deletes(store: &Store, barriers: Option<[Arc<std::sync::Barrier>; 4]>) {
         *lock(&store.delete_pause) = barriers;
+    }
+
+    /// Compactions planned and waiting for the background worker (not counting a running one).
+    pub fn queued_compactions(store: &Store) -> usize {
+        super::compact_queue::queued(store)
     }
 
     /// Distinct index-loaded slots whose log has been touched since this clean reopen.

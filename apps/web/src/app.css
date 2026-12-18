@@ -725,7 +725,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   width: calc(44px + var(--goat2-sidebar-width, 236px)) !important;
 }
 [data-thread-frame][data-sidebar-open="true"] [data-thread-titlebar=""] {
-  width: calc(44px + var(--goat2-sidebar-width, 236px) - var(--goat2-titlebar-controls-left, 91px) - 12px) !important;
+  width: calc(44px + var(--goat2-sidebar-width, 236px) - var(--goat2-titlebar-controls-left, 94px) - 12px) !important;
 }
 
 /* Live resize while typing: a sidebar drag rewrites --goat2-sidebar-width on the frame root every frame, and a right

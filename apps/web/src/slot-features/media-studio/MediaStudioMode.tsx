@@ -176,18 +176,15 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
             </div>
           ) : null}
         </div>
-        {studio.ratios.length > 0 ? (
-          <div className="ms-side-section">
-            <span className="ms-side-label">{t("mediaGen.studio.ratio")}</span>
-            <RatioOptions ratios={studio.ratios} value={ratio} onPick={(r) => studio.patch({ aspectRatio: r })} />
-          </div>
-        ) : null}
-        {resolutions.length > 0 ? (
-          <div className="ms-side-section">
-            <span className="ms-side-label">{t("mediaGen.studio.quality")}</span>
-            <ChoiceChips label={t("mediaGen.studio.quality")} options={resolutions} value={draft.resolution} onPick={(r) => studio.patch({ resolution: r })} />
-          </div>
-        ) : null}
+        {/* Ratio and Quality stay in place for every model; one without choices shows a dimmed Auto. */}
+        <div className="ms-side-section" data-media-side-section="ratio">
+          <span className="ms-side-label">{t("mediaGen.studio.ratio")}</span>
+          <RatioOptions ratios={studio.ratios} value={ratio} onPick={(r) => studio.patch({ aspectRatio: r })} />
+        </div>
+        <div className="ms-side-section" data-media-side-section="quality">
+          <span className="ms-side-label">{t("mediaGen.studio.quality")}</span>
+          <ChoiceChips label={t("mediaGen.studio.quality")} options={resolutions} value={draft.resolution} onPick={(r) => studio.patch({ resolution: r })} />
+        </div>
         <div className="ms-side-section">
           <span className="ms-side-label">{isVideo ? t("mediaGen.studio.length") : t("mediaGen.studio.count")}</span>
           {isVideo ? (

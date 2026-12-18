@@ -9,6 +9,14 @@ android {
   ndkVersion rootProject.ext.ndkVersion
   compileSdk rootProject.ext.compileSdkVersion
 
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-terminal-core/src/main/java']
+      assets.srcDirs += ['../../../../../native/android/libs/goat-terminal-core/src/main/assets']
+      jniLibs.srcDirs += ['../../../../../native/android/libs/goat-terminal-core/src/main/jniLibs']
+    }
+  }
+
   testOptions {
     unitTests.includeAndroidResources = true
   }
@@ -16,6 +24,7 @@ android {
   defaultConfig {
     minSdkVersion rootProject.ext.minSdkVersion
     targetSdkVersion rootProject.ext.targetSdkVersion
+    consumerProguardFiles '../../../../../native/android/libs/goat-terminal-core/consumer-rules.pro'
 
     def requestedArchitectures = project.findProperty('reactNativeArchitectures')
     if (requestedArchitectures) {
@@ -33,7 +42,7 @@ android {
 
   externalNativeBuild {
     cmake {
-      path 'src/main/cpp/CMakeLists.txt'
+      path '../../../../../native/android/libs/goat-terminal-core/src/main/cpp/CMakeLists.txt'
       version '3.22.1'
     }
   }

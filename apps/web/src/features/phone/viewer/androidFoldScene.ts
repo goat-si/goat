@@ -17,7 +17,7 @@ import {
   type Camera,
   type Texture,
 } from "three";
-import type { PhoneDisplayLayout } from "./phoneScene.ts";
+import type { PhoneDisplayLayout, ProjectedScreenRect } from "./phoneScene.ts";
 
 const HEIGHT = 2.2;
 const DEPTH = 0.075;
@@ -391,6 +391,42 @@ export function createAndroidFoldScene(
       const v = Math.max(0, Math.min(1, (bounds.max.y - local.y) / (bounds.max.y - bounds.min.y)));
       const across = display === cover ? u : (display === innerLeft ? u : 1 + u) / 2;
       return activeLayout.rotation === Math.PI ? { x: 1 - across, y: 1 - v } : { x: across, y: v };
+    },
+    screenRect(camera: Camera, viewportWidth: number, viewportHeight: number): ProjectedScreenRect | null {
+      if (viewportWidth <= 0 || viewportHeight <= 0) return null;
+      orientation.updateWorldMatrix(true, true);
+      camera.updateMatrixWorld(true);
+      const screens = cover.visible ? [cover] : [innerLeft, innerRight];
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      const worldNormal = new Vector3();
+      const center = new Vector3();
+      const toCam = new Vector3();
+      const corner = new Vector3();
+      for (const mesh of screens) {
+        mesh.geometry.computeBoundingBox();
+        const box = mesh.geometry.boundingBox;
+        if (!box) return null;
+        center.set((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, box.max.z).applyMatrix4(mesh.matrixWorld);
+        worldNormal.set(0, 0, 1).transformDirection(mesh.matrixWorld);
+        toCam.copy(camera.position).sub(center);
+        if (worldNormal.dot(toCam) <= 0) return null;
+        for (const [cx, cy] of [[box.min.x, box.min.y], [box.max.x, box.min.y], [box.min.x, box.max.y], [box.max.x, box.max.y]] as const) {
+          corner.set(cx, cy, box.max.z).applyMatrix4(mesh.matrixWorld).project(camera);
+          const px = (corner.x * 0.5 + 0.5) * viewportWidth;
+          const py = (0.5 - corner.y * 0.5) * viewportHeight;
+          if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+      }
+      const rectWidth = maxX - minX;
+      const rectHeight = maxY - minY;
+      return rectWidth > 0 && rectHeight > 0 ? { x: minX, y: minY, width: rectWidth, height: rectHeight } : null;
     },
     dispose() {
       root.traverse((object) => {

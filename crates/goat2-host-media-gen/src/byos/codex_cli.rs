@@ -71,13 +71,18 @@ pub fn capability(configured: bool) -> MediaModelCapability {
     }
 }
 
+// Keep the selected executable when generation changes to its isolated working directory.
+fn codex_program(runner: &dyn ByosCliRunner) -> Option<String> {
+    runner.which("codex")?.into_os_string().into_string().ok()
+}
+
 /// Probe whether `codex` is installed and signed in (`codex login status` -> exit 0 + "Logged in").
 pub async fn probe(runner: &dyn ByosCliRunner) -> MediaCliAuthState {
-    if runner.which("codex").is_none() {
+    let Some(program) = codex_program(runner) else {
         return MediaCliAuthState::NotInstalled;
-    }
+    };
     let spec = CliCommandSpec {
-        program: "codex".to_owned(),
+        program,
         args: vec!["login".to_owned(), "status".to_owned()],
         cwd: None,
         env_remove: Vec::new(),
@@ -131,6 +136,8 @@ pub async fn run_image(
         )));
     }
 
+    let program = codex_program(runner)
+        .ok_or_else(|| MediaGenError::AuthMissing("Codex CLI executable not found.".into()))?;
     let workdir = tempfile::tempdir().map_err(|e| {
         MediaGenError::Storage(format!("Failed to create isolated Codex CLI workdir: {e}"))
     })?;
@@ -139,7 +146,7 @@ pub async fn run_image(
 
     let prompt = build_codex_prompt(req, &staged_refs);
     let spec = CliCommandSpec {
-        program: "codex".to_owned(),
+        program,
         args: vec![
             "exec".to_owned(),
             "--skip-git-repo-check".to_owned(),

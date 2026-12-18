@@ -195,6 +195,7 @@ export type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { redirectDecline } from "./redirectDecline";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { useToolCallVisibility } from "../../state/toolCallVisibility";
+import { ThreadPenFocusScope } from "./ThreadPenFocusScope";
 const USAGE_LIMITS_PANEL_GAP = 12;
 const NO_BACKGROUND_TASKS = [] as const;
 const USAGE_LIMITS_PANEL_MIN_HEIGHT = 96;
@@ -1425,6 +1426,7 @@ function ThreadDetailBody(
   return (
     <View className="flex-1" onLayout={handleScreenLayout}>
       <ThreadStreamHaptics threadRef={props.selectedThreadDetailRef} />
+      <ThreadPenFocusScope threadRef={props.selectedThreadDetailRef} />
       {snoozedUntil !== null ? (
         <ThreadSnoozeClockEffect snoozedUntil={snoozedUntil} onTick={setLifecycleNow} />
       ) : null}

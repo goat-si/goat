@@ -341,14 +341,6 @@ function useStoredThreadAutomations(
   );
 }
 
-const STATUS_DOT_CLASS: Record<ThreadAutomationStatus, string> = {
-  idle: "bg-muted-foreground/45",
-  running: "bg-info",
-  success: "bg-success",
-  error: "bg-destructive",
-  paused: "bg-muted-foreground/35",
-};
-
 const STATUS_LABEL_KEY: Record<ThreadAutomationStatus, WebTranslationKey> = {
   idle: "automations.status.idle",
   running: "automations.status.running",
@@ -360,6 +352,16 @@ const STATUS_LABEL_KEY: Record<ThreadAutomationStatus, WebTranslationKey> = {
 function resolvedStatus(item: ThreadAutomationItem): ThreadAutomationStatus {
   if (!item.enabled) return "paused";
   return item.status ?? "idle";
+}
+
+/**
+ * PHIL-02 Default Is Silent: a schedule waiting for its next run (idle) or whose last run went fine (success) shows
+ * nothing. Running and paused name themselves in muted ink, a failed run in danger red (PHIL-03, INV-03: no badge
+ * border, no colored dot).
+ */
+function automationStatusTone(status: ThreadAutomationStatus): string | null {
+  if (status === "idle" || status === "success") return null;
+  return status === "error" ? "text-destructive" : "text-muted-foreground";
 }
 
 interface AutomationActionContext {
@@ -488,6 +490,7 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
         <ul className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
           {items.map((item) => {
             const status = resolvedStatus(item);
+            const statusTone = automationStatusTone(status);
             const busy = busyId === item.id;
             return (
               <li
@@ -498,27 +501,22 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
                   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
                 )}
               >
-                <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+                <span className="inline-flex size-4 shrink-0 items-center justify-center">
                   <CalendarClockIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-                  <span
-                    className={cn(
-                      "absolute -right-1 -top-1 size-1.5 rounded-full",
-                      STATUS_DOT_CLASS[status],
-                    )}
-                    aria-hidden
-                  />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span className="min-w-0 truncate text-xs font-medium text-foreground/85">
                       {item.title}
                     </span>
-                    <span
-                      data-automation-status={status}
-                      className="shrink-0 rounded-md border border-border/70 px-1.5 py-px text-xs font-medium text-muted-foreground"
-                    >
-                      {t(STATUS_LABEL_KEY[status])}
-                    </span>
+                    {statusTone !== null ? (
+                      <span
+                        data-automation-status={status}
+                        className={cn("shrink-0 text-xs font-medium", statusTone)}
+                      >
+                        {t(STATUS_LABEL_KEY[status])}
+                      </span>
+                    ) : null}
                   </div>
                   <p className="truncate text-2xs text-muted-foreground">
                     {scheduleSubtitle(item)}

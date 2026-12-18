@@ -139,6 +139,7 @@
   "mediaGen.studio.ratio": "Format",
   "mediaGen.studio.reference": "Referenz",
   "mediaGen.studio.removeReference": "Entfernen",
+  "mediaGen.studio.setByModel": "Vom Modell festgelegt",
   "mediaGen.studio.source": "Quelle",
   "mediaGen.studio.upload": "Hochladen",
   "mediaGen.studio.uploadFailed": "Hochladen fehlgeschlagen"

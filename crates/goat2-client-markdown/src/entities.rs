@@ -216,6 +216,55 @@ pub(crate) fn lookup_entity(name: &str) -> Option<&'static str> {
         .map(|i| ENTITIES[i].1)
 }
 
+/// Decodes a leading HTML named or numeric character reference (`&amp;`, `&#38;`, `&#x26;`),
+/// returning `(decoded_text, consumed_source_bytes)` using the exact rules of the inline parser.
+pub fn decode_html_entity(input: &str) -> Option<(String, usize)> {
+    let b = input.as_bytes();
+    if b.first() != Some(&b'&') {
+        return None;
+    }
+    let mut i = 1;
+    if b.get(i) == Some(&b'#') {
+        i += 1;
+        let hex = matches!(b.get(i), Some(b'x' | b'X'));
+        if hex {
+            i += 1;
+        }
+        let start = i;
+        let max = if hex { 6 } else { 7 };
+        while i < b.len()
+            && i - start < max
+            && (if hex {
+                b[i].is_ascii_hexdigit()
+            } else {
+                b[i].is_ascii_digit()
+            })
+        {
+            i += 1;
+        }
+        if i == start || b.get(i) != Some(&b';') {
+            return None;
+        }
+        let digits = std::str::from_utf8(&b[start..i]).ok()?;
+        let code = u32::from_str_radix(digits, if hex { 16 } else { 10 }).ok()?;
+        let c = if code == 0 {
+            '\u{FFFD}'
+        } else {
+            char::from_u32(code).unwrap_or('\u{FFFD}')
+        };
+        return Some((c.to_string(), i + 1));
+    }
+    let start = i;
+    while i < b.len() && i - start < 32 && b[i].is_ascii_alphanumeric() {
+        i += 1;
+    }
+    if i == start || b.get(i) != Some(&b';') || !b[start].is_ascii_alphabetic() {
+        return None;
+    }
+    let name = std::str::from_utf8(&b[start..i]).ok()?;
+    lookup_entity(name).map(|v| (v.to_string(), i + 1))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -223,5 +272,20 @@ mod tests {
         assert!(super::ENTITIES.windows(2).all(|w| w[0].0 < w[1].0));
         assert_eq!(super::lookup_entity("amp"), Some("&"));
         assert_eq!(super::lookup_entity("nope"), None);
+        assert_eq!(
+            super::decode_html_entity("&amp;rest"),
+            Some(("&".into(), 5))
+        );
+        assert_eq!(
+            super::decode_html_entity("&copy;&amp;"),
+            Some(("©".into(), 6))
+        );
+        assert_eq!(super::decode_html_entity("&#38;x"), Some(("&".into(), 5)));
+        assert_eq!(super::decode_html_entity("&#x26;x"), Some(("&".into(), 6)));
+        assert_eq!(
+            super::decode_html_entity("&#0;x"),
+            Some(("\u{FFFD}".into(), 4))
+        );
+        assert_eq!(super::decode_html_entity("&nope;x"), None);
     }
 }
