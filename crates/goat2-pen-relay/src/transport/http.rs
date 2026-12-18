@@ -159,8 +159,24 @@ fn header_contains_token(h: &HeaderMap, name: &str, token: &str) -> bool {
 
 /// Go's `%q` (`strconv.Quote`) for the header values coder/websocket quotes in its refusals.
 pub fn go_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+    go_quote_bytes(s.as_bytes())
+}
+
+/// Go's `%q` of a byte string: bytes that are not UTF-8 are written `\xNN`.
+pub fn go_quote_bytes(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len() + 2);
     out.push('"');
+    for chunk in b.utf8_chunks() {
+        quote_chars(&mut out, chunk.valid());
+        for byte in chunk.invalid() {
+            out.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn quote_chars(out: &mut String, s: &str) {
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -179,8 +195,6 @@ pub fn go_quote(s: &str) -> String {
             c => out.push(c),
         }
     }
-    out.push('"');
-    out
 }
 
 fn proto_name(v: Version) -> &'static str {
@@ -325,6 +339,8 @@ mod tests {
         assert_eq!(go_quote(""), "\"\"");
         assert_eq!(go_quote("a\"b\\c\t"), "\"a\\\"b\\\\c\\t\"");
         assert_eq!(go_quote("\u{1}"), "\"\\x01\"");
+        assert_eq!(go_quote_bytes(&[0xff]), "\"\\xff\"");
+        assert_eq!(go_quote_bytes(&[3]), "\"\\x03\"");
     }
 
     #[test]

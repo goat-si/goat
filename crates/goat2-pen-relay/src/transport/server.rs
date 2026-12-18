@@ -469,7 +469,7 @@ impl Core {
             }
             _ => room.accept_client(k.id),
         };
-        socket::read_loop(&room, &k, stream, &read_state, handle).await;
+        socket::read_loop(&room, &k, stream, &read_state, &out, handle).await;
         reader_done.send_replace(true);
         out.wait().await;
         room.leave(k.id);

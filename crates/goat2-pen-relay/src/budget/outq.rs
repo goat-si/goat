@@ -79,8 +79,9 @@ pub type WriteFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait WsWriter: Send + 'static {
     /// One message; it fails when the connection does.
     fn write(&mut self, text: bool, data: Bytes) -> WriteFuture<'_, io::Result<()>>;
-    /// The close handshake with `code` and no reason (Go's `Conn.Close`); it ends the connection.
-    fn close(&mut self, code: u16) -> WriteFuture<'_, ()>;
+    /// The close handshake with `code` and `reason` (Go's `Conn.Close`); it ends the connection. Code 1005 with no
+    /// reason is a close frame without a status.
+    fn close(&mut self, code: u16, reason: Bytes) -> WriteFuture<'_, ()>;
 }
 
 /// Item flags (`itemText` ...).
@@ -117,6 +118,17 @@ impl OutItem {
 
     fn cost(&self) -> usize {
         self.cap + ITEM_OVERHEAD
+    }
+}
+
+/// A close item: its reason rides in `data` and costs nothing, as Go's close item holds no buffer.
+fn close_item(code: u16, reason: Bytes) -> OutItem {
+    OutItem {
+        data: reason,
+        cap: 0,
+        sid: 0,
+        close: code,
+        flags: 0,
     }
 }
 
@@ -376,13 +388,29 @@ impl OutQueue {
 
     /// Queues the close; a writer still busy after the write timeout is aborted (`close`).
     pub fn close(&self, code: u16) {
-        self.push(OutItem {
-            data: Bytes::new(),
-            cap: 0,
-            sid: 0,
-            close: code,
-            flags: 0,
-        });
+        self.push(close_item(code, Bytes::new()));
+        self.arm_close_timer();
+    }
+
+    /// The close coder/websocket writes from its reader, ahead of whatever is queued: the echo of a peer's close, or
+    /// the 1002 of a protocol error (`writeError`). What is still queued is dropped, as Go's later writes on a closing
+    /// connection fail. Nothing happens once the queue has its close.
+    pub fn echo_close(&self, code: u16, reason: &[u8]) {
+        {
+            let mut st = self.lock();
+            if st.done {
+                return;
+            }
+            self.drop_locked(&mut st);
+            let it = close_item(code, Bytes::copy_from_slice(reason));
+            st.bytes += it.cost();
+            st.ring.push_back(it);
+        }
+        self.wake.notify_one();
+        self.arm_close_timer();
+    }
+
+    fn arm_close_timer(&self) {
         let mut ended = self.ended.subscribe();
         let abort = Arc::clone(&self.abort);
         let timeout = self.timeout;
@@ -498,7 +526,7 @@ impl OutQueue {
                 let closed = tokio::select! {
                     biased;
                     () = self.abort.aborted() => true,
-                    r = tokio::time::timeout(self.timeout, ws.close(it.close)) => r.is_ok(),
+                    r = tokio::time::timeout(self.timeout, ws.close(it.close, it.data)) => r.is_ok(),
                 };
                 if !closed {
                     self.abort.abort();
@@ -561,7 +589,7 @@ mod tests {
             })
         }
 
-        fn close(&mut self, _code: u16) -> WriteFuture<'_, ()> {
+        fn close(&mut self, _code: u16, _reason: Bytes) -> WriteFuture<'_, ()> {
             Box::pin(async {})
         }
     }
@@ -583,7 +611,7 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn close(&mut self, code: u16) -> WriteFuture<'_, ()> {
+        fn close(&mut self, code: u16, _reason: Bytes) -> WriteFuture<'_, ()> {
             self.closes.lock().unwrap().push(code);
             Box::pin(async {})
         }

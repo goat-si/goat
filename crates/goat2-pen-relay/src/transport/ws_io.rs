@@ -38,6 +38,13 @@ pub enum ReadFailure {
         head: Vec<u8>,
         len: usize,
     },
+    /// A WebSocket protocol error coder/websocket answers with a 1002 close carrying this reason (`writeError`).
+    Protocol(String),
+    /// A frame coder/websocket refuses by dropping the connection without a close frame (a negative length, an
+    /// unmasked client frame).
+    Abort,
+    /// The peer's close frame: its code (1005 when it carried none) and reason bytes, as coder/websocket parses it.
+    Closed { code: u16, reason: Vec<u8> },
 }
 
 /// A whole message handed to the WebSocket: whether it was sent as text, and its read charge, given back once it is
@@ -170,6 +177,14 @@ impl ReadState {
             let Some(h) = parse_header(&buf[i..]) else {
                 break;
             };
+            // A control frame is checked whole: it is at most 125 bytes once its length is valid.
+            if h.opcode >= 8
+                && h.len <= MAX_CONTROL_PAYLOAD
+                && buf.len() - i < h.header_len + h.len as usize
+            {
+                break;
+            }
+            check_frame(&h, &buf[i..], self.msg.is_some())?;
             let data = h.opcode <= 2;
             if data && h.opcode != 0 {
                 if let Some(old) = self.msg.take() {
@@ -254,6 +269,7 @@ impl Drop for ReadState {
 struct Header {
     header_len: usize,
     fin: bool,
+    rsv: [bool; 3],
     opcode: u8,
     len: u64,
     mask: Option<[u8; 4]>,
@@ -289,10 +305,124 @@ fn parse_header(b: &[u8]) -> Option<Header> {
     Some(Header {
         header_len,
         fin,
+        rsv: [b[0] & 0x40 != 0, b[0] & 0x20 != 0, b[0] & 0x10 != 0],
         opcode,
         len,
         mask,
     })
+}
+
+/// The largest control frame payload (`maxControlPayload`).
+const MAX_CONTROL_PAYLOAD: u64 = 125;
+
+/// coder/websocket's names for close codes (its generated `StatusCode.String`).
+fn status_name(code: u16) -> String {
+    const NAMES: [&str; 16] = [
+        "StatusNormalClosure",
+        "StatusGoingAway",
+        "StatusProtocolError",
+        "StatusUnsupportedData",
+        "statusReserved",
+        "StatusNoStatusRcvd",
+        "StatusAbnormalClosure",
+        "StatusInvalidFramePayloadData",
+        "StatusPolicyViolation",
+        "StatusMessageTooBig",
+        "StatusMandatoryExtension",
+        "StatusInternalError",
+        "StatusServiceRestart",
+        "StatusTryAgainLater",
+        "StatusBadGateway",
+        "StatusTLSHandshake",
+    ];
+    match code
+        .checked_sub(1000)
+        .and_then(|i| NAMES.get(usize::from(i)))
+    {
+        Some(name) => (*name).to_owned(),
+        None => format!("StatusCode({code})"),
+    }
+}
+
+/// Whether a peer may send this close code (`validWireCloseCode`).
+pub fn valid_wire_close_code(code: u16) -> bool {
+    !matches!(code, 1004..=1006 | 1015)
+        && ((1000..=1014).contains(&code) || (3000..=4999).contains(&code))
+}
+
+/// coder/websocket's checks of one frame, in its order (`readFrameHeader`, `readLoop`, `handleControl`, `reader`,
+/// `msgReader.read`). `frame` starts at the header and holds a control frame whole. A peer's valid close ends the
+/// read as [`ReadFailure::Closed`].
+fn check_frame(h: &Header, frame: &[u8], in_message: bool) -> Result<(), ReadFailure> {
+    if h.len > i64::MAX as u64 {
+        return Err(ReadFailure::Abort);
+    }
+    if h.rsv.iter().any(|b| *b) {
+        let [r1, r2, r3] = h.rsv;
+        return Err(ReadFailure::Protocol(format!(
+            "received header with unexpected rsv bits set: {r1}:{r2}:{r3}"
+        )));
+    }
+    let Some(mask) = h.mask else {
+        return Err(ReadFailure::Abort);
+    };
+    match h.opcode {
+        8..=10 => {
+            if h.len > MAX_CONTROL_PAYLOAD {
+                return Err(ReadFailure::Protocol(format!(
+                    "received control frame payload with invalid length: {}",
+                    h.len
+                )));
+            }
+            if !h.fin {
+                return Err(ReadFailure::Protocol(
+                    "received fragmented control frame".into(),
+                ));
+            }
+            if h.opcode != 8 {
+                return Ok(());
+            }
+            let p: Vec<u8> = frame[h.header_len..h.header_len + h.len as usize]
+                .iter()
+                .enumerate()
+                .map(|(i, b)| b ^ mask[i % 4])
+                .collect();
+            match p.len() {
+                0 => Err(ReadFailure::Closed {
+                    code: 1005,
+                    reason: Vec::new(),
+                }),
+                1 => Err(ReadFailure::Protocol(format!(
+                    "received invalid close payload: close payload {} too small, cannot even contain the 2 byte status code",
+                    super::http::go_quote_bytes(&p)
+                ))),
+                _ => {
+                    let code = u16::from_be_bytes([p[0], p[1]]);
+                    if valid_wire_close_code(code) {
+                        Err(ReadFailure::Closed {
+                            code,
+                            reason: p[2..].to_vec(),
+                        })
+                    } else {
+                        Err(ReadFailure::Protocol(format!(
+                            "received invalid close payload: invalid status code {}",
+                            status_name(code)
+                        )))
+                    }
+                }
+            }
+        }
+        0 if !in_message => Err(ReadFailure::Protocol(
+            "received continuation frame without text or binary frame".into(),
+        )),
+        1 | 2 if in_message => Err(ReadFailure::Protocol(
+            "received new data message without finishing the previous message".into(),
+        )),
+        0..=2 => Ok(()),
+        op => Err(ReadFailure::Protocol(format!(
+            "received unknown opcode opcode({op})"
+        ))),
+    }
 }
 
 /// The connection under a relay WebSocket, read through a [`ReadState`].

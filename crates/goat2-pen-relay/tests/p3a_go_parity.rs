@@ -14,6 +14,7 @@ use goat2_pen_relay::Config;
 use goat2_pen_relay::room::RoomConfig;
 use goat2_pen_relay::transport::{TransportConfig, Wiring};
 use p3a_support::*;
+use tokio::io::AsyncWriteExt as _;
 
 use wire::close_code::{CAPS, OFFLINE, RELAY_AUTH, RELAY_PROTOCOL, REPLACED, TIMEOUT};
 
@@ -484,7 +485,12 @@ async fn p3a_a_heavy_session_ends_4408_while_a_light_one_flows() {
         out.push(format!("heavy CLOSE {}", n.close_of(heavy.sid).await));
         out.push(format!("heavy {:?}", heavy.c.ended().await));
         let got = n.received.load(std::sync::atomic::Ordering::SeqCst);
-        out.push(format!("uplink got {got}"));
+        // How much the uplink takes before the heavy session ends depends on how fast the writer drains, in both
+        // relays; the bound is the contract (relayserver_test.go:434-436).
+        out.push(format!(
+            "uplink got at most 4 MiB - 16 KiB + 7: {}",
+            got <= (4 << 20) - (16 << 10) + 7
+        ));
         light.c.send(b"still here").await;
         out.push(format!(
             "light {:?}",
@@ -494,7 +500,91 @@ async fn p3a_a_heavy_session_ends_4408_while_a_light_one_flows() {
     })
     .await;
     assert_eq!(t[0], format!("heavy CLOSE {TIMEOUT}"));
+    assert_eq!(t[2], "uplink got at most 4 MiB - 16 KiB + 7: true");
     assert!(t[3].contains("still here"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn p3a_malformed_websocket_frames_end_the_socket_as_go_does() {
+    // Every frame rule coder/websocket enforces on a server socket, each on a fresh unauthenticated uplink: what comes
+    // back (the 1002 close and its reason, a dropped connection, or the echo of a close) must be Go's.
+    fn masked(b0: u8, payload: &[u8]) -> Vec<u8> {
+        let key = [1u8, 2, 3, 4];
+        let mut f = vec![b0];
+        if payload.len() < 126 {
+            f.push(0x80 | payload.len() as u8);
+        } else {
+            f.push(0x80 | 126);
+            f.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        }
+        f.extend_from_slice(&key);
+        f.extend(payload.iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
+        f
+    }
+    let mut close_1014 = 1014u16.to_be_bytes().to_vec();
+    close_1014.extend_from_slice(b"bye");
+    let mut close_4000 = 4000u16.to_be_bytes().to_vec();
+    close_4000.push(0xff);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("rsv1", masked(0x80 | 0x40 | 0x2, &[0])),
+        ("rsv3 on a ping", masked(0x80 | 0x10 | 0x9, &[])),
+        ("unmasked", vec![0x80 | 0x2, 1, 0]),
+        ("unknown opcode", masked(0x80 | 0x3, &[])),
+        ("unknown control opcode", masked(0x80 | 0xb, &[])),
+        ("long ping", masked(0x80 | 0x9, &[0; 126])),
+        ("fragmented ping", masked(0x9, &[])),
+        ("one byte close", masked(0x80 | 0x8, &[3])),
+        ("close 999", masked(0x80 | 0x8, &999u16.to_be_bytes())),
+        ("close 1005", masked(0x80 | 0x8, &1005u16.to_be_bytes())),
+        ("close 1014", masked(0x80 | 0x8, &close_1014)),
+        ("close without status", masked(0x80 | 0x8, &[])),
+        (
+            "close with a reason that is not UTF-8",
+            masked(0x80 | 0x8, &close_4000),
+        ),
+        ("stray continuation", masked(0x80, &[0])),
+        (
+            "new message mid-message",
+            [masked(0x2, &[0]), masked(0x80 | 0x2, &[0])].concat(),
+        ),
+    ];
+    let cases = Arc::new(cases);
+    let t = both(&[], Config::default(), |t| {
+        let cases = Arc::clone(&cases);
+        async move {
+            let mut out = Vec::new();
+            for (name, frame) in cases.iter() {
+                let mut s = raw_upgrade(&t, &format!("/v1/node/{}", identity().node_id())).await;
+                let challenge = read_server_frame(&mut s).await;
+                out.push(format!(
+                    "{name}: challenge {:?}",
+                    challenge.map(|(op, p)| (op, p.len()))
+                ));
+                s.write_all(frame).await.unwrap();
+                let mut seen = Vec::new();
+                while let Some((op, p)) = read_server_frame(&mut s).await {
+                    seen.push((op, String::from_utf8_lossy(&p).into_owned(), p));
+                    if seen.last().is_some_and(|(op, _, _)| *op == 8) {
+                        break;
+                    }
+                }
+                out.push(format!("{name}: then {seen:?}"));
+            }
+            out
+        }
+    })
+    .await;
+    let then = |name: &str| {
+        t.iter()
+            .find(|l| l.starts_with(&format!("{name}: then")))
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        then("rsv1").contains("received header with unexpected rsv bits set: true:false:false")
+    );
+    assert!(then("long ping").contains("received control frame payload with invalid length: 126"));
+    assert!(then("close 1014").contains("bye"), "a 1014 close is echoed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

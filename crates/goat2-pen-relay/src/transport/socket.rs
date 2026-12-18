@@ -12,11 +12,12 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::{Control, OpCode};
+use tokio_tungstenite::tungstenite::protocol::frame::{Frame, FrameHeader};
 use tokio_tungstenite::tungstenite::protocol::{Role as WsRole, WebSocketConfig};
 
 use super::ws_io::{MeteredIo, READ_CHUNK, ReadFailure, ReadState};
-use crate::budget::{Abort, Budget, CLOSE_HANDSHAKE_WAIT, WriteFuture, WsWriter};
+use crate::budget::{Abort, Budget, CLOSE_HANDSHAKE_WAIT, OutQueue, WriteFuture, WsWriter};
 use crate::contract::{ANSWER_LEN, MESSAGE_MAX};
 use crate::hooks::Role;
 use crate::room::{Room, Sock};
@@ -64,29 +65,34 @@ impl SinkWriter {
     }
 }
 
-fn close_message(code: u16, reason: &str) -> Message {
-    Message::Close(Some(CloseFrame {
-        code: code.into(),
-        reason: reason.into(),
-    }))
+/// A close frame as coder/websocket writes it: the code and the reason bytes as given, or no payload for 1005. It goes
+/// out as a raw frame, so a reason that is not UTF-8 (a peer's, echoed) and codes tungstenite would rewrite are sent
+/// as they are.
+fn close_message(code: u16, reason: &[u8]) -> Message {
+    let mut payload = Vec::with_capacity(2 + reason.len());
+    if code != 1005 {
+        payload.extend_from_slice(&code.to_be_bytes());
+        payload.extend_from_slice(reason);
+    }
+    let header = FrameHeader {
+        is_final: true,
+        opcode: OpCode::Control(Control::Close),
+        ..FrameHeader::default()
+    };
+    Message::Frame(Frame::from_payload(header, payload.into()))
 }
 
 /// coder/websocket's `Close`: the close frame within five seconds, then up to five more for the peer's, then the
-/// connection goes. When the peer closed first, tungstenite refuses a second close frame but has queued its echo of
-/// the peer's; the flush sends it, as coder/websocket echoes a peer's close.
+/// connection goes.
 async fn close_handshake(
     sink: &mut SplitSink<Ws, Message>,
     abort: &Abort,
     reader_done: &mut watch::Receiver<bool>,
     code: u16,
-    reason: &str,
+    reason: &[u8],
 ) {
-    let _ = tokio::time::timeout(CLOSE_HANDSHAKE_WAIT, async {
-        if sink.send(close_message(code, reason)).await.is_err() {
-            let _ = sink.flush().await;
-        }
-    })
-    .await;
+    let _ =
+        tokio::time::timeout(CLOSE_HANDSHAKE_WAIT, sink.send(close_message(code, reason))).await;
     let _ = tokio::time::timeout(CLOSE_HANDSHAKE_WAIT, reader_done.wait_for(|d| *d)).await;
     abort.abort();
 }
@@ -105,9 +111,16 @@ impl WsWriter for SinkWriter {
         })
     }
 
-    fn close(&mut self, code: u16) -> WriteFuture<'_, ()> {
+    fn close(&mut self, code: u16, reason: Bytes) -> WriteFuture<'_, ()> {
         Box::pin(async move {
-            close_handshake(&mut self.sink, &self.abort, &mut self.reader_done, code, "").await;
+            close_handshake(
+                &mut self.sink,
+                &self.abort,
+                &mut self.reader_done,
+                code,
+                &reason,
+            )
+            .await;
         })
     }
 }
@@ -119,6 +132,7 @@ pub async fn read_loop(
     k: &Arc<Sock>,
     mut stream: SplitStream<Ws>,
     state: &Arc<Mutex<ReadState>>,
+    out: &OutQueue,
     handle: bool,
 ) {
     let lock = || state.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,7 +172,16 @@ pub async fn read_loop(
                         Some(ReadFailure::OverLimit { text, head, len }) => {
                             room.handle(k, text, &head, len, pre_auth);
                         }
-                        None => room.peer_gone(k, 1006),
+                        // coder/websocket writes these closes itself, ahead of the queue, then the reader fails.
+                        Some(ReadFailure::Protocol(reason)) => {
+                            out.echo_close(1002, reason.as_bytes());
+                            room.peer_gone(k, 1006);
+                        }
+                        Some(ReadFailure::Closed { code, reason }) => {
+                            out.echo_close(code, &reason);
+                            room.peer_gone(k, code);
+                        }
+                        Some(ReadFailure::Abort) | None => room.peer_gone(k, 1006),
                     }
                 }
                 return;
@@ -202,6 +225,6 @@ pub async fn close_with(upgraded: Upgraded, budget: Budget, code: u16, reason: &
             done_tx.send_replace(true);
         }
     };
-    let writer = close_handshake(&mut sink, &abort, &mut done_rx, code, reason);
+    let writer = close_handshake(&mut sink, &abort, &mut done_rx, code, reason.as_bytes());
     tokio::join!(reader, writer);
 }

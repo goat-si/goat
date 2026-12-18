@@ -320,6 +320,51 @@ pub const UPGRADE: [&str; 4] = [
     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
 ];
 
+/// Upgrades over raw TCP and returns the connection after the 101's headers.
+pub async fn raw_upgrade(t: &Target, path: &str) -> TcpStream {
+    let mut c = TcpStream::connect(t.addr()).await.unwrap();
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {}\r\n{}\r\n\r\n",
+        t.addr(),
+        UPGRADE.join("\r\n")
+    );
+    c.write_all(req.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        within("the 101", c.read_exact(&mut b)).await.unwrap();
+        head.push(b[0]);
+    }
+    assert!(
+        head.starts_with(b"HTTP/1.1 101"),
+        "{}",
+        String::from_utf8_lossy(&head)
+    );
+    c
+}
+
+/// The next unmasked frame from the server (opcode and payload), or None when the connection ends.
+pub async fn read_server_frame(c: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+    let mut h = [0u8; 2];
+    within("a frame", c.read_exact(&mut h)).await.ok()?;
+    let len = match h[1] & 0x7f {
+        126 => {
+            let mut e = [0u8; 2];
+            c.read_exact(&mut e).await.ok()?;
+            usize::from(u16::from_be_bytes(e))
+        }
+        127 => {
+            let mut e = [0u8; 8];
+            c.read_exact(&mut e).await.ok()?;
+            usize::try_from(u64::from_be_bytes(e)).ok()?
+        }
+        n => usize::from(n),
+    };
+    let mut p = vec![0u8; len];
+    c.read_exact(&mut p).await.ok()?;
+    Some((h[0] & 0x0f, p))
+}
+
 type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// How a socket ended, as the peer saw it: the close frame's code and reason, or -1 when the connection went without
