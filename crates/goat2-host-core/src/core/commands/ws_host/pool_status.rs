@@ -24,6 +24,9 @@ pub(super) fn read(host: &Host) -> Option<PoolStatus> {
         return Some(PoolStatus::default());
     }
     let Some(cp) = plane.filter(|cp| cp.is_auto()) else {
+        if host.hub_managed() {
+            return Some(PoolStatus::default());
+        }
         return Some(PoolStatus {
             owner: None,
             main: crate::bot::pool_view::for_clients(host),

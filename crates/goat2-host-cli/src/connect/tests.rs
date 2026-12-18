@@ -400,6 +400,7 @@ async fn invite_enforces_ttl_bounds_and_returns_valid_connect_invite() {
         &ConnectCommand::Invite {
             ttl_secs: 10,
             phone: false,
+            wait: false,
         },
         &pen,
     )
@@ -411,6 +412,7 @@ async fn invite_enforces_ttl_bounds_and_returns_valid_connect_invite() {
         &ConnectCommand::Invite {
             ttl_secs: 99_999,
             phone: false,
+            wait: false,
         },
         &pen,
     )
@@ -423,6 +425,7 @@ async fn invite_enforces_ttl_bounds_and_returns_valid_connect_invite() {
         &ConnectCommand::Invite {
             ttl_secs: 900,
             phone: false,
+            wait: false,
         },
         &pen,
     )
@@ -1341,6 +1344,7 @@ async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
         &ConnectCommand::Invite {
             ttl_secs: DEFAULT_INVITE_TTL_SECS,
             phone: true,
+            wait: false,
         },
     )
     .await;

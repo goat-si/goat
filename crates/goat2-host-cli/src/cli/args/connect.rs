@@ -18,6 +18,7 @@ pub(super) fn parse_connect(args: &[String], json: bool) -> Result<CliCommand, P
             Ok(CliCommand::Connect(ConnectCommand::Status))
         }
         "invite" => parse_connect_invite(rest, json),
+        "phone" | "phones" => parse_connect_phone(rest, json),
         "join" => parse_connect_join(rest, json),
         "login" => parse_connect_login(rest, json),
         "logout" => parse_connect_logout(rest, json),
@@ -52,7 +53,7 @@ pub(super) fn parse_connect(args: &[String], json: bool) -> Result<CliCommand, P
         other => Err(ParseError::new(
             "invalid_arguments",
             format!(
-                "unknown connect subcommand '{other}'; expected status, invite, join, join-qr, login, logout, unbind, leave, revoke, or redeem"
+                "unknown connect subcommand '{other}'; expected status, invite, phone, join, join-qr, login, logout, unbind, leave, revoke, or redeem"
             ),
             json,
         )),
@@ -85,12 +86,17 @@ pub(super) fn parse_connect_invite(args: &[String], json: bool) -> Result<CliCom
     let mut ttl_secs = DEFAULT_INVITE_TTL_SECS;
     let mut ttl_explicit = false;
     let mut phone = false;
+    let mut wait = false;
     let mut idx = 0;
     while idx < args.len() {
         let arg = &args[idx];
         match arg.as_str() {
             "--phone" => {
                 phone = true;
+                idx += 1;
+            }
+            "--wait" => {
+                wait = true;
                 idx += 1;
             }
             "--ttl" => {
@@ -114,12 +120,19 @@ pub(super) fn parse_connect_invite(args: &[String], json: bool) -> Result<CliCom
                 } else {
                     return Err(ParseError::new(
                         "invalid_arguments",
-                        "usage: goat2 connect invite [--ttl <seconds>] [--phone]",
+                        "usage: goat2 connect invite [--ttl <seconds>] [--phone [--wait]]",
                         json,
                     ));
                 }
             }
         }
+    }
+    if wait && !phone {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "--wait is only valid with --phone",
+            json,
+        ));
     }
     if phone && ttl_explicit {
         return Err(ParseError::new(
@@ -131,7 +144,149 @@ pub(super) fn parse_connect_invite(args: &[String], json: bool) -> Result<CliCom
     Ok(CliCommand::Connect(ConnectCommand::Invite {
         ttl_secs,
         phone,
+        wait,
     }))
+}
+
+const PHONE_USAGE: &str = "usage: goat2 connect phone [list | pending | approve <request_id> [--verify-code <6-digit>] | deny <request_id>]";
+
+pub(super) fn parse_connect_phone(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Ok(CliCommand::Connect(ConnectCommand::Phone(
+            ConnectPhoneCommand::List,
+        )));
+    };
+    match sub.as_str() {
+        "list" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 connect phone list",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Connect(ConnectCommand::Phone(
+                ConnectPhoneCommand::List,
+            )))
+        }
+        "pending" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 connect phone pending",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Connect(ConnectCommand::Phone(
+                ConnectPhoneCommand::Pending,
+            )))
+        }
+        "approve" => {
+            let mut request_id: Option<String> = None;
+            let mut verify_code: Option<String> = None;
+            let mut idx = 0;
+            while idx < rest.len() {
+                let arg = &rest[idx];
+                if arg == "--verify-code" {
+                    if verify_code.is_some() {
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "duplicate --verify-code option",
+                            json,
+                        ));
+                    }
+                    idx += 1;
+                    let Some(val) = rest.get(idx) else {
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "--verify-code requires a 6-digit code",
+                            json,
+                        ));
+                    };
+                    let Some(norm) = normalize_verify_code(val) else {
+                        return Err(ParseError::new(
+                            "invalid_verify_code",
+                            "verification code must be 6 digits",
+                            json,
+                        ));
+                    };
+                    verify_code = Some(norm);
+                    idx += 1;
+                } else if let Some(val) = arg.strip_prefix("--verify-code=") {
+                    if verify_code.is_some() {
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "duplicate --verify-code option",
+                            json,
+                        ));
+                    }
+                    let Some(norm) = normalize_verify_code(val) else {
+                        return Err(ParseError::new(
+                            "invalid_verify_code",
+                            "verification code must be 6 digits",
+                            json,
+                        ));
+                    };
+                    verify_code = Some(norm);
+                    idx += 1;
+                } else if arg.starts_with('-') {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!("unknown option for connect phone approve: {arg}"),
+                        json,
+                    ));
+                } else if request_id.is_none() {
+                    let valid = validate_phone_request_id(arg)
+                        .map_err(|msg| ParseError::new("invalid_request_id", msg, json))?;
+                    request_id = Some(valid);
+                    idx += 1;
+                } else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "usage: goat2 connect phone approve <request_id> [--verify-code <6-digit>]",
+                        json,
+                    ));
+                }
+            }
+            let Some(request_id) = request_id else {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 connect phone approve <request_id> [--verify-code <6-digit>]",
+                    json,
+                ));
+            };
+            Ok(CliCommand::Connect(ConnectCommand::Phone(
+                ConnectPhoneCommand::Approve {
+                    request_id,
+                    verify_code,
+                },
+            )))
+        }
+        "deny" => {
+            if rest.len() != 1 || rest[0].starts_with('-') {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 connect phone deny <request_id>",
+                    json,
+                ));
+            }
+            let request_id = validate_phone_request_id(&rest[0])
+                .map_err(|msg| ParseError::new("invalid_request_id", msg, json))?;
+            Ok(CliCommand::Connect(ConnectCommand::Phone(
+                ConnectPhoneCommand::Deny { request_id },
+            )))
+        }
+        other if other.starts_with('-') => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown option for connect phone: {other}"),
+            json,
+        )),
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown connect phone subcommand '{other}'; {PHONE_USAGE}"),
+            json,
+        )),
+    }
 }
 
 pub(super) fn parse_connect_join(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
