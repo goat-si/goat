@@ -301,6 +301,10 @@ mod tests {
             // Left out of the JSON while true (its default).
             enable_computer_screen_capture: false,
             allowed_model_providers: vec!["codex".to_owned()],
+            model_favorites: vec![goat2_contracts::ModelFavorite {
+                provider: "codex".to_owned(),
+                model: "gpt-6-luna".to_owned(),
+            }],
             ..goat2_contracts::HostSettings::default()
         };
         let serialized = serde_json::to_value(&settings).expect("serialize HostSettings");
