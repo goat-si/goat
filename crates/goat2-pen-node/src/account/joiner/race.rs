@@ -444,18 +444,20 @@ impl JoinCtx<'_> {
             }
             return (Err(JoinFail::NoMemberOnline), OfferedMember::default());
         };
-        let out = self
-            .step
-            .account_join(
-                Arc::clone(&link),
-                self.identity,
-                self.channel,
-                name,
-                &raw,
-                deadline,
-            )
-            .await
-            .map_err(join_fail);
+        // The exchange reads with the caller's ctx (account.go:522-523, mesh/account.go:347,367): its cancel ends it
+        // with `context canceled`, and the link closes on every exit.
+        let exchange = self.step.account_join(
+            Arc::clone(&link),
+            self.identity,
+            self.channel,
+            name,
+            &raw,
+            deadline,
+        );
+        let out = tokio::select! {
+            x = exchange => x.map_err(join_fail),
+            () = r.cancel.cancelled() => Err(JoinFail::Canceled),
+        };
         link.close(close_code::NORMAL).await;
         (out, by)
     }

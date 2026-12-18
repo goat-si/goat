@@ -1,22 +1,26 @@
 //! The account join flow from a fresh sign-in: the cases of Go's `account_join_test.go` and
 //! `account_fleet_reset_test.go` that run without a live login service and live members, against the seam doubles.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goat2_pen_proto::identity::node_id;
-use goat2_pen_proto::mesh::b64;
-
+use futures_util::future::BoxFuture;
 use goat2_pen_net::clock::Cancel;
+use goat2_pen_net::conn::close_code;
+use goat2_pen_proto::identity::{PenIdentity, node_id};
+use goat2_pen_proto::mesh::b64;
+use goat2_pen_proto::noise::PqMode;
 
+use super::dial::{AccountDialer, DialCtx};
 use super::login::{AccountLoginResult, build_local_account_state};
+use super::race::{JoinCtx, JoinFail, Reach};
 use super::seams::{Lanes, LoginErr, Seams as _};
 use super::status::{AccountMeshJoinStatus, FLEET_RESET_HELP_URL, device_pub_key_hash};
 use super::testkit::{Fake, Node, PipeDialer, lock, node, relay_jwt, token};
 use crate::account::admission::AccountOutcome;
 use crate::account::client::{OfferedMember, OfferedMesh, Start, Token};
-use crate::membership::JoinError;
+use crate::membership::{JoinError, MeshLink, SessionError};
 
 const TARGET: &str = "mesh-of-the-account";
 
@@ -438,4 +442,110 @@ async fn the_join_barrier_drains_account_admissions_and_its_cancel_ends_the_wait
     assert!(wait.await.is_err(), "the flight's cancel ends the wait");
     assert!(started.elapsed() < Duration::from_secs(2));
     admissions.store(0, Ordering::SeqCst);
+}
+
+/// A dialer whose account session opens on an in-memory pipe whose far end the test holds.
+struct HeldPeer(Mutex<Option<goat2_pen_net::conn::BoxConn>>);
+
+impl AccountDialer for HeldPeer {
+    fn open_account<'a>(
+        &'a self,
+        _c: DialCtx,
+        _id: &'a Arc<PenIdentity>,
+        _r: &'a [String],
+        _e: Option<&'a str>,
+        _n: &'a str,
+        _noise: [u8; 32],
+        _name: &'a str,
+        _cancel: &'a Cancel,
+    ) -> BoxFuture<'a, Result<MeshLink, SessionError>> {
+        Box::pin(async move {
+            let (a, b) = goat2_pen_net::conn::pipe();
+            *lock(&self.0) = Some(b);
+            Ok(a as MeshLink)
+        })
+    }
+    fn open_mesh<'a>(
+        &'a self,
+        _c: DialCtx,
+        _id: &'a Arc<PenIdentity>,
+        _d: &'a [String],
+        _r: &'a [String],
+        _e: Option<&'a str>,
+        _n: &'a str,
+        _noise: [u8; 32],
+        _cancel: &'a Cancel,
+    ) -> BoxFuture<'a, Result<(MeshLink, String), (SessionError, String)>> {
+        Box::pin(async { Err((SessionError::closed(close_code::OFFLINE), String::new())) })
+    }
+}
+
+/// A cancel during the exchange after the dial (the member read the assertion and never answers) ends the account
+/// join at once with Go's `context canceled`, and the link is closed (account.go:522-523, mesh/account.go:347).
+#[tokio::test]
+async fn a_cancel_mid_exchange_ends_the_account_join_promptly() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = goat2_pen_store::Home::open_dir_with(
+        goat2_pen_proto::wire::ChannelTag::Release,
+        &dir.path().join("pen"),
+        Some(dir.path()),
+    )
+    .unwrap();
+    let id = Arc::new(home.ensure_identity().unwrap().0);
+    let dialer = HeldPeer(Mutex::new(None));
+    let jc = JoinCtx::new(
+        goat2_pen_proto::wire::ChannelTag::Release,
+        PqMode::Prefer,
+        &id,
+        &dialer,
+    );
+    let cancel = Cancel::new();
+    let r = Reach::new(vec!["wss://relay.test".into()], None, cancel.clone(), None);
+    let assertion = goat2_pen_proto::login::Assertion {
+        body: b"{}".to_vec(),
+        sig: [0; 64],
+        claims: goat2_pen_proto::login::AssertionBody::default(),
+    };
+    let members = [member(3, "studio")];
+    let join = jc.account_join(&r, "node-b", Some(&assertion), &members);
+    tokio::pin!(join);
+    // The member's side: wait (bounded) until the joiner's first line arrived, then cancel.
+    let peer = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                _ = &mut join => panic!("the join ended before its cancel"),
+                () = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+            if let Some(p) = lock(&dialer.0).clone() {
+                break p;
+            }
+        }
+    })
+    .await
+    .expect("the joiner dialed");
+    let first = tokio::select! {
+        _ = &mut join => panic!("the join ended before its cancel"),
+        m = tokio::time::timeout(Duration::from_secs(10), peer.recv()) => m,
+    };
+    assert!(first.expect("the joiner sent its assertion").is_ok());
+    let started = std::time::Instant::now();
+    cancel.cancel();
+    let (out, _) = tokio::time::timeout(Duration::from_secs(5), join)
+        .await
+        .expect("the cancel ends the join");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    match out {
+        Err(e @ JoinFail::Canceled) => assert_eq!(e.to_string(), "context canceled"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), peer.recv())
+            .await
+            .expect("the link is closed")
+            .is_err()
+    );
 }
