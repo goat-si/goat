@@ -220,6 +220,11 @@ every round-2 finding resolved, and 3 new P1 in the new gate itself, all taken:
   later poll writes exactly one close frame; a send built before the close sends nothing after it. Both fail on
   `ca370ac2c7` and pass now.
 
+Verification of the gate fixes, same reviewer, on `6c5e9bea2a`: **APPROVE**, 0 P0 and 0 P1. All three gate P1s
+resolved: four live dials failed closed from a plain thread all closed 4401 with zero late bytes, a mux-like contended
+writer emitted exactly one close frame (also with an explicit retry), and a send built or pending at the gate's close
+wrote nothing; no new P0 or P1.
+
 To keep every production file under 850 lines, the CLI tests' fixture moved to `verbs/forward.rs` and two `pipe` tests to
 `verbs/service.rs` (`split_flags` and `ClosingStdout` became `pub(super)` for them).
 
