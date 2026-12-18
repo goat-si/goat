@@ -252,10 +252,12 @@ Review rounds with Astra 6.3 (`high`, service tier `default`) on the delta:
    stranded subscription found). Of its findings, the next commit fixes the P2 where answering the
    newer of two open requests showed the older one's kind again and fired it as new: a waiting
    request now fires only when more asks or more resends are open, or when the kind changed and
-   none closed. Round 4 (`0a11d74a785e`, 0 P0/P1) found that this first version missed a resend
-   left by a finishing run that also closed an approval in the same card change. Asks and resends
-   are now counted apart. The P3 store-replay test writes the routine after the producer's
-   completion with an earlier time, so the seed path is the expected one.
+   neither count decreased. Round 4 (`0a11d74a785e`, 0 P0/P1) found that this first version
+   missed a resend left by a finishing run that also closed an approval in the same card change.
+   Asks and resends are now counted apart. The P3 store-replay test writes the routine after the
+   producer's completion with an earlier time, so the seed path is the expected one.
+4. Rounds 4 and 5 (`2efff3ca8a72`) passed with 0 P0/P1. Round 5's residual P2 is recorded below as
+   gap 4.
 
 Remaining gaps on thread events:
 
@@ -268,3 +270,7 @@ Remaining gaps on thread events:
    kind and count unchanged and fires nothing.
 3. P3: a routine written straight to the store (archive restore) waits up to 5 seconds for the
    recheck, and a request opened and answered inside that window is not replayed.
+4. P2: the card carries no request identity. While an older request stays open, two later
+   requests of the same kind opened one after the other (the first answered in between) produce
+   the same kind, oldest time and counts, so the consumer's 10-minute dedup suppresses the second.
+   Next step: dedup on a request id once the card exposes one.
