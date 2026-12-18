@@ -3,11 +3,13 @@
 //! `join` and `adopt` ops' work and the replacement both end in (`replaceMesh`).
 //!
 //! A served join burns the invite and signs the admit in one commit of the single writer, after checking that this
-//! node is still a member (Go holds the store's lock across the check, the burn and the signature). A join or an adopt
-//! replaces the mesh through [`Core::replace_mesh`]: the D7a check judges the new set first (an account binding or a
-//! lock fails the node closed and commits nothing), and only a saved replacement takes effect, so a failed save leaves
-//! the old mesh, its view and its sessions as they were. The admission lock keeps a served join and a replacement
-//! apart; an outgoing join refuses served joins while it runs (the joining-out flag).
+//! node is still a member (Go holds the store's lock across the check, the burn and the signature). A join, an adopt
+//! or the account lane's code and account joins replace the mesh through [`Core::replace_mesh`]: the D7a check judges
+//! the new set first unless the daemon honours account state (an account binding or a lock then fails the node closed
+//! and commits nothing), and only a saved replacement takes effect, so a failed save leaves the old mesh, its view and
+//! its sessions as they were. A replacement that took effect runs the account lane's fence
+//! ([`super::AccountHooks::replace_mesh`]). The admission lock keeps a served join and a replacement apart; an
+//! outgoing join refuses served joins while it runs (the joining-out flag) and first waits for account admissions.
 //!
 //! Owner: lane P2-B (membership). Ports `pen/internal/mesh/join.go:136-344`, `pen/internal/daemon/ops.go:189-352`
 //! (`join`, `adopt`, `replaceMesh`), `push.go:273-323` (`Join`, `joinError`), `accept.go:310-381` (`serveJoin`,
@@ -405,7 +407,9 @@ impl Membership {
         if !valid_node_name(&name) {
             return Err(format!("invalid name {}", go_quote(name.as_bytes())));
         }
-        let _end = self.begin_outgoing_join().await?;
+        // The join op runs under the daemon's run context in Go (control.go:393-394): only the daemon's stop cancels
+        // its wait for account admissions.
+        let _end = self.begin_outgoing_join(None).await?;
         // D7a: the node may have failed closed while the join waited for admissions under way
         self.not_failed_closed()?;
         let now = self.core.view();
@@ -497,8 +501,9 @@ impl Membership {
     }
 
     /// `replaceMesh` (the caller holds the admission lock): the new set takes effect only once saved; then the old
-    /// invite book is retired and offers.json removed, the relays (when given) and the name go to config.json.
-    fn replace(
+    /// invite book is retired and offers.json removed, the account lane's fence runs, and the relays (when given) and
+    /// the name go to config.json.
+    pub(crate) fn replace(
         &self,
         store: MeshFile,
         relays: Option<Vec<String>>,
@@ -525,12 +530,23 @@ impl Membership {
                 home.path(OFFERS_FILE).display()
             )));
         }
-        if let Err(e) = self.core.replace_mesh(move |m| {
-            *m = store;
-            m.adopt();
-            Ok(())
-        }) {
-            return Err(restore(e.to_string()));
+        let commit: Box<dyn FnOnce() -> Result<(), String> + '_> = Box::new(move || {
+            self.core
+                .replace_mesh(move |m| {
+                    *m = store;
+                    m.adopt();
+                    Ok(())
+                })
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        // ops.go:300-332: the account fence holds acctSave across the publication of the new mesh
+        let replaced = match self.account_hooks() {
+            Some(h) => h.replace_mesh(commit),
+            None => commit(),
+        };
+        if let Err(e) = replaced {
+            return Err(restore(e));
         }
         self.swap_book(InviteBook::load(&home)?);
         let changed = relays

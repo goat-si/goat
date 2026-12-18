@@ -1,14 +1,21 @@
 //! The node's invite book (Go's `mesh.Invites`): live invites and the terminal entries bound invites reached, persisted in
-//! offers.json through `goat2_pen_store::offers`. This lane creates only plain invites; bound entries a Go node wrote are
-//! kept as they are, honoured on a join (a bound invite admits only its subject) and settled as Go settles them, so a
-//! switch back to Go finds the book it left (D7). The cancel, status and ack ops of bound invites are P2-G's.
+//! offers.json through `goat2_pen_store::offers`. This lane creates only plain invites; bound entries are honoured on a
+//! join (a bound invite admits only its subject) and settled as Go settles them, so a switch back to Go finds the book
+//! it left (D7). The bound transitions (create, cancel, status, ack, cancel all) are P2-G's: they run through
+//! [`InviteBook::hold`], which the account lane's `BoundBook` port wraps (`account/codes/port.rs`).
 //!
 //! Every change runs under the book's lock and is written before it takes effect, except an ordinary invite's burn,
 //! which drops the invite first, as Go does (`invites.go:152-191`). A retired book (the node's mesh was replaced) writes
-//! nothing more. The signals an invite's maker waits on fire in the same hold of the lock that commits the event.
+//! nothing more. The signals and end hooks an invite's maker waits on fire in the same hold of the lock that commits the
+//! event.
+//!
+//! Secrets (`invites.go:458-493`, where Go clears a cancelled invite's secret once `commitLocked` succeeded; the store's
+//! `Invite.secret` is a plain `Vec`): every commit wipes the `next` book it was given when its write fails, and the
+//! book it replaced when it succeeds (the new book holds its own copies of the live secrets).
 //!
 //! Owner: lane P2-B (membership). Ports `pen/internal/mesh/invites.go` (`Create`, `CreateNotify`, `Lookup`, `Burn`,
-//! `Prune`, `AnyLive`, `WaitExpiry`, `Retire`) and `pen/internal/daemon/logcap.go:62-72` (`pruneInvites`).
+//! `Prune`, `AnyLive`, `WaitExpiry`, `Retire`, `commitLocked`), `pen/internal/mesh/bound.go:79-128` (the book side of
+//! `CreateBoundNotify`: the waiter attached in the commit) and `pen/internal/daemon/logcap.go:62-72` (`pruneInvites`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,6 +28,7 @@ use goat2_pen_store::offers::{
     INVITE_ABSENT, INVITE_BURNED, INVITE_CANCELLED, INVITE_EXPIRED, INVITE_LIVE, Invite, Offers,
 };
 use tokio::sync::watch;
+use zeroize::Zeroize as _;
 
 /// What ended a live invite its maker waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +36,10 @@ pub enum Ended {
     Burned,
     Cancelled,
 }
+
+/// A bound invite's waiter (the account lane's `invite` with `wait`): called once, under the book's lock, with what
+/// ended the invite (Go closes `Signals.Burned` or `Signals.Cancelled` there, `invites.go:205-209`).
+pub type EndHook = Arc<dyn Fn(Ended) + Send + Sync>;
 
 /// The pair of signals an invite's maker waits on (Go's `Signals`): set once, under the book's lock.
 #[derive(Debug, Clone)]
@@ -90,6 +102,8 @@ pub const RETIRED: &str =
 struct State {
     offers: Offers,
     signals: HashMap<String, Signals>,
+    /// The end hooks of live bound invites, kept and dropped as `signals` are.
+    hooks: HashMap<String, EndHook>,
     retired: bool,
 }
 
@@ -107,6 +121,19 @@ impl std::fmt::Debug for InviteBook {
 
 fn expired(x: &Invite, now: i64) -> bool {
     x.state.is_empty() && x.expires_at <= now
+}
+
+/// Zeroes an invite's secret and drops it.
+fn wipe_invite(x: &mut Invite) {
+    if let Some(mut s) = x.secret.take() {
+        s.zeroize();
+    }
+}
+
+/// Zeroes every secret a copy of the book holds (a `next` book a failed commit leaves, or the book a commit replaced).
+fn wipe_offers(o: &mut Offers) {
+    o.by_id.iter_mut().for_each(wipe_invite);
+    o.fences.iter_mut().for_each(wipe_invite);
 }
 
 fn terminal(x: &Invite, state: &str, at: i64, nonce: &str) -> Invite {
@@ -130,6 +157,7 @@ impl InviteBook {
             st: Mutex::new(State {
                 offers,
                 signals: HashMap::new(),
+                hooks: HashMap::new(),
                 retired: false,
             }),
         })
@@ -147,22 +175,24 @@ impl InviteBook {
             st: Mutex::new(State {
                 offers: Offers::default(),
                 signals: HashMap::new(),
+                hooks: HashMap::new(),
                 retired: true,
             }),
         }
     }
 
     /// `commitLocked`: settles expired invites, writes `next` (unless retired) and makes it the book; a failed write
-    /// leaves the book as it was. Signals of invites that are gone or ended are dropped.
+    /// leaves the book as it was and wipes `next`, a successful one wipes the book it replaced. Signals and end hooks
+    /// of invites that are gone or ended are dropped.
     fn commit(&self, st: &mut State, now: i64, mut next: Offers) -> Result<(), String> {
         if st.retired {
             next.settle(now);
-        } else {
-            self.home
-                .save_offers(&mut next, now)
-                .map_err(|e| e.to_string())?;
+        } else if let Err(e) = self.home.save_offers(&mut next, now) {
+            wipe_offers(&mut next);
+            return Err(e.to_string());
         }
-        st.offers = next;
+        let mut old = std::mem::replace(&mut st.offers, next);
+        wipe_offers(&mut old);
         let live: Vec<String> = st
             .offers
             .by_id
@@ -171,6 +201,7 @@ impl InviteBook {
             .map(|x| x.id.clone())
             .collect();
         st.signals.retain(|id, _| live.contains(id));
+        st.hooks.retain(|id, _| live.contains(id));
         Ok(())
     }
 
@@ -196,14 +227,16 @@ impl InviteBook {
     pub fn create(&self, ttl_ms: i64, now: i64, sig: Option<Signals>) -> Result<Invite, String> {
         let mut secret = [0u8; 32];
         fill_random(&mut secret).map_err(|e| e.to_string())?;
-        let x = Invite {
+        let mut x = Invite {
             id: invite_id(self.home.channel(), &secret),
             secret: Some(secret.to_vec()),
             expires_at: now.saturating_add(ttl_ms),
             ..Invite::default()
         };
+        secret.zeroize();
         let mut st = self.lock();
         if st.retired {
+            wipe_invite(&mut x);
             return Err(RETIRED.into());
         }
         let mut next = st.offers.clone();
@@ -218,6 +251,7 @@ impl InviteBook {
             Ok(()) => Ok(x),
             Err(e) => {
                 st.signals.remove(&x.id);
+                wipe_invite(&mut x);
                 Err(e)
             }
         }
@@ -266,6 +300,7 @@ impl InviteBook {
             return Err(NOT_THIS_CARD.into());
         }
         let sig = st.signals.get(id).cloned();
+        let hook = st.hooks.get(id).cloned();
         let res = if x.subject.is_none() {
             st.offers.by_id.retain(|e| e.id != id);
             self.save(&mut st, now)
@@ -276,10 +311,13 @@ impl InviteBook {
             }
             self.commit(&mut st, now, next)
         };
-        if res.is_ok()
-            && let Some(s) = sig
-        {
-            s.fire(Ended::Burned);
+        if res.is_ok() {
+            if let Some(s) = sig {
+                s.fire(Ended::Burned);
+            }
+            if let Some(h) = hook {
+                h(Ended::Burned);
+            }
         }
         res
     }
@@ -338,5 +376,68 @@ impl InviteBook {
             Some(x) if !x.state.is_empty() || expired(x, now) => INVITE_EXPIRED,
             Some(_) => INVITE_LIVE,
         }
+    }
+
+    /// Takes the book's lock for one bound transition of the account lane (its `BoundBook::transact`); the lock is
+    /// released when the returned hold drops.
+    pub(crate) fn hold(&self) -> Held<'_> {
+        Held {
+            book: self,
+            st: self.lock(),
+        }
+    }
+}
+
+/// The book under its lock, for one bound transition ([`InviteBook::hold`]).
+pub(crate) struct Held<'a> {
+    book: &'a InviteBook,
+    st: MutexGuard<'a, State>,
+}
+
+impl Held<'_> {
+    /// The entries and fences as they are.
+    pub(crate) fn offers(&self) -> &Offers {
+        &self.st.offers
+    }
+
+    /// `retired`: the node's mesh was replaced; this book writes nothing more.
+    pub(crate) fn retired(&self) -> bool {
+        self.st.retired
+    }
+
+    /// `saveLocked(now)`: commits the book as it is (expired entries settle).
+    pub(crate) fn save(&mut self, now: i64) -> Result<(), String> {
+        self.book.save(&mut self.st, now)
+    }
+
+    /// `commitLocked(now, next)` of a bound transition: on success `attach` is attached to its invite (after the
+    /// commit, so the retain of live invites keeps it), then the signals and end hooks of `cancelled` (looked up before
+    /// the commit) fire [`Ended::Cancelled`]; a failed write changes nothing and fires nothing.
+    pub(crate) fn commit(
+        &mut self,
+        now: i64,
+        next: Offers,
+        attach: Option<(String, EndHook)>,
+        cancelled: &[String],
+    ) -> Result<(), String> {
+        let sigs: Vec<Signals> = cancelled
+            .iter()
+            .filter_map(|id| self.st.signals.get(id).cloned())
+            .collect();
+        let hooks: Vec<EndHook> = cancelled
+            .iter()
+            .filter_map(|id| self.st.hooks.get(id).cloned())
+            .collect();
+        self.book.commit(&mut self.st, now, next)?;
+        if let Some((id, h)) = attach {
+            self.st.hooks.insert(id, h);
+        }
+        for s in sigs {
+            s.fire(Ended::Cancelled);
+        }
+        for h in hooks {
+            h(Ended::Cancelled);
+        }
+        Ok(())
     }
 }

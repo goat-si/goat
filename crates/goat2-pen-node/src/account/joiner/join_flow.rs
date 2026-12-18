@@ -520,9 +520,17 @@ impl Account {
         };
         // The outgoing join barrier with its drain of account admissions under way (bounded by the flight's ctx, as
         // account_join.go:806 and outgoing.go:16-33), then T2 and T4 again under the admission lock right before the
-        // replacement.
-        let end = m.begin_outgoing_join().await.map_err(LoginErr::Other)?;
-        if self.drain_account_admissions(Some(ctx)).await.is_err() {
+        // replacement. P2-B runs the drain inside its barrier once the lane's drain is set on it (the wiring); on a
+        // membership without it the drain is this lane's own call, so it runs exactly once either way.
+        let end = m.begin_outgoing_join(Some(ctx)).await.map_err(|e| {
+            if e == crate::membership::ERR_CONTEXT_CANCELED {
+                LoginErr::Canceled
+            } else {
+                LoginErr::Other(e)
+            }
+        })?;
+        if !m.drains_account_admissions() && self.drain_account_admissions(Some(ctx)).await.is_err()
+        {
             drop(end);
             return Err(LoginErr::Canceled);
         }

@@ -38,22 +38,27 @@ use crate::sessions::race::{Initiator, Target};
 /// The refusal of a second outgoing join (`codejoin.go:480-482`).
 pub(crate) const ERR_JOINING: &str = "another code join or invite join is running on this node";
 
-/// `beginOutgoingJoin`: P2-B's guard (ended when the returned guard drops, Go's `clear`), then the lane's shared wait
-/// for account admissions under way ([`Account::drain_account_admissions`]).
+/// `beginOutgoingJoin`: P2-B's guard (ended when the returned guard drops, Go's `clear`) with its wait for account
+/// admissions under way. P2-B runs that wait itself once the lane's drain is set on it
+/// ([`Membership::set_admission_drain`], as the wiring does); on a membership without it the wait is the lane's own
+/// call of [`Account::drain_account_admissions`] here, so the barrier holds either way and never waits twice. The code
+/// join runs under the daemon's run context in Go: only the daemon's stop cancels the wait.
 async fn begin_outgoing_join<'a>(
     acct: &Account,
     m: &'a Membership,
 ) -> Result<impl Drop + 'a, String> {
-    let end = m.begin_outgoing_join().await.map_err(|e| {
+    let end = m.begin_outgoing_join(None).await.map_err(|e| {
         if e == "another join is running on this node" {
             ERR_JOINING.to_owned()
         } else {
             e
         }
     })?;
-    acct.drain_account_admissions(None)
-        .await
-        .map_err(|_| "context canceled".to_owned())?;
+    if !m.drains_account_admissions() {
+        acct.drain_account_admissions(None)
+            .await
+            .map_err(|_| crate::membership::ERR_CONTEXT_CANCELED.to_owned())?;
+    }
     Ok(end)
 }
 
