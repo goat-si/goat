@@ -79,7 +79,9 @@ pub fn clean(p: &str) -> String {
 }
 
 /// [`clean`] for a path the OS names in bytes that need not be UTF-8: `.` dropped and `..` popped lexically, never
-/// past the root or the volume, so a symlink before a `..` is not followed (as Go's `filepath.Join` does).
+/// past the root or the volume, so a symlink before a `..` is not followed (as Go's `filepath.Join` does). Only a root
+/// absorbs a `..`: after a drive without one (`C:..\pins`, relative to that drive's working folder) it stays, as in
+/// Go.
 pub fn clean_path(p: &Path) -> PathBuf {
     let mut out: Vec<Component<'_>> = Vec::new();
     for c in p.components() {
@@ -89,7 +91,7 @@ pub fn clean_path(p: &Path) -> PathBuf {
                 Some(Component::Normal(_)) => {
                     out.pop();
                 }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::RootDir) => {}
                 _ => out.push(c),
             },
             c => out.push(c),
@@ -505,5 +507,11 @@ mod windows_tests {
             clean_path(Path::new(r"\\srv\share\..\x")),
             PathBuf::from(r"\\srv\share\x")
         );
+        // a drive without a root keeps its ..: Go and the ssh config name C:..\pins too
+        assert_eq!(
+            clean_path(Path::new(r"C:..\pins\known_hosts")),
+            PathBuf::from(r"C:..\pins\known_hosts")
+        );
+        assert_eq!(clean(r"C:..\pins\known_hosts"), r"C:..\pins\known_hosts");
     }
 }

@@ -99,7 +99,9 @@ browser helpers (`OS-LAUNCH`, "a command the person typed").
     `GOAT2_PEN_SSH_DIR` lexically as Go's `filepath.Join` and the config's `UserKnownHostsFile` do, so
     `SSH_DIR=<a>/link/..` names `<a>/known_hosts` on both sides and never a file beside the symlink's target (the
     test failed with the raw join before the fix: `a/link/../known_hosts`). `gopath::clean` keeps a Windows drive or
-    UNC share whole, so `..` never leaves it (Windows-only unit test, NOT RUN here).
+    UNC share whole, so `..` never leaves a root; after a drive without a root (`C:..\pins`) the `..` stays, as in
+    Go and the ssh config, on both sides (the narrow re-check after round 2 found that case; Windows-only unit test,
+    NOT RUN here).
 
 ## Verification (head of this branch, macOS arm64)
 
