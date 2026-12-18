@@ -11,6 +11,11 @@ use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
+/// Shared platform schema for the per-call owner input request.
+pub fn owner_input_schema() -> Value {
+    serde_json::json!({"type":"boolean","default":false,"description":"Request live owner input. Requires trusted human origin for this call."})
+}
+
 pub trait ToolInput: Serialize + DeserializeOwned + JsonSchema {
     const TOOL_NAME: &'static str;
 
@@ -767,6 +772,10 @@ pub struct LegacyClickInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "click_count_schema")]
     pub count: Option<u32>,
+    /// Request live owner input. Requires trusted human origin for this call.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_input: bool,
 }
 
 impl ToolInput for LegacyClickInput {
@@ -801,6 +810,10 @@ pub struct ClickInput {
     pub button: Option<ClickButton>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    /// Request live owner input. Requires trusted human origin for this call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[uniffi(default = false)]
+    pub owner_input: bool,
 }
 
 impl ClickInput {
@@ -838,6 +851,9 @@ struct ClickWireInput {
     #[serde(default)]
     #[schemars(schema_with = "click_count_schema")]
     count: Option<u32>,
+    /// Request live owner input. Requires trusted human origin for this call.
+    #[serde(default)]
+    owner_input: bool,
 }
 
 fn present_click_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -861,6 +877,7 @@ impl TryFrom<ClickWireInput> for ClickInput {
         };
         let input = Self {
             target: wire.target,
+            owner_input: wire.owner_input,
             position,
             delivery_mode: wire.delivery_mode,
             session: wire.session,
@@ -952,6 +969,11 @@ pub struct DragInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_list_schema")]
     pub modifier: Option<Vec<String>>,
+    /// Request live owner input. Requires trusted human origin for this call.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[uniffi(default = false)]
+    pub owner_input: bool,
 }
 
 impl ToolInput for DragInput {
@@ -992,6 +1014,11 @@ pub struct ScrollInput {
     #[schemars(schema_with = "input_delivery_mode_schema")]
     #[uniffi(default = None)]
     pub delivery_mode: Option<InputDeliveryMode>,
+    /// Request live owner input. Requires trusted human origin for this call.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[uniffi(default = false)]
+    pub owner_input: bool,
 }
 
 impl ScrollInput {
@@ -1026,6 +1053,11 @@ pub struct TypeTextInput {
     #[schemars(schema_with = "positive_integer_schema")]
     #[uniffi(default = None)]
     pub type_budget_ms: Option<u64>,
+    /// Request live owner input. Requires trusted human origin for this call.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[uniffi(default = false)]
+    pub owner_input: bool,
 }
 
 impl ToolInput for TypeTextInput {
@@ -1103,6 +1135,11 @@ pub struct PressKeyInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_list_schema")]
     pub modifiers: Option<Vec<String>>,
+    /// Request live owner input. Requires trusted human origin for this call.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[uniffi(default = false)]
+    pub owner_input: bool,
 }
 
 impl ToolInput for PressKeyInput {
@@ -1229,6 +1266,7 @@ mod tests {
         }
         assert!(serde_json::from_value::<ClickInput>(json!({"x":1,"y":2})).is_err());
         let mut input = ClickInput {
+            owner_input: false,
             target: ActionTarget::Desktop {
                 display_id: "primary".into(),
             },
@@ -1377,4 +1415,43 @@ mod tests {
             .as_str()
             .is_some_and(|d| !d.is_empty()));
     }
+}
+
+#[test]
+fn owner_input_is_optional_strict_and_advertised() {
+    use serde_json::json;
+    macro_rules! check {
+        ($kind:ty, $args:expr) => {{
+            let mut args = $args;
+            assert!(
+                !serde_json::from_value::<$kind>(args.clone())
+                    .unwrap()
+                    .owner_input
+            );
+            for flag in [false, true] {
+                args["owner_input"] = json!(flag);
+                assert_eq!(
+                    serde_json::from_value::<$kind>(args.clone())
+                        .unwrap()
+                        .owner_input,
+                    flag
+                );
+            }
+            args["owner_input"] = json!("true");
+            assert!(serde_json::from_value::<$kind>(args).is_err());
+            let property = &<$kind>::input_schema()["properties"]["owner_input"];
+            assert_eq!(property["default"], false);
+            assert_eq!(property["type"], "boolean");
+            assert!(property["description"].is_string());
+        }};
+    }
+    check!(TypeTextInput, json!({"text":"x"}));
+    check!(PressKeyInput, json!({"key":"a"}));
+    check!(DragInput, json!({"from_x":1,"from_y":2,"to_x":3,"to_y":4}));
+    check!(ScrollInput, json!({"x":1,"y":2,"direction":"down"}));
+    check!(LegacyClickInput, json!({"x":1,"y":2}));
+    check!(
+        ClickInput,
+        json!({"x":1,"y":2,"target":{"kind":"desktop","display_id":"primary"},"delivery_mode":"foreground"})
+    );
 }
