@@ -64,10 +64,16 @@ function SummaryGlyphs(props: { readonly speedLabel: string | null; readonly per
   return (
     <View className="flex-row items-center" style={{ gap: 2 }}>
       {props.speedLabel ? (
-        <View className="flex-row items-center" style={{ gap: -2 }}>
+        <View className="flex-row items-center">
           <SymbolView name="bolt.fill" size={props.size} tintColorClassName="accent-icon-muted" type="monochrome" />
           {props.speedLabel === "Ultrafast" ? (
-            <SymbolView name="bolt.fill" size={props.size} tintColorClassName="accent-icon-muted" type="monochrome" />
+            <SymbolView
+              name="bolt.fill"
+              size={props.size}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+              style={{ marginLeft: -Math.round(props.size / 4) }}
+            />
           ) : null}
         </View>
       ) : null}

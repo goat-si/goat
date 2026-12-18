@@ -180,14 +180,21 @@ export function extraOptionDescriptors(input: {
   );
 }
 
-/** The short summary on the options dropdown: the chosen values of the extra selects (e.g. "1M"). */
+/**
+ * The short summary on the options dropdown: the chosen values of the extra selects that differ
+ * from their defaults (e.g. "1M"). Defaults stay out, so the footer never reads "Standard Standard".
+ */
 export function extraOptionsSummary(
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
   selection: ModelSelection | null,
   reported: ModelSelection | null,
 ): string {
   return descriptors
-    .filter((descriptor) => descriptor.type === "select")
+    .filter((descriptor): descriptor is SelectDescriptor => descriptor.type === "select")
+    .filter((descriptor) => {
+      const value = getProviderOptionCurrentValue(descriptor, selection, reported);
+      return descriptor.options.find((option) => option.id === value)?.isDefault !== true;
+    })
     .map((descriptor) => getProviderOptionCurrentLabel(descriptor, selection, reported))
     .filter((label): label is string => typeof label === "string" && label.length > 0)
     .slice(0, 2)

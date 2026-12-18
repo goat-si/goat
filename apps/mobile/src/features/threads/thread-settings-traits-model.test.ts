@@ -175,4 +175,17 @@ it("leaves only the options the slider and Speed do not drive for the options me
   });
   expect(extras.map((descriptor) => descriptor.id)).toEqual(["contextWindow"]);
   expect(extraOptionsSummary(extras, null, null)).toBe("1M");
+  // A Codex access program left at its default never repeats "Standard" beside Speed.
+  const atDefault: SelectDescriptor = {
+    type: "select",
+    id: "cyberAccessProgram",
+    label: "Access program",
+    options: [
+      { id: "standard", label: "Standard", isDefault: true },
+      { id: "trusted", label: "Trusted" },
+    ],
+    currentValue: "standard",
+  };
+  expect(extraOptionsSummary([atDefault, { ...contextWindow, currentValue: "200k" }], null, null)).toBe("");
+  expect(extraOptionsSummary([{ ...atDefault, currentValue: "trusted" }], null, null)).toBe("Trusted");
 });

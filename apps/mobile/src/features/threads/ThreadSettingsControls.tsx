@@ -143,7 +143,7 @@ function speedSymbol(level: SpeedLevel) {
 /** One bolt for Fast, two for Ultrafast, the outline for Standard: monochrome, no glow. */
 export function SpeedGlyph(props: { readonly level: SpeedLevel; readonly size: number }) {
   return (
-    <View className="flex-row items-center" style={{ gap: -2 }}>
+    <View className="flex-row items-center">
       <SymbolView
         name={speedSymbol(props.level)}
         size={props.size}
@@ -151,7 +151,13 @@ export function SpeedGlyph(props: { readonly level: SpeedLevel; readonly size: n
         type="monochrome"
       />
       {props.level === "ultrafast" ? (
-        <SymbolView name="bolt.fill" size={props.size} tintColorClassName="accent-icon" type="monochrome" />
+        <SymbolView
+          name="bolt.fill"
+          size={props.size}
+          tintColorClassName="accent-icon"
+          type="monochrome"
+          style={{ marginLeft: -Math.round(props.size / 4) }}
+        />
       ) : null}
     </View>
   );

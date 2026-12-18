@@ -24,7 +24,11 @@ export function ThreadSettingsTraits(props: { readonly onOpenModelPicker: () => 
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const { effort, model } = controls;
   const shownStep = effort.steps[previewIndex ?? effort.index];
-  const showDefault = effort.reasoning !== null && !controls.persistent && shownStep?.isDefault === true;
+  const showDefault =
+    effort.reasoning !== null &&
+    !controls.persistent &&
+    !(controls.ultrathink && previewIndex === null) &&
+    shownStep?.isDefault === true;
 
   return (
     <View className="gap-3 pt-3">

@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Platform, ScrollView, useWindowDimensions } from "react-native";
+import { useEffect, useState } from "react";
+import { BackHandler, Platform, ScrollView, useWindowDimensions } from "react-native";
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -48,6 +48,15 @@ export function ThreadSettingsStages(props: { readonly onClose: () => void }) {
     session.setProviderFilter(null);
     setStage("models");
   };
+  // Android Back folds the picker back into the effort stage before it closes the sheet.
+  useEffect(() => {
+    if (Platform.OS !== "android" || stage !== "models") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      setStage("effort");
+      return true;
+    });
+    return () => subscription.remove();
+  }, [stage]);
   return (
     <>
       {Platform.OS === "ios" ? (
