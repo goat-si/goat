@@ -24,10 +24,14 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { registerAppBackgroundFlushHook } from "./cursor-persistence";
+import {
+  installCacheStorageMaintenance,
+  makeCacheStorageMaintenance,
+  type CacheStorageMaintenance,
+} from "./cache-storage-maintenance";
 import { ownedCacheWrite, resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import { readHotShellSnapshotSync, trimHotShellStorage } from "../persistence/hot-shell-store";
+import { readHotShellSnapshotSync } from "../persistence/hot-shell-store";
 import * as MobileDatabase from "../persistence/mobile-database";
 import {
   attachProjectFaviconDatabase,
@@ -152,90 +156,18 @@ function loadDecodedCache<A, B>(input: {
   );
 }
 
+export {
+  BACKGROUND_TRIM_FOLLOW_UP_MS,
+  BACKGROUND_TRIM_MIN_INTERVAL_MS,
+  HOT_SHELL_TRIM_AFTER_PRUNE_MIN_INTERVAL_MS,
+  installCacheStorageMaintenance,
+  makeCacheStorageMaintenance,
+  trimMobileCacheStorage,
+  type CacheStorageMaintenance,
+} from "./cache-storage-maintenance";
+
 export const DEFAULT_PRUNE_EVERY_WRITES = 25;
 export const DEFAULT_PRUNE_INTERVAL_MS = 60_000;
-/** The writes a background flush starts land within this window; the first one trims again. */
-export const BACKGROUND_TRIM_FOLLOW_UP_MS = 10_000;
-/** Inactive and background arrive together on iOS: one trim covers both. */
-export const BACKGROUND_TRIM_MIN_INTERVAL_MS = 5_000;
-
-export interface CacheStorageMaintenance {
-  /**
-   * Trims goat-hot-shell.db to its budget, then goat-client.db (bounded incremental vacuum, WAL
-   * truncated, page cache released). Concurrent calls share one run; failures are logged.
-   */
-  readonly trim: (options?: MobileDatabase.TrimStorageOptions) => Promise<void>;
-  /** On the way to the background: trim now and once more after the flushed writes land. */
-  readonly onBackground: () => void;
-  /** A cache write landed (it may be the one a background flush started). */
-  readonly noteWrite: () => void;
-}
-
-export function makeCacheStorageMaintenance(
-  database: MobileDatabase.MobileDatabase["Service"],
-  dependencies: {
-    readonly trimHotShell?: () => unknown;
-    readonly now?: () => number;
-  } = {},
-): CacheStorageMaintenance {
-  const now = dependencies.now ?? Date.now;
-  const trimHotShell = dependencies.trimHotShell ?? (() => trimHotShellStorage());
-  let running: Promise<void> | null = null;
-  let followUpUntil = Number.NEGATIVE_INFINITY;
-  let lastBackgroundTrimAt = Number.NEGATIVE_INFINITY;
-  const trim: CacheStorageMaintenance["trim"] = (options) => {
-    if (running !== null) return running;
-    const run = async () => {
-      try {
-        trimHotShell();
-      } catch (cause) {
-        console.warn("[environment-cache] hot-shell trim failed", cause);
-      }
-      if (database.trimStorage === undefined) return;
-      await Effect.runPromise(
-        database.trimStorage(options).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Mobile SQLite trim failed; the next trim retries.", {
-              cause: String(cause),
-            }),
-          ),
-          Effect.asVoid,
-        ),
-      );
-    };
-    running = run().finally(() => {
-      running = null;
-    });
-    return running;
-  };
-  return {
-    trim,
-    onBackground: () => {
-      const at = now();
-      followUpUntil = at + BACKGROUND_TRIM_FOLLOW_UP_MS;
-      if (at - lastBackgroundTrimAt < BACKGROUND_TRIM_MIN_INTERVAL_MS) return;
-      lastBackgroundTrimAt = at;
-      void trim();
-    },
-    noteWrite: () => {
-      if (now() > followUpUntil) return;
-      followUpUntil = Number.NEGATIVE_INFINITY;
-      void trim();
-    },
-  };
-}
-
-let activeMaintenance: CacheStorageMaintenance | null = null;
-
-/**
- * Trims both mobile cache databases now (for a memory warning, or anything else that wants the
- * WAL folded and pages returned at once). Resolves after the run; nothing to do before the cache
- * store is installed.
- */
-export function trimMobileCacheStorage(options?: MobileDatabase.TrimStorageOptions): Promise<void> {
-  return activeMaintenance?.trim(options) ?? Promise.resolve();
-}
-
 export interface ProtectedThreadKeysProvider {
   readonly pinnedBotThreadKeys?: Iterable<string>;
   readonly needsYouThreadKeys?: Iterable<string>;
@@ -277,8 +209,20 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
   const shellRowsByEnv = new Map<EnvironmentId, ShellRowsState>();
   // Environments whose shell is past SHELL_CACHE_MAX_ROWS_PER_ENVIRONMENT and already cleared.
   const shellOverCap = new Set<EnvironmentId>();
-  // Latest write wins: a thread save that a newer save of the same thread overtook stops encoding.
-  const threadWriteGenerations = new Map<string, number>();
+  // Latest write wins: each thread save takes a token that is never reused; a newer save, a
+  // removal or a clear of the same thread replaces or drops it, and an overtaken save stops
+  // encoding and never writes (or deletes) the row.
+  const threadWriteTokens = new Map<string, number>();
+  let nextThreadWriteToken = 0;
+  const invalidateThreadWrites = (environmentId: EnvironmentId, threadId?: string) => {
+    if (threadId !== undefined) {
+      threadWriteTokens.delete(`${environmentId}:${threadId}`);
+      return;
+    }
+    for (const key of threadWriteTokens.keys()) {
+      if (key.startsWith(`${environmentId}:`)) threadWriteTokens.delete(key);
+    }
+  };
 
   const discardShellRows = (environmentId: EnvironmentId, reason: string) => {
     shellRowsByEnv.delete(environmentId);
@@ -403,7 +347,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
 
   const maybePruneAfterWrite = Effect.fn("MobileEnvironmentCache.maybePruneAfterWrite")(
     function* () {
-      maintenance.noteWrite();
+      void maintenance.noteWrite();
       if (database.pruneLruCache === undefined) return;
       writesSincePrune += 1;
       const currentMs = now();
@@ -424,7 +368,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       }).pipe(
         // Evicted rows become free pages and WAL frames: hand them back now. Not awaited, so the
         // write that triggered the prune does not wait for a checkpoint (or the one-time VACUUM).
-        Effect.tap(() => Effect.sync(() => void maintenance.trim({ convertAutoVacuum: true }))),
+        Effect.tap(() => Effect.sync(() => void maintenance.afterPrune())),
         Effect.catch((cause) =>
           Effect.logWarning("Throttled mobile SQLite cache prune failed.", {
             cause: String(cause),
@@ -531,9 +475,13 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       const epoch = resumeEpoch(environmentId);
       const threadId = snapshot.projection.thread.id;
       const scopedKey = `${environmentId}:${threadId}`;
-      const generation = (threadWriteGenerations.get(scopedKey) ?? 0) + 1;
-      threadWriteGenerations.set(scopedKey, generation);
-      const superseded = () => threadWriteGenerations.get(scopedKey) !== generation;
+      nextThreadWriteToken += 1;
+      const token = nextThreadWriteToken;
+      threadWriteTokens.set(scopedKey, token);
+      const superseded = () => threadWriteTokens.get(scopedKey) !== token;
+      const releaseToken = Effect.sync(() => {
+        if (!superseded()) threadWriteTokens.delete(scopedKey);
+      });
       const payload = yield* encodeStoredThreadSnapshot(
         { environmentId, threadId, snapshot },
         { ...options?.threadEncoding, isSuperseded: superseded },
@@ -547,20 +495,25 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
             threadId,
             bytes: tooLarge.bytes,
           }).pipe(
+            // A newer save of this thread may already have written a row that fits.
             Effect.andThen(
-              database.removeCache(environmentId, "thread", threadId).pipe(Effect.ignore),
+              Effect.suspend(() =>
+                superseded()
+                  ? Effect.void
+                  : database.removeCache(environmentId, "thread", threadId).pipe(Effect.ignore),
+              ),
             ),
             Effect.as(Option.none<string>()),
           ),
         ),
         Effect.mapError((cause) => persistenceError("save-thread", cause)),
-        Effect.ensuring(
-          Effect.sync(() => {
-            if (!superseded()) threadWriteGenerations.delete(scopedKey);
-          }),
-        ),
+        Effect.tapError(() => releaseToken),
       );
-      if (Option.isNone(payload) || epoch !== resumeEpoch(environmentId)) return;
+      // Checked at commit: nothing yields between this check and the write being queued.
+      if (Option.isNone(payload) || superseded() || epoch !== resumeEpoch(environmentId)) {
+        yield* releaseToken;
+        return;
+      }
       yield* database
         .saveCache(
           environmentId,
@@ -569,7 +522,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
           COMPACT_THREAD_CACHE_SCHEMA_VERSION,
           payload.value,
         )
-        .pipe(Effect.mapError(mapDatabaseError("save-thread")));
+        .pipe(Effect.mapError(mapDatabaseError("save-thread")), Effect.ensuring(releaseToken));
       const hasPendingRequest = snapshot.projection.runtimeRequests.some(
         (request) => request.status === "pending",
       );
@@ -585,6 +538,8 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     }),
     removeThread: Effect.fn("MobileEnvironmentCache.removeThread")((environmentId, threadId) => {
       const scopedKey = `${environmentId}:${threadId}`;
+      // A save still encoding must not write the thread back after this removal.
+      invalidateThreadWrites(environmentId, threadId);
       pinnedKeysByEnv.get(environmentId)?.delete(scopedKey);
       needsYouKeysByEnv.get(environmentId)?.delete(scopedKey);
       return database
@@ -617,7 +572,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
             payload,
           )
           .pipe(Effect.mapError(mapDatabaseError("save-server-config")));
-        maintenance.noteWrite();
+        void maintenance.noteWrite();
       },
     ),
     loadVcsRefs: Effect.fn("MobileEnvironmentCache.loadVcsRefs")((environmentId, cwd) =>
@@ -658,6 +613,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         .pipe(Effect.mapError(mapDatabaseError("clear-vcs-refs"))),
     ),
     clear: Effect.fn("MobileEnvironmentCache.clear")((environmentId) => {
+      invalidateThreadWrites(environmentId);
       pinnedKeysByEnv.delete(environmentId);
       needsYouKeysByEnv.delete(environmentId);
       shellRowsByEnv.delete(environmentId);
@@ -882,24 +838,6 @@ export function collectDefaultProtectedThreadKeys(): ProtectedThreadKeysProvider
     needsYouThreadKeys,
   };
 }
-
-/**
- * Registers the storage trim with the app's background flush (AppState leaving "active"): iOS
- * suspends and may end the app without running the database finalizer, so the WAL is folded and
- * truncated on the way out instead. Unregistered with the scope.
- */
-export const installCacheStorageMaintenance = (maintenance: CacheStorageMaintenance) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      activeMaintenance = maintenance;
-      return registerAppBackgroundFlushHook(maintenance.onBackground);
-    }),
-    (unregister) =>
-      Effect.sync(() => {
-        unregister();
-        if (activeMaintenance === maintenance) activeMaintenance = null;
-      }),
-  );
 
 export const layer = Layer.effect(
   Persistence.EnvironmentCacheStore,

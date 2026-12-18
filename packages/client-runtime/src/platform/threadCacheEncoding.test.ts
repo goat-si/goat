@@ -206,4 +206,23 @@ describe("cooperative cache write slicing", () => {
     expect(isCacheWriteScrollActive(10_000 + CACHE_WRITE_SCROLL_IDLE_MS - 1)).toBe(true);
     expect(isCacheWriteScrollActive(10_000 + CACHE_WRITE_SCROLL_IDLE_MS)).toBe(false);
   });
+
+  it.effect("bounds the scroll wait of one write over all its slices together", () =>
+    Effect.gen(function* () {
+      let clock = 0;
+      const waits: Array<number> = [];
+      const slicer = makeCacheWriteSlicer({
+        now: () => clock,
+        waitHost: (ms) => Effect.sync(() => void waits.push(ms)),
+        isScrolling: () => true,
+      });
+      yield* slicer.start;
+      for (let slice = 0; slice < 3; slice += 1) {
+        clock += 5;
+        yield* slicer.checkpoint;
+      }
+      const scrollWaits = waits.filter((ms) => ms === CACHE_WRITE_SCROLL_IDLE_MS).length;
+      expect(scrollWaits * CACHE_WRITE_SCROLL_IDLE_MS).toBe(CACHE_WRITE_MAX_SCROLL_WAIT_MS);
+    }),
+  );
 });

@@ -29,6 +29,8 @@ export const HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES = 2 * 1024 * 1024;
 export const HOT_SHELL_KV_MAX_BYTES = 6 * 1024 * 1024;
 /** Free pages one trim returns to the file system. */
 const HOT_SHELL_INCREMENTAL_VACUUM_MAX_PAGES = 512;
+/** An older file without auto-vacuum is rebuilt (on request) once this much of it is free pages. */
+export const HOT_SHELL_AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES = 1024 * 1024;
 
 export type CompactMachineStatus = "online" | "idle" | "sleeping" | "offline" | "error";
 export type CompactRouteKind = "direct" | "relayed" | "via-home" | "none";
@@ -101,6 +103,11 @@ export interface HotShellKvStore {
 export interface HotShellTrimOptions {
   /** Default HOT_SHELL_KV_MAX_BYTES. */
   readonly maxBytes?: number;
+  /**
+   * Rebuild a file that predates incremental auto-vacuum once it holds enough free pages. One
+   * VACUUM of this small file on the JS thread: ask for it on the way to the background.
+   */
+  readonly convertAutoVacuum?: boolean;
 }
 
 export interface HotShellTrimResult {
@@ -320,7 +327,9 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
       ) as Array<HotShellEvictionCandidate>;
       const plan = planHotShellEviction(candidates, total - maxBytes);
       evictedKeys = plan.keys;
-      const writes: Array<readonly [string, string | null]> = plan.keys.map((key) => [key, null]);
+      // Delete first, shorten the baseline index only after: a failed delete must leave every stored
+      // baseline listed, because unpairing finds a machine's baselines through that index.
+      flushBatchSync(plan.keys.map((key) => [key, null]));
       if (plan.threadKeys.length > 0) {
         const gone = new Set(plan.threadKeys);
         const rawIndex = database.getFirstSync<{ readonly value: string }>(
@@ -329,17 +338,33 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
         )?.value;
         if (rawIndex !== undefined) {
           const index = parseThreadBaselineIndex(rawIndex, 0);
-          writes.push([
-            THREAD_BASELINE_INDEX_KEY,
-            serializeThreadBaselineIndex(index.filter((entry) => !gone.has(entry.key))),
+          flushBatchSync([
+            [
+              THREAD_BASELINE_INDEX_KEY,
+              serializeThreadBaselineIndex(index.filter((entry) => !gone.has(entry.key))),
+            ],
           ]);
         }
       }
-      flushBatchSync(writes);
     }
-    const mode = database.getFirstSync<{ readonly auto_vacuum: number }>("PRAGMA auto_vacuum");
-    if (mode?.auto_vacuum === 2) {
+    const pages = database.getFirstSync<{
+      readonly autoVacuum: number;
+      readonly freePages: number;
+      readonly pageSize: number;
+    }>(
+      `SELECT (SELECT auto_vacuum FROM pragma_auto_vacuum) AS autoVacuum,
+              (SELECT freelist_count FROM pragma_freelist_count) AS freePages,
+              (SELECT page_size FROM pragma_page_size) AS pageSize`,
+    );
+    if (pages?.autoVacuum === 2) {
       database.execSync(`PRAGMA incremental_vacuum(${HOT_SHELL_INCREMENTAL_VACUUM_MAX_PAGES});`);
+    } else if (
+      options?.convertAutoVacuum === true &&
+      pages !== null &&
+      pages.freePages * pages.pageSize >= HOT_SHELL_AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES
+    ) {
+      // A file from before this version has no auto-vacuum: one VACUUM applies the mode set on open.
+      database.execSync("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
     }
     database.execSync("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
     return { bytesBefore: total, evictedKeys };

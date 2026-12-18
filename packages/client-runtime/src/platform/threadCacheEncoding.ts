@@ -22,7 +22,10 @@ export const THREAD_CACHE_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 export const CACHE_ENCODE_SLICE_MS = 2;
 /** A scroll event this recent keeps cache encoders waiting. */
 export const CACHE_WRITE_SCROLL_IDLE_MS = 250;
-/** Longest a cache encoder waits for scrolling to stop, so a long scroll never starves a write. */
+/**
+ * Longest one cache write waits for scrolling to stop, over all its slices together, so a long
+ * scroll never starves a write.
+ */
 export const CACHE_WRITE_MAX_SCROLL_WAIT_MS = 2_000;
 
 const StoredCompactThreadSnapshot = StoredOrchestrationThreadSnapshot.mapFields((fields) => ({
@@ -104,13 +107,12 @@ export function makeCacheWriteSlicer(options: CacheWriteSliceOptions = {}) {
   const isScrolling = options.isScrolling ?? (() => isCacheWriteScrollActive());
   const isSuperseded = options.isSuperseded ?? (() => false);
   let sliceStart = now();
+  // Shared by every slice of this write.
+  let scrollWaited = 0;
 
   const waitForScrollIdle = Effect.gen(function* () {
-    for (
-      let waited = 0;
-      isScrolling() && waited < CACHE_WRITE_MAX_SCROLL_WAIT_MS;
-      waited += CACHE_WRITE_SCROLL_IDLE_MS
-    ) {
+    while (isScrolling() && scrollWaited < CACHE_WRITE_MAX_SCROLL_WAIT_MS) {
+      scrollWaited += CACHE_WRITE_SCROLL_IDLE_MS;
       yield* waitHost(CACHE_WRITE_SCROLL_IDLE_MS);
     }
   });

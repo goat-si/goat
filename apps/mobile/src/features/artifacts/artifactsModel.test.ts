@@ -329,4 +329,16 @@ describe("offline cache byte budget", () => {
     expect(cache.readDetail("art_2")).toBeNull();
     expect(JSON.parse(kv.getStringSync("artifacts:v1:env:details") ?? "[]")).toHaveLength(ARTIFACT_CACHE_MAX_DETAILS);
   });
+
+  it("measures Korean texts in UTF-8 bytes", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    // 200,000 three-byte characters are 600,000 bytes: past the 512 KiB per-text limit.
+    cache.writeText("art_a", "artv_big", "sha", "가".repeat(200_000), 1);
+    expect(cache.readText("art_a", "artv_big", "sha")).toBeNull();
+    // Three texts of 360,000 bytes each are past the 1 MiB machine budget: the oldest goes.
+    for (let i = 0; i < 3; i++) cache.writeText("art_a", "artv_" + i, "sha", "나".repeat(120_000), i);
+    expect(cache.readText("art_a", "artv_0", "sha")).toBeNull();
+    expect(cache.readText("art_a", "artv_2", "sha")).not.toBeNull();
+  });
 });

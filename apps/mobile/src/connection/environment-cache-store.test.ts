@@ -45,6 +45,7 @@ import { flushGoat2CursorPersistenceSync } from "./cursor-persistence";
 import {
   BACKGROUND_TRIM_FOLLOW_UP_MS,
   BACKGROUND_TRIM_MIN_INTERVAL_MS,
+  HOT_SHELL_TRIM_AFTER_PRUNE_MIN_INTERVAL_MS,
   collectDefaultProtectedThreadKeys,
   DEFAULT_PRUNE_EVERY_WRITES,
   hydrateCachedThreadTailPage,
@@ -1157,12 +1158,13 @@ describe("mobile cache write containment", () => {
       const memory = makeDatabase();
       const trims: Array<MobileDatabase.TrimStorageOptions | undefined> = [];
       const maintenance = {
-        trim: (options?: MobileDatabase.TrimStorageOptions) => {
-          trims.push(options);
+        trim: () => Promise.resolve(),
+        afterPrune: () => {
+          trims.push({ convertAutoVacuum: true });
           return Promise.resolve();
         },
-        onBackground: () => {},
-        noteWrite: () => {},
+        onBackground: () => Promise.resolve(),
+        noteWrite: () => Promise.resolve(),
       };
       const database = MobileDatabase.MobileDatabase.of({
         ...memory.database,
@@ -1177,49 +1179,157 @@ describe("mobile cache write containment", () => {
     }),
   );
 
-  it("trims on the way to the background and once more after the flushed writes land", async () => {
-    let clock = 1_000_000;
-    let databaseTrims = 0;
-    let hotShellTrims = 0;
+  function trackedMaintenance() {
+    const state = {
+      clock: 1_000_000,
+      hotShell: [] as Array<boolean>,
+      client: [] as Array<boolean>,
+      deferred: [] as Array<() => void>,
+      gate: null as PromiseWithResolvers<void> | null,
+    };
     const memory = makeDatabase();
     const maintenance = makeCacheStorageMaintenance(
       MobileDatabase.MobileDatabase.of({
         ...memory.database,
-        trimStorage: () =>
-          Effect.sync(() => {
-            databaseTrims += 1;
+        trimStorage: (options) =>
+          Effect.promise(async () => {
+            state.client.push(options?.convertAutoVacuum === true);
+            if (state.gate !== null) await state.gate.promise;
             return { checkpointBusy: false, vacuumedPages: 0, convertedAutoVacuum: false };
           }),
       }),
-      { now: () => clock, trimHotShell: () => void (hotShellTrims += 1) },
+      {
+        now: () => state.clock,
+        trimHotShell: (options) => void state.hotShell.push(options.convertAutoVacuum),
+        defer: (task) => void state.deferred.push(task),
+      },
     );
-    // A started trim is still running when onBackground returns: awaiting trim() joins it.
-    maintenance.onBackground();
-    await maintenance.trim();
-    expect(hotShellTrims).toBe(1);
-    // Inactive then background on iOS: one trim.
-    maintenance.onBackground();
-    expect(hotShellTrims).toBe(1);
-    clock += BACKGROUND_TRIM_MIN_INTERVAL_MS;
-    maintenance.onBackground();
-    await maintenance.trim();
-    expect(hotShellTrims).toBe(2);
-    // The flush's first write trims once more; later writes do not.
-    clock += 1_000;
-    maintenance.noteWrite();
-    await maintenance.trim();
-    expect(hotShellTrims).toBe(3);
-    maintenance.noteWrite();
-    expect(hotShellTrims).toBe(3);
+    return { state, maintenance };
+  }
+
+  it("trims after the background flush, queues the flushed writes' pass, and runs one follow-up", async () => {
+    const { state, maintenance } = trackedMaintenance();
+    const background = maintenance.onBackground();
+    // Inactive then background on iOS: the second is throttled.
+    void maintenance.onBackground();
+    // Nothing runs until the rest of the flush (the cursor flush) has run.
+    expect(state.deferred).toHaveLength(1);
+    expect(state.hotShell).toEqual([]);
+    state.gate = Promise.withResolvers<void>();
+    state.deferred.shift()!();
+    // The small hot-shell file may be rebuilt on the way out.
+    expect(state.hotShell).toEqual([true]);
+    // A write the flush started lands while that pass runs: its pass is queued, not dropped.
+    state.clock += 1_000;
+    const followUp = maintenance.noteWrite();
+    state.gate.resolve();
+    state.gate = null;
+    await background;
+    await followUp;
+    expect(state.hotShell).toEqual([true, false]);
+    expect(state.client).toEqual([false, false]);
+    // One follow-up per background.
+    await maintenance.noteWrite();
+    expect(state.hotShell).toHaveLength(2);
     // Past the follow-up window a write trims nothing.
-    clock += BACKGROUND_TRIM_MIN_INTERVAL_MS;
-    maintenance.onBackground();
-    await maintenance.trim();
-    clock += BACKGROUND_TRIM_FOLLOW_UP_MS + 1;
-    maintenance.noteWrite();
-    expect(hotShellTrims).toBe(4);
-    expect(databaseTrims).toBe(4);
+    state.clock += BACKGROUND_TRIM_MIN_INTERVAL_MS;
+    const again = maintenance.onBackground();
+    state.deferred.shift()!();
+    await again;
+    state.clock += BACKGROUND_TRIM_FOLLOW_UP_MS + 1;
+    await maintenance.noteWrite();
+    expect(state.hotShell).toHaveLength(3);
   });
+
+  it("runs the synchronous hot-shell trim after a prune at most every 10 minutes", async () => {
+    const { state, maintenance } = trackedMaintenance();
+    await maintenance.afterPrune();
+    expect(state.hotShell).toEqual([false]);
+    expect(state.client).toEqual([true]);
+    state.clock += 60_000;
+    await maintenance.afterPrune();
+    expect(state.hotShell).toHaveLength(1);
+    expect(state.client).toEqual([true, true]);
+    // An explicit trim always includes the hot shell.
+    await maintenance.trim();
+    expect(state.hotShell).toHaveLength(2);
+    state.clock += HOT_SHELL_TRIM_AFTER_PRUNE_MIN_INTERVAL_MS;
+    await maintenance.afterPrune();
+    expect(state.hotShell).toHaveLength(3);
+  });
+
+  it("merges passes asked for while one runs into one trailing pass", async () => {
+    const { state, maintenance } = trackedMaintenance();
+    state.gate = Promise.withResolvers<void>();
+    const first = maintenance.trim();
+    const second = maintenance.afterPrune();
+    const third = maintenance.trim({ convertAutoVacuum: true });
+    state.gate.resolve();
+    state.gate = null;
+    await Promise.all([first, second, third]);
+    expect(state.client).toEqual([false, true]);
+    expect(state.hotShell).toEqual([false, true]);
+  });
+
+  it.effect("never writes a thread back after a removal or after a newer save overtook it", () =>
+    Effect.gen(function* () {
+      const memory = makeDatabase();
+      const written: Array<number> = [];
+      const database = MobileDatabase.MobileDatabase.of({
+        ...memory.database,
+        saveCache: (environmentId, kind, cacheKey, schemaVersion, payload) => {
+          written.push(JSON.parse(payload).snapshot.snapshotSequence);
+          return memory.database.saveCache(environmentId, kind, cacheKey, schemaVersion, payload);
+        },
+      });
+      const gates: Array<PromiseWithResolvers<void>> = [];
+      let scrollingChecks = 0;
+      const store = yield* make({
+        threadEncoding: {
+          now: () => 0,
+          // Each save marked "scrolling" waits once on its own gate.
+          isScrolling: () => {
+            if (scrollingChecks === 0) return false;
+            scrollingChecks -= 1;
+            return true;
+          },
+          waitHost: (ms) => {
+            if (ms === 0) return Effect.void;
+            const gate = Promise.withResolvers<void>();
+            gates.push(gate);
+            return Effect.promise(() => gate.promise);
+          },
+        },
+      }).pipe(Effect.provideService(MobileDatabase.MobileDatabase, database));
+      const at = (snapshotSequence: number) => ({ ...THREAD_SNAPSHOT, snapshotSequence });
+
+      // A paused, B written, C paused; A then C resume: A never writes.
+      scrollingChecks = 1;
+      const a = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, at(1)));
+      yield* Effect.yieldNow;
+      yield* store.saveThread(ENVIRONMENT_ID, at(2));
+      scrollingChecks = 1;
+      const c = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, at(3)));
+      yield* Effect.yieldNow;
+      gates[0]!.resolve();
+      yield* Fiber.join(a);
+      gates[1]!.resolve();
+      yield* Fiber.join(c);
+      expect(written).toEqual([2, 3]);
+      expect(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).toEqual(Option.some(at(3)));
+
+      // A save paused when the thread is removed does not bring it back.
+      written.length = 0;
+      scrollingChecks = 1;
+      const paused = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, at(4)));
+      yield* Effect.yieldNow;
+      yield* store.removeThread(ENVIRONMENT_ID, THREAD_ID);
+      gates[2]!.resolve();
+      yield* Fiber.join(paused);
+      expect(written).toEqual([]);
+      expect(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).toEqual(Option.none());
+    }),
+  );
 
   it.effect("registers the trim with the app's background flush for the layer's lifetime", () =>
     Effect.gen(function* () {
@@ -1229,8 +1339,12 @@ describe("mobile cache write containment", () => {
           calls.push("trim");
           return Promise.resolve();
         },
-        onBackground: () => void calls.push("background"),
-        noteWrite: () => {},
+        afterPrune: () => Promise.resolve(),
+        onBackground: () => {
+          calls.push("background");
+          return Promise.resolve();
+        },
+        noteWrite: () => Promise.resolve(),
       };
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -1244,4 +1358,5 @@ describe("mobile cache write containment", () => {
       expect(calls).toEqual(["background", "trim"]);
     }),
   );
+
 });

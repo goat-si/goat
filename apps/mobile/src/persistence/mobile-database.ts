@@ -683,23 +683,28 @@ const makeAvailable = Effect.gen(function* () {
           if (toDelete.length > 0 || evictedShellEnvironments.length > 0) {
             await withWriterTransaction(database, async (transaction) => {
               for (const row of toDelete) {
+                // A row rewritten since the read above is newer than the LRU decision: keep it.
                 await transaction.runAsync(
                   `DELETE FROM client_cache
-                   WHERE environment_id = ? AND kind = ? AND cache_key = ?`,
+                   WHERE environment_id = ? AND kind = ? AND cache_key = ? AND updated_at <= ?`,
                   row.environmentId,
                   row.kind,
                   row.cacheKey,
+                  row.updatedAt,
                 );
               }
               for (const environmentId of evictedShellEnvironments) {
                 // All rows or none: a shell missing some rows is a corrupt cache. Checked again
-                // inside the transaction in case the environment wrote since the read above.
+                // inside the transaction in case the environment wrote, or queued a note, since
+                // the read above.
                 await transaction.runAsync(
                   `DELETE FROM shell_cache_rows WHERE environment_id = ?
-                     AND (SELECT MAX(updated_at) FROM shell_cache_rows WHERE environment_id = ?) < ?`,
+                     AND (SELECT MAX(updated_at) FROM shell_cache_rows WHERE environment_id = ?) < ?
+                     AND NOT EXISTS (SELECT 1 FROM note_outbox WHERE environment_id = ?)`,
                   environmentId,
                   environmentId,
                   Date.now() - SHELL_CACHE_ROWS_STALE_AFTER_MS,
+                  environmentId,
                 );
               }
             });

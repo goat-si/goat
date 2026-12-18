@@ -182,6 +182,7 @@ describe("mobile SQLite namespace copy", () => {
       "create:goat-client.db.publishing",
       "move:goat-client.db",
       "delete:goat-client.db.publishing",
+      "create:goat-client.db.legacy-copied",
       "open:goat-client.db",
     ]);
     expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
@@ -206,8 +207,24 @@ describe("mobile SQLite namespace copy", () => {
     await openMigratedMobileDatabase();
     expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(false);
     expect(has(`${LEGACY_MOBILE_DATABASE_NAME}-wal`)).toBe(false);
+    expect(has("goat-client.db.legacy-copied")).toBe(false);
+    // The main file goes before its WAL.
+    expect(native.events.indexOf(`delete:${LEGACY_MOBILE_DATABASE_NAME}`)).toBeLessThan(
+      native.events.indexOf(`delete:${LEGACY_MOBILE_DATABASE_NAME}-wal`),
+    );
     expect(native.files.get(native.pathOf("goat-client.db"))).toBe("rows kept from the old name");
     expect(native.backup).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a legacy database that no record shows this version copied", async () => {
+    // Migrated by an older version: goat-client.db is at the verified schema, no copy record.
+    put(LEGACY_MOBILE_DATABASE_NAME, "rows kept from the old name");
+    put("goat-client.db", "rows");
+    native.userVersions.set("goat-client.db", 2);
+    await openMigratedMobileDatabase();
+    await openMigratedMobileDatabase();
+    expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
+    expect(native.events).not.toContain("read:PRAGMA user_version");
   });
 
   it("keeps the legacy database while a publication is unfinished or a delete fails", async () => {
@@ -249,11 +266,11 @@ describe("mobile SQLite namespace copy", () => {
     expect(native.backup).toHaveBeenCalledTimes(2);
   });
 
-  it("opens an existing GOAT database without copying the legacy database again", async () => {
+  it("opens an existing GOAT database without touching the legacy database", async () => {
     put("goat-client.db");
     put(LEGACY_MOBILE_DATABASE_NAME);
     await openMigratedMobileDatabase();
-    expect(native.events).toEqual(["open:goat-client.db", "read:PRAGMA user_version"]);
+    expect(native.events).toEqual(["open:goat-client.db"]);
     expect(has(LEGACY_MOBILE_DATABASE_NAME)).toBe(true);
     expect(native.backup).not.toHaveBeenCalled();
   });

@@ -798,3 +798,75 @@ describe("bounded WAL, zero-copy sizing and storage trim", () => {
     }),
   );
 });
+
+describe("prune decisions rechecked inside the transaction", () => {
+  const environmentId = "recheck-environment" as import("@goat2/contracts").EnvironmentId;
+
+  async function interceptedDatabase(afterRead: (sql: string, sqlite: import("node:sqlite").DatabaseSync) => void) {
+    const { DatabaseSync } = await import("node:sqlite");
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec("PRAGMA user_version = 1");
+    const database = {
+      execAsync: async (sql: string) => void sqlite.exec(sql),
+      runAsync: async (sql: string, ...args: Array<string | number>) => sqlite.prepare(sql).run(...args),
+      getFirstAsync: async (sql: string, ...args: Array<string | number>) => sqlite.prepare(sql).get(...args),
+      getAllAsync: async (sql: string, ...args: Array<string | number>) => {
+        const rows = sqlite.prepare(sql).all(...args);
+        afterRead(sql, sqlite);
+        return rows;
+      },
+      withExclusiveTransactionAsync: async (run: (transaction: unknown) => Promise<void>) => {
+        await run(database);
+      },
+      closeAsync: async () => sqlite.close(),
+    };
+    openDatabaseAsync.mockResolvedValueOnce(database);
+    return sqlite;
+  }
+
+  it.effect("keeps a row rewritten after the LRU read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let rewrite = false;
+        const sqlite = yield* Effect.promise(() =>
+          interceptedDatabase((sql, db) => {
+            if (rewrite && /FROM client_cache/.test(sql)) {
+              rewrite = false;
+              db.prepare("UPDATE client_cache SET updated_at = ? WHERE cache_key = 'thread-1'").run(Date.now() + 60_000);
+            }
+          }),
+        );
+        const database = yield* MobileDatabase.make;
+        sqlite
+          .prepare("INSERT INTO client_cache (environment_id, kind, cache_key, schema_version, payload, updated_at) VALUES (?, 'thread', 'thread-1', 6, 'x', 1)")
+          .run(environmentId);
+        rewrite = true;
+        yield* database.pruneLruCache!({ maxThreads: 0 });
+        expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "thread-1"))).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("keeps a stale shell whose machine queued a note after the read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let queueNote = false;
+        const sqlite = yield* Effect.promise(() =>
+          interceptedDatabase((sql, db) => {
+            if (queueNote && /FROM shell_cache_rows/.test(sql)) {
+              queueNote = false;
+              db.prepare("INSERT INTO note_outbox (environment_id, path, payload, updated_at) VALUES (?, 'n.md', 'p', 1)").run(environmentId);
+            }
+          }),
+        );
+        const database = yield* MobileDatabase.make;
+        sqlite
+          .prepare("INSERT INTO shell_cache_rows (environment_id, row_key, payload, updated_at) VALUES (?, 'head', '{}', ?)")
+          .run(environmentId, Date.now() - 31 * 24 * 60 * 60_000);
+        queueNote = true;
+        yield* database.pruneLruCache!();
+        expect((yield* database.loadShellRows!(environmentId)).length).toBe(1);
+      }),
+    ),
+  );
+});

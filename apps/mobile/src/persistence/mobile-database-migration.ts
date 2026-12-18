@@ -5,6 +5,12 @@ import { loadFileSystem, loadSqlite } from "../native/lazyNativeModules";
 
 const DATABASE_NAME = "goat-client.db";
 const PUBLISHING_NAME = `${DATABASE_NAME}.publishing`;
+/**
+ * Written once this version has published goat-client.db as a copy of the legacy database. Without
+ * it nothing proves the legacy file was copied (an older version, or a goat-client.db made some
+ * other way), so the legacy file is kept.
+ */
+const LEGACY_COPIED_NAME = `${DATABASE_NAME}.legacy-copied`;
 /** The schema version MobileDatabase sets once a copied database opened and migrated completely. */
 const VERIFIED_SCHEMA_VERSION = 2;
 
@@ -18,6 +24,7 @@ export async function openMigratedMobileDatabase() {
   const target = new File(directory, DATABASE_NAME);
   const legacy = new File(directory, LEGACY_MOBILE_DATABASE_NAME);
   const publishing = new File(directory, PUBLISHING_NAME);
+  const legacyCopied = new File(directory, LEGACY_COPIED_NAME);
   let copiedThisLaunch = false;
   if (publishing.exists) {
     // A target beside the record may be partial; it is rebuilt from the kept legacy database.
@@ -56,21 +63,30 @@ export async function openMigratedMobileDatabase() {
     // Deleting throws on failure, so the target is opened only once the record is gone.
     publishing.delete();
     copiedThisLaunch = true;
+    try {
+      if (!legacyCopied.exists) legacyCopied.create();
+    } catch (cause) {
+      // Without the record the legacy file is only kept, never lost.
+      console.warn("[mobile-database] could not record the legacy database copy", cause);
+    }
   }
   const database = await SQLite.openDatabaseAsync(DATABASE_NAME);
-  if (!copiedThisLaunch && legacy.exists) {
-    // The copy was published on an earlier launch and the app has since migrated it completely:
-    // the old database (often tens of MB on a phone) is no longer the only copy of anything.
+  if (!copiedThisLaunch && legacy.exists && legacyCopied.exists) {
+    // This version copied the old database on an earlier launch and the app has since migrated
+    // the copy completely: the old file (often tens of MB on a phone) is no longer the only copy.
     try {
       const schema = await database.getFirstAsync<{ readonly user_version: number }>(
         "PRAGMA user_version",
       );
       if ((schema?.user_version ?? 0) >= VERIFIED_SCHEMA_VERSION) {
+        // The main file first: a WAL left behind on a failure is only space, a main file without
+        // its WAL would lose committed pages.
+        legacy.delete();
         for (const name of [`${LEGACY_MOBILE_DATABASE_NAME}-wal`, `${LEGACY_MOBILE_DATABASE_NAME}-shm`]) {
           const file = new File(directory, name);
           if (file.exists) file.delete();
         }
-        legacy.delete();
+        legacyCopied.delete();
       }
     } catch (cause) {
       // Best effort: the old file only costs space, and the next launch tries again.

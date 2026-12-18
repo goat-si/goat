@@ -58,6 +58,27 @@
 - Not changed: the runtime already coalesces thread and shell cache writes through a sliding queue of one, at most every
   30 s on mobile, flushed on background (`packages/goat2-client/runtime/state/cachePersistence.ts:5-52`).
 
+## Review round 1 (gpt-6.3-astra, high, default tier) on `70cf91e3b6`: 0 P0 / 2 P1, fixed
+
+- P1: the hot-shell trim wrote the shortened baseline index before deleting the keys, so a failed delete
+  left baselines the index no longer listed (unpairing finds them through the index). Now the keys are
+  deleted first and the index is rewritten only after (`hot-shell-store.ts`, trimSync).
+- P1: latest write wins reused generation numbers after a save finished, and `removeThread`/`clear` did
+  not stop a save that was still encoding. Tokens are now never reused, removal and clear drop them,
+  the check runs again right before the write, and an overtaken oversized save no longer deletes the
+  newer row (`environment-cache-store.ts`, saveThread).
+- P2 fixed: the legacy database is deleted only behind a `goat-client.db.legacy-copied` record that
+  this version writes after publishing its own copy, main file before WAL (an install migrated by an
+  older version keeps its legacy file, as GOAT 1 always did); trims asked for while one runs queue one
+  merged trailing pass, and the background trim runs after the cursor flush; artifact texts are measured
+  in UTF-8 bytes; one write's scroll wait is bounded over all its slices; the prune rechecks the notes
+  outbox and `updated_at` inside its transaction; an older hot-shell file is converted to incremental
+  auto-vacuum on the way to the background. P3: the devlog's trailing blank line.
+- Each of these has a test that fails on `70cf91e3b6` with an assertion (the queued-pass test fails
+  there because `afterPrune` did not exist) and passes now.
+- Also: the hot-shell trim after a prune runs at most every 10 minutes (it is synchronous on the JS
+  thread); storage maintenance moved to `apps/mobile/src/connection/cache-storage-maintenance.ts`.
+
 ## Verification (observed on this branch)
 
 - Fail-first: with the base production files swapped back, the new and changed tests fail with assertion errors (for
@@ -75,4 +96,3 @@
 NOT RUN: iOS Simulator Release Hermes boot and screenshot (the coordinator runs it).
 NOT RUN: on-device before/after file and WAL sizes and a Time Profiler run on the 20-machine phone.
 NOT RUN: Android device or emulator run.
-

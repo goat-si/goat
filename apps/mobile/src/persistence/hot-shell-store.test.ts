@@ -458,3 +458,77 @@ describe("hot-shell storage bounds", () => {
     expect(plan.bytes).toBe(30);
   });
 });
+
+describe("hot-shell trim failures and older files", () => {
+  async function fileDb(options: { readonly withoutAutoVacuum?: boolean } = {}) {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const folder = mkdtempSync(join(tmpdir(), "goat-hot-shell-trim-"));
+    const db = new DatabaseSync(join(folder, "goat-hot-shell.db"));
+    // A file written by an older version: its table exists before auto-vacuum was asked for.
+    if (options.withoutAutoVacuum === true) {
+      db.exec("CREATE TABLE hot_shell_kv (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID");
+    }
+    const adapter: SyncSqliteDatabaseLike = {
+      execSync: (sql) => {
+        db.exec(sql);
+      },
+      getFirstSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) =>
+        (db.prepare(sql).get(...params) ?? null) as T | null,
+      getAllSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) =>
+        db.prepare(sql).all(...params) as Array<T>,
+      runSync: (sql, ...params) => db.prepare(sql).run(...params),
+    };
+    return {
+      db,
+      kv: createSqliteSyncKvBackend(adapter),
+      remove: () => {
+        if (db.isOpen) db.close();
+        rmSync(folder, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it("keeps a baseline listed in the index when its delete fails", async () => {
+    const store = await fileDb();
+    try {
+      const { db, kv } = store;
+      kv.setStringSync("goat2:thread-baseline:env-a:thr-1", "x".repeat(4096));
+      kv.setStringSync("goat2:thread-cursor:env-a:thr-1", "{}");
+      kv.setStringSync("goat2:thread-baseline-index", JSON.stringify([["env-a:thr-1", 4096, 0]]));
+      db.exec(
+        "CREATE TRIGGER refuse_delete BEFORE DELETE ON hot_shell_kv WHEN old.key GLOB 'goat2:thread-baseline:*' BEGIN SELECT RAISE(ABORT, 'busy'); END",
+      );
+      expect(() => kv.trimSync!({ maxBytes: 1024 })).toThrow();
+      // Unpairing finds the baseline through the index: it must still be listed.
+      expect(kv.getStringSync("goat2:thread-baseline:env-a:thr-1")).not.toBeNull();
+      expect(JSON.parse(kv.getStringSync("goat2:thread-baseline-index") ?? "[]")).toEqual([
+        ["env-a:thr-1", 4096, 0],
+      ]);
+      db.exec("DROP TRIGGER refuse_delete");
+      kv.trimSync!({ maxBytes: 1024 });
+      expect(kv.getStringSync("goat2:thread-baseline:env-a:thr-1")).toBeNull();
+      expect(JSON.parse(kv.getStringSync("goat2:thread-baseline-index") ?? "[]")).toEqual([]);
+    } finally {
+      store.remove();
+    }
+  });
+
+  it("rebuilds an older file without auto-vacuum only when asked", async () => {
+    const store = await fileDb({ withoutAutoVacuum: true });
+    try {
+      const { db, kv } = store;
+      expect(db.prepare("PRAGMA auto_vacuum").get()).toMatchObject({ auto_vacuum: 0 });
+      for (let i = 0; i < 64; i++) kv.setStringSync("k:" + i, "z".repeat(32 * 1024));
+      for (let i = 0; i < 64; i++) kv.deleteKeySync("k:" + i);
+      kv.trimSync!();
+      expect(db.prepare("PRAGMA auto_vacuum").get()).toMatchObject({ auto_vacuum: 0 });
+      kv.trimSync!({ convertAutoVacuum: true });
+      expect(db.prepare("PRAGMA auto_vacuum").get()).toMatchObject({ auto_vacuum: 2 });
+      expect(db.prepare("PRAGMA freelist_count").get()).toMatchObject({ freelist_count: 0 });
+    } finally {
+      store.remove();
+    }
+  });
+});

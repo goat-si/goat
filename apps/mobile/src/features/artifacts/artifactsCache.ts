@@ -1,3 +1,5 @@
+import { utf8ByteLength } from "@goat2/client";
+
 import type { HotShellKvStore } from "../../persistence/hot-shell-store";
 import type { ArtifactDetail, ArtifactRecord } from "./artifactsModel";
 
@@ -26,7 +28,7 @@ export interface Cached<T> {
 
 interface TextIndex {
   readonly keys: ReadonlyArray<string>;
-  /** Stored size of each key's value, in the same order (missing in indexes of older versions). */
+  /** UTF-8 size of each key's value, in the same order (missing in indexes of older versions). */
   readonly sizes?: ReadonlyArray<number>;
 }
 
@@ -170,11 +172,18 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
     readText: (id, versionId, sha) => read<string>(textKey(id, versionId, sha)),
     writeText: (id, versionId, sha, text, now) =>
       safe(() => {
+        // UTF-8 takes at least one byte per UTF-16 unit and at most three.
         if (text.length > ARTIFACT_CACHE_MAX_TEXT_BYTES) return;
+        if (
+          text.length * 3 > ARTIFACT_CACHE_MAX_TEXT_BYTES &&
+          utf8ByteLength(text, ARTIFACT_CACHE_MAX_TEXT_BYTES) > ARTIFACT_CACHE_MAX_TEXT_BYTES
+        ) {
+          return;
+        }
         const key = textKey(id, versionId, sha);
         const stored = JSON.stringify({ value: text, savedAtMs: now });
         const entries = readTextIndex().filter((entry) => entry.key !== key);
-        entries.push({ key, size: stored.length });
+        entries.push({ key, size: utf8ByteLength(stored) });
         let total = entries.reduce((sum, entry) => sum + entry.size, 0);
         let drop = 0;
         // Oldest first; the text being written always stays.
