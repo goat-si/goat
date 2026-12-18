@@ -515,3 +515,48 @@ fn held_heads_project_to_the_fleet_contract_with_the_same_json() {
     let back: goat2_contracts::FleetLiveHeads = serde_json::from_value(wire).unwrap();
     assert_eq!(back, fleet);
 }
+
+#[test]
+fn a_hub_holding_a_recent_version_catches_up_from_kept_deltas_alone() {
+    let mut t = LiveHeadTracker::new("m", 7, 64);
+    t.card_changed(&card("a", "running", "a", T0));
+    t.card_changed(&card("b", "needs_you", "b", T0));
+    let mut hub = LiveHeadDirectory::new(4);
+    hub.apply_digest(t.digest()).unwrap();
+    let held = t.digest_seq();
+    assert_eq!(t.deltas_since(7, held), None, "nothing new");
+
+    // An activity bucket tick moves one head: the catch-up carries that head only.
+    t.card_changed(&card("a", "running", "a", T0 + 30));
+    t.card_changed(&card("c", "running", "c", T0 + 31));
+    let deltas = t.deltas_since(7, held).expect("kept");
+    assert_eq!(deltas.len(), 2);
+    assert_eq!(deltas[0].added_or_updated.len(), 1);
+    let delta_bytes: usize = deltas
+        .iter()
+        .map(|d| serde_json::to_vec(d).unwrap().len())
+        .sum();
+    let digest_bytes = serde_json::to_vec(&t.digest()).unwrap().len();
+    assert!(
+        delta_bytes < digest_bytes,
+        "{delta_bytes} >= {digest_bytes}"
+    );
+    apply_all(&mut hub, &deltas);
+    let m = hub.machine("m").unwrap();
+    assert_eq!(
+        (m.digest_seq, m.content_hash),
+        (t.digest_seq(), t.content_hash())
+    );
+
+    // Another epoch, or a version older than the kept deltas, needs the whole digest.
+    assert_eq!(t.deltas_since(6, held), None);
+    for n in 0..(KEPT_LIVE_HEAD_DELTAS as i64 + 4) {
+        t.card_changed(&card("a", "running", "a", T0 + 60 + 30 * n));
+    }
+    assert_eq!(t.deltas_since(7, held), None, "fell out of the kept deltas");
+    let recent = t.digest_seq() - KEPT_LIVE_HEAD_DELTAS as u64;
+    assert_eq!(
+        t.deltas_since(7, recent).map(|d| d.len()),
+        Some(KEPT_LIVE_HEAD_DELTAS)
+    );
+}

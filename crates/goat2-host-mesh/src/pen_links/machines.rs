@@ -410,6 +410,8 @@ impl PenLinks {
                                 last_seen_at: None,
                                 last_status: None,
                                 last_status_at: None,
+                                last_status_hash: None,
+                                quiet_polls: 0,
                                 version_mismatch: false,
                                 host_unreachable: false,
                                 rpc_failures: 0,

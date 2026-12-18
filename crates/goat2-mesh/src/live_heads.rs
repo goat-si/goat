@@ -14,13 +14,15 @@
 //! - [LiveHeadDirectory] is the hub's view of every remote machine's heads, applied strictly in
 //!   `(store_epoch, digest_seq)` order: a stale digest or delta is refused, a gap asks for a full digest, and a
 //!   delta whose result does not hash to its announced `content_hash` is refused without changing anything.
+//! - The tracker keeps its last [KEPT_LIVE_HEAD_DELTAS] deltas, so a hub that holds a recent version pulls only
+//!   what changed since ([LiveHeadTracker::deltas_since]; an activity bucket tick moves one head, not 64).
 //!
 //! The content hash is SHA-256 over [LIVE_HEADS_HASH_DOMAIN], `overflow` (u32 big-endian), then each published
 //! head sorted by `threadId` as its compact JSON, each prefixed by its byte length (u32 big-endian). It covers
 //! the content only, so two digests with equal heads and overflow hash equally whatever their seq.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use goat2_contracts::{ThreadCard, ThreadId, ThreadStatus};
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,9 @@ pub const MAX_LIVE_HEADS_PER_MACHINE: usize = 256;
 
 /// Width of a head's activity bucket.
 pub const ACTIVITY_BUCKET_SECS: u64 = 30;
+
+/// Deltas a tracker keeps for hubs that ask what changed since a version they hold.
+pub const KEPT_LIVE_HEAD_DELTAS: usize = 32;
 
 /// Longest node, thread or provider id a head may carry, in bytes.
 pub const MAX_LIVE_HEAD_ID_BYTES: usize = 256;
@@ -324,6 +329,8 @@ pub struct LiveHeadTracker {
     published: BTreeMap<String, LiveHead>,
     overflow: u32,
     content_hash: [u8; 32],
+    /// The last [KEPT_LIVE_HEAD_DELTAS] deltas, oldest first, contiguous up to `digest_seq`.
+    recent: VecDeque<LiveHeadDelta>,
 }
 
 impl LiveHeadTracker {
@@ -340,6 +347,7 @@ impl LiveHeadTracker {
             published: BTreeMap::new(),
             overflow: 0,
             content_hash: live_heads_hash([], 0),
+            recent: VecDeque::new(),
         }
     }
 
@@ -439,7 +447,7 @@ impl LiveHeadTracker {
         self.overflow = overflow;
         self.digest_seq += 1;
         self.content_hash = live_heads_hash(self.published.values(), overflow);
-        Some(LiveHeadDelta {
+        let delta = LiveHeadDelta {
             node_id: self.node_id.clone(),
             store_epoch: self.store_epoch,
             digest_seq: self.digest_seq,
@@ -447,7 +455,32 @@ impl LiveHeadTracker {
             removed_ids,
             overflow,
             content_hash: self.content_hash,
-        })
+        };
+        if self.recent.len() >= KEPT_LIVE_HEAD_DELTAS {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(delta.clone());
+        Some(delta)
+    }
+
+    /// Every delta after `(store_epoch, digest_seq)`, oldest first, when the tracker still keeps them all; None for
+    /// another epoch, a version that is current or ahead, or one older than the kept deltas (the hub then pulls the
+    /// whole digest).
+    pub fn deltas_since(&self, store_epoch: u64, digest_seq: u64) -> Option<Vec<LiveHeadDelta>> {
+        if store_epoch != self.store_epoch || digest_seq >= self.digest_seq {
+            return None;
+        }
+        let first = self.recent.front()?;
+        if first.digest_seq > digest_seq + 1 {
+            return None;
+        }
+        Some(
+            self.recent
+                .iter()
+                .filter(|d| d.digest_seq > digest_seq)
+                .cloned()
+                .collect(),
+        )
     }
 
     /// The whole published set, for a hub that pulls.

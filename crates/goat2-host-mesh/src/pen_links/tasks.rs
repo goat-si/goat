@@ -186,7 +186,8 @@ pub(super) async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, d
             let _ = this
                 .fetch_host_status_for_member_inner(&pen_node_id, &device_id, false)
                 .await;
-            due = tokio::time::Instant::now() + STATUS_REFRESH_INTERVAL;
+            // Slower for a machine whose statuses stay quiet and that no one has in focus.
+            due = tokio::time::Instant::now() + this.status_refresh_interval_for(&pen_node_id);
         }
         drop(this);
         tokio::time::sleep_until(due).await;

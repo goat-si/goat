@@ -46,9 +46,9 @@ use crate::remote_links::{
     HelloCheck, HelloError, PeerHello, RemoteLinks, WsConn, read_hello, start_cards,
 };
 use crate::ws::peer::{
-    MESH_CAP_MUX, PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_MUX_PATH,
-    PeerHostStatus, PeerHostUsage, PeerIo, PeerMuxOp, PeerMuxRequest, PeerMuxResponse,
-    peer_usage_path,
+    LiveHeadsSince, MESH_CAP_MUX, PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH,
+    PEER_MUX_PATH, PeerHostStatus, PeerHostUsage, PeerIo, PeerMuxOp, PeerMuxRequest,
+    PeerMuxResponse, peer_status_hash, peer_usage_path,
 };
 
 mod bindings;
@@ -106,6 +106,13 @@ const MIN_REMOTE_TIMEOUT_OBSERVATION: Duration = Duration::from_secs(2);
 
 /// Periodic refresh cadence for live status of machines with active UI interest (`Focus`/`Visible`).
 const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+/// The refresh cadence of a linked machine no one has in focus after [QUIET_POLLS_TO_SLOW] quiet
+/// statuses in a row (the same slow-changing part, thread counts and live heads; nothing running
+/// or waiting), and after twice as many. Any change, or focus, brings it back to
+/// [STATUS_REFRESH_INTERVAL].
+const STATUS_REFRESH_QUIET: Duration = Duration::from_secs(45);
+const STATUS_REFRESH_IDLE: Duration = Duration::from_secs(60);
+const QUIET_POLLS_TO_SLOW: u32 = 2;
 
 /// Periodic reachability probe cadence for bound, Pen-online, unlinked peers (Summary or LRU-evicted),
 /// so a dead GOAT host flips to `MachineState::GoatOff` and a late-starting GOAT host recovers to
@@ -531,6 +538,11 @@ struct Member {
     last_status: Option<PeerHostStatus>,
     /// When `last_status` arrived from the machine (a link's status refresh or an unlinked probe).
     last_status_at: Option<std::time::Instant>,
+    /// [peer_status_hash] of `last_status`, sent as `ifStatusHash` so an unchanged status comes
+    /// back without its slow-changing part.
+    last_status_hash: Option<String>,
+    /// Quiet statuses in a row (see [STATUS_REFRESH_QUIET]).
+    quiet_polls: u32,
     version_mismatch: bool,
     /// Set when dialing or streaming this member's `goat2` service fails or drops unexpectedly
     /// (not on clean LRU/interest detach), so an unlinked Pen-online peer whose GOAT host is down

@@ -507,7 +507,7 @@ impl Host {
             kill_engine_group(group);
         }
         self.engine_groups_changed();
-        let tasks: Vec<_> = self.inner.tasks.lock().expect("tasks").drain(..).collect();
+        let tasks = self.inner.tasks.lock().expect("tasks").drain();
         for task in &tasks {
             task.abort();
         }

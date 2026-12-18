@@ -585,7 +585,7 @@ impl Host {
                     seq: 0,
                     wake: Arc::default(),
                 }),
-                tasks: Mutex::new(Vec::new()),
+                tasks: Mutex::default(),
                 merge_tasks: Mutex::new(Vec::new()),
                 shutdown_lock: tokio::sync::Mutex::new(()),
                 #[cfg(any(test, feature = "test-support"))]
