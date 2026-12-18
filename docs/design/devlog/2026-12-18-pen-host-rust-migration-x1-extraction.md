@@ -21,8 +21,8 @@ Baseline: `goat2` at `617c185f19` (#6292, L2-E), 2026-12-18; P2-0 (#6298) and C-
   `goat2_mobile_transport::pen::*` and `crate::pen::*` path valid. The only `cfg(test)` block is the relay list test
   inside `wire.rs`, which moves with it.
 - Observed: of their third-party crates, `goat2-pen-proto` lacked only `chacha20poly1305` and `ml-kem`; both were in
-  `Cargo.lock` already at the requested versions, so the lockfile diff is three entries in two workspace packages and no
-  new package.
+  `Cargo.lock` already at the requested versions, so the lockfile diff touches only the dependency lists of two existing
+  workspace packages (3 lines added, 6 removed) and adds no package.
 - Observed: after the move `goat2-mobile-transport` no longer uses `blake2`, `chacha20poly1305`, `data-encoding`,
   `ml-kem` or `x25519-dalek` in `src/` or `tests/`, so its manifest drops them (they stay in the phone library's graph
   through `goat2-pen-proto`; `apps/mobile/modules/goat-pen-rs/scripts/check-apple-deps.sh` reads the transitive tree).
@@ -43,7 +43,8 @@ Baseline: `goat2` at `617c185f19` (#6292, L2-E), 2026-12-18; P2-0 (#6298) and C-
   `wire.rs` valid.
 - X1-D2. `goat2-pen-proto/src/lib.rs` declares them as `pub mod pen { pub mod identity; ... }` and keeps the root aliases;
   `goat2-mobile-transport/src/pen/mod.rs` has `pub use goat2_pen_proto::pen::{identity, login, noise, stream, wire};`.
-  No file in `src/svc/**`, `goat2-client-ffi`, `goat2-pen-rs` or `goat2-host-ws` changes.
+  No file in `src/svc/**`, `goat2-client-ffi`, `goat2-pen-rs` (`apps/mobile/modules/goat-pen-rs/src` and its manifest)
+  or `goat2-host-ws` changes.
 - X1-D3. Layers (D3): `goat2-pen-proto` 1 -> 0 with `same_layer_deps = ["goat2-engine-api"]` (an existing dev-dependency of
   its live Go initiator tests, also layer 0); `goat2-mobile-transport` stays 0 with `same_layer_deps = ["goat2-pen-proto"]`.
   The root `Cargo.toml` already names both crates as workspace dependencies and carries no per-crate layer data, so it
@@ -83,3 +84,40 @@ On the branch head (see PR):
   with the new line removed, `fingerprints every workspace crate the FFI library is built from` fails on the missing
   `crates/goat2-pen-proto`.
 - `git diff --check origin/goat2` -> clean.
+- `cargo test --locked --no-fail-fast -p goat2-pen-proto -p goat2-mobile-transport -p goat2-client-ffi -p goat2-pen-rs
+  -p goat2-host-ws -p goat2-pen-store -p goat2-pen-net -p goat2-pen-discovery -p goat2-pen-node -p goat2-pen-cli` ->
+  77 test binaries, 1209 passed, 3 ignored (a benchmark and two live multicast tests), 1 failed:
+  `goat2-mobile-transport --test svc_l2cd_go_interop committed_rust_vectors_are_what_the_core_emits`. That failure is
+  pre-existing and comes from building with the other crates: one of them turns on `serde_json`'s `preserve_order`, so
+  `rust_vectors()` writes its keys in insertion order (`sleep` before `outbox`) against the committed sorted file. The
+  same command on the base `617c185f19` (changes stashed) fails the same test the same way.
+- `cargo test --locked --no-fail-fast -p goat2-client-ffi -p goat2-mobile-transport -p goat2-pen-proto` (the CI core-shard
+  selection for an edit under `crates/goat2-pen-proto/src/pen/`) -> 46 binaries, 539 passed, 0 failed, including
+  `svc_l2cd_go_interop` 7/7.
+- `cargo clippy --locked` on the same ten crates `--all-targets -- -D warnings` -> exit 0; `cargo fmt --all --check` -> exit 0.
+- `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check` -> `check: deterministic` and every staticlib
+  method group exported; no tracked file changed.
+- `pnpm check:ratchets` -> exit 0 (`rust-file-lines-over-1000` 133 / 134, `crate-layer-violations` 0 / 0);
+  `node scripts/check-discipline.ts 617c185f19 HEAD` -> `discipline: 0 finding(s)`.
+
+NOT RUN: the Swift smoke test of `generate-bindings.sh --check` (needs macOS); Windows and macOS builds; a simulator run
+(no app runtime file changes; the one `apps/mobile` line is the build fingerprint list).
+
+## Review
+
+Round 1, Codex `gpt-6.3-astra` (high, default tier), on `4511c70093`: APPROVE, 0 P0 and 0 P1. It confirmed the five
+`R100` moves, unchanged downstream sources, no new locked package and no crypto feature drift in the phone graph, the
+layer check, the selector tests (35/35), the three Apple dependency graphs and no `quinn` in `goat2-pen-proto`. P3 items
+fixed forward in this entry: the lockfile wording, the `goat2-pen-rs` scope and the split test runs. The P3 about a Go
+comment is Open Gap 2.
+
+## Open Gaps
+
+1. `svc_l2cd_go_interop::committed_rust_vectors_are_what_the_core_emits` depends on `serde_json` feature unification
+   (pre-existing, base-red in a combined run with host crates); the mobile owner can compare parsed JSON or sort keys.
+2. `pen/internal/phoneoracle/identity.go:12` still names `goat2-mobile-transport pen/identity.rs` in a comment; the path
+   still resolves through the re-export. Production Go stays untouched in this phase (D4), so the Pen owner updates it.
+3. The PR Evidence check treats `link-state.cjs` as a mobile production path (`missing_mobile_simulator_screenshot`); the
+   coordinator handles the label after reviewing the diff.
+4. Next: the `SessionPayload` PR (`assertion`, `tempWebGrant`, with the mobile owner), then P1-A-D3's raw-payload work, so
+   P2-D/P2-H may admit sessions through `responder`.
