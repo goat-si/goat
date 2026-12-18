@@ -25,17 +25,19 @@ import {
 } from "./perf-guards-sqlite.ts";
 import {
   analyzeMobileKeepAliveAtoms,
-  analyzeMobileUnpausedIntervals,
   analyzeRpcProtocolRaceFirst,
   analyzeSortComparatorDateParse,
   analyzeSyncCallbackCardsScan,
   analyzeUniffiStrongListeners,
-  MOBILE_INTERVAL_PRIMITIVES,
   RPC_PROTOCOL_FILE_RE,
   SORT_DATE_PARSE_PREFIXES,
   SYNC_CARDS_SCAN_PREFIXES,
   UNIFFI_MODULE_PREFIX,
 } from "./perf-guards-analyzers.ts";
+import {
+  analyzeMobileUnpausedIntervals,
+  MOBILE_INTERVAL_PRIMITIVES,
+} from "./perf-guards-intervals.ts";
 
 export {
   analyzeMobileKeepAliveAtoms,
@@ -235,13 +237,22 @@ export function measurePerfGuards(repo: PerfGuardRepo): Readonly<Record<PerfGuar
     for (const [siblingPath, fns] of dirEntries) {
       if (siblingPath === normCaller) continue;
       const modStem = NodePath.posix.basename(siblingPath, ".rs");
+      const moduleQualifier = modStem === "mod" ? "super" : modStem;
       for (const fn of fns) {
-        // Only link a sibling helper when the caller actually imports it (`use ...::<fn>`) or
-        // calls it qualified (`<mod>::<fn>(`), preventing unrelated `open()` collisions across files.
-        const importedOrQualified =
-          new RegExp(`\\buse\\b[^;]*\\b${fn.name}\\b`, "u").test(callerText) ||
-          new RegExp(`\\b${modStem}::${fn.name}\\s*\\(`, "u").test(callerText);
-        if (!importedOrQualified) continue;
+        // Only link a sibling helper when the caller imports it from THAT sibling module
+        // (`use ...::<mod>::<fn>`, `use ...::<mod>::{..., <fn>, ...}`, or `use ...::<mod>::*` + call)
+        // or invokes it qualified (`<mod>::<fn>(`), preventing cross-module same-name collisions.
+        const useFromSibling =
+          new RegExp(
+            `\\buse\\b[^;]*\\b${moduleQualifier}::(?:\\{[^}]*\\b${fn.name}\\b[^}]*\\}|${fn.name}\\b)`,
+            "u",
+          ).test(callerText) ||
+          (new RegExp(`\\buse\\b[^;]*\\b${moduleQualifier}::\\*`, "u").test(callerText) &&
+            new RegExp(`\\b${fn.name}\\s*\\(`, "u").test(callerText));
+        const qualifiedCall = new RegExp(`\\b${moduleQualifier}::${fn.name}\\s*\\(`, "u").test(
+          callerText,
+        );
+        if (!useFromSibling && !qualifiedCall) continue;
         const list = map.get(fn.name);
         if (list) list.push(fn);
         else map.set(fn.name, [fn]);

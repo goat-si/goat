@@ -131,6 +131,36 @@ describe("perf-guards: Guard 1 (sqlite-wal-missing-pragmas)", () => {
       PRAGMA journal_mode = WAL;
     `;
     assert.equal(analyzeSqliteGuards("crates/goat2-store/src/init.sql", sqlUnconfigured).length, 2);
+
+    // Three-file sibling Rust fixture: `use first::configure;` must NOT match unrelated
+    // `second.rs::configure` by bare function name.
+    const threeFileRepo = makeVirtualRepo({
+      "crates/goat2-store/src/pkg/mod.rs": `
+        mod first;
+        mod second;
+        use first::configure;
+        pub fn open(conn: &Connection) -> Result<()> {
+          configure(conn)?;
+          conn.pragma_update(None, "journal_mode", "WAL")?;
+          Ok(())
+        }
+      `,
+      "crates/goat2-store/src/pkg/first.rs": `
+        pub fn configure(conn: &Connection) -> Result<()> {
+          conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
+          Ok(())
+        }
+      `,
+      "crates/goat2-store/src/pkg/second.rs": `
+        pub fn configure(conn: &Connection) -> Result<()> {
+          conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+          Ok(())
+        }
+      `,
+    });
+    const threeFileWal = measurePerfGuards(threeFileRepo)["sqlite-wal-missing-pragmas"];
+    assert.equal(threeFileWal.length, 1);
+    assert.ok(threeFileWal[0]?.site.endsWith(":auto_vacuum"));
   });
 
   test("ignores Rust comments and #[cfg(test)] blocks", () => {
@@ -475,6 +505,43 @@ describe("perf-guards: Guard 8 (mobile-unpaused-setinterval)", () => {
       ).length,
       1,
     );
+
+    // One-time AppState.currentState snapshot inside useEffect(..., []) is NOT reactive and must fail.
+    const oneTimeSnapshot = `
+      export function useSnapshotTicker() {
+        useEffect(() => {
+          if (AppState.currentState !== "active") return;
+          const timer = setInterval(() => tick(), 1000);
+          return () => clearInterval(timer);
+        }, []);
+      }
+    `;
+    assert.equal(
+      analyzeMobileUnpausedIntervals("apps/mobile/src/features/demo/useSnapshotTicker.ts", oneTimeSnapshot).length,
+      1,
+    );
+
+    // Real use-terminal-session.ts passes unmodified, and moving stopTimer() from the
+    // background/inactive branch into the active branch MUST fail.
+    const termSessionPath = "apps/mobile/src/state/use-terminal-session.ts";
+    const termSessionSrc = NodeFS.readFileSync(NodePath.join(repoRoot, termSessionPath), "utf8");
+    assert.equal(analyzeMobileUnpausedIntervals(termSessionPath, termSessionSrc).length, 0);
+    const activeOnlyStop = termSessionSrc
+      .replace("        stopTimer();\n        wakeDetector.markBackground(Date.now());", "        wakeDetector.markBackground(Date.now());")
+      .replace("        startTimer();", "        stopTimer();\n        startTimer();");
+    assert.notEqual(activeOnlyStop, termSessionSrc);
+    assert.equal(analyzeMobileUnpausedIntervals(termSessionPath, activeOnlyStop).length, 1);
+
+    // Real useSubscriptionUsage.ts passes unmodified, and moving clearInterval(timer) past the
+    // `AppState.currentState !== "active"` early return MUST fail.
+    const subUsagePath = "apps/mobile/src/widgets/useSubscriptionUsage.ts";
+    const subUsageSrc = NodeFS.readFileSync(NodePath.join(repoRoot, subUsagePath), "utf8");
+    assert.equal(analyzeMobileUnpausedIntervals(subUsagePath, subUsageSrc).length, 0);
+    const clearOnlyWhenActive = subUsageSrc
+      .replace("      if (timer !== undefined) clearInterval(timer);\n", "")
+      .replace("      update();", "      if (timer !== undefined) clearInterval(timer);\n      update();");
+    assert.notEqual(clearOnlyWhenActive, subUsageSrc);
+    assert.equal(analyzeMobileUnpausedIntervals(subUsagePath, clearOnlyWhenActive).length, 1);
   });
 });
 
@@ -532,41 +599,103 @@ describe("perf-guards: site-keyed shrink-only allowlist and CLI protection", () 
     const afterShrink = evaluatePerfGuards(fixedMeasured, shrunk, () => true);
     assert.equal(afterShrink.every((e) => e.status === "pass"), true);
 
-    // Cross-function swap in real MobileMediaStudioScreen.tsx: replacing the line-145 interval
-    // with setTimeout while adding an unrelated `useNewPoll` with `const timer = setInterval(...)`
-    // must fail with 1 stale entry AND 1 new violation (no timer#1/#2 key collision).
-    const studioPath = "apps/mobile/src/features/media-gen/MobileMediaStudioScreen.tsx";
-    const studioSrc = NodeFS.readFileSync(NodePath.join(repoRoot, studioPath), "utf8");
-    const mutatedStudio =
-      studioSrc.replace(
-        "const timer = setInterval(() => setNow(Date.now()), 1000);",
-        "const timer = setTimeout(() => setNow(Date.now()), 1000);", // discipline-allow: test-fixed-sleep string literal fixture replacing setInterval in in-memory mutation test
-      ) +
-      `\nexport function useNewPoll() { useEffect(() => { const timer = setInterval(() => {}, 1000); return () => clearInterval(timer); }, []); }\n`;
-    const studioFindings = analyzeMobileUnpausedIntervals(studioPath, mutatedStudio);
-    const liveAllowlist = JSON.parse(
-      NodeFS.readFileSync(NodePath.join(repoRoot, PERF_GUARDS_ALLOWLIST_FILE), "utf8"),
-    ) as PerfGuardAllowlist;
-    const studioMeasured = {} as Record<PerfGuardId, PerfGuardFinding[]>;
-    for (const id of PERF_GUARD_IDS) studioMeasured[id] = [];
-    studioMeasured["mobile-unpaused-setinterval"] = [
-      ...liveAllowlist.guards["mobile-unpaused-setinterval"]
-        .filter((e) => e.file !== studioPath)
-        .map((e) => ({
-          guard: "mobile-unpaused-setinterval" as const,
-          file: e.file,
-          site: e.site,
-          line: 1,
-          detail: e.reason,
+    // Self-contained cross-function interval swap fixture (decoupled from the live allowlist):
+    // replacing usePollA's interval with setTimeout while adding an unrelated usePollC with the
+    // same `const timer = setInterval(...)` variable name must fail with 1 stale + 1 new violation.
+    const crossFnFile = "apps/mobile/src/features/demo/CrossFnScreen.tsx";
+    const crossFnBaseSrc = `
+      export function usePollA() {
+        useEffect(() => {
+          const timer = setInterval(() => setNow(Date.now()), 1000);
+          return () => clearInterval(timer);
+        }, []);
+      }
+      export function usePollB() {
+        useEffect(() => {
+          const timer = setInterval(() => refreshList(), 5000);
+          return () => clearInterval(timer);
+        }, []);
+      }
+    `;
+    const crossFnBaseMeasured = measurePerfGuards(makeVirtualRepo({ [crossFnFile]: crossFnBaseSrc }));
+    assert.equal(crossFnBaseMeasured["mobile-unpaused-setinterval"].length, 2);
+    const crossFnAllowlist: PerfGuardAllowlist = {
+      ...emptyAllowlist(),
+      guards: {
+        ...emptyAllowlist().guards,
+        "mobile-unpaused-setinterval": crossFnBaseMeasured["mobile-unpaused-setinterval"].map((f) => ({
+          file: f.file,
+          site: f.site,
+          reason: "fixture baseline",
         })),
-      ...studioFindings,
-    ];
-    const studioEval = evaluatePerfGuards(studioMeasured, liveAllowlist, () => true).find(
+      },
+    };
+    const crossFnSwappedSrc =
+      crossFnBaseSrc.replace(
+        "const timer = setInterval(() => setNow(Date.now()), 1000);",
+        "const timer = setTimeout(() => setNow(Date.now()), 1000);", // discipline-allow: test-fixed-sleep string literal fixture replacing setInterval in swap test
+      ) +
+      `\nexport function usePollC() { useEffect(() => { const timer = setInterval(() => {}, 1000); return () => clearInterval(timer); }, []); }\n`;
+    const crossFnSwappedMeasured = measurePerfGuards(makeVirtualRepo({ [crossFnFile]: crossFnSwappedSrc }));
+    const crossFnEval = evaluatePerfGuards(crossFnSwappedMeasured, crossFnAllowlist, () => true).find(
       (e) => e.id === "mobile-unpaused-setinterval",
     );
-    assert.equal(studioEval?.status, "fail");
-    assert.equal(studioEval?.newViolations.length, 1);
-    assert.equal(studioEval?.staleEntries.length, 1);
+    assert.equal(crossFnEval?.status, "fail");
+    assert.equal(crossFnEval?.newViolations.length, 1);
+    assert.equal(crossFnEval?.staleEntries.length, 1);
+    assert.throws(
+      () => shrinkPerfGuardAllowlist(crossFnSwappedMeasured, crossFnAllowlist, () => true),
+      /refusing to raise perf-guard allowlist/,
+    );
+
+    // Self-contained same-component sibling useEffect swap fixture: replacing one useEffect's
+    // setInterval with setTimeout while adding an unrelated useEffect setInterval in the SAME hook
+    // must fail with 1 stale + 1 new violation (no <Hook>>useEffect#1 collision).
+    const sameHookFile = "apps/mobile/src/features/demo/useRosterFixture.ts";
+    const sameHookBaseSrc = `
+      export function useRosterFixture() {
+        useEffect(() => {
+          const id = setInterval(refreshRemote, 60_000);
+          return () => clearInterval(id);
+        }, []);
+      }
+    `;
+    const sameHookBaseMeasured = measurePerfGuards(makeVirtualRepo({ [sameHookFile]: sameHookBaseSrc }));
+    assert.equal(sameHookBaseMeasured["mobile-unpaused-setinterval"].length, 1);
+    const sameHookAllowlist: PerfGuardAllowlist = {
+      ...emptyAllowlist(),
+      guards: {
+        ...emptyAllowlist().guards,
+        "mobile-unpaused-setinterval": sameHookBaseMeasured["mobile-unpaused-setinterval"].map((f) => ({
+          file: f.file,
+          site: f.site,
+          reason: "fixture baseline",
+        })),
+      },
+    };
+    const sameHookSwappedSrc = `
+      export function useRosterFixture() {
+        useEffect(() => {
+          const id = setInterval(pollHealth, 5_000);
+          return () => clearInterval(id);
+        }, []);
+        useEffect(() => {
+          const id = setTimeout(refreshRemote, 60_000); // discipline-allow: test-fixed-sleep string literal fixture replacing setInterval in sibling useEffect swap test
+          return () => clearTimeout(id);
+        }, []);
+      }
+    `;
+    const sameHookSwappedMeasured = measurePerfGuards(makeVirtualRepo({ [sameHookFile]: sameHookSwappedSrc }));
+    const sameHookEval = evaluatePerfGuards(sameHookSwappedMeasured, sameHookAllowlist, () => true).find(
+      (e) => e.id === "mobile-unpaused-setinterval",
+    );
+    assert.equal(sameHookEval?.status, "fail");
+    assert.equal(sameHookEval?.newViolations.length, 1);
+    assert.equal(sameHookEval?.staleEntries.length, 1);
+    assert.throws(
+      () => shrinkPerfGuardAllowlist(sameHookSwappedMeasured, sameHookAllowlist, () => true),
+      /refusing to raise perf-guard allowlist/,
+    );
 
     // CLI --init refuses to overwrite an existing checked-in allowlist.
     const initResult = NodeChildProcess.spawnSync(
