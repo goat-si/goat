@@ -332,7 +332,7 @@ pub(super) fn note_paint_freeze(
     picture: &SizedImage,
     metadata: &mut Value,
 ) {
-    let shot_hash = bytes_fingerprint(picture.data_base64.as_bytes());
+    let shot_hash = screenshot_fingerprint(picture.data_base64.as_bytes());
     let prev_hash = bound.last_screenshot_hash.replace(shot_hash);
     if state_has_ax_web_area(state) {
         bound.has_ax_web_area = true;
@@ -344,5 +344,54 @@ pub(super) fn note_paint_freeze(
         && let Some(obj) = metadata.as_object_mut()
     {
         obj.insert("hint".into(), json!(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT));
+    }
+}
+
+/// Fingerprint of a capture's encoded bytes for the same-picture check above. It reads eight
+/// bytes per step instead of one (a capture is megabytes of base64 on every observe) and mixes in
+/// the length. Equal bytes always give equal fingerprints. Only this process compares them, and
+/// only against the previous capture of the same window.
+fn screenshot_fingerprint(bytes: &[u8]) -> u64 {
+    const MIX: u64 = 0x517c_c1b7_2722_0a95;
+    let step = |hash: u64, word: u64| (hash.rotate_left(5) ^ word).wrapping_mul(MIX);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut words = bytes.chunks_exact(8);
+    for word in &mut words {
+        let mut le = [0u8; 8];
+        le.copy_from_slice(word);
+        hash = step(hash, u64::from_le_bytes(le));
+    }
+    let mut tail = [0u8; 8];
+    tail[..words.remainder().len()].copy_from_slice(words.remainder());
+    hash = step(hash, u64::from_le_bytes(tail));
+    step(hash, bytes.len() as u64)
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::screenshot_fingerprint;
+
+    #[test]
+    fn screenshot_fingerprint_is_stable_and_sees_every_bit_and_the_length() {
+        let shot: Vec<u8> = (0..77u8).map(|b| b.wrapping_mul(31)).collect();
+        let base = screenshot_fingerprint(&shot);
+        assert_eq!(base, screenshot_fingerprint(&shot.clone()));
+        for at in 0..shot.len() {
+            for bit in 0..8 {
+                let mut changed = shot.clone();
+                changed[at] ^= 1 << bit;
+                assert_ne!(
+                    screenshot_fingerprint(&changed),
+                    base,
+                    "byte {at} bit {bit}"
+                );
+            }
+        }
+        // Zero padding of the last word does not hide a length change.
+        assert_ne!(
+            screenshot_fingerprint(&[1, 2, 3]),
+            screenshot_fingerprint(&[1, 2, 3, 0])
+        );
+        assert_ne!(screenshot_fingerprint(&[]), screenshot_fingerprint(&[0]));
     }
 }

@@ -28,7 +28,7 @@ use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use super::book::{self, WaitState};
-use super::port::{BoundBook, EndHook, run};
+use super::port::{BoundBook, EndHook, run, run_sweep};
 use super::{seams, status};
 use crate::account::Account;
 use crate::control::{ControlConn, MemberJson, OpCall};
@@ -121,7 +121,11 @@ fn new_bound_invite(
 }
 
 /// `CreateBoundNotify`: an invite that admits only `sub`, valid until `expires_at` (Unix ms); `hook` hears its end.
-/// The caller's copy wipes its secret when dropped.
+/// The caller's copy wipes its secret when dropped. Refused with [`ERR_ACCOUNT_DELETING`] under the book's lock, before
+/// anything is written, when the book's sweep epoch is no longer `since` (the caller read [`BoundBook::epoch`] when it
+/// started, before its deletion check and its relay selection) or an account deletion runs: Go checks only once, before
+/// the lock (`boundinvite.go:140-143`), so a mint that passed could be published after the deletion's
+/// `CancelAllLive` (`account.go:2088`).
 pub(crate) fn create_bound(
     acct: &Account,
     book: &dyn BoundBook,
@@ -129,10 +133,14 @@ pub(crate) fn create_bound(
     mint: &str,
     expires_at: i64,
     hook: Option<EndHook>,
+    since: u64,
 ) -> Result<book::Owned, String> {
     book::check_bound(&sub, mint)?;
     let x = book::Owned(new_bound_invite(acct, sub, mint, expires_at)?);
     run(book, &|| acct.core.now_ms(), |t| {
+        if t.epoch != since || acct.is_account_deleting() {
+            return Err(ERR_ACCOUNT_DELETING.into());
+        }
         Ok(((), book::create_bound(t, &x, hook.clone())?))
     })?;
     Ok(x)
@@ -160,16 +168,21 @@ pub(crate) fn ack(
 
 impl Account {
     /// `inviteBook().CancelAllLive(now)` (`invites.go:456-495`): cancels every live invite, bound or not, and ends
-    /// the waits on them; the count. Account deletion and sign-out call it.
+    /// the waits on them; the count. Account deletion calls it (`account.go:2088`), as a sweep: the book's sweep
+    /// epoch rises even when nothing was live ([`BoundBook::sweep`]).
     pub(crate) fn cancel_all_live(&self, now_ms: i64) -> Result<usize, String> {
         let book = seams::invite_book(self)?;
-        run(book.as_ref(), &|| now_ms, |t| Ok(book::cancel_all_live(t)))
+        run_sweep(book.as_ref(), &|| now_ms, |t| Ok(book::cancel_all_live(t)))
     }
 }
 
 /// `controlBound`: serves one bound-invite line.
 pub(crate) async fn serve(acct: Arc<Account>, call: OpCall) {
     let OpCall { line, mut conn, .. } = call;
+    // The book and its sweep epoch first, before the deletion check: a mint is refused at its publication when a
+    // deletion's sweep ran since (`create_bound`).
+    let live = seams::invite_book(&acct);
+    let since = live.as_ref().map_or(0, |b| b.epoch());
     let decoded = decode_bound(&line, acct.is_account_deleting());
     let req = match decoded {
         Ok(r) => r,
@@ -178,7 +191,7 @@ pub(crate) async fn serve(acct: Arc<Account>, call: OpCall) {
             return;
         }
     };
-    let book = match seams::invite_book(&acct) {
+    let book = match live {
         Ok(b) => b,
         Err(e) => {
             let _ = conn.write(&error_line(&e)).await;
@@ -202,7 +215,7 @@ pub(crate) async fn serve(acct: Arc<Account>, call: OpCall) {
         }
         BoundRequest::Invite { request, has } => (request, has),
     };
-    match make(&acct, book.as_ref(), &request, &has) {
+    match make(&acct, book.as_ref(), &request, &has, since) {
         Err(e) => {
             let _ = conn.write(&error_line(&e)).await;
         }
@@ -231,6 +244,7 @@ fn make(
     book: &dyn BoundBook,
     req: &BoundInviteRequest,
     has: &std::collections::BTreeSet<String>,
+    since: u64,
 ) -> Result<(InviteReply, Option<EndWatch>), String> {
     let now = now_ns(acct);
     let expires_at = match bound_expiry(req, has, now).map_err(str::to_owned)? {
@@ -259,7 +273,7 @@ fn make(
         noise_pub: sub.noise_pub,
         name: sub.name,
     };
-    let inv = create_bound(acct, book, sub, &req.mint_id, expires_at, hook)?;
+    let inv = create_bound(acct, book, sub, &req.mint_id, expires_at, hook, since)?;
     let mut r = invite_reply(acct, &inv, &relays)?;
     r.id.clone_from(&inv.id);
     r.mint_id.clone_from(&inv.mint_id);

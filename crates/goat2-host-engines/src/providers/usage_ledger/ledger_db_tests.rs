@@ -1067,3 +1067,127 @@ fn rollup_query_matches_full_scan_and_is_fast_on_250k_events() {
         "expected materialized rollup ({rollup_avg_ms:.2}ms) to be >5x faster than legacy full scan ({legacy_ms:.2}ms)"
     );
 }
+
+fn wal_bytes(db: &Path) -> u64 {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    fs::metadata(wal).map_or(0, |meta| meta.len())
+}
+
+fn pragma_i64(conn: &rusqlite::Connection, name: &str) -> i64 {
+    conn.pragma_query_value(None, name, |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_new_ledger_database_is_incremental_with_a_bounded_wal() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 20, 4, 6);
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    ledger.scan().unwrap();
+    drop(ledger);
+
+    let (db, _) = open_direct(&data);
+    let conn = db.connection();
+    assert_eq!(
+        pragma_i64(conn, "auto_vacuum"),
+        2,
+        "auto_vacuum = INCREMENTAL"
+    );
+    assert_eq!(pragma_i64(conn, "journal_size_limit"), 64 * 1024 * 1024);
+}
+
+#[test]
+fn a_legacy_ledger_database_is_vacuumed_to_incremental_by_its_next_scan_without_losing_history() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 40, 6, 6);
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    ledger.scan().unwrap();
+    let before = ledger.snapshot_at(now());
+    let raw_before: Vec<UsageEvent> = ledger.raw_events().cloned().collect();
+    drop(ledger);
+
+    // Rewrite it the way older builds left it: auto_vacuum NONE and a large freelist.
+    let db_path = db_path_for(&legacy_path(&data));
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA auto_vacuum = NONE; VACUUM;
+             CREATE TABLE junk (b BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+             INSERT INTO junk SELECT zeroblob(3500) FROM n;
+             DROP TABLE junk;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+        assert_eq!(pragma_i64(&conn, "auto_vacuum"), 0);
+        assert!(pragma_i64(&conn, "freelist_count") > 500);
+    }
+    let legacy_len = fs::metadata(&db_path).unwrap().len();
+
+    // The conversion runs after a scan (always on a blocking worker in the service), never in open.
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(pragma_i64(&conn, "auto_vacuum"), 0, "open does not VACUUM");
+    }
+    ledger.scan().unwrap();
+    // Checked while the ledger's connection is open: closing the last connection removes the WAL.
+    assert_eq!(
+        wal_bytes(&db_path),
+        0,
+        "the conversion leaves no WAL behind"
+    );
+    assert_eq!(
+        ledger.snapshot_at(now()),
+        before,
+        "history survives the conversion"
+    );
+    let raw_after: Vec<UsageEvent> = ledger.raw_events().cloned().collect();
+    assert_eq!(raw_after, raw_before);
+    drop(ledger);
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    assert_eq!(pragma_i64(&conn, "auto_vacuum"), 2);
+    assert_eq!(pragma_i64(&conn, "freelist_count"), 0);
+    drop(conn);
+    assert!(
+        fs::metadata(&db_path).unwrap().len() + 500 * 4096 <= legacy_len,
+        "the freelist went back to the file system"
+    );
+}
+
+#[test]
+fn a_scan_that_frees_pages_reclaims_them_and_truncates_the_wal() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 300, 0, 12);
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    ledger.scan().unwrap();
+    let db_path = db_path_for(&legacy_path(&data));
+    assert_eq!(wal_bytes(&db_path), 0, "an idle scan leaves no WAL behind");
+
+    // Deleting files past the archive cap folds their events into one rollup cursor and deletes
+    // the event rows: pages go to the freelist.
+    for f in 0..300 {
+        fs::remove_file(claude_path(&home, f)).unwrap();
+    }
+    ledger.scan().unwrap();
+    assert_eq!(wal_bytes(&db_path), 0);
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let page_size = pragma_i64(&conn, "page_size");
+    let pages = pragma_i64(&conn, "page_count");
+    let free = pragma_i64(&conn, "freelist_count");
+    // At most the 5% budget stays free once the bounded reclaim caught up.
+    assert!(
+        free * page_size <= (pages * page_size) * 5 / 100 + 256 * page_size,
+        "freelist {free} of {pages} pages"
+    );
+    drop(conn);
+    assert_eq!(ledger.cursor_store().files.len(), 0);
+}

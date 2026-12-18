@@ -1,6 +1,10 @@
 import { type EnvironmentId, ThreadId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
+import {
+  isSuppressedMobileAssistantMessage,
+  sanitizeMobileAssistantText,
+} from "../../lib/mobileInternalTurnNotice";
 import { environmentThreadDetails } from "../../state/threads";
 import { useFrameAtomValue } from "../../state/use-frame-atom-value";
 
@@ -19,7 +23,7 @@ export function useGoatBotReplyText(
   sourceThreadId: string | null,
   itemId: string,
 ): string | null {
-  return useFrameAtomValue(
+  const raw = useFrameAtomValue(
     environmentId === null || threadId === null || sourceThreadId === null
       ? NO_REPLY_TEXT
       : environmentThreadDetails.assistantMessageTextAtom(
@@ -28,4 +32,7 @@ export function useGoatBotReplyText(
           itemId,
         ),
   );
+  if (raw === null) return null;
+  if (isSuppressedMobileAssistantMessage(raw, true)) return "";
+  return sanitizeMobileAssistantText(raw);
 }

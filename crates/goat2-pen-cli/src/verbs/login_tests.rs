@@ -81,9 +81,14 @@ impl LoginTest {
             .unwrap();
         let mut cmd = Command::new(bin);
         goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+        cmd.env_clear().env("HOME", home.path());
+        // Go's Windows runtime cannot load Winsock without SystemRoot ("socket: The requested service provider could
+        // not be loaded or initialized"), so the cleared environment keeps it.
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", root);
+        }
         let child = cmd
-            .env_clear()
-            .env("HOME", home.path())
             .args(["--listen", "127.0.0.1:0", "--approve"])
             .arg(format!("{SUB},{EMAIL}"))
             .stdout(Stdio::piped())

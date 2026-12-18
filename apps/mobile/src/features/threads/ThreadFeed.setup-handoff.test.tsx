@@ -230,6 +230,7 @@ vi.mock("@legendapp/list/keyboard", () => ({
     ListFooterComponent,
     refreshing,
     onRefresh,
+    scrollsToTop,
   }: {
     data: Array<{ id: string }>;
     renderItem: (info: { item: unknown; index: number }) => ReactNode;
@@ -237,8 +238,9 @@ vi.mock("@legendapp/list/keyboard", () => ({
     ListFooterComponent?: ReactNode;
     refreshing?: boolean;
     onRefresh?: () => void;
+    scrollsToTop?: boolean;
   }) => (
-    <div>
+    <div data-testid="feed-list" data-scrolls-to-top={String(scrollsToTop ?? true)}>
       {/* The native refresh control above the rows, and its spinner while refreshing. */}
       {onRefresh ? (
         <div data-testid="feed-refresh-control">
@@ -715,6 +717,7 @@ describe("pull to refresh on the thread timeline", () => {
     await view.render();
     return {
       control: () => view.container.querySelector('[data-testid="feed-refresh-control"]'),
+      list: () => view.container.querySelector('[data-testid="feed-list"]'),
       spinner: () => view.container.querySelector('[role="progressbar"]'),
       loadEarlier: () => view.container.querySelector('[aria-label="Load earlier activity"]'),
       rerender: (next: Partial<ComponentProps<typeof ThreadFeed>>) =>
@@ -725,6 +728,17 @@ describe("pull to refresh on the thread timeline", () => {
       },
     };
   }
+
+  // IMG_3454: a tap near the transparent header lands on the status bar, and UIKit's scroll-to-top threw the
+  // reader to the oldest row of a long thread.
+  it("keeps the reader's place when the status bar is tapped", async () => {
+    const feed = await show({ historyControls: history({ hasMoreHistory: true, loading: false }) });
+    try {
+      expect(feed.list()?.getAttribute("data-scrolls-to-top")).toBe("false");
+    } finally {
+      await feed.close();
+    }
+  });
 
   it("offers a pull when the whole conversation is loaded and shows its spinner while it runs", async () => {
     const onRefresh = vi.fn();

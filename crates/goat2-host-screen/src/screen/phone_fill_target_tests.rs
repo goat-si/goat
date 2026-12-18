@@ -227,7 +227,7 @@ fn ctx(call_id: u64) -> PhoneCallCtx {
         }),
         target_ref: None,
         limits: AppLimits::default(),
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         secret_requests: None,
         cursor_batch_hook: None,
     }

@@ -11,7 +11,7 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Domain separator for deriving a phone's Ed25519 signing seed from its 32-byte Noise private key
-/// (`pen/mobile/mobile.go:72`).
+/// (`pen/internal/phoneoracle/identity.go` `SigningSeedDomain`).
 pub const PHONE_SIGNING_SEED_PREFIX: &[u8] = b"goat2-pen mobile signing seed v1\0";
 
 /// Libsodium Curve25519 low-order point blacklist (`pen/internal/ident/x25519.go:12-20`).
@@ -282,7 +282,7 @@ impl PenIdentity {
     }
 
     /// Derive a mobile phone identity from a raw (unclamped) 32-byte X25519 private key alone,
-    /// matching `pen/mobile/mobile.go:67-79`.
+    /// matching `pen/internal/phoneoracle/identity.go` `IdentityFromNoiseKey`.
     pub fn from_phone_noise_key(noise_priv: [u8; 32]) -> Result<Self, IdentityError> {
         let mut hasher = Sha256::new();
         hasher.update(PHONE_SIGNING_SEED_PREFIX);

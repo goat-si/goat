@@ -1,9 +1,0 @@
-{
-  "platforms": ["apple", "android"],
-  "apple": {
-    "modules": ["GoatPenModule", "GoatPenAppleSignInModule"],
-    "appDelegateSubscribers": ["GoatPenStartupSubscriber"],
-    "podspecPath": "GoatPenNative.podspec"
-  },
-  "android": { "modules": ["expo.modules.goatpen.GoatPenModule"] }
-}

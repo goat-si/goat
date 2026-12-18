@@ -69,6 +69,8 @@ const testRuntime = vi.hoisted(() => ({
     | undefined,
   catalogAtom: undefined as Atom.Writable<EnvironmentCatalogState> | undefined,
   hotShellAtom: undefined as Atom.Writable<HotShellSnapshot | null> | undefined,
+  /** Machines whose live shell state was read (which subscribes that machine's shell stream in the app). */
+  liveShellReads: new Set<string>(),
 }));
 
 vi.mock("../connection/runtime", async () => {
@@ -175,8 +177,17 @@ vi.mock("./shell", async () => {
         });
       });
   });
+  const { AsyncResult } = await import("effect/reactivity");
+  const { EMPTY_SHELL_STATE } = await import("@goat2/client-runtime/state/shell");
   return {
-    environmentShell: {},
+    environmentShell: {
+      stateAtom: Atom.family((id: string) => {
+        testRuntime.liveShellReads.add(id);
+        return Atom.make(AsyncResult.success(EMPTY_SHELL_STATE));
+      }),
+      stateValueAtom: Atom.family((_id: string) => Atom.make(EMPTY_SHELL_STATE)),
+      statusAtom: Atom.family((_id: string) => Atom.make(EMPTY_SHELL_STATE.status)),
+    },
     get hotShellSnapshotAtom() {
       return ensureHotShellAtom();
     },
@@ -224,6 +235,7 @@ const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
     entries: new Map(),
   });
   testRuntime.hotShellAtom = Atom.make<HotShellSnapshot | null>(null);
+  testRuntime.liveShellReads.clear();
   const target = new PrimaryConnectionTarget({
     environmentId,
     label: "Test environment",
@@ -720,5 +732,162 @@ describe("environmentThreadDetails", () => {
         yield* settle;
         expect(loadedIds).toEqual([sleepingEnv]);
       }),
+  );
+});
+
+describe("thread shells across many machines", () => {
+  it.effect("Home's subagent rows and thread lists read live shells for at most MAX_LIVE_MACHINES machines", () =>
+    Effect.gen(function* () {
+      const h = yield* setup();
+      const steady = yield* Effect.promise(() => import("./steadyShells"));
+      const machines = Array.from({ length: 21 }, (_, index) => EnvironmentId.make("machine-" + index));
+      h.registry.set(testRuntime.catalogAtom!, {
+        isReady: true,
+        entries: new Map(
+          machines.map((id) => [
+            id,
+            {
+              target: new PrimaryConnectionTarget({
+                environmentId: id,
+                label: id,
+                httpBaseUrl: "https://" + id + ".example.test",
+                wsBaseUrl: "wss://" + id + ".example.test",
+              }),
+              enabled: true,
+              profile: Option.none(),
+            } as unknown as ConnectionCatalogEntry,
+          ]),
+        ),
+      });
+      h.registry.set(steady.focusedMachineIdAtom, machines[7]!);
+      h.registry.set(steady.pinnedMachineIdsAtom, []);
+      h.registry.set(steady.recentMachineIdsAtom, []);
+      const unmountRows = h.registry.mount(h.threads.launchSubagentRowsAtom);
+      const unmountShells = h.registry.mount(h.threads.environmentThreadShells.quietThreadShellsAtom);
+      yield* Effect.addFinalizer(() => Effect.sync(() => (unmountRows(), unmountShells())));
+      const live = h.registry.get(h.threads.steadyLiveMachineIdsAtom);
+      expect(live).toHaveLength(steady.MAX_LIVE_MACHINES);
+      expect(live[0]).toBe(machines[7]);
+      // Before: every one of the 21 machines had its live shell read (and its stream subscribed).
+      expect([...testRuntime.liveShellReads].sort()).toEqual([...live].sort());
+    }),
+  );
+});
+
+describe("kept thread detail snapshots", () => {
+  it("evicts every snapshot whose thread no screen shows, and lets that machine read its page again", () => {
+    const registry = AtomRegistry.make();
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        const h = yield* setup();
+        const entry = (id: string, thread: string) => ({
+          environmentId: EnvironmentId.make(id),
+          threadId: ThreadId.make(thread),
+          snapshot,
+          updatedAt: 1,
+        });
+        h.registry.set(
+          h.threads.cachedThreadTailEntriesAtom,
+          new Map([
+            ["a:open", entry("a", "open")],
+            ["a:closed", entry("a", "closed")],
+            ["b:closed", entry("b", "closed")],
+          ]) as never,
+        );
+        const evicted = h.threads.evictInactiveCachedThreadTails(h.registry, (kept) => kept.threadId === ThreadId.make("open"));
+        expect(evicted).toBe(2);
+        expect([...h.registry.get(h.threads.cachedThreadTailEntriesAtom).keys()]).toEqual(["a:open"]);
+        expect(h.threads.MAX_CACHED_THREAD_TAIL_ENTRIES).toBe(16);
+        registry.dispose();
+      }).pipe(Effect.scoped),
+    );
+  });
+});
+
+describe("decision inbox shells", () => {
+  it.effect("reads the live shell only for a connected machine without a decision feed", () =>
+    Effect.gen(function* () {
+      const h = yield* setup();
+      const reads: Array<string> = [];
+      const connected = new Set(["old-host", "new-host"]);
+      const withFeed = new Set(["new-host"]);
+      const snapshot = (kind: string) =>
+        Atom.family((id: EnvironmentId) =>
+          Atom.make(() => {
+            reads.push(kind + ":" + id);
+            return null;
+          }),
+        );
+      const atoms = h.threads.createDecisionShellSnapshotAtoms({
+        connectedAtom: (id) => Atom.make(connected.has(id)),
+        hasDecisionFeedAtom: (id) => Atom.make(withFeed.has(id)),
+        liveSnapshotAtom: snapshot("live"),
+        steadySnapshotAtom: snapshot("steady"),
+      });
+      for (const id of ["old-host", "new-host", "offline-host"]) h.registry.get(atoms(EnvironmentId.make(id)));
+      // An older host counts its asks from shell flags: its live shell, not a cached row outside the window.
+      expect(reads).toEqual(["live:old-host", "steady:new-host", "steady:offline-host"]);
+    }),
+  );
+});
+
+describe("kept thread detail snapshots across machines", () => {
+  it.effect("a machine whose kept snapshots were all pushed out reads its page again", () =>
+    Effect.gen(function* () {
+      resetHotShellStoreForTests();
+      const machineA = EnvironmentId.make("machine-a");
+      const machineB = EnvironmentId.make("machine-b");
+      const encodedThreads = new Map<string, Array<string>>();
+      for (const machine of [machineA, machineB]) {
+        const encoded: Array<string> = [];
+        for (let index = 0; index < 16; index += 1) {
+          const id = ThreadId.make("thread-" + index);
+          encoded.push(
+            yield* encodeStoredThreadSnapshot({
+              environmentId: machine,
+              threadId: id,
+              snapshot: { ...snapshot, projection: { ...snapshot.projection, thread: { ...snapshot.projection.thread, id } } },
+            }),
+          );
+        }
+        encodedThreads.set(machine, encoded);
+      }
+      const database = MobileDatabase.MobileDatabase.of({
+        loadNoteOutbox: Effect.succeed([]),
+        saveNoteOutbox: () => Effect.void,
+        removeNoteOutbox: () => Effect.void,
+        loadCache: () => Effect.succeed(Option.none()),
+        loadTailCachePage: (input) =>
+          Effect.sync(() =>
+            Array.from({ length: input.limit ?? 50 }, (_, index) => ({
+              environmentId: input.environmentId ?? environmentId,
+              cacheKey: "thread-" + index,
+              payload: encodedThreads.get(input.environmentId ?? machineA)![index]!,
+              updatedAt: 1_700_000_000_000 - index,
+            })),
+          ),
+        listCache: () => Effect.succeed([]),
+        saveCache: () => Effect.void,
+        removeCache: () => Effect.void,
+        sweepBotSummaryCache: () => Effect.void,
+        deleteBotSummaryCache: () => Effect.void,
+        clearCacheKind: () => Effect.void,
+        clearEnvironmentCache: () => Effect.void,
+        clearAllCaches: Effect.void,
+        inspectCaches: Effect.succeed([]),
+        loadPreferencesJson: Effect.succeed(Option.none()),
+        savePreferencesJson: () => Effect.void,
+      });
+      const h = yield* setup({ database });
+      h.threads.resetCachedThreadTailHydrationForTests(h.registry);
+      yield* Effect.promise(() => h.threads.hydrateEnvironmentThreadTailCache(machineA, { registry: h.registry }));
+      expect(h.registry.get(h.threads.cachedThreadTailEntriesAtom).size).toBe(h.threads.MAX_CACHED_THREAD_TAIL_ENTRIES);
+      expect(h.threads.getCachedThreadBootstrapState(machineA, threadId, { registry: h.registry }).tailHydrated).toBe(true);
+      yield* Effect.promise(() => h.threads.hydrateEnvironmentThreadTailCache(machineB, { registry: h.registry }));
+      const kept = [...h.registry.get(h.threads.cachedThreadTailEntriesAtom).values()];
+      expect(kept.every((entry) => entry.environmentId === machineB)).toBe(true);
+      // Before: machine A stayed marked read with none of its snapshots kept, so it never read its page again.
+      expect(h.threads.getCachedThreadBootstrapState(machineA, threadId, { registry: h.registry }).tailHydrated).toBe(false);
+    }),
   );
 });

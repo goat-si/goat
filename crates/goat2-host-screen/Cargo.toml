@@ -29,6 +29,8 @@ goat2-host-api.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-secrets.workspace = true
 goat2-phone.workspace = true
+# sqlite_space: bounded freelist reclaim, auto_vacuum conversion and WAL truncation for code_cell_journals.
+goat2-thread-store.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true

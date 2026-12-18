@@ -11,6 +11,7 @@ class FakeWindow {
   buttons: { x: number; y: number } | null = null;
   readonly overlays: unknown[] = [];
   readonly sent: string[] = [];
+  readonly sentPayloads: Array<[string, unknown]> = [];
   readonly listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   url = "goat2-dev://app/popout/thread/t-1";
   zoomLevel = 0;
@@ -18,8 +19,9 @@ class FakeWindow {
     on: (event: string, listener: (...args: unknown[]) => void) => {
       this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
     },
-    send: (channel: string) => {
+    send: (channel: string, ...payload: unknown[]) => {
       this.sent.push(channel);
+      this.sentPayloads.push([channel, payload[0]]);
     },
     getURL: () => this.url,
     getZoomLevel: () => this.zoomLevel,
@@ -162,6 +164,28 @@ describe("app window lifecycle (#5630)", () => {
     const linux = new FakeWindow();
     attach(linux, { platform: "linux" });
     assert.equal(linux.windowListeners.size, 0);
+  });
+
+  it("tells the page when macOS full screen hides or shows the traffic lights, and again after a reload", () => {
+    const win = new FakeWindow();
+    attach(win, { syncButtonsOnLoad: false });
+    const fullscreenSends = () =>
+      win.sentPayloads.filter(([channel]) => channel === IPC_CHANNELS.WINDOW_FULLSCREEN).map(([, value]) => value);
+    win.fullScreen = true;
+    win.emitWindow("enter-full-screen");
+    assert.deepEqual(fullscreenSends(), [true]);
+    win.emit("did-finish-load");
+    assert.deepEqual(fullscreenSends(), [true, true], "a reload in full screen learns it on load");
+    win.fullScreen = false;
+    win.emitWindow("leave-full-screen");
+    assert.deepEqual(fullscreenSends(), [true, true, false]);
+    assert.deepEqual(win.buttons, { x: 16, y: 13 }, "leaving full screen puts the buttons back (AppKit may reset them)");
+    win.url = "https://untrusted.example/";
+    win.emit("did-finish-load");
+    assert.deepEqual(fullscreenSends(), [true, true, false], "only the app's own page is told");
+    win.destroyed = true;
+    win.emitWindow("enter-full-screen");
+    assert.deepEqual(fullscreenSends(), [true, true, false]);
   });
 
   it("syncs Windows/Linux titleBarOverlay symbolColor on did-change-theme-color and deduplicates unchanged polarity", () => {

@@ -25,6 +25,7 @@ vi.mock("react-native-reanimated", () => ({
 }));
 
 import { useCompactComposerEditor } from "./useCompactComposerEditor";
+import { compactEditorInsets } from "./compactEditorInsets";
 
 const BODY = { fontSize: 16, lineHeight: 22 };
 
@@ -101,3 +102,30 @@ it.each([1, 1.3, 1.5, 2])(
     expect(hook.current.isExpanded).toBe(true);
   },
 );
+
+it("keeps the Android composer expanded once a line wraps out of the compact slot", async () => {
+  const hook = await mountHook({ value: "x", forceExpanded: false });
+  const slot = { slotX: 52, slotWidth: 200, rowWidth: 400 };
+  await act(async () => {
+    hook.current.onRowLayout({ nativeEvent: { layout: { width: slot.rowWidth } } });
+    hook.current.onEditorLayout({ nativeEvent: { layout: { x: slot.slotX, width: slot.slotWidth } } });
+  });
+  const { left, right } = compactEditorInsets({ ...slot, isRTL: false });
+  // The EditText keeps 2 dp beside the text on each side, so a line 1 dp past this width wraps.
+  const lineWidth = slot.rowWidth - left - right - 2 * 2 + 1;
+  await act(async () => {
+    hook.current.editorProps.onContentSizeChange({ width: 0, height: BODY.lineHeight * 2 });
+  });
+  expect(hook.current.isWide).toBe(true);
+  for (let pass = 0; pass < 3; pass += 1) {
+    // Widened, the line fits on one row and reports its width; narrowed again, it would wrap.
+    await act(async () => {
+      hook.current.editorProps.onContentSizeChange(
+        hook.current.isWide
+          ? { width: lineWidth, height: BODY.lineHeight }
+          : { width: 0, height: BODY.lineHeight * 2 },
+      );
+    });
+    expect(hook.current.isWide).toBe(true);
+  }
+});

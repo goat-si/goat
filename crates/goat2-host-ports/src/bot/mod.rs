@@ -4,6 +4,7 @@ pub mod alerts;
 pub mod asks;
 pub mod async_promise;
 pub mod attention;
+pub mod brain_fence;
 pub mod brief_select;
 pub mod decisions;
 pub mod dispatch_safety;

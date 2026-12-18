@@ -1,5 +1,5 @@
 //! Relay HTTP for sleep ingress v2: the phone's signed pull, ACK and post calls to the relay-hosted sealed queue (Go
-//! `pen/mobile/sleep_ingress.go` `PullFromRelay`, `PostSealedSleepEnvelope` and `sleep_ingress_ack.go` `AckRelay`), over the crate's
+//! the deleted Go phone client's `PullFromRelay`, `PostSealedSleepEnvelope` and `AckRelay`), over the crate's
 //! HTTPS client. Every request is signed with the phone identity's Ed25519 key over the canonical messages of
 //! [super::relay]; redirects are refused, bodies are capped and a [Cancel] (the handle's stop) aborts a call in flight.
 

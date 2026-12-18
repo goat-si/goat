@@ -1,5 +1,5 @@
-//! Account sign-in for the phone (Go `pen/mobile/account_auth.go`, `pen/internal/login/client.go`,
-//! `apps/mobile/modules/goat-pen/go/account_auth.go`): the device login (start, poll, slow down), the Apple exchange
+//! Account sign-in for the phone (Go oracle `pen/internal/phoneoracle/login.go`,
+//! `pen/internal/login/client.go`): the device login (start, poll, slow down), the Apple exchange
 //! and the account phone admission entry point.
 //!
 //! Every login request carries an Ed25519 proof from the phone's identity and no bearer. The answer's assertion must

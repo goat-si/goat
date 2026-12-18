@@ -3498,3 +3498,17 @@ fn storage_compaction_finishes_partial_idle_merges_and_preserves_long_text() {
     assert_eq!(w.find("ailneed"), before);
     assert_eq!(w.find("뒤쪽"), before);
 }
+
+/// Both connections cap the WAL a checkpoint leaves behind (a backfill burst or an FTS optimize can
+/// grow it far past the autocheckpoint size).
+#[test]
+fn the_search_index_bounds_its_wal_with_journal_size_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let idx = SearchIndex::open(dir.path()).unwrap();
+    for conn in [super::lock(&idx.write), super::lock(&idx.read)] {
+        let limit: i64 = conn
+            .pragma_query_value(None, "journal_size_limit", |r| r.get(0))
+            .unwrap();
+        assert_eq!(limit, 64 * 1024 * 1024);
+    }
+}

@@ -1,3 +1,11 @@
+import { migrateLegacyFileCaches, removeMigratedLegacyFileCaches } from "./mobile-database-legacy-caches";
+import {
+  CONNECTION_PRAGMAS,
+  trimClientDatabase,
+  withWriterTransaction,
+  type TrimStorageOptions,
+  type TrimStorageResult,
+} from "./mobile-database-maintenance";
 import { openMigratedMobileDatabase } from "./mobile-database-migration";
 import type { EnvironmentId } from "@goat2/contracts";
 import * as Context from "effect/Context";
@@ -6,17 +14,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { SQLiteDatabase } from "expo-sqlite";
-import { loadFileSystem } from "../native/lazyNativeModules";
 
 const DATABASE_SCHEMA_VERSION = 2;
-const LEGACY_CACHE_DIRECTORIES = [
-  "connection-shell-snapshots",
-  "shell-snapshots",
-  "connection-thread-snapshots",
-  "connection-server-configs",
-  "connection-vcs-refs",
-] as const;
-
 export const ClientCacheKind = Schema.Literals([
   "shell",
   "thread",
@@ -27,10 +26,24 @@ export const ClientCacheKind = Schema.Literals([
 ]);
 export type ClientCacheKind = typeof ClientCacheKind.Type;
 
-export const SQLITE_TAIL_PAGE_LIMIT = 50;
-export const SQLITE_LRU_MAX_BYTES = 200 * 1024 * 1024;
-export const SQLITE_LRU_MAX_THREADS = 500;
+export { decodeLegacyCacheRecord } from "./mobile-database-legacy-caches";
+export {
+  AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES,
+  CLIENT_DATABASE_JOURNAL_SIZE_LIMIT_BYTES,
+  INCREMENTAL_VACUUM_MAX_PAGES,
+  type TrimStorageOptions,
+  type TrimStorageResult,
+} from "./mobile-database-maintenance";
 
+export const SQLITE_TAIL_PAGE_LIMIT = 50;
+/**
+ * Cached payload bytes kept in goat-client.db. A 20-machine phone held 85 MB plus a 43 MB WAL
+ * under the old 200 MiB budget; 48 MiB keeps every recent thread a person can reach offline.
+ */
+export const SQLITE_LRU_MAX_BYTES = 48 * 1024 * 1024;
+export const SQLITE_LRU_MAX_THREADS = 100;
+/** Per-row shell caches of an environment that has written nothing for this long are dropped. */
+export const SHELL_CACHE_ROWS_STALE_AFTER_MS = 30 * 24 * 60 * 60_000;
 export interface ShellCacheRow {
   readonly rowKey: string;
   readonly payload: string;
@@ -77,6 +90,8 @@ export interface PruneLruCacheResult {
   readonly evictedOtherRows: number;
   readonly remainingThreads: number;
   readonly remainingBytes: number;
+  /** Environments whose stale per-row shell cache was dropped. */
+  readonly evictedShellEnvironments?: number;
 }
 
 export interface ClientCacheSummaryRow {
@@ -111,6 +126,7 @@ const MobileDatabaseOperation = Schema.Literals([
   "save-cache",
   "remove-cache",
   "prune-lru-cache",
+  "trim-storage",
   "sweep-bot-summary-cache",
   "delete-bot-summary-cache",
   "clear-cache-kind",
@@ -139,120 +155,6 @@ export class MobileDatabaseError extends Schema.TaggedError<MobileDatabaseError>
 
 function databaseError(operation: typeof MobileDatabaseOperation.Type) {
   return (cause: unknown) => new MobileDatabaseError({ operation, cause });
-}
-
-interface LegacyCacheRecord {
-  readonly environmentId: string;
-  readonly kind: ClientCacheKind;
-  readonly cacheKey: string;
-  readonly schemaVersion: number;
-  readonly payload: string;
-}
-
-function objectRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
-}
-
-export function decodeLegacyCacheRecord(
-  directoryName: (typeof LEGACY_CACHE_DIRECTORIES)[number],
-  payload: string,
-): LegacyCacheRecord | null {
-  let parsed: Record<string, unknown> | null;
-  try {
-    parsed = objectRecord(JSON.parse(payload));
-  } catch {
-    return null;
-  }
-  if (
-    parsed === null ||
-    typeof parsed.environmentId !== "string" ||
-    typeof parsed.schemaVersion !== "number"
-  ) {
-    return null;
-  }
-
-  switch (directoryName) {
-    case "connection-shell-snapshots":
-    case "shell-snapshots":
-      return {
-        environmentId: parsed.environmentId,
-        kind: "shell",
-        cacheKey: "snapshot",
-        schemaVersion: parsed.schemaVersion,
-        payload,
-      };
-    case "connection-thread-snapshots":
-      return typeof parsed.threadId === "string"
-        ? {
-            environmentId: parsed.environmentId,
-            kind: "thread",
-            cacheKey: parsed.threadId,
-            schemaVersion: parsed.schemaVersion,
-            payload,
-          }
-        : null;
-    case "connection-server-configs":
-      return {
-        environmentId: parsed.environmentId,
-        kind: "server-config",
-        cacheKey: "config",
-        schemaVersion: parsed.schemaVersion,
-        payload,
-      };
-    case "connection-vcs-refs":
-      return typeof parsed.cwd === "string"
-        ? {
-            environmentId: parsed.environmentId,
-            kind: "vcs-refs",
-            cacheKey: parsed.cwd,
-            schemaVersion: parsed.schemaVersion,
-            payload,
-          }
-        : null;
-  }
-}
-
-async function migrateLegacyFileCaches(database: SQLiteDatabase): Promise<boolean> {
-  try {
-    const { Directory, File, Paths } = await loadFileSystem();
-    let complete = true;
-    const listFiles = (
-      directory: InstanceType<typeof Directory>,
-    ): Array<InstanceType<typeof File>> =>
-      directory.list().flatMap((entry) => (entry instanceof File ? [entry] : listFiles(entry)));
-
-    for (const directoryName of LEGACY_CACHE_DIRECTORIES) {
-      try {
-        const directory = new Directory(Paths.document, directoryName);
-        if (!directory.exists) continue;
-        for (const file of listFiles(directory)) {
-          const payload = await file.text();
-          const record = decodeLegacyCacheRecord(directoryName, payload);
-          if (record === null) continue;
-          await database.runAsync(
-            `INSERT INTO client_cache
-              (environment_id, kind, cache_key, schema_version, payload, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT (environment_id, kind, cache_key) DO NOTHING`,
-            record.environmentId,
-            record.kind,
-            record.cacheKey,
-            record.schemaVersion,
-            record.payload,
-            Date.now(),
-          );
-        }
-        // Keep the original cache files available to builds using the retained database.
-      } catch (cause) {
-        complete = false;
-        console.warn(`[mobile-database] could not migrate legacy cache ${directoryName}`, cause);
-      }
-    }
-    return complete;
-  } catch (cause) {
-    console.warn("[mobile-database] could not load legacy cache migration", cause);
-    return false;
-  }
 }
 
 // Local metadata is outside the ID space of paired environments.
@@ -309,6 +211,14 @@ export class MobileDatabase extends Context.Service<
     readonly pruneLruCache?: (
       options?: PruneLruCacheOptions,
     ) => Effect.Effect<PruneLruCacheResult, MobileDatabaseError>;
+    /**
+     * Gives freed pages back to the phone (bounded incremental vacuum), folds the WAL back into the
+     * file and truncates it, and releases SQLite's page cache. Run after pruning and on the way to
+     * the background: iOS ends a suspended app without the scope finalizer's checkpoint.
+     */
+    readonly trimStorage?: (
+      options?: TrimStorageOptions,
+    ) => Effect.Effect<TrimStorageResult, MobileDatabaseError>;
     readonly sweepBotSummaryCache: (
       expiredBefore?: number,
     ) => Effect.Effect<void, MobileDatabaseError>;
@@ -359,8 +269,10 @@ const makeAvailable = Effect.gen(function* () {
 
   yield* Effect.tryPromise({
     try: async () => {
+      // auto_vacuum first: a new file takes it only before its first table. An older file keeps
+      // its mode until one VACUUM (trimStorage converts it once it is mostly free pages).
       await database.execAsync(
-        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;",
+        `PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; ${CONNECTION_PRAGMAS}`,
       );
       // Some v2 files predate the cache indexes. Check all four tables and three indexes
       // in the version read before skipping the exclusive schema transaction.
@@ -378,7 +290,7 @@ const makeAvailable = Effect.gen(function* () {
             ))
           GROUP BY user_version`);
       if (schema?.user_version !== DATABASE_SCHEMA_VERSION || schema.required_objects !== 7) {
-        await database.withExclusiveTransactionAsync(async (transaction) => {
+        await withWriterTransaction(database, async (transaction) => {
           await transaction.execAsync(`
               CREATE TABLE IF NOT EXISTS client_cache (
                 environment_id TEXT NOT NULL,
@@ -423,7 +335,9 @@ const makeAvailable = Effect.gen(function* () {
             `);
         });
       }
-      if ((schema?.user_version ?? 0) < DATABASE_SCHEMA_VERSION) {
+      if ((schema?.user_version ?? 0) >= DATABASE_SCHEMA_VERSION) {
+        await removeMigratedLegacyFileCaches();
+      } else {
         const migrated =
           (schema?.user_version ?? 0) >= 1 || (await migrateLegacyFileCaches(database));
         if (migrated) {
@@ -552,7 +466,12 @@ const makeAvailable = Effect.gen(function* () {
                  ON CONFLICT (environment_id, kind, cache_key) DO UPDATE SET
                    schema_version = excluded.schema_version,
                    payload = excluded.payload,
-                   updated_at = excluded.updated_at`,
+                   updated_at = excluded.updated_at
+                 -- An identical record (a server config re-sent on every reconnect) writes no
+                 -- page. Pull request rows still renew: their age decides when they expire.
+                 WHERE client_cache.kind = 'pull-request'
+                   OR client_cache.schema_version IS NOT excluded.schema_version
+                   OR client_cache.payload IS NOT excluded.payload`,
                 environmentId,
                 kind,
                 cacheKey,
@@ -567,7 +486,7 @@ const makeAvailable = Effect.gen(function* () {
                      SELECT cache_key FROM (
                        SELECT cache_key, updated_at,
                          ROW_NUMBER() OVER (ORDER BY updated_at DESC, cache_key) AS position,
-                         SUM(LENGTH(CAST(payload AS BLOB))) OVER (
+                         SUM(octet_length(payload)) OVER (
                            ORDER BY updated_at DESC, cache_key
                          ) AS total_bytes
                        FROM client_cache WHERE environment_id = ? AND kind = 'pull-request'
@@ -611,7 +530,7 @@ const makeAvailable = Effect.gen(function* () {
       Effect.tryPromise({
         try: async (): Promise<ShellCacheRowsWriteResult> => {
           let result: ShellCacheRowsWriteResult = "written";
-          await database.withExclusiveTransactionAsync(async (transaction) => {
+          await withWriterTransaction(database, async (transaction) => {
             if (write.requireRow !== undefined) {
               const present = await transaction.getFirstAsync<{ readonly present: number }>(
                 "SELECT 1 AS present FROM shell_cache_rows WHERE environment_id = ? AND row_key = ?",
@@ -680,7 +599,7 @@ const makeAvailable = Effect.gen(function* () {
             readonly payloadBytes: number;
           }>(
             `SELECT environment_id AS environmentId, kind, cache_key AS cacheKey,
-                    updated_at AS updatedAt, LENGTH(CAST(payload AS BLOB)) AS payloadBytes
+                    updated_at AS updatedAt, octet_length(payload) AS payloadBytes
              FROM client_cache
              ORDER BY updated_at DESC, environment_id ASC, kind ASC, cache_key ASC`,
           );
@@ -747,35 +666,84 @@ const makeAvailable = Effect.gen(function* () {
             }
           }
 
-          if (toDelete.length > 0) {
-            await database.withExclusiveTransactionAsync(async (transaction) => {
+          // Phase 3: per-row shell caches of environments that stopped writing (a machine that was
+          // removed, or one this phone no longer reaches). A live shell rewrites its head row on
+          // every save, so the newest row of an environment is its last write.
+          const staleShellEnvironments = await database.getAllAsync<{
+            readonly environmentId: string;
+          }>(
+            `SELECT environment_id AS environmentId FROM shell_cache_rows
+             GROUP BY environment_id HAVING MAX(updated_at) < ?`,
+            Date.now() - SHELL_CACHE_ROWS_STALE_AFTER_MS,
+          );
+          const evictedShellEnvironments = staleShellEnvironments
+            .map((row) => row.environmentId)
+            .filter((environmentId) => !outboxEnvironmentIds.has(environmentId));
+
+          // What the transaction actually removed (its guards may keep rows the read chose).
+          const deleted: Array<(typeof allRows)[number]> = [];
+          let droppedShellEnvironments = 0;
+          if (toDelete.length > 0 || evictedShellEnvironments.length > 0) {
+            await withWriterTransaction(database, async (transaction) => {
+              deleted.length = 0;
+              droppedShellEnvironments = 0;
               for (const row of toDelete) {
-                await transaction.runAsync(
+                // A row rewritten since the read above is newer than the LRU decision: keep it.
+                const removed = await transaction.runAsync(
                   `DELETE FROM client_cache
-                   WHERE environment_id = ? AND kind = ? AND cache_key = ?`,
+                   WHERE environment_id = ? AND kind = ? AND cache_key = ? AND updated_at <= ?`,
                   row.environmentId,
                   row.kind,
                   row.cacheKey,
+                  row.updatedAt,
                 );
+                if (removed.changes > 0) deleted.push(row);
+              }
+              for (const environmentId of evictedShellEnvironments) {
+                // All rows or none: a shell missing some rows is a corrupt cache. Checked again
+                // inside the transaction in case the environment wrote, or queued a note, since
+                // the read above.
+                const dropped = await transaction.runAsync(
+                  `DELETE FROM shell_cache_rows WHERE environment_id = ?
+                     AND (SELECT MAX(updated_at) FROM shell_cache_rows WHERE environment_id = ?) < ?
+                     AND NOT EXISTS (SELECT 1 FROM note_outbox WHERE environment_id = ?)`,
+                  environmentId,
+                  environmentId,
+                  Date.now() - SHELL_CACHE_ROWS_STALE_AFTER_MS,
+                  environmentId,
+                );
+                if (dropped.changes > 0) droppedShellEnvironments += 1;
               }
             });
           }
 
           let evictedThreads = 0;
           let evictedOtherRows = 0;
-          for (const row of toDelete) {
+          let deletedBytes = 0;
+          for (const row of deleted) {
             if (row.kind === "thread") evictedThreads += 1;
             else evictedOtherRows += 1;
+            deletedBytes += row.payloadBytes;
           }
 
           return {
             evictedThreads,
             evictedOtherRows,
             remainingThreads: threadRows.length - evictedThreads,
-            remainingBytes: Math.max(0, totalBytes),
+            remainingBytes: Math.max(
+              0,
+              allRows.reduce((sum, row) => sum + row.payloadBytes, 0) - deletedBytes,
+            ),
+            evictedShellEnvironments: droppedShellEnvironments,
           };
         },
         catch: databaseError("prune-lru-cache"),
+      }),
+    ),
+    trimStorage: Effect.fn("MobileDatabase.trimStorage")((options) =>
+      Effect.tryPromise({
+        try: () => trimClientDatabase(database, options),
+        catch: databaseError("trim-storage"),
       }),
     ),
     sweepBotSummaryCache: Effect.fn("MobileDatabase.sweepBotSummaryCache")((expiredBefore) =>
@@ -887,12 +855,12 @@ const makeAvailable = Effect.gen(function* () {
           `SELECT environment_id AS environmentId, kind, SUM(records) AS recordCount,
                   COALESCE(SUM(bytes), 0) AS payloadBytes
            FROM (
-             SELECT environment_id, kind, 1 AS records, LENGTH(CAST(payload AS BLOB)) AS bytes
+             SELECT environment_id, kind, 1 AS records, octet_length(payload) AS bytes
              FROM client_cache
              WHERE environment_id <> ? AND cache_key <> ?
              UNION ALL
              SELECT environment_id, 'shell' AS kind, 1 AS records,
-                    SUM(LENGTH(CAST(payload AS BLOB))) AS bytes
+                    SUM(octet_length(payload)) AS bytes
              FROM shell_cache_rows
              GROUP BY environment_id
            )
@@ -953,6 +921,7 @@ function makeUnavailable(error: MobileDatabaseError): MobileDatabase["Service"] 
     saveCache: () => fail,
     removeCache: () => fail,
     pruneLruCache: () => fail,
+    trimStorage: () => fail,
     sweepBotSummaryCache: () => fail,
     deleteBotSummaryCache: () => fail,
     clearCacheKind: () => fail,

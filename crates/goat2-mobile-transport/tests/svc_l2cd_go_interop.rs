@@ -1,7 +1,7 @@
 //! Go/Rust cross compatibility of sleep ingress v2 and the offline outbox v3, both directions.
 //!
-//! - Go -> Rust: `tests/fixtures/svc_l2cd/go_vectors.json` was written by Go
-//!   (`pen/mobile/svc_l2cd_fixture_test.go`); these tests open, verify and re-encode it.
+//! - Go -> Rust: `tests/fixtures/svc_l2cd/go_vectors.json` was written by the Go phone client's fixture test
+//!   (deleted with it in mobile Pen L3-B; the file stays as committed); these tests open, verify and re-encode it.
 //! - Rust -> Go: `rust_vectors.json` is what [rust_vectors] builds from the core with a seeded
 //!   entropy source. The test rebuilds it and requires the committed file to match byte for byte
 //!   (`GOAT_SVC_L2CD_WRITE=1` rewrites it); the Go fixture test verifies the same file.

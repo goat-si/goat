@@ -2,6 +2,7 @@ import { deadlineStore, minuteTick } from "@goat2/client/clock";
 import { useState, useSyncExternalStore } from "react";
 
 import { useAppActive } from "./appState";
+import { usePaneGate } from "./paneVisibility";
 
 const NOOP_SUBSCRIBE = () => () => undefined;
 
@@ -35,12 +36,13 @@ export function minuteTickToEpochMs(minute: string): number {
 
 /**
  * Epoch ms floored to the minute, advancing each wall-clock minute while `enabled`
- * and the app is active. Pauses subscribing in background or when disabled so the
- * shared 60s timer does not wake idle or backgrounded screens.
+ * and the app is active. Pauses subscribing in background, when disabled, or while its
+ * pane is hidden, so the shared 60s timer does not wake idle, hidden or backgrounded screens.
  */
 export function useNowMinuteMs(enabled = true): number {
   const appActive = useAppActive();
-  const subscribe = enabled && appActive ? minuteTick.subscribe : NOOP_SUBSCRIBE;
+  const pane = usePaneGate();
+  const subscribe = enabled && appActive ? pane.gate(minuteTick.subscribe) : NOOP_SUBSCRIBE;
   return minuteTickToEpochMs(
     useSyncExternalStore(subscribe, minuteTick.getSnapshot, minuteTick.getSnapshot),
   );

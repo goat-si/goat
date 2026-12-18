@@ -310,8 +310,8 @@ const config: ExpoConfig = {
       },
       NSLocalNetworkUsageDescription:
         "Allow GOAT 2 to connect to GOAT 2 servers on your local network or tailnet.",
-      // The Pen module browses for GOAT 2 machines on the same network (goat-pen PenLANDiscovery) so it can reach
-      // them directly; iOS lets an app browse only the Bonjour types listed here.
+      // Pen browses for GOAT 2 machines on the same network (goat-native-controls PenLANDiscovery) so it can reach them
+      // directly; iOS lets an app browse only the Bonjour types listed here.
       NSBonjourServices: ["_pen._tcp"],
       NSPhotoLibraryAddUsageDescription: "Allow GOAT 2 to save images to your photo library.",
       NSFaceIDUsageDescription:
@@ -448,14 +448,10 @@ const config: ExpoConfig = {
           enableMinifyInReleaseBuilds: true,
           enableShrinkResourcesInReleaseBuilds: true,
           // SDK 58 lacks Kotlin 2.3's runtime-inert annotation. R8 needs explicit InputMerger constructors for widgets.
-          // The Pen AAR is a raw file dependency, so its gomobile classes (called back from Go over JNI) are kept here;
-          // the terminal's and highlighter's JNI symbols name GhosttyBridge, HighlightsNative and their native methods.
+          // The terminal's and highlighter's JNI symbols name GhosttyBridge, HighlightsNative and their native methods.
           extraProguardRules: [
             "-dontwarn kotlin.MustUseReturnValues",
             "-keep class * extends androidx.work.InputMerger { <init>(); }",
-            "-keep class go.** { *; }",
-            "-keep class mobile.** { *; }",
-            "-keep class penbridge.** { *; }",
             "-keep class expo.modules.goatterminal.GhosttyBridge { native <methods>; }",
             "-keep class expo.modules.goathighlights.HighlightsNative { native <methods>; }",
           ].join("\n"),

@@ -802,8 +802,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
       return;
     }
     if (restoreMaskExpired) return;
-    const timer = setTimeout(() => setRestoreMaskExpired(true), 250);
-    return () => clearTimeout(timer);
+    // Wait for both elapsed time and enough animation frames for LegendList's 2-frame
+    // runWhenReady + 2-frame settleListScroll to land, so a single slow frame under load
+    // cannot reveal scrollTop=0 early; keep a hard wall-clock ceiling for paused rAF tabs.
+    const startedAt = performance.now();
+    let frameCount = 0;
+    let rafId: number | null = null;
+    const expire = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      setRestoreMaskExpired(true);
+    };
+    const hardTimer = setTimeout(expire, 1500);
+    const tick = () => {
+      frameCount += 1;
+      if (frameCount >= 6 && performance.now() - startedAt >= 250) {
+        clearTimeout(hardTimer);
+        rafId = null;
+        setRestoreMaskExpired(true);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      clearTimeout(hardTimer);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [listIdentityKey, needsRestoreMask, restoreMaskExpired]);
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore

@@ -83,6 +83,16 @@ if (!initMode) {
     console.error("check:ratchets: a seam gained unwired items (node scripts/audit-unwired-seams.ts --verbose lists them)");
     process.exit(1);
   }
+  const perfGuards = NodeChildProcess.spawnSync(process.execPath, ["scripts/check-perf-guards.ts"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+  });
+  if (perfGuards.status !== 0) {
+    console.error(
+      "check:ratchets: performance regression guard failed (node scripts/check-perf-guards.ts --verbose lists details)",
+    );
+    process.exit(1);
+  }
 }
 
 if (initMode) {

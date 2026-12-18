@@ -118,7 +118,7 @@ export function mergePairingDirect(found: PenDialCandidates, own: readonly strin
 /**
  * The relays the node told this phone on earlier sessions first, then the saved ones, each relay once by its origin (a
  * trailing slash or the wss/https spelling ignored, the first spelling kept): CONTRACT "Relay refresh (v1.11)", as
- * GoatPen built every pairing dial (pen/mobile NodeFromSharedHints). The hint store keeps only relays on this build's
+ * GoatPen built every pairing dial (the Go phone client's NodeFromSharedHints). The hint store keeps only relays on this build's
  * allowlist, and the Rust dialer enforces it again.
  */
 export function mergePairingRelays(cached: readonly string[], saved: readonly string[]): string[] {

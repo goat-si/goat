@@ -39,5 +39,6 @@ pub mod sessions;
 pub mod wiring;
 
 pub use runtime::{
-    Core, Daemon, DaemonError, Event, Install, Lane, Options, StopReason, preflight,
+    Core, Daemon, DaemonError, Event, Install, Lane, Options, StopReason, channel_preflight,
+    preflight,
 };

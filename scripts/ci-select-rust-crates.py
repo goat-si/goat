@@ -105,7 +105,6 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pen/internal/cli/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_CLI)),
     ("pen/internal/phoneoracle/", PEN_PHONE),
     ("pen/internal/interoptest/", PEN_PHONE),
-    ("pen/mobile/", PEN_PHONE),
     ("pen/internal/ident/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),
     ("pen/internal/login/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),
     ("pen/internal/strictjson/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),

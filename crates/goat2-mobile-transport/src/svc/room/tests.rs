@@ -20,7 +20,7 @@ fn phone() -> PenIdentity {
     PenIdentity::from_phone_noise_key([0x7a; 32]).expect("phone identity")
 }
 
-// Go oracle (pen/mobile, vector 05 phone identity): see the L2-A devlog for the generator.
+// Go oracle (the Go phone client before mobile Pen L3-B, vector 05 phone identity): see the L2-A devlog for the generator.
 const ACCT: &str = "acct_vec-1.a:b";
 const GO_ENC_KEY: &str = "146baf903553f175a20bf4944f0cb437a397899eb09af7c01dc524e0dae587ed";
 const GO_TAG: &str = "e21ac24c40b480546109c3dee1ff7afd7be3f735685ee0087c5b981be576895f";
@@ -143,7 +143,7 @@ fn msg(kind: &str, nodes: &[NodePresence]) -> Vec<u8> {
 
 #[test]
 fn presence_follows_go_snapshot_delta_and_eviction() {
-    // Ported from pen/mobile account_room_liveness_test.go TestAccountRoomSnapshotEvictsRemovedNodesAndCapsPresence.
+    // Ported from the Go phone client's TestAccountRoomSnapshotEvictsRemovedNodesAndCapsPresence (deleted in L3-B).
     let mut book = PresenceBook::default();
     book.apply(&msg(
         "delta",

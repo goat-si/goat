@@ -85,7 +85,7 @@ fn half_made_child(host: &Host, dir: &tempfile::TempDir, caller: &Caller) -> Thr
     ));
     let by_item_id = ItemId::new(format!("mcp:{}:thread.start:{KEY}", caller.run_id));
     let strategy = goat2_contracts::WorkspaceStrategy::Worktree {
-        base_ref: goat2_contracts::GitRefName::parse("HEAD").unwrap(),
+        base_ref: Some(goat2_contracts::GitRefName::parse("HEAD").unwrap()),
         branch: None,
         start_from_origin: Some(false),
         submodules: None,

@@ -141,19 +141,7 @@ let broken = claimedHints.cachedHints(nodeId: "node", noisePubB64: "pub")
 precondition(broken.direct.isEmpty && broken.relays.isEmpty)
 print("PASS cachedHints reads identity-bound addresses and relays only from a claimed Rust provider")
 
-// PenGoUse: the process record of Go Pen use the Go-free shell answers for JS (mobile Pen L1-E).
-let use = PenGoUse()
-precondition(!use.transportUsed && use.entries.isEmpty)
-use.note("relayList", transport: false)
-use.note("directAddrOwner", transport: false)
-precondition(!use.transportUsed, "startup entries are not transport use")
-use.note("dial", transport: true)
-use.note("dial", transport: true)
-precondition(use.transportUsed)
-precondition(use.entries == ["relayList", "directAddrOwner", "dial x2"], "\(use.entries)")
-print("PASS PenGoUse records entries in order and transport use")
-
-// PenTailnet: the same addresses as pen/mobile magicnames.go isTailnetAddr.
+// PenTailnet: the same addresses as the Go phone client's isTailnetAddr (deleted in mobile Pen L3-B).
 precondition(PenTailnet.isTailnetAddress([100, 64, 0, 1]))
 precondition(PenTailnet.isTailnetAddress([100, 127, 255, 254]))
 precondition(!PenTailnet.isTailnetAddress([100, 63, 255, 255]))

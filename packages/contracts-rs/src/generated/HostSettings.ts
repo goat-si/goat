@@ -7,6 +7,7 @@ import type { HostNotificationSettings } from "./HostNotificationSettings.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryDreamModelConfig } from "./MemoryDreamModelConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
+import type { ModelFavorite } from "./ModelFavorite.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
@@ -294,6 +295,14 @@ cliProxyEndpoint?: string,
  * [MAX_PROVIDER_ORDER] distinct instance ids ([provider_order::clean]).
  */
 providerOrder?: Array<string>,
+/**
+ * Models the person starred in the model picker (goat-si/goat#6330; v1 `favorites`), in the
+ * order they were starred, each listed once, at most [MAX_MODEL_FAVORITES]. A person's setting,
+ * changed only by `update_settings.setModelFavorites` (a paired phone may send it with
+ * `settings:write`). Left out while empty (the boot settings frame's wire budget); a host that
+ * keeps stars says so with the phone capability `model_favorites`.
+ */
+modelFavorites?: Array<ModelFavorite>,
 /**
  * How far people on other machines and paired phones reach this machine's live surfaces
  * (devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner

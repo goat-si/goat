@@ -66,6 +66,7 @@ vi.mock("react-native", () => ({
     accessibilityRole?: string;
     accessibilityState?: { disabled?: boolean; selected?: boolean };
     disabled?: boolean;
+    hitSlop?: number;
     onPress?: (event: { stopPropagation: () => void }) => void;
   }) => {
     if (!props.accessibilityRole) {
@@ -88,6 +89,7 @@ vi.mock("react-native", () => ({
         className={props.className}
         type="button"
         data-testid={props.testID}
+        data-hit-slop={props.hitSlop}
         aria-label={props.accessibilityLabel}
         role={props.accessibilityRole}
         aria-disabled={props.accessibilityState?.disabled ? "true" : undefined}
@@ -174,6 +176,37 @@ it("keeps the 38pt avatar at the leading edge inside a full iOS and Android butt
       expect.arrayContaining(["size-[44px]", "android:size-[48px]", "items-start", "justify-center"]),
     );
     expect(button.firstElementChild?.classList.contains("size-[38px]")).toBe(true);
+    expect(button.textContent).toBe("G");
+    act(() => button.click());
+    expect(onPress).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+// Owner report IMG_1048 (iPad, iPadOS 26 Liquid Glass): the root header's custom bar item drew the
+// 38pt avatar flush left in a 44pt frame, so UIKit's glass capsule showed a white crescent on its
+// right and the bar clipped the circle's top and bottom flat.
+it("centers a smaller avatar in a square frame for the native iOS header", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const onPress = vi.fn();
+  try {
+    act(() => root.render(<AccountAvatarButton variant="nativeHeader" onPress={onPress} />));
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')!;
+    const classes = [...button.classList];
+    expect(classes).toEqual(
+      expect.arrayContaining(["size-[36px]", "items-center", "justify-center", "rounded-full"]),
+    );
+    expect(classes).not.toContain("items-start");
+    expect(classes.some((name) => name.startsWith("android:"))).toBe(false);
+    // 36 + 2 x 4 asks for a 44pt target. The native bar item wraps the 36pt frame, so whether the
+    // outer 4pt reach the button is a device fact: the PR's iPad simulator check taps it.
+    expect(button.dataset.hitSlop).toBe("4");
+    const circle = button.firstElementChild!;
+    expect([...circle.classList]).toEqual(
+      expect.arrayContaining(["size-[34px]", "items-center", "justify-center", "rounded-full"]),
+    );
     expect(button.textContent).toBe("G");
     act(() => button.click());
     expect(onPress).toHaveBeenCalledOnce();

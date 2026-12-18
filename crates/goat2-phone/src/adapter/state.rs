@@ -643,6 +643,17 @@ impl Goat2PhoneAdapter {
         self.act_with(target.into(), command, None).await
     }
 
+    /// [Self::act] for one step of a host-run batch (`phone.batch` in a screen cell): the step gets
+    /// batch rules, so a Home step never takes the single-action hung-app escape (#6367).
+    pub async fn act_batch_step(
+        &self,
+        target: impl Into<CommandTarget>,
+        command: PhoneCommand,
+    ) -> CommandReceipt {
+        self.act_with_options(target.into(), command, None, true)
+            .await
+    }
+
     /// [Self::act] for `FillSecret` with a host-held secret: `provider` resolves the handle only
     /// after every engine fence passed. A device served by the sidecar is refused before anything
     /// resolves (`secret_fill_unsupported`): its wire carries a handle it cannot resolve, never a
