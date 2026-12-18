@@ -7,6 +7,11 @@
 //! crate's unit tests (`account::local::claims`, `account::local::state`) check the Rust port against the same file,
 //! so Go's bytes and Rust's bytes are proven equal both ways.
 //!
+//! Go runs with `GOEXPERIMENT=jsonv2`: `encoding/json` v1 on the v2 engine, Go 1.27's default and the wording
+//! `account::client::godec` reproduces. CI's Go 1.26 (`pen/go.mod`) still defaults to the v1 engine, whose type
+//! errors for a slice element or a nested member name another path (`Go struct field LocalAccountState.pushDeviceIds`
+//! for `LocalAccountState.pushDeviceIds.1`), so the unpinned oracle answered differently on CI than on Go 1.27.
+//!
 //! `P2G_ORACLE_WRITE=1` rewrites the fixture from Go (after a Go change).
 
 use std::path::{Path, PathBuf};
@@ -218,10 +223,13 @@ func TestP2GLocalOracle(t *testing.T) {
 "#;
 
 fn pen_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    // Plain on Windows: Go matches overlay keys against its own (plain) file names, so a verbatim `\\?\C:\...` key
+    // never replaces anything, `go test` runs no test and writes no answer.
+    let pen = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../pen")
         .canonicalize()
-        .unwrap()
+        .unwrap();
+    goat2_engine_api::verbatim::plain_path(&pen).into_owned()
 }
 
 #[test]
@@ -258,6 +266,8 @@ fn go_writes_and_reads_the_fixture_bytes() {
         cmd.env("GOPATH", PathBuf::from(h).join("go"));
     }
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    // The engine the fixture and the Rust port follow, on Go 1.26 and Go 1.27 alike (see the module comment).
+    cmd.env("GOEXPERIMENT", "jsonv2");
     let status = cmd
         .current_dir(&pen)
         .arg("test")
