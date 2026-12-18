@@ -5,8 +5,8 @@
 //! ([super::frame_turn]) are unchanged.
 
 use goat2_contracts::{
-    ModelSelection, ProviderOptionDescriptor, QueuedInput, RunId, ServerProviderEntry, ThreadCard,
-    ThreadId, ThreadKind,
+    InputId, ModelSelection, ProviderOptionDescriptor, QueuedInput, RunId, ServerProviderEntry,
+    ThreadCard, ThreadId, ThreadKind,
 };
 use goat2_host_ports::bot::fast_route::{
     self, CatalogModel, CatalogOption, EFFORT_OPTION_ID, FastRoute, FastRouteLatch, FastRouteTurn,
@@ -17,10 +17,21 @@ use goat2_host_ports::core::queue_policy::is_person_message;
 use super::{HostBots, fast_tier, from_person, model_policy};
 use crate::core::Host;
 
-/// Latches a route the provider refused before anything ran (it is never picked again in this
-/// host process); a resend of the refused message runs without it.
-pub(crate) fn refused(state: &super::BotState, thread: &ThreadId, route: &FastRoute) {
-    tracing::debug!(target: "goat2_host_core::bot", %thread, "fast route refused");
+/// Latches a fast route the provider refused before anything ran (it is never picked again in
+/// this host process); `once`, the refused input, runs its next start on the thread's own model.
+pub(crate) fn refused(
+    state: &super::BotState,
+    thread: &ThreadId,
+    once: Option<&InputId>,
+    route: &FastRoute,
+) {
+    if let Some(input) = once {
+        state
+            .fast_route_primary_once
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(thread.clone(), input.clone());
+    }
     let key = FastRouteLatch::key(route);
     if state
         .fast_route_latch
@@ -110,6 +121,22 @@ pub(crate) fn fast_route(
     let [q] = batch else {
         return None;
     };
+    // The refused input runs on the thread's own model (the model plan is asked more than once
+    // per start, so the mark stays until another input leads the queue).
+    {
+        let mut once = host
+            .bot_services()
+            .fast_route_primary_once
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match once.get(&card.id) {
+            Some(input) if *input == q.input_id => return None,
+            Some(_) => {
+                once.remove(&card.id);
+            }
+            None => {}
+        }
+    }
     let bot = super::registry::bot_of_thread(host, &card.id)?;
     let config = bot.fast_routing.clone().filter(|c| c.enabled)?;
     let own = &card.engine.model_selection;

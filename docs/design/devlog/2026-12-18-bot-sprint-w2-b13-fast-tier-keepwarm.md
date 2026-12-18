@@ -58,10 +58,14 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
   `allowEffortDowngrade` switch is the person's consent to lower the default effort. A primary that is
   itself a fast model looks for no sibling. Unknown context usage never fits a candidate.
 - Refusal latch: before a send, a fast model the catalog check refuses is never picked (zero side
-  effects). A `Declined` start on a fast route latches `(instance, model)` (or `model@effort`) in
-  host-bot and takes the normal resend hold; the person's Resend runs without the latched model.
-  (Round 1 had an automatic retry; the C-Gate review found that `Declined` also covers local errors
-  and that its no-effect check ran outside the write fence, so the automatic retry was removed.)
+  effects). After a send, only a proven pre-effect model rejection counts: a driver declines with
+  `engine_api::model_refused(..)` (`is_model_refused`). Then, decided inside the existing write-fenced
+  `end_unstarted_run` closure, if nothing reached the engine the model is latched (`(instance, model)`
+  or `model@effort`) and that input runs once more on the thread's own model only (bound to the
+  refused input id, so neither another sibling nor a lowered effort); if something did, the usual
+  maybe-delivered resend hold applies. Every other declined start keeps the resend hold and latches
+  nothing. (C-Gate rounds 1-2: the first cut retried on any `Declined` with a check outside the
+  fence; the second never retried.) No driver emits `model_refused` yet.
 - "From a person" uses `queue_policy::is_person_message` (a usage-limit retry keeps the person's
   source but is not their message). "Pinned" compares the chat's whole selection (model, effort,
   variant) with the bot's default.
@@ -87,7 +91,10 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
 - Both cache operations are engine-factory operations (`cache_keepwarm_ping`, `cache_expiry_compact`,
   `supports_cache_keepwarm`; defaults unsupported), never a message in the thread. The port checks
   again at dispatch: thread idle, the bot's policy still enables that action, the instance still has
-  the 1-hour class. Any `update_bot.cachePolicy` forgets what was armed; the next completed turn arms
+  the 1-hour class, and an engine factory that serves the operation (asked through the side-effect-free
+  `Providers::factory_of_instance`, also used for the capability probe). Nothing is armed for a thread
+  whose engine cannot serve the requests, and a busy retry never runs past the window. Any
+  `update_bot.cachePolicy` forgets what was armed; the next completed turn arms
   the new policy. Generations come from one process-wide counter; a dispatched compaction is charged
   its estimate. `host_status.botCacheKeepwarm` is true only when an engine supports the operations,
   and the web cache section shows only then (Fast Replies show with `botTurnEconomy`).

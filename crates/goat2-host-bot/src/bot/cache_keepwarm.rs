@@ -911,6 +911,18 @@ async fn run_keepwarm(shared: Arc<Shared>, job: Job) {
                     .now()
                     .checked_add(delay)
                     .unwrap_or_else(|| shared.clock.now());
+                // The retry never runs past the window.
+                if job.window_end.is_some_and(|end| next_at > end) {
+                    publish_state(
+                        &shared,
+                        &job,
+                        CacheKeepWarmState::Ended,
+                        pings_sent,
+                        None,
+                        None,
+                    );
+                    return;
+                }
                 publish_state(
                     &shared,
                     &job,

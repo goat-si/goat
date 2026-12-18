@@ -126,6 +126,10 @@ async fn a_cache_policy_drives_the_installed_lifecycle_hook() {
     )
     .await
     .unwrap();
+    // No engine serves the cache requests yet: a settled turn arms nothing.
+    assert!(!crate::api::WsHost::serves_bot_cache_keepwarm(&host));
+    codex.set_cache_keepwarm(true);
+    assert!(crate::api::WsHost::serves_bot_cache_keepwarm(&host));
     say(&host, &tid, "c-1", "how are you?").await;
     eventually("second turn", || turn_models(&codex, &tid).len() == 2).await;
     assert!(
@@ -186,8 +190,7 @@ async fn a_cache_policy_drives_the_installed_lifecycle_hook() {
                 LogEvent::InputAccepted(i) if matches!(i.from, InputSource::System)
             ))
     );
-    // No engine of this host serves the cache requests: the settings stay hidden.
-    assert!(!crate::api::WsHost::serves_bot_cache_keepwarm(&host));
+    assert_eq!(codex.cache_requests(), (0, 0));
     // Turning the policy off forgets the thread.
     command(
         &host,

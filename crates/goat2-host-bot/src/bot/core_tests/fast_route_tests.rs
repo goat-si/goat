@@ -78,14 +78,25 @@ pub(super) async fn host_with_catalog(
     dir: &std::path::Path,
     tune: impl FnOnce(&Host),
 ) -> (Host, FakeEngine) {
+    host_with_models(dir, tune, &["claude-opus-5", "claude-haiku-4"]).await
+}
+
+/// [host_with_catalog] with these models (the first is the default).
+async fn host_with_models(
+    dir: &std::path::Path,
+    tune: impl FnOnce(&Host),
+    slugs: &[&str],
+) -> (Host, FakeEngine) {
     let codex = FakeEngine::new(FakeScript {
         auto_finish: false,
         ..Default::default()
     });
-    codex.set_probe(Ok(probe(&[
-        m("claude-opus-5", true),
-        m("claude-haiku-4", false),
-    ])));
+    let models: Vec<_> = slugs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| m(s, i == 0))
+        .collect();
+    codex.set_probe(Ok(probe(&models)));
     let host = open(dir, &codex);
     tune(&host);
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
@@ -101,7 +112,7 @@ pub(super) async fn host_with_catalog(
             list.iter().any(|e: &ServerProviderEntry| {
                 e.instance_id.as_str() == "codex"
                     && !crate::bot::models::test_is_checking_status(e)
-                    && e.probe.models.len() == 2
+                    && e.probe.models.len() == slugs.len()
             })
         })
     })
@@ -280,24 +291,84 @@ async fn an_opted_in_quick_message_runs_on_the_same_instance_fast_sibling() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_fast_model_is_latched_and_its_resend_runs_on_the_bot_model() {
+async fn a_proven_model_refusal_is_latched_and_retried_once_on_the_bot_model() {
     let dir = tempfile::tempdir().unwrap();
-    let (host, codex) = host_with_catalog(dir.path(), |_| {}).await;
+    let (host, codex) = host_with_models(
+        dir.path(),
+        |_| {},
+        &["claude-opus-5", "claude-haiku-4", "claude-flash-5"],
+    )
+    .await;
     let bot = member(&host);
     let tid = bot.session_thread_id.clone();
-    enable_fast(&host, &bot, "fast-on").await;
+    command(
+        &host,
+        json!({
+            "type": "update_bot", "reqId": "fe", "clientRequestId": "fe", "botId": bot.bot_id,
+            "fastRouting": {"enabled": true, "allowEffortDowngrade": true}
+        }),
+    )
+    .await
+    .unwrap();
     say(&host, &tid, "r-1", "hello").await;
     eventually("first turn", || turn_models(&codex, &tid).len() == 1).await;
     finish(&host, &codex, &tid, "Hi.").await;
     codex.push_turn_result(
         &tid,
         crate::engine::TurnStartResult::Declined {
-            reason: "model claude-haiku-4 is not available on this plan".into(),
+            reason: crate::engine::model_refused("claude-haiku-4 is not on this plan"),
         },
     );
     say(&host, &tid, "r-2", "고마워").await;
-    // A declined start is held behind the usual resend request (nothing is retried on its own);
-    // the refused fast model is latched.
+    // The declined fast start is not listed (the fake lists accepted starts); its input runs once
+    // more on the bot's own model with its own options: no other sibling, no lowered effort.
+    eventually("the retry", || turn_models(&codex, &tid).len() == 2).await;
+    assert_eq!(
+        turn_models(&codex, &tid),
+        ["claude-opus-5", "claude-opus-5"]
+    );
+    assert_eq!(
+        accepted_kinds(&host, &tid),
+        [None, None],
+        "the retry is not fast-routed"
+    );
+    let lines = host.store().read_after(&tid, 0).unwrap();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::RequestOpened(_))),
+        "no resend request"
+    );
+    assert!(
+        host.bot_services()
+            .fast_route_latch
+            .is_latched(&"codex".into(), "claude-haiku-4")
+    );
+    finish(&host, &codex, &tid, "천만에.").await;
+    // The next quick message takes the other sibling; the latched one is never picked again.
+    say(&host, &tid, "r-3", "고마워!").await;
+    eventually("third turn", || turn_models(&codex, &tid).len() == 3).await;
+    assert_eq!(turn_models(&codex, &tid)[2], "claude-flash-5");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn any_other_declined_fast_start_keeps_the_resend_hold_and_latches_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, codex) = host_with_catalog(dir.path(), |_| {}).await;
+    let bot = member(&host);
+    let tid = bot.session_thread_id.clone();
+    enable_fast(&host, &bot, "fast-on").await;
+    say(&host, &tid, "d-1", "hello").await;
+    eventually("first turn", || turn_models(&codex, &tid).len() == 1).await;
+    finish(&host, &codex, &tid, "Hi.").await;
+    codex.push_turn_result(
+        &tid,
+        crate::engine::TurnStartResult::Declined {
+            reason: "the engine is restarting".into(),
+        },
+    );
+    say(&host, &tid, "d-2", "고마워").await;
     let resend = || {
         host.store()
             .read_after(&tid, 0)
@@ -309,17 +380,18 @@ async fn a_refused_fast_model_is_latched_and_its_resend_runs_on_the_bot_model() 
             })
     };
     eventually("the resend request", || resend().is_some()).await;
-    assert!(
-        host.bot_services()
-            .fast_route_latch
-            .is_latched(&"codex".into(), "claude-haiku-4")
-    );
     assert_eq!(
         turn_models(&codex, &tid),
         ["claude-opus-5"],
-        "nothing else ran"
+        "nothing retried on its own"
     );
-    // The person's Resend runs on the bot's own model.
+    assert!(
+        !host
+            .bot_services()
+            .fast_route_latch
+            .is_latched(&"codex".into(), "claude-haiku-4")
+    );
+    // The person's Resend is still a quick message: it may run on the fast sibling.
     command(
         &host,
         json!({
@@ -330,12 +402,7 @@ async fn a_refused_fast_model_is_latched_and_its_resend_runs_on_the_bot_model() 
     .await
     .unwrap();
     eventually("the resent turn", || turn_models(&codex, &tid).len() == 2).await;
-    assert_eq!(turn_models(&codex, &tid)[1], "claude-opus-5");
-    finish(&host, &codex, &tid, "천만에.").await;
-    // Later quick messages keep away from the latched model.
-    say(&host, &tid, "r-3", "고마워!").await;
-    eventually("third turn", || turn_models(&codex, &tid).len() == 3).await;
-    assert_eq!(turn_models(&codex, &tid)[2], "claude-opus-5");
+    assert_eq!(turn_models(&codex, &tid)[1], "claude-haiku-4");
     host.shutdown().await;
 }
 

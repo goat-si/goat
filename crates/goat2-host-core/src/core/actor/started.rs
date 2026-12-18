@@ -705,7 +705,7 @@ impl Actor {
         settings: &TurnSettings,
         fallback_reason: Option<goat2_contracts::FallbackReason>,
     ) -> Option<Box<goat2_contracts::ActualExecution>> {
-        let fast = self.fast_route_of(fallback_reason.as_ref()).is_some();
+        let fast = goat2_host_ports::bot::fast_route::fast_why(fallback_reason.as_ref()).is_some();
         if !fast && !crate::bot::model_policy::enabled(&self.host) {
             return None;
         }
@@ -724,14 +724,6 @@ impl Actor {
             machine,
             fallback_reason,
         )))
-    }
-
-    /// B-13: `why` when the run was fast-routed.
-    pub(super) fn fast_route_of<'a>(
-        &self,
-        why: Option<&'a goat2_contracts::FallbackReason>,
-    ) -> Option<&'a goat2_contracts::FallbackReason> {
-        why.filter(|w| w.kind == goat2_contracts::FallbackKind::FastRoute)
     }
 
     #[inline(never)]

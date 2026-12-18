@@ -88,15 +88,19 @@ pub(crate) fn activity(host: &Host, card: &ThreadCard) {
     }
 }
 
+/// The engine factory of an instance when it serves keepwarm and expiry compaction (asked without
+/// preparing a start: no folders, permissions or secrets).
+fn supporting_factory(host: &Host, instance: &str) -> Option<Arc<dyn EngineFactory>> {
+    host.providers_service()
+        .factory_of_instance(instance)
+        .filter(|factory| factory.supports_cache_keepwarm())
+}
+
 /// `host_status.botCacheKeepwarm`: an engine of this host serves keepwarm and expiry compaction.
 pub(crate) fn supported(host: &Host) -> bool {
-    let providers = host.providers_service();
-    providers.current().is_some_and(|list| {
-        list.iter().any(|entry| {
-            providers
-                .factory_for_start(entry.instance_id.as_str())
-                .is_ok_and(|(factory, _, _)| factory.supports_cache_keepwarm())
-        })
+    host.providers_service().current().is_some_and(|list| {
+        list.iter()
+            .any(|entry| supporting_factory(host, entry.instance_id.as_str()).is_some())
     })
 }
 
@@ -143,6 +147,11 @@ pub(crate) fn run_finished(host: &Host, thread: &ThreadId, outcome: &RunOutcome)
     let Some(card) = host.store().card(thread) else {
         return;
     };
+    // Nothing is armed for an engine that cannot send the requests.
+    if supporting_factory(host, card.engine.provider_instance_id.as_str()).is_none() {
+        hook.forget(thread);
+        return;
+    }
     let ttl_class = instance_ttl_class(host, &card);
     hook.turn_settled(CacheTurnSettled {
         thread: thread.clone(),
@@ -208,10 +217,8 @@ impl HostCachePort {
             return Err(NOT_SENT);
         }
         let engine_ref = card.engine_ref.clone().ok_or(NOT_SENT)?;
-        let (factory, _, _) = host
-            .providers_service()
-            .factory_for_start(card.engine.provider_instance_id.as_str())
-            .map_err(|_| NOT_SENT)?;
+        let factory = supporting_factory(&host, card.engine.provider_instance_id.as_str())
+            .ok_or(CacheRequestError::Unsupported)?;
         Ok((factory, engine_ref))
     }
 }

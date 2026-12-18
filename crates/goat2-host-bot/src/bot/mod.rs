@@ -134,6 +134,9 @@ pub struct BotState {
     pub(crate) board_flows: Mutex<board_collab::Flows>,
     /// B-13: fast routes a provider refused in this host process ([fast_route]).
     pub(crate) fast_route_latch: goat2_host_ports::bot::fast_route::FastRouteLatch,
+    /// B-13: per thread, the input whose next start runs on the thread's own model after the
+    /// provider refused its fast model before anything ran ([fast_route]).
+    pub(crate) fast_route_primary_once: Mutex<std::collections::HashMap<ThreadId, InputId>>,
     /// B-13: the prompt-cache lifecycle hook ([cache_lifecycle]).
     pub(crate) cache_lifecycle: cache_lifecycle::HookSlot,
 }
@@ -190,6 +193,7 @@ impl Default for BotState {
             proactive: proactive::ProactiveState::default(),
             board_flows: Mutex::default(),
             fast_route_latch: Default::default(),
+            fast_route_primary_once: Mutex::default(),
             cache_lifecycle: Default::default(),
         }
     }

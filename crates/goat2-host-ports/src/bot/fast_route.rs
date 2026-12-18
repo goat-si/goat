@@ -358,6 +358,11 @@ pub fn route_of_run(selection: &ModelSelection, why: Option<&FallbackReason>) ->
     })
 }
 
+/// `why` when it says the run was fast-routed.
+pub fn fast_why(why: Option<&FallbackReason>) -> Option<&FallbackReason> {
+    why.filter(|why| why.kind == FallbackKind::FastRoute)
+}
+
 #[cfg(test)]
 #[path = "fast_route_tests.rs"]
 mod tests;

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{checkpoint::PreviousRun, core::settle};
+use goat2_host_ports::bot::fast_route;
 
 #[path = "begin_run_helpers.rs"]
 mod helpers;
@@ -806,13 +807,11 @@ impl Actor {
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } => {
-                // B-13: a refused fast model is latched; a resend runs without it.
-                if let Some(why) = self.fast_route_of(fallback_reason.as_ref()) {
-                    let pick = (settings.model_selection.clone(), why.clone());
-                    self.host.bot_runtime().fast_route_refused(&self.id, &pick);
-                }
-                // Held behind a resend request the person answers: no guard line for them.
-                crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
+                // B-13: a fast model the provider provably refused before anything ran is
+                // latched, and its input runs once more, on the thread's own model only.
+                let refused = fast_route::fast_why(fallback_reason.as_ref())
+                    .filter(|_| crate::engine::is_model_refused(&reason));
+                let mut retry = false;
                 // Declined before anything ran: the inputs wait behind a resend request (resend or
                 // drop), so they are not retried in a loop; nothing reached the engine.
                 // Written like a start that failed (no input.delivered declined): a declined
@@ -826,8 +825,11 @@ impl Actor {
                     let fold = actor.host.inner.store.fold(&actor.id).unwrap_or_default();
                     let reached = fold.active_run_id.as_ref() == Some(&run_id)
                         && fold.active_run_reached_engine;
+                    retry = refused.is_some() && !reached;
                     let mut events = if reached {
                         actor.unknown_deliveries(&run_id)
+                    } else if retry {
+                        delivered(DeliveryOutcome::Declined)
                     } else {
                         vec![start_failed_hold(&run_id, None)]
                     };
@@ -837,8 +839,22 @@ impl Actor {
                 .await;
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.after_run(Some(run_id), ChildResultStatus::Failed, Some(&reason))
-                    .await;
+                if let Some(why) = refused {
+                    let pick = (settings.model_selection.clone(), why.clone());
+                    let once = input_ids.first().filter(|_| retry);
+                    self.host
+                        .bot_runtime()
+                        .fast_route_refused(&self.id, once, &pick);
+                }
+                if retry {
+                    crate::bot::inputs_unbound(&self.host, &run_id, &input_ids);
+                    self.maybe_start();
+                } else {
+                    // Held behind a resend request the person answers: no guard line for them.
+                    crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
+                    self.after_run(Some(run_id), ChildResultStatus::Failed, Some(&reason))
+                        .await;
+                }
             }
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
