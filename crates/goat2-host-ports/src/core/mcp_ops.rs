@@ -228,6 +228,154 @@ pub fn convert_notification_policy(
     }
 }
 
+/// One MCP webhook filter as stored.
+pub fn convert_webhook_filter(
+    filter: &crate::mcp::schedule::WebhookFilterInput,
+) -> crate::scheduled_tasks::StoredWebhookFilter {
+    use crate::mcp::schedule::WebhookFilterOp;
+    use crate::scheduled_tasks::{StoredWebhookFilter, StoredWebhookFilterOp};
+    StoredWebhookFilter {
+        path: filter.path.clone(),
+        op: match filter.op {
+            WebhookFilterOp::Equals => StoredWebhookFilterOp::Equals,
+            WebhookFilterOp::NotEquals => StoredWebhookFilterOp::NotEquals,
+            WebhookFilterOp::StartsWith => StoredWebhookFilterOp::StartsWith,
+            WebhookFilterOp::In => StoredWebhookFilterOp::In,
+            WebhookFilterOp::Exists => StoredWebhookFilterOp::Exists,
+        },
+        value: filter.value.clone(),
+    }
+}
+
+/// The webhook routing (B-06) a trigger asks for: `None` keeps the task's routing (no routing
+/// field given, or not a webhook trigger, whose routing the service drops). Otherwise each given
+/// field replaces (`null` clears) the one in `existing` and omitted fields keep theirs.
+pub fn convert_webhook_routing(
+    trigger: &crate::mcp::schedule::ScheduleTriggerInput,
+    existing: Option<&crate::scheduled_tasks::StoredWebhookRouting>,
+) -> Option<Option<crate::scheduled_tasks::StoredWebhookRouting>> {
+    use crate::mcp::schedule::ScheduleTriggerKind;
+    if trigger.kind != ScheduleTriggerKind::Webhook || !trigger.has_routing_fields() {
+        return None;
+    }
+    let mut routing = existing.cloned().unwrap_or_default();
+    if let Some(filter) = &trigger.semantic_filter {
+        routing.semantic_filter = filter.as_ref().map(|f| f.to_stored());
+    }
+    if let Some(mode) = trigger.delivery_mode {
+        routing.delivery_mode = mode.map(|m| m.to_stored()).unwrap_or_default();
+    }
+    Some((!routing.is_default()).then_some(routing))
+}
+
+/// `schedule.test_filter` (B-06): dry-runs a webhook task's admission on a sample without
+/// recording a delivery or firing anything. `caller_project_id` scopes saved tasks;
+/// `caller_thread_id` stands in for the bound thread of an unsaved `post` preview.
+pub async fn run_schedule_test_filter(
+    service: &crate::scheduled_tasks::ScheduledTaskService,
+    caller_project_id: &str,
+    caller_thread_id: &str,
+    args: crate::mcp::schedule::ScheduleTestFilterArgs,
+    classifier: Option<
+        std::sync::Arc<dyn crate::scheduled_tasks::semantic_filter::EventClassifier>,
+    >,
+) -> crate::api::SurfaceResult {
+    use crate::api::{ErrorCode, SurfaceResult};
+    use crate::scheduled_tasks::webhook_dry_run::{
+        DryRunInput, WebhookSample, dry_run, sample_delivery,
+    };
+    use crate::scheduled_tasks::{StoredSchedule, StoredWebhookDeliveryMode, StoredWebhookRouting};
+    let invalid =
+        |msg: String| SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", msg, false);
+    if let Err(msg) = crate::mcp::schedule::validate_test_filter(&args) {
+        return invalid(msg);
+    }
+    let (mut filters, mut routing, mut prompt, mut bound, task_id) =
+        match args.scheduled_task_id.as_deref() {
+            None => (
+                Vec::new(),
+                StoredWebhookRouting::default(),
+                String::new(),
+                None,
+                None,
+            ),
+            Some(id) => {
+                let task = match service.get_task(id) {
+                    Ok(Some(task)) => task,
+                    Ok(None) => {
+                        return schedule_error_to_surface(
+                            crate::scheduled_tasks::ScheduleError::NotFound(format!(
+                                "scheduled task '{id}' not found"
+                            )),
+                        );
+                    }
+                    Err(error) => return schedule_error_to_surface(error),
+                };
+                if task.project_id != caller_project_id {
+                    return SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        format!("scheduled task '{id}' belongs to a different project"),
+                        false,
+                    );
+                }
+                let StoredSchedule::Webhook { filters, .. } = &task.schedule else {
+                    return invalid(format!("scheduled task '{id}' is not a webhook task"));
+                };
+                let routing = match service.webhook_routing(id) {
+                    Ok(routing) => routing.unwrap_or_default(),
+                    Err(error) => return schedule_error_to_surface(error),
+                };
+                (
+                    filters.clone().unwrap_or_default(),
+                    routing,
+                    task.prompt.clone(),
+                    task.bound_thread_id.clone(),
+                    Some(task.id.clone()),
+                )
+            }
+        };
+    if let Some(list) = &args.filters {
+        filters = list.iter().map(convert_webhook_filter).collect();
+    }
+    if let Some(filter) = &args.semantic_filter {
+        routing.semantic_filter = Some(filter.to_stored());
+    }
+    if let Some(mode) = args.delivery_mode {
+        routing.delivery_mode = mode.to_stored();
+    }
+    if let Some(text) = &args.prompt {
+        prompt = text.clone();
+    }
+    if bound.is_none() && routing.delivery_mode == StoredWebhookDeliveryMode::Post {
+        // An unbound preview posts as the caller's thread, as `bindToCurrentThread: true` would.
+        bound = Some(caller_thread_id.to_owned());
+    }
+    let routing = match routing.validate_and_normalize(bound.as_deref()) {
+        Ok(routing) => routing,
+        Err(msg) => return invalid(msg),
+    };
+    let sample = WebhookSample {
+        body: args.sample.body.clone(),
+        headers: args.sample.headers.clone().unwrap_or_default(),
+        query: args.sample.query.clone().unwrap_or_default(),
+    };
+    let delivery = sample_delivery(task_id.as_deref().unwrap_or("dry-run"), &sample);
+    let report = dry_run(
+        DryRunInput {
+            filters: &filters,
+            routing: &routing,
+            prompt: &prompt,
+            bound_thread_id: bound.as_deref(),
+            sample: &delivery,
+            evaluate_semantic_filter: args.evaluate_semantic_filter.unwrap_or(true),
+        },
+        classifier.as_deref(),
+    )
+    .await;
+    SurfaceResult::ok(report)
+}
+
 pub fn convert_schedule_trigger(
     trigger: &crate::mcp::schedule::ScheduleTriggerInput,
 ) -> (
@@ -235,11 +383,8 @@ pub fn convert_schedule_trigger(
     Option<String>,
     Option<String>,
 ) {
-    use crate::mcp::schedule::{ScheduleTriggerKind, WebhookFilterOp};
-    use crate::scheduled_tasks::{
-        StoredSchedule, StoredWebhookDedupe, StoredWebhookFilter, StoredWebhookFilterOp,
-        StoredWebhookSignature,
-    };
+    use crate::mcp::schedule::ScheduleTriggerKind;
+    use crate::scheduled_tasks::{StoredSchedule, StoredWebhookDedupe, StoredWebhookSignature};
     match trigger.kind {
         ScheduleTriggerKind::Interval => (
             StoredSchedule::Interval {
@@ -286,21 +431,7 @@ pub fn convert_schedule_trigger(
                 .filters
                 .as_ref()
                 .and_then(|o| o.as_ref())
-                .map(|list| {
-                    list.iter()
-                        .map(|f| StoredWebhookFilter {
-                            path: f.path.clone(),
-                            op: match f.op {
-                                WebhookFilterOp::Equals => StoredWebhookFilterOp::Equals,
-                                WebhookFilterOp::NotEquals => StoredWebhookFilterOp::NotEquals,
-                                WebhookFilterOp::StartsWith => StoredWebhookFilterOp::StartsWith,
-                                WebhookFilterOp::In => StoredWebhookFilterOp::In,
-                                WebhookFilterOp::Exists => StoredWebhookFilterOp::Exists,
-                            },
-                            value: f.value.clone(),
-                        })
-                        .collect()
-                });
+                .map(|list| list.iter().map(convert_webhook_filter).collect());
             (
                 StoredSchedule::Webhook {
                     signature,

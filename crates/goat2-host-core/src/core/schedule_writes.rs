@@ -8,8 +8,8 @@ use crate::api::{ErrorCode, SurfaceResult};
 use crate::core::Host;
 use crate::core::peer_exec::err;
 use goat2_host_ports::core::mcp_ops::{
-    convert_notification_policy, convert_schedule_trigger, normalize_runtime_mode,
-    runtime_mode_rank, schedule_error_to_surface,
+    convert_notification_policy, convert_schedule_trigger, convert_webhook_routing,
+    normalize_runtime_mode, runtime_mode_rank, schedule_error_to_surface,
 };
 pub use goat2_host_ports::core::mcp_ops::{schedule_create_refusal, schedule_update_refusal};
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
@@ -234,6 +234,7 @@ impl Host {
             .unwrap_or_else(|| derive_schedule_title(&args.prompt));
         let (schedule, webhook_secret, webhook_signature_secret_ref) =
             convert_schedule_trigger(&args.schedule);
+        let webhook_routing = convert_webhook_routing(&args.schedule, None).flatten();
         let policy = args
             .notification_policy
             .map(convert_notification_policy)
@@ -253,6 +254,7 @@ impl Host {
             creator_cwd,
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
+            webhook_routing,
             ..Default::default()
         };
         let thread = req.bound_thread_id.as_deref().map(ThreadId::new);
@@ -368,6 +370,16 @@ impl Host {
             None
         };
 
+        // B-06 routing fields merge into the stored routing (omitted fields keep theirs).
+        let webhook_routing = match &args.schedule {
+            Some(trigger) if trigger.has_routing_fields() => {
+                match (self.inner.bot.scheduled_tasks()).webhook_routing(&existing.id) {
+                    Ok(current) => convert_webhook_routing(trigger, current.as_ref()),
+                    Err(e) => return schedule_error_to_surface(e),
+                }
+            }
+            _ => None,
+        };
         let (
             schedule,
             preserve_webhook_filters,
@@ -421,6 +433,7 @@ impl Host {
             creator_runtime_mode: updated_creator_runtime_mode,
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
+            webhook_routing,
             ..Default::default()
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())

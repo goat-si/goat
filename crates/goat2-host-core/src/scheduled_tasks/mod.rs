@@ -53,6 +53,21 @@ pub trait SchedulerPort: Send + Sync + 'static {
 }
 
 impl Host {
+    /// The webhook event classifier (B-06): the one installed on the scheduled-task service, else
+    /// the production classifier on this host's background text-generation model.
+    pub fn webhook_event_classifier(&self) -> Arc<dyn semantic_filter::EventClassifier> {
+        self.scheduled_tasks()
+            .event_classifier()
+            .unwrap_or_else(|| {
+                Arc::new(semantic_filter::ProviderEventClassifier::new(
+                    self.providers_service().clone(),
+                    self.settings_store().clone(),
+                    semantic_filter::ProviderEventClassifier::workdir_in(&self.options().data_dir),
+                    crate::core::instructions::extract_reasoning_effort,
+                ))
+            })
+    }
+
     /// Start the scheduled-task background ticker if a runner is installed.
     pub fn start_scheduler_background(&self) {
         if let Some(runner) = &self.inner.opts.scheduler_runner {

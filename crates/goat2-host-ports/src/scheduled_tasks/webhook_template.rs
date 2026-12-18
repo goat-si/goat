@@ -244,32 +244,184 @@ fn neutralize(input: &str) -> String {
     })
     .into_owned()
 }
-pub fn render(template: &str, req: &PendingWebhook, frame_id: &str) -> (String, Vec<String>) {
+/// Each filter's own verdict (`true` = passes), in order. The delivery passes when all pass, the
+/// same answer as [failed_filter] (which stops at the first failure).
+pub fn filter_results(filters: &[StoredWebhookFilter], req: &PendingWebhook) -> Vec<bool> {
+    filters
+        .iter()
+        .map(|filter| failed_filter(std::slice::from_ref(filter), req).is_none())
+        .collect()
+}
+
+/// Replaces every `{{expression}}` with `wrap(value text)`; unresolved expressions become empty
+/// and are listed once each. With `max_bytes` the output stops growing past that size while it is
+/// built (a template that repeats a large value cannot allocate without bound); the remaining
+/// expressions are then not resolved. Returns (text, missing, whether any value was inserted).
+fn interpolate(
+    template: &str,
+    req: &PendingWebhook,
+    wrap: impl Fn(&str) -> String,
+    max_bytes: Option<usize>,
+) -> (String, Vec<String>, bool) {
     let re = regex::Regex::new(r"\{\{([^{}]*)\}\}").unwrap();
-    let tag = format!("webhook-data-{frame_id}");
     let mut missing = Vec::new();
-    let mut framed = false;
-    let prompt = re
-        .replace_all(template, |caps: &regex::Captures<'_>| {
-            let expression = caps[1].trim();
-            let value = resolve(req, expression).filter(|v| !v.is_null());
-            let Some(value) = value else {
-                if !missing.iter().any(|v| v == expression) {
-                    missing.push(expression.to_owned());
+    let mut inserted = false;
+    let mut out = String::new();
+    let mut last = 0;
+    let full = |out: &mut String| -> bool {
+        match max_bytes {
+            Some(max) if out.len() >= max => {
+                let mut cut = max;
+                while !out.is_char_boundary(cut) {
+                    cut -= 1;
                 }
-                return String::new();
-            };
-            let text = match value {
-                Value::String(v) => v,
-                other => serde_json::to_string_pretty(&other).unwrap_or_default(),
-            };
-            if text.is_empty() {
-                return String::new();
+                out.truncate(cut);
+                true
             }
-            framed = true;
-            format!("<{tag}>{}</{tag}>", neutralize(&text))
-        })
-        .into_owned();
+            _ => false,
+        }
+    };
+    for caps in re.captures_iter(template) {
+        let whole = caps.get(0).expect("whole match");
+        out.push_str(&template[last..whole.start()]);
+        last = whole.end();
+        if full(&mut out) {
+            return (out, missing, inserted);
+        }
+        let expression = caps[1].trim();
+        let value = resolve(req, expression).filter(|v| !v.is_null());
+        let Some(value) = value else {
+            if !missing.iter().any(|v| v == expression) {
+                missing.push(expression.to_owned());
+            }
+            continue;
+        };
+        let text = match value {
+            Value::String(v) => v,
+            other => serde_json::to_string_pretty(&other).unwrap_or_default(),
+        };
+        if text.is_empty() {
+            continue;
+        }
+        inserted = true;
+        out.push_str(&wrap(&text));
+        if full(&mut out) {
+            return (out, missing, inserted);
+        }
+    }
+    out.push_str(&template[last..]);
+    full(&mut out);
+    (out, missing, inserted)
+}
+
+/// A copy of `req` whose body has its credentials redacted (B-06), for text that leaves the
+/// host (the classifier request) or lands on a timeline verbatim (`post` text): a JSON body passes
+/// [goat2_secret_redaction::redact_json_credentials] (secret-named fields and recognisable secret
+/// values), a form body gets the same per field, any other body [goat2_secret_redaction::redact_text].
+/// Headers and query values are redacted on lookup as everywhere else.
+pub fn with_redacted_body(req: &PendingWebhook) -> PendingWebhook {
+    let mut out = req.clone();
+    let body = String::from_utf8_lossy(&req.body);
+    let form = req.headers.get("content-type").is_some_and(|v| {
+        v.to_ascii_lowercase()
+            .contains("application/x-www-form-urlencoded")
+    });
+    out.body = if form {
+        let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in url::form_urlencoded::parse(body.as_bytes()) {
+            if body_credential_name(&key) {
+                encoded.append_pair(&key, REDACTED_WEBHOOK_CREDENTIAL);
+            } else {
+                encoded.append_pair(&key, &goat2_secret_redaction::redact_text(&value));
+            }
+        }
+        encoded.finish().into_bytes()
+    } else if let Ok(mut value) = serde_json::from_str::<Value>(&body) {
+        redact_json_body(&mut value);
+        goat2_secret_redaction::redact_json_credentials(&mut value);
+        serde_json::to_vec(&value).unwrap_or_default()
+    } else {
+        goat2_secret_redaction::redact_text(&body).into_bytes()
+    };
+    out
+}
+
+/// A body field name that holds a credential: the shared secret-name rules, or the webhook header
+/// and query rule ([is_webhook_credential_name]: `key`, `token`, `secret`, `auth`, ... anywhere in
+/// the name). `author` (GitHub's commit and issue authors) is not read as `auth`; `authorization` is.
+fn body_credential_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    goat2_secret_redaction::is_secret_name(name)
+        || lower.contains("authorization")
+        || credential(&lower.replace("author", ""))
+}
+
+/// Replaces every non-null value under a [body_credential_name] key, at any depth.
+fn redact_json_body(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                if body_credential_name(key) && !item.is_null() {
+                    *item = Value::String(REDACTED_WEBHOOK_CREDENTIAL.into());
+                } else {
+                    redact_json_body(item);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_json_body),
+        _ => {}
+    }
+}
+
+/// Maximum length (chars) of a `post` delivery's text.
+pub const MAX_POST_TEXT_CHARS: usize = 8_000;
+
+/// Renders `template` for `deliveryMode: "post"`: the text goes to a person's timeline, not to a
+/// model, so values are inserted without the untrusted-data frame. Header and query credentials
+/// stay redacted as in [render], body credentials are redacted ([with_redacted_body]), and the text
+/// is bounded while it is built and cut to [MAX_POST_TEXT_CHARS].
+pub fn render_post(template: &str, req: &PendingWebhook) -> (String, Vec<String>) {
+    let redacted = with_redacted_body(req);
+    let (text, missing, _) = interpolate(
+        template,
+        &redacted,
+        str::to_owned,
+        Some(MAX_POST_TEXT_CHARS * 4),
+    );
+    (
+        goat2_contracts::text::clamp_chars(text.trim(), MAX_POST_TEXT_CHARS),
+        missing,
+    )
+}
+
+/// [render] with the prompt bounded while it is built (at most `max_bytes` before the untrusted-data
+/// note), for previews such as `schedule.test_filter`.
+pub fn render_bounded(
+    template: &str,
+    req: &PendingWebhook,
+    frame_id: &str,
+    max_bytes: usize,
+) -> (String, Vec<String>) {
+    render_with(template, req, frame_id, Some(max_bytes))
+}
+
+pub fn render(template: &str, req: &PendingWebhook, frame_id: &str) -> (String, Vec<String>) {
+    render_with(template, req, frame_id, None)
+}
+
+fn render_with(
+    template: &str,
+    req: &PendingWebhook,
+    frame_id: &str,
+    max_bytes: Option<usize>,
+) -> (String, Vec<String>) {
+    let tag = format!("webhook-data-{frame_id}");
+    let (prompt, missing, framed) = interpolate(
+        template,
+        req,
+        |text| format!("<{tag}>{}</{tag}>", neutralize(text)),
+        max_bytes,
+    );
     if framed {
         (
             format!(
@@ -456,5 +608,122 @@ mod tests {
             value: Some(Value::String("raw-api-key".into())),
         };
         assert_eq!(failed_filter(&[query_probe], &req), Some(0));
+    }
+
+    #[test]
+    fn filter_results_report_each_filter_and_agree_with_failed_filter() {
+        let req = request();
+        let filters = vec![
+            filter(StoredWebhookFilterOp::Equals, Value::String("beta".into())),
+            filter(StoredWebhookFilterOp::Equals, Value::String("gamma".into())),
+            StoredWebhookFilter {
+                path: "headers.x-event".into(),
+                op: StoredWebhookFilterOp::Equals,
+                value: Some(Value::String("opened".into())),
+            },
+        ];
+        assert_eq!(filter_results(&filters, &req), vec![true, false, true]);
+        assert_eq!(failed_filter(&filters, &req), Some(1));
+        assert!(filter_results(&[], &req).is_empty());
+    }
+
+    #[test]
+    fn post_render_is_unframed_but_still_redacts_credentials() {
+        let (text, missing) = render_post(
+            "  Event {{headers.x-event}} for {{body.items[].name}} auth={{headers.authorization}} q={{query.token}} {{body.nope}} ",
+            &request(),
+        );
+        assert_eq!(missing, vec!["body.nope"]);
+        assert!(text.starts_with("Event opened for ["));
+        assert!(text.contains("\"alpha\""));
+        assert!(text.contains("auth=[redacted]"));
+        assert!(text.contains("q=[redacted]"));
+        assert!(!text.contains("secret"));
+        assert!(!text.contains("webhook-data"));
+        assert!(!text.contains("untrusted data"));
+        let long = render_post(&"x".repeat(MAX_POST_TEXT_CHARS + 10), &request()).0;
+        assert_eq!(long.chars().count(), MAX_POST_TEXT_CHARS);
+    }
+
+    #[test]
+    fn body_credentials_are_redacted_for_post_text_and_egress() {
+        let mut req = request();
+        // Synthetic tokens are assembled at runtime so no secret-shaped literal sits in the source.
+        let openai_like = ["sk", "-proj-", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd"].concat();
+        req.body = format!(
+            r#"{{"user":"ann","password":"pw-raw-1","nested":{{"api_token":"tok-raw-2"}},"note":"key {openai_like}"}}"#
+        )
+        .into_bytes();
+        let (text, _) = render_post("{{body}}", &req);
+        assert!(text.contains("ann"));
+        assert!(!text.contains("pw-raw-1"));
+        assert!(!text.contains("tok-raw-2"));
+        assert!(!text.contains(&openai_like));
+        let redacted = with_redacted_body(&req);
+        let body = String::from_utf8(redacted.body).unwrap();
+        assert!(!body.contains("pw-raw-1") && !body.contains("tok-raw-2"));
+
+        let mut form = request();
+        form.headers.insert(
+            "content-type".into(),
+            "application/x-www-form-urlencoded".into(),
+        );
+        form.body = b"user=ann&client_secret=cs-raw-3".to_vec();
+        let form_body = String::from_utf8(with_redacted_body(&form).body).unwrap();
+        assert!(form_body.contains("user=ann"));
+        assert!(!form_body.contains("cs-raw-3"));
+        assert_eq!(
+            render_post("{{body.client_secret}}", &form).0,
+            REDACTED_WEBHOOK_CREDENTIAL
+        );
+
+        let mut plain = request();
+        let github_like = ["gh", "p_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123"].concat();
+        plain.body = format!("deploy failed, token {github_like}").into_bytes();
+        let plain_body = String::from_utf8(with_redacted_body(&plain).body).unwrap();
+        assert!(!plain_body.contains(&github_like));
+
+        // Opaque values under credential-like names are redacted at any depth, in JSON and forms.
+        let mut opaque = request();
+        opaque.body = br#"{"cfg":{"signing_key":"opaque-1","private_key":"opaque-2","webhookSecret":"opaque-3","auth_code":"opaque-4"},"items":[{"apiKey":"opaque-5"}],"author":{"name":"ann"},"commits":[{"author":{"login":"bob"}}]}"#.to_vec();
+        let opaque_body = String::from_utf8(with_redacted_body(&opaque).body).unwrap();
+        for secret in ["opaque-1", "opaque-2", "opaque-3", "opaque-4", "opaque-5"] {
+            assert!(
+                !opaque_body.contains(secret),
+                "{secret} leaked: {opaque_body}"
+            );
+        }
+        assert!(
+            opaque_body.contains("ann") && opaque_body.contains("bob"),
+            "{opaque_body}"
+        );
+        assert_eq!(
+            render_post("{{body.cfg.signing_key}} by {{body.author.name}}", &opaque).0,
+            "[redacted] by ann"
+        );
+        let mut form_opaque = request();
+        form_opaque.headers.insert(
+            "content-type".into(),
+            "application/x-www-form-urlencoded".into(),
+        );
+        form_opaque.body = b"signing_key=opaque-6&author=ann".to_vec();
+        let form_opaque_body = String::from_utf8(with_redacted_body(&form_opaque).body).unwrap();
+        assert!(!form_opaque_body.contains("opaque-6"));
+        assert!(form_opaque_body.contains("author=ann"));
+    }
+
+    #[test]
+    fn bounded_rendering_stops_growing_while_it_builds() {
+        let mut req = request();
+        req.body = format!(r#"{{"big":"{}"}}"#, "y".repeat(64 * 1024)).into_bytes();
+        let template = "{{body.big}}".repeat(1_000);
+        let (preview, _) = render_bounded(&template, &req, "b", 100_000);
+        assert!(preview.len() < 100_000 + 512, "{}", preview.len());
+        let (post, _) = render_post(&template, &req);
+        assert_eq!(post.chars().count(), MAX_POST_TEXT_CHARS);
+        // Unbounded rendering is unchanged for short templates.
+        let (full, missing) = render("a {{body.missing}} b", &req, "x");
+        assert_eq!(full, "a  b");
+        assert_eq!(missing, vec!["body.missing"]);
     }
 }

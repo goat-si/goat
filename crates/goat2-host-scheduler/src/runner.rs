@@ -4,6 +4,9 @@ mod dispatch;
 mod watch;
 mod webhook;
 
+#[cfg(test)]
+pub(crate) use dispatch::WebhookFiring;
+
 use std::ops::Deref;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};

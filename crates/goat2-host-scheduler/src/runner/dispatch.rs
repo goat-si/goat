@@ -3,12 +3,22 @@
 
 use super::*;
 
-fn bot_target(host: &Host, task: &TaskRecord) -> Option<ThreadId> {
+/// A webhook delivery carried by a firing: its id (the firing id and input key) and the task and
+/// routing the delivery was decided with. The firing goes on only while the stored task still
+/// matches them (checked after the bot checks and before any side effect, under the store lock).
+#[derive(Clone, Copy)]
+pub(crate) struct WebhookFiring<'a> {
+    pub(crate) delivery_id: &'a str,
+    pub(crate) snapshot: &'a TaskRecord,
+    pub(crate) routing: &'a goat2_host_ports::scheduled_tasks::StoredWebhookRouting,
+}
+
+pub(super) fn bot_target(host: &Host, task: &TaskRecord) -> Option<ThreadId> {
     let id = ThreadId::new(task.bound_thread_id.as_ref()?);
     host.is_bot_conversation(&id).then_some(id)
 }
 
-async fn check_target(host: &Host, id: &ThreadId) -> Result<(), ScheduleError> {
+pub(super) async fn check_target(host: &Host, id: &ThreadId) -> Result<(), ScheduleError> {
     if host.bot_runtime().bot_writes_frozen(host) {
         return Err(ScheduleError::PermissionDenied(
             "Hub bot writes are frozen".into(),
@@ -267,12 +277,14 @@ impl Runner {
             .await
     }
 
+    /// `webhook`: the webhook delivery this firing carries, with the task and routing it was
+    /// decided with ([WebhookFiring]).
     pub(crate) async fn dispatch_task_inner(
         &self,
         host: &Host,
         task: TaskRecord,
         now_ms: i64,
-        webhook_id: Option<&str>,
+        webhook: Option<WebhookFiring<'_>>,
         automatic: bool,
     ) -> Result<RunNowOutcome, ScheduleError> {
         if host.is_shutting_down() {
@@ -287,7 +299,7 @@ impl Runner {
                 ))
             })?;
 
-        self.dispatch_task_with_guard(host, task, now_ms, webhook_id, guard, automatic)
+        self.dispatch_task_with_guard(host, task, now_ms, webhook, guard, automatic)
             .await
     }
 
@@ -317,10 +329,11 @@ impl Runner {
         host: &Host,
         task: TaskRecord,
         now_ms: i64,
-        webhook_id: Option<&str>,
+        webhook: Option<WebhookFiring<'_>>,
         _guard: DispatchGuard,
         automatic: bool,
     ) -> Result<RunNowOutcome, ScheduleError> {
+        let webhook_id = webhook.as_ref().map(|firing| firing.delivery_id);
         if host.is_shutting_down() {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
@@ -337,14 +350,21 @@ impl Runner {
             None
         };
         // A task deleted after its claim never fires (checked under the guard purge_wakes awaits).
-        if (self.store().lock().unwrap_or_else(|p| p.into_inner()))
-            .get_task(&task.id)?
-            .is_none()
+        // A webhook firing also stops when the task no longer matches what the delivery was
+        // decided with (switched trigger or delivery mode, rebound, gate or prompt changed).
         {
-            return Err(ScheduleError::NotFound(format!(
-                "scheduled task '{}' was deleted",
-                task.id
-            )));
+            let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(firing) = &webhook {
+                if let Some(reason) = Self::snapshot_drift(&store, firing.snapshot, firing.routing)?
+                {
+                    return Err(ScheduleError::PermissionDenied(reason.to_owned()));
+                }
+            } else if store.get_task(&task.id)?.is_none() {
+                return Err(ScheduleError::NotFound(format!(
+                    "scheduled task '{}' was deleted",
+                    task.id
+                )));
+            }
         }
 
         let firing_id = webhook_id
