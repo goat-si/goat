@@ -177,10 +177,11 @@ pub(super) async fn handle_install(host: &Host, caller: &Caller, args: Value) ->
 
     let gate_target = match (action, actual_machine.as_ref()) {
         ("remove", Some(m)) => Some(format!(
-            "remove:{}",
+            "remove:instance:{}|{}",
+            decoded.instance_id,
             crate::control::remote_settings::gate_target(m)
         )),
-        ("remove", None) => Some("remove:local".to_owned()),
+        ("remove", None) => Some(format!("remove:instance:{}", decoded.instance_id)),
         (_, Some(m)) => Some(crate::control::remote_settings::gate_target(m)),
         (_, None) => None,
     };

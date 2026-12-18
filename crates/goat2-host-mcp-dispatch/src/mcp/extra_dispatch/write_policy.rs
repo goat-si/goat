@@ -67,15 +67,6 @@ impl ExtraWritePolicy {
                 handoff_title: "This needs a person's review_findings.record approval for review_findings.record. GOAT asked them on the needs-you card; call again once they answer."
                     .to_owned(),
             }),
-            "ssh.host_prepare" => Some(Self {
-                scope: "threads.remote".to_owned(),
-                allow_session: false,
-                summary: "Allow this agent to bootstrap a remote SSH host?".to_owned(),
-                detail: "The agent wants to run ssh.host_prepare to install or start goat2-host over key-only SSH."
-                    .to_owned(),
-                handoff_title: "This needs a person's threads.remote approval for ssh.host_prepare. GOAT asked them on the needs-you card; call again once they answer."
-                    .to_owned(),
-            }),
             "process.run" => Some(Self {
                 scope: "process.run".to_owned(),
                 allow_session: true,
@@ -777,6 +768,10 @@ pub(crate) async fn authorize_extra_write(
             if decoded.process_id.trim().is_empty() {
                 return Err(invalid_params("processId must not be blank"));
             }
+        }
+        "ssh.host_prepare" => {
+            let (_, _, policy) = validate_ssh_host_prepare(host, caller, args)?;
+            return enforce_extra_write_policy(host, caller, path, policy).await;
         }
         _ => return Ok(()),
     }
