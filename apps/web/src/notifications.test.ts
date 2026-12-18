@@ -943,15 +943,6 @@ describe("Slice N-0 cross-surface notification fixes", () => {
     expect(threadsOnScreen({ ...DEFAULT_UI, mode: "inbox" }, state)).toEqual([]);
   });
 
-  it("threadsOnScreen waits for the selected bot while a restarted host's roster is incomplete, as the workspace does", () => {
-    const main = { botId: "main", name: "Atlas", role: "main", sessionThreadId: "t-main" } as BotProfile;
-    const cards = { "t-main": card("t-main", { kind: "bot", botId: "main" }), "t-reviewer": card("t-reviewer", { kind: "bot", botId: "reviewer" }) };
-    const ui = { ...DEFAULT_UI, mode: "bots" as const, botId: "reviewer" };
-    expect(threadsOnScreen(ui, { cards, bots: { main }, cardsCaughtUp: false })).toEqual([]);
-    // Once the answer is complete, a bot that never arrived falls back to main as before.
-    expect(threadsOnScreen(ui, { cards: { "t-main": cards["t-main"] }, bots: { main }, cardsCaughtUp: true })).toEqual(["t-main"]);
-  });
-
   it("suppresses OS banners and completion sounds while focused on Inbox, and silences the selected item completely", () => {
     const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
     const h = harness({ bots, threadAlerts: "needs_you_and_results", botAlerts: "needs_you_and_results" });

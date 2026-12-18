@@ -192,8 +192,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       setV1Location({ pathname: settingsPath, hash: settingsHash, search: settingsSearch ?? {} });
     }
   }, [settingsPath, settingsSearch, settingsHash]);
-  const localRosterSettled = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
-  const { main, selectedBot } = usePoolSelection(rows, ui.botId, poolMain, setUi, poolMain !== null || localRosterSettled);
+  const { main, selectedBot } = usePoolSelection(rows, ui.botId, poolMain, setUi, useHostSelector((s) => poolMain !== null || s.state.cardsCaughtUp, Object.is));
   const { bot, tabs: chatTabs, pending: pendingChat } = useBotChatSelection(selectedBot, hostBots);
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);

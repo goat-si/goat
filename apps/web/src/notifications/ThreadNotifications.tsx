@@ -142,9 +142,10 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
         const stopPool = poolMainReaderFor(client).subscribe(onChange);
         // Standalone, the bot on screen follows the local profiles and the roster answer (botRows): after a host
         // restart they arrive after the cards, so presence is told again when they change.
-        let seen = client.getSnapshot().state;
+        const roster = () => { const { bots, cardsCaughtUp } = client.getSnapshot().state; return { bots, cardsCaughtUp }; };
+        let seen = roster();
         const stopLocal = client.subscribe(() => {
-          const next = client.getSnapshot().state;
+          const next = roster();
           if (next.bots === seen.bots && next.cardsCaughtUp === seen.cardsCaughtUp) return;
           seen = next;
           onChange();

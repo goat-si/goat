@@ -51,8 +51,9 @@ the configured ones.
   the local roster is complete, `usePoolSelection` waits for the selected bot instead; `threadsOnScreen` does the same,
   and client presence is told again when the local profiles or the caught-up state change.
 - Not changed (review P2): a few display-row lookups that open a clicked thread as its bot (Workspace routines and
-  Inbox `onOpenThread`, Usage) open it in Threads during the recovery window. A recovery failure leaves the roster in
-  its loading state (`cards_answer.rs` ignores the error there), as `list_bots` and every command refuse then.
+  Inbox `onOpenThread`, Usage) open it in Threads during the recovery window. After a failed recovery the cards answer
+  still ends (`cards_answer.rs` ignores the error and sends `cards_caught_up` with whatever bots are loaded), so card-only
+  rows can come back then; `list_bots` and every command refuse in that state. Not addressed here.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
