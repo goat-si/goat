@@ -115,6 +115,30 @@ impl Client {
         .await
     }
 
+    /// One request outside the service's API with its own timeout and body limit (the push revoker's DELETE).
+    #[allow(dead_code)] // reason: used by the push revoker, which the integrator wires (GOAT2_PEN_PUSH_URL)
+    pub(crate) async fn plain_request(
+        ctx: &Ctx,
+        method: &str,
+        url: &str,
+        headers: Vec<(&'static str, String)>,
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<(u16, Vec<u8>), ClientError> {
+        let tls = goat2_pen_net::ws::default_tls();
+        let x = http::Exchange {
+            method,
+            url,
+            headers,
+            json: None,
+            timeout,
+            limit,
+        };
+        http::round_trip(ctx, &tls, x)
+            .await
+            .map(|a| (a.status, a.body))
+    }
+
     /// `c.post`: a JSON POST.
     pub(crate) async fn post(
         &self,
@@ -195,13 +219,17 @@ pub fn valid_account_id(id: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-' | b':'))
 }
 
-/// `uint64(now.UnixMilli())`.
-pub(crate) fn unix_ms(now: SystemTime) -> u64 {
-    let ms = match now.duration_since(UNIX_EPOCH) {
+/// `now.UnixMilli()`.
+pub(crate) fn go_unix_ms(now: SystemTime) -> i64 {
+    match now.duration_since(UNIX_EPOCH) {
         Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
         Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
-    };
-    ms as u64
+    }
+}
+
+/// `uint64(now.UnixMilli())`.
+pub(crate) fn unix_ms(now: SystemTime) -> u64 {
+    go_unix_ms(now) as u64
 }
 
 /// `ed25519.Sign(id.SignPriv, msg)`, base64url.

@@ -65,6 +65,17 @@ impl Dec {
         }
     }
 
+    /// A `*bool` field: `null` is nil.
+    pub(crate) fn opt_bool(&mut self, f: &Fields<'_>, name: &'static str, dst: &mut Option<bool>) {
+        for v in f.each(name) {
+            match v {
+                Value::Null => *dst = None,
+                Value::Bool(b) => *dst = Some(*b),
+                v => self.type_error(kind(v).into(), name, "bool"),
+            }
+        }
+    }
+
     /// A `bool` field.
     pub(crate) fn boolean(&mut self, f: &Fields<'_>, name: &'static str, dst: &mut bool) {
         for v in f.each(name) {
