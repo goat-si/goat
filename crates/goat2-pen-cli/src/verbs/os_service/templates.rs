@@ -12,8 +12,11 @@ use goat2_pen_proto::wire::ChannelTag;
 
 use crate::pq_flag::quote;
 
-pub(super) const SERVICE_UNIT: &str = include_str!("../../../install/pen.service");
-pub(super) const LAUNCHD_PLIST: &str = include_str!("../../../install/si.goat.pen.plist");
+// The unit and the plist end with a blank line in Go's files; the copies end at their last line (git's whitespace
+// check) and get the blank line back here, so what is written stays Go's bytes.
+pub(super) const SERVICE_UNIT: &str = concat!(include_str!("../../../install/pen.service"), "\n");
+pub(super) const LAUNCHD_PLIST: &str =
+    concat!(include_str!("../../../install/si.goat.pen.plist"), "\n");
 pub(super) const TASK_XML: &str = include_str!("../../../install/pen-task.xml");
 
 /// The launchd job: si.goat.goat2.pen or si.goat.goat2.dev.pen.

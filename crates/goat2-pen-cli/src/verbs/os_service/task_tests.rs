@@ -133,7 +133,8 @@ fn start_with_refusal(
             self.0.now()
         }
         fn sleep(&self, d: Duration) {
-            self.0.sleep(d)
+            // discipline-allow: test-fixed-sleep the Sys trait method, forwarded to the fake clock
+            self.0.sleep(d) // discipline-allow: test-fixed-sleep fake.rs only advances its clock; nothing sleeps
         }
         fn wait_exit(&self, p: i64, d: Duration) -> bool {
             self.0.wait_exit(p, d)
