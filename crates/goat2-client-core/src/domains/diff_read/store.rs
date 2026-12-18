@@ -63,6 +63,22 @@ impl DiffReadStore {
         raw_diff: &str,
     ) -> Result<Vec<DiffFileSummary>, DiffReadError> {
         let parsed = parse_unified_diff(raw_diff, &self.config)?;
+
+        // Validate unique non-empty normalized file keys before mutating scope state.
+        let mut seen_paths = BTreeSet::new();
+        for file in &parsed {
+            if file.summary.path.is_empty() {
+                return Err(DiffReadError::MalformedDiff {
+                    reason: "diff entry resolved to an empty file path".into(),
+                });
+            }
+            if !seen_paths.insert(file.summary.path.clone()) {
+                return Err(DiffReadError::MalformedDiff {
+                    reason: format!("duplicate diff entry for path `{}`", file.summary.path),
+                });
+            }
+        }
+
         let entry = self.scopes.entry(scope).or_default();
 
         let mut next_files = BTreeMap::new();

@@ -75,13 +75,20 @@ impl TerminalStore {
                     got: input.reconnect_generation,
                 });
             }
+            let gen_changed = input.reconnect_generation != existing.reconnect_generation;
             existing.environment_id = input.environment_id;
             existing.thread_id = input.thread_id;
             existing.cwd = input.cwd;
             existing.status = input.status;
+            if input.status.is_interactive() {
+                existing.exit_code = None;
+            }
             existing.dimensions = dims;
             existing.resize_state.committed = dims;
-            if existing.resize_state.pending == Some(dims) {
+            if !input.status.is_interactive()
+                || gen_changed
+                || existing.resize_state.pending == Some(dims)
+            {
                 existing.resize_state.pending = None;
                 existing.resize_state.pending_since_ms = None;
                 existing.resize_state.debounce_until_ms = None;
@@ -180,6 +187,9 @@ impl TerminalStore {
                 session.resize_state.pending = None;
                 session.resize_state.pending_since_ms = None;
                 session.resize_state.debounce_until_ms = None;
+                self.push_change(TerminalChange::ResizeCancelled {
+                    session_id: session_id.to_owned(),
+                });
                 return Ok(TerminalResizeOutcome::Cancelled);
             }
             return Ok(TerminalResizeOutcome::Unchanged);
@@ -329,7 +339,7 @@ impl TerminalStore {
         Ok(new_generation)
     }
 
-    /// Complete a reconnect handshake only if `generation` matches the active reconnect fence.
+    /// Complete a reconnect handshake only while `Reconnecting` and matching the active fence.
     pub fn complete_reconnect(
         &mut self,
         session_id: &str,
@@ -348,6 +358,13 @@ impl TerminalStore {
                 current: session.reconnect_generation,
                 got: generation,
             });
+        }
+        if session.status != TerminalStatus::Reconnecting {
+            return Err(TerminalDomainError::Domain(DomainError::OperationFailed {
+                domain: DomainKind::Terminal,
+                operation: "complete_reconnect".into(),
+                reason: format!("terminal session `{session_id}` is not reconnecting"),
+            }));
         }
         session.status = TerminalStatus::Running;
         session.cursor = cursor;
@@ -531,7 +548,7 @@ fn enforce_generation(
     session: &TerminalSession,
     generation: u64,
 ) -> Result<(), TerminalDomainError> {
-    if generation < session.reconnect_generation {
+    if generation != session.reconnect_generation {
         return Err(TerminalDomainError::StaleGeneration {
             session_id: session.session_id.clone(),
             current: session.reconnect_generation,

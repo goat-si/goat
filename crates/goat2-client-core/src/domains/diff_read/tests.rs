@@ -194,3 +194,114 @@ fn pull_drain_batches_respect_byte_budget_and_monotonic_revisions() {
     assert!(!b2.has_more);
     assert_eq!(store.pending_changes(), 0);
 }
+
+#[test]
+fn decodes_git_octal_utf8_paths_mixed_headers_and_rejects_duplicate_keys() {
+    let octal_and_literal = "\
+diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"
+--- \"a/caf\\303\\251.txt\"
++++ \"b/caf\\303\\251.txt\"
+@@ -1 +1 @@
+-old
++new
+diff --git a/303251.txt b/303251.txt
+--- a/303251.txt
++++ b/303251.txt
+@@ -1 +1 @@
+-a
++b
+diff --git a/plain.txt \"b/caf\\303\\251 renamed.txt\"
+similarity index 100%
+rename from plain.txt
+rename to \"caf\\303\\251 renamed.txt\"
+";
+    let mut store = DiffReadStore::default();
+    let summaries = store
+        .load_unified_diff(DiffScope::WorkingTree, octal_and_literal)
+        .expect("octal UTF-8 and mixed header diff");
+    assert_eq!(summaries.len(), 3);
+    let paths: Vec<&str> = summaries.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(paths, vec!["303251.txt", "café renamed.txt", "café.txt"]);
+    let snap = store.snapshot(DiffScope::WorkingTree);
+    assert_eq!(snap.total_additions, 2);
+    assert_eq!(snap.total_deletions, 2);
+
+    // Duplicate normalized keys must be rejected without modifying the existing scope.
+    let dup = "\
+diff --git a/dup.rs b/dup.rs
+--- a/dup.rs
++++ b/dup.rs
+@@ -1 +1 @@
+-a
++b
+diff --git \"a/dup.rs\" \"b/dup.rs\"
+--- \"a/dup.rs\"
++++ \"b/dup.rs\"
+@@ -1 +1 @@
+-c
++d
+";
+    let err = store
+        .load_unified_diff(DiffScope::WorkingTree, dup)
+        .expect_err("duplicate paths rejected");
+    assert!(matches!(err, DiffReadError::MalformedDiff { .. }));
+    assert_eq!(store.file_tree_summary(DiffScope::WorkingTree).len(), 3);
+}
+
+#[test]
+fn plain_unified_multi_file_and_post_truncation_hunk_totals_stay_accurate() {
+    let plain = "\
+--- /dev/null
++++ b/new_file.rs
+@@ -0,0 +1,2 @@
++fn a() {}
++fn b() {}
+--- a/existing.rs
++++ b/existing.rs
+@@ -1,2 +1,2 @@
+-old1
++new1
+ ctx
+@@ -10,1 +10,1 @@
+-old2
++new2
+";
+    let mut store = DiffReadStore::new(DiffParseConfig {
+        max_total_bytes: 64 * 1024,
+        max_file_bytes: 64 * 1024,
+        max_lines_per_file: 1,
+    });
+    let summaries = store
+        .load_unified_diff(DiffScope::WorkingTree, plain)
+        .expect("plain multi-file diff");
+    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries[0].path, "existing.rs");
+    assert_eq!(summaries[0].status, DiffFileStatus::Modified);
+    // Both hunks counted even after line cap truncated retention on hunk 1.
+    assert_eq!(summaries[0].additions, 2);
+    assert_eq!(summaries[0].deletions, 2);
+    assert!(summaries[0].is_truncated);
+
+    assert_eq!(summaries[1].path, "new_file.rs");
+    assert_eq!(summaries[1].status, DiffFileStatus::Added);
+    assert_eq!(summaries[1].additions, 2);
+    assert_eq!(summaries[1].deletions, 0);
+
+    // Oversized hunk header/heading respects max_file_bytes.
+    let huge_heading = format!(
+        "diff --git a/h.rs b/h.rs\n--- a/h.rs\n+++ b/h.rs\n@@ -1 +1 @@ {}\n-a\n+b\n",
+        "x".repeat(300)
+    );
+    let mut tiny = DiffReadStore::new(DiffParseConfig {
+        max_total_bytes: 64 * 1024,
+        max_file_bytes: 12,
+        max_lines_per_file: 100,
+    });
+    tiny.load_unified_diff(DiffScope::Staged, &huge_heading)
+        .expect("tiny cap");
+    let h = tiny.file_diff(DiffScope::Staged, "h.rs").expect("h.rs");
+    assert!(h.summary.is_truncated);
+    assert!(h.hunks.is_empty());
+    assert_eq!(h.summary.additions, 1);
+    assert_eq!(h.summary.deletions, 1);
+}

@@ -3,9 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::path::{file_name, normalize_directory_path, normalize_workspace_path, parent_dir};
+use super::preview::{
+    PreviewCache, entry_sort_rank, is_same_or_descendant, is_strict_descendant, path_depth,
+    score_search_match,
+};
 use super::{
     DEFAULT_MAX_CACHED_PREVIEWS, DEFAULT_MAX_FILE_PREVIEW_BYTES, DEFAULT_MAX_SLICE_LINES,
-    FileEntryKind, FileLine, FileLineSlice, FilePreviewMeta, FileSearchMatch, FileTreeEntry,
+    FileEntryKind, FileLineSlice, FilePreviewMeta, FileSearchMatch, FileTreeEntry,
     FileTreeEntryInput, FilesChange, FilesChangeBatch, FilesDomainError, FilesSnapshot,
 };
 
@@ -18,14 +22,6 @@ struct StoredEntry {
     ignored: bool,
 }
 
-#[derive(Debug, Clone)]
-struct CachedPreview {
-    meta: FilePreviewMeta,
-    content: String,
-    /// `(start_byte, end_byte)` for each line (without trailing `\r`/`\n`), indexed 0..total_lines.
-    line_ranges: Vec<(usize, usize)>,
-}
-
 #[derive(Debug)]
 struct QueuedFilesChange {
     revision: u64,
@@ -35,13 +31,9 @@ struct QueuedFilesChange {
 /// Pure, deterministic workspace file tree and file preview store.
 #[derive(Debug)]
 pub struct FilesStore {
-    max_preview_bytes: u64,
-    max_slice_lines: u32,
-    max_cached_previews: usize,
     directories: BTreeMap<String, Vec<StoredEntry>>,
     expanded_dirs: BTreeSet<String>,
-    previews: BTreeMap<String, CachedPreview>,
-    preview_order: VecDeque<String>,
+    previews: PreviewCache,
     /// Flat search index built from all loaded directory listings (`path -> StoredEntry`).
     search_index: BTreeMap<String, StoredEntry>,
     revision: u64,
@@ -63,13 +55,9 @@ impl FilesStore {
     /// Create a files store with bounded preview size, slice span, and preview cache count.
     pub fn new(max_preview_bytes: u64, max_slice_lines: u32, max_cached_previews: usize) -> Self {
         Self {
-            max_preview_bytes: max_preview_bytes.max(1),
-            max_slice_lines: max_slice_lines.max(1),
-            max_cached_previews: max_cached_previews.max(1),
             directories: BTreeMap::new(),
             expanded_dirs: BTreeSet::new(),
-            previews: BTreeMap::new(),
-            preview_order: VecDeque::new(),
+            previews: PreviewCache::new(max_preview_bytes, max_slice_lines, max_cached_previews),
             search_index: BTreeMap::new(),
             revision: 0,
             delivered_revision: 0,
@@ -79,7 +67,7 @@ impl FilesStore {
 
     /// Configured maximum UTF-8 bytes allowed for a cached file preview.
     pub fn max_preview_bytes(&self) -> u64 {
-        self.max_preview_bytes
+        self.previews.max_preview_bytes()
     }
 
     /// Cache a directory listing after validating that every entry is strictly a direct child of `dir_path`.
@@ -117,11 +105,24 @@ impl FilesStore {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        // Remove stale direct children of this directory from search_index before inserting fresh ones.
+        // Remove stale direct children and recursively prune removed or retyped directory subtrees.
+        let mut stale_subtrees: Vec<String> = Vec::new();
         if let Some(old_entries) = self.directories.get(&norm_dir) {
+            let next_kinds: BTreeMap<&str, FileEntryKind> =
+                stored.iter().map(|e| (e.path.as_str(), e.kind)).collect();
             for old in old_entries {
                 self.search_index.remove(&old.path);
+                let still_same_dir = old.kind == FileEntryKind::Directory
+                    && next_kinds.get(old.path.as_str()) == Some(&FileEntryKind::Directory);
+                if old.kind == FileEntryKind::Directory && !still_same_dir {
+                    stale_subtrees.push(old.path.clone());
+                } else if !next_kinds.contains_key(old.path.as_str()) {
+                    self.previews.remove(&old.path);
+                }
             }
+        }
+        for stale_dir in stale_subtrees {
+            self.purge_subtree(&stale_dir);
         }
         for item in &stored {
             self.search_index.insert(item.path.clone(), item.clone());
@@ -153,8 +154,7 @@ impl FilesStore {
 
     /// Toggle or set lazy expansion for `dir_path`.
     ///
-    /// Returns `true` when `expanded == true` and the directory has not yet been loaded into cache
-    /// (signaling the caller to issue a host listing RPC).
+    /// Returns `true` when `expanded == true` and the directory has not yet been loaded into cache.
     pub fn set_dir_expanded(
         &mut self,
         dir_path: &str,
@@ -178,13 +178,11 @@ impl FilesStore {
         Ok(needs_load)
     }
 
-    /// Whether a normalized directory path is currently expanded.
     pub fn is_dir_expanded(&self, dir_path: &str) -> Result<bool, FilesDomainError> {
         let norm_dir = normalize_directory_path(dir_path)?;
         Ok(self.expanded_dirs.contains(&norm_dir))
     }
 
-    /// Whether a directory's children have been loaded into the cache.
     pub fn is_dir_loaded(&self, dir_path: &str) -> Result<bool, FilesDomainError> {
         let norm_dir = normalize_directory_path(dir_path)?;
         Ok(self.directories.contains_key(&norm_dir))
@@ -206,44 +204,12 @@ impl FilesStore {
         total_bytes: u64,
     ) -> Result<FilePreviewMeta, FilesDomainError> {
         let norm_path = normalize_workspace_path(path)?;
-        let content_bytes = content.len() as u64;
-        if content_bytes > self.max_preview_bytes {
-            return Err(FilesDomainError::FileTooLarge {
-                path: norm_path,
-                bytes: content_bytes,
-            });
-        }
-
-        let line_ranges = if is_binary {
-            Vec::new()
-        } else {
-            index_lines(content)
-        };
-        let total_lines = line_ranges.len() as u32;
-        let truncated = total_bytes > content_bytes;
-
-        let meta = FilePreviewMeta {
-            path: norm_path.clone(),
-            total_bytes: total_bytes.max(content_bytes),
-            total_lines,
-            is_binary,
-            truncated,
-        };
-
-        let cached = CachedPreview {
-            meta: meta.clone(),
-            content: if is_binary {
-                String::new()
-            } else {
-                content.to_owned()
-            },
-            line_ranges,
-        };
-
-        self.insert_preview(norm_path.clone(), cached);
+        let meta = self
+            .previews
+            .insert(norm_path.clone(), content, is_binary, total_bytes)?;
         self.push_change(FilesChange::FilePreviewLoaded {
             path: norm_path,
-            total_lines,
+            total_lines: meta.total_lines,
             is_binary,
         });
         Ok(meta)
@@ -257,57 +223,7 @@ impl FilesStore {
         end_line: u32,
     ) -> Result<FileLineSlice, FilesDomainError> {
         let norm_path = normalize_workspace_path(path)?;
-        if start_line == 0 || end_line < start_line {
-            return Err(FilesDomainError::InvalidRange {
-                start_line,
-                end_line,
-            });
-        }
-
-        let preview =
-            self.previews
-                .get(&norm_path)
-                .ok_or_else(|| FilesDomainError::FileNotFound {
-                    path: norm_path.clone(),
-                })?;
-
-        let total_lines = preview.meta.total_lines;
-        if preview.meta.is_binary || total_lines == 0 || start_line > total_lines {
-            return Ok(FileLineSlice {
-                path: norm_path,
-                start_line,
-                end_line: start_line.min(total_lines),
-                total_lines,
-                is_binary: preview.meta.is_binary,
-                has_more: false,
-                lines: Vec::new(),
-            });
-        }
-
-        let max_end = start_line
-            .saturating_add(self.max_slice_lines.saturating_sub(1))
-            .min(end_line)
-            .min(total_lines);
-
-        let mut lines = Vec::with_capacity((max_end - start_line + 1) as usize);
-        for line_no in start_line..=max_end {
-            if let Some(&(start, end)) = preview.line_ranges.get((line_no - 1) as usize) {
-                lines.push(FileLine {
-                    line_number: line_no,
-                    text: preview.content[start..end].to_owned(),
-                });
-            }
-        }
-
-        Ok(FileLineSlice {
-            path: norm_path,
-            start_line,
-            end_line: max_end,
-            total_lines,
-            is_binary: false,
-            has_more: max_end < total_lines,
-            lines,
-        })
+        self.previews.slice_lines(&norm_path, start_line, end_line)
     }
 
     /// Search all indexed workspace entries by case-insensitive filename/path match.
@@ -336,19 +252,29 @@ impl FilesStore {
         matches
     }
 
-    /// Invalidate cached directory listing and/or file preview at `path`.
+    /// Invalidate cached directory listing (and its descendants) and/or file preview at `path`.
     pub fn invalidate_path(&mut self, path: &str) -> Result<bool, FilesDomainError> {
         let norm = normalize_directory_path(path)?;
         let mut removed = false;
-        if let Some(entries) = self.directories.remove(&norm) {
-            for e in entries {
-                self.search_index.remove(&e.path);
+        if norm.is_empty() {
+            if !self.directories.is_empty()
+                || !self.expanded_dirs.is_empty()
+                || !self.previews.is_empty()
+                || !self.search_index.is_empty()
+            {
+                self.directories.clear();
+                self.expanded_dirs.clear();
+                self.previews.clear();
+                self.search_index.clear();
+                removed = true;
             }
-            removed = true;
-        }
-        if !norm.is_empty() && self.previews.remove(&norm).is_some() {
-            self.preview_order.retain(|p| p != &norm);
-            removed = true;
+        } else {
+            if self.purge_subtree(&norm) {
+                removed = true;
+            }
+            if self.previews.remove(&norm) {
+                removed = true;
+            }
         }
         if removed {
             self.push_change(FilesChange::PathInvalidated { path: norm });
@@ -368,7 +294,6 @@ impl FilesStore {
         self.directories.clear();
         self.expanded_dirs.clear();
         self.previews.clear();
-        self.preview_order.clear();
         self.search_index.clear();
         self.push_change(FilesChange::StoreCleared);
     }
@@ -391,7 +316,7 @@ impl FilesStore {
         self.pending.len() as u64
     }
 
-    /// Drain queued changes within `byte_budget`.
+    /// Drain queued changes within `byte_budget`. Always delivers at least one event if non-empty.
     pub fn drain_changes(&mut self, byte_budget: u64) -> FilesChangeBatch {
         let from_revision = self.delivered_revision;
         let mut changes = Vec::new();
@@ -425,19 +350,65 @@ impl FilesStore {
         }
     }
 
-    fn collect_visible(&self, dir_path: &str, depth: u32, out: &mut Vec<FileTreeEntry>) {
-        let Some(entries) = self.directories.get(dir_path) else {
+    fn collect_visible(&self, root_dir: &str, root_depth: u32, out: &mut Vec<FileTreeEntry>) {
+        let Some(root_entries) = self.directories.get(root_dir) else {
             return;
         };
-        for entry in entries {
+        let mut stack: Vec<(&StoredEntry, u32)> = root_entries
+            .iter()
+            .rev()
+            .map(|entry| (entry, root_depth))
+            .collect();
+
+        while let Some((entry, depth)) = stack.pop() {
             let projected = self.project_entry(entry, depth);
             let should_descend =
                 entry.kind == FileEntryKind::Directory && projected.expanded && projected.loaded;
             out.push(projected);
-            if should_descend {
-                self.collect_visible(&entry.path, depth.saturating_add(1), out);
+            if should_descend && let Some(children) = self.directories.get(&entry.path) {
+                let child_depth = depth.saturating_add(1);
+                for child in children.iter().rev() {
+                    stack.push((child, child_depth));
+                }
             }
         }
+    }
+
+    fn purge_subtree(&mut self, norm_dir: &str) -> bool {
+        let mut removed = false;
+        let dir_keys: Vec<String> = self
+            .directories
+            .keys()
+            .filter(|k| is_same_or_descendant(k, norm_dir))
+            .cloned()
+            .collect();
+        for key in dir_keys {
+            if let Some(entries) = self.directories.remove(&key) {
+                for entry in entries {
+                    self.search_index.remove(&entry.path);
+                }
+                removed = true;
+            }
+        }
+
+        let before_expanded = self.expanded_dirs.len();
+        self.expanded_dirs
+            .retain(|k| !is_same_or_descendant(k, norm_dir));
+        if self.expanded_dirs.len() != before_expanded {
+            removed = true;
+        }
+
+        let before_search = self.search_index.len();
+        self.search_index
+            .retain(|k, _| !is_strict_descendant(k, norm_dir));
+        if self.search_index.len() != before_search {
+            removed = true;
+        }
+
+        if self.previews.purge_descendants(norm_dir) {
+            removed = true;
+        }
+        removed
     }
 
     fn project_entry(&self, entry: &StoredEntry, depth: u32) -> FileTreeEntry {
@@ -454,18 +425,6 @@ impl FilesStore {
         }
     }
 
-    fn insert_preview(&mut self, path: String, preview: CachedPreview) {
-        if self.previews.contains_key(&path) {
-            self.preview_order.retain(|p| p != &path);
-        } else if self.previews.len() >= self.max_cached_previews
-            && let Some(evicted) = self.preview_order.pop_front()
-        {
-            self.previews.remove(&evicted);
-        }
-        self.preview_order.push_back(path.clone());
-        self.previews.insert(path, preview);
-    }
-
     fn push_change(&mut self, change: FilesChange) {
         self.revision = self.revision.saturating_add(1);
         self.pending.push_back(QueuedFilesChange {
@@ -473,67 +432,4 @@ impl FilesStore {
             change,
         });
     }
-}
-
-fn entry_sort_rank(kind: FileEntryKind) -> u8 {
-    match kind {
-        FileEntryKind::Directory => 0,
-        FileEntryKind::File => 1,
-        FileEntryKind::Symlink => 2,
-    }
-}
-
-fn path_depth(norm_dir: &str) -> u32 {
-    if norm_dir.is_empty() {
-        0
-    } else {
-        norm_dir.bytes().filter(|&b| b == b'/').count() as u32 + 1
-    }
-}
-
-fn index_lines(content: &str) -> Vec<(usize, usize)> {
-    if content.is_empty() {
-        return Vec::new();
-    }
-    let mut ranges = Vec::new();
-    let bytes = content.as_bytes();
-    let mut start = 0usize;
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'\n' {
-            let end = if idx > start && bytes[idx - 1] == b'\r' {
-                idx - 1
-            } else {
-                idx
-            };
-            ranges.push((start, end));
-            start = idx + 1;
-        }
-    }
-    if start < bytes.len() {
-        let end = if bytes[bytes.len() - 1] == b'\r' {
-            bytes.len() - 1
-        } else {
-            bytes.len()
-        };
-        ranges.push((start, end));
-    }
-    ranges
-}
-
-fn score_search_match(name: &str, path: &str, needle_lower: &str) -> Option<u32> {
-    let name_lower = name.to_ascii_lowercase();
-    if name_lower == needle_lower {
-        return Some(100);
-    }
-    if name_lower.starts_with(needle_lower) {
-        return Some(80);
-    }
-    if name_lower.contains(needle_lower) {
-        return Some(60);
-    }
-    let path_lower = path.to_ascii_lowercase();
-    if path_lower.contains(needle_lower) {
-        return Some(40);
-    }
-    None
 }

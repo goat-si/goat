@@ -22,18 +22,32 @@ fn path_normalization_rejects_traversal_absolute_backslash_drive_and_nul() {
         "src/foo/..",
         "/etc/passwd",
         "~/id_rsa",
+        "./~/id_rsa",
+        ".//~/secret",
         "src\\main.rs",
         "C:foo/bar",
         "C:/Windows/win.ini",
+        "./C:/Windows/win.ini",
+        "./c:/x",
+        ".//D:bar",
         "src/a\0b.rs",
         "src/a\nb.rs",
+        ".\n",
+        "\t",
     ] {
         assert!(
             matches!(
                 normalize_workspace_path(bad),
                 Err(FilesDomainError::PathOutsideWorkspace { .. })
             ),
-            "expected PathOutsideWorkspace for {bad:?}"
+            "expected PathOutsideWorkspace for workspace path {bad:?}"
+        );
+        assert!(
+            matches!(
+                normalize_directory_path(bad),
+                Err(FilesDomainError::PathOutsideWorkspace { .. })
+            ),
+            "expected PathOutsideWorkspace for directory path {bad:?}"
         );
     }
 
@@ -216,4 +230,94 @@ fn file_preview_line_range_slicing_caps_and_search_ranking() {
     assert_eq!(batch.from_revision, 0);
     assert_eq!(batch.revision, store.revision());
     assert!(!batch.has_more);
+}
+
+#[test]
+fn directory_replacement_recursively_invalidates_descendants_and_preview_eviction_works() {
+    let mut store = FilesStore::new(1024, 100, 2);
+    store
+        .set_directory_entries(
+            "",
+            vec![
+                FileTreeEntryInput {
+                    path: "src".into(),
+                    kind: FileEntryKind::Directory,
+                    size_bytes: None,
+                    ignored: false,
+                },
+                FileTreeEntryInput {
+                    path: "src2".into(),
+                    kind: FileEntryKind::Directory,
+                    size_bytes: None,
+                    ignored: false,
+                },
+            ],
+        )
+        .expect("root");
+    store.set_dir_expanded("src", true).expect("expand src");
+    store
+        .set_directory_entries(
+            "src",
+            vec![FileTreeEntryInput {
+                path: "src/a.rs".into(),
+                kind: FileEntryKind::File,
+                size_bytes: Some(10),
+                ignored: false,
+            }],
+        )
+        .expect("load src");
+    store
+        .set_directory_entries(
+            "src2",
+            vec![FileTreeEntryInput {
+                path: "src2/keep.rs".into(),
+                kind: FileEntryKind::File,
+                size_bytes: Some(10),
+                ignored: false,
+            }],
+        )
+        .expect("load src2");
+    store
+        .cache_file_preview("src/a.rs", "hello", false, 5)
+        .expect("preview a");
+    store
+        .cache_file_preview("src2/keep.rs", "keep", false, 4)
+        .expect("preview keep");
+
+    // Replacing root without `src` purges `src/a.rs` from search, previews, and loaded dirs
+    // while leaving `src2` untouched (component-aware prefix matching).
+    store
+        .set_directory_entries(
+            "",
+            vec![FileTreeEntryInput {
+                path: "src2".into(),
+                kind: FileEntryKind::Directory,
+                size_bytes: None,
+                ignored: false,
+            }],
+        )
+        .expect("replace root without src");
+
+    assert!(store.search_files("a.rs", 10).is_empty());
+    assert_eq!(store.search_files("keep.rs", 10).len(), 1);
+    assert!(!store.is_dir_loaded("src").expect("loaded check"));
+    assert!(matches!(
+        store.slice_file_lines("src/a.rs", 1, 1),
+        Err(FilesDomainError::FileNotFound { .. })
+    ));
+    assert!(store.slice_file_lines("src2/keep.rs", 1, 1).is_ok());
+
+    // Re-adding `src` requires lazy load again.
+    store
+        .set_directory_entries(
+            "",
+            vec![FileTreeEntryInput {
+                path: "src".into(),
+                kind: FileEntryKind::Directory,
+                size_bytes: None,
+                ignored: false,
+            }],
+        )
+        .expect("re-add src");
+    assert!(store.set_dir_expanded("src", true).expect("needs_load"));
 }

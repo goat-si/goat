@@ -1,4 +1,6 @@
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
 
 use super::{
     DEFAULT_MVP_DRAIN_BATCH_BYTES, DiffReadStoreHandle, FfiDiffScope, FfiFileEntryKind,
@@ -39,7 +41,6 @@ struct ReentrantDrainingListener {
 
 impl MvpChangeListener for ReentrantDrainingListener {
     fn on_domain_changes_available(&self, _signal: MvpWakeSignal) -> Result<(), MvpListenerError> {
-        // Must not deadlock when calling back into the same handle from inside the wake callback.
         let batch = self
             .handle
             .drain_changes(DEFAULT_MVP_DRAIN_BATCH_BYTES)
@@ -51,6 +52,54 @@ impl MvpChangeListener for ReentrantDrainingListener {
     }
 }
 
+struct ReplaceOnDropListener {
+    handle: Arc<DiffReadStoreHandle>,
+    replacement: Arc<RecordingListener>,
+    replaced_id: Mutex<Option<u64>>,
+}
+
+impl MvpChangeListener for ReplaceOnDropListener {
+    fn on_domain_changes_available(&self, _signal: MvpWakeSignal) -> Result<(), MvpListenerError> {
+        Ok(())
+    }
+}
+
+impl Drop for ReplaceOnDropListener {
+    fn drop(&mut self) {
+        let id = self
+            .handle
+            .subscribe(Arc::clone(&self.replacement) as Arc<dyn MvpChangeListener>)
+            .expect("reentrant subscribe in Drop must not deadlock");
+        *self.replaced_id.lock().unwrap() = Some(id);
+    }
+}
+
+struct DrainMutateThenFailListener {
+    handle: Arc<DiffReadStoreHandle>,
+    wakes: AtomicUsize,
+    triggered_once: AtomicBool,
+}
+
+impl MvpChangeListener for DrainMutateThenFailListener {
+    fn on_domain_changes_available(&self, _signal: MvpWakeSignal) -> Result<(), MvpListenerError> {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+        if !self.triggered_once.swap(true, Ordering::SeqCst) {
+            // Drain advances drain_epoch; subsequent toggle delivers a fresh wake on the new epoch.
+            let _ = self.handle.drain_changes(DEFAULT_MVP_DRAIN_BATCH_BYTES);
+            let _ = self
+                .handle
+                .toggle_reviewed(FfiDiffScope::WorkingTree, "a.rs".into());
+            // Returning Err from this obsolete cycle must NOT re-arm the newer cycle.
+            return Err(MvpListenerError::Failed {
+                reason: "obsolete cycle error".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+const SAMPLE_DIFF: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ a/a.rs\n@@ -1 +1 @@\n-x\n+y\n";
+
 #[test]
 fn diff_read_handle_wake_once_per_drain_cycle_panic_containment_and_reentrancy() {
     assert_eq!(mvp_default_drain_batch_bytes(), 64 * 1024);
@@ -61,28 +110,24 @@ fn diff_read_handle_wake_once_per_drain_cycle_panic_containment_and_reentrancy()
         .subscribe(Arc::clone(&listener) as Arc<dyn MvpChangeListener>)
         .expect("subscribe");
 
-    // Duplicate subscription rejected.
     assert!(matches!(
         handle.subscribe(Arc::clone(&listener) as Arc<dyn MvpChangeListener>),
         Err(MvpDomainError::ListenerAlreadySubscribed)
     ));
 
-    let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ a/a.rs\n@@ -1 +1 @@\n-x\n+y\n";
     handle
-        .load_unified_diff(FfiDiffScope::WorkingTree, diff.into())
+        .load_unified_diff(FfiDiffScope::WorkingTree, SAMPLE_DIFF.into())
         .expect("load");
     handle
         .toggle_reviewed(FfiDiffScope::WorkingTree, "a.rs".into())
         .expect("toggle");
 
-    // Coalesced: only 1 wake delivered before drain even after 2 mutations.
     assert_eq!(listener.signals.lock().unwrap().len(), 1);
     assert_eq!(
         listener.signals.lock().unwrap()[0].domain,
         MvpDomainKind::DiffRead
     );
 
-    // Passing 0 uses default 64 KiB budget and re-arms wake.
     let batch = handle.drain_changes(0).expect("drain");
     assert_eq!(batch.changes.len(), 2);
     assert!(!batch.has_more);
@@ -94,7 +139,6 @@ fn diff_read_handle_wake_once_per_drain_cycle_panic_containment_and_reentrancy()
         .expect("toggle with panicking listener");
     assert_eq!(handle.listener_failures(), 1);
 
-    // Recover listener: next mutation delivers wake because panic re-armed it.
     *listener.panic_on_call.lock().unwrap() = false;
     handle
         .toggle_reviewed(FfiDiffScope::WorkingTree, "a.rs".into())
@@ -104,7 +148,6 @@ fn diff_read_handle_wake_once_per_drain_cycle_panic_containment_and_reentrancy()
     assert!(handle.unsubscribe(sub_id));
     assert!(!handle.unsubscribe(sub_id));
 
-    // Re-entrant callback calling drain_changes inside wake must not deadlock.
     let reentrant = Arc::new(ReentrantDrainingListener {
         handle: Arc::clone(&handle),
         drained_count: Mutex::new(0),
@@ -112,14 +155,111 @@ fn diff_read_handle_wake_once_per_drain_cycle_panic_containment_and_reentrancy()
     let r_id = handle
         .subscribe(Arc::clone(&reentrant) as Arc<dyn MvpChangeListener>)
         .expect("subscribe reentrant");
-    // Pending changes from before subscribe triggered immediate re-entrant drain.
     assert!(*reentrant.drained_count.lock().unwrap() >= 2);
     assert!(handle.unsubscribe(r_id));
 }
 
 #[test]
+fn listener_replacement_on_drop_and_stale_callback_failure_preserve_wake_coalescing() {
+    // Case 1: Foreign listener's Drop subscribes a replacement while changes are pending.
+    let handle = DiffReadStoreHandle::new(default_diff_parse_config());
+    handle
+        .load_unified_diff(FfiDiffScope::WorkingTree, SAMPLE_DIFF.into())
+        .expect("load");
+
+    let replacement = Arc::new(RecordingListener::default());
+    let first = Arc::new(ReplaceOnDropListener {
+        handle: Arc::clone(&handle),
+        replacement: Arc::clone(&replacement),
+        replaced_id: Mutex::new(None),
+    });
+    let first_id = handle
+        .subscribe(Arc::clone(&first) as Arc<dyn MvpChangeListener>)
+        .expect("subscribe first");
+    drop(first);
+
+    // Unsubscribe drops `first` outside the lock, which subscribes `replacement` (1 immediate wake).
+    assert!(handle.unsubscribe(first_id));
+    assert_eq!(replacement.signals.lock().unwrap().len(), 1);
+
+    // A subsequent mutation WITHOUT any drain must NOT emit a duplicate wake to `replacement`.
+    handle
+        .toggle_reviewed(FfiDiffScope::WorkingTree, "a.rs".into())
+        .expect("toggle");
+    assert_eq!(replacement.signals.lock().unwrap().len(), 1);
+
+    // Case 2: Obsolete callback returning Err after draining and advancing drain_epoch must NOT
+    // re-arm the newer cycle.
+    let handle2 = DiffReadStoreHandle::new(default_diff_parse_config());
+    handle2
+        .load_unified_diff(FfiDiffScope::WorkingTree, SAMPLE_DIFF.into())
+        .expect("load");
+    let _ = handle2.drain_changes(DEFAULT_MVP_DRAIN_BATCH_BYTES);
+
+    let flaky = Arc::new(DrainMutateThenFailListener {
+        handle: Arc::clone(&handle2),
+        wakes: AtomicUsize::new(0),
+        triggered_once: AtomicBool::new(false),
+    });
+    let id2 = handle2
+        .subscribe(Arc::clone(&flaky) as Arc<dyn MvpChangeListener>)
+        .expect("subscribe flaky");
+    handle2
+        .toggle_reviewed(FfiDiffScope::WorkingTree, "a.rs".into())
+        .expect("trigger cycle 1 + cycle 2");
+    assert_eq!(flaky.wakes.load(Ordering::SeqCst), 2);
+    assert_eq!(handle2.listener_failures(), 1);
+
+    // Cycle 2 was already woken and NOT drained; another mutation must emit ZERO extra wakes.
+    handle2
+        .toggle_reviewed(FfiDiffScope::WorkingTree, "a.rs".into())
+        .expect("no duplicate wake");
+    assert_eq!(flaky.wakes.load(Ordering::SeqCst), 2);
+    assert!(handle2.unsubscribe(id2));
+}
+
+#[test]
+fn barrier_controlled_concurrent_subscribe_and_mutation_coalesces_without_deadlock() {
+    let handle = DiffReadStoreHandle::new(default_diff_parse_config());
+    handle
+        .load_unified_diff(FfiDiffScope::WorkingTree, SAMPLE_DIFF.into())
+        .expect("load");
+    let _ = handle.drain_changes(DEFAULT_MVP_DRAIN_BATCH_BYTES);
+
+    let listener = Arc::new(RecordingListener::default());
+    let barrier = Arc::new(Barrier::new(2));
+
+    let h_sub = Arc::clone(&handle);
+    let l_sub = Arc::clone(&listener);
+    let b_sub = Arc::clone(&barrier);
+    let t_sub = thread::spawn(move || {
+        b_sub.wait();
+        h_sub
+            .subscribe(l_sub as Arc<dyn MvpChangeListener>)
+            .expect("subscribe")
+    });
+
+    let h_mut = Arc::clone(&handle);
+    let b_mut = Arc::clone(&barrier);
+    let t_mut = thread::spawn(move || {
+        b_mut.wait();
+        for _ in 0..8 {
+            h_mut
+                .toggle_reviewed(FfiDiffScope::WorkingTree, "a.rs".into())
+                .expect("toggle");
+        }
+    });
+
+    let sub_id = t_sub.join().expect("sub thread");
+    t_mut.join().expect("mut thread");
+
+    // Without any drain, at most 1 wake (and exactly 1 since 8 mutations ran) must be delivered.
+    assert_eq!(listener.signals.lock().unwrap().len(), 1);
+    assert!(handle.unsubscribe(sub_id));
+}
+
+#[test]
 fn terminal_pr_and_files_handles_round_trip_all_core_capabilities() {
-    // Terminal handle: catalog, resize debounce, reconnect fencing.
     let term = TerminalStoreHandle::new(50);
     term.upsert_session(FfiTerminalSessionInput {
         session_id: "t1".into(),
@@ -159,7 +299,6 @@ fn terminal_pr_and_files_handles_round_trip_all_core_capabilities() {
         Err(MvpDomainError::StaleGeneration { .. })
     ));
 
-    // PR handle: upsert, CI rollup, stale head SHA, watch & filter.
     let prs = PrStoreHandle::new();
     prs.upsert_pr(FfiPrDetailInput {
         pr_id: "pr-42".into(),
@@ -174,6 +313,7 @@ fn terminal_pr_and_files_handles_round_trip_all_core_capabilities() {
         head_ref: "feat/m1-h1".into(),
         base_ref: "main".into(),
         head_sha: "abc123".into(),
+        observed_seq: 2,
         watched: Some(true),
         checks: vec![FfiPrCheckRun {
             check_id: "c1".into(),
@@ -192,6 +332,10 @@ fn terminal_pr_and_files_handles_round_trip_all_core_capabilities() {
         detail.summary.check_rollup.state,
         FfiPrCheckRollupState::Passing
     );
+    assert!(matches!(
+        prs.upsert_checks("pr-42".into(), "stale-sha".into(), vec![]),
+        Err(MvpDomainError::StaleHeadSha { .. })
+    ));
     assert!(matches!(
         prs.set_mergeable_state(
             "pr-42".into(),
@@ -212,12 +356,16 @@ fn terminal_pr_and_files_handles_round_trip_all_core_capabilities() {
         1
     );
 
-    // Files handle: path traversal rejection, lazy expansion, line slicing, search.
     let files = FilesStoreHandle::new(64 * 1024, 100);
-    assert!(matches!(
-        files.cache_file_preview("../etc/passwd".into(), "x".into(), false, 1),
-        Err(MvpDomainError::PathOutsideWorkspace { .. })
-    ));
+    for bad in ["../etc/passwd", "./C:/x", "./~/x", ".\n", "\t"] {
+        assert!(
+            matches!(
+                files.cache_file_preview(bad.into(), "x".into(), false, 1),
+                Err(MvpDomainError::PathOutsideWorkspace { .. })
+            ),
+            "expected PathOutsideWorkspace for {bad:?}"
+        );
+    }
     files
         .set_directory_entries(
             "".into(),
@@ -243,7 +391,6 @@ fn terminal_pr_and_files_handles_round_trip_all_core_capabilities() {
     assert_eq!(slice.lines.len(), 2);
     assert_eq!(slice.lines[0].text, "b");
 
-    // Custom max_preview_bytes is reported accurately in PayloadTooLarge.
     let small_files = FilesStoreHandle::new(8, 10);
     assert!(matches!(
         small_files.cache_file_preview("big.txt".into(), "0123456789".into(), false, 10),
@@ -255,7 +402,7 @@ fn terminal_pr_and_files_handles_round_trip_all_core_capabilities() {
 }
 
 #[test]
-fn guarded_store_poison_containment_blocks_all_subsequent_calls() {
+fn guarded_store_poison_containment_blocks_reads_mutates_drains_and_subscribes() {
     use super::wake::{GuardedStore, WakeableStore};
 
     struct DummyStore;
@@ -268,28 +415,47 @@ fn guarded_store_poison_containment_blocks_all_subsequent_calls() {
         }
     }
 
-    let guarded = GuardedStore::new(MvpDomainKind::Files, DummyStore);
-    let err = guarded
-        .mutate::<()>(|_| panic!("simulated internal panic"))
-        .expect_err("panic must map to Poisoned");
-    assert_eq!(err, MvpDomainError::Poisoned);
+    // Mutate panic permanently poisons.
+    let g_mut = GuardedStore::new(MvpDomainKind::Files, DummyStore);
+    assert_eq!(
+        g_mut.mutate::<()>(|_| panic!("mutate boom")).unwrap_err(),
+        MvpDomainError::Poisoned
+    );
+    assert_eq!(
+        g_mut.read(|_| Ok(())).unwrap_err(),
+        MvpDomainError::Poisoned
+    );
+    assert_eq!(
+        g_mut.drain(0, |_, _| ()).unwrap_err(),
+        MvpDomainError::Poisoned
+    );
+    assert_eq!(
+        g_mut
+            .subscribe(Arc::new(RecordingListener::default()))
+            .unwrap_err(),
+        MvpDomainError::Poisoned
+    );
 
-    // Every subsequent read, mutate, drain, and subscribe refuses with Poisoned.
+    // Read panic and drain panic also permanently poison.
+    let g_read = GuardedStore::new(MvpDomainKind::DiffRead, DummyStore);
     assert_eq!(
-        guarded.read(|_| Ok(())).unwrap_err(),
+        g_read.read::<()>(|_| panic!("read boom")).unwrap_err(),
         MvpDomainError::Poisoned
     );
     assert_eq!(
-        guarded.mutate(|_| Ok(())).unwrap_err(),
+        g_read.read(|_| Ok(())).unwrap_err(),
+        MvpDomainError::Poisoned
+    );
+
+    let g_drain = GuardedStore::new(MvpDomainKind::Prs, DummyStore);
+    assert_eq!(
+        g_drain
+            .drain::<()>(0, |_, _| panic!("drain boom"))
+            .unwrap_err(),
         MvpDomainError::Poisoned
     );
     assert_eq!(
-        guarded.drain(0, |_, _| ()).unwrap_err(),
-        MvpDomainError::Poisoned
-    );
-    let listener = Arc::new(RecordingListener::default());
-    assert_eq!(
-        guarded.subscribe(listener).unwrap_err(),
+        g_drain.mutate(|_| Ok(())).unwrap_err(),
         MvpDomainError::Poisoned
     );
 }

@@ -3,6 +3,7 @@
 //! Pure deterministic parser, file-tree summary projector, reviewed-file state, and
 //! byte-budgeted change queue reusable across Web/WASM, iOS, and Android.
 
+mod git_path;
 mod parser;
 mod store;
 #[cfg(test)]

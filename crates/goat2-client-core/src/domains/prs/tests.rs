@@ -31,6 +31,7 @@ fn sample_pr(id: &str, repo: &str, number: u64, state: PrState, updated: u64) ->
         head_ref: format!("feat/{id}"),
         base_ref: "main".into(),
         head_sha: format!("sha-{id}-v1"),
+        observed_seq: 1,
         watched: None,
         checks: Vec::new(),
         review_comments: Vec::new(),
@@ -124,25 +125,54 @@ fn check_rollup_precedence_handles_empty_failing_pending_cancelled_and_passing()
 }
 
 #[test]
-fn stale_head_sha_guards_checks_and_mergeable_mutations() {
+fn stale_head_sha_and_observation_seq_guard_checks_detail_and_mergeable_mutations() {
     let mut store = PrStore::new();
     store
         .upsert_pr(sample_pr("pr-1", "goat-si/goat", 42, PrState::Open, 1_000))
-        .expect("upsert");
+        .expect("upsert v1");
 
+    // Advance PR to head v2 at observed_seq = 2.
+    let mut v2 = sample_pr("pr-1", "goat-si/goat", 42, PrState::Open, 1_500);
+    v2.head_sha = "sha-pr-1-v2".into();
+    v2.observed_seq = 2;
+    store.upsert_pr(v2).expect("upsert v2");
+
+    let rev_before = store.revision();
+    let pending_before = store.pending_changes();
+
+    // Delayed older detail response (observed_seq = 1, head v1) must NOT overwrite head v2.
     assert!(matches!(
-        store.upsert_checks("pr-1", Some("wrong-sha"), vec![]),
+        store.upsert_pr(sample_pr("pr-1", "goat-si/goat", 42, PrState::Open, 1_000)),
+        Err(PullRequestDomainError::StaleObservation {
+            current: 2,
+            got: 1,
+            ..
+        })
+    ));
+    // Empty or stale expected_head_sha on checks rejected without advancing revision/queue.
+    assert!(matches!(
+        store.upsert_checks("pr-1", "", vec![]),
+        Err(PullRequestDomainError::Domain(_))
+    ));
+    assert!(matches!(
+        store.upsert_checks("pr-1", "sha-pr-1-v1", vec![]),
         Err(PullRequestDomainError::StaleHeadSha { .. })
     ));
     assert!(matches!(
-        store.set_mergeable_state("pr-1", "wrong-sha", PrMergeableState::Conflicting),
+        store.set_mergeable_state("pr-1", "sha-pr-1-v1", PrMergeableState::Conflicting),
         Err(PullRequestDomainError::StaleHeadSha { .. })
     ));
+    assert_eq!(store.revision(), rev_before);
+    assert_eq!(store.pending_changes(), pending_before);
+    assert_eq!(
+        store.detail("pr-1").expect("detail").summary.head_sha,
+        "sha-pr-1-v2"
+    );
 
     let rollup = store
         .upsert_checks(
             "pr-1",
-            Some("sha-pr-1-v1"),
+            "sha-pr-1-v2",
             vec![check(
                 "c1",
                 "clippy",
@@ -154,7 +184,7 @@ fn stale_head_sha_guards_checks_and_mergeable_mutations() {
     assert_eq!(rollup.state, PrCheckRollupState::Passing);
 
     store
-        .set_mergeable_state("pr-1", "sha-pr-1-v1", PrMergeableState::Conflicting)
+        .set_mergeable_state("pr-1", "sha-pr-1-v2", PrMergeableState::Conflicting)
         .expect("set conflicting");
     assert_eq!(
         store.detail("pr-1").expect("detail").summary.mergeable,

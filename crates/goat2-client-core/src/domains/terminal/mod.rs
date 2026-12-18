@@ -230,6 +230,9 @@ pub enum TerminalChange {
         rows: u16,
         flush_at_ms: u64,
     },
+    ResizeCancelled {
+        session_id: String,
+    },
     SessionResized {
         session_id: String,
         cols: u16,
@@ -264,6 +267,7 @@ impl TerminalChange {
             Self::SessionUpserted { session_id, .. }
             | Self::SessionRemoved { session_id }
             | Self::ResizeScheduled { session_id, .. }
+            | Self::ResizeCancelled { session_id }
             | Self::SessionResized { session_id, .. }
             | Self::ReconnectStarted { session_id, .. }
             | Self::Reconnected { session_id, .. }

@@ -4,6 +4,7 @@
 //! Pure deterministic store reusable across Web/WASM, iOS, and Android.
 
 mod path;
+mod preview;
 mod store;
 #[cfg(test)]
 mod tests;

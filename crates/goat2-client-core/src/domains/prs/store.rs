@@ -37,6 +37,21 @@ impl PrStore {
         validate_non_empty("repo", &input.repo)?;
         validate_non_empty("head_sha", &input.head_sha)?;
 
+        if let Some(existing) = self.prs.get(&input.pr_id) {
+            if input.observed_seq < existing.summary.observed_seq {
+                return Err(PullRequestDomainError::StaleObservation {
+                    pr_id: input.pr_id,
+                    current: existing.summary.observed_seq,
+                    got: input.observed_seq,
+                });
+            }
+            if input.observed_seq == existing.summary.observed_seq
+                && input.head_sha != existing.summary.head_sha
+            {
+                return Err(PullRequestDomainError::StaleHeadSha { pr_id: input.pr_id });
+            }
+        }
+
         let watched = input.watched.unwrap_or_else(|| {
             self.prs
                 .get(&input.pr_id)
@@ -67,6 +82,7 @@ impl PrStore {
                 head_ref: input.head_ref,
                 base_ref: input.base_ref,
                 head_sha: input.head_sha,
+                observed_seq: input.observed_seq,
                 watched,
                 check_rollup,
                 comment_count,
@@ -90,17 +106,16 @@ impl PrStore {
         Ok(detail)
     }
 
-    /// Replace CI checks for `pr_id`, rejecting stale updates when `expected_head_sha` mismatches.
+    /// Replace CI checks for `pr_id`, strictly requiring `expected_head_sha` to match current head.
     pub fn upsert_checks(
         &mut self,
         pr_id: &str,
-        expected_head_sha: Option<&str>,
+        expected_head_sha: &str,
         mut checks: Vec<PrCheckRun>,
     ) -> Result<PrCheckRollup, PullRequestDomainError> {
+        validate_non_empty("expected_head_sha", expected_head_sha)?;
         let pr = self.pr_mut(pr_id)?;
-        if let Some(sha) = expected_head_sha
-            && pr.summary.head_sha != sha
-        {
+        if pr.summary.head_sha != expected_head_sha {
             return Err(PullRequestDomainError::StaleHeadSha {
                 pr_id: pr_id.to_owned(),
             });

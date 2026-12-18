@@ -33,6 +33,12 @@ pub enum PullRequestDomainError {
     NotFound { pr_id: String },
     #[error("head SHA mismatch for pull request `{pr_id}`")]
     StaleHeadSha { pr_id: String },
+    #[error("stale observation for pull request `{pr_id}` (current {current}, got {got})")]
+    StaleObservation {
+        pr_id: String,
+        current: u64,
+        got: u64,
+    },
     #[error(transparent)]
     Domain(#[from] DomainError),
 }
@@ -147,6 +153,7 @@ pub struct PrSummary {
     pub head_ref: String,
     pub base_ref: String,
     pub head_sha: String,
+    pub observed_seq: u64,
     pub watched: bool,
     pub check_rollup: PrCheckRollup,
     pub comment_count: u32,
@@ -181,6 +188,7 @@ pub struct PrDetailInput {
     pub head_ref: String,
     pub base_ref: String,
     pub head_sha: String,
+    pub observed_seq: u64,
     /// When `None`, preserves existing watch state (or defaults to `false` on insert).
     pub watched: Option<bool>,
     pub checks: Vec<PrCheckRun>,

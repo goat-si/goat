@@ -1,5 +1,6 @@
 //! Unified diff parser with binary detection, per-file truncation budgets, and syntax hints.
 
+use super::git_path::{decode_rename_path, parse_git_diff_header, parse_minus_plus_path};
 use super::{
     DiffFile, DiffFileStatus, DiffFileSummary, DiffHunk, DiffLine, DiffLineKind, DiffParseConfig,
     DiffReadError,
@@ -90,11 +91,22 @@ pub fn parse_unified_diff(
             continue;
         }
 
-        // Support plain unified diffs that begin with `--- ` without a `diff --git` header.
-        if current.is_none() && line.starts_with("--- ") {
-            let old_path = normalize_diff_header_path(line.trim_start_matches("--- "));
-            current = Some(FileBuilder::new(old_path, None));
-            continue;
+        // Plain unified diffs without `diff --git`: start a new file whenever `--- ` appears
+        // outside an open hunk after we have already seen `+++ ` or a hunk on the current file.
+        if line.starts_with("--- ") {
+            let starts_new_plain_file = match current.as_ref() {
+                None => true,
+                Some(b) => !b.in_hunk_body() && b.has_file_body_or_plus(),
+            };
+            if starts_new_plain_file {
+                if let Some(builder) = current.take() {
+                    files.push(builder.finish());
+                }
+                let mut builder = FileBuilder::new(None, None);
+                builder.push_line(line, config)?;
+                current = Some(builder);
+                continue;
+            }
         }
 
         let Some(builder) = current.as_mut() else {
@@ -114,6 +126,8 @@ pub fn parse_unified_diff(
 struct FileBuilder {
     old_path: Option<String>,
     new_path: Option<String>,
+    saw_plus_header: bool,
+    saw_any_hunk: bool,
     is_new_file: bool,
     is_deleted_file: bool,
     is_renamed: bool,
@@ -129,9 +143,11 @@ struct FileBuilder {
 }
 
 struct HunkCursor {
-    hunk: DiffHunk,
+    hunk: Option<DiffHunk>,
     next_old: u32,
     next_new: u32,
+    remaining_old: u32,
+    remaining_new: u32,
 }
 
 impl FileBuilder {
@@ -139,6 +155,8 @@ impl FileBuilder {
         Self {
             old_path,
             new_path,
+            saw_plus_header: false,
+            saw_any_hunk: false,
             is_new_file: false,
             is_deleted_file: false,
             is_renamed: false,
@@ -154,21 +172,33 @@ impl FileBuilder {
         }
     }
 
+    fn in_hunk_body(&self) -> bool {
+        self.active_hunk
+            .as_ref()
+            .is_some_and(|c| c.remaining_old > 0 || c.remaining_new > 0)
+    }
+
+    fn has_file_body_or_plus(&self) -> bool {
+        self.saw_plus_header || self.saw_any_hunk || self.is_binary
+    }
+
     fn flush_hunk(&mut self) {
-        if let Some(cursor) = self.active_hunk.take() {
-            self.hunks.push(cursor.hunk);
+        if let Some(cursor) = self.active_hunk.take()
+            && let Some(hunk) = cursor.hunk
+        {
+            self.hunks.push(hunk);
         }
     }
 
     fn push_line(&mut self, line: &str, config: &DiffParseConfig) -> Result<(), DiffReadError> {
-        if self.active_hunk.is_none() {
+        if !self.in_hunk_body() {
             if let Some(rest) = line.strip_prefix("rename from ") {
-                self.old_path = Some(unquote_git_path(rest));
+                self.old_path = Some(decode_rename_path(rest)?);
                 self.is_renamed = true;
                 return Ok(());
             }
             if let Some(rest) = line.strip_prefix("rename to ") {
-                self.new_path = Some(unquote_git_path(rest));
+                self.new_path = Some(decode_rename_path(rest)?);
                 self.is_renamed = true;
                 return Ok(());
             }
@@ -181,23 +211,23 @@ impl FileBuilder {
                 return Ok(());
             }
             if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                self.flush_hunk();
                 self.is_binary = true;
                 self.hunks.clear();
                 return Ok(());
             }
             if let Some(rest) = line.strip_prefix("--- ") {
-                if rest.trim() == "/dev/null" {
-                    self.is_new_file = true;
-                } else if let Some(path) = normalize_diff_header_path(rest) {
-                    self.old_path = Some(path);
+                match parse_minus_plus_path(rest, "a/")? {
+                    None => self.is_new_file = true,
+                    Some(path) => self.old_path = Some(path),
                 }
                 return Ok(());
             }
             if let Some(rest) = line.strip_prefix("+++ ") {
-                if rest.trim() == "/dev/null" {
-                    self.is_deleted_file = true;
-                } else if let Some(path) = normalize_diff_header_path(rest) {
-                    self.new_path = Some(path);
+                self.saw_plus_header = true;
+                match parse_minus_plus_path(rest, "b/")? {
+                    None => self.is_deleted_file = true,
+                    Some(path) => self.new_path = Some(path),
                 }
                 return Ok(());
             }
@@ -207,18 +237,35 @@ impl FileBuilder {
             return Ok(());
         }
 
-        if line.starts_with("@@ ") {
+        if line.starts_with("@@ ") && !self.in_hunk_body() {
             self.flush_hunk();
-            if self.is_truncated {
-                return Ok(());
-            }
+            self.saw_any_hunk = true;
             let hunk = parse_hunk_header(line)?;
             let next_old = hunk.old_start;
             let next_new = hunk.new_start;
+            let remaining_old = hunk.old_count;
+            let remaining_new = hunk.new_count;
+
+            let header_cost = line.len() as u64 + 1;
+            let retain_hunk = if self.is_truncated {
+                false
+            } else if self.bytes_used.saturating_add(header_cost) > config.max_file_bytes {
+                self.mark_truncated(format!(
+                    "file diff exceeded byte budget ({} bytes)",
+                    config.max_file_bytes
+                ));
+                false
+            } else {
+                self.bytes_used = self.bytes_used.saturating_add(header_cost);
+                true
+            };
+
             self.active_hunk = Some(HunkCursor {
-                hunk,
+                hunk: retain_hunk.then_some(hunk),
                 next_old,
                 next_new,
+                remaining_old,
+                remaining_new,
             });
             return Ok(());
         }
@@ -240,28 +287,36 @@ impl FileBuilder {
         };
 
         match kind {
-            DiffLineKind::Addition => self.additions = self.additions.saturating_add(1),
-            DiffLineKind::Deletion => self.deletions = self.deletions.saturating_add(1),
-            DiffLineKind::Context | DiffLineKind::NoNewline => {}
+            DiffLineKind::Addition => {
+                self.additions = self.additions.saturating_add(1);
+                cursor.remaining_new = cursor.remaining_new.saturating_sub(1);
+            }
+            DiffLineKind::Deletion => {
+                self.deletions = self.deletions.saturating_add(1);
+                cursor.remaining_old = cursor.remaining_old.saturating_sub(1);
+            }
+            DiffLineKind::Context => {
+                cursor.remaining_old = cursor.remaining_old.saturating_sub(1);
+                cursor.remaining_new = cursor.remaining_new.saturating_sub(1);
+            }
+            DiffLineKind::NoNewline => {}
         }
 
-        if self.is_truncated {
+        if self.is_truncated || cursor.hunk.is_none() {
             return Ok(());
         }
 
         let next_bytes = self.bytes_used.saturating_add(line.len() as u64 + 1);
         let next_lines = self.lines_used.saturating_add(1);
         if next_bytes > config.max_file_bytes {
-            self.is_truncated = true;
-            self.truncation_reason = Some(format!(
+            self.mark_truncated(format!(
                 "file diff exceeded byte budget ({} bytes)",
                 config.max_file_bytes
             ));
             return Ok(());
         }
         if next_lines > config.max_lines_per_file {
-            self.is_truncated = true;
-            self.truncation_reason = Some(format!(
+            self.mark_truncated(format!(
                 "file diff exceeded line budget ({} lines)",
                 config.max_lines_per_file
             ));
@@ -292,13 +347,22 @@ impl FileBuilder {
             DiffLineKind::NoNewline => (None, None),
         };
 
-        cursor.hunk.lines.push(DiffLine {
-            kind,
-            old_line,
-            new_line,
-            content: body.to_owned(),
-        });
+        if let Some(hunk) = cursor.hunk.as_mut() {
+            hunk.lines.push(DiffLine {
+                kind,
+                old_line,
+                new_line,
+                content: body.to_owned(),
+            });
+        }
         Ok(())
+    }
+
+    fn mark_truncated(&mut self, reason: String) {
+        if !self.is_truncated {
+            self.is_truncated = true;
+            self.truncation_reason = Some(reason);
+        }
     }
 
     fn finish(mut self) -> DiffFile {
@@ -340,95 +404,6 @@ impl FileBuilder {
             hunks: self.hunks,
         }
     }
-}
-
-fn parse_git_diff_header(line: &str) -> Result<(Option<String>, Option<String>), DiffReadError> {
-    let rest = line
-        .strip_prefix("diff --git ")
-        .ok_or_else(|| DiffReadError::MalformedDiff {
-            reason: "missing `diff --git ` prefix".into(),
-        })?;
-    let (first, second) =
-        split_two_git_paths(rest).ok_or_else(|| DiffReadError::MalformedDiff {
-            reason: format!("unable to parse diff header paths: `{line}`"),
-        })?;
-    Ok((
-        normalize_diff_header_path(&first),
-        normalize_diff_header_path(&second),
-    ))
-}
-
-fn split_two_git_paths(input: &str) -> Option<(String, String)> {
-    let trimmed = input.trim();
-    if trimmed.starts_with('"') {
-        let (first, rem) = parse_quoted_token(trimmed)?;
-        let rem = rem.trim_start();
-        let (second, _) = if rem.starts_with('"') {
-            parse_quoted_token(rem)?
-        } else {
-            (rem.to_owned(), "")
-        };
-        return Some((first, second));
-    }
-    let idx = trimmed.find(" b/")?;
-    let first = trimmed[..idx].to_owned();
-    let second = trimmed[idx + 1..].to_owned();
-    Some((first, second))
-}
-
-fn parse_quoted_token(input: &str) -> Option<(String, &str)> {
-    let mut chars = input.char_indices();
-    if chars.next()?.1 != '"' {
-        return None;
-    }
-    let mut out = String::new();
-    let mut escaped = false;
-    for (idx, ch) in chars {
-        if escaped {
-            match ch {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                other => out.push(other),
-            }
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == '"' {
-            return Some((out, &input[idx + 1..]));
-        }
-        out.push(ch);
-    }
-    None
-}
-
-fn unquote_git_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('"')
-        && let Some((unquoted, _)) = parse_quoted_token(trimmed)
-    {
-        return unquoted;
-    }
-    trimmed.to_owned()
-}
-
-fn normalize_diff_header_path(raw: &str) -> Option<String> {
-    let no_tab = raw.split('\t').next().unwrap_or(raw).trim();
-    if no_tab.is_empty() || no_tab == "/dev/null" {
-        return None;
-    }
-    let unquoted = unquote_git_path(no_tab);
-    let stripped = unquoted
-        .strip_prefix("a/")
-        .or_else(|| unquoted.strip_prefix("b/"))
-        .unwrap_or(&unquoted);
-    (!stripped.is_empty()).then(|| stripped.to_owned())
 }
 
 fn parse_hunk_header(line: &str) -> Result<DiffHunk, DiffReadError> {

@@ -1,9 +1,14 @@
 //! Shared panic-contained, lock-safe wake-signal + pull-drain guard for `M1-H1` domain handles.
 //!
-//! Lock ordering invariant:
-//! - Never hold `state` lock while acquiring `listener` lock or calling a foreign listener.
-//! - Foreign `Arc<dyn MvpChangeListener>` values are always cloned out and dropped unlocked.
-//! - Any panic inside a store mutation marks the slot permanently poisoned so callers receive
+//! Locking & wake-coalescing invariants:
+//! - A single mutex guards `(store, active_listener, drain_epoch, woken_for, poisoned)`, so wake
+//!   reservations are atomically bound to `(listener_id, drain_epoch)` with zero split-lock races.
+//! - Foreign `MvpChangeListener` callbacks and `Arc<dyn MvpChangeListener>` drops ALWAYS run
+//!   strictly outside the mutex, so re-entrant calls or foreign `Drop` handlers never deadlock.
+//! - Failed/panicking callbacks only re-arm the wake if they still own the active
+//!   `(listener_id, drain_epoch)` reservation, preventing obsolete callbacks from triggering
+//!   duplicate wakes on a newer cycle or replacement listener.
+//! - Any panic inside a store operation marks the slot permanently poisoned so callers receive
 //!   `MvpDomainError::Poisoned` instead of observing half-mutated state.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -33,7 +38,7 @@ pub enum MvpDomainKind {
     Files,
 }
 
-/// Coalesced wake-up signal emitted at most once per pull-drain cycle.
+/// Coalesced wake-up signal emitted at most once per `(subscription, drain_cycle)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct MvpWakeSignal {
     pub domain: MvpDomainKind,
@@ -86,6 +91,12 @@ pub enum MvpDomainError {
     },
     #[error("head SHA mismatch for pull request `{pr_id}`")]
     StaleHeadSha { pr_id: String },
+    #[error("stale observation for pull request `{pr_id}` (current {current}, got {got})")]
+    StaleObservation {
+        pr_id: String,
+        current: u64,
+        got: u64,
+    },
     #[error("path `{path}` is outside the workspace boundary")]
     PathOutsideWorkspace { path: String },
     #[error("invalid line range {start_line}..={end_line}")]
@@ -167,6 +178,15 @@ impl From<PullRequestDomainError> for MvpDomainError {
                 id: pr_id,
             },
             PullRequestDomainError::StaleHeadSha { pr_id } => Self::StaleHeadSha { pr_id },
+            PullRequestDomainError::StaleObservation {
+                pr_id,
+                current,
+                got,
+            } => Self::StaleObservation {
+                pr_id,
+                current,
+                got,
+            },
             PullRequestDomainError::Domain(domain) => domain.into(),
         }
     }
@@ -198,14 +218,19 @@ impl From<FilesDomainError> for MvpDomainError {
 
 struct StoreSlot<S> {
     store: S,
-    wake_armed: bool,
     poisoned: bool,
+    next_listener_id: u64,
+    active_listener: Option<(u64, Arc<dyn MvpChangeListener>)>,
+    drain_epoch: u64,
+    /// `(listener_id, drain_epoch)` currently holding the single wake reservation for this cycle.
+    woken_for: Option<(u64, u64)>,
 }
 
-#[derive(Default)]
-struct ListenerSlot {
-    next_id: u64,
-    active: Option<(u64, Arc<dyn MvpChangeListener>)>,
+struct WakeReservation {
+    listener_id: u64,
+    drain_epoch: u64,
+    listener: Arc<dyn MvpChangeListener>,
+    signal: MvpWakeSignal,
 }
 
 /// Trait implemented by each pure domain store so [`GuardedStore`] can read revision/pending counts.
@@ -217,7 +242,6 @@ pub(crate) trait WakeableStore {
 pub(crate) struct GuardedStore<S> {
     domain: MvpDomainKind,
     state: Mutex<StoreSlot<S>>,
-    listener: Mutex<ListenerSlot>,
     listener_failures: AtomicU64,
 }
 
@@ -227,10 +251,12 @@ impl<S: WakeableStore> GuardedStore<S> {
             domain,
             state: Mutex::new(StoreSlot {
                 store,
-                wake_armed: true,
                 poisoned: false,
+                next_listener_id: 0,
+                active_listener: None,
+                drain_epoch: 0,
+                woken_for: None,
             }),
-            listener: Mutex::new(ListenerSlot::default()),
             listener_failures: AtomicU64::new(0),
         }
     }
@@ -239,7 +265,7 @@ impl<S: WakeableStore> GuardedStore<S> {
         &self,
         op: impl FnOnce(&S) -> Result<R, MvpDomainError>,
     ) -> Result<R, MvpDomainError> {
-        let mut slot = self.lock_state()?;
+        let mut slot = self.lock_healthy()?;
         match catch_unwind(AssertUnwindSafe(|| op(&slot.store))) {
             Ok(result) => result,
             Err(_) => {
@@ -253,8 +279,8 @@ impl<S: WakeableStore> GuardedStore<S> {
         &self,
         op: impl FnOnce(&mut S) -> Result<R, MvpDomainError>,
     ) -> Result<R, MvpDomainError> {
-        let (result, wake) = {
-            let mut slot = self.lock_state()?;
+        let (result, reservation) = {
+            let mut slot = self.lock_healthy()?;
             let res = match catch_unwind(AssertUnwindSafe(|| op(&mut slot.store))) {
                 Ok(r) => r,
                 Err(_) => {
@@ -262,12 +288,12 @@ impl<S: WakeableStore> GuardedStore<S> {
                     return Err(MvpDomainError::Poisoned);
                 }
             };
-            let signal = self.take_wake(&mut slot);
-            (res, signal)
+            let reservation = self.reserve_wake(&mut slot);
+            (res, reservation)
         };
 
-        if let Some(signal) = wake {
-            self.deliver_wake(signal)?;
+        if let Some(reservation) = reservation {
+            self.deliver_wake(reservation);
         }
         result
     }
@@ -278,10 +304,11 @@ impl<S: WakeableStore> GuardedStore<S> {
         op: impl FnOnce(&mut S, u64) -> B,
     ) -> Result<B, MvpDomainError> {
         let budget = resolve_drain_budget(byte_budget);
-        let mut slot = self.lock_state()?;
+        let mut slot = self.lock_healthy()?;
         match catch_unwind(AssertUnwindSafe(|| op(&mut slot.store, budget))) {
             Ok(batch) => {
-                slot.wake_armed = true;
+                slot.drain_epoch = slot.drain_epoch.saturating_add(1);
+                slot.woken_for = None;
                 Ok(batch)
             }
             Err(_) => {
@@ -295,64 +322,57 @@ impl<S: WakeableStore> GuardedStore<S> {
         &self,
         listener: Arc<dyn MvpChangeListener>,
     ) -> Result<u64, MvpDomainError> {
-        // Verify store is healthy before registering.
-        let id = {
-            let mut lslot = lock_listener(&self.listener);
-            if lslot.active.is_some() {
-                return Err(MvpDomainError::ListenerAlreadySubscribed);
-            }
-            lslot.next_id = lslot.next_id.saturating_add(1);
-            let id = lslot.next_id;
-            lslot.active = Some((id, listener));
-            id
-        };
-
-        let pending_signal = match self.lock_state() {
-            Ok(mut slot) => {
-                // A newly subscribed listener has never been woken for currently pending changes.
-                slot.wake_armed = true;
-                self.take_wake(&mut slot)
-            }
-            Err(err) => {
-                // Roll back listener registration if store was already poisoned.
-                let dropped = {
-                    let mut lslot = lock_listener(&self.listener);
-                    if lslot.active.as_ref().is_some_and(|(cur, _)| *cur == id) {
-                        lslot.active.take()
+        let mut rejected_listener: Option<Arc<dyn MvpChangeListener>> = None;
+        let outcome = {
+            match self.lock_healthy() {
+                Err(err) => {
+                    rejected_listener = Some(listener);
+                    Err(err)
+                }
+                Ok(mut slot) => {
+                    if slot.active_listener.is_some() {
+                        rejected_listener = Some(listener);
+                        Err(MvpDomainError::ListenerAlreadySubscribed)
                     } else {
-                        None
+                        slot.next_listener_id = slot.next_listener_id.saturating_add(1);
+                        let id = slot.next_listener_id;
+                        slot.active_listener = Some((id, listener));
+                        slot.woken_for = None;
+                        let reservation = self.reserve_wake(&mut slot);
+                        Ok((id, reservation))
                     }
-                };
-                drop(dropped);
-                return Err(err);
+                }
             }
         };
 
-        if let Some(signal) = pending_signal {
-            self.deliver_wake(signal)?;
+        // Ensure rejected foreign references drop strictly outside the mutex.
+        drop(rejected_listener);
+
+        let (id, reservation) = outcome?;
+        if let Some(reservation) = reservation {
+            self.deliver_wake(reservation);
         }
         Ok(id)
     }
 
     pub(crate) fn unsubscribe(&self, listener_id: u64) -> bool {
         let removed = {
-            let mut lslot = lock_listener(&self.listener);
-            if lslot
-                .active
+            let mut slot = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot
+                .active_listener
                 .as_ref()
                 .is_some_and(|(cur, _)| *cur == listener_id)
             {
-                lslot.active.take()
+                let old = slot.active_listener.take();
+                slot.woken_for = None;
+                old
             } else {
                 None
             }
         };
         let was_present = removed.is_some();
-        // Drop foreign Arc strictly outside all locks.
+        // Drop foreign Arc strictly outside the mutex after all state mutations completed.
         drop(removed);
-        if was_present && let Ok(mut slot) = self.lock_state() {
-            slot.wake_armed = true;
-        }
         was_present
     }
 
@@ -360,7 +380,7 @@ impl<S: WakeableStore> GuardedStore<S> {
         self.listener_failures.load(Ordering::Relaxed)
     }
 
-    fn lock_state(&self) -> Result<MutexGuard<'_, StoreSlot<S>>, MvpDomainError> {
+    fn lock_healthy(&self) -> Result<MutexGuard<'_, StoreSlot<S>>, MvpDomainError> {
         let guard = self.state.lock().map_err(|_| MvpDomainError::Poisoned)?;
         if guard.poisoned {
             return Err(MvpDomainError::Poisoned);
@@ -368,50 +388,56 @@ impl<S: WakeableStore> GuardedStore<S> {
         Ok(guard)
     }
 
-    fn take_wake(&self, slot: &mut StoreSlot<S>) -> Option<MvpWakeSignal> {
+    fn reserve_wake(&self, slot: &mut StoreSlot<S>) -> Option<WakeReservation> {
         let pending = slot.store.pending_changes();
-        if pending == 0 || !slot.wake_armed {
+        if pending == 0 {
             return None;
         }
-        slot.wake_armed = false;
-        Some(MvpWakeSignal {
-            domain: self.domain,
-            revision: slot.store.revision(),
-            pending_changes: pending,
+        let (listener_id, listener) = slot.active_listener.as_ref()?;
+        let key = (*listener_id, slot.drain_epoch);
+        if slot.woken_for == Some(key) {
+            return None;
+        }
+        slot.woken_for = Some(key);
+        Some(WakeReservation {
+            listener_id: *listener_id,
+            drain_epoch: slot.drain_epoch,
+            listener: Arc::clone(listener),
+            signal: MvpWakeSignal {
+                domain: self.domain,
+                revision: slot.store.revision(),
+                pending_changes: pending,
+            },
         })
     }
 
-    fn deliver_wake(&self, signal: MvpWakeSignal) -> Result<(), MvpDomainError> {
-        let listener = {
-            let lslot = lock_listener(&self.listener);
-            lslot.active.as_ref().map(|(_, l)| Arc::clone(l))
-        };
+    fn deliver_wake(&self, reservation: WakeReservation) {
+        let WakeReservation {
+            listener_id,
+            drain_epoch,
+            listener,
+            signal,
+        } = reservation;
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            listener.on_domain_changes_available(signal)
+        }));
+        drop(listener);
 
-        let delivered = match listener {
-            None => false,
-            Some(cb) => {
-                let res = catch_unwind(AssertUnwindSafe(|| cb.on_domain_changes_available(signal)));
-                drop(cb);
-                match res {
-                    Ok(Ok(())) => true,
-                    Ok(Err(_)) | Err(_) => {
-                        self.listener_failures.fetch_add(1, Ordering::Relaxed);
-                        false
-                    }
+        let failed = !matches!(res, Ok(Ok(())));
+        if failed {
+            self.listener_failures.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut slot) = self.lock_healthy() {
+                let still_same_reservation = slot.woken_for == Some((listener_id, drain_epoch))
+                    && slot
+                        .active_listener
+                        .as_ref()
+                        .is_some_and(|(cur, _)| *cur == listener_id);
+                if still_same_reservation {
+                    slot.woken_for = None;
                 }
             }
-        };
-
-        if !delivered {
-            let mut slot = self.lock_state()?;
-            slot.wake_armed = true;
         }
-        Ok(())
     }
-}
-
-fn lock_listener(mutex: &Mutex<ListenerSlot>) -> MutexGuard<'_, ListenerSlot> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) fn resolve_drain_budget(byte_budget: u64) -> u64 {

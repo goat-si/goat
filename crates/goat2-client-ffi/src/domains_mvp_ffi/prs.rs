@@ -47,14 +47,14 @@ impl PrStoreHandle {
     pub fn upsert_checks(
         &self,
         pr_id: String,
-        expected_head_sha: Option<String>,
+        expected_head_sha: String,
         checks: Vec<FfiPrCheckRun>,
     ) -> Result<FfiPrCheckRollup, MvpDomainError> {
         self.inner.mutate(|store| {
             store
                 .upsert_checks(
                     &pr_id,
-                    expected_head_sha.as_deref(),
+                    &expected_head_sha,
                     checks.into_iter().map(Into::into).collect(),
                 )
                 .map(Into::into)

@@ -120,10 +120,12 @@ fn resize_validation_debounce_coalescing_cancellation_and_due_flush() {
         }
     );
 
-    // Scheduling then returning to committed size cancels debounce.
+    // Scheduling then returning to committed size cancels debounce and emits ResizeCancelled.
     store
         .request_resize("t1", TerminalDimensions { cols: 90, rows: 25 }, 200)
         .expect("schedule");
+    let _ = store.drain_changes(DEFAULT_DRAIN_BATCH_BYTES);
+    let rev_before_cancel = store.revision();
     assert_eq!(
         store
             .request_resize(
@@ -138,6 +140,81 @@ fn resize_validation_debounce_coalescing_cancellation_and_due_flush() {
         TerminalResizeOutcome::Cancelled
     );
     assert_eq!(store.next_resize_deadline_ms(), None);
+    assert_eq!(store.revision(), rev_before_cancel + 1);
+    let cancel_batch = store.drain_changes(DEFAULT_DRAIN_BATCH_BYTES);
+    assert_eq!(cancel_batch.changes.len(), 1);
+    assert!(matches!(
+        cancel_batch.changes[0],
+        super::TerminalChange::ResizeCancelled { .. }
+    ));
+}
+
+#[test]
+fn rejects_future_generation_duplicate_reconnect_and_clears_stale_lifecycle_state() {
+    let mut store = TerminalStore::new(50);
+    store.upsert_session(sample_input("t1")).expect("upsert");
+    store.begin_reconnect("t1", 2).expect("gen 2");
+    store
+        .complete_reconnect(
+            "t1",
+            2,
+            TerminalCursor {
+                epoch: 5,
+                byte_offset: 1024,
+            },
+        )
+        .expect("complete reconnect");
+
+    // Duplicate reconnect completion is rejected without resetting cursor.
+    assert!(matches!(
+        store.complete_reconnect(
+            "t1",
+            2,
+            TerminalCursor {
+                epoch: 0,
+                byte_offset: 0,
+            }
+        ),
+        Err(TerminalDomainError::Domain(_))
+    ));
+    assert_eq!(store.session("t1").expect("t1").cursor.byte_offset, 1024);
+
+    // Future generation (3 while current is 2) rejected on metadata and exit.
+    assert!(matches!(
+        store.update_metadata("t1", 3, TerminalMetadataPatch::default()),
+        Err(TerminalDomainError::StaleGeneration {
+            current: 2,
+            got: 3,
+            ..
+        })
+    ));
+    assert!(matches!(
+        store.mark_exited("t1", 3, Some(1)),
+        Err(TerminalDomainError::StaleGeneration {
+            current: 2,
+            got: 3,
+            ..
+        })
+    ));
+
+    // Pending resize cleared when upserted to new generation, and exit_code cleared on Running.
+    store
+        .request_resize(
+            "t1",
+            TerminalDimensions {
+                cols: 100,
+                rows: 30,
+            },
+            10,
+        )
+        .expect("schedule");
+    store.mark_exited("t1", 2, Some(7)).expect("exit 7");
+    let mut restarted = sample_input("t1");
+    restarted.reconnect_generation = 3;
+    restarted.status = TerminalStatus::Running;
+    let s = store.upsert_session(restarted).expect("restart gen 3");
+    assert_eq!(s.exit_code, None);
+    assert_eq!(s.resize_state.pending, None);
 }
 
 #[test]

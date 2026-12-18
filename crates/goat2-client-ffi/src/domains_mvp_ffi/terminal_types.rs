@@ -293,6 +293,9 @@ pub enum FfiTerminalChange {
         rows: u16,
         flush_at_ms: u64,
     },
+    ResizeCancelled {
+        session_id: String,
+    },
     SessionResized {
         session_id: String,
         cols: u16,
@@ -348,6 +351,7 @@ impl From<TerminalChange> for FfiTerminalChange {
                 rows,
                 flush_at_ms,
             },
+            TerminalChange::ResizeCancelled { session_id } => Self::ResizeCancelled { session_id },
             TerminalChange::SessionResized {
                 session_id,
                 cols,

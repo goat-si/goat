@@ -4,13 +4,13 @@ use crate::domains::{DomainError, DomainKind};
 
 use super::FilesDomainError;
 
-/// Normalize a workspace-relative directory path (`""` or `"."` maps to root `""`).
+/// Normalize a workspace-relative directory path (`""`, `"."`, or `"./"` maps to root `""`).
 ///
-/// Rejects absolute paths, Windows drive prefixes, backslashes, NUL/control bytes, and any `..`
-/// segment to guarantee strict workspace containment.
+/// Rejects control bytes, backslashes, absolute paths, home prefixes, Windows drive prefixes
+/// (both raw and after stripping leading `.` segments), and any `..` segment.
 pub fn normalize_directory_path(raw: &str) -> Result<String, FilesDomainError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
+    validate_raw_safety(raw)?;
+    if raw.is_empty() || raw == "." || raw == "./" {
         return Ok(String::new());
     }
     normalize_segments(raw, true)
@@ -18,9 +18,10 @@ pub fn normalize_directory_path(raw: &str) -> Result<String, FilesDomainError> {
 
 /// Normalize a non-empty workspace-relative file or entry path.
 ///
-/// Rejects empty/root paths, absolute paths, Windows drive prefixes, backslashes, NUL/control
-/// bytes, and any `..` segment.
+/// Rejects empty/root paths, control bytes, backslashes, absolute paths, home prefixes, Windows
+/// drive prefixes (including `./C:/x`), and any `..` segment.
 pub fn normalize_workspace_path(raw: &str) -> Result<String, FilesDomainError> {
+    validate_raw_safety(raw)?;
     let normalized = normalize_segments(raw, false)?;
     if normalized.is_empty() {
         return Err(FilesDomainError::Domain(DomainError::InvalidInput {
@@ -48,7 +49,7 @@ pub fn file_name(normalized_path: &str) -> &str {
     }
 }
 
-fn normalize_segments(raw: &str, allow_empty: bool) -> Result<String, FilesDomainError> {
+fn validate_raw_safety(raw: &str) -> Result<(), FilesDomainError> {
     if raw.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f) {
         return Err(FilesDomainError::PathOutsideWorkspace {
             path: raw.to_owned(),
@@ -69,7 +70,10 @@ fn normalize_segments(raw: &str, allow_empty: bool) -> Result<String, FilesDomai
             path: raw.to_owned(),
         });
     }
+    Ok(())
+}
 
+fn normalize_segments(raw: &str, allow_empty: bool) -> Result<String, FilesDomainError> {
     let mut segments: Vec<&str> = Vec::new();
     for segment in raw.split('/') {
         if segment.is_empty() || segment == "." {
@@ -81,6 +85,14 @@ fn normalize_segments(raw: &str, allow_empty: bool) -> Result<String, FilesDomai
             });
         }
         segments.push(segment);
+    }
+
+    if let Some(&first) = segments.first()
+        && (has_windows_drive_prefix(first) || first.starts_with('~'))
+    {
+        return Err(FilesDomainError::PathOutsideWorkspace {
+            path: raw.to_owned(),
+        });
     }
 
     if segments.is_empty() && !allow_empty {
