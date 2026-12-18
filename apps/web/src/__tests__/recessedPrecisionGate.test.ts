@@ -148,7 +148,10 @@ describe("GOAT 2 Recessed Precision — Phase 18 Permanent Regression Gate", () 
       const sub = relPath.slice("apps/web/src/".length);
       if (!GUARDED_CHROME_DIRS.some((dir) => sub.startsWith(dir))) continue;
       if (!/\.(?:tsx?)$/.test(relPath)) continue;
-      const stripped = stripTsComments(readRepo(relPath));
+      const raw = readRepo(relPath);
+      // Comment stripping only blanks characters to spaces, so a file without the raw token cannot match after stripping.
+      if (!raw.includes("SparklesIcon")) continue;
+      const stripped = stripTsComments(raw);
       if (/\bSparklesIcon\b/.test(stripped)) {
         sparklesChromeHits.push(relPath);
       }
