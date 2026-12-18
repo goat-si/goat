@@ -4,6 +4,7 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::sync::mpsc;
 
@@ -13,11 +14,20 @@ use serde_json::Value;
 
 use super::*;
 
+/// /tmp on Unix (a control socket's path must stay short); the system's temporary folder elsewhere.
+fn scratch_root() -> std::path::PathBuf {
+    if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 fn scratch() -> (tempfile::TempDir, Home) {
     goat2_pen_node::account::client::forbid_default_url_for_tests();
     let dir = tempfile::Builder::new()
         .prefix("p2g-lo-")
-        .tempdir_in("/tmp")
+        .tempdir_in(scratch_root())
         .unwrap();
     let home = Home::open_dir_with(
         ChannelTag::Release,
@@ -39,6 +49,7 @@ async fn logout(home: &Home, answer: Duration) -> (i32, String, String) {
 }
 
 /// One connection of a fake daemon: the check answered (Rust or Go), then the request returned and `answer` sent.
+#[cfg(unix)]
 fn daemon_once(home: &Home, rust: bool, answer: &'static str) -> std::thread::JoinHandle<String> {
     let l = UnixListener::bind(home.path("control.sock")).unwrap();
     std::thread::spawn(move || {
@@ -97,6 +108,7 @@ async fn a_daemon_the_socket_did_not_reach_takes_the_request_from_the_file() {
     assert_eq!((code, out.as_str()), (0, "not signed in\n"));
 }
 
+#[cfg(unix)] // a Unix-socket fake daemon
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rust_daemon_signs_out_on_account_logout() {
     let (_d, home) = scratch();
@@ -112,6 +124,7 @@ async fn a_rust_daemon_signs_out_on_account_logout() {
     assert!(!home.path(SIGNOUT_PENDING_FILE).exists());
 }
 
+#[cfg(unix)] // a Unix-socket fake daemon
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_go_daemon_is_refused_before_account_logout() {
     let (_d, home) = scratch();

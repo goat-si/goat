@@ -549,7 +549,7 @@ mod tests {
         );
         let dir = tempfile::Builder::new()
             .prefix("p2g-local-")
-            .tempdir_in("/tmp")
+            .tempdir()
             .unwrap();
         let home = Home::open_dir_with(
             goat2_pen_proto::wire::ChannelTag::Release,

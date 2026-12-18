@@ -4,11 +4,14 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -26,7 +29,9 @@ use super::*;
 const SUB: &str = "p2g-cli";
 const EMAIL: &str = "cli@example.test";
 
-/// A Go program built once per test process into this target's fixed folder (never a mktemp build dir).
+/// A Go program built once per test process into one fixed folder under this target (never a mktemp build dir, never a
+/// name per process): parallel test processes build one at a time under an exclusive lock, into a staging name renamed
+/// over the binary.
 fn go_build(pkg: &'static str, name: &'static str) -> PathBuf {
     static BUILT: OnceLock<Mutex<Vec<(&'static str, PathBuf)>>> = OnceLock::new();
     let built = BUILT.get_or_init(|| Mutex::new(Vec::new()));
@@ -34,11 +39,14 @@ fn go_build(pkg: &'static str, name: &'static str) -> PathBuf {
     if let Some((_, p)) = built.iter().find(|(n, _)| *n == name) {
         return p.clone();
     }
+    // target/debug/deps/<test> -> target/tmp, the folder CARGO_TARGET_TMPDIR names for integration tests
     let exe = std::env::current_exe().unwrap();
-    let target = exe.ancestors().nth(2).unwrap().to_path_buf();
-    let dir = target.join("p2g-cli-oracles");
-    let out = dir.join(format!("{name}-{}", std::process::id()));
+    let dir = exe.ancestors().nth(3).unwrap().join("tmp/p2g-cli-oracles");
     std::fs::create_dir_all(&dir).unwrap();
+    let lock = std::fs::File::create(dir.join("build.lock")).unwrap();
+    lock.lock().unwrap(); // released when `lock` closes
+    let out = dir.join(name);
+    let staging = dir.join(format!(".{name}.building"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut cmd = Command::new("go");
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
@@ -46,11 +54,13 @@ fn go_build(pkg: &'static str, name: &'static str) -> PathBuf {
     let status = cmd
         .current_dir(root.join("pen"))
         .args(["build", "-o"])
-        .arg(&out)
+        .arg(&staging)
         .arg(pkg)
         .status()
         .expect("go is required for the login oracle");
     assert!(status.success(), "building {pkg} failed");
+    std::fs::rename(&staging, &out).unwrap();
+    drop(lock);
     built.push((name, out.clone()));
     out
 }
@@ -71,7 +81,7 @@ impl LoginTest {
             .unwrap();
         let mut cmd = Command::new(bin);
         goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let mut child = cmd
+        let child = cmd
             .env_clear()
             .env("HOME", home.path())
             .args(["--listen", "127.0.0.1:0", "--approve"])
@@ -80,7 +90,13 @@ impl LoginTest {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let stdout = child.stdout.take().unwrap();
+        // The guard first: a failed readiness wait below still kills and reaps the child.
+        let mut svc = LoginTest {
+            child,
+            url: String::new(),
+            _home: home,
+        };
+        let stdout = svc.child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut line = String::new();
@@ -91,12 +107,8 @@ impl LoginTest {
         let line = rx
             .recv_timeout(Duration::from_secs(120))
             .expect("logintest became ready");
-        let url = line.trim().strip_prefix("url ").unwrap().to_owned();
-        LoginTest {
-            child,
-            url,
-            _home: home,
-        }
+        svc.url = line.trim().strip_prefix("url ").unwrap().to_owned();
+        svc
     }
 }
 
@@ -107,12 +119,21 @@ impl Drop for LoginTest {
     }
 }
 
+/// /tmp on Unix (a control socket's path must stay short); the system's temporary folder elsewhere.
+fn scratch_root() -> std::path::PathBuf {
+    if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 fn scratch() -> (tempfile::TempDir, Home) {
     // No login test may reach the production service (a flag default or an unset GOAT2_PEN_LOGIN falls back to it).
     goat2_pen_node::account::client::forbid_default_url_for_tests();
     let dir = tempfile::Builder::new()
         .prefix("p2g-cli-")
-        .tempdir_in("/tmp")
+        .tempdir_in(scratch_root())
         .unwrap();
     let home = Home::open_dir_with(
         ChannelTag::Release,
@@ -220,12 +241,14 @@ impl AccountDialer for Offline {
 
 /// A fake daemon on the home's control socket: each connection gets the implementation check (answered as a Rust
 /// daemon when `rust`, else as Go), then one request, recorded and answered by `answer`.
+#[cfg(unix)]
 struct FakeDaemon {
     stop: Arc<AtomicBool>,
     reqs: Arc<Mutex<Vec<Value>>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl FakeDaemon {
     fn start(home: &Home, rust: bool, answer: impl Fn(&Value) -> String + Send + 'static) -> Self {
         let l = UnixListener::bind(home.path("control.sock")).unwrap();
@@ -290,6 +313,7 @@ impl FakeDaemon {
     }
 }
 
+#[cfg(unix)]
 impl Drop for FakeDaemon {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -450,6 +474,7 @@ async fn found_without_a_daemon_founds_the_mesh_then_says_how_to_start_one() {
     assert_eq!(home.load_config().unwrap().name, "node-t");
 }
 
+#[cfg(unix)] // a Unix-socket fake daemon
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn found_and_bind_through_a_rust_daemon_registers_and_saves_login_json() {
     let svc = LoginTest::start();
@@ -524,6 +549,7 @@ async fn found_and_bind_through_a_rust_daemon_registers_and_saves_login_json() {
 /// is told to reconnect (status, reconnect, login-bind); without it, or when every relay was removed on purpose, the
 /// config keeps no relay and nothing reconnects (status, login-bind). The variable's read is tested on the binary
 /// (tests/p2g_login_diff.rs).
+#[cfg(unix)] // a Unix-socket fake daemon
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_up_pass_honours_default_relays() {
     for (default_relays, relays_off, want_ops, want_relays) in [
@@ -575,6 +601,7 @@ async fn the_up_pass_honours_default_relays() {
     }
 }
 
+#[cfg(unix)] // a Unix-socket fake daemon
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_go_daemon_is_refused_before_it_gets_a_request() {
     let svc = LoginTest::start();

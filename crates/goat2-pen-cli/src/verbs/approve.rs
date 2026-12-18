@@ -164,7 +164,7 @@ fn execute(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -172,11 +172,12 @@ mod tests {
         assert_eq!(norm(" ab cd	"), "ABCD");
         assert_eq!(norm("straße"), "STRAßE");
     }
-    use goat2_pen_store::ChannelTag;
-    use std::io::{BufRead, BufReader};
-    use std::os::unix::net::UnixListener;
+    #[cfg(unix)] // a Unix-socket fake daemon
     #[test]
     fn empty_pending_and_unknown_id() {
+        use goat2_pen_store::ChannelTag;
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
         for (args, expected_code, expected) in [
             (vec![], 0, "no pending requests\n"),
             (

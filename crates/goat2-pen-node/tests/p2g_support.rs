@@ -20,11 +20,7 @@ fn build(package: &str, name: &str) -> PathBuf {
     // under an exclusive lock, into a staging name renamed over the binary (a running copy keeps its file). Go's build
     // cache makes an unchanged build a relink; the build's HOME is a scratch folder removed on return.
     let lock = std::fs::File::create(dir.join("build.lock")).unwrap();
-    // SAFETY: flock on a descriptor this function owns; released when `lock` closes.
-    assert_eq!(
-        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) },
-        0
-    );
+    lock.lock().unwrap(); // released when `lock` closes
     let output = bin.join(name);
     let staging = bin.join(format!(".{name}.building"));
     let home = scratch_home();

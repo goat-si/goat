@@ -181,6 +181,6 @@ async fn sign_out_daemon(home: &Home, answer: Duration) -> Result<(bool, bool), 
     Ok((false, false))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "logout_tests.rs"]
 mod tests;

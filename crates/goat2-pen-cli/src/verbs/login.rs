@@ -17,7 +17,7 @@
 
 #[path = "login_join.rs"]
 mod join;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "login_tests.rs"]
 mod tests;
 

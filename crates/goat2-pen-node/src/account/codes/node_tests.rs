@@ -24,6 +24,7 @@ use super::port::{Change, run};
 use super::status::status_of;
 use crate::sessions::race::{Initiator, Target};
 
+#[cfg(unix)] // only the tests over the Unix control client use it
 fn names(ls: &serde_json::Value) -> Vec<String> {
     let mut v: Vec<String> = ls["members"]
         .as_array()
@@ -35,11 +36,13 @@ fn names(ls: &serde_json::Value) -> Vec<String> {
     v
 }
 
+#[cfg(unix)]
 async fn ls(sock: &std::path::Path) -> serde_json::Value {
     serde_json::from_slice(&call(sock, b"{\"op\":\"ls\"}\n").await).unwrap()
 }
 
 /// The member A (sessions lane, direct listener) and the lone joiner B.
+#[cfg(unix)] // only the tests over the Unix control client use it
 async fn pair(ttl: Option<Duration>) -> (Scratch, Node, Scratch, Node) {
     let a = scratch("member", &[]);
     let mut codes = super::Options::default();
@@ -63,6 +66,7 @@ async fn pair(ttl: Option<Duration>) -> (Scratch, Node, Scratch, Node) {
 
 /// `TestCodeJoinEndToEnd`: both orders of the answer and the confirm join; a decline, a cancel and an expiry join
 /// nothing and leave no request.
+#[cfg(unix)] // the Unix control client
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn code_join_end_to_end() {
     for order in [
@@ -174,6 +178,7 @@ async fn code_join_end_to_end() {
 }
 
 /// The refusals of `join.code` before any dial, and once the node is in a mesh with others.
+#[cfg(unix)] // the Unix control client
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn join_code_refusals() {
     let (_a, an, _b, bn) = pair(None).await;
@@ -506,6 +511,7 @@ async fn status_follows_a_burn_to_its_admit() {
 
 /// `TestAWaitHearsAnAdmissionWhoseJoinDidNotFinish` for a bound wait: after the burn the wait answers the join's
 /// outcome.
+#[cfg(unix)] // the Unix control client
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bound_wait_hears_the_burn_and_then_the_outcome() {
     let a = scratch("member", &["https://relay.example".to_owned()]);

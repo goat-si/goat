@@ -62,10 +62,7 @@ struct Book {
 }
 
 fn book() -> Book {
-    let dir = tempfile::Builder::new()
-        .prefix("p2g-book-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = super::super::harness::short_tempdir("p2g-book-");
     let home = Home::open_dir_with(
         ChannelTag::Release,
         &dir.path().join("pen"),

@@ -21,7 +21,7 @@
 
 mod book;
 mod bound;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod go_tests;
 #[cfg(test)]
 #[path = "tests/harness.rs"]
@@ -29,13 +29,13 @@ mod harness;
 mod joiner;
 mod joins;
 mod lines;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod magicdns_tests;
 #[cfg(test)]
 mod node_tests;
 mod open;
 mod port;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod relay_tests;
 mod rendezvous;
 mod seams;

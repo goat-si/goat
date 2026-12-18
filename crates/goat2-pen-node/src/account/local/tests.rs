@@ -2,7 +2,6 @@
 //! sign-in path, status shapes, the ops, logout with push revocation, the sign-out request and the deletion hold. The
 //! state is put in place through the part's own functions after `Daemon::new`, so D7a stays as it is.
 
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -33,10 +32,15 @@ pub(super) struct Node {
 }
 
 pub(super) fn node(f: impl FnOnce(&mut DaemonOptions, &mut AccountOptions)) -> Node {
-    let dir = tempfile::Builder::new()
-        .prefix("p2g-local-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let mut b = tempfile::Builder::new();
+    b.prefix("p2g-local-");
+    // /tmp on Unix keeps any socket path under a home short; the system's temporary folder elsewhere
+    let dir = if cfg!(unix) {
+        b.tempdir_in("/tmp")
+    } else {
+        b.tempdir()
+    }
+    .unwrap();
     let home = Home::open_dir_with(
         ChannelTag::Release,
         &dir.path().join("pen"),
@@ -101,12 +105,16 @@ pub(super) fn signed_in_state(ent: &str) -> LocalAccountState {
     }
 }
 
-fn mode(home: &Home, name: &str) -> u32 {
-    std::fs::metadata(home.path(name))
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777
+/// The file is the owner's only (0600) where Unix modes exist; elsewhere only that it exists.
+fn assert_private(home: &Home, name: &str) {
+    let md = std::fs::metadata(home.path(name)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(md.permissions().mode() & 0o777, 0o600, "{name}");
+    }
+    #[cfg(not(unix))]
+    assert!(md.is_file(), "{name}");
 }
 
 fn req(line: &str) -> Request {
@@ -132,8 +140,8 @@ async fn a_sign_in_writes_go_files_and_status_answers_in_go_shape() {
         std::fs::read_to_string(n.home.path(ENTITLEMENT_TOKEN_FILE)).unwrap(),
         ent
     );
-    assert_eq!(mode(&n.home, ACCOUNT_STATE_FILE), 0o600);
-    assert_eq!(mode(&n.home, ENTITLEMENT_TOKEN_FILE), 0o600);
+    assert_private(&n.home, ACCOUNT_STATE_FILE);
+    assert_private(&n.home, ENTITLEMENT_TOKEN_FILE);
     assert!(n.lane_pokes() > pokes, "a sign-in pokes the refresh");
     a.cache_entitlement_counts("acct_1", Some(2), None);
     a.cache_entitlement_counts("other", Some(9), Some(9));
@@ -402,7 +410,7 @@ async fn the_delete_intent_and_status_read_it_first() {
         remote_deleted: false,
     };
     a.save_delete_intent(&intent).unwrap();
-    assert_eq!(mode(&n.home, DELETE_INTENT_FILE), 0o600);
+    assert_private(&n.home, DELETE_INTENT_FILE);
     assert_eq!(a.load_delete_intent().unwrap(), Some(intent));
     let st = a.account_status();
     assert!(st.deleting && !st.signed_in);
