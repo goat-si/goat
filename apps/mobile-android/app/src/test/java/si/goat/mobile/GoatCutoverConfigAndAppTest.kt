@@ -152,6 +152,7 @@ class GoatCutoverConfigAndAppTest {
             "sharedpref:si.goat.mobile.approvalSignKey.prefs.v1.xml",
             "root:no_backup/goat-conversation-cache",
             "file:SQLite",
+            "file:offline-outbox",
             "database:.",
         )
         for (entry in requiredPaths) {

@@ -345,6 +345,7 @@ private fun PullRequestStateBadge(
     val colors = GoatTheme.colors
     val (bg, fg) = when (state) {
         PullRequestBadgeState.OPEN -> colors.prOpenSurface to colors.prOpen
+        PullRequestBadgeState.DRAFT -> colors.prDraftSurface to colors.prDraft
         PullRequestBadgeState.MERGED -> colors.prMergedSurface to colors.prMerged
         PullRequestBadgeState.CLOSED -> colors.prClosedSurface to colors.prClosed
     }

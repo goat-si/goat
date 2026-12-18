@@ -1,5 +1,8 @@
 package si.goat.mobile.ui.features.thread
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerModelOption
 import si.goat.mobile.core.ComposerSelection
@@ -24,45 +27,119 @@ data class ActiveTriggerQuery(
 data class ThreadDraftEntry(
     val draftText: String = "",
     val attachments: List<ComposerAttachment> = emptyList(),
+    val draftRevision: Long = 0L,
+    val isSending: Boolean = false,
+    val nextAttachmentSeq: Int = 1,
     val expandedToolCallIds: Set<String> = emptySet(),
     val draftAskAnswers: Map<String, String> = emptyMap(),
+) {
+    val isIdleAndEmpty: Boolean
+        get() = !isSending &&
+            draftText.isEmpty() &&
+            attachments.isEmpty() &&
+            expandedToolCallIds.isEmpty() &&
+            draftAskAnswers.isEmpty()
+}
+
+data class ThreadSendReservation(
+    val revision: Long,
+    val draftText: String,
+    val attachments: List<ComposerAttachment>,
 )
 
 /**
- * Bounded in-memory LRU cache retaining unsent drafts and tool-expansion state across A -> B -> A
- * thread switches within a workspace session.
+ * Shared per-thread draft & in-flight send coordinator backed by a bounded LRU map.
+ *
+ * Keeping [ThreadDraftEntry.draftRevision], [ThreadDraftEntry.isSending], and
+ * [ThreadDraftEntry.nextAttachmentSeq] here ensures:
+ * - A suspended send cannot be duplicated across A -> B -> A thread switches.
+ * - Late acknowledgements only clear the exact revision they submitted.
+ * - Restored attachments never suffer ID collisions.
  */
 class ThreadDraftStore(
     private val maxEntries: Int = 32,
 ) {
-    private val entries = object : LinkedHashMap<String, ThreadDraftEntry>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ThreadDraftEntry>?): Boolean =
-            size > maxEntries
+    private val lock = Any()
+    private val flows = LinkedHashMap<String, MutableStateFlow<ThreadDraftEntry>>(16, 0.75f, true)
+
+    fun observe(threadId: String): StateFlow<ThreadDraftEntry> = synchronized(lock) {
+        getOrCreateLocked(threadId).asStateFlow()
     }
 
-    @Synchronized
-    fun get(threadId: String): ThreadDraftEntry = entries[threadId] ?: ThreadDraftEntry()
+    fun get(threadId: String): ThreadDraftEntry = synchronized(lock) {
+        flows[threadId]?.value ?: ThreadDraftEntry()
+    }
 
-    @Synchronized
-    fun put(threadId: String, entry: ThreadDraftEntry) {
-        if (entry.draftText.isEmpty() &&
-            entry.attachments.isEmpty() &&
-            entry.expandedToolCallIds.isEmpty() &&
-            entry.draftAskAnswers.isEmpty()
-        ) {
-            entries.remove(threadId)
+    fun put(threadId: String, entry: ThreadDraftEntry) = synchronized(lock) {
+        val flow = getOrCreateLocked(threadId)
+        flow.value = entry
+        pruneLocked(keepThreadId = threadId)
+    }
+
+    fun mutate(threadId: String, transform: (ThreadDraftEntry) -> ThreadDraftEntry): ThreadDraftEntry =
+        synchronized(lock) {
+            val flow = getOrCreateLocked(threadId)
+            val next = transform(flow.value)
+            flow.value = next
+            pruneLocked(keepThreadId = threadId)
+            next
+        }
+
+    fun tryReserveSend(threadId: String): ThreadSendReservation? = synchronized(lock) {
+        val flow = getOrCreateLocked(threadId)
+        val current = flow.value
+        if (current.isSending) return null
+        val reservation = ThreadSendReservation(
+            revision = current.draftRevision,
+            draftText = current.draftText,
+            attachments = current.attachments,
+        )
+        flow.value = current.copy(isSending = true)
+        reservation
+    }
+
+    fun finishSend(
+        threadId: String,
+        reservation: ThreadSendReservation,
+        clearDraftIfUnchanged: Boolean,
+    ) = synchronized(lock) {
+        val flow = getOrCreateLocked(threadId)
+        val current = flow.value
+        val shouldClear = clearDraftIfUnchanged && current.draftRevision == reservation.revision
+        flow.value = if (shouldClear) {
+            current.copy(
+                draftText = "",
+                attachments = emptyList(),
+                draftRevision = current.draftRevision + 1L,
+                isSending = false,
+            )
         } else {
-            entries[threadId] = entry
+            current.copy(isSending = false)
+        }
+        pruneLocked(keepThreadId = threadId)
+    }
+
+    fun clear() = synchronized(lock) {
+        flows.values.forEach { it.value = ThreadDraftEntry() }
+        flows.clear()
+    }
+
+    fun size(): Int = synchronized(lock) {
+        flows.values.count { !it.value.isIdleAndEmpty }
+    }
+
+    private fun getOrCreateLocked(threadId: String): MutableStateFlow<ThreadDraftEntry> =
+        flows.getOrPut(threadId) { MutableStateFlow(ThreadDraftEntry()) }
+
+    private fun pruneLocked(keepThreadId: String) {
+        val iterator = flows.entries.iterator()
+        while (flows.size > maxEntries && iterator.hasNext()) {
+            val (id, flow) = iterator.next()
+            if (id != keepThreadId && !flow.value.isSending && flow.subscriptionCount.value == 0) {
+                iterator.remove()
+            }
         }
     }
-
-    @Synchronized
-    fun clear() {
-        entries.clear()
-    }
-
-    @Synchronized
-    fun size(): Int = entries.size
 }
 
 data class ThreadUiState(

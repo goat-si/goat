@@ -49,6 +49,7 @@ internal data class KeyResolution(
     val logicalKey: String,
     val isPrefixed: Boolean,
     val isDefaultServicePrefix: Boolean,
+    val isLegacyT3Alias: Boolean = false,
 )
 
 internal data class ParsedSecureStoreEnvelope(

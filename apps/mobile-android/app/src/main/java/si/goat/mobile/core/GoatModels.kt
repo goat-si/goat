@@ -77,6 +77,7 @@ data class BotSummary(
 
 enum class PullRequestBadgeState {
     OPEN,
+    DRAFT,
     MERGED,
     CLOSED,
 }

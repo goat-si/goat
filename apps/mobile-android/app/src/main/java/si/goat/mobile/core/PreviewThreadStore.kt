@@ -56,7 +56,7 @@ internal class PreviewThreadStore(
      */
     fun clearVolatileMessageCaches() {
         streamingFlows.values.forEach { it.value = "" }
-        threadFlows.values.forEach { flow ->
+        threadFlows.forEach { (threadId, flow) ->
             flow.update { current ->
                 current?.copy(
                     items = emptyList(),
@@ -64,6 +64,7 @@ internal class PreviewThreadStore(
                     unreadBelowCount = 0,
                 )
             }
+            markThreadStoppedInWorkspace(threadId)
         }
     }
 
@@ -72,6 +73,7 @@ internal class PreviewThreadStore(
         text: String,
         selection: ComposerSelection,
         attachments: List<ComposerAttachment>,
+        updateActiveSelection: Boolean = true,
     ): CoreActionResult {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) {
@@ -134,8 +136,8 @@ internal class PreviewThreadStore(
                 }
             }
             current?.copy(
-                modelLabel = selection.modelLabel,
-                composerSelection = selection,
+                modelLabel = if (updateActiveSelection) selection.modelLabel else current.modelLabel,
+                composerSelection = if (updateActiveSelection) selection else current.composerSelection,
                 isStreaming = false,
                 items = listOf(assistantItem, userItem) + settledItems,
             )
@@ -259,8 +261,15 @@ internal class PreviewThreadStore(
             }
             return CoreActionResult.Unavailable("Still offline — reconnect to deliver.")
         }
-        // Deliver using the original immutable selection captured when the message was queued.
-        val delivery = sendMessageWithOptions(threadId, queued.text, queued.selection, queued.attachments)
+        // Deliver using the original immutable selection captured when the message was queued
+        // without clobbering the user's current composer picker selection.
+        val delivery = sendMessageWithOptions(
+            threadId = threadId,
+            text = queued.text,
+            selection = queued.selection,
+            attachments = queued.attachments,
+            updateActiveSelection = false,
+        )
         if (delivery is CoreActionResult.Accepted) {
             flow.update { current ->
                 current?.copy(outbox = current.outbox.filterNot { it.id == outboxId })

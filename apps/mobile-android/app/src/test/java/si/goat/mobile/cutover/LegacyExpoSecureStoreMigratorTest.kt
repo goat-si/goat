@@ -301,7 +301,7 @@ class LegacyExpoSecureStoreMigratorTest {
 
         assertFalse(report.markedComplete)
         assertNull(targetStore.getString("goat.auth.protected"))
-        assertEquals(MigrationFailureReason.KEY_NOT_FOUND, report.failures.first().reason)
+        assertEquals(MigrationFailureReason.AUTHENTICATION_REQUIRED, report.failures.first().reason)
     }
 
     @Test

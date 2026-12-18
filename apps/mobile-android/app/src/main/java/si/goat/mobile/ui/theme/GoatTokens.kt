@@ -68,6 +68,8 @@ data class GoatColorTokens(
     val prClosedSurface: Color,
     val prMerged: Color,
     val prMergedSurface: Color,
+    val prDraft: Color,
+    val prDraftSurface: Color,
 ) {
     fun toMaterialColorScheme(): ColorScheme =
         if (isDark) {
@@ -143,8 +145,8 @@ object GoatTokens {
     val DarkGroupedCard = Color(0xFF2C2C2C)
     val DarkBorder = Color(0xFF2F2F2F)
 
-    val LightScreen = Color(0xFFF7F7F8)
-    val LightCard = Color(0xFFFFFFFF)
+    val LightScreen = Color(0xFFFFFFFF)
+    val LightCard = Color(0xFFF7F7F7)
     val LightGroupedCard = Color(0xFFF1F2F4)
     val LightBorder = Color(0xFFE4E4E7)
 
@@ -156,6 +158,11 @@ object GoatTokens {
 
     val LightStatusOnline = Color(0xFF059669)
     val DarkStatusOnline = Color(0xFF34D399)
+
+    val LightDanger = Color(0xFFC10007)
+    val LightPrMerged = Color(0xFF7C3AED)
+    val LightPrDraft = Color(0xFF6B7280)
+    val DarkPrDraft = Color(0xFFA8A8A8)
 
     val LightColors = GoatColorTokens(
         isDark = false,
@@ -186,15 +193,17 @@ object GoatTokens {
         warning = LightAttention,
         warningSurface = Color(0xFFFEF3E2),
         warningBorder = Color(0x52B45309),
-        danger = Color(0xFFB91C1C),
+        danger = LightDanger,
         dangerSurface = Color(0xFFFDECEC),
-        dangerBorder = Color(0x52B91C1C),
+        dangerBorder = Color(0x52C10007),
         prOpen = LightStatusOnline,
         prOpenSurface = Color(0x1A059669),
-        prClosed = Color(0xFFB91C1C),
-        prClosedSurface = Color(0x1AB91C1C),
-        prMerged = Color(0xFF6D28D9),
-        prMergedSurface = Color(0x1A6D28D9),
+        prClosed = LightDanger,
+        prClosedSurface = Color(0x1AC10007),
+        prMerged = LightPrMerged,
+        prMergedSurface = Color(0x1A7C3AED),
+        prDraft = LightPrDraft,
+        prDraftSurface = Color(0x1A6B7280),
     )
 
     val DarkColors = GoatColorTokens(
@@ -235,6 +244,8 @@ object GoatTokens {
         prClosedSurface = Color(0x24F87171),
         prMerged = Color(0xFFA78BFA),
         prMergedSurface = Color(0x24A78BFA),
+        prDraft = DarkPrDraft,
+        prDraftSurface = Color(0x24A8A8A8),
     )
 
     /**

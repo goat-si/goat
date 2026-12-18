@@ -12,5 +12,6 @@
     <exclude domain="root" path="no_backup/goat-conversation-cache" />
     <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
     <exclude domain="file" path="SQLite" />
+    <exclude domain="file" path="offline-outbox" />
     <exclude domain="database" path="." />
 </full-backup-content>

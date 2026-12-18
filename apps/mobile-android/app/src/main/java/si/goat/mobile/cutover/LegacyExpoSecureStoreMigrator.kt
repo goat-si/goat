@@ -10,6 +10,7 @@ enum class MigrationFailureReason {
     MALFORMED_ENVELOPE,
     UNSUPPORTED_SCHEME,
     INVALID_CRYPTO_PARAMETERS,
+    AUTHENTICATION_REQUIRED,
     KEY_NOT_FOUND,
     DECRYPTION_FAILED,
     PERSISTENCE_FAILED,
@@ -109,8 +110,28 @@ class LegacyExpoSecureStoreMigrator(
             when (primary) {
                 is RawCandidate.Invalid -> failures.add(primary.failure)
                 is RawCandidate.Valid -> {
+                    // Fail closed: biometric/device-credential-gated entries MUST NOT be downgraded
+                    // by copying them into unauthenticated EncryptedSharedPreferences.
+                    if (primary.envelope.requireAuthentication) {
+                        failures.add(
+                            MigrationFailure(
+                                rawPrefKey = primary.rawPrefKey,
+                                logicalKey = logicalKey,
+                                reason = MigrationFailureReason.AUTHENTICATION_REQUIRED,
+                                detail = "Authenticated entry cannot be copied into unauthenticated EncryptedSharedPreferences.",
+                            ),
+                        )
+                        continue
+                    }
+
                     when (val decrypted = decryptor.decrypt(primary.rawPrefKey, primary.envelope)) {
                         is SecureStoreDecryptionResult.Ok -> {
+                            // Respect RN/iOS removal tombstone: never write tombstone string or
+                            // resurrect a retained legacy t3code.* value shadowed by it.
+                            if (decrypted.plaintext == REMOVED_STORAGE_VALUE) {
+                                skipped.add(logicalKey)
+                                continue
+                            }
                             if (targetStore.putString(logicalKey, decrypted.plaintext)) {
                                 migrated.add(logicalKey)
                             } else {
@@ -183,7 +204,8 @@ class LegacyExpoSecureStoreMigrator(
             val candidate = parseCandidate(rawKey, rawValue)
             byLogicalKey.getOrPut(candidate.logicalKey) { mutableListOf() }.add(candidate)
         }
-        // Default prefixed (`key_v1-...`) first, then custom service prefixed, then legacy unprefixed.
+        // Canonical goat.* entries strictly outrank legacy t3code.* aliases; within each tier,
+        // default prefixed (`key_v1-...`) outranks custom service prefixed and legacy unprefixed.
         byLogicalKey.values.forEach { list ->
             list.sortWith(compareBy<RawCandidate> { it.priority }.thenBy { it.rawPrefKey })
         }
@@ -292,10 +314,14 @@ class LegacyExpoSecureStoreMigrator(
         )
     }
 
-    private fun priorityFor(resolution: KeyResolution): Int = when {
-        resolution.isDefaultServicePrefix -> 0
-        resolution.isPrefixed -> 1
-        else -> 2
+    private fun priorityFor(resolution: KeyResolution): Int {
+        val prefixRank = when {
+            resolution.isDefaultServicePrefix -> 0
+            resolution.isPrefixed -> 1
+            else -> 2
+        }
+        val legacyAliasPenalty = if (resolution.isLegacyT3Alias) 10 else 0
+        return legacyAliasPenalty + prefixRank
     }
 
     companion object {
@@ -303,6 +329,25 @@ class LegacyExpoSecureStoreMigrator(
         const val DEFAULT_KEYCHAIN_SERVICE = "key_v1"
         const val MIGRATION_MARKER_KEY = "migrated_from_expo_secure_store_v1"
         const val MARKER_DONE_VALUE = "true"
+        const val REMOVED_STORAGE_VALUE = "__goat_storage_removed_v1__"
+
+        /** Mirrors `@goat2/contracts/legacyT3Names` `legacyStorageKey` for cross-OS cutover parity. */
+        fun legacyStorageKey(key: String): String? = when {
+            key == "goat:chatgpt-sharing-welcome:v1" -> "t3:chatgpt-sharing-welcome:v1"
+            key == "goat.backgroundActivity.clientId" -> "t3.backgroundActivity.clientId"
+            key.startsWith("goat:") -> "t3code:${key.removePrefix("goat:")}"
+            key.startsWith("goat.") -> "t3code.${key.removePrefix("goat.")}"
+            else -> null
+        }
+
+        /** Canonicalizes legacy `t3code.*` / `t3.*` storage keys into their current `goat.*` name. */
+        fun goatStorageKey(key: String): String = when {
+            key == "t3:chatgpt-sharing-welcome:v1" -> "goat:chatgpt-sharing-welcome:v1"
+            key == "t3.backgroundActivity.clientId" -> "goat.backgroundActivity.clientId"
+            key.startsWith("t3code:") -> "goat:${key.removePrefix("t3code:")}"
+            key.startsWith("t3code.") -> "goat.${key.removePrefix("t3code.")}"
+            else -> key
+        }
 
         const val SCHEME_AES = "aes"
         const val SCHEME_HYBRID = "hybrid"
@@ -339,11 +384,14 @@ class LegacyExpoSecureStoreMigrator(
         ): KeyResolution {
             val defaultPrefix = "$DEFAULT_KEYCHAIN_SERVICE-"
             if (rawKey.startsWith(defaultPrefix) && rawKey.length > defaultPrefix.length) {
+                val stripped = rawKey.removePrefix(defaultPrefix)
+                val canonical = goatStorageKey(stripped)
                 return KeyResolution(
                     service = DEFAULT_KEYCHAIN_SERVICE,
-                    logicalKey = rawKey.removePrefix(defaultPrefix),
+                    logicalKey = canonical,
                     isPrefixed = true,
                     isDefaultServicePrefix = true,
+                    isLegacyT3Alias = canonical != stripped,
                 )
             }
 
@@ -351,26 +399,33 @@ class LegacyExpoSecureStoreMigrator(
             if (aliasService != null) {
                 val customPrefix = "$aliasService-"
                 if (rawKey.startsWith(customPrefix) && rawKey.length > customPrefix.length) {
+                    val stripped = rawKey.removePrefix(customPrefix)
+                    val canonical = goatStorageKey(stripped)
                     return KeyResolution(
                         service = aliasService,
-                        logicalKey = rawKey.removePrefix(customPrefix),
+                        logicalKey = canonical,
                         isPrefixed = true,
                         isDefaultServicePrefix = aliasService == DEFAULT_KEYCHAIN_SERVICE,
+                        isLegacyT3Alias = canonical != stripped,
                     )
                 }
+                val canonical = goatStorageKey(rawKey)
                 return KeyResolution(
                     service = aliasService,
-                    logicalKey = rawKey,
+                    logicalKey = canonical,
                     isPrefixed = false,
                     isDefaultServicePrefix = false,
+                    isLegacyT3Alias = canonical != rawKey,
                 )
             }
 
+            val canonical = goatStorageKey(rawKey)
             return KeyResolution(
                 service = DEFAULT_KEYCHAIN_SERVICE,
-                logicalKey = rawKey,
+                logicalKey = canonical,
                 isPrefixed = false,
                 isDefaultServicePrefix = false,
+                isLegacyT3Alias = canonical != rawKey,
             )
         }
 

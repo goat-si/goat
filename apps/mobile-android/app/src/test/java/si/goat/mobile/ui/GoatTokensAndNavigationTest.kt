@@ -35,6 +35,15 @@ class GoatTokensAndNavigationTest {
         assertEquals(Color(0xFF2C2C2C), GoatTokens.DarkColors.groupedCard)
         assertEquals(Color(0xFF2F2F2F), GoatTokens.DarkColors.border)
 
+        // Canonical iOS-aligned light surfaces & semantic hues
+        assertEquals(Color(0xFFFFFFFF), GoatTokens.LightColors.screen)
+        assertEquals(Color(0xFFF7F7F7), GoatTokens.LightColors.card)
+        assertEquals(Color(0xFFC10007), GoatTokens.LightColors.danger)
+        assertEquals(Color(0xFFC10007), GoatTokens.LightColors.prClosed)
+        assertEquals(Color(0xFF7C3AED), GoatTokens.LightColors.prMerged)
+        assertNotEquals(Color.Transparent, GoatTokens.LightColors.prDraft)
+        assertNotEquals(Color.Transparent, GoatTokens.DarkColors.prDraft)
+
         // Semantic hues strictly match specification
         assertEquals(Color(0xFF0169CC), GoatTokens.LightColors.focus)
         assertEquals(Color(0xFF339CFF), GoatTokens.DarkColors.focus)

@@ -1,14 +1,18 @@
 package si.goat.mobile.ui.features.thread
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -154,11 +158,13 @@ class ThreadViewModelAndParserTest {
         scopeB.cancel()
         assertEquals(0, trackedFlowB.subscriptionCount.value)
 
-        // Return to Thread A -> draft & attachment restored cleanly!
+        // Return to Thread A -> draft & attachment restored cleanly, and new attachments get unique IDs!
         val scopeA2 = CoroutineScope(SupervisorJob() + dispatcher)
         val vmA2 = ThreadViewModel("thread-m3b", trackedClient, scopeA2, draftStore)
         assertEquals("Unsent draft for A", vmA2.uiState.value.draftText)
         assertEquals(1, vmA2.uiState.value.attachments.size)
+        vmA2.addAttachment("Second.md", AttachmentKind.FILE, "3 KB")
+        assertEquals(2, vmA2.uiState.value.attachments.map { it.id }.distinct().size)
         scopeA2.cancel()
         assertEquals(0, trackedFlowA.subscriptionCount.value)
 
@@ -166,6 +172,93 @@ class ThreadViewModelAndParserTest {
         draftStore.put("thread-c", ThreadDraftEntry(draftText = "C"))
         assertEquals(2, draftStore.size())
     }
+
+    @Test
+    fun nonCancellableSendAcrossSwitchBlocksDuplicatesAndNeverClobbersNewerDraft() =
+        runTest(UnconfinedTestDispatcher()) {
+            val base = PreviewGoatCoreClient()
+            val sendGate = CompletableDeferred<CoreActionResult>()
+            val sendCount = AtomicInteger(0)
+            val nonCancellableClient = object : GoatCoreClient by base {
+                override suspend fun sendMessageWithOptions(
+                    threadId: String,
+                    text: String,
+                    selection: ComposerSelection,
+                    attachments: List<ComposerAttachment>,
+                ): CoreActionResult = withContext(NonCancellable) {
+                    sendCount.incrementAndGet()
+                    sendGate.await()
+                }
+            }
+
+            val draftStore = ThreadDraftStore()
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+
+            // Start suspended non-cancellable send on VM1 for thread A
+            val scope1 = CoroutineScope(SupervisorJob() + dispatcher)
+            val vm1 = ThreadViewModel("thread-m3b", nonCancellableClient, scope1, draftStore)
+            vm1.updateDraftText("First payload")
+            vm1.sendMessage()
+            assertEquals(1, sendCount.get())
+            assertTrue(vm1.uiState.value.isSending)
+
+            // Switch away (dispose VM1) and immediately return (VM2 for thread A)
+            scope1.cancel()
+            val scope2 = CoroutineScope(SupervisorJob() + dispatcher)
+            val vm2 = ThreadViewModel("thread-m3b", nonCancellableClient, scope2, draftStore)
+
+            // VM2 MUST see shared isSending == true and block duplicate submission!
+            assertTrue(vm2.uiState.value.isSending)
+            vm2.sendMessage()
+            assertEquals(1, sendCount.get())
+
+            // User types newer draft on VM2 before VM1's non-cancellable send acknowledges
+            vm2.updateDraftText("Newer draft typed on VM2")
+            sendGate.complete(CoreActionResult.Accepted)
+
+            // Late acknowledgement releases reservation WITHOUT erasing VM2's newer draft!
+            assertFalse(vm2.uiState.value.isSending)
+            assertEquals("Newer draft typed on VM2", vm2.uiState.value.draftText)
+            scope2.cancel()
+        }
+
+    @Test
+    fun thrownSendExceptionIsCaughtWithoutUncaughtLeakAndPreservesDraft() =
+        runTest(UnconfinedTestDispatcher()) {
+            val base = PreviewGoatCoreClient()
+            var shouldThrow = true
+            val flakyClient = object : GoatCoreClient by base {
+                override suspend fun sendMessageWithOptions(
+                    threadId: String,
+                    text: String,
+                    selection: ComposerSelection,
+                    attachments: List<ComposerAttachment>,
+                ): CoreActionResult {
+                    if (shouldThrow) throw IOException("socket reset")
+                    return base.sendMessageWithOptions(threadId, text, selection, attachments)
+                }
+            }
+
+            var uncaught: Throwable? = null
+            val handler = CoroutineExceptionHandler { _, error -> uncaught = error }
+            val vmScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler) + handler)
+            val vm = ThreadViewModel("thread-m3b", flakyClient, vmScope)
+
+            vm.updateDraftText("Important unsent message")
+            vm.sendMessage()
+
+            // Must NOT leak to uncaught handler; draft preserved; guard released!
+            assertNull(uncaught)
+            assertFalse(vm.uiState.value.isSending)
+            assertEquals("Important unsent message", vm.uiState.value.draftText)
+            assertTrue(vm.uiState.value.feedbackMessage.orEmpty().contains("IOException"))
+
+            // Subsequent send succeeds once network recovers
+            shouldThrow = false
+            vm.sendMessage()
+            assertEquals("", vm.uiState.value.draftText)
+            vmScope.cancel()
+        }
 
     @Test
     fun composerTriggersInlineDecisionsSyncInboxAndOutboxPreservesOriginalSelection() =
@@ -233,6 +326,8 @@ class ThreadViewModelAndParserTest {
             vm.retryOutbox(outboxId)
             assertTrue(vm.uiState.value.outbox.isEmpty())
             assertEquals("Claude Sonnet 4", vm.uiState.value.items.first().authorLabel)
+            // Active picker selection stays GPT-6.3 Astra rather than reverting to Claude!
+            assertEquals("GPT-6.3 Astra", vm.uiState.value.composerSelection.modelLabel)
 
             // Queue & cancel offline message
             client.setOfflineMode(true)
