@@ -493,6 +493,7 @@ const config: ExpoConfig = {
     "./plugins/withAndroidReleasePerf.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidEdgeToEdgeTheme.cjs",
+    "./plugins/withAndroidCompatInsetsDispatch.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",
     "./plugins/withAndroidPredictiveBackCompat.cjs",

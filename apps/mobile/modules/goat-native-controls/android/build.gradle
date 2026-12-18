@@ -32,6 +32,8 @@ dependencies {
   // NativeSuspension (P12-15) follows ProcessLifecycleOwner; the app already resolves this version through
   // goat-agent-notifications.
   implementation 'androidx.lifecycle:lifecycle-process:2.9.3'
+  implementation 'androidx.core:core:1.17.0'
+  implementation 'androidx.compose.foundation:foundation-layout-android:1.10.6'
   implementation 'androidx.compose.ui:ui-android:1.10.6'
   implementation 'androidx.activity:activity:1.8.2'
   implementation 'androidx.compose.material3:material3-android:1.5.0-alpha17'

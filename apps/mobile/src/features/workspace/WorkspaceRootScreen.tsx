@@ -61,6 +61,7 @@ import {
 } from "./WorkspaceTabsContext";
 import {
   WORKSPACE_DOCK,
+  resolveWorkspaceChrome,
   workspaceSearchBottomClearance,
   workspaceDockBottomClearance,
   workspaceToolbarHeight,
@@ -170,8 +171,11 @@ function WorkspaceRootContent(props: { readonly linkedTab?: WorkspaceTab }) {
   const deviceType = useDeviceType();
   // iPhone uses the Muse floating dock on both tabs and Settings (tabs-only on Settings so users can leave Settings).
   // iPad keeps WorkspaceSidebarTabs in WorkspaceNativeTabs, and Duo keeps its dedicated bottom bar.
-  const usesMuseDock =
-    !layout.usesSplitView && !isDuoDevice(deviceType) && deviceType !== "pad";
+  const { usesMuseDock } = resolveWorkspaceChrome({
+    platform: Platform.OS,
+    deviceType,
+    layout,
+  });
   return usesMuseDock ? (
     <WorkspaceRootBody linkedTab={props.linkedTab} usesMuseDock keyboardHeight={0} />
   ) : (
@@ -288,6 +292,14 @@ function WorkspaceRootBody(props: {
   const bottomBarInset = useDuoBottomBarInset();
   const workspace = useWorkspaceTabs()!;
   const { state, dispatch } = workspace;
+  const { showsRootSidebarBar } = resolveWorkspaceChrome({
+    platform: Platform.OS,
+    deviceType,
+    layout,
+    verticalBarEdge: nativeMetrics?.verticalBarEdge,
+    selectedTab: state.selectedTab,
+    settingsOpen: workspace.settingsOpen,
+  });
 
   // Apply deep links targeting a top-level workspace tab (e.g. goat2-dev://inbox) and clear the
   // route param so a later deep link to the same tab after switching away still takes effect.
@@ -499,7 +511,7 @@ function WorkspaceRootBody(props: {
             </WorkspaceTabBody>
           )}
         </SafeAreaInsetsContext>
-        {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
+        {showsRootSidebarBar ? (
           <DeferredWorkspaceSidebarTabs />
         ) : null}
         {usesMuseDock ? (
