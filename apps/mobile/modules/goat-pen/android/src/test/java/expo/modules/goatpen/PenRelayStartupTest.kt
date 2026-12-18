@@ -1,5 +1,7 @@
 package expo.modules.goatpen
 
+import android.app.Activity
+import android.content.ContextWrapper
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -10,8 +12,46 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE)
 class PenRelayStartupTest {
+  /**
+   * Expo builds the listener list inside MainActivity.<init>(), before Activity.attachBaseContext(): the activity is a
+   * ContextWrapper whose base is still null, so any context call there threw a NullPointerException on every Android
+   * launch (goat2-android-v0.1.0-beta.20261218.1).
+   */
+  @Test fun listenerListIsBuiltWithoutTouchingTheUnattachedActivity() {
+    val unattached = object : ContextWrapper(null) {}
+    val listeners = GoatPenStartupPackage().createReactActivityLifecycleListeners(unattached)
+    assertEquals(1, listeners.size)
+  }
+
+  /** The attached activity's onCreate schedules the read once; recreation does not schedule again. */
+  @Test fun attachedActivityOnCreateSchedulesTheReadOnce() {
+    val loaded = CountDownLatch(1)
+    val loads = AtomicInteger()
+    val startup = PenRelayStartup {
+      loads.incrementAndGet()
+      loaded.countDown()
+      "relay"
+    }
+    val listener = PenRelayPreloadListener(startup)
+    val controller = Robolectric.buildActivity(Activity::class.java).create()
+    try {
+      listener.onCreate(controller.get(), null)
+      assertTrue(loaded.await(10, TimeUnit.SECONDS))
+      listener.onCreate(controller.get(), null)
+      assertEquals(1, loads.get())
+    } finally {
+      controller.destroy()
+    }
+  }
+
   /** A build that links goat-pen-rs (manifest si.goat.pen.rs_linked) makes no Go call at launch (mobile Pen L1-E). */
   @Test fun preloadsGoRelaysOnlyWithoutTheRustLibrary() {
     assertTrue(shouldPreloadGoRelays(null))
