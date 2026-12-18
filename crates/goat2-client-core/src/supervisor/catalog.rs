@@ -15,8 +15,8 @@ use super::types::{
 pub const DIRECT_HINTS_SCHEMA_VERSION: u32 = 1;
 
 /// Maximum serialized JSON payload accepted by [`HostCatalog::import_direct_hints_json`].
-/// Sized so a full 256-host x 16-IPv6-hint catalog export always round-trips cleanly.
-pub const MAX_DIRECT_HINTS_JSON_BYTES: usize = 1024 * 1024;
+/// Sized so a worst-case 256-host x 16-max-hostname catalog export always round-trips cleanly.
+pub const MAX_DIRECT_HINTS_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum UTF-8 byte length of a normalized `environment_id` or `display_name`.
 pub const MAX_HOST_IDENT_BYTES: usize = 128;

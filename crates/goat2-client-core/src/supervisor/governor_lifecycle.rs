@@ -1,11 +1,11 @@
-//! OPT-4 lifecycle & quiet keepalive, OPT-8 hidden-tab subscription freeze, unified eligibility
-//! reconciliation, and deterministic timer ticking.
+//! OPT-4 lifecycle & quiet keepalive, OPT-8 hidden-tab subscription freeze, unified role-aware
+//! eligibility reconciliation, and deterministic timer ticking.
 
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
 
 use super::events::{
-    GovernorHostState, NetworkConnectivity, SocketEvictionReason, SubscriptionFreezeReason,
-    SupervisorCommand, SupervisorEvent,
+    GovernorHostState, NetworkConnectivity, SocketEvictionReason, SocketRole,
+    SubscriptionFreezeReason, SupervisorCommand, SupervisorEvent,
 };
 use super::governor::{ConnectionGovernor, GovernorEffects};
 use super::types::{ConnectionStatus, QUIET_RESUME_MS};
@@ -31,7 +31,6 @@ impl ConnectionGovernor {
                 Vec::new()
             }
             AppLifecyclePhase::Foregrounding | AppLifecyclePhase::Active => {
-                // Probe live sockets that have been silent past QUIET_RESUME_MS.
                 let env_ids: Vec<String> = self.hosts.keys().cloned().collect();
                 for env_id in env_ids {
                     if let Some(entry) = self.hosts.get_mut(&env_id)
@@ -107,6 +106,30 @@ impl ConnectionGovernor {
     ) -> Vec<String> {
         let prev = self.connectivity;
         self.connectivity = connectivity;
+        if connectivity == NetworkConnectivity::Offline {
+            // Interrupt pending unconnected dials cleanly while preserving `desired = true`.
+            for cancelled in self.slots.clear_pending_dials() {
+                effects.commands.push(SupervisorCommand::CloseSocket {
+                    environment_id: cancelled.environment_id,
+                    socket_id: cancelled.socket_id,
+                    reason: SocketEvictionReason::Replaced,
+                });
+            }
+            let env_ids: Vec<String> = self.hosts.keys().cloned().collect();
+            for env_id in env_ids {
+                if let Some(entry) = self.hosts.get_mut(&env_id)
+                    && matches!(entry.state, GovernorHostState::Connecting { .. })
+                {
+                    entry.state = GovernorHostState::Disconnected;
+                    effects.events.push(SupervisorEvent::HostStateChanged {
+                        environment_id: env_id,
+                        state: GovernorHostState::Disconnected,
+                        status: ConnectionStatus::Disconnected,
+                    });
+                }
+            }
+            return Vec::new();
+        }
         if prev != NetworkConnectivity::Online && connectivity == NetworkConnectivity::Online {
             return self.on_network_path_changed(now_ms, effects);
         }
@@ -131,6 +154,55 @@ impl ConnectionGovernor {
     pub(crate) fn on_background_quiesce(&mut self, now_ms: u64, effects: &mut GovernorEffects) {
         for evicted in self.slots.on_background_quiesce(self.lifecycle, now_ms) {
             self.apply_eviction(evicted, effects);
+        }
+    }
+
+    /// Transition a host whose last pending handshake was rejected (offline, 4430, circuit, or bg)
+    /// out of `Connecting` so it never strands with zero sockets.
+    pub(crate) fn on_rejected_last_handshake(
+        &mut self,
+        environment_id: &str,
+        now_ms: u64,
+        effects: &mut GovernorEffects,
+    ) {
+        self.slots.clear_host(environment_id);
+        let is_bg = self.is_background_restricted();
+        let entry = self.hosts.entry(environment_id.to_owned()).or_default();
+        let next_state = if entry.revoked || !entry.desired {
+            GovernorHostState::Disconnected
+        } else if is_bg {
+            GovernorHostState::Suspended {
+                resume_desired: true,
+                suspended_at_ms: now_ms,
+            }
+        } else if let Some(until) = entry.circuit_open_until_ms.filter(|&u| u > now_ms) {
+            GovernorHostState::CircuitOpen {
+                opened_at_ms: now_ms,
+                cooldown_until_ms: until,
+                consecutive_failures: entry.consecutive_failures,
+                reason: if entry.last_error.is_empty() {
+                    "circuit_open".into()
+                } else {
+                    entry.last_error.clone()
+                },
+            }
+        } else if let Some(until) = entry.backoff.over_cap_until_ms(now_ms) {
+            GovernorHostState::Backoff {
+                attempt: entry.backoff.attempt(),
+                retry_at_ms: until,
+                last_error: "ERR_PEN_OVER_CAP".into(),
+            }
+        } else {
+            GovernorHostState::Disconnected
+        };
+        if entry.state != next_state {
+            entry.state = next_state.clone();
+            let status = entry.state.to_connection_status(entry.revoked);
+            effects.events.push(SupervisorEvent::HostStateChanged {
+                environment_id: environment_id.to_owned(),
+                state: next_state,
+                status,
+            });
         }
     }
 
@@ -166,9 +238,9 @@ impl ConnectionGovernor {
         }
     }
 
-    /// Unified eligibility reconciliation run whenever lifecycle, surface, or connectivity lifts
-    /// restrictions. Restores preserved 4430/circuit deadlines without dialing early, and caps
-    /// resumed hosts to the available socket budget (`home` first, then `focused`).
+    /// Role-aware eligibility reconciliation: restores preserved 4430/circuit deadlines without
+    /// dialing early, and schedules at most one Home and one Direct host ONLY into currently free
+    /// slots, prioritizing `home_host_id` and `focused_host_id` so lower-priority peers never evict them.
     pub(crate) fn reconcile_eligible_hosts(
         &mut self,
         now_ms: u64,
@@ -199,7 +271,11 @@ impl ConnectionGovernor {
                     opened_at_ms: now_ms,
                     cooldown_until_ms: until,
                     consecutive_failures: entry.consecutive_failures,
-                    reason: entry.last_error.clone(),
+                    reason: if entry.last_error.is_empty() {
+                        "circuit_open".into()
+                    } else {
+                        entry.last_error.clone()
+                    },
                 };
                 if entry.state != next {
                     entry.state = next.clone();
@@ -230,21 +306,50 @@ impl ConnectionGovernor {
             ready.push(env_id);
         }
 
-        // Prioritize Home, then Focused, then remaining desired hosts, bounded by free capacity.
-        let home = self.slots.home_host_id().map(str::to_owned);
-        let focused = self.slots.focused_host_id().map(str::to_owned);
-        ready.sort_by_key(|id| {
-            if home.as_deref() == Some(id.as_str()) {
+        self.select_hosts_for_free_slots(ready)
+    }
+
+    fn select_hosts_for_free_slots(&self, candidates: Vec<String>) -> Vec<String> {
+        let home_id = self.slots.home_host_id();
+        let focused_id = self.slots.focused_host_id();
+        let mut home_cands = Vec::new();
+        let mut direct_cands = Vec::new();
+        for id in candidates {
+            match self.slots.resolve_role(&id) {
+                SocketRole::Home => home_cands.push(id),
+                SocketRole::Direct => direct_cands.push(id),
+            }
+        }
+        home_cands.sort_by_key(|id| {
+            if home_id == Some(id.as_str()) {
                 0u8
-            } else if focused.as_deref() == Some(id.as_str()) {
+            } else if focused_id == Some(id.as_str()) {
                 1u8
             } else {
                 2u8
             }
         });
-        let cap = self.slots.max_active_sockets() as usize;
-        ready.truncate(cap);
-        ready
+        direct_cands.sort_by_key(|id| {
+            if focused_id == Some(id.as_str()) {
+                0u8
+            } else {
+                1u8
+            }
+        });
+
+        let mut selected = Vec::new();
+        if !self.slots.has_home_slot()
+            && let Some(h) = home_cands.into_iter().next()
+        {
+            selected.push(h);
+        }
+        if self.slots.max_active_sockets() >= 2
+            && !self.slots.has_direct_slot()
+            && let Some(d) = direct_cands.into_iter().next()
+        {
+            selected.push(d);
+        }
+        selected
     }
 
     pub(crate) fn tick(&mut self, now_ms: u64, effects: &mut GovernorEffects) -> Vec<String> {
@@ -326,7 +431,7 @@ impl ConnectionGovernor {
                 _ => {}
             }
         }
-        due_redials
+        self.select_hosts_for_free_slots(due_redials)
     }
 
     pub(crate) fn compute_freeze_reason(&self) -> Option<SubscriptionFreezeReason> {

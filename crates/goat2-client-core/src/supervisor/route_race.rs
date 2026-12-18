@@ -184,6 +184,60 @@ impl RouteRaceEngine {
         }
     }
 
+    /// Remove and return any pending racing sockets whose routes were deleted from `route_pool`
+    /// or are no longer permitted by `preference`.
+    pub fn prune_disallowed_racing_sockets(
+        &mut self,
+        environment_id: &str,
+        preference: RoutePreference,
+    ) -> Vec<String> {
+        let Some(host) = self.hosts.get_mut(environment_id) else {
+            return Vec::new();
+        };
+        let pruned: Vec<String> = host
+            .fence
+            .racing_sockets
+            .iter()
+            .filter(|(_, cand)| {
+                !preference_allows(preference, cand.route_kind)
+                    || !host.route_pool.contains_key(&cand.route_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &pruned {
+            host.fence.racing_sockets.remove(id);
+        }
+        pruned
+    }
+
+    /// Return the candidate associated with a currently fenced-in socket (active or racing).
+    pub fn candidate_for_socket(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+    ) -> Option<&RouteCandidate> {
+        let host = self.hosts.get(environment_id)?;
+        if host.fence.active_socket_id.as_deref() == Some(socket_id) {
+            return host.fence.active_candidate.as_ref();
+        }
+        host.fence.racing_sockets.get(socket_id)
+    }
+
+    /// Whether a candidate is still in the host's route pool and permitted by `preference`.
+    pub fn is_candidate_allowed(
+        &self,
+        environment_id: &str,
+        candidate: &RouteCandidate,
+        preference: RoutePreference,
+    ) -> bool {
+        if !preference_allows(preference, candidate.route_kind) {
+            return false;
+        }
+        self.hosts
+            .get(environment_id)
+            .is_some_and(|host| host.route_pool.contains_key(&candidate.route_id))
+    }
+
     pub fn mark_route_refused(&mut self, environment_id: &str, route_id: &str) {
         let host = self.hosts.entry(environment_id.to_owned()).or_default();
         host.refused_routes.insert(route_id.to_owned());
@@ -428,13 +482,7 @@ fn filter_and_sort_candidates(
                 .get(&c.route_id)
                 .is_none_or(|&until| until <= now_ms)
         })
-        .filter(|c| match preference {
-            RoutePreference::DirectOnly => c.route_kind.is_direct(),
-            RoutePreference::RelayOnly => !c.route_kind.is_direct(),
-            RoutePreference::Auto
-            | RoutePreference::PreferDirect
-            | RoutePreference::PreferRelay => true,
-        })
+        .filter(|c| preference_allows(preference, c.route_kind))
         .cloned()
         .collect();
 
@@ -470,6 +518,16 @@ fn select_parallel_legs(
         (_, Some(direct), None) => vec![direct],
         (_, None, Some(relay)) => vec![relay],
         (_, None, None) => Vec::new(),
+    }
+}
+
+fn preference_allows(preference: RoutePreference, kind: RouteKind) -> bool {
+    match preference {
+        RoutePreference::DirectOnly => kind.is_direct(),
+        RoutePreference::RelayOnly => !kind.is_direct(),
+        RoutePreference::Auto | RoutePreference::PreferDirect | RoutePreference::PreferRelay => {
+            true
+        }
     }
 }
 

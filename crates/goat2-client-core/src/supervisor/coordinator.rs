@@ -199,7 +199,7 @@ impl ConnectionSupervisor {
             .governor
             .set_lifecycle_phase(phase, now_ms, &mut effects);
         if self.governor.is_background_restricted() {
-            self.cancel_pending_dials_for_background(&mut effects);
+            self.cancel_pending_dials_for_restriction(&mut effects);
         }
         self.absorb_effects(effects);
         for env_id in to_resume {
@@ -219,7 +219,7 @@ impl ConnectionSupervisor {
             .governor
             .set_client_surface(surface, now_ms, &mut effects);
         if self.governor.is_background_restricted() {
-            self.cancel_pending_dials_for_background(&mut effects);
+            self.cancel_pending_dials_for_restriction(&mut effects);
         }
         self.absorb_effects(effects);
         for env_id in to_resume {
@@ -232,7 +232,9 @@ impl ConnectionSupervisor {
         let eligible = self
             .governor
             .set_connectivity(connectivity, now_ms, &mut effects);
-        if connectivity == NetworkConnectivity::Online {
+        if connectivity == NetworkConnectivity::Offline {
+            self.cancel_pending_dials_for_restriction(&mut effects);
+        } else if connectivity == NetworkConnectivity::Online {
             self.router.reset_cooldowns_on_network_change();
         }
         self.absorb_effects(effects);

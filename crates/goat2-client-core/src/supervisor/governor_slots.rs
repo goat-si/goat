@@ -76,6 +76,14 @@ impl SlotGovernor {
         self.focused_host_id.as_deref()
     }
 
+    pub(crate) fn has_home_slot(&self) -> bool {
+        self.home_slot.is_some()
+    }
+
+    pub(crate) fn has_direct_slot(&self) -> bool {
+        self.direct_slot.is_some()
+    }
+
     pub(crate) fn holds_slot(&self, environment_id: &str) -> bool {
         self.home_slot
             .as_ref()

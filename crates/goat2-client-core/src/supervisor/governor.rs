@@ -12,8 +12,6 @@ use super::events::{
 use super::governor_slots::{EvictedSlot, SlotGovernor};
 use super::types::{ConnectionStatus, PEN_OVER_CAP_CLOSE_CODE, RouteKind, SupervisorConfig};
 
-const MAX_DIAGNOSTIC_REASON_BYTES: usize = 96;
-
 #[derive(Debug, Default)]
 pub(crate) struct HostGovernorEntry {
     pub(crate) state: GovernorHostState,
@@ -533,15 +531,14 @@ fn sanitize_diagnostic_reason(raw: &str, close_code: Option<u16>) -> String {
     if close_code == Some(PEN_OVER_CAP_CLOSE_CODE) {
         return "ERR_PEN_OVER_CAP".into();
     }
-    let clean: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
-        .take(MAX_DIAGNOSTIC_REASON_BYTES)
-        .collect();
-    let trimmed = clean.trim();
-    if trimmed.is_empty() {
-        "transport_closed".into()
-    } else {
-        trimmed.to_owned()
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "timeout" | "lan timeout" | "connect_timeout" => "timeout".into(),
+        "refused" | "connection_refused" => "refused".into(),
+        "host_unreachable" | "host-unreachable" => "host_unreachable".into(),
+        "os killed" | "os_killed" => "os_killed".into(),
+        "lan drop" | "lan lost" | "lan_drop" => "lan_drop".into(),
+        "network_error" | "network" => "network_error".into(),
+        "err_pen_over_cap" => "ERR_PEN_OVER_CAP".into(),
+        _ => "transport_closed".into(),
     }
 }

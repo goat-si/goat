@@ -309,3 +309,61 @@ fn p1_6_unsubscribe_transfers_pending_wake_and_reentrant_error_does_not_duplicat
     h2.upsert_host(sample_host("rev-3")).expect("rev-3");
     assert_eq!(*reentrant.revisions.lock().expect("lock"), vec![1, 2]);
 }
+
+#[test]
+fn r2_p1_6_concurrent_unsubscribe_with_blocking_drop_never_loses_replacement_wake() {
+    use std::sync::mpsc;
+
+    struct BlockingDropListener {
+        entered_drop: Mutex<Option<mpsc::Sender<()>>>,
+        release_drop: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+    impl SupervisorChangeListener for BlockingDropListener {
+        fn on_changes_available(
+            &self,
+            _signal: FfiSupervisorChangeSignal,
+        ) -> Result<(), FfiSupervisorListenerError> {
+            Ok(())
+        }
+    }
+    impl Drop for BlockingDropListener {
+        fn drop(&mut self) {
+            if let Some(tx) = self.entered_drop.lock().expect("lock").take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release_drop.lock().expect("lock").take() {
+                let _ = rx.recv();
+            }
+        }
+    }
+
+    let handle = SupervisorHandle::new();
+    let (drop_tx, drop_rx) = mpsc::channel();
+    let (rel_tx, rel_rx) = mpsc::channel();
+    let listener_a = Arc::new(BlockingDropListener {
+        entered_drop: Mutex::new(Some(drop_tx)),
+        release_drop: Mutex::new(Some(rel_rx)),
+    });
+    let sub_a = handle
+        .subscribe(listener_a as Arc<dyn SupervisorChangeListener>)
+        .expect("sub A");
+    handle.upsert_host(sample_host("pending-1")).expect("h1");
+
+    // Thread 1 unsubscribes A and pauses inside A's destructor (outside the state lock).
+    let h_unsub = Arc::clone(&handle);
+    let t1 = std::thread::spawn(move || h_unsub.unsubscribe(sub_a).expect("unsub A"));
+
+    // Wait until A's destructor has started (meaning unsubscribe already released the lock).
+    drop_rx.recv().expect("entered drop");
+
+    // While A is mid-drop, Thread 2 subscribes B: B MUST immediately receive the pending wake!
+    let listener_b = Arc::new(RecordingListener::default());
+    let _sub_b = handle
+        .subscribe(Arc::clone(&listener_b) as Arc<dyn SupervisorChangeListener>)
+        .expect("sub B");
+    assert_eq!(listener_b.signals.lock().expect("lock").len(), 1);
+
+    // Let A finish dropping and join Thread 1.
+    rel_tx.send(()).expect("release drop");
+    assert!(t1.join().expect("join"));
+}
