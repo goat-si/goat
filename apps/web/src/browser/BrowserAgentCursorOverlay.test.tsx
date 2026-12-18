@@ -537,12 +537,12 @@ describe("BrowserAgentCursorOverlay", () => {
     expect(container.querySelector("[data-agent-cursor]")).not.toBeNull();
     expect(container.querySelector("[data-agent-cursor-label]")).toBeNull();
 
-    // Switching Name label -> Always in ComputerUseCursorSettingsCard immediately shows the label on the overlay.
-    const alwaysRadio = container.querySelector<HTMLButtonElement>(
-      'button[data-cua-name-label-option="always"]',
+    // Turning on Always show name in ComputerUseCursorSettingsCard immediately shows the label on the overlay.
+    const alwaysNameToggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Always show name"]',
     );
     await act(async () => {
-      alwaysRadio!.click();
+      alwaysNameToggle!.click();
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
     renderBoth();

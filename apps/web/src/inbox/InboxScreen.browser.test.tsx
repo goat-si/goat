@@ -179,6 +179,10 @@ it("fits localized filters, clears a miss, and resolves a pending decision to an
     expect(host.querySelector("[data-inbox-required-profile='owner']")?.textContent).toContain("owner");
     const options = host.querySelectorAll("[data-inbox-option]");
     expect(options).toHaveLength(4);
+    // Options sit inside the decision card without a border of their own: a recessed tonal fill (DESIGN.md NO 6).
+    const restingOption = getComputedStyle(options[2] as HTMLElement);
+    expect(restingOption.borderTopWidth).toBe("0px");
+    expect(restingOption.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(options[0]?.textContent).toContain("Recommended");
     expect(options[1]?.textContent).toContain("Retain 90 days compressed.");
     expect(host.querySelector("[data-inbox-free-text]")).not.toBeNull();

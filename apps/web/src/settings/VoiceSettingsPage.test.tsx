@@ -164,6 +164,7 @@ describe("VoiceSettingsMain", () => {
     expect(host.textContent).toContain("No local speech transcription engine is attached yet.");
     expect(host.querySelector("[data-voice-models-empty]")).not.toBeNull();
     expect(host.querySelector("[data-voice-models-dir]")?.textContent).toBe("speech/models");
+    expect(host.querySelector<HTMLElement>("[data-voice-models-empty]")?.style.border).toBe("");
 
     // Unavailable state MUST NOT present fake active toggles or "Push-to-talk On"
     expect(host.querySelector("[data-voice-preferences-card]")).toBeNull();
@@ -200,6 +201,12 @@ describe("VoiceSettingsMain", () => {
     const modelRow = host.querySelector('[data-voice-model-row="parakeet-en-0.6b.gguf"]');
     expect(modelRow).not.toBeNull();
     expect(modelRow?.textContent).toContain("4.0 MB");
+    // Models share one borderless recessed tray inside the card: no bordered box per row (DESIGN.md NO 6).
+    const modelsTray = host.querySelector<HTMLElement>("[data-voice-models-list]");
+    expect(modelsTray?.contains(modelRow)).toBe(true);
+    expect(modelsTray?.style.border).toBe("");
+    expect((modelRow as HTMLElement).style.border).toBe("");
+    expect((modelRow as HTMLElement).style.borderRadius).toBe("");
 
     // Preferences card is now rendered, push-to-talk defaults to false, and changes persist cleanly
     expect(host.querySelector("[data-voice-unavailable-notice]")).toBeNull();
