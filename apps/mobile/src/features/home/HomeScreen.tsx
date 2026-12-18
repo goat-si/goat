@@ -65,8 +65,10 @@ import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
 } from "../../native/v5-workspace-context";
-import { ThreadListPaneVisibleContext } from "../threads/thread-list-pane-clock";
-import { THREAD_LIST_ROW_VIEWABILITY_CONFIG } from "../threads/thread-list-row-visibility";
+import {
+  THREAD_LIST_ROW_VIEWABILITY_CONFIG,
+  ThreadListPaneVisibleContext,
+} from "../threads/thread-list-pane-clock";
 import { nativeHeaderScrollEdgeEffects } from "../../native/scrollEdgeEffects";
 import {
   useNativeColumnLayoutMetrics,
