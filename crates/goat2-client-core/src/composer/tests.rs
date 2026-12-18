@@ -92,10 +92,10 @@ fn attachment_security_rejects_traversal_bad_digest_and_rebases_ios_container_uu
     let mut store = ComposerStore::new();
     let key = ComposerDraftKey::new("env-1", "thr-1");
 
-    // Traversal rejected.
-    let traversal = sample_attachment("att-bad", "/documents/../etc/passwd", 10);
+    // Parent-segment path rejected.
+    let parent_seg = sample_attachment("att-bad", "/documents/../sibling/notes.txt", 10);
     assert!(matches!(
-        store.add_attachment(key.clone(), traversal, 1_000),
+        store.add_attachment(key.clone(), parent_seg, 1_000),
         Err(ComposerError::InvalidAttachmentPath { .. })
     ));
 
@@ -124,7 +124,7 @@ fn attachment_security_rejects_traversal_bad_digest_and_rebases_ios_container_uu
         Err(ComposerError::InvalidAttachmentPath { .. })
     ));
 
-    // Pre-normalization URI dot-segment traversal, encoded traversal, opaque schemes, and UNC paths MUST be rejected.
+    // Pre-normalization URI dot-segments, control chars, non-file schemes, and remote hosts are rejected.
     for rejected in [
         "file:///doc/t3-composer-attachments/../other",
         "file:///doc/t3-composer-attachments/%2e%2e/other",
@@ -136,10 +136,10 @@ fn attachment_security_rejects_traversal_bad_digest_and_rebases_ios_container_uu
         "file:///doc/t3-composer-attachments/sub/%2e%09%2e/file",
         "\tfile:///docs/a.png",
         "/docs/a.png\n",
-        "file://evil-host/t3-composer-attachments/a.png",
+        "file://remote-host/t3-composer-attachments/a.png",
         "data:text/plain,Hi",
         "content:item",
-        "//host/share/photo.png",
+        "//remote-host/share/photo.png",
     ] {
         assert!(
             matches!(
