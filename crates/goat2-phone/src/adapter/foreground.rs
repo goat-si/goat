@@ -2,8 +2,8 @@
 //! including the fast `probe_foreground` path and graceful `observe_background` fallback.
 
 use super::home_escape::{
-    ForegroundUnread, escape_eligible_error, foreground_unread_refusal, is_accessibility_busy,
-    is_unreadable_foreground_code,
+    FailedRead, ForegroundUnread, escape_eligible_error, foreground_unread_refusal,
+    is_accessibility_busy, is_unreadable_foreground_code,
 };
 use super::*;
 use crate::guards::{detail_has_attested_surface_metadata, detect_sensitive_surface_leak};
@@ -324,9 +324,11 @@ impl Goat2PhoneAdapter {
                                         method,
                                         prev_fg.as_deref(),
                                         Some(probe_peer),
-                                        probe.locked,
-                                        unread,
-                                        probe_started,
+                                        FailedRead {
+                                            live_locked: probe.locked,
+                                            unread,
+                                            started: probe_started,
+                                        },
                                     )
                                     .await;
                             }
@@ -364,9 +366,11 @@ impl Goat2PhoneAdapter {
                                 method,
                                 prev_fg.as_deref(),
                                 expected_peer,
-                                None,
-                                ForegroundUnread::Slow,
-                                probe_started,
+                                FailedRead {
+                                    live_locked: None,
+                                    unread: ForegroundUnread::Slow,
+                                    started: probe_started,
+                                },
                             )
                             .await;
                     }
@@ -382,9 +386,11 @@ impl Goat2PhoneAdapter {
                                 method,
                                 prev_fg.as_deref(),
                                 expected_peer,
-                                None,
-                                unread,
-                                probe_started,
+                                FailedRead {
+                                    live_locked: None,
+                                    unread,
+                                    started: probe_started,
+                                },
                             )
                             .await;
                     }
@@ -416,9 +422,11 @@ impl Goat2PhoneAdapter {
                                 method,
                                 prev_fg.as_deref(),
                                 expected_peer,
-                                None,
-                                unread,
-                                observe_started,
+                                FailedRead {
+                                    live_locked: None,
+                                    unread,
+                                    started: observe_started,
+                                },
                             )
                             .await;
                     }
@@ -447,9 +455,11 @@ impl Goat2PhoneAdapter {
                             method,
                             prev_fg.as_deref(),
                             expected_peer,
-                            None,
-                            ForegroundUnread::Slow,
-                            observe_started,
+                            FailedRead {
+                                live_locked: None,
+                                unread: ForegroundUnread::Slow,
+                                started: observe_started,
+                            },
                         )
                         .await;
                 }
@@ -465,9 +475,11 @@ impl Goat2PhoneAdapter {
                             method,
                             prev_fg.as_deref(),
                             expected_peer,
-                            None,
-                            unread,
-                            observe_started,
+                            FailedRead {
+                                live_locked: None,
+                                unread,
+                                started: observe_started,
+                            },
                         )
                         .await;
                 }
@@ -550,9 +562,11 @@ impl Goat2PhoneAdapter {
                             method,
                             prev_fg.as_deref(),
                             Some(probe_peer),
-                            fresh_locked,
-                            unread,
-                            observe_started,
+                            FailedRead {
+                                live_locked: fresh_locked,
+                                unread,
+                                started: observe_started,
+                            },
                         )
                         .await;
                 }

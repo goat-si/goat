@@ -30,6 +30,14 @@ pub(crate) enum ForegroundUnread {
     Unknown,
 }
 
+/// A foreground read that failed: why, when it started, and the lock state it still reported.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FailedRead {
+    pub(crate) live_locked: Option<bool>,
+    pub(crate) unread: ForegroundUnread,
+    pub(crate) started: Instant,
+}
+
 impl ForegroundUnread {
     /// Classifies a failed foreground read from its error code or error and its duration.
     pub(crate) fn classify(
@@ -147,18 +155,20 @@ pub(crate) fn foreground_unread_refusal(
 impl Goat2PhoneAdapter {
     /// Decides a single Home press whose live foreground read failed (see the module docs).
     /// `last_known_fg` is the foreground known before this read (the read may have cleared the
-    /// cache); `live_locked` is the lock state the failed read still reported, if any.
-    #[allow(clippy::too_many_arguments)]
+    /// cache).
     pub(super) async fn home_escape_without_foreground(
         &self,
         device_id: &str,
         method: &str,
         last_known_fg: Option<&str>,
         expected_peer: Option<UdsPeerIdentity>,
-        live_locked: Option<bool>,
-        unread: ForegroundUnread,
-        read_started: Instant,
+        read: FailedRead,
     ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
+        let FailedRead {
+            live_locked,
+            unread,
+            started: read_started,
+        } = read;
         let refused =
             |code: &str, reason: &str| refusal(method, code, reason, read_started.elapsed());
         if live_locked == Some(true) {
