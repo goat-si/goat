@@ -78,9 +78,8 @@ impl StreamState {
         let mut c = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
         if !epoch.is_empty() && epoch != c.0 {
             *c = (epoch.to_owned(), id);
-        } else if allow_reset && id < c.1 {
-            c.1 = id;
-        } else if id > c.1 {
+        } else if (allow_reset && id < c.1) || id > c.1 {
+            // An authoritative marker may move it back (a relay restarted without an epoch); an event only forward.
             c.1 = id;
         }
     }

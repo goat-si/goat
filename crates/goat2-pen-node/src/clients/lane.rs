@@ -17,7 +17,7 @@ use goat2_pen_proto::control::holder::HolderClient;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::desk::{ClientsDesk, DESK_PATHS, RevocationSignals};
-use super::lineage::{Lineage, LineageError, OwnerLineageGuard};
+use super::lineage::{Conflict, Lineage, OwnerLineageGuard};
 use super::live::{Kind, close_handshakes, wait_closed};
 use super::phoneadmit::PhoneAdmitBook;
 use super::ports::{
@@ -214,7 +214,7 @@ impl Clients {
     }
 
     /// `ClaimOwnerLineage`: claims the slot and closes (4409) tracked sessions of another lineage of the account.
-    pub fn claim_lineage(&self, claim: Lineage) -> Result<Lineage, (Lineage, LineageError)> {
+    pub fn claim_lineage(&self, claim: Lineage) -> Result<Lineage, Conflict> {
         let st = self.lineage().claim(claim)?;
         let lin = st.lineage_id.clone();
         self.revocations.kick_lineage(
@@ -231,7 +231,7 @@ impl Clients {
         sub: &str,
         prev: &str,
         next: Lineage,
-    ) -> Result<(Lineage, usize), (Lineage, LineageError)> {
+    ) -> Result<(Lineage, usize), Conflict> {
         let st = self.lineage().transfer(sub, prev, next)?;
         let lin = st.lineage_id.clone();
         let kicked = self.revocations.kick_lineage(
@@ -283,8 +283,8 @@ impl Clients {
     }
 
     fn reconcile(&self) {
-        if let Err((_, e)) = self.lineage().reconcile(&self.core.view()) {
-            self.core.log(&format!("owner lineage reconcile: {e}"));
+        if let Err(c) = self.lineage().reconcile(&self.core.view()) {
+            self.core.log(&format!("owner lineage reconcile: {}", c.1));
         }
     }
 }

@@ -210,7 +210,7 @@ impl Clients {
         match credential {
             Some(ClientCredential::TempWebGrant(g)) => {
                 let sess = self.admit_temp_web(remote, g).ok_or(Refusal::PLAIN)?;
-                self.credential_ticket(name, &key, conn, Kind::TempWeb(sess))
+                self.credential_ticket(name, &key, conn, Kind::TempWeb(Box::new(sess)))
             }
             Some(ClientCredential::Assertion(a)) => {
                 let id = self

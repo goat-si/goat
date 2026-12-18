@@ -28,6 +28,10 @@ pub enum LineageError {
     NotFound,
 }
 
+/// A refused claim, transfer or reconcile: the slot that stands (a tombstone's generation alone for a stale claim after
+/// a release) and why.
+pub type Conflict = Box<(Lineage, LineageError)>;
+
 /// The canonical owner lineage of an account (`CanonicalOwnerLineage`); times are Unix ns (None: Go's zero time).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lineage {
@@ -147,8 +151,9 @@ impl OwnerLineageGuard {
 
     /// `ClaimOwnerLineage`: claims or refreshes the slot of `claim.account_sub`; a competing lineage or mesh fails
     /// closed. On a conflict the current slot comes back with the error.
-    pub fn claim(&self, claim: Lineage) -> Result<Lineage, (Lineage, LineageError)> {
-        let mut next = normalize(claim, self.now()).map_err(|e| (Lineage::default(), e))?;
+    pub fn claim(&self, claim: Lineage) -> Result<Lineage, Conflict> {
+        let mut next =
+            normalize(claim, self.now()).map_err(|e| Box::new((Lineage::default(), e)))?;
         let mut st = self.lock();
         if let Some(cur) = st.slots.get(&next.account_sub).cloned() {
             if cur.lineage_id != next.lineage_id
@@ -156,12 +161,12 @@ impl OwnerLineageGuard {
                     && !next.mesh_id.is_empty()
                     && cur.mesh_id != next.mesh_id)
             {
-                return Err((cur, LineageError::SplitBrain));
+                return Err(Box::new((cur, LineageError::SplitBrain)));
             }
             if next.generation < cur.generation
                 || (next.generation == cur.generation && next.lamport < cur.lamport)
             {
-                return Err((cur, LineageError::Stale));
+                return Err(Box::new((cur, LineageError::Stale)));
             }
             if next.mesh_id.is_empty() {
                 next.mesh_id = cur.mesh_id.clone();
@@ -181,7 +186,7 @@ impl OwnerLineageGuard {
                 generation: t.max_gen,
                 ..Lineage::default()
             };
-            return Err((cur, LineageError::Stale));
+            return Err(Box::new((cur, LineageError::Stale)));
         }
         st.slots.insert(next.account_sub.clone(), next.clone());
         st.delete_tomb(&next.account_sub);
@@ -219,9 +224,9 @@ impl OwnerLineageGuard {
         account_sub: &str,
         prev: &str,
         mut next: Lineage,
-    ) -> Result<Lineage, (Lineage, LineageError)> {
+    ) -> Result<Lineage, Conflict> {
         let (sub, prev) = (account_sub.trim(), prev.trim());
-        let invalid = || (Lineage::default(), LineageError::Invalid);
+        let invalid = || Box::new((Lineage::default(), LineageError::Invalid));
         if sub.is_empty() || prev.is_empty() {
             return Err(invalid());
         }
@@ -230,16 +235,16 @@ impl OwnerLineageGuard {
         } else if next.account_sub.trim() != sub {
             return Err(invalid());
         }
-        let norm = normalize(next, self.now()).map_err(|e| (Lineage::default(), e))?;
+        let norm = normalize(next, self.now()).map_err(|e| Box::new((Lineage::default(), e)))?;
         let mut st = self.lock();
         let Some(cur) = st.slots.get(sub).cloned() else {
-            return Err((Lineage::default(), LineageError::NotFound));
+            return Err(Box::new((Lineage::default(), LineageError::NotFound)));
         };
         if cur.lineage_id != prev {
-            return Err((cur, LineageError::SplitBrain));
+            return Err(Box::new((cur, LineageError::SplitBrain)));
         }
         if norm.generation <= cur.generation {
-            return Err((cur, LineageError::Stale));
+            return Err(Box::new((cur, LineageError::Stale)));
         }
         st.slots.insert(sub.to_owned(), norm.clone());
         st.delete_tomb(sub);
@@ -298,7 +303,7 @@ impl OwnerLineageGuard {
 
     /// `ReconcileView`: the bound account's slot follows the view's mesh and owner; another mesh already canonical for
     /// the account fails closed, and a released account's tombstone refuses generation 1. `Ok(None)` for an unbound view.
-    pub fn reconcile(&self, v: &View) -> Result<Option<Lineage>, (Lineage, LineageError)> {
+    pub fn reconcile(&self, v: &View) -> Result<Option<Lineage>, Conflict> {
         let Some(a) = v.account.as_ref() else {
             return Ok(None);
         };
@@ -313,7 +318,7 @@ impl OwnerLineageGuard {
         let mut st = self.lock();
         if let Some(mut cur) = st.slots.get(sub).cloned() {
             if cur.lineage_id != mesh_id || (!cur.mesh_id.is_empty() && cur.mesh_id != mesh_id) {
-                return Err((cur, LineageError::SplitBrain));
+                return Err(Box::new((cur, LineageError::SplitBrain)));
             }
             if !owner_node.is_empty() {
                 cur.owner_node_id = owner_node;
@@ -334,7 +339,7 @@ impl OwnerLineageGuard {
                 generation: t.max_gen,
                 ..Lineage::default()
             };
-            return Err((cur, LineageError::Stale));
+            return Err(Box::new((cur, LineageError::Stale)));
         }
         let slot = Lineage {
             account_sub: sub.to_owned(),

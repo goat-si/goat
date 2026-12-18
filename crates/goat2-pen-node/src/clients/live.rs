@@ -38,7 +38,7 @@ pub enum Kind {
     /// A same-account browser with a verified login assertion (its derived client id).
     Account { client_id: String },
     /// A temporary web session a phone-signed grant admitted.
-    TempWeb(TempWebSession),
+    TempWeb(Box<TempWebSession>),
 }
 
 /// One registered client or pairing session.

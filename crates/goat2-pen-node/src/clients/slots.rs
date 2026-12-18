@@ -211,7 +211,7 @@ impl<O: SlotOwner> PhoneSlots<O> {
             .iter()
             .filter(|(id, r)| **id != except && r.key == key)
             .filter_map(|(_, r)| r.owner.as_ref())
-            .filter(|o| !o.pairing() && !(claiming && o.closing()))
+            .filter(|o| !(o.pairing() || (claiming && o.closing())))
             .min_by_key(|o| o.number())
             .cloned()
     }
