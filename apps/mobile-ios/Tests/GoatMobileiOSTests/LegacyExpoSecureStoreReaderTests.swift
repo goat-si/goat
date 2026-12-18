@@ -184,6 +184,18 @@ final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable
             return errSecSuccess
         }
     }
+
+    func delete(_ query: LegacyKeychainLookupQuery) -> OSStatus {
+        lock.withLock {
+            let key = EntryKey(
+                service: query.service,
+                accountData: query.accountData,
+                genericData: query.genericData,
+                accessGroup: query.accessGroup
+            )
+            return store.removeValue(forKey: key) != nil ? errSecSuccess : errSecItemNotFound
+        }
+    }
 }
 
 final class LegacyExpoSecureStoreReaderTests: XCTestCase {

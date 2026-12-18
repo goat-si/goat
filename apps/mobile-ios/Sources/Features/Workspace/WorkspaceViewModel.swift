@@ -28,6 +28,7 @@ public final class WorkspaceViewModel {
 
     public var selectedTab: WorkspaceTab = .threads
     public var selectedThreadID: String?
+    public var selectedThreadMachineID: String?
     public var isPairingSheetPresented: Bool = false
     public var isMachinePickerPresented: Bool = false
     public var appearancePreference: AppearancePreference = .system
@@ -71,18 +72,21 @@ public final class WorkspaceViewModel {
         snapshot?.accountInitials ?? "G"
     }
 
-    /// Returns a stable `ThreadDetailViewModel` scoped by active machine + thread ID so SwiftUI
-    /// view body recomputation never discards in-progress composer drafts or scroll state,
-    /// while switching machines never reuses stale thread context.
-    public func detailViewModel(for threadID: String) -> ThreadDetailViewModel {
-        let activeMachineID = snapshot?.activeMachine?.id
-        let key = ThreadDetailKey(machineID: activeMachineID, threadID: threadID)
+    /// Returns a stable `ThreadDetailViewModel` scoped by the thread's owning machine + thread ID
+    /// so opening threads across multiple hosts (e.g., All Hosts filter) loads the right host,
+    /// while switching or removing machines never reuses stale thread context.
+    public func detailViewModel(for threadID: String, machineID explicitMachineID: String? = nil) -> ThreadDetailViewModel {
+        let resolvedMachineID = explicitMachineID
+            ?? (selectedThreadID == threadID ? selectedThreadMachineID : nil)
+            ?? snapshot?.threads.first(where: { $0.id == threadID })?.machineID
+            ?? snapshot?.activeMachine?.id
+        let key = ThreadDetailKey(machineID: resolvedMachineID, threadID: threadID)
         if let existing = detailViewModels[key] {
             return existing
         }
         let created = ThreadDetailViewModel(
             threadID: threadID,
-            machineID: activeMachineID,
+            machineID: resolvedMachineID,
             client: client,
             biometricAuthorizer: biometricAuthorizer
         )
@@ -207,7 +211,10 @@ public final class WorkspaceViewModel {
         }
     }
 
-    public func openThread(id: String) {
+    public func openThread(id: String, machineID: String? = nil) {
+        selectedThreadMachineID = machineID
+            ?? snapshot?.threads.first(where: { $0.id == id })?.machineID
+            ?? snapshot?.activeMachine?.id
         selectedThreadID = id
     }
 
@@ -222,11 +229,15 @@ public final class WorkspaceViewModel {
     private func applySnapshot(_ next: WorkspaceSnapshot, previousMachineID: String?) {
         loadState = .loaded(next)
         connectionBannerMessage = nil
+        let validMachineIDs = Set(next.machines.map(\.id))
         let nextMachineID = next.activeMachine?.id
         if previousMachineID != nextMachineID {
             selectedThreadID = nil
+            selectedThreadMachineID = nil
+        } else if let selectedMachine = selectedThreadMachineID, !validMachineIDs.contains(selectedMachine) {
+            selectedThreadID = nil
+            selectedThreadMachineID = nil
         }
-        let validMachineIDs = Set(next.machines.map(\.id))
         detailViewModels = detailViewModels.filter { key, _ in
             guard let machineID = key.machineID else { return true }
             return validMachineIDs.contains(machineID)

@@ -86,6 +86,11 @@ public enum LegacyExpoSecureStoreKeys {
         "\(offlineOutboxDekPrefix)\(encodedEnvironmentID)"
     }
 
+    /// Exact chunked cloud account metadata part key matching `apps/mobile/src/features/cloud/mobileCloudSession.ts:124`.
+    public static func cloudMetaPartKey(slot: Int, index: Int) -> String {
+        "\(cloudMetaV1).s\(slot).part\(index)"
+    }
+
     /// Exact port of `encodeSecureKeySegment` (`apps/mobile/src/connection/catalog-store.ts:56-61`):
     /// replaces every character outside `[A-Za-z0-9._-]` with `_\(codePointHex)_`.
     public static func encodeSecureKeySegment(_ raw: String) -> String {
@@ -243,6 +248,8 @@ public protocol KeychainStorageBackend: Sendable {
     /// Insert-only atomic write (`SecItemAdd`). Returns `errSecDuplicateItem` if an entry already exists,
     /// preventing TOCTOU overwrites of concurrently rotated native credentials.
     func addIfAbsent(_ item: NativeKeychainWriteItem) -> OSStatus
+    /// Explicit Keychain item deletion (`SecItemDelete`) for opt-in post-cutover cleanup or rollback.
+    func delete(_ query: LegacyKeychainLookupQuery) -> OSStatus
 }
 
 public extension KeychainStorageBackend {
@@ -262,6 +269,10 @@ public extension KeychainStorageBackend {
         case .notFound:
             return upsert(item)
         }
+    }
+
+    func delete(_ query: LegacyKeychainLookupQuery) -> OSStatus {
+        errSecUnimplemented
     }
 }
 
@@ -342,5 +353,18 @@ public struct SecurityFrameworkKeychainBackend: KeychainStorageBackend {
             addQuery[kSecAttrAccessGroup as String] = accessGroup
         }
         return SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
+    public func delete(_ query: LegacyKeychainLookupQuery) -> OSStatus {
+        var deleteQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: query.service,
+            kSecAttrAccount as String: query.accountData,
+            kSecAttrGeneric as String: query.genericData,
+        ]
+        if let accessGroup = query.accessGroup, !accessGroup.isEmpty {
+            deleteQuery[kSecAttrAccessGroup as String] = accessGroup
+        }
+        return SecItemDelete(deleteQuery as CFDictionary)
     }
 }

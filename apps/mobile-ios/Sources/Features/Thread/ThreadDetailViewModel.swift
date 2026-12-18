@@ -103,8 +103,15 @@ public final class ThreadDetailViewModel {
         return false
     }
 
+    public var isDetailLoaded: Bool {
+        if case .loaded = loadState { return true }
+        return false
+    }
+
     public var canSendDraft: Bool {
-        (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty) && !isSending
+        isDetailLoaded
+            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty)
+            && !isSending
     }
 
     /// Active `@mention` or `/slash` token at the end of the composer draft.
@@ -161,6 +168,14 @@ public final class ThreadDetailViewModel {
 
     public func sendDraft() async {
         guard !isSending else { return }
+        guard case .loaded(let loadedDetail) = loadState else {
+            sendErrorMessage = "Cannot send while thread is not loaded."
+            return
+        }
+        if let scopedMachineID = machineID, loadedDetail.summary.machineID != scopedMachineID {
+            sendErrorMessage = "Thread belongs to a different host."
+            return
+        }
         let rawDraft = draftText
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
@@ -204,6 +219,14 @@ public final class ThreadDetailViewModel {
 
     public func queueCurrentDraftToOutbox() async {
         guard !isSending else { return }
+        guard case .loaded(let loadedDetail) = loadState else {
+            sendErrorMessage = "Cannot queue while thread is not loaded."
+            return
+        }
+        if let scopedMachineID = machineID, loadedDetail.summary.machineID != scopedMachineID {
+            sendErrorMessage = "Thread belongs to a different host."
+            return
+        }
         let rawDraft = draftText
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments

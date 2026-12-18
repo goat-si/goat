@@ -110,7 +110,7 @@ public struct BotsTabView: View {
                                 bot: bot,
                                 onOpenThread: {
                                     if let threadID = bot.activeThreadID {
-                                        workspace.openThread(id: threadID)
+                                        workspace.openThread(id: threadID, machineID: bot.machineName)
                                     } else {
                                         viewModel.beginQuickLaunch(for: bot)
                                     }

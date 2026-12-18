@@ -45,7 +45,8 @@ public final class InboxViewModel {
     }
 
     /// Resolves an approval decision. Requires full `InboxDecisionItem` metadata (never accepts bare IDs)
-    /// so biometric-protected decisions always enforce verified biometric authorization before dispatching.
+    /// so biometric-protected decisions always enforce verified biometric authorization AND re-verify
+    /// live decision identity before dispatching (preventing stale approvals after concurrent denial/changes).
     public func resolve(
         item: InboxDecisionItem,
         action: InboxDecisionAction,
@@ -64,6 +65,16 @@ public final class InboxViewModel {
                     throw GoatCoreError.rpcFailure(message: "Biometric approval cancelled.")
                 case .denied(let reason), .unavailable(let reason):
                     throw GoatCoreError.rpcFailure(message: reason)
+                }
+
+                // Revalidate against live snapshot after biometric prompt so a concurrent denial or
+                // state change cannot be overwritten with Approved.
+                let latestSnapshot = try await client.loadWorkspaceSnapshot()
+                guard let latest = latestSnapshot.inboxItems.first(where: { $0.id == item.id }),
+                      latest == item else {
+                    throw GoatCoreError.rpcFailure(
+                        message: "Decision \(item.id) changed or was already resolved before approval completed."
+                    )
                 }
             }
             try await client.resolveDecision(decisionID: item.id, action: action)

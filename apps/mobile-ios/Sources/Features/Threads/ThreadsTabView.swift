@@ -164,7 +164,7 @@ public struct ThreadsTabView: View {
     private func rowView(for thread: ThreadSummary) -> some View {
         ThreadRowCard(
             thread: thread,
-            onOpen: { workspace.openThread(id: thread.id) },
+            onOpen: { workspace.openThread(id: thread.id, machineID: thread.machineID) },
             onTogglePin: {
                 Task {
                     _ = await viewModel.togglePin(thread: thread, using: workspace.client)

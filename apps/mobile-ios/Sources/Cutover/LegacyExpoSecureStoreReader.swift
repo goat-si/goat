@@ -198,6 +198,18 @@ public final class LegacyExpoSecureStoreReader: Sendable {
         }
     }
 
+    /// Explicit opt-in Keychain deletion helper for post-cutover cleanup or rollback.
+    /// Never called automatically during migration (legacy Expo entries remain intact until cleanup is requested).
+    @discardableResult
+    public func deleteItem(forKey key: String, service: String) -> OSStatus {
+        let query = LegacyKeychainLookupQuery(
+            service: service,
+            logicalKey: key,
+            accessGroup: accessGroup
+        )
+        return backend.delete(query)
+    }
+
     private func resolveEntry(
         forKey key: String,
         namespace: LegacySecureStoreNamespace,

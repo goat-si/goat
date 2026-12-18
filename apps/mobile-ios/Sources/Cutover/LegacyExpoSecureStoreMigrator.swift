@@ -1,41 +1,5 @@
 import Foundation
 
-/// Reads the authoritative local connection catalog metadata envelope written by RN's `catalog-store.ts`
-/// (`schemaVersion: 2`, `credentialIds`, `remoteDpopEnvironmentIds`) so cutover discovers sharded secrets
-/// even when the legacy `goat.connection-catalog.v1` Keychain blob is absent.
-public protocol LocalCatalogMetadataProvider: Sendable {
-    func readCatalogMetadataEnvelopeJSON() throws -> String?
-}
-
-/// Default `UserDefaults`-backed metadata reader checking App Group and standard defaults for
-/// RN's `goat.connection-catalog.meta.v2` / legacy `t3code.connection-catalog.meta.v2` envelope.
-public struct UserDefaultsCatalogMetadataProvider: LocalCatalogMetadataProvider {
-    public static let canonicalMetadataKey = "goat.connection-catalog.meta.v2"
-    public static let legacyMetadataKey = "t3code.connection-catalog.meta.v2"
-
-    public let appGroupIdentifier: String?
-
-    public init(appGroupIdentifier: String? = nil) {
-        self.appGroupIdentifier = appGroupIdentifier
-    }
-
-    public func readCatalogMetadataEnvelopeJSON() throws -> String? {
-        let stores: [UserDefaults] = [
-            appGroupIdentifier.flatMap { UserDefaults(suiteName: $0) },
-            UserDefaults.standard,
-        ].compactMap { $0 }
-
-        for store in stores {
-            for key in [Self.canonicalMetadataKey, Self.legacyMetadataKey] {
-                if let raw = store.string(forKey: key), !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return raw
-                }
-            }
-        }
-        return nil
-    }
-}
-
 /// Outcome report produced by `LegacyExpoSecureStoreMigrator` during M5 cutover or manual retry.
 public struct KeychainCutoverReport: Sendable, Equatable {
     public let migratedKeys: [String]
@@ -122,12 +86,12 @@ public enum KeychainCutoverMigrationState: Sendable, Equatable {
 /// Serializes cutover migrations and enforces strict dependency-first Keychain migration:
 /// 1. Validates Pen node IDs (`^[a-z2-7]{25}[aeimquy4]$`).
 /// 2. Discovers and migrates leaf dependencies first (`goat.pen.key.<publicKey>`, `goat.mobile.cloud.noiseKey.v1`,
-///    and sharded credentials & DPoP tokens discovered from authoritative local catalog metadata + legacy catalog).
-/// 3. Validates required fields and migrates parent records (`goat.pen.machine.<nodeId>`, `goat.pen.pairing.<nodeId>`),
-///    rejecting malformed or missing indexed records before publishing indexes.
-/// 4. Publishes indexes (`goat.pen.machines`, `goat.pen.pairings`) LAST.
-/// 5. Uses insert-only preservation mode so rotated authoritative native credentials are never overwritten,
-///    and checks live unlock before, during, and after scanning.
+///    chunked Cloud v2 metadata parts `goat.mobile.cloud.meta.v1.s<slot>.part<i>`, and authoritative sharded
+///    credentials/DPoP tokens from `goat-hot-shell.db` `hot_shell_kv['goat.catalog.metadata.v2']`).
+/// 3. Respects authoritative local catalog metadata removals (never merges stale legacy monolith blobs when
+///    the v2 metadata envelope exists).
+/// 4. Publishes parent records (`goat.pen.machine.*`, `goat.pen.pairing.*`), then headers & indexes LAST.
+/// 5. Uses atomic insert-only `addIfAbsent` and checks live unlock before, during, and after scanning.
 public actor LegacyExpoSecureStoreMigrator {
     public struct MigrationKeySpec: Sendable, Equatable {
         public let key: String
@@ -141,15 +105,14 @@ public actor LegacyExpoSecureStoreMigrator {
         }
     }
 
-    /// Static non-index inventory migrated after Pen dependency graph & sharded secrets.
+    /// Static non-index inventory (excludes `cloudMetaV1` and `legacyConnectionCatalogV1`, which are
+    /// dependency-ordered explicitly in `buildDependencyOrderedPlan`).
     public static let defaultStaticInventory: [MigrationKeySpec] = [
-        MigrationKeySpec(key: LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1, namespace: .migratingStorage),
         MigrationKeySpec(key: LegacyExpoSecureStoreKeys.phoneIdentityV1, namespace: .nativeSecretStore),
         MigrationKeySpec(key: LegacyExpoSecureStoreKeys.homeTokenV1, namespace: .nativeSecretStore),
-        MigrationKeySpec(key: LegacyExpoSecureStoreKeys.cloudMetaV1, namespace: .migratingStorage),
         MigrationKeySpec(key: LegacyExpoSecureStoreKeys.cloudNoiseKeyV1, namespace: .nativeSecretStore),
         MigrationKeySpec(key: LegacyExpoSecureStoreKeys.cloudRoomKeyV1, namespace: .nativeSecretStore),
-        MigrationKeySpec(key: LegacyExpoSecureStoreKeys.cloudEntitlementV1, namespace: .migratingStorage),
+        MigrationKeySpec(key: LegacyExpoSecureStoreKeys.cloudEntitlementV1, namespace: .nativeSecretStore),
         MigrationKeySpec(key: LegacyExpoSecureStoreKeys.cloudDpopProofKey, namespace: .nativeSecretStore),
         MigrationKeySpec(key: LegacyExpoSecureStoreKeys.cloudRelayAccessTokens, namespace: .nativeSecretStore),
         MigrationKeySpec(key: LegacyExpoSecureStoreKeys.penPushRegistrations, namespace: .migratingStorage),
@@ -163,13 +126,12 @@ public actor LegacyExpoSecureStoreMigrator {
     public nonisolated let staticInventory: [MigrationKeySpec]
     private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
     private let shardedSecretKeysProvider: (@Sendable () -> [String])?
-    private var lastCompletedReport: KeychainCutoverReport?
 
     public init(
         reader: LegacyExpoSecureStoreReader,
         protectedDataGate: ProtectedDataGate,
         staticInventory: [MigrationKeySpec] = LegacyExpoSecureStoreMigrator.defaultStaticInventory,
-        localCatalogMetadataProvider: any LocalCatalogMetadataProvider = UserDefaultsCatalogMetadataProvider(),
+        localCatalogMetadataProvider: any LocalCatalogMetadataProvider = SQLiteHotShellCatalogMetadataProvider(),
         shardedSecretKeysProvider: (@Sendable () -> [String])? = nil
     ) {
         self.reader = reader
@@ -274,15 +236,15 @@ public actor LegacyExpoSecureStoreMigrator {
             return .waitingForDeviceUnlock
         }
 
-        let report = KeychainCutoverReport(
-            migratedKeys: migrated,
-            preservedExistingNativeKeys: preserved,
-            postponedKeys: postponed,
-            skippedNotPresentCount: skipped,
-            protectedDataReady: true
+        return .completed(
+            KeychainCutoverReport(
+                migratedKeys: migrated,
+                preservedExistingNativeKeys: preserved,
+                postponedKeys: postponed,
+                skippedNotPresentCount: skipped,
+                protectedDataReady: true
+            )
         )
-        lastCompletedReport = report
-        return .completed(report)
     }
 
     // MARK: - Dependency-Ordered Plan Construction
@@ -304,16 +266,15 @@ public actor LegacyExpoSecureStoreMigrator {
             array.append(spec)
         }
 
+        // 1. Pen machines & pairings (Noise leaf keys -> records -> indexes last).
         switch inspectPenIndex(
             indexKey: LegacyExpoSecureStoreKeys.penMachinesIndex,
             recordKeyBuilder: LegacyExpoSecureStoreKeys.penMachineKey(nodeID:),
             label: "Pen machine",
             extractKeyRefs: extractMachineNoiseKeyRefs(from:)
         ) {
-        case .postponed(let key):
-            return .postponed(key)
-        case .failure(let message):
-            return .failure(message)
+        case .postponed(let key): return .postponed(key)
+        case .failure(let message): return .failure(message)
         case .found(let refs, let records):
             for keyRef in refs {
                 appendUnique(MigrationKeySpec(key: keyRef, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
@@ -322,8 +283,7 @@ public actor LegacyExpoSecureStoreMigrator {
                 appendUnique(MigrationKeySpec(key: recKey, namespace: .migratingStorage, required: true), into: &parentRecordSpecs)
             }
             appendUnique(MigrationKeySpec(key: LegacyExpoSecureStoreKeys.penMachinesIndex, namespace: .migratingStorage, required: true), into: &indexSpecs)
-        case .absent:
-            break
+        case .absent: break
         }
 
         switch inspectPenIndex(
@@ -332,10 +292,8 @@ public actor LegacyExpoSecureStoreMigrator {
             label: "Pen pairing",
             extractKeyRefs: extractPairingNoiseKeyRefs(from:)
         ) {
-        case .postponed(let key):
-            return .postponed(key)
-        case .failure(let message):
-            return .failure(message)
+        case .postponed(let key): return .postponed(key)
+        case .failure(let message): return .failure(message)
         case .found(let refs, let records):
             for keyRef in refs {
                 appendUnique(MigrationKeySpec(key: keyRef, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
@@ -344,18 +302,35 @@ public actor LegacyExpoSecureStoreMigrator {
                 appendUnique(MigrationKeySpec(key: recKey, namespace: .migratingStorage, required: true), into: &parentRecordSpecs)
             }
             appendUnique(MigrationKeySpec(key: LegacyExpoSecureStoreKeys.penPairingsIndex, namespace: .migratingStorage, required: true), into: &indexSpecs)
-        case .absent:
-            break
+        case .absent: break
         }
 
+        // 2. Cloud v2 chunked account metadata (parts first -> header last!).
+        switch inspectCloudAccountMeta() {
+        case .postponed(let key): return .postponed(key)
+        case .failure(let message): return .failure(message)
+        case .found(let partKeys):
+            for partKey in partKeys {
+                appendUnique(MigrationKeySpec(key: partKey, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
+            }
+            appendUnique(MigrationKeySpec(key: LegacyExpoSecureStoreKeys.cloudMetaV1, namespace: .nativeSecretStore, required: true), into: &indexSpecs)
+        case .absent: break
+        }
+
+        // 3. Authoritative sharded secrets (hot-shell SQLite envelope supersedes legacy monolith!).
         switch discoverShardedSecretKeys() {
-        case .postponed(let key):
-            return .postponed(key)
-        case .failure(let message):
-            return .failure(message)
-        case .keys(let keys):
+        case .postponed(let key): return .postponed(key)
+        case .failure(let message): return .failure(message)
+        case .authoritativeEnvelope(let keys):
             for secretKey in keys {
                 appendUnique(MigrationKeySpec(key: secretKey, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
+            }
+        case .legacyMonolithFallback(let keys, let includeMonolith):
+            for secretKey in keys {
+                appendUnique(MigrationKeySpec(key: secretKey, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
+            }
+            if includeMonolith {
+                appendUnique(MigrationKeySpec(key: LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1, namespace: .migratingStorage, required: false), into: &parentRecordSpecs)
             }
         }
 
@@ -365,6 +340,57 @@ public actor LegacyExpoSecureStoreMigrator {
         }
 
         return .success(leafKeySpecs + parentRecordSpecs + staticSpecs + indexSpecs)
+    }
+
+    private enum CloudMetaInspectionResult {
+        case absent
+        case found(partKeys: [String])
+        case postponed(String)
+        case failure(String)
+    }
+
+    private func inspectCloudAccountMeta() -> CloudMetaInspectionResult {
+        let raw: String?
+        do {
+            raw = try reader.readStringIfProtectedDataAvailable(
+                forKey: LegacyExpoSecureStoreKeys.cloudMetaV1,
+                namespace: .nativeSecretStore
+            )
+        } catch LegacySecureStoreError.interactionNotAllowed, LegacySecureStoreError.protectedDataUnavailable {
+            return .postponed(LegacyExpoSecureStoreKeys.cloudMetaV1)
+        } catch {
+            return .failure("Could not inspect cloud account metadata: \(error.localizedDescription)")
+        }
+
+        guard let raw else { return .absent }
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .failure("Cloud account metadata is damaged.")
+        }
+
+        if let version = obj["v"] as? Int, version == 2 {
+            guard let slot = obj["slot"] as? Int, (slot == 0 || slot == 1),
+                  let parts = obj["parts"] as? Int, (1...32).contains(parts) else {
+                return .failure("Cloud v2 account metadata header is damaged.")
+            }
+            var partKeys: [String] = []
+            for index in 0..<parts {
+                let partKey = LegacyExpoSecureStoreKeys.cloudMetaPartKey(slot: slot, index: index)
+                do {
+                    guard try reader.readStringIfProtectedDataAvailable(forKey: partKey, namespace: .nativeSecretStore) != nil else {
+                        return .failure("Missing cloud account metadata part \(partKey).")
+                    }
+                } catch LegacySecureStoreError.interactionNotAllowed, LegacySecureStoreError.protectedDataUnavailable {
+                    return .postponed(partKey)
+                } catch {
+                    return .failure("Could not inspect cloud metadata part \(partKey): \(error.localizedDescription)")
+                }
+                partKeys.append(partKey)
+            }
+            return .found(partKeys: partKeys)
+        }
+
+        return .found(partKeys: [])
     }
 
     private enum IndexInspectionResult {
@@ -424,13 +450,8 @@ public actor LegacyExpoSecureStoreMigrator {
     }
 
     private static func isValidPhoneKeyRef(_ ref: String) -> Bool {
-        if ref == LegacyExpoSecureStoreKeys.cloudNoiseKeyV1 {
-            return true
-        }
-        if ref.hasPrefix(LegacyExpoSecureStoreKeys.penKeyPrefix) {
-            return ref.count > LegacyExpoSecureStoreKeys.penKeyPrefix.count
-        }
-        return false
+        if ref == LegacyExpoSecureStoreKeys.cloudNoiseKeyV1 { return true }
+        return ref.hasPrefix(LegacyExpoSecureStoreKeys.penKeyPrefix) && ref.count > LegacyExpoSecureStoreKeys.penKeyPrefix.count
     }
 
     private func extractMachineNoiseKeyRefs(from data: Data) throws -> [String] {
@@ -438,18 +459,12 @@ public actor LegacyExpoSecureStoreMigrator {
             throw LegacySecureStoreError.decodingFailed(key: "pen.machine", description: "Expected JSON object")
         }
         guard let phoneKeyRef = obj["phoneKeyRef"] as? String, Self.isValidPhoneKeyRef(phoneKeyRef) else {
-            throw LegacySecureStoreError.decodingFailed(
-                key: "phoneKeyRef",
-                description: "Missing or invalid phoneKeyRef in Pen machine record"
-            )
+            throw LegacySecureStoreError.decodingFailed(key: "phoneKeyRef", description: "Missing or invalid phoneKeyRef")
         }
         var refs = [phoneKeyRef]
         if let prevRef = obj["previousPhoneKeyRef"] as? String, !prevRef.isEmpty {
             guard Self.isValidPhoneKeyRef(prevRef) else {
-                throw LegacySecureStoreError.decodingFailed(
-                    key: "previousPhoneKeyRef",
-                    description: "Invalid previousPhoneKeyRef \(prevRef)"
-                )
+                throw LegacySecureStoreError.decodingFailed(key: "previousPhoneKeyRef", description: "Invalid previousPhoneKeyRef")
             }
             refs.append(prevRef)
         }
@@ -463,9 +478,7 @@ public actor LegacyExpoSecureStoreMigrator {
         var refs: [String] = []
         for slotName in ["pending", "current", "previous"] {
             guard let slot = obj[slotName] as? [String: Any],
-                  let keyObj = slot["key"] as? [String: Any] else {
-                continue
-            }
+                  let keyObj = slot["key"] as? [String: Any] else { continue }
             guard let publicKey = keyObj["publicKey"] as? String,
                   !publicKey.isEmpty,
                   let privateKeyRef = keyObj["privateKeyRef"] as? String,
@@ -476,27 +489,23 @@ public actor LegacyExpoSecureStoreMigrator {
             refs.append(privateKeyRef)
         }
         guard !refs.isEmpty else {
-            throw LegacySecureStoreError.decodingFailed(
-                key: "pen.pairing",
-                description: "Pen pairing record contains no valid key slots"
-            )
+            throw LegacySecureStoreError.decodingFailed(key: "pen.pairing", description: "No valid key slots")
         }
         return refs
     }
 
     private enum ShardedDiscoveryResult {
-        case keys([String])
+        case authoritativeEnvelope([String])
+        case legacyMonolithFallback([String], includeMonolith: Bool)
         case postponed(String)
         case failure(String)
     }
 
     private func discoverShardedSecretKeys() -> ShardedDiscoveryResult {
-        var keys: [String] = []
-        if let providerKeys = shardedSecretKeysProvider?() {
-            keys.append(contentsOf: providerKeys)
-        }
+        var extraKeys = shardedSecretKeysProvider?() ?? []
 
-        // 1. Authoritative local catalog metadata envelope (`schemaVersion: 2`).
+        // 1. Authoritative local catalog metadata envelope in `goat-hot-shell.db`.
+        // When present, it is authoritative — never merge stale legacy `goat.connection-catalog.v1` removals!
         do {
             if let envelopeRaw = try localCatalogMetadataProvider.readCatalogMetadataEnvelopeJSON() {
                 guard let data = envelopeRaw.data(using: .utf8),
@@ -507,20 +516,21 @@ public actor LegacyExpoSecureStoreMigrator {
                 }
                 if let credIDs = obj["credentialIds"] as? [String] {
                     for connID in credIDs where !connID.isEmpty {
-                        keys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
+                        extraKeys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
                     }
                 }
                 if let dpopIDs = obj["remoteDpopEnvironmentIds"] as? [String] {
                     for envID in dpopIDs where !envID.isEmpty {
-                        keys.append(LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: envID))
+                        extraKeys.append(LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: envID))
                     }
                 }
+                return .authoritativeEnvelope(extraKeys)
             }
         } catch {
             return .failure("Could not read local catalog metadata envelope: \(error.localizedDescription)")
         }
 
-        // 2. Also inspect legacy Keychain catalog blob if present.
+        // 2. Fallback to legacy monolith blob ONLY when local v2 envelope is absent.
         let catalogRaw: String?
         do {
             catalogRaw = try reader.readStringIfProtectedDataAvailable(
@@ -539,21 +549,22 @@ public actor LegacyExpoSecureStoreMigrator {
             if let creds = obj["credentials"] as? [[String: Any]] {
                 for entry in creds {
                     if let connID = entry["connectionId"] as? String, !connID.isEmpty {
-                        keys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
+                        extraKeys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
                     }
                 }
             }
             if let credIDs = obj["credentialIds"] as? [String] {
                 for connID in credIDs where !connID.isEmpty {
-                    keys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
+                    extraKeys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
                 }
             }
             if let dpopIDs = obj["remoteDpopEnvironmentIds"] as? [String] {
                 for envID in dpopIDs where !envID.isEmpty {
-                    keys.append(LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: envID))
+                    extraKeys.append(LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: envID))
                 }
             }
+            return .legacyMonolithFallback(extraKeys, includeMonolith: true)
         }
-        return .keys(keys)
+        return .legacyMonolithFallback(extraKeys, includeMonolith: false)
     }
 }
