@@ -207,10 +207,11 @@ fn g2_d7a_a_batch_with_a_binding_and_a_revocation_fails_the_rust_node_closed_dur
     a.up(&[]);
     let pushed = a.op(&json!({"op": "push"}));
     let s = b.wait_status("b failed closed", |s| s.get("failClosed").is_some());
-    // the Go member's push to b was not taken. a pushes twice (its own push when its uplink comes up, then this op),
-    // so this one meets either the commit that refuses the batch (the session is cut 4404 by the fail-closed state,
-    // P2-D decision 2, or ends 4507 "not kept") or a node already failed closed (4404); never "taken". Go reports a
-    // direct path's close code with its directClose text.
+    // the Go member's push to b was not taken: the session ended with a close. a pushes twice (its own push when its
+    // uplink comes up, then this op), so this one meets either the commit that refuses the batch or a node already
+    // failed closed; the code it reads is the session's 4404 (the fail-closed cut, P2-D decision 2), the sync's 4507
+    // ("not kept") or 1006 when the same transition's stop of the direct listener drops the socket first (Go has no
+    // fail-closed state to compare with). Go reports a direct path's close code with its directClose text.
     let results = pushed["results"].as_array().cloned().unwrap_or_default();
     let to_b: Vec<&Value> = results
         .iter()
@@ -220,7 +221,8 @@ fn g2_d7a_a_batch_with_a_binding_and_a_revocation_fails_the_rust_node_closed_dur
     assert!(
         [
             "error: direct path: closed 4404",
-            "error: direct path: closed 4507"
+            "error: direct path: closed 4507",
+            "error: direct path: closed 1006"
         ]
         .contains(&to_b[0]["result"].as_str().unwrap_or_default()),
         "{pushed}"

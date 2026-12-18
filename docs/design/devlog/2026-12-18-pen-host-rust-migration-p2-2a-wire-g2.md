@@ -113,7 +113,8 @@ then serves again without it; five bound-invite request shapes and `invite.cance
 `unknown op` with no offers.json and mesh.json unchanged, and a plain invite still admits; a Go member's batch carrying
 an account binding and a revocation, pushed while a Go CLI holds a live direct session to the Rust node, fails it
 closed (the Go member's push is not taken: it reads 4404 or 4507, depending on which of its two pushes, the one when its
-uplink comes up or the `push` op, carried the batch), the live session ends, mesh.json is byte-identical (nothing committed), every uplink is
+uplink comes up or the `push` op, carried the batch, or 1006 when the same transition's stop of the direct listener
+drops the socket before the session's close frame), the live session ends, mesh.json is byte-identical (nothing committed), every uplink is
 `fail-closed` (the configured relay listed, halted), `name`, `push`, `invite`, `revoke`, `direct.set` and `service.dial` answer `this node failed closed:
 <reason>`, `ls` exits 1 with it, a new direct session is not delivered, and `down` still stops it; a Rust node whose join is in its 4404 retries when
 it fails closed ends the join at once and dials nothing more (fails without decision 10: the join runs its retries to
