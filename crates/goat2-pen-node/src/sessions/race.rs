@@ -167,13 +167,27 @@ impl Initiator {
         target: &Target,
         payload: SessionPayload,
     ) -> Result<Initiated, StartError> {
+        self.start_kind(conn, target, KIND_SESSION, None, payload)
+            .await
+    }
+
+    /// [`Self::start`] for any kind: a kind 0x03 join sends the invite's PSK (Go `session.InitiateHandshake` with
+    /// `kind` and `psk`).
+    pub async fn start_kind(
+        &self,
+        conn: BoxConn,
+        target: &Target,
+        kind: u8,
+        psk: Option<[u8; 32]>,
+        payload: SessionPayload,
+    ) -> Result<Initiated, StartError> {
         let (hs, m1) = match InitiatorHandshake::start(
             self.channel,
-            KIND_SESSION,
+            kind,
             &target.node_id,
             target.noise_pub,
             &self.identity,
-            None,
+            psk,
             &payload,
             self.pq,
             true,

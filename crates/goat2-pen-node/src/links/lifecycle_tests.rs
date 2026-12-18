@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use goat2_pen_net::uplink::AcceptQueue;
 use goat2_pen_proto::mesh::record;
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
@@ -98,7 +99,10 @@ fn node_with(
 
 #[tokio::test]
 async fn a_dropped_drain_aborts_the_tasks_left_and_nothing_starts_after_it_closed() {
-    let links = Links::new(LinkOptions::new(ChannelTag::Release, false));
+    let links = Links::new(
+        LinkOptions::new(ChannelTag::Release, false),
+        AcceptQueue::new(),
+    );
     assert!(links.spawn(std::future::pending()));
     assert_eq!(links.running_tasks(), 1);
     let l = Arc::clone(&links);
@@ -114,7 +118,10 @@ async fn a_dropped_drain_aborts_the_tasks_left_and_nothing_starts_after_it_close
     until("aborted", || links.running_tasks() == 0).await;
 
     // a drain that is not dropped returns once the last task ended
-    let links = Links::new(LinkOptions::new(ChannelTag::Release, false));
+    let links = Links::new(
+        LinkOptions::new(ChannelTag::Release, false),
+        AcceptQueue::new(),
+    );
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     assert!(links.spawn(async move {
         let _ = rx.await;

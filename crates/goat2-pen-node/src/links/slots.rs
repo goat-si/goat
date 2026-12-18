@@ -192,11 +192,11 @@ impl std::fmt::Debug for Links {
 }
 
 impl Links {
-    pub(super) fn new(opts: LinkOptions) -> Arc<Links> {
+    pub(super) fn new(opts: LinkOptions, accept: Arc<AcceptQueue>) -> Arc<Links> {
         Arc::new_cyclic(|me| Links {
             me: me.clone(),
             opts,
-            accept: AcceptQueue::new(),
+            accept,
             id: OnceLock::new(),
             core: OnceLock::new(),
             st: Mutex::new(State::default()),

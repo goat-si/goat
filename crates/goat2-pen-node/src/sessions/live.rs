@@ -92,9 +92,15 @@ fn keeps(
     move |v| v.member_by_noise(&peer).is_some() && (!dialed || v.member_by_noise(&me).is_some())
 }
 
-/// Holds an outgoing race to the member `peer` (Noise key, base64url): the gate ends it by cancelling `race`.
-pub(crate) fn gate_dial(core: &Arc<Core>, peer: &str, race: &Cancel) -> Result<Held, AdmitError> {
-    let keep = keeps(peer.to_owned(), core.keys().noise_pub.clone(), true);
+/// Holds an outgoing race to the member `peer` (Noise key, base64url): the gate ends it by cancelling `race`. With
+/// `need_self` it also ends when this node stops being a member.
+pub(crate) fn gate_dial(
+    core: &Arc<Core>,
+    peer: &str,
+    race: &Cancel,
+    need_self: bool,
+) -> Result<Held, AdmitError> {
+    let keep = keeps(peer.to_owned(), core.keys().noise_pub.clone(), need_self);
     let race = race.clone();
     admit(
         core,
