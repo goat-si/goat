@@ -1,5 +1,5 @@
-//! Verb dispatch and exit codes. `version`, `help` and the Rust-only `yield` answer here; every other verb has its
-//! own file (P2-0), so the Phase 2 lanes port verbs without editing this one: `up`, `down`, `ls`, `identity`
+//! Verb dispatch and exit codes. `version` and `help` answer here; every other verb has its own file (P2-0), so the
+//! Phase 2 lanes port verbs without editing this one: `up`, `down`, `ls`, `identity` and the Rust-only `yield`
 //! (P2-A); `invite`, `join`, `revoke`, `leave` (P2-B); `relay` (P2-C, with `relay serve` and `relay check` from
 //! P3-0); `pipe`, `forward`, `service` (P2-E); `login`, `logout`, `lock`, `approve`, `deny`, `account` (P2-G);
 //! `dashboard`, `ssh_config` (P2-I). The helpers several verbs share are in `common` (P2-A). A verb not ported yet
@@ -7,7 +7,7 @@
 //!
 //! Owner: lane P1-C, then the P2-A integrator from P2-0 on. Ports: `pen/main.go`, `pen/internal/cli`.
 //! The scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`.
-use crate::{channel::Channel, control_client, pq_flag, usage};
+use crate::{channel::Channel, pq_flag, usage};
 
 mod account;
 mod approve;
@@ -30,6 +30,7 @@ mod revoke;
 mod service;
 mod ssh_config;
 mod up;
+mod yield_cmd;
 
 /// One verb call: the channel the binary fixes (D2), the verb as typed, the arguments after it with the global
 /// `--require-pq` flag removed, and whether that flag was given (`pen/internal/cli/pqflag.go:17-34`; `up` saves it
@@ -78,13 +79,7 @@ pub fn run(channel: Channel) -> i32 {
             print!("{}", usage::usage(channel));
             0
         }
-        "yield" => match control_client::yield_daemon(channel) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("pen: {e}");
-                1
-            }
-        },
+        "yield" => yield_cmd::run(&inv),
         "up" => up::run(&inv),
         "down" => down::run(&inv),
         "ls" => ls::run(&inv),
