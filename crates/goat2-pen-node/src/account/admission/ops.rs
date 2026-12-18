@@ -56,7 +56,7 @@ pub(crate) fn register(acct: &Arc<Account>, at: &mut Install<'_>) -> Result<(), 
 }
 
 /// A card as Go's `*mesh.Card` marshals (`{"body","sig"}`, base64url).
-struct CardJson(Card);
+pub(super) struct CardJson(Card);
 
 impl Serialize for CardJson {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -68,7 +68,7 @@ impl Serialize for CardJson {
 }
 
 /// A request as op `pending` lists it and op `deny` answers it (Go's `Pending`, every field).
-fn pending_json(p: &Pending) -> PendingJson<CardJson> {
+pub(super) fn pending_json(p: &Pending) -> PendingJson<CardJson> {
     PendingJson {
         id: p.id.clone(),
         fingerprint: p.fingerprint.clone(),

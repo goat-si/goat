@@ -82,6 +82,15 @@ fn qr_of(p: &Pending) -> QueuedQr {
 }
 
 impl Account {
+    /// `d.svc.lookupClientByID`: the listed client of the live goat2 registration (none without the services lane).
+    fn approver_phone(&self, id: &str) -> Option<goat2_pen_proto::control::holder::HolderClient> {
+        #[cfg(test)]
+        if let Some(p) = self.admission.test_phone.get() {
+            return (p.id == id).then(|| p.clone());
+        }
+        self.hooks.services().and_then(|s| s.client_by_id(id))
+    }
+
     /// `bumpAcctGenLocked`: the account generation's next value; the caller holds `shared.acct_save`.
     pub(crate) fn bump_acct_gen_locked(&self) -> u64 {
         self.shared.acct_gen.fetch_add(1, Ordering::SeqCst) + 1
@@ -322,9 +331,7 @@ impl Account {
         }
         // The phone's signing key from the registration's list, never one the caller names.
         let phone = self
-            .hooks
-            .services()
-            .and_then(|s| s.client_by_id(phone_id))
+            .approver_phone(phone_id)
             .ok_or_else(|| "approver_phone_not_listed".to_owned())?;
         if phone.sign_pub.is_empty() {
             return Err("approver_phone_sign_key_not_bound".into());

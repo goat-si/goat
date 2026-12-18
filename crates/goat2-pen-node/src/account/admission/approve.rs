@@ -19,7 +19,7 @@ use super::assertion::binding;
 use super::desk::Counted;
 use super::protocol::{AdmitError, Claim, admit_account};
 use super::qr::same_pending_binding;
-use super::store::CoreStore;
+use super::store::{AccountStore, CoreStore};
 use crate::account::Account;
 use crate::runtime::CommitError;
 
@@ -141,8 +141,17 @@ impl Account {
             }
             Ok(())
         };
-        let store = CoreStore(Arc::clone(&self.core));
-        admit_account(&self.id, &store, card, &claim, now, Some(&mut decide)).map(|a| a.member)
+        admit_account(&self.id, self.mesh_store().as_ref(), card, &claim, now, Some(&mut decide))
+            .map(|a| a.member)
+    }
+
+    /// The mesh admissions sign through: the core's single writer.
+    pub(crate) fn mesh_store(&self) -> Arc<dyn AccountStore> {
+        #[cfg(test)]
+        if let Some(s) = self.admission.test_store.get() {
+            return Arc::clone(s);
+        }
+        Arc::new(CoreStore(Arc::clone(&self.core)))
     }
 
     /// `deny`: drops a queued request and refuses its key for 24 hours.

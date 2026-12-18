@@ -96,11 +96,26 @@ impl std::fmt::Debug for Options {
 }
 
 /// This part's state.
-#[derive(Debug)]
 pub(crate) struct Part {
     pub(crate) pending: pending::PendingBook,
     pub(crate) forgets: forgets::ForgetBook,
     pub(crate) slots: Arc<desk::Slots>,
+    /// Tests: the mesh admits sign through (a record set in memory, since D7a refuses account records on the core).
+    #[cfg(test)]
+    pub(crate) test_store: std::sync::OnceLock<Arc<dyn store::AccountStore>>,
+    /// Tests: the listed approver phone (P2-E's registration list otherwise).
+    #[cfg(test)]
+    pub(crate) test_phone: std::sync::OnceLock<goat2_pen_proto::control::holder::HolderClient>,
+}
+
+impl std::fmt::Debug for Part {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Part")
+            .field("pending", &self.pending)
+            .field("forgets", &self.forgets)
+            .field("slots", &self.slots)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Part {
@@ -110,6 +125,10 @@ impl Part {
             pending: pending::PendingBook::load(core.home())?,
             forgets: forgets::ForgetBook::load(core.home())?,
             slots: Arc::new(desk::Slots::default()),
+            #[cfg(test)]
+            test_store: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            test_phone: std::sync::OnceLock::new(),
         })
     }
 }

@@ -23,7 +23,7 @@ use tokio::time::Instant;
 use super::assertion::{self, binding, decode_key};
 use super::pending::{DENIED, sanitize_ip_region};
 use super::protocol::{AccountAdmission, Claim, QueuedQr, serve_account};
-use super::store::{AccountStore, CoreStore};
+use super::store::AccountStore;
 use crate::account::Account;
 use crate::membership::MESH_SESSION_TIMEOUT;
 use crate::runtime::Core;
@@ -37,7 +37,7 @@ const ACCOUNT_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 /// `acctSlot`: one running kind 0x04 session; asserted ones are no longer evictable.
 pub(crate) struct Slot {
     conn: BoxConn,
-    asserted: AtomicBool,
+    pub(crate) asserted: AtomicBool,
 }
 
 /// The account session slots (Go's `d.acct` under `d.mu`).
@@ -163,9 +163,9 @@ impl Drop for Counted<'_> {
 }
 
 /// The daemon's answers to one served session's questions (the closures of Go's `serveAccount`).
-struct Admission<'a> {
+pub(crate) struct Admission<'a> {
     acct: &'a Arc<Account>,
-    store: CoreStore,
+    store: Arc<dyn AccountStore>,
     slot: Option<Arc<Slot>>,
     observed: &'a str,
     /// The joiner's Noise key, base64url.
@@ -190,7 +190,7 @@ impl AccountAdmission for Admission<'_> {
         &self.acct.id
     }
     fn store(&self) -> &dyn AccountStore {
-        &self.store
+        self.store.as_ref()
     }
     fn now_ms(&self) -> i64 {
         self.acct.core.now_ms()
@@ -235,6 +235,22 @@ impl AccountAdmission for Admission<'_> {
 }
 
 impl Account {
+    /// The daemon's answers for one session from the joiner whose Noise key is `joiner` (base64url).
+    pub(crate) fn admission_for<'a>(
+        self: &'a Arc<Self>,
+        slot: Option<Arc<Slot>>,
+        observed: &'a str,
+        joiner: String,
+    ) -> Admission<'a> {
+        Admission {
+            acct: self,
+            store: self.mesh_store(),
+            slot,
+            observed,
+            joiner,
+        }
+    }
+
     /// `checkAssertion`: a member's decision on an account joiner's assertion against view `v`.
     pub(crate) fn check_assertion(&self, raw: &Value, v: &View) -> Result<Claim, String> {
         if self.is_account_deleting() {
@@ -323,13 +339,7 @@ impl Account {
             return;
         }
         let deadline = Instant::now() + MESH_SESSION_TIMEOUT;
-        let a = Admission {
-            acct: self,
-            store: CoreStore(Arc::clone(&self.core)),
-            slot,
-            observed,
-            joiner: sec.remote_b64(),
-        };
+        let a = self.admission_for(slot, observed, sec.remote_b64());
         match serve_account(sec.as_ref(), sec.remote_static(), &a, deadline).await {
             Err(e) => self.core.log(&format!("account join: {e}")),
             Ok(res) => {
