@@ -1,6 +1,7 @@
 //! The assembled node (`goat2_pen_node::wiring::NodeLanes`) releases everything once its daemon stopped and its owner
 //! dropped the lanes: no ownership cycle between the lanes keeps the core, membership or the shared state alive (review
-//! round 1 of P2-2a: membership's dialer held the shared state that holds membership).
+//! round 1 of P2-2a: membership's dialer held the shared state that holds membership), also when the embedder dropped the
+//! lanes right after installing them (review round 2: the daemon's task keeps the shared state while it runs).
 #![cfg(unix)]
 
 #[path = "p2c_support.rs"]
@@ -31,6 +32,8 @@ async fn a_stopped_node_releases_its_core_and_lanes() {
     let core = Arc::downgrade(d.core());
     let membership = Arc::downgrade(&lanes.membership().node().unwrap());
     let sessions = Arc::downgrade(&lanes.sessions().sessions());
+    // an embedder may drop the lanes once they are installed: the daemon's own task keeps what they share
+    drop(lanes);
     let task = tokio::spawn(async move {
         d.run(std::future::pending())
             .await
@@ -45,7 +48,6 @@ async fn a_stopped_node_releases_its_core_and_lanes() {
         .expect("the daemon stopped in time")
         .unwrap()
         .unwrap();
-    drop(lanes);
     // the lane tasks ended with the daemon; what they spawned is gone once the runtime ran them to their end
     until("the core is released", || core.upgrade().is_none()).await;
     assert!(membership.upgrade().is_none(), "membership is still held");

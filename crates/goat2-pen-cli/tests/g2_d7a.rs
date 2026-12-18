@@ -184,9 +184,9 @@ fn g2_d7a_a_batch_with_a_binding_and_a_revocation_fails_the_rust_node_closed_dur
         va.get("account").is_some(),
         "a's mesh binds the account: {va:#}"
     );
-    // a's daemon stops too, so nothing reaches b until a pushes on purpose
+    // a's daemon stops too, and the relay stays down, so nothing reaches b until a pushes on purpose over the direct
+    // path (a Go node pushes by itself when an uplink comes up, daemon.go:1110-1114; with no relay it never does)
     a.down();
-    relay.restart();
 
     // b comes back; a's CLI opens a direct session to it (no daemon of a runs)
     b.up(&[]);
@@ -203,15 +203,14 @@ fn g2_d7a_a_batch_with_a_binding_and_a_revocation_fails_the_rust_node_closed_dur
     assert_eq!(live.echo(b"live direct session"), b"live direct session");
     assert!(b.ls().get("account").is_none());
 
-    // a comes back and pushes: the batch [revoke c, account binding] reaches b
+    // a comes back (no relay: no push of its own) and pushes: the batch [revoke c, account binding] reaches b
     a.up(&[]);
     let pushed = a.op(&json!({"op": "push"}));
     let s = b.wait_status("b failed closed", |s| s.get("failClosed").is_some());
-    // the Go member's push to b was not taken: the session ended with a close. a pushes twice (its own push when its
-    // uplink comes up, then this op), so this one meets either the commit that refuses the batch or a node already
-    // failed closed; the code it reads is the session's 4404 (the fail-closed cut, P2-D decision 2), the sync's 4507
-    // ("not kept") or 1006 when the same transition's stop of the direct listener drops the socket first (Go has no
-    // fail-closed state to compare with). Go reports a direct path's close code with its directClose text.
+    // the Go member's push to b, the one that carried the batch, was not taken: its session ended with a close, the
+    // session's 4404 (the fail-closed cut, P2-D decision 2), the sync's 4507 ("not kept"), or 1006 when the same
+    // transition's stop of the direct listener drops the socket first (Go has no fail-closed state to compare with).
+    // Go reports a direct path's close code with its directClose text.
     let results = pushed["results"].as_array().cloned().unwrap_or_default();
     let to_b: Vec<&Value> = results
         .iter()

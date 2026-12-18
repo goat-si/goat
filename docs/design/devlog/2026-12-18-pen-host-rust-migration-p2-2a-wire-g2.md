@@ -185,6 +185,16 @@ is narrowed to what is observed), the winner cache (decision 12). Fixed forward:
 holds `relaysMu` across both (`control.go:420-431`, `ops.go:329-340`), so a relay learned in between can be forgotten
 and relearned later (Open Gap 4).
 
+Round 2, same reviewer (continued conversation), on `6d6ae3e44d`: **APPROVE**, 0 P0 and 0 P1; every round 1 finding
+resolved or accepted for fix-forward (235 tests passed in its run). Its P2s taken after the approval: the daemon's own
+task keeps the shared state while it runs (an embedder that drops `NodeLanes` after installing them keeps working
+dialers; `wiring_lifecycle` now drops them before the run); a session's one close runs as a task of its own behind a
+shared future, so a closer that is cancelled (a splice the registration gate ends) never cuts the frame short; the
+harness's timeout names only the program (arguments may hold a token); the D7a batch reaches the Rust node only through
+the Go member's explicit push (the relay stays down, so Go's own push on uplink-up cannot run first). Left: Open Gap 4,
+the CLI's `traffic.report` from `pipe` and `forward` (Open Gap 5), and a P3 asking the cancellation tests to
+synchronize on the relay's 4404 answer rather than the proxy's accept.
+
 ## Open Gaps
 
 1. Windows native result of `goat2-pen-node`'s lib tests (Decision 8) is recorded in the PR.
@@ -193,3 +203,5 @@ and relearned later (Open Gap 4).
    `NodeLanes`.
 4. (P2, round 1) Membership's relay change and P2-C's forget of learned relays: one transaction needs a hook that
    runs P2-B's config change under P2-C's relay-change lock (`links/ops.rs:130-159` already does it for `reconnect`).
+5. (P2, round 2) Rust `pipe` and `forward` do not send Go's periodic and final `traffic.report` to their daemon
+   (`pen/internal/cli/pipe.go:230-232`, `forward.go:222`); the daemon serves the op, nothing prints differently.

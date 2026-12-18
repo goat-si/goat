@@ -532,7 +532,11 @@ pub fn output_within(cmd: &mut Command, within: Duration) -> Output {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("{cmd:?} did not end within {within:?}");
+            // the program only: its arguments and environment may hold a token
+            panic!(
+                "{} did not end within {within:?}",
+                cmd.get_program().to_string_lossy()
+            );
         }
         // discipline-allow: test-fixed-sleep bounded poll of a child's end, never a sleep then read
         std::thread::sleep(Duration::from_millis(10));

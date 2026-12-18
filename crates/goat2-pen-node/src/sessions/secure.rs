@@ -75,9 +75,12 @@ pub struct Cut {
     cancel: Cancel,
     conn: BoxConn,
     rt: Option<Handle>,
-    /// The link's one close: every closer of the session awaits the same write, so a close that lost the race still
-    /// returns only once the frame is out (`crate::runtime::closes`).
-    closed: Arc<tokio::sync::OnceCell<()>>,
+    /// The link's one close, run by a task of its own: every closer of the session awaits the same write, so a close
+    /// that lost the race still returns only once the frame is out, and a closer that gives up waiting (a cancelled
+    /// splice) never cuts the frame short (`crate::runtime::closes`).
+    closed: std::sync::OnceLock<
+        futures_util::future::Shared<futures_util::future::BoxFuture<'static, ()>>,
+    >,
 }
 
 impl std::fmt::Debug for Cut {
@@ -96,7 +99,7 @@ impl Cut {
             cancel: Cancel::new(),
             conn,
             rt: Handle::try_current().ok(),
-            closed: Arc::new(tokio::sync::OnceCell::new()),
+            closed: std::sync::OnceLock::new(),
         })
     }
 
@@ -131,11 +134,24 @@ impl Cut {
 
     /// The link's close with `code` (the first closer's code is the one sent), shared by every closer.
     fn close_future(&self, code: u16) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let (conn, once) = (self.conn.clone(), Arc::clone(&self.closed));
-        async move {
-            once.get_or_init(|| async move { conn.close(code).await })
-                .await;
-        }
+        use futures_util::FutureExt as _;
+        self.closed
+            .get_or_init(|| {
+                let conn = self.conn.clone();
+                let close = async move { conn.close(code).await };
+                let f: futures_util::future::BoxFuture<'static, ()> =
+                    match self.rt.clone().or_else(|| Handle::try_current().ok()) {
+                        Some(rt) => {
+                            let task = rt.spawn(close);
+                            Box::pin(async move {
+                                let _ = task.await;
+                            })
+                        }
+                        None => Box::pin(close),
+                    };
+                f.shared()
+            })
+            .clone()
     }
 
     /// Closes the link (once); returns when the close is done, whoever started it.

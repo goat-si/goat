@@ -278,8 +278,14 @@ impl Lane for Connect<'_> {
         let ups = self.shared.links.ups();
         let events = core.bus().subscribe();
         let addrs = own_addrs(&core);
+        // The daemon's own task keeps the shared state for as long as the daemon runs, so a caller that drops
+        // `NodeLanes` right after installing them still gets working dialers and openers (they hold it weakly).
+        let keep = Arc::clone(&self.shared);
         at.task(Box::new(move |core, stop| {
-            Box::pin(push_loop(m, core, stop, ups, events, addrs))
+            Box::pin(async move {
+                push_loop(m, core, stop, ups, events, addrs).await;
+                drop(keep);
+            })
         }));
         Ok(())
     }
