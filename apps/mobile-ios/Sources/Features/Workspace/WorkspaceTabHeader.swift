@@ -81,17 +81,23 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     }
 }
 
-/// Exact RN `CompactBrandTitle` for the Threads tab header (`GoatBotGlyph` 15pt + `"GOAT"` 18pt bold `+0.72` tracking).
+/// RN `ThreadsTabTitle` (`ThreadsTabHeader.tsx:21-33`, `WorkspaceConnectionTitle.tsx:193-233`): the
+/// `CompactBrandTitle` wordmark (`GoatBotGlyph` 15pt + `"GOAT"` 18pt bold `+0.72` tracking) with a quiet status
+/// pill beside it only while the connection is not healthy. Only the pill is a button; it opens Environments.
 public struct WorkspaceCompactBrandTitle: View {
     @Environment(\.goatPalette) private var palette
     public let connectionSubtitle: String?
+    public let isDegraded: Bool
+    public let onStatusTap: (() -> Void)?
 
-    public init(connectionSubtitle: String? = nil) {
+    public init(connectionSubtitle: String? = nil, isDegraded: Bool = false, onStatusTap: (() -> Void)? = nil) {
         self.connectionSubtitle = connectionSubtitle
+        self.isDegraded = isDegraded
+        self.onStatusTap = onStatusTap
     }
 
     public var body: some View {
-        VStack(spacing: 1) {
+        HStack(spacing: 8) {
             HStack(spacing: 6) {
                 GoatBotGlyphView(size: 15, inkColor: palette.icon.color, eyeColor: palette.screen.color)
                 Text("GOAT")
@@ -100,15 +106,38 @@ public struct WorkspaceCompactBrandTitle: View {
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
             }
+            .fixedSize()
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("GOAT, Threads")
             if let connectionSubtitle, !connectionSubtitle.isEmpty {
-                Text(connectionSubtitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
+                Button {
+                    onStatusTap?()
+                } label: {
+                    HStack(spacing: 6) {
+                        if isDegraded {
+                            Image(systemName: "wifi.slash")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.iconMuted.color)
+                                .accessibilityHidden(true)
+                        }
+                        Text(connectionSubtitle)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 2)
+                    .background(palette.groupedCard.color, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(onStatusTap == nil)
+                .accessibilityLabel(connectionSubtitle)
+                .accessibilityHint("Opens environment settings")
+                .transition(.opacity)
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(connectionSubtitle.map { "GOAT, \($0)" } ?? "GOAT")
     }
 }
 

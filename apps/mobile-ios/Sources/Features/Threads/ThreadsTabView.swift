@@ -27,7 +27,11 @@ public struct ThreadsTabView: View {
                     }
                 }
             ) {
-                WorkspaceCompactBrandTitle(connectionSubtitle: quietConnectionSubtitle)
+                WorkspaceCompactBrandTitle(
+                    connectionSubtitle: quietConnectionSubtitle,
+                    isDegraded: workspace.connectionIsDegraded,
+                    onStatusTap: workspace.openEnvironmentSettingsAction
+                )
             }
 
             if viewModel.isSearchPresented {

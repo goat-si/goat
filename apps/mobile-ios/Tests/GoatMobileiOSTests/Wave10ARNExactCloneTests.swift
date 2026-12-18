@@ -54,19 +54,14 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertFalse(headerSource.contains("Divider()"), "WorkspaceTabHeader must NOT render a full-width bottom divider border")
 
         let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
-        XCTAssertTrue(shellSource.contains("RNWorkspaceSurfaces.threadSelected(for: palette)"), "Muse dock active pill must use RN threadSelected fill")
-        XCTAssertTrue(shellSource.contains("matchedGeometryEffect(id: \"muse-dock-active-pill\""), "Muse dock active indicator must slide across slots")
-        XCTAssertTrue(shellSource.contains(".padding(7)"), "Muse dock inner padding must be 7pt")
+        let dockSource = try readSource("Features/Workspace/WorkspaceMuseDock.swift")
+        let stripSource = try readSource("Features/Workspace/WorkspaceRetainedSlots.swift")
+        XCTAssertTrue(stripSource.contains("RNWorkspaceSurfaces.threadSelected(for: palette)"), "Muse dock active pill must use RN threadSelected fill")
+        XCTAssertTrue(stripSource.contains("matchedGeometryEffect(id: \"workspace-tab-strip-pill\""), "Muse dock active indicator must slide across slots")
+        XCTAssertTrue(dockSource.contains(".padding(7)"), "Muse dock inner padding must be 7pt")
         XCTAssertTrue(shellSource.contains(".padding(.horizontal, 14)"), "Muse dock outer horizontal inset must be 14pt")
-        XCTAssertTrue(shellSource.contains(".frame(maxWidth: .infinity, minHeight: 48)"), "Muse dock tab slots must be minHeight 48pt")
-        XCTAssertTrue(shellSource.contains("triggerNewThreadFromSplitView()"), "iPad split view must preserve New thread compose action")
-        let museDockSection = shellSource
-            .components(separatedBy: "private var workspaceMuseDock")
-            .dropFirst()
-            .first?
-            .components(separatedBy: "// MARK: - iPad Adaptive Split Shell")
-            .first ?? shellSource
-        XCTAssertFalse(museDockSection.contains("Text(\"\\(viewModel.needsYouCount)\")"), "iPhone Muse dock Inbox icon must use 8pt attention dot only, never numeric pill")
+        XCTAssertTrue(stripSource.contains(".frame(maxWidth: .infinity, minHeight: 48)"), "Muse dock tab slots must be minHeight 48pt")
+        XCTAssertFalse(dockSource.contains("needsYouCount)\")"), "iPhone Muse dock Inbox icon must use 8pt attention dot only, never numeric pill")
 
         // Verify single-generic public signature WorkspaceTabHeader<Text> remains source-compatible.
         let _: WorkspaceTabHeader<Text> = WorkspaceTabHeader(
@@ -156,58 +151,72 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(workspace.isAccountMenuPresented)
         XCTAssertFalse(workspace.isMachinePickerPresented, "Avatar tap must not jump straight to the machine switcher")
 
-        // Settings selects the Settings tab, so it shows only once a screen draws RN's `Settings` route.
-        XCTAssertEqual(workspace.accountMenuItems.map(\.title), ["Paired hosts", "Pull requests", "Pair a machine"])
-        workspace.navigator.registry.register(.settings) { _ in Text("Settings list") }
+        // RN rows (AccountMenuPopover.tsx:294-345) show once their screens exist; none are registered yet.
+        XCTAssertEqual(workspace.accountMenuItems, [])
+        let registry = workspace.navigator.registry
+        for name: GoatRouteName in [.settingsAccount, .settingsEnvironments, .pullRequests, .mediaStudio, .settingsUsage, .settings, .settingsEnvironmentNew] {
+            registry.register(name) { _ in Text(name.rawValue) }
+        }
         XCTAssertEqual(
             workspace.accountMenuItems.map(\.title),
-            ["Paired hosts", "Pull requests", "Settings", "Pair a machine"]
+            ["Account", "Paired hosts", "Pull requests", "Media Studio", "Usage", "Settings", "Pair a machine"]
         )
         XCTAssertEqual(
             workspace.accountMenuItems.map(\.sfSymbol),
-            ["desktopcomputer", "arrow.triangle.pull", "gearshape", "qrcode.viewfinder"]
+            ["person.crop.circle", "desktopcomputer", "arrow.triangle.pull", "photo.on.rectangle", "chart.bar.xaxis", "gearshape", "qrcode.viewfinder"]
         )
-        XCTAssertEqual(workspace.accountMenuItems.map(\.group), [.primary, .primary, .secondary, .secondary])
-        for missingFeature in ["Account", "Media Studio", "Usage"] {
-            XCTAssertFalse(
-                workspace.accountMenuItems.map(\.title).contains(missingFeature),
-                "\(missingFeature) has no wired native feature yet, so the menu must not show a dead row for it"
-            )
-        }
+        XCTAssertEqual(workspace.accountMenuItems.map(\.group), [.primary, .primary, .primary, .primary, .primary, .secondary, .secondary])
         XCTAssertEqual(workspace.accountMenuTitle, "GOAT")
         XCTAssertEqual(workspace.accountMenuSubtitle, "2 of 3 paired hosts online")
         XCTAssertEqual(workspace.accountMenuBadge(for: .pairedHosts), "3")
         XCTAssertEqual(workspace.accountMenuBadge(for: .pullRequests), "4")
         XCTAssertNil(workspace.accountMenuBadge(for: .settings))
 
+        // Account, Paired hosts, Usage and Pair a machine open their page above the Settings list.
+        for (item, page) in [(AccountMenuItem.account, GoatRouteName.settingsAccount), (.pairedHosts, .settingsEnvironments),
+                             (.usage, .settingsUsage), (.pairMachine, .settingsEnvironmentNew)] {
+            workspace.selectedTab = .threads
+            workspace.presentAccountMenu()
+            workspace.selectAccountMenuItem(item)
+            XCTAssertFalse(workspace.isAccountMenuPresented, "Choosing a row closes the popover first")
+            XCTAssertTrue(workspace.navigator.isSettingsOpen, item.title)
+            XCTAssertEqual(workspace.navigator.path.map(\.name), [page], item.title)
+            workspace.navigator.goBack()
+            XCTAssertTrue(workspace.navigator.isSettingsOpen, "Back from \(item.title) lands on the Settings list")
+        }
+
+        // Pull requests pushes over the tab; Back returns to the tab, not Settings.
+        workspace.selectedTab = .inbox
+        workspace.presentAccountMenu()
+        workspace.selectAccountMenuItem(.pullRequests)
+        XCTAssertFalse(workspace.navigator.isSettingsOpen)
+        XCTAssertEqual(workspace.navigator.path, [.pullRequests])
+        workspace.navigator.goBack()
+        XCTAssertEqual(workspace.selectedTab, .inbox)
+
+        // Settings selects the Settings tab in place, and the popover stays shut while it is open.
+        workspace.presentAccountMenu()
         workspace.selectAccountMenuItem(.settings)
-        XCTAssertFalse(workspace.isAccountMenuPresented, "Choosing a row closes the popover first")
-        XCTAssertTrue(workspace.navigator.isSettingsOpen, "Settings selects the Settings tab in place")
-        XCTAssertNil(workspace.accountMenuDestination)
+        XCTAssertTrue(workspace.navigator.isSettingsOpen)
+        XCTAssertEqual(workspace.navigator.path, [])
         workspace.presentAccountMenu()
         XCTAssertFalse(workspace.isAccountMenuPresented, "RN suppresses the popover while Settings is open")
         workspace.selectedTab = .bots
+        XCTAssertFalse(workspace.navigator.isSettingsOpen)
 
+        // Media Studio: the active machine opens Media (badge: its name, since there are several machines).
+        let active = try XCTUnwrap(workspace.snapshot?.activeMachine)
+        XCTAssertEqual(workspace.accountMenuBadge(for: .mediaStudio), active.name)
         workspace.presentAccountMenu()
-        workspace.selectAccountMenuItem(.pullRequests)
-        XCTAssertEqual(workspace.accountMenuDestination, .pullRequests)
-        workspace.accountMenuDestination = nil
-
-        workspace.presentAccountMenu()
-        workspace.selectAccountMenuItem(.pairedHosts)
+        workspace.selectAccountMenuItem(.mediaStudio)
         XCTAssertFalse(workspace.isAccountMenuPresented)
-        XCTAssertTrue(workspace.isMachinePickerPresented, "Paired hosts opens the existing machine switcher")
-        XCTAssertNil(workspace.accountMenuDestination)
-        workspace.isMachinePickerPresented = false
-
-        workspace.presentAccountMenu()
-        workspace.selectAccountMenuItem(.pairMachine)
-        XCTAssertFalse(workspace.isAccountMenuPresented)
-        XCTAssertNotNil(workspace.activePairingViewModel, "Pair a machine calls workspace.presentPairing()")
+        XCTAssertEqual(workspace.navigator.path, [.mediaStudio(environmentId: active.id)])
+        workspace.navigator.popToWorkspace()
 
         workspace.presentAccountMenu()
         workspace.dismissAccountMenu()
         XCTAssertFalse(workspace.isAccountMenuPresented)
+        XCTAssertFalse(workspace.isMachinePickerPresented, "No row opens the Hosts sheet")
 
         let emptyWorkspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
         XCTAssertEqual(emptyWorkspace.accountMenuSubtitle, "No hosts paired")
@@ -236,9 +245,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
         let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
         XCTAssertFalse(shellSource.contains("WorkspaceSettingsView("), "Settings is RN's Settings tab, not a sheet")
-        XCTAssertTrue(shellSource.contains("WorkspacePullRequestsSheet("), "Shell presents Pull requests from the account menu")
-        let pullRequestSheets = try readSource("Features/Workspace/WorkspacePullRequestSheets.swift")
-        XCTAssertTrue(pullRequestSheets.contains("PullRequestsView("), "Account menu Pull requests sheet hosts the existing PullRequestsView")
+        XCTAssertFalse(shellSource.contains("PullRequestsSheet("), "Pull requests is RN's pushed PullRequests route, not a sheet")
 
         // Saved device settings load with the shell, so a saved appearance applies without visiting Library.
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
@@ -347,22 +354,26 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertNil(threadsVM.selectedProjectName)
         XCTAssertFalse(threadsVM.hasActiveFilters)
 
-        // Muse dock composer trigger increments only the active tab's nonce
+        // Dock composer (WorkspaceMuseDock.tsx:154-170): Message GOAT opens GoatBot, New thread starts a new task.
+        workspace.navigator.registry.register(.goatBot) { _ in Text("GOAT Bot") }
+        workspace.navigator.registry.register(.newTaskProject) { _ in Text("Choose project") }
         workspace.selectedTab = .bots
-        let beforeBots = workspace.pendingBotsComposeNonce
-        let beforeThreads = workspace.pendingThreadsComposeNonce
-        workspace.triggerMuseComposerAction()
-        XCTAssertEqual(workspace.pendingBotsComposeNonce, beforeBots + 1)
-        XCTAssertEqual(workspace.pendingThreadsComposeNonce, beforeThreads)
+        XCTAssertEqual(workspace.dockComposerPlaceholder, "Message GOAT")
+        workspace.dockComposerTapped()
+        XCTAssertEqual(workspace.navigator.path, [.goatBot])
+        XCTAssertEqual(workspace.selectedTab, .bots)
+        workspace.navigator.popToWorkspace()
 
         workspace.selectedTab = .threads
-        workspace.triggerMuseComposerAction()
-        XCTAssertEqual(workspace.pendingThreadsComposeNonce, beforeThreads + 1)
+        XCTAssertEqual(workspace.dockComposerPlaceholder, "New thread")
+        workspace.dockComposerTapped()
+        XCTAssertEqual(workspace.navigator.path, [.newTaskProject(defaultMachine: true)])
+        workspace.navigator.popToWorkspace()
 
         workspace.selectedTab = .inbox
-        workspace.triggerMuseComposerAction()
-        XCTAssertEqual(workspace.pendingBotsComposeNonce, beforeBots + 1)
-        XCTAssertEqual(workspace.pendingThreadsComposeNonce, beforeThreads + 1)
+        XCTAssertNil(workspace.dockComposerPlaceholder)
+        workspace.dockComposerTapped()
+        XCTAssertEqual(workspace.navigator.path, [])
     }
 
     @MainActor
@@ -408,22 +419,17 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
     @MainActor
     func testCGateR1AndR2Fixes_ConsumeOnceComposeMainBotOnlyLibraryMachineRoutingAndExactInboxMachineID() async {
-        // 1. Durable consume-once compose requests never replay across tab remounts
+        // 1. A Thread draft from the new-task resolver becomes the Threads page (AdaptiveWorkspaceLayout.tsx:547-566).
         let client = PreviewGoatCoreClient()
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         await workspace.refresh()
         workspace.selectedTab = .library
-        let beforeNonce = workspace.pendingThreadsComposeNonce
-        workspace.triggerNewThreadFromSplitView()
+        let draft = GoatRoute.thread(.draft(GoatThreadDraft(requestId: "req-1", environmentId: "mac-studio")))
+        workspace.navigator.registry.register(.thread) { _ in Text("Draft") }
+        workspace.newTaskDestination = { draft }
+        workspace.startNewTask()
         XCTAssertEqual(workspace.selectedTab, .threads)
-        XCTAssertEqual(workspace.pendingThreadsComposeNonce, beforeNonce + 1)
-        XCTAssertTrue(workspace.consumePendingThreadsComposeRequest(), "First consume must return true")
-        XCTAssertFalse(workspace.consumePendingThreadsComposeRequest(), "Remounting tab must NOT replay consumed compose request")
-
-        workspace.selectedTab = .bots
-        workspace.triggerMuseComposerAction()
-        XCTAssertTrue(workspace.consumePendingBotsComposeRequest())
-        XCTAssertFalse(workspace.consumePendingBotsComposeRequest(), "Remounting Bots tab must NOT replay consumed compose request")
+        XCTAssertEqual(workspace.navigator.path, [draft])
 
         // 2. Message GOAT targets main GOAT bot only — NEVER falls back to Reviewer when GOAT is absent
         await workspace.selectMachine(id: "macbookpro2")
