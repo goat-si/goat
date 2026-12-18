@@ -22,7 +22,7 @@ use crate::core::commands::{NewThread, create_thread, engine_config};
 use crate::core::external_mailbox::{
     ExternalMailboxStore, MAILBOX_DB_FILENAME, MAILBOX_MAX_BYTES, MAILBOX_MAX_GLOBAL,
     MAILBOX_MAX_GLOBAL_WAITERS, MAILBOX_MAX_MESSAGES, MAILBOX_MAX_PER_TOKEN,
-    MAILBOX_PAGE_MAX_BYTES, MailboxError, format_external_provenance,
+    MAILBOX_PAGE_MAX_BYTES, MAILBOX_WAIT_MAX_MS, MailboxError, format_external_provenance,
 };
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
@@ -472,6 +472,73 @@ fn durability_restart_idempotency_fifo_eviction_and_page_byte_packing() {
     assert!(page1.has_more);
 }
 
+async fn wait_for_active_waiters_join_set<T: std::fmt::Debug + 'static>(
+    rx: &mut tokio::sync::watch::Receiver<usize>,
+    tasks: &mut tokio::task::JoinSet<T>,
+    expected: usize,
+    context: &str,
+) {
+    let wait = async {
+        loop {
+            if *rx.borrow_and_update() == expected {
+                return;
+            }
+            tokio::select! {
+                changed = rx.changed() => {
+                    changed.unwrap_or_else(|_| panic!("mailbox waiter watch channel closed ({context})"));
+                }
+                early = tasks.join_next() => {
+                    panic!(
+                        "mailbox waiter task exited early before reaching {expected} active waiters ({context}; current={}): {early:?}",
+                        *rx.borrow()
+                    );
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "timed out waiting for {expected} active mailbox waiters ({context}); current={}",
+                *rx.borrow()
+            )
+        });
+}
+
+async fn wait_for_single_active_waiter<T: std::fmt::Debug>(
+    rx: &mut tokio::sync::watch::Receiver<usize>,
+    task: &mut tokio::task::JoinHandle<T>,
+    context: &str,
+) {
+    let wait = async {
+        loop {
+            if *rx.borrow_and_update() == 1 {
+                return;
+            }
+            tokio::select! {
+                changed = rx.changed() => {
+                    changed.unwrap_or_else(|_| panic!("mailbox waiter watch channel closed ({context})"));
+                }
+                early = &mut *task => {
+                    panic!(
+                        "mailbox waiter task exited early before registering ({context}; current={}): {early:?}",
+                        *rx.borrow()
+                    );
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "timed out waiting for active mailbox waiter ({context}); current={}",
+                *rx.borrow()
+            )
+        });
+}
+
 #[tokio::test]
 async fn stress_50_sessions_100_abandoned_global_512_and_waiter_caps() {
     let store = Arc::new(ExternalMailboxStore::open_in_memory().unwrap());
@@ -514,38 +581,19 @@ async fn stress_50_sessions_100_abandoned_global_512_and_waiter_caps() {
         active.push((i, reg));
     }
 
-    let mut handles = Vec::new();
+    let mut waiter_rx = store.subscribe_active_waiter_count();
+    let mut handles = tokio::task::JoinSet::new();
     for (i, reg) in active.iter().cloned() {
         let s = store.clone();
-        handles.push(tokio::spawn(async move {
+        handles.spawn(async move {
             let expected = format!("private-payload-for-session-{i}");
-            let s_writer = s.clone();
-            let peer_for_writer = reg.peer_id.clone();
-            let expected_for_writer = expected.clone();
-            tokio::spawn(async move {
-                // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core core/external_mailbox_tests.rs
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                s_writer
-                    .send(
-                        &peer_for_writer,
-                        "thr_hub",
-                        "local",
-                        MailboxMessageKind::Reply,
-                        &expected_for_writer,
-                        None,
-                        None,
-                        Some(&["thr_hub".to_owned()]),
-                        now + 10,
-                    )
-                    .unwrap();
-            });
             let waited = s
                 .wait(
                     "tok_shared",
                     &reg.peer_id,
                     &reg.mailbox_token,
                     0,
-                    Some(2_000),
+                    Some(MAILBOX_WAIT_MAX_MS),
                     None,
                     MAILBOX_PAGE_MAX_BYTES,
                     move || now + 20,
@@ -555,46 +603,85 @@ async fn stress_50_sessions_100_abandoned_global_512_and_waiter_caps() {
             assert_eq!(waited.status, "delivered");
             assert_eq!(waited.messages.len(), 1);
             assert_eq!(waited.messages[0].text, expected);
-        }));
+        });
     }
-    for h in handles {
-        h.await.unwrap();
+    wait_for_active_waiters_join_set(&mut waiter_rx, &mut handles, active.len(), "50 sessions")
+        .await;
+    for (i, reg) in &active {
+        let expected = format!("private-payload-for-session-{i}");
+        store
+            .send(
+                &reg.peer_id,
+                "thr_hub",
+                "local",
+                MailboxMessageKind::Reply,
+                &expected,
+                None,
+                None,
+                Some(&["thr_hub".to_owned()]),
+                now + 10,
+            )
+            .unwrap();
     }
+    while let Some(res) = handles.join_next().await {
+        res.unwrap();
+    }
+    assert_eq!(store.active_waiter_count(), 0);
 
-    // 3. Max 1 concurrent waiter per peerId (2nd returns WaiterConflict).
+    // 3. Max 1 concurrent waiter per peerId (2nd returns WaiterConflict), plus timeout behavior.
     let target = active[0].1.clone();
     let s1 = store.clone();
     let t1 = target.clone();
-    let w1 = tokio::spawn(async move {
+    let mut w1 = tokio::spawn(async move {
         s1.wait(
             "tok_shared",
             &t1.peer_id,
             &t1.mailbox_token,
             1,
-            Some(500),
+            Some(MAILBOX_WAIT_MAX_MS),
             None,
             MAILBOX_PAGE_MAX_BYTES,
             move || now + 30,
         )
         .await
     });
-    // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core core/external_mailbox_tests.rs
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    wait_for_single_active_waiter(&mut waiter_rx, &mut w1, "per-peer conflict").await;
     let w2 = store
         .wait(
             "tok_shared",
             &target.peer_id,
             &target.mailbox_token,
             1,
-            Some(500),
+            Some(MAILBOX_WAIT_MAX_MS),
             None,
             MAILBOX_PAGE_MAX_BYTES,
             move || now + 30,
         )
         .await;
-    assert!(matches!(w2, Err(MailboxError::WaiterConflict(_))));
-    let w1_res = w1.await.unwrap().unwrap();
-    assert_eq!(w1_res.status, "timeout");
+    assert!(
+        matches!(w2, Err(MailboxError::WaiterConflict(_))),
+        "expected WaiterConflict for 2nd waiter on same peer, got {w2:?}"
+    );
+    assert_eq!(store.active_waiter_count(), 1);
+    w1.abort();
+    let _ = w1.await;
+    assert_eq!(store.active_waiter_count(), 0);
+
+    let timeout_res = store
+        .wait(
+            "tok_shared",
+            &target.peer_id,
+            &target.mailbox_token,
+            1,
+            Some(50),
+            None,
+            MAILBOX_PAGE_MAX_BYTES,
+            move || now + 30,
+        )
+        .await
+        .unwrap();
+    assert_eq!(timeout_res.status, "timeout");
+    assert_eq!(store.active_waiter_count(), 0);
 
     // 4. Global 512 mailbox cap across multiple tokens + 64 global waiter cap!
     let mut extra_peers = Vec::new();
@@ -618,26 +705,31 @@ async fn stress_50_sessions_100_abandoned_global_512_and_waiter_caps() {
         MAILBOX_MAX_GLOBAL
     );
 
-    // Spawn 64 concurrent waiters, then assert the 65th hits MAILBOX_MAX_GLOBAL_WAITERS!
-    let mut waiter_tasks = Vec::new();
+    // Spawn 64 concurrent waiters, wait until all 64 are registered, then assert the 65th hits MAILBOX_MAX_GLOBAL_WAITERS!
+    let mut waiter_tasks = tokio::task::JoinSet::new();
     for (tok, reg) in extra_peers.iter().take(MAILBOX_MAX_GLOBAL_WAITERS).cloned() {
         let s = store.clone();
-        waiter_tasks.push(tokio::spawn(async move {
+        waiter_tasks.spawn(async move {
             s.wait(
                 &tok,
                 &reg.peer_id,
                 &reg.mailbox_token,
                 0,
-                Some(400),
+                Some(MAILBOX_WAIT_MAX_MS),
                 None,
                 MAILBOX_PAGE_MAX_BYTES,
                 move || now + 40,
             )
             .await
-        }));
+        });
     }
-    // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core core/external_mailbox_tests.rs
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    wait_for_active_waiters_join_set(
+        &mut waiter_rx,
+        &mut waiter_tasks,
+        MAILBOX_MAX_GLOBAL_WAITERS,
+        "global waiter cap",
+    )
+    .await;
     let (tok_65, reg_65) = &extra_peers[MAILBOX_MAX_GLOBAL_WAITERS];
     let err_65 = store
         .wait(
@@ -645,16 +737,19 @@ async fn stress_50_sessions_100_abandoned_global_512_and_waiter_caps() {
             &reg_65.peer_id,
             &reg_65.mailbox_token,
             0,
-            Some(200),
+            Some(MAILBOX_WAIT_MAX_MS),
             None,
             MAILBOX_PAGE_MAX_BYTES,
             move || now + 40,
         )
         .await;
-    assert!(matches!(err_65, Err(MailboxError::ResourceExhausted(_))));
-    for wt in waiter_tasks {
-        let _ = wt.await;
-    }
+    assert!(
+        matches!(err_65, Err(MailboxError::ResourceExhausted(_))),
+        "expected ResourceExhausted for 65th global waiter, got {err_65:?}"
+    );
+    waiter_tasks.abort_all();
+    while waiter_tasks.join_next().await.is_some() {}
+    assert_eq!(store.active_waiter_count(), 0);
 }
 
 #[tokio::test]
@@ -887,8 +982,8 @@ async fn cgate_p1_p2_fixes_close_wakes_wait_u64_max_cursor_and_sweep_cascades() 
     let s_wait = store.clone();
     let peer_wait = reg.peer_id.clone();
     let tok_wait = reg.mailbox_token.clone();
-    let started = std::time::Instant::now();
-    let wait_task = tokio::spawn(async move {
+    let mut close_waiter_rx = store.subscribe_active_waiter_count();
+    let mut wait_task = tokio::spawn(async move {
         s_wait
             .wait(
                 "tok_edge",
@@ -902,8 +997,8 @@ async fn cgate_p1_p2_fixes_close_wakes_wait_u64_max_cursor_and_sweep_cascades() 
             )
             .await
     });
-    // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core core/external_mailbox_tests.rs
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    wait_for_single_active_waiter(&mut close_waiter_rx, &mut wait_task, "close wakeup").await;
+    let started = std::time::Instant::now();
     store
         .close("tok_edge", &reg.peer_id, &reg.mailbox_token, now + 35)
         .unwrap();

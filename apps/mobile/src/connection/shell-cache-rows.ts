@@ -23,6 +23,12 @@ const threadRowKey = (key: string) => `t:${key}`;
 const archivedRowKey = (key: string) => `a:${key}`;
 
 const ROWS_PER_CHUNK = 32;
+/**
+ * Rows one environment's shell cache may hold (one per thread and archived thread, plus three).
+ * The cached shell is a resume base, so it is stored whole or not at all: a larger shell is not
+ * cached and that machine starts with a full snapshot.
+ */
+export const SHELL_CACHE_MAX_ROWS_PER_ENVIRONMENT = 2048;
 
 type ShellCacheOrigin = Parameters<typeof makeShellCacheRecord>[2];
 
@@ -75,6 +81,8 @@ function listKeys(threads: ReadonlyArray<{ readonly id: string }>): Array<string
 export interface PlannedShellRowsWrite {
   readonly write: ShellCacheRowsWrite;
   readonly next: ShellRowsState;
+  /** The shell has more rows than SHELL_CACHE_MAX_ROWS_PER_ENVIRONMENT: the write clears it. */
+  readonly overCap?: true;
 }
 
 /**
@@ -90,6 +98,17 @@ export const planShellRowsWrite = Effect.fnUntraced(function* (
   const next = new Map<string, StoredShellRow>();
   const upserts: Array<ShellCacheRow> = [];
   let encodedRows = 0;
+  if (
+    snapshot.threads.length + snapshot.archivedThreads.length + 3 >
+    SHELL_CACHE_MAX_ROWS_PER_ENVIRONMENT
+  ) {
+    // Checked before anything is encoded: an oversized shell costs no JSON work at all.
+    return {
+      write: { environmentId, replaceAll: true, upserts: [], deletes: [] },
+      next,
+      overCap: true,
+    } satisfies PlannedShellRowsWrite;
+  }
   const keep = (rowKey: string, source: unknown, payload: string) => {
     const digest = shellRowDigest(payload);
     next.set(rowKey, { source, digest });
@@ -153,6 +172,37 @@ export type AssembledShellRows =
   | { readonly _tag: "Empty" }
   | { readonly _tag: "Corrupt"; readonly reason: string }
   | { readonly _tag: "Assembled"; readonly record: unknown; readonly state: ShellRowsState };
+
+/**
+ * Ties loaded rows to the decoded objects the shell now holds. The shell keeps unchanged rows by
+ * reference, so the first save after a launch encodes only the rows that changed instead of every
+ * row of every machine (8,432 rows on a 20-machine phone).
+ */
+export function bindShellRowSources(
+  state: ShellRowsState,
+  snapshot: {
+    readonly projects: unknown;
+    readonly threads: ReadonlyArray<{ readonly id: string }>;
+    readonly archivedThreads: ReadonlyArray<{ readonly id: string }>;
+  },
+): ShellRowsState {
+  const next = new Map(state);
+  const bind = (rowKey: string, source: unknown) => {
+    const stored = next.get(rowKey);
+    // A row outside the order (left by an interrupted write) has no digest and is deleted.
+    if (stored !== undefined && stored.digest !== "") next.set(rowKey, { source, digest: stored.digest });
+  };
+  bind(SHELL_PROJECTS_ROW, snapshot.projects);
+  const lists = [
+    [snapshot.threads, threadRowKey],
+    [snapshot.archivedThreads, archivedRowKey],
+  ] as const;
+  for (const [rows, rowKeyOf] of lists) {
+    const keys = listKeys(rows);
+    for (let index = 0; index < rows.length; index += 1) bind(rowKeyOf(keys[index]!), rows[index]);
+  }
+  return next;
+}
 
 function isStringArray(value: unknown): value is ReadonlyArray<string> {
   return Array.isArray(value) && value.every((item) => typeof item === "string");

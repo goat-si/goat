@@ -40,16 +40,24 @@ impl Membership {
         Ok(relays)
     }
 
-    /// `createInviteNotify`: a plain invite in `book`, its reply and the invite's id.
+    /// `createInviteNotify`: a plain invite in `book`, its reply and the invite's id. Refused with
+    /// [`super::ACCOUNT_DELETING`] while an account deletion runs, before anything is written (`control.go:733-735`),
+    /// and again under the book's lock when the deletion's sweep ran since the book's epoch was read here, first
+    /// ([`InviteBook::create`]): Go's single check comes before `requireRelaysForInvite` and the lock, so an invite
+    /// that passed it could be published after `CancelAllLive` swept the book (`account.go:2088`).
     pub(crate) fn create_invite(
         &self,
         book: &InviteBook,
         ttl_ms: i64,
         sig: Option<Signals>,
     ) -> Result<(InviteReply, String), String> {
+        let since = book.epoch();
+        self.not_deleting()?;
         let relays = self.invite_relays()?;
         let ttl = if ttl_ms <= 0 { DEFAULT_TTL_MS } else { ttl_ms };
-        let inv = book.create(ttl, self.core.now_ms(), sig)?;
+        let inv = book.create(ttl, self.core.now_ms(), sig, since, || {
+            self.account_deleting()
+        })?;
         // a live invite must be answerable over a relay (reach.go)
         self.core.poke_reach();
         let reply = self.invite_reply(&inv, &relays)?;

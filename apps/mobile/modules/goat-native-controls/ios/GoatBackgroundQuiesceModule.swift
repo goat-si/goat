@@ -113,22 +113,3 @@ public final class GoatBackgroundQuiesceModule: Module {
     scheduledItems.removeAll()
   }
 }
-
-/// UIApplication's background tasks for NativeSuspension. NativeSuspension begins a task from the didEnterBackground
-/// observer and ends it on the main queue, so both calls run on main.
-final class UIKitBackgroundTasks: BackgroundTaskRunner, @unchecked Sendable {
-  static let shared = UIKitBackgroundTasks()
-
-  func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? {
-    MainActor.assumeIsolated {
-      let task = UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expiration)
-      return task == .invalid ? nil : task.rawValue
-    }
-  }
-
-  func end(_ task: Int) {
-    MainActor.assumeIsolated {
-      UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: task))
-    }
-  }
-}

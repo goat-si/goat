@@ -88,4 +88,4 @@ export {
   type InboxPartial,
   type InboxSnapshotStep,
 } from "../inboxSnapshot.ts";
-export { ProjectCardPager, type ProjectPageState, type ProjectPageAnswer } from "../projectPages.ts";
+export { GOAT2_LAUNCH_PAGES_CAPABILITY, ProjectCardPager, type ProjectPageState, type ProjectPageAnswer } from "../projectPages.ts";

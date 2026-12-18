@@ -1240,6 +1240,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_secret_answers: false,
         decision_free_text: false,
         push: false,
+        launch_pages: false,
         remote_assets: false,
         remote_artifacts: false,
         thread_groups: false,

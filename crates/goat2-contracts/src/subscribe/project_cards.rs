@@ -4,6 +4,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use ts_rs::TS;
 
+/// The host pages quiet launched threads per launcher ([ProjectCardRequest::Initial]
+/// `launchChildren`, [ProjectCardRequest::Children], [ProjectCardPage::parent_thread_id]).
+/// Advertised in `phone_hello.hello.capabilities` and as `host_status.launchPages`. A client
+/// sends none of these to a host that does not advertise it: an older host refuses the fields.
+pub const LAUNCH_PAGES_CAPABILITY: &str = "launch_pages/1";
+/// Quiet launched threads each launcher keeps in the first answer of a paged subscription.
+pub const LAUNCH_PAGE_INITIAL: usize = 10;
+/// Most launched threads one [ProjectCardRequest::Children] read answers.
+pub const LAUNCH_PAGE_STEP: usize = 25;
+
 /// Only `initial` starts a live subscription. Use a fresh subId for each other request
 /// after the host acknowledges paging. Remote reads also require `includeRemote`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -25,6 +35,12 @@ pub enum ProjectCardRequest {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 256))]
         sort: Option<String>,
+        /// Also page quiet launched threads: each launcher keeps its newest
+        /// [LAUNCH_PAGE_INITIAL], and a `card_page` with `parentThreadId` counts the rest
+        /// ([LAUNCH_PAGES_CAPABILITY]). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        launch_children: bool,
     },
     /// Up to twenty more roots from one machine and project.
     Next {
@@ -106,9 +122,37 @@ pub enum ProjectCardRequest {
         #[schemars(length(min = 1, max = 200))]
         scopes: Vec<ProjectCardScope>,
     },
+    /// Up to [LAUNCH_PAGE_STEP] more quiet threads launched by one thread on one machine
+    /// ([LAUNCH_PAGES_CAPABILITY]), newest update first.
+    Children {
+        #[serde(deserialize_with = "read_query")]
+        #[schemars(length(min = 1, max = 256))]
+        parent_thread_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::push::read_node",
+            serialize_with = "crate::push::write_node"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 256),
+            regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        )]
+        node_id: Option<String>,
+        /// Opaque page cursor from the launcher's last `card_page`.
+        #[serde(deserialize_with = "read_nullable::<_, 4096>")]
+        #[schemars(
+            with = "crate::serde_util::Nullable<String>",
+            length(min = 1, max = 4096)
+        )]
+        before: Option<String>,
+    },
 }
 
-/// Coverage for ordinary project roots on one machine. A null cursor marks the end.
+/// Coverage for ordinary project roots on one machine, or for the quiet threads one thread
+/// launched (`parentThreadId`). A null cursor marks the end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectCardPage {
@@ -133,6 +177,16 @@ pub struct ProjectCardPage {
     pub before: Option<String>,
     pub total_count: u32,
     pub remaining: u32,
+    /// The launcher whose quiet launched threads this page counts ([LAUNCH_PAGES_CAPABILITY]).
+    /// Omitted on project and search pages.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub parent_thread_id: Option<String>,
 }
 
 fn valid_field(value: &str, max: usize) -> bool {

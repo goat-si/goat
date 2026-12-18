@@ -604,7 +604,7 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
             image_bytes,
             ..AppLimits::default()
         },
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         secret_requests: None,
         cursor_batch_hook: None,
     };

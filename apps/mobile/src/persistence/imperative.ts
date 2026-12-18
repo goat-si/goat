@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 
-import { runtime } from "../lib/runtime";
+import * as Runtime from "../lib/runtime";
 import * as MobilePreferences from "./mobile-preferences";
 import * as MobileStorage from "./mobile-storage";
 
@@ -16,11 +16,17 @@ export { MobileSecureStorageError } from "./mobile-secure-storage";
 
 const runStorage = <A, E>(
   use: (storage: MobileStorage.MobileStorage["Service"]) => Effect.Effect<A, E>,
-) => runtime.runPromise(MobileStorage.MobileStorage.pipe(Effect.flatMap(use)));
+) =>
+  (Object.hasOwn(Runtime, "secureRuntime") ? Runtime.secureRuntime : Runtime.runtime).runPromise(
+    MobileStorage.MobileStorage.pipe(Effect.flatMap(use)),
+  );
 
 const runPreferences = <A, E>(
   use: (store: MobilePreferences.MobilePreferencesStore["Service"]) => Effect.Effect<A, E>,
-) => runtime.runPromise(MobilePreferences.MobilePreferencesStore.pipe(Effect.flatMap(use)));
+) =>
+  (Object.hasOwn(Runtime, "bootRuntime") ? Runtime.bootRuntime : Runtime.runtime).runPromise(
+    MobilePreferences.MobilePreferencesStore.pipe(Effect.flatMap(use)),
+  );
 
 export const loadSavedConnections = () => runStorage((storage) => storage.loadSavedConnections);
 export const saveConnection = (

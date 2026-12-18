@@ -16,7 +16,7 @@ use crate::stats::TxTimes;
 use crate::writer::{Command, WriterCancel, WriterHandle};
 use crate::{
     CacheConfig, CacheStats, CheckpointResult, LifecycleOutcome, Phase, QuiesceOutcome,
-    QuiesceReport, store,
+    QuiesceReport, TrimReport, store,
 };
 
 /// After the deadline, interrupts are repeated this often until every admitted operation has returned: an
@@ -39,7 +39,13 @@ pub(crate) struct Shared {
     tx_times: Mutex<TxTimes>,
     #[cfg(test)]
     tx_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Runs on the writer thread right before its post-commit checkpoint, with the writer's "cancelled" test.
+    #[cfg(test)]
+    maintenance_hook: Mutex<Option<MaintenanceHook>>,
 }
+
+#[cfg(test)]
+pub(crate) type MaintenanceHook = Box<dyn FnMut(&dyn Fn() -> bool) + Send>;
 
 struct State {
     phase: Phase,
@@ -89,9 +95,11 @@ impl ReadSlot {
 }
 
 impl Inner {
-    fn close(mut self, checkpoint: bool) -> Option<CheckpointResult> {
+    /// Closes every connection. The writer gets until `deadline` to finish what it runs now (a write's post-commit
+    /// checkpoint, the close checkpoint); past it, it is cancelled and interrupted until its connection is closed.
+    fn close(mut self, checkpoint: bool, deadline: Instant) -> Option<CheckpointResult> {
         self.idle_readers.clear();
-        self.writer.close(checkpoint)
+        self.writer.close(checkpoint, deadline)
     }
 }
 
@@ -125,10 +133,25 @@ impl Shared {
         self.cv.notify_all();
     }
 
+    /// Called by the writer after a trim, before replying. A trim is admitted like a write (a drain waits for it and
+    /// cancels it at the deadline) but is not counted as a drained or cancelled write.
+    pub(crate) fn maintenance_finished(&self) {
+        let mut st = lock(&self.state);
+        st.pending_writes = st.pending_writes.saturating_sub(1);
+        self.cv.notify_all();
+    }
+
     #[cfg(test)]
     pub(crate) fn run_tx_hook(&self) {
         if let Some(hook) = lock(&self.tx_hook).as_mut() {
             hook();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_maintenance_hook(&self, cancelled: &dyn Fn() -> bool) {
+        if let Some(hook) = lock(&self.maintenance_hook).as_mut() {
+            hook(cancelled);
         }
     }
 
@@ -199,6 +222,8 @@ impl ClientCache {
             tx_times: Mutex::new(TxTimes::default()),
             #[cfg(test)]
             tx_hook: Mutex::new(None),
+            #[cfg(test)]
+            maintenance_hook: Mutex::new(None),
         });
         let cache = ClientCache { shared };
         {
@@ -253,6 +278,66 @@ impl ClientCache {
             tx_p99_micros: times.p99_micros(),
             tx_max_micros: times.max_micros(),
             close_failures: self.shared.counters.close_failures.load(Ordering::SeqCst),
+            wal_bytes: crate::writer::wal_bytes(&crate::writer::wal_path(&self.shared.path)),
+            incomplete_checkpoints: self
+                .shared
+                .counters
+                .incomplete_checkpoints
+                .load(Ordering::Relaxed),
+            wal_truncations: self.shared.counters.wal_truncations.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Memory pressure (iOS memory warning, Android onTrimMemory): closes idle reader connections, then on the
+    /// writer thread runs `incremental_vacuum`, a TRUNCATE checkpoint that resets the WAL and cuts the `-wal` file to
+    /// zero bytes (it never waits on a reader), and `PRAGMA shrink_memory`. Never opens the file: with nothing open,
+    /// or while draining or quiescent, it returns `ran: false` at once. Blocks while queued writes ahead of it run;
+    /// call it from a background queue like every other method.
+    pub fn trim_memory(&self) -> TrimReport {
+        let not_run = TrimReport {
+            ran: false,
+            closed_readers: 0,
+            checkpoint: None,
+            vacuumed_pages: 0,
+            wal_bytes_before: 0,
+            wal_bytes_after: 0,
+        };
+        let (idle, sender) = {
+            let mut st = lock(&self.shared.state);
+            if !matches!(st.phase, Phase::Active | Phase::Quiescing | Phase::Resuming) {
+                return not_run;
+            }
+            let Some(inner) = st.inner.as_mut() else {
+                return not_run;
+            };
+            let idle = std::mem::take(&mut inner.idle_readers);
+            inner.readers_open -= idle.len();
+            let sender = inner.writer.sender();
+            st.pending_writes += 1;
+            // A reader slot freed: a read waiting for one may open a fresh connection now.
+            self.shared.cv.notify_all();
+            (idle, sender)
+        };
+        let closed_readers = u32::try_from(idle.len()).unwrap_or(u32::MAX);
+        // Closed outside the state lock; each close releases its page cache and its file handles.
+        drop(idle);
+        let (reply, result) = std::sync::mpsc::sync_channel(1);
+        if sender.send(Command::Trim { reply }).is_err() {
+            self.shared.maintenance_finished();
+            return TrimReport {
+                closed_readers,
+                ..not_run
+            };
+        }
+        match result.recv().ok().flatten() {
+            Some(report) => TrimReport {
+                closed_readers,
+                ..report
+            },
+            None => TrimReport {
+                closed_readers,
+                ..not_run
+            },
         }
     }
 
@@ -438,8 +523,9 @@ impl ClientCache {
         let left = st.drain.deadline.saturating_duration_since(Instant::now());
         let checkpoint = !st.drain.expired && left >= MIN_CHECKPOINT_BUDGET.max(budget / 4);
         st.closing = inner.as_ref().map(|inner| inner.writer.canceller());
+        let close_by = st.drain.deadline;
         drop(st);
-        let checkpoint = inner.and_then(|inner| inner.close(checkpoint));
+        let checkpoint = inner.and_then(|inner| inner.close(checkpoint, close_by));
         let mut st = lock(&self.shared.state);
         st.closing = None;
         let closed = self.open_connection_count() == 0;
@@ -634,6 +720,11 @@ impl ClientCache {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_maintenance_hook(&self, hook: Option<MaintenanceHook>) {
+        *lock(&self.shared.maintenance_hook) = hook;
+    }
+
+    #[cfg(test)]
     pub(crate) fn resume_pending(&self) -> bool {
         lock(&self.shared.state).drain.resume_pending
     }
@@ -691,7 +782,8 @@ impl Drop for ClientCache {
             st.inner.take()
         };
         if let Some(inner) = inner {
-            inner.close(false);
+            // Nothing waits for a dropped cache: whatever the writer runs now is interrupted at once.
+            inner.close(false, Instant::now());
         }
     }
 }

@@ -38,7 +38,8 @@ pub use log_reads::{
 pub use log_reads::{inspect_run_inputs_before, inspect_run_inputs_with_origin};
 pub use provenance::{
     CuaProvenanceHost, DispatchPoint, DispatchedInputRuns, DispatchedSender,
-    full_access_cua_ancestry, is_full_access_cua_run_with_views, is_full_access_cua_thread,
+    full_access_cua_ancestry, full_access_mode_now, full_access_person_run_with_views,
+    is_full_access_cua_run_with_views, is_full_access_cua_thread,
     is_top_level_full_access_person_facing_thread,
 };
 

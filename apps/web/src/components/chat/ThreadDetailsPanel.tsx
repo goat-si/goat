@@ -1,7 +1,12 @@
 import { ThreadDetailsLimits } from "./ThreadDetailsLimits";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { isScratchProject } from "@goat2/client-runtime/state/project-paths";
-import { useProject, useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import {
+  useProject,
+  useQuietThreadProjection,
+  useQuietThreadShell,
+  useServerConfig,
+} from "../../state/entities";
 import { ThreadDetailsThreadPrRows, threadShellHasPullRequest } from "./ThreadDetailsThreadPrRows";
 import type {
   EditorId,
@@ -15,7 +20,6 @@ import type {
 import { deriveCloudTaskState } from "@goat2/client-runtime/state/cloud-task";
 import { useAtomValue } from "@effect/atom-react";
 import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { useThreadProjection, useThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
@@ -95,7 +99,7 @@ export interface ThreadDetailsPanelProps
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
-  const config = useServerConfigs().get(props.environmentId);
+  const config = useServerConfig(props.environmentId, { trackForgeLinking: false });
   // A No project thread's folder sits inside the shared scratch root, so it must never get git.
   // Until the config and project load, a No project thread looks like any other folder.
   const offersGit =
@@ -103,11 +107,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     config !== undefined &&
     project !== null &&
     !isScratchProject(project, config.scratchWorkspaceRoot);
-  const thread = useThreadShell(props.draftId ? null : activeThreadRef);
-  const hasPullRequest = threadShellHasPullRequest(
-    useQuietThreadShell(props.draftId ? null : activeThreadRef),
-  );
-  const projection = useThreadProjection(props.draftId ? null : activeThreadRef)?.projection;
+  const quietThreadRef = props.draftId ? null : activeThreadRef;
+  const thread = useQuietThreadShell(quietThreadRef);
+  const hasPullRequest = threadShellHasPullRequest(thread);
+  const projection = useQuietThreadProjection(quietThreadRef)?.projection;
   const selectedInstanceId = useComposerDraftStore(
     (store) =>
       store.getComposerDraft(props.draftId ?? activeThreadRef)?.activeProvider ??
@@ -115,7 +118,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       thread?.providerInstanceId,
   );
   const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ??
+    useAtomValue(serverEnvironment.providersIgnoringCheckedAtAtom(props.environmentId)) ??
     EMPTY_PROVIDER_STATUSES;
   const selectedProvider = providers.find((provider) => provider.instanceId === selectedInstanceId);
   const draftModel = useComposerDraftStore((store) =>
@@ -125,10 +128,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         ]?.model
       : undefined,
   );
+  const threadModelSelection = projection?.thread.modelSelection ?? thread?.modelSelection;
   const selectedModel =
     draftModel ??
-    (projection !== undefined && projection.thread.modelSelection.instanceId === selectedInstanceId
-      ? projection.thread.modelSelection.model
+    (threadModelSelection !== undefined && threadModelSelection.instanceId === selectedInstanceId
+      ? threadModelSelection.model
       : null);
   const { showLocalWorkspace } = deriveCloudTaskState(projection, selectedProvider);
   const branchToolbarProps = {

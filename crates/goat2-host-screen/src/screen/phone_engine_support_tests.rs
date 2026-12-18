@@ -127,6 +127,26 @@ fn known_policy_refusals_have_fixed_human_or_recovery_steps() {
     }
 }
 
+/// #6347 / #6367: the daemon's freshness refusal and a slow foreground app keep their own codes
+/// and fixed recovery steps instead of the generic `phone_refused`.
+#[test]
+fn stale_observation_and_app_unresponsive_keep_their_codes_and_steps() {
+    for (code, step) in [
+        ("stale_observation", "phone.observe()"),
+        ("app_unresponsive", "phone.press('home')"),
+    ] {
+        let err = map_receipt(receipt(code, json!({"reason":"private reason"})), true).unwrap_err();
+        assert_eq!(err.code(), code);
+        assert!(err.nothing_sent());
+        assert!(err.next_step().unwrap().contains(step), "{err:?}");
+        assert!(!format!("{err:?}").contains("private"));
+        // A fallback coordinate tap reports the same refusal as a policy error.
+        let err = map_adapter_error(&denied(code), Effect::NotSent);
+        assert_eq!(err.code(), code, "{err:?}");
+        assert!(err.next_step().unwrap().contains(step), "{err:?}");
+    }
+}
+
 #[test]
 fn unrecognized_policy_details_do_not_select_recovery_or_leak() {
     for err in [

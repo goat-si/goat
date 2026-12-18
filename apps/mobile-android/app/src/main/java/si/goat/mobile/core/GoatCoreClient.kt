@@ -1,0 +1,108 @@
+package si.goat.mobile.core
+
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Boundary between the thin Jetpack Compose UI shell and the Rust UniFFI runtime (`M1-INT`)
+ * plus extracted Android core libraries (`M2-A`).
+ *
+ * All connection orchestration, outbox delivery, SQLite projections, and pairing crypto belong
+ * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
+ * UniFFI handles with zero screen rewrites.
+ */
+interface GoatCoreClient {
+    val penChannel: PenChannel
+
+    val workspace: StateFlow<WorkspaceSnapshot>
+
+    val pairingState: StateFlow<PairingState>
+
+    val preferences: StateFlow<AppPreferences>
+
+    fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?>
+
+    /** Live streaming token stream for a single thread, observed inside leaf composables only. */
+    fun observeStreamingDelta(threadId: String): StateFlow<String>
+
+    suspend fun refreshWorkspace(): CoreActionResult
+
+    // Pairing & host connection management
+    suspend fun submitPairingLink(rawLink: String): CoreActionResult
+
+    suspend fun switchActiveHost(hostId: String): CoreActionResult
+
+    suspend fun reconnectActiveHost(): CoreActionResult
+
+    suspend fun disconnectHost(hostId: String): CoreActionResult
+
+    suspend fun removeHost(hostId: String): CoreActionResult
+
+    // Bots
+    suspend fun launchBotQuickPrompt(botId: String, prompt: String): Pair<CoreActionResult, String?>
+
+    // Threads
+    suspend fun createThread(title: String? = null, botId: String? = null): Pair<CoreActionResult, String?>
+
+    suspend fun toggleThreadPin(threadId: String): CoreActionResult
+
+    suspend fun setThreadArchived(threadId: String, archived: Boolean): CoreActionResult
+
+    suspend fun loadMoreThreads(): CoreActionResult
+
+    // Priority Inbox
+    suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult
+
+    suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult
+
+    suspend fun snoozeInboxItem(itemId: String, durationLabel: String): CoreActionResult
+
+    suspend fun unsnoozeInboxItem(itemId: String): CoreActionResult
+
+    suspend fun markInboxItemRead(itemId: String): CoreActionResult
+
+    suspend fun markAllInboxRead(): CoreActionResult
+
+    // Thread detail, composer & outbox
+    suspend fun sendMessage(threadId: String, text: String): CoreActionResult
+
+    suspend fun sendMessageWithOptions(
+        threadId: String,
+        text: String,
+        selection: ComposerSelection,
+        attachments: List<ComposerAttachment>,
+    ): CoreActionResult
+
+    suspend fun stopThreadRun(threadId: String): CoreActionResult
+
+    suspend fun updateComposerSelection(
+        threadId: String,
+        selection: ComposerSelection,
+    ): CoreActionResult
+
+    suspend fun respondToInlineApproval(
+        threadId: String,
+        approvalId: String,
+        approve: Boolean,
+    ): CoreActionResult
+
+    suspend fun answerInlineAsk(
+        threadId: String,
+        askId: String,
+        answer: String,
+    ): CoreActionResult
+
+    suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
+
+    suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult
+
+    suspend fun clearThreadUnreadBelow(threadId: String): CoreActionResult
+
+    // Library / Settings & Volatile Cache
+    suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult
+
+    suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult
+
+    suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult
+
+    suspend fun clearVolatileCache(): CoreActionResult
+}

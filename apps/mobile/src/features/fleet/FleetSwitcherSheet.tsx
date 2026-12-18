@@ -164,8 +164,8 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
           accessibilityLabel={gt("All machines")}
           onPress={() => handleSelect(null)}
           className={cn(
-            "mx-3 mt-2 min-h-[52px] flex-row items-center gap-3 rounded-2xl border px-3.5 py-2.5 active:opacity-80",
-            selected ? "border-border bg-grouped-card" : "border-transparent bg-transparent",
+            "mx-3 mt-2 min-h-[52px] flex-row items-center gap-3 rounded-2xl px-3.5 py-2.5 active:opacity-80",
+            selected ? "bg-thread-selected" : "bg-transparent",
           )}
         >
           <View className="size-2.5 rounded-full bg-status-online" />
@@ -177,14 +177,6 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
               {gt("{online} of {total} online", { online: item.online, total: item.total })}
             </Text>
           </View>
-          {selected ? (
-            <SymbolView
-              name="checkmark"
-              size={15}
-              tintColorClassName="accent-foreground"
-              type="monochrome"
-            />
-          ) : null}
         </Pressable>
       );
     }
@@ -215,8 +207,8 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
           accessibilityLabel={`${machine.label}, ${metaLabel}`}
           onPress={() => handleSelect(machine.environmentId)}
           className={cn(
-            "min-h-[54px] flex-1 flex-row items-center gap-3 rounded-2xl border px-3.5 py-2.5 active:opacity-80",
-            selected ? "border-border bg-grouped-card" : "border-transparent bg-transparent",
+            "min-h-[54px] flex-1 flex-row items-center gap-3 rounded-2xl px-3.5 py-2.5 active:opacity-80",
+            selected ? "bg-thread-selected" : "bg-transparent",
           )}
         >
           <View className={cn("size-2.5 rounded-full", dotClass)} />
@@ -251,14 +243,6 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
               {metaLabel}
             </Text>
           </View>
-          {selected ? (
-            <SymbolView
-              name="checkmark"
-              size={15}
-              tintColorClassName="accent-foreground"
-              type="monochrome"
-            />
-          ) : null}
         </Pressable>
         {props.onTogglePin ? (
           <Pressable

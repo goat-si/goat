@@ -1,14 +1,10 @@
 package expo.modules.goatnativecontrols
 
 import android.content.Intent
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.format.DateFormat
-import android.view.Window
-import android.view.WindowManager
 import androidx.core.content.FileProvider
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -16,6 +12,7 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import si.goat.mobile.platform.applyNavigationBarStyle
 import java.io.File
 import java.net.URI
 
@@ -141,54 +138,4 @@ class GoatNativeControlsModule : Module() {
         ?.writeText(scene)
     }
   }
-}
-
-internal const val RECESSED_LIGHT_NAV_BAR_COLOR = 0xFFF1F2F4.toInt()
-internal const val RECESSED_DARK_NAV_BAR_COLOR = 0xFF0B0B0D.toInt()
-
-internal data class NavigationBarStyleSpec(
-  val enforceContrast: Boolean?,
-  /** Maps directly to `WindowInsetsControllerCompat.isAppearanceLightNavigationBars` (true = light bar with dark icons). */
-  val lightNavigationBar: Boolean,
-  val backgroundColor: Int?,
-)
-
-internal fun resolveNavigationBarStyle(light: Boolean, sdkInt: Int): NavigationBarStyleSpec =
-  when {
-    sdkInt >= Build.VERSION_CODES.Q -> NavigationBarStyleSpec(
-      enforceContrast = false,
-      lightNavigationBar = light,
-      backgroundColor = null,
-    )
-    sdkInt >= Build.VERSION_CODES.O -> NavigationBarStyleSpec(
-      enforceContrast = null,
-      lightNavigationBar = light,
-      backgroundColor = if (light) RECESSED_LIGHT_NAV_BAR_COLOR else RECESSED_DARK_NAV_BAR_COLOR,
-    )
-    else -> NavigationBarStyleSpec(
-      // API 24-25 cannot render dark system nav icons; keep a dark Recessed Precision bar so always-light icons stay legible.
-      enforceContrast = null,
-      lightNavigationBar = false,
-      backgroundColor = RECESSED_DARK_NAV_BAR_COLOR,
-    )
-  }
-
-internal fun applyNavigationBarStyle(
-  window: Window,
-  light: Boolean,
-  sdkInt: Int = Build.VERSION.SDK_INT,
-) {
-  val spec = resolveNavigationBarStyle(light, sdkInt)
-  if (spec.enforceContrast != null && sdkInt >= Build.VERSION_CODES.Q) {
-    window.isNavigationBarContrastEnforced = spec.enforceContrast
-  }
-  if (spec.backgroundColor != null) {
-    @Suppress("DEPRECATION")
-    window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
-    window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-    @Suppress("DEPRECATION")
-    window.navigationBarColor = spec.backgroundColor
-  }
-  val controller = WindowCompat.getInsetsController(window, window.decorView)
-  controller.isAppearanceLightNavigationBars = spec.lightNavigationBar
 }

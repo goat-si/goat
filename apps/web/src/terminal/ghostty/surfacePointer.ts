@@ -127,7 +127,7 @@ export abstract class SurfacePointer extends SurfaceInput {
   protected lastMouseMotionData = "";
   protected mouseAnyEventTracking = false;
   hasSelection(): boolean {
-    return this.core.selectionText().length > 0;
+    return this.core.hasSelection();
   }
 
   getSelection(): string {

@@ -1,11 +1,13 @@
 import { Activity, useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 
+import { PaneVisibilityProvider } from "../../lib/paneVisibility";
+
 /**
  * Top-level tabs swap in a single frame. A tab mounts on its first visit and then stays mounted
  * while hidden, so returning to it shows its list as it was left instead of an empty one that
  * fills in. Hidden tabs keep their state but run no effects, so they register no keyboard
- * commands, back handlers, or header options.
+ * commands, back handlers, or header options, and hooks that read usePaneVisible see them hidden.
  *
  * `prewarm` tabs mount hidden, one per idle period after the first tab settles, so their first
  * visit also shows a ready list. Prewarming is not a visit: the tab stays hidden and runs no
@@ -84,12 +86,16 @@ export function WorkspaceTabPanes<Tab extends string>(props: {
 
   return props.tabs.map((tab) =>
     visited.includes(tab) || prewarmed.includes(tab) ? (
-      <Activity
+      // The pane marker sits outside Activity: a hidden Activity runs no effects, and the marker's
+      // effects are what tell the pane it is hidden.
+      <PaneVisibilityProvider
         key={generation === 0 ? tab : `${tab}:${generation}`}
-        mode={tab === props.selected ? "visible" : "hidden"}
+        visible={tab === props.selected}
       >
-        <View className="flex-1">{props.renderTab(tab)}</View>
-      </Activity>
+        <Activity mode={tab === props.selected ? "visible" : "hidden"}>
+          <View className="flex-1">{props.renderTab(tab)}</View>
+        </Activity>
+      </PaneVisibilityProvider>
     ) : null,
   );
 }

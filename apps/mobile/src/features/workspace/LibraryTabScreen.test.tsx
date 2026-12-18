@@ -240,7 +240,7 @@ vi.mock("@effect/atom-react", () => ({
 vi.mock("../../state/threads", () => ({
   hotShellSnapshotAtom: mocks.hotShellSnapshotAtom,
   decisionInbox: { summaryAtom: mocks.summaryAtom },
-  environmentThreadShells: { threadShellsAtom: mocks.threadShellsAtom },
+  environmentThreadShells: { quietThreadShellsAtom: mocks.threadShellsAtom },
 }));
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,

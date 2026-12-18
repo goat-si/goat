@@ -21,6 +21,7 @@ goat2-acp-mcp-bridge = { path = "crates/goat2-acp-mcp-bridge" }
 goat2-board = { path = "crates/goat2-board" }
 goat2-client-core = { path = "crates/goat2-client-core" }
 goat2-client-cache = { path = "crates/goat2-client-cache" }
+goat2-client-markdown = { path = "crates/goat2-client-markdown" }
 goat2-contracts = { path = "crates/goat2-contracts" }
 goat2-control = { path = "crates/goat2-control" }
 goat2-engine-acp = { path = "crates/goat2-engine-acp" }

@@ -95,4 +95,21 @@ describe("motion controller deltas", () => {
     expect(controller.getSnapshot().state).toBe("paused");
     expect(frames).not.toHaveBeenCalled();
   });
+
+  it("sets data-motion-rest immediately when the page becomes hidden and clears it when visible", () => {
+    let visibility: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    const timers = fakeTimers();
+    const controller = createMotionController({ doc: document, win: window, scheduler: timers.scheduler, idleFreezeMs: 20_000 });
+    cleanups.push(() => controller.dispose());
+
+    expect(resting()).toBe(false);
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(resting()).toBe(true);
+
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(resting()).toBe(false);
+  });
 });

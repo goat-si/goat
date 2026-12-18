@@ -1,7 +1,7 @@
 package expo.modules.goatpenrs
 
 import expo.modules.goatpenrs.core.PenOutboxException
-import expo.modules.goatpenrs.core.PenOutboxRegistry
+import expo.modules.goatpenrs.core.GoatPenOutboxCell
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.ModuleDefinitionBuilder
 
@@ -17,25 +17,13 @@ private inline fun <T> outboxCall(body: () -> T): T =
   }
 
 /**
- * The module instance's PenOutboxRegistry, built on the first call that needs it, so a phone whose outbox group is off
- * (the default) never constructs the Rust registry; version never touches it.
- */
-private class OutboxRegistryCell {
-  private var registry: PenOutboxRegistry? = null
-
-  @Synchronized fun get(): PenOutboxRegistry = registry ?: PenOutboxRegistry().also { registry = it }
-
-  @Synchronized fun existing(): PenOutboxRegistry? = registry
-}
-
-/**
  * GoatPenRs.Outbox: synchronous pass-throughs to one PenOutboxRegistry (crates/goat2-client-ffi/src/pen_outbox_ffi.rs),
  * which validates every argument. The registry belongs to this module instance: a JS reload builds a new module, and the
  * old registry is freed (its outboxes zeroized) when the old module is collected. JS calls go through
  * apps/mobile/src/state/penOfflineOutbox.ts, which takes a pen services ticket for each.
  */
 internal fun GoatPenRsModule.outboxDefinition(builder: ModuleDefinitionBuilder) = with(builder) {
-  val cell = OutboxRegistryCell()
+  val cell = GoatPenOutboxCell()
   Class(OUTBOX_SERVICE_GROUP.jsName) {
     StaticFunction("version") { OUTBOX_SERVICE_GROUP.rustVersion }
     StaticFunction("closeAll") { (cell.existing()?.closeAll() ?: 0u).toDouble() }

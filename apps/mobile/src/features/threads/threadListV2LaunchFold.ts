@@ -3,7 +3,6 @@ import {
   LAUNCH_GROUP_CHILD_LIMIT,
   liftedPriorityRank,
   launchGroupSummaryText,
-  shownLaunchChildren,
   summarizeLaunchGroup,
   type LaunchChildState,
   type LaunchFold,
@@ -230,6 +229,8 @@ export interface ThreadListV2LaunchGroupEntry {
   /** The first children's states, for the group's dots. */
   readonly states: readonly LaunchChildState[];
   readonly expanded: boolean;
+  /** Launched threads this client holds for the group (the host may hold back more). */
+  readonly loaded?: number;
 }
 
 export interface ThreadListV2LaunchMoreEntry {
@@ -244,15 +245,21 @@ const MAX_DOTS = 8;
 /** Expansion for the list's launch groups: stored per device, plus this session's overrides. */
 export interface ThreadListV2LaunchGroupState {
   readonly expanded: Readonly<Record<string, boolean>>;
-  readonly showAll: ReadonlySet<string>;
+  /** Launched threads each opened group lists; absent means THREAD_LIST_V2_LAUNCH_PAGE. A group never lists all at once. */
+  readonly limits?: ReadonlyMap<string, number>;
   /** Groups on the selected thread's path the person collapsed while it stays selected. */
   readonly routeCollapsed: ReadonlySet<string>;
 }
 
+/** Launched threads an opened group lists first, and how many more each "more" row adds. */
+export const THREAD_LIST_V2_LAUNCH_PAGE = 25;
+
 export interface LaunchTreeContext<Item> {
   readonly fold: LaunchFold<EnvironmentThreadShell>;
   readonly isExpanded: (parentKey: string) => boolean;
-  readonly showAll: (parentKey: string) => boolean;
+  readonly limit: (parentKey: string) => number;
+  /** Quiet launched threads the host counted but has not sent yet (launch_pages/1). */
+  readonly unsent?: (parentKey: string) => number;
   /** The selected thread and its launchers; their row stays listed past the limit. */
   readonly routeKeys: ReadonlySet<string>;
   readonly childItem: (thread: EnvironmentThreadShell, depth: number, parent: Item) => Item;
@@ -280,9 +287,12 @@ export function appendWithLaunchChildren<
   const children = context.fold.childrenByParentKey.get(parentKey);
   if (children === undefined || children.length === 0) return;
   const expanded = context.isExpanded(parentKey);
-  const summary = summarizeLaunchGroup(
+  const unsent = context.unsent?.(parentKey) ?? 0;
+  const loaded = summarizeLaunchGroup(
     children.map((child) => context.fold.stateByKey.get(keyOf(child)) ?? "finished"),
   );
+  // The host holds back only finished threads, so they add to the count and nothing else.
+  const summary = unsent > 0 ? { ...loaded, count: loaded.count + unsent } : loaded;
   mark({
     kind: "launch-group",
     parentKey,
@@ -290,12 +300,13 @@ export function appendWithLaunchChildren<
     label: launchGroupSummaryText(summary),
     states: summary.states.slice(0, MAX_DOTS),
     expanded,
+    loaded: children.length,
   });
-  const shown = shownLaunchChildren(children, {
-    expanded,
-    showAll: context.showAll(parentKey),
-    routeKeys: context.routeKeys,
-  });
+  const routeIndex = children.findIndex((child) => context.routeKeys.has(keyOf(child)));
+  const limit = context.limit(parentKey);
+  const shown = expanded ? children.slice(0, limit) : [];
+  const routeChild = children[routeIndex];
+  if (expanded && routeIndex >= limit && routeChild !== undefined) shown.push(routeChild);
   for (const child of shown) {
     appendWithLaunchChildren(
       items,
@@ -304,6 +315,6 @@ export function appendWithLaunchChildren<
       context,
     );
   }
-  const hidden = expanded ? children.length - shown.length : 0;
+  const hidden = expanded ? children.length - shown.length + unsent : 0;
   if (hidden > 0) mark({ kind: "launch-more", parentKey, depth: item.depth ?? 0, hidden });
 }

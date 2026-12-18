@@ -87,6 +87,26 @@ describe("GOAT 2 mobile project pages", () => {
       expect(writes).toEqual([null, null]);
     }));
 
+  it.effect("asks a host that pages launched threads for launch pages, and only that host", () =>
+    Effect.gen(function* () {
+      const host = makeHostDouble({
+        subscriptions: peers,
+        hello: { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: ["launch_pages/1"], hostVersion: "test" },
+          environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz" },
+        onSend(frame, { push }) {
+          if (frame.type !== "subscribe_cards") return;
+          push({ type: "card_changed", subId: frame.subId, card: card("first") });
+          push({ type: "card_page", subId: frame.subId, pages: [{ projectId: null, parentThreadId: "first", totalCount: 1344, remaining: 1334, before: "ten" }] });
+          push({ ...caught, subId: frame.subId });
+        },
+      });
+      yield* open(host);
+      expect(host.sent.filter(frame => frame.type === "subscribe_cards")).toEqual([
+        expect.objectContaining({ after: null, projectPage: { kind: "initial", sort: "settled", launchChildren: true } }),
+      ]);
+      expect(projectCardPagerFor("machine").launchPage("first")).toMatchObject({ totalCount: 1344, remaining: 1334 });
+    }));
+
   it.effect("hydrates a remote body hit before folder filtering despite a same-id local card", () =>
     Effect.gen(function* () {
       const host = makeHostDouble({

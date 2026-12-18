@@ -16,6 +16,7 @@ import {
 const mocks = vi.hoisted(() => ({
   splashHide: vi.fn(async () => true),
   preferencesReady: true,
+  bootAppearanceReady: false,
   useAppearancePreferences: vi.fn(),
 }));
 
@@ -80,6 +81,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     mocks.useAppearancePreferences();
     return {
       isReady: mocks.preferencesReady,
+      isBootAppearanceReady: mocks.bootAppearanceReady,
       themeAppearance: "light" as const,
     };
   },
@@ -224,6 +226,7 @@ describe("SplashScreenCoordinator", () => {
     mocks.splashHide.mockClear();
     mocks.useAppearancePreferences.mockClear();
     mocks.preferencesReady = true;
+    mocks.bootAppearanceReady = false;
     resetLaunchSplashHomeRowsForTests();
   });
 
@@ -310,6 +313,64 @@ describe("SplashScreenCoordinator", () => {
       expect(mocks.useAppearancePreferences.mock.calls.length).toBe(renderCountAfterHide);
       expect(mocks.splashHide).toHaveBeenCalledTimes(1);
       expect(getLaunchSplashHomeRowsListenerCountForTests()).toBe(0);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      registry.dispose();
+    }
+  });
+
+  it("hides splash at 0ms using mirrored boot appearance without waiting for full Runtime.layer preferences", async () => {
+    mocks.preferencesReady = false;
+    mocks.bootAppearanceReady = true;
+    const registry = AtomRegistry.make();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <SplashScreenCoordinator />
+          </RegistryContext.Provider>,
+        );
+      });
+
+      expect(mocks.splashHide).toHaveBeenCalledTimes(1);
+      expect(getLaunchSplashHomeRowsListenerCountForTests()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      registry.dispose();
+    }
+  });
+
+  it("hides splash at the 80ms guard when neither full preferences nor boot mirror is ready yet", async () => {
+    mocks.preferencesReady = false;
+    mocks.bootAppearanceReady = false;
+    const registry = AtomRegistry.make();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <SplashScreenCoordinator />
+          </RegistryContext.Provider>,
+        );
+      });
+
+      expect(mocks.splashHide).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        vi.advanceTimersByTime(FRAME_ZERO_SPLASH_GUARD_MS);
+      });
+
+      expect(mocks.splashHide).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => root.unmount());
       container.remove();

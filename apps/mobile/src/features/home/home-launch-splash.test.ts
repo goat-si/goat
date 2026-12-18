@@ -47,9 +47,19 @@ describe("progressive Frame-0 launch splash (<100ms non-blocking boot)", () => {
       hides: true,
     },
     {
-      name: "waits for preferences even after the guard expires",
-      input: { ...launched, preferencesReady: false, waitEnded: true },
+      name: "waits briefly for appearance before the 80ms guard when neither full prefs nor boot mirror is ready",
+      input: { ...launched, preferencesReady: false, bootAppearanceReady: false, waitEnded: false },
       hides: false,
+    },
+    {
+      name: "hides immediately at Frame 0 when mirrored boot appearance is ready even while full Runtime.layer preferences are still loading",
+      input: { ...launched, preferencesReady: false, bootAppearanceReady: true, waitEnded: false },
+      hides: true,
+    },
+    {
+      name: "stops waiting for preferences at the 80ms guard so splash never blocks past FRAME_ZERO_SPLASH_GUARD_MS",
+      input: { ...launched, preferencesReady: false, bootAppearanceReady: false, waitEnded: true },
+      hides: true,
     },
   ])("the launch splash $name", ({ input, hides }) => {
     expect(splashCanHide(input)).toBe(hides);

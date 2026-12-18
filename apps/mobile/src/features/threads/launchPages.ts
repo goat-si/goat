@@ -1,0 +1,49 @@
+import { encodeRemoteMachineThreadId, type ProjectCardPager, type ProjectPageState } from "@goat2/client";
+import { ThreadId, type EnvironmentId } from "@goat2/contracts";
+
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { THREAD_LIST_V2_LAUNCH_PAGE } from "./threadListV2LaunchFold";
+
+export interface LaunchPageSource {
+  readonly id: EnvironmentId;
+  readonly pager: ProjectCardPager;
+  /** The launch pages of the pager (getLaunchSnapshot). */
+  readonly launches: readonly ProjectPageState[];
+}
+
+export interface LaunchPageTarget {
+  readonly pager: ProjectCardPager;
+  readonly threadId: string;
+  readonly nodeId: string | undefined;
+}
+
+/** The launch pages of every source, by launcher row key: the count the host holds back and where to read more. */
+export function launchPagesByRowKey(sources: readonly LaunchPageSource[]): {
+  readonly unsent: ReadonlyMap<string, number>;
+  readonly targets: ReadonlyMap<string, LaunchPageTarget>;
+} {
+  const unsent = new Map<string, number>();
+  const targets = new Map<string, LaunchPageTarget>();
+  for (const { id, pager, launches } of sources) {
+    for (const page of launches) {
+      const threadId = page.parentThreadId;
+      if (threadId === undefined || page.remaining <= 0) continue;
+      const rowKey = scopedThreadKey(id, ThreadId.make(page.nodeId ? encodeRemoteMachineThreadId(page.nodeId, threadId) : threadId));
+      unsent.set(rowKey, page.remaining);
+      targets.set(rowKey, { pager, threadId, nodeId: page.nodeId });
+    }
+  }
+  return { unsent, targets };
+}
+
+/** Transports whose launchers still hold back threads (on \`nodeId\` only, when the list shows one machine). Their title
+ * search goes unscoped: a held-back thread can sit in any project. */
+export function launchHeldSources(sources: readonly LaunchPageSource[], nodeId: string | null | undefined, oneMachine: boolean): ReadonlySet<EnvironmentId> {
+  return new Set(sources.flatMap(({ id, launches }) =>
+    launches.some((page) => page.remaining > 0 && (!oneMachine || page.nodeId === nodeId)) ? [id] : []));
+}
+
+/** Opening a group lists a page: read more from the host while fewer than a page are here. */
+export function opensWithLaunchRead(loaded: number | undefined): boolean {
+  return (loaded ?? 0) < THREAD_LIST_V2_LAUNCH_PAGE;
+}

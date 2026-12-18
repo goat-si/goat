@@ -535,7 +535,7 @@ async fn opted_out_preparation_case(remote: bool, key: &str) {
         a.scratch = None;
         a.cwd = Some(repo.to_string_lossy().into_owned());
         a.workspace_strategy = Some(goat2_contracts::WorkspaceStrategy::Worktree {
-            base_ref: serde_json::from_str("\"HEAD\"").unwrap(),
+            base_ref: Some(serde_json::from_str("\"HEAD\"").unwrap()),
             branch: None,
             start_from_origin: None,
             submodules: None,

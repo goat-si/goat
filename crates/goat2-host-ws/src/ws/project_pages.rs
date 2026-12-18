@@ -4,7 +4,8 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use goat2_contracts::{
-    ProjectCardPage, ProjectCardRequest, SettledOverride, ThreadCard, ThreadKind, ThreadStatus,
+    LAUNCH_PAGE_INITIAL, LAUNCH_PAGE_STEP, ProjectCardPage, ProjectCardRequest, SettledOverride,
+    ThreadCard, ThreadKind, ThreadStatus,
 };
 use std::{cmp::Reverse, sync::Mutex};
 
@@ -68,7 +69,7 @@ struct Anchor(Order, Option<String>, Option<String>, Key);
 
 impl Anchor {
     fn encode(&self) -> String {
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(self).expect("serializable project key"))
+        encode_cursor(self)
     }
 
     fn decode(
@@ -87,13 +88,20 @@ impl Anchor {
     }
 }
 
+/// An opaque page cursor: plain data (strings, integers, unit enums) that always serializes.
+fn encode_cursor(value: &impl serde::Serialize) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).expect("serializable page cursor"))
+}
+
 fn ordinary(card: &ThreadCard) -> bool {
-    card.project_id.is_some()
-        && card.kind == ThreadKind::User
+    card.project_id.is_some() && card.launched_by.is_none() && quiet(card)
+}
+
+fn quiet(card: &ThreadCard) -> bool {
+    card.kind == ThreadKind::User
         && card.bot_id.is_none()
         && card.bot_work_kind.is_none()
         && card.parent.is_none()
-        && card.launched_by.is_none()
         && card.side_chat_of.is_none()
         && card.forked_from.is_none()
         && card.children.total == 0
@@ -116,6 +124,66 @@ fn ordinary(card: &ThreadCard) -> bool {
             .active_background_processes
             .as_ref()
             .is_none_or(Vec::is_empty)
+}
+
+/// Threads that launch, parent, fork or own a side chat of another card in \`cards\`.
+fn family_ids<'a>(cards: &[&'a ThreadCard]) -> HashSet<&'a str> {
+    cards
+        .iter()
+        .flat_map(|c| {
+            [
+                c.launched_by.as_ref().map(|p| p.thread_id.as_str()),
+                c.parent.as_ref().map(|p| p.thread_id.as_str()),
+                c.forked_from.as_ref().map(|p| p.thread_id.as_str()),
+                c.side_chat_of.as_ref().map(ThreadId::as_str),
+            ]
+        })
+        .flatten()
+        .collect()
+}
+
+/// The launcher a quiet launched thread folds under on every client, when that launcher is in \`cards\` (the same
+/// machine) and not archived. Clients fold only a plain launch (not a delegated task, a subagent, a pinned or a manually
+/// organized thread) under a launcher of the same machine; anything else is a row of its own, which must never be
+/// hidden. Unread threads stay out too, so a group's unseen state is exact.
+fn folded_launcher<'a>(
+    card: &'a ThreadCard,
+    launchers: &HashMap<&str, &ThreadCard>,
+    family: &HashSet<&str>,
+) -> Option<&'a str> {
+    let launch = card.launched_by.as_ref()?;
+    (launch.kind == goat2_contracts::LaunchLineageKind::Launch
+        && launch.via != Some(goat2_contracts::LaunchLineageVia::DelegateTask)
+        && launch.environment_id.is_none()
+        && card.organized_parent_thread_id.is_none()
+        && !card.unread
+        && quiet(card)
+        && !family.contains(card.id.as_str())
+        && launchers
+            .get(launch.thread_id.as_str())
+            .is_some_and(|launcher| folds_under(card, launcher)))
+    .then(|| launch.thread_id.as_str())
+}
+
+/// Cards in \`cards\` that are not archived, by id: the launchers a launched thread can fold under.
+fn live_ids<'a>(cards: &[&'a ThreadCard]) -> HashMap<&'a str, &'a ThreadCard> {
+    cards
+        .iter()
+        .filter(|c| c.archived_at.is_none())
+        .map(|c| (c.id.as_str(), *c))
+        .collect()
+}
+
+/// Clients keep a finished thread you have not settled out of a settled launcher's group
+/// (packages/shared/src/threadLaunchState.ts staysFoldedUnderLauncher).
+fn folds_under(card: &ThreadCard, launcher: &ThreadCard) -> bool {
+    launcher.settled_override != Some(SettledOverride::Settled)
+        || card.settled_override == Some(SettledOverride::Settled)
+}
+
+/// A change to a launcher after which its hidden launched threads may no longer fold under its row: they are sent.
+pub(super) fn unfolds_launched(card: &ThreadCard) -> bool {
+    card.archived_at.is_some() || card.settled_override == Some(SettledOverride::Settled)
 }
 
 /// Preserve both sides of a family even when the parent's child counts are missing.
@@ -142,6 +210,7 @@ fn window(
     project_id: Option<String>,
     before: Option<&Key>,
     limit: usize,
+    parent: Option<String>,
 ) -> (Vec<Key>, ProjectCardPage) {
     let total_count = rows.len() as u32;
     if let Some(key) = before {
@@ -154,19 +223,24 @@ fn window(
     rows.truncate(limit);
     rows.sort_unstable();
     let before = (remaining > 0).then(|| {
-        Anchor(
-            order,
-            node_id.clone(),
-            project_id.clone(),
-            rows[limit - 1].clone(),
-        )
-        .encode()
+        if let Some(parent) = &parent {
+            encode_cursor(&("launch", order, &node_id, parent, &rows[limit - 1]))
+        } else {
+            Anchor(
+                order,
+                node_id.clone(),
+                project_id.clone(),
+                rows[limit - 1].clone(),
+            )
+            .encode()
+        }
     });
     (
         rows,
         ProjectCardPage {
             node_id,
             project_id,
+            parent_thread_id: parent,
             before,
             total_count,
             remaining,
@@ -174,13 +248,22 @@ fn window(
     )
 }
 
+/// What a paged answer leaves out: every hidden id, its pages, and the hidden launched threads by launcher.
+type Initial = (
+    HashSet<ThreadId>,
+    Vec<ProjectCardPage>,
+    HashMap<String, Vec<ThreadId>>,
+);
+
 fn initial(
     cards: &[&ThreadCard],
     order: Order,
     node: Option<&str>,
-) -> (HashSet<ThreadId>, Vec<ProjectCardPage>) {
+    launch_children: bool,
+) -> Initial {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut hidden = HashSet::new();
+    let mut launched: HashMap<String, Vec<ThreadId>> = HashMap::new();
     for card in roots(cards) {
         let Some(project) = &card.project_id else {
             continue;
@@ -197,6 +280,7 @@ fn initial(
             Some(project.to_string()),
             None,
             INITIAL,
+            None,
         );
         for (_, _, id) in shown {
             hidden.remove(&id);
@@ -205,7 +289,43 @@ fn initial(
             pages.push(page);
         }
     }
-    (hidden, pages)
+    if launch_children {
+        let family = family_ids(cards);
+        let launchers = live_ids(cards);
+        let mut groups: BTreeMap<&str, Vec<Key>> = BTreeMap::new();
+        for card in cards {
+            if let Some(parent) = folded_launcher(card, &launchers, &family) {
+                groups.entry(parent).or_default().push(order.key(card));
+                hidden.insert(card.id.clone());
+            }
+        }
+        for (parent, keys) in &groups {
+            let ids: Vec<ThreadId> = keys.iter().map(|(_, _, id)| id.clone()).collect();
+            launched.insert((*parent).to_owned(), ids);
+        }
+        for (parent, keys) in groups {
+            let (shown, page) = window(
+                keys,
+                order,
+                node.map(str::to_owned),
+                None,
+                None,
+                LAUNCH_PAGE_INITIAL,
+                Some(parent.to_owned()),
+            );
+            for (_, _, id) in shown {
+                hidden.remove(&id);
+            }
+            if page.remaining > 0 {
+                pages.push(page);
+            }
+        }
+    }
+    for ids in launched.values_mut() {
+        ids.retain(|id| hidden.contains(id));
+    }
+    launched.retain(|_, ids| !ids.is_empty());
+    (hidden, pages, launched)
 }
 
 fn ack(tx: &Tx, sub_id: &str, pages: Vec<ProjectCardPage>, node_id: Option<String>) {
@@ -222,7 +342,7 @@ fn ack(tx: &Tx, sub_id: &str, pages: Vec<ProjectCardPage>, node_id: Option<Strin
 /// Terminal reads on the same connection make previously hidden local rows live
 /// for same-sequence refreshes too. Each feed owns its own set, released on unsubscribe.
 #[derive(Clone, Default)]
-pub(super) struct Hidden(Arc<Mutex<Coverage>>);
+pub(super) struct Hidden(Arc<Mutex<Coverage>>, Arc<Mutex<HashMap<String, Hidden>>>);
 
 #[derive(Default)]
 struct Coverage {
@@ -230,6 +350,8 @@ struct Coverage {
     // The historical scanner may discover every old answer after boot.
     // Bound unread-only promotions too, without ever hiding a new live turn.
     unread: HashMap<String, usize>,
+    /// Hidden launched threads by launcher, released when the launcher stops holding them (unfolds_launched).
+    launched: HashMap<String, Vec<ThreadId>>,
 }
 
 impl Hidden {
@@ -243,12 +365,49 @@ impl Hidden {
         self.coverage().ids.remove(id);
     }
 
+    fn remote_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Hidden>> {
+        self.1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn remote_refresh(&self, node: &str, card: &ThreadCard) -> bool {
+        self.remote_map()
+            .get(node)
+            .is_none_or(|hidden| hidden.refresh(card))
+    }
+
+    /// The hidden launched threads of \`launcher\` leave the hidden set; the caller sends them.
+    pub(super) fn release(&self, launcher: &str) -> Vec<ThreadId> {
+        let mut coverage = self.coverage();
+        let Some(ids) = coverage.launched.remove(launcher) else {
+            return Vec::new();
+        };
+        ids.into_iter()
+            .filter(|id| coverage.ids.remove(id))
+            .collect()
+    }
+
+    pub(super) fn remote_release(&self, node: &str, launcher: &str) -> Vec<ThreadId> {
+        self.remote_map()
+            .get(node)
+            .map(|hidden| hidden.release(launcher))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn remote_reveal(&self, node: &str, id: &ThreadId) {
+        if let Some(hidden) = self.remote_map().get(node) {
+            hidden.reveal(id);
+        }
+    }
+
     pub(super) fn refresh(&self, card: &ThreadCard) -> bool {
         let mut coverage = self.coverage();
         if !coverage.ids.contains(&card.id) {
             return true;
         }
-        if ordinary(card) {
+        // Any change to a hidden launched thread goes out: its row may now sort above the launch cursor.
+        if card.launched_by.is_none() && ordinary(card) {
             let Some(project) = card.project_id.as_ref().filter(|_| card.unread) else {
                 return false;
             };
@@ -265,15 +424,17 @@ impl Hidden {
 
 pub(super) struct ProjectFeed {
     order: Order,
+    launch_children: bool,
     pub(super) hidden: Hidden,
     pending: Option<Vec<ProjectCardPage>>,
     scoped: BTreeMap<String, Vec<ProjectCardPage>>,
 }
 
 impl ProjectFeed {
-    pub(super) fn new(sort: Option<&str>) -> Result<Self, &'static str> {
+    pub(super) fn new(sort: Option<&str>, launch_children: bool) -> Result<Self, &'static str> {
         Ok(Self {
             order: Order::parse(sort)?,
+            launch_children,
             hidden: Hidden::default(),
             pending: None,
             scoped: BTreeMap::new(),
@@ -281,10 +442,16 @@ impl ProjectFeed {
     }
 
     pub(super) fn local(&mut self, cards: &mut Vec<ThreadCard>) {
-        let (hidden, pages) = initial(&cards.iter().collect::<Vec<_>>(), self.order, None);
+        let (hidden, pages, launched) = initial(
+            &cards.iter().collect::<Vec<_>>(),
+            self.order,
+            None,
+            self.launch_children,
+        );
         cards.retain(|card| !hidden.contains(&card.id));
         let mut coverage = Coverage {
             ids: hidden,
+            launched,
             ..Coverage::default()
         };
         for card in cards.iter().filter(|c| c.unread && ordinary(c)) {
@@ -299,11 +466,22 @@ impl ProjectFeed {
 
     pub(super) fn forget(&mut self, node: &str) {
         self.scoped.remove(node);
+        self.hidden.remote_map().remove(node);
     }
 
     pub(super) fn remote(&mut self, node: &str, changes: &mut Vec<CardChange>) {
         let cards: Vec<_> = changes.iter().filter_map(changed).collect();
-        let (hidden, pages) = initial(&cards, self.order, Some(node));
+        let (hidden, pages, launched) =
+            initial(&cards, self.order, Some(node), self.launch_children);
+        if self.launch_children {
+            let remote = Hidden::default();
+            {
+                let mut coverage = remote.coverage();
+                coverage.ids = launched.values().flatten().cloned().collect();
+                coverage.launched = launched;
+            }
+            self.hidden.remote_map().insert(node.to_owned(), remote);
+        }
         changes.retain(|change| changed(change).is_none_or(|c| !hidden.contains(&c.id)));
         self.scoped.insert(node.to_owned(), pages);
     }
@@ -338,9 +516,9 @@ pub(super) fn terminal(
     subs: &HashMap<String, Sub>,
 ) -> Result<(), &'static str> {
     let (node, search) = match &request {
-        ProjectCardRequest::Lookup { node_id, .. } | ProjectCardRequest::Next { node_id, .. } => {
-            (node_id.as_deref(), false)
-        }
+        ProjectCardRequest::Lookup { node_id, .. }
+        | ProjectCardRequest::Next { node_id, .. }
+        | ProjectCardRequest::Children { node_id, .. } => (node_id.as_deref(), false),
         ProjectCardRequest::Search { .. } => (None, true),
         ProjectCardRequest::Initial { .. } => return Err("expected terminal project request"),
     };
@@ -405,7 +583,7 @@ pub(super) fn terminal(
                 .filter(|c| c.project_id.as_ref().map(|id| id.as_str()) == project_id.as_deref())
                 .map(|card| order.key(card))
                 .collect();
-            let (shown, page) = window(keys, order, node_id, project_id, key.as_ref(), STEP);
+            let (shown, page) = window(keys, order, node_id, project_id, key.as_ref(), STEP, None);
             pages.push(page);
             let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
             cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
@@ -459,18 +637,61 @@ pub(super) fn terminal(
                     .map_err(|_| "invalid title anchor")?;
                 pages.push(ProjectCardPage {
                     project_id: None,
+                    parent_thread_id: None,
                     node_id: None,
                     before: Some(URL_SAFE_NO_PAD.encode(raw)),
                     remaining: (cards.len() - STEP) as u32,
                     total_count,
                 });
             }
+            cards.truncate(STEP);
+        }
+        ProjectCardRequest::Children {
+            parent_thread_id,
+            node_id,
+            before,
+        } => {
+            let invalid = "invalid launch cursor";
+            let (order, key) = if let Some(token) = before {
+                let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid)?;
+                let (kind, order, node, parent, key): (String, Order, Option<String>, String, Key) =
+                    serde_json::from_slice(&raw).map_err(|_| invalid)?;
+                if kind != "launch" || node != node_id || parent != parent_thread_id {
+                    return Err(invalid);
+                }
+                (order, Some(key))
+            } else {
+                (Order::Updated, None)
+            };
+            let family = family_ids(&cards);
+            let launchers = live_ids(&cards);
+            let keys = cards
+                .iter()
+                .filter(|c| {
+                    folded_launcher(c, &launchers, &family) == Some(parent_thread_id.as_str())
+                })
+                .map(|c| order.key(c))
+                .collect();
+            let (shown, page) = window(
+                keys,
+                order,
+                node_id,
+                None,
+                key.as_ref(),
+                LAUNCH_PAGE_STEP,
+                Some(parent_thread_id),
+            );
+            pages.push(page);
+            let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
+            cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
         }
         ProjectCardRequest::Initial { .. } => unreachable!(),
     }
-    for card in cards.into_iter().take(STEP) {
-        if card.machine.is_none() {
-            for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
+    for card in cards.into_iter().take(LAUNCH_PAGE_STEP) {
+        for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
+            if let Some(machine) = &card.machine {
+                hidden.remote_reveal(&machine.node_id, &card.id);
+            } else {
                 hidden.reveal(&card.id);
             }
         }

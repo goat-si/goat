@@ -107,7 +107,7 @@ describe("idle memory reclaim window wiring", () => {
     assert.equal(reclaim.reclaimerFor(contents), null);
   });
 
-  it("arms on hide, probes the renderer's top frame and collects garbage through the page's own debugger", async () => {
+  it("arms on hide, probes the renderer's top frame, collects garbage and purges memory through the page's own debugger", async () => {
     const { clock, probes, lines, reclaim } = setup();
     const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
     reclaim.attach(win as never);
@@ -119,7 +119,7 @@ describe("idle memory reclaim window wiring", () => {
     reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
     await clock.settle();
     await clock.settle();
-    assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "detach"]);
+    assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"]);
     assert.deepEqual(probes.map((p) => p.op), ["sample", "sample"]);
     reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[1]?.id, ...lightSample });
     await clock.settle();
@@ -139,7 +139,40 @@ describe("idle memory reclaim window wiring", () => {
     await clock.advance(20_000);
     reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
     await clock.settle();
-    assert.deepEqual(debuggerCalls, ["HeapProfiler.collectGarbage"]);
+    assert.deepEqual(debuggerCalls, ["HeapProfiler.collectGarbage", "Memory.purgeMemory"]);
+  });
+
+  it("still succeeds when Memory.purgeMemory is unavailable and runs both commands on critical pressure", async () => {
+    const { clock, probes, lines, reclaim } = setup();
+    const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
+    const dbg = contents.debugger as { sendCommand: (method: string) => Promise<unknown> };
+    const baseSend = dbg.sendCommand;
+    let failPurge = true;
+    dbg.sendCommand = async (method: string) => {
+      debuggerCalls.push(method);
+      if (method === "Memory.purgeMemory" && failPurge) throw new Error("unsupported");
+      return {};
+    };
+    void baseSend;
+    reclaim.attach(win as never);
+    win.emit("hide");
+    await clock.advance(30_000);
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
+    await clock.settle();
+    await clock.settle();
+    assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"]);
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[1]?.id, ...lightSample });
+    await clock.settle();
+    await clock.settle();
+    assert.doesNotMatch(lines.join("\n"), /without GC/u);
+
+    failPurge = false;
+    debuggerCalls.length = 0;
+    const pressure = reclaim.reclaimOnMemoryPressure("critical");
+    await clock.settle();
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes.at(-1)?.id, ...lightSample });
+    assert.equal(await pressure, 1);
+    assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"]);
   });
 
   it("takes renderer signals and samples only from the trusted top frame of that window", async () => {

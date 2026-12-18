@@ -1,0 +1,488 @@
+package si.goat.mobile.core
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Deterministic, purely in-memory [GoatCoreClient] strictly for automated tests and explicit
+ * user-initiated Preview/Demo sessions.
+ *
+ * Default application launch remains [UnboundGoatCoreClient] until `M3-INT` links live UniFFI.
+ */
+class PreviewGoatCoreClient(
+    override val penChannel: PenChannel = PenChannel.RELEASE,
+) : GoatCoreClient {
+
+    private val sequence = AtomicInteger(100)
+    private var loadedExtraPage = false
+
+    private val _preferences = MutableStateFlow(AppPreferences())
+    override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
+
+    private val _pairingState = MutableStateFlow<PairingState>(
+        PairingState.Paired(
+            environmentName = "Mac Studio (Office)",
+            routeKind = ConnectionRouteKind.DIRECT_LAN,
+        ),
+    )
+    override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
+
+    private val _workspace = MutableStateFlow(buildInitialWorkspace())
+    override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
+
+    private val threadStore = PreviewThreadStore(
+        sequence = sequence,
+        activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
+        isOfflineProvider = { _workspace.value.isOffline },
+        isConnectedProvider = { _workspace.value.connectionState is CoreConnectionState.Connected },
+        findThreadSummary = { id -> _workspace.value.threads.find { it.id == id } },
+        markThreadStoppedInWorkspace = { threadId ->
+            _workspace.update { ws ->
+                ws.copy(
+                    threads = ws.threads.map {
+                        if (it.id == threadId) it.copy(isRunning = false) else it
+                    },
+                )
+            }
+        },
+    )
+
+    private val hostStore = PreviewHostStore(
+        penChannel = penChannel,
+        sequence = sequence,
+        workspace = _workspace,
+        pairingState = _pairingState,
+        onOfflineChanged = { offline -> threadStore.setOfflineFlag(offline) },
+    )
+
+    override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
+        threadStore.observeThread(threadId)
+
+    override fun observeStreamingDelta(threadId: String): StateFlow<String> =
+        threadStore.observeStreamingDelta(threadId)
+
+    fun emitStreamingDelta(threadId: String, delta: String) =
+        threadStore.emitStreamingDelta(threadId, delta)
+
+    fun setOfflineMode(offline: Boolean) = hostStore.setOfflineMode(offline)
+
+    fun simulateConnectionState(state: CoreConnectionState) = hostStore.simulateConnectionState(state)
+
+    override suspend fun refreshWorkspace(): CoreActionResult =
+        if (_workspace.value.isOffline) {
+            CoreActionResult.Unavailable("Offline: showing cached workspace snapshot.")
+        } else {
+            CoreActionResult.Accepted
+        }
+
+    override suspend fun submitPairingLink(rawLink: String): CoreActionResult =
+        hostStore.submitPairingLink(rawLink)
+
+    override suspend fun switchActiveHost(hostId: String): CoreActionResult =
+        hostStore.switchActiveHost(hostId)
+
+    override suspend fun reconnectActiveHost(): CoreActionResult =
+        hostStore.reconnectActiveHost()
+
+    override suspend fun disconnectHost(hostId: String): CoreActionResult =
+        hostStore.disconnectHost(hostId)
+
+    override suspend fun removeHost(hostId: String): CoreActionResult =
+        hostStore.removeHost(hostId)
+
+    override suspend fun launchBotQuickPrompt(
+        botId: String,
+        prompt: String,
+    ): Pair<CoreActionResult, String?> {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) {
+            return CoreActionResult.Rejected("Enter a prompt to launch this bot.") to null
+        }
+        val bot = _workspace.value.bots.find { it.id == botId }
+            ?: return CoreActionResult.Rejected("Bot not found.") to null
+
+        val threadId = "thread-bot-${sequence.incrementAndGet()}"
+        val summary = ThreadSummary(
+            id = threadId,
+            title = trimmed.take(48),
+            projectName = "goat",
+            environmentName = bot.environmentName,
+            updatedRelativeLabel = "now",
+            isRunning = true,
+            isOwnedByMe = true,
+            botId = bot.id,
+            lastMessagePreview = trimmed,
+            updatedEpochMs = 1_700_001_000_000L + sequence.get(),
+        )
+        _workspace.update { current ->
+            current.copy(
+                threads = listOf(summary) + current.threads,
+                bots = current.bots.map {
+                    if (it.id == botId) {
+                        it.copy(
+                            status = BotRunStatus.RUNNING,
+                            statusDetail = "Running quick prompt",
+                            activeThreadCount = it.activeThreadCount + 1,
+                        )
+                    } else {
+                        it
+                    }
+                },
+            )
+        }
+        threadStore.putThread(
+            threadId = threadId,
+            snapshot = ThreadDetailSnapshot(
+                threadId = threadId,
+                title = summary.title,
+                environmentName = bot.environmentName,
+                modelLabel = bot.defaultModelLabel,
+                isStreaming = true,
+                availableModels = PreviewFixtures.defaultModels,
+                suggestions = PreviewFixtures.defaultSuggestions,
+                items = listOf(
+                    ThreadFeedItem(
+                        id = "reply-${sequence.incrementAndGet()}",
+                        kind = ThreadMessageKind.ASSISTANT,
+                        authorLabel = bot.name,
+                        body = "Started run for: $trimmed",
+                        timestampLabel = "now",
+                        isStreaming = true,
+                    ),
+                    ThreadFeedItem(
+                        id = "prompt-${sequence.incrementAndGet()}",
+                        kind = ThreadMessageKind.USER,
+                        authorLabel = "You",
+                        body = trimmed,
+                        timestampLabel = "now",
+                    ),
+                ),
+            ),
+        )
+        return CoreActionResult.Accepted to threadId
+    }
+
+    override suspend fun createThread(
+        title: String?,
+        botId: String?,
+    ): Pair<CoreActionResult, String?> {
+        val threadId = "thread-new-${sequence.incrementAndGet()}"
+        val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: "New thread"
+        val envName = _workspace.value.activeEnvironmentName ?: "Mac Studio (Office)"
+        val summary = ThreadSummary(
+            id = threadId,
+            title = resolvedTitle,
+            projectName = "goat",
+            environmentName = envName,
+            updatedRelativeLabel = "now",
+            isOwnedByMe = true,
+            botId = botId,
+            updatedEpochMs = 1_700_001_000_000L + sequence.get(),
+        )
+        _workspace.update { current -> current.copy(threads = listOf(summary) + current.threads) }
+        threadStore.observeThread(threadId)
+        return CoreActionResult.Accepted to threadId
+    }
+
+    override suspend fun toggleThreadPin(threadId: String): CoreActionResult {
+        if (_workspace.value.threads.none { it.id == threadId }) {
+            return CoreActionResult.Rejected("Thread not found.")
+        }
+        _workspace.update { current ->
+            current.copy(
+                threads = current.threads.map {
+                    if (it.id == threadId) it.copy(isPinned = !it.isPinned) else it
+                },
+            )
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setThreadArchived(threadId: String, archived: Boolean): CoreActionResult {
+        if (_workspace.value.threads.none { it.id == threadId }) {
+            return CoreActionResult.Rejected("Thread not found.")
+        }
+        _workspace.update { current ->
+            val updated = current.threads.map {
+                if (it.id == threadId) {
+                    it.copy(isArchived = archived, isPinned = if (archived) false else it.isPinned)
+                } else {
+                    it
+                }
+            }
+            val archivedCount = updated.count { it.isArchived }
+            current.copy(
+                threads = updated,
+                librarySections = current.librarySections.map { sec ->
+                    if (sec.id == LibrarySectionId.ARCHIVE) sec.copy(itemCount = archivedCount) else sec
+                },
+            )
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun loadMoreThreads(): CoreActionResult {
+        if (loadedExtraPage) return CoreActionResult.Accepted
+        loadedExtraPage = true
+        _workspace.update { current ->
+            val existingIds = current.threads.mapTo(HashSet()) { it.id }
+            val additions = PreviewFixtures.extraThreadsPageTwo.filterNot { it.id in existingIds }
+            current.copy(
+                threads = current.threads + additions,
+                threadPagination = ThreadPageCursor(nextCursor = null, hasMore = false),
+            )
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
+        val target = _workspace.value.inboxItems.find { it.id == itemId }
+            ?: return CoreActionResult.Rejected("Inbox item not found.")
+        if (!target.requiresAction) {
+            return CoreActionResult.Rejected("Inbox item already resolved.")
+        }
+        if (target.kind == InboxItemKind.APPROVAL) {
+            threadStore.respondToInlineApproval(target.threadId, itemId, approve)
+        }
+        resolveInboxDecision(itemId, target.threadId, if (approve) "Approved" else "Denied")
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult {
+        val trimmed = answer.trim()
+        if (trimmed.isEmpty()) return CoreActionResult.Rejected("Enter an answer before submitting.")
+        val target = _workspace.value.inboxItems.find { it.id == itemId }
+            ?: return CoreActionResult.Rejected("Inbox item not found.")
+        if (!target.requiresAction) {
+            return CoreActionResult.Rejected("Question already answered.")
+        }
+        if (target.kind == InboxItemKind.QUESTION) {
+            threadStore.answerInlineAsk(target.threadId, itemId, trimmed)
+        }
+        resolveInboxDecision(itemId, target.threadId, "Answered: $trimmed")
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun snoozeInboxItem(itemId: String, durationLabel: String): CoreActionResult {
+        if (_workspace.value.inboxItems.none { it.id == itemId }) {
+            return CoreActionResult.Rejected("Inbox item not found.")
+        }
+        updateInbox { items ->
+            items.map { item ->
+                if (item.id == itemId) {
+                    item.copy(bucket = InboxBucket.SNOOZED, snoozedUntilLabel = durationLabel)
+                } else {
+                    item
+                }
+            }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun unsnoozeInboxItem(itemId: String): CoreActionResult {
+        if (_workspace.value.inboxItems.none { it.id == itemId }) {
+            return CoreActionResult.Rejected("Inbox item not found.")
+        }
+        updateInbox { items ->
+            items.map { item ->
+                if (item.id == itemId) {
+                    val target = when {
+                        item.requiresAction -> InboxBucket.NEEDS_YOU
+                        item.kind == InboxItemKind.RUN_ACTIVE -> InboxBucket.RUNNING
+                        else -> InboxBucket.UNREAD_DONE
+                    }
+                    item.copy(bucket = target, snoozedUntilLabel = null)
+                } else {
+                    item
+                }
+            }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun markInboxItemRead(itemId: String): CoreActionResult {
+        if (_workspace.value.inboxItems.none { it.id == itemId }) {
+            return CoreActionResult.Rejected("Inbox item not found.")
+        }
+        updateInbox { items ->
+            items.map { item -> if (item.id == itemId) item.copy(isRead = true) else item }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun markAllInboxRead(): CoreActionResult {
+        updateInbox { items ->
+            items.map { item ->
+                if (item.bucket == InboxBucket.UNREAD_DONE) item.copy(isRead = true) else item
+            }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun sendMessage(threadId: String, text: String): CoreActionResult {
+        val currentSelection = observeThread(threadId).value?.composerSelection ?: ComposerSelection()
+        return threadStore.sendMessageWithOptions(threadId, text, currentSelection, emptyList())
+    }
+
+    override suspend fun sendMessageWithOptions(
+        threadId: String,
+        text: String,
+        selection: ComposerSelection,
+        attachments: List<ComposerAttachment>,
+    ): CoreActionResult = threadStore.sendMessageWithOptions(threadId, text, selection, attachments)
+
+    override suspend fun stopThreadRun(threadId: String): CoreActionResult =
+        threadStore.stopThreadRun(threadId)
+
+    override suspend fun updateComposerSelection(
+        threadId: String,
+        selection: ComposerSelection,
+    ): CoreActionResult = threadStore.updateComposerSelection(threadId, selection)
+
+    override suspend fun respondToInlineApproval(
+        threadId: String,
+        approvalId: String,
+        approve: Boolean,
+    ): CoreActionResult {
+        val result = threadStore.respondToInlineApproval(threadId, approvalId, approve)
+        if (result is CoreActionResult.Accepted) {
+            resolveInboxDecision(approvalId, threadId, if (approve) "Approved" else "Denied")
+        }
+        return result
+    }
+
+    override suspend fun answerInlineAsk(
+        threadId: String,
+        askId: String,
+        answer: String,
+    ): CoreActionResult {
+        val result = threadStore.answerInlineAsk(threadId, askId, answer)
+        if (result is CoreActionResult.Accepted) {
+            resolveInboxDecision(askId, threadId, "Answered: ${answer.trim()}")
+        }
+        return result
+    }
+
+    override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
+        threadStore.retryOutboxItem(threadId, outboxId)
+
+    override suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult =
+        threadStore.cancelOutboxItem(threadId, outboxId)
+
+    override suspend fun clearThreadUnreadBelow(threadId: String): CoreActionResult =
+        threadStore.clearThreadUnreadBelow(threadId)
+
+    override suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult {
+        _preferences.update { it.copy(themeMode = mode) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
+        _preferences.update { it.copy(dynamicColorEnabled = enabled) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult {
+        _preferences.update { it.copy(notificationPrivacy = mode) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun clearVolatileCache(): CoreActionResult {
+        threadStore.clearVolatileMessageCaches()
+        _workspace.update { current ->
+            current.copy(
+                cacheSummary = ClientCacheSummary(
+                    volatileBytes = 0L,
+                    cachedThreadsCount = 0,
+                    cachedMessagesCount = 0,
+                    durableMetadataPreserved = true,
+                    lastClearedLabel = "Just now",
+                ),
+            )
+        }
+        return CoreActionResult.Accepted
+    }
+
+    private fun resolveInboxDecision(itemId: String, threadId: String, resolvedLabel: String) {
+        _workspace.update { current ->
+            val updatedInbox = current.inboxItems.map { item ->
+                if (item.id == itemId) {
+                    item.copy(
+                        requiresAction = false,
+                        bucket = InboxBucket.UNREAD_DONE,
+                        isRead = true,
+                        resolvedLabel = resolvedLabel,
+                    )
+                } else {
+                    item
+                }
+            }
+            val stillNeedsAttention = updatedInbox.any {
+                it.threadId == threadId && it.bucket == InboxBucket.NEEDS_YOU
+            } || threadStore.hasPendingDecisions(threadId)
+            current.copy(
+                inboxItems = updatedInbox,
+                needsYouCount = updatedInbox.count { it.bucket == InboxBucket.NEEDS_YOU },
+                threads = current.threads.map { thread ->
+                    if (thread.id == threadId) thread.copy(needsAttention = stillNeedsAttention) else thread
+                },
+            )
+        }
+    }
+
+    private fun updateInbox(transform: (List<InboxItem>) -> List<InboxItem>) {
+        _workspace.update { current ->
+            val updated = transform(current.inboxItems)
+            current.copy(
+                inboxItems = updated,
+                needsYouCount = updated.count { it.bucket == InboxBucket.NEEDS_YOU },
+            )
+        }
+    }
+
+    private fun buildInitialWorkspace(): WorkspaceSnapshot {
+        val inbox = PreviewFixtures.initialInboxItems
+        val threads = PreviewFixtures.initialThreadsPageOne
+        val activeHost = PreviewFixtures.initialHosts.first()
+        return WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Connected(
+                environmentId = activeHost.id,
+                environmentName = activeHost.name,
+                transportLabel = activeHost.endpointSummary,
+                routeKind = activeHost.routeKind,
+                latencyMs = activeHost.latencyMs,
+            ),
+            activeEnvironmentName = activeHost.name,
+            accountInitial = "G",
+            needsYouCount = inbox.count { it.bucket == InboxBucket.NEEDS_YOU },
+            bots = PreviewFixtures.initialBots,
+            threads = threads,
+            inboxItems = inbox,
+            librarySections = listOf(
+                LibrarySectionSummary(LibrarySectionId.NOTES, "Notes", "Shared project notes and drafts", 4),
+                LibrarySectionSummary(LibrarySectionId.ARTIFACTS, "Artifacts", "Saved reports, diagrams, and previews", 7),
+                LibrarySectionSummary(LibrarySectionId.PULL_REQUESTS, "Pull Requests", "Open reviews and merge checks", 2),
+                LibrarySectionSummary(LibrarySectionId.MEDIA_STUDIO, "Media Studio", "Generated images and captures", 3),
+                LibrarySectionSummary(LibrarySectionId.USAGE, "Usage", "Provider quotas and token ledger", null),
+                LibrarySectionSummary(
+                    LibrarySectionId.ARCHIVE,
+                    "Archive",
+                    "Archived threads across environments",
+                    threads.count { it.isArchived },
+                ),
+            ),
+            hosts = PreviewFixtures.initialHosts,
+            threadPagination = ThreadPageCursor(nextCursor = "page-2", hasMore = true),
+            cacheSummary = ClientCacheSummary(
+                volatileBytes = 14_680_064L,
+                cachedThreadsCount = threads.size,
+                cachedMessagesCount = 86,
+                durableMetadataPreserved = true,
+            ),
+            isOffline = false,
+        )
+    }
+}

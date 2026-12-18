@@ -53,6 +53,7 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "hard_denied_app" => "hard_denied_app",
         "blocked_bundle" => "blocked_bundle",
         "foreground_app_unknown" => "foreground_app_unknown",
+        "app_unresponsive" => "app_unresponsive",
         "foreground_changed" => "foreground_changed",
         "secure_screen_detected" => "secure_screen_detected",
         "secure_element_blocked" => "secure_element_blocked",
@@ -120,6 +121,9 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "window_not_ready" | "foreground_app_unknown" | "foreground_changed" => {
             Some("Wait for the intended app window to become active, then retry phone.observe().")
         }
+        "app_unresponsive" => Some(
+            "The foreground app did not answer accessibility queries in time and may be hung; nothing was sent. Report an app hang, or call phone.press('home') to leave it, then phone.observe().",
+        ),
         "secure_screen_detected" | "secure_element_blocked" => Some(
             "Ask the person to finish the secure step on the device before calling phone.observe().",
         ),

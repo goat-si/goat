@@ -21217,7 +21217,7 @@
     },
     "ProjectCardPage": {
       "additionalProperties": false,
-      "description": "Coverage for ordinary project roots on one machine. A null cursor marks the end.",
+      "description": "Coverage for ordinary project roots on one machine, or for the quiet threads one thread\nlaunched (`parentThreadId`). A null cursor marks the end.",
       "properties": {
         "before": {
           "type": [
@@ -21229,6 +21229,12 @@
           "maxLength": 256,
           "minLength": 1,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "parentThreadId": {
+          "description": "The launcher whose quiet launched threads this page counts ([LAUNCH_PAGES_CAPABILITY]).\nOmitted on project and search pages.",
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "projectId": {
@@ -39376,6 +39382,10 @@
             }
           ],
           "description": "Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's\nswitch, as a host before this field sends; the UI shows the switch only when present."
+        },
+        "launchPages": {
+          "description": "This host pages quiet launched threads per launcher (capability\n[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
+          "type": "boolean"
         },
         "machineIdentity": {
           "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",

@@ -748,6 +748,14 @@ impl WsHost for Host {
         Host::live_heads_digest(self)
     }
 
+    fn live_heads_deltas_since(
+        &self,
+        store_epoch: u64,
+        digest_seq: u64,
+    ) -> Option<Vec<goat2_mesh::live_heads::LiveHeadDelta>> {
+        Host::live_heads_deltas_since(self, store_epoch, digest_seq)
+    }
+
     async fn handle_peer_rpc(
         &self,
         peer: &crate::ws::peer::Peer,

@@ -9,6 +9,17 @@
 //! Owner: lane P3-C (with `policy/`).
 //! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
 
+pub mod meter;
+pub mod meterstate;
+pub mod observe;
+pub mod quota;
+pub mod traffic;
+
+pub use meter::{Account, Forward, MeterBook, RoomBilling, RoomId, Usage};
+pub use observe::{EntitlementCounters, ObserveSnapshot};
+pub use quota::{QuotaAccount, QuotaBook, QuotaStats};
+pub use traffic::{LiveBytes, SessionEnd, SessionTally, Traffic};
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 

@@ -6,7 +6,11 @@ import type { WorktreeSubmodulesKnown } from "./WorktreeSubmodulesKnown.ts";
  * Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is
  * worktreePath ?? root. Omitted worktree defaults are selected by the host.
  */
-export type WorkspaceStrategy = { "type": "root", branch?: GitRefName, } | { "type": "worktree", baseRef: GitRefName, branch?: GitRefName,
+export type WorkspaceStrategy = { "type": "root", branch?: GitRefName, } | { "type": "worktree",
+/**
+ * Absent: start from the repository's current `HEAD`.
+ */
+baseRef?: GitRefName, branch?: GitRefName,
 /**
  * Absent: use newWorktreesStartFromOrigin.
  */

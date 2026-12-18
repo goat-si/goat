@@ -52,6 +52,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_secret_answers: false,
         decision_free_text: false,
         push: false,
+        launch_pages: false,
         remote_assets: false,
         remote_artifacts: false,
         thread_groups: false,

@@ -453,14 +453,43 @@ export function createEnvironmentThreadShellAtoms(input: {
   }).pipe(Atom.withLabel("environment-thread-environment-ids"));
 
   let previousThreadShells: ReadonlyArray<EnvironmentThreadShell> = [];
+  const liveSlices = new Map<EnvironmentId, {
+    listed: ReadonlyArray<OrchestrationV2ThreadShell>;
+    requests: ReadonlyMap<ThreadId, PendingSubagentRequest>;
+    shells: ReadonlyArray<EnvironmentThreadShell>;
+  }>();
   const threadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];
+    const active = new Set<EnvironmentId>();
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      active.add(environmentId);
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
-      for (const thread of get(environmentThreadsAtom(environmentId))) {
-        next.push(scopedThread(environmentId, thread, subagentRequests));
+      const listed = get(environmentThreadsAtom(environmentId));
+      let slice = liveSlices.get(environmentId);
+      if (slice?.listed !== listed || slice.requests !== subagentRequests) {
+        const prior = slice;
+        let moved: Map<ThreadId, number> | undefined;
+        slice = {
+          listed,
+          requests: subagentRequests,
+          shells: listed.map((thread, position) => {
+            let oldPosition = position;
+            if (prior && prior.listed[position]?.id !== thread.id) {
+              moved ??= new Map(prior.listed.map((row, i) => [row.id, i]));
+              oldPosition = moved.get(thread.id) ?? -1;
+            }
+            const previousShell = prior?.shells[oldPosition];
+            return prior && previousShell !== undefined && prior.listed[oldPosition] === thread &&
+              prior.requests.get(thread.id) === subagentRequests.get(thread.id)
+              ? previousShell
+              : scopedThread(environmentId, thread, subagentRequests);
+          }),
+        };
+        liveSlices.set(environmentId, slice);
       }
+      for (const shell of slice.shells) next.push(shell);
     }
+    for (const id of liveSlices.keys()) if (!active.has(id)) liveSlices.delete(id);
     if (arrayElementsEqual(previousThreadShells, next)) {
       return previousThreadShells;
     }
@@ -482,19 +511,40 @@ export function createEnvironmentThreadShellAtoms(input: {
     readonly shell: EnvironmentThreadShell;
   }
   let previousQuietThreadShells: ReadonlyArray<EnvironmentThreadShell> = [];
-  let previousQuietRows = new Map<string, QuietRow>();
+  const quietSlices = new Map<EnvironmentId, {
+    listed: ReadonlyArray<OrchestrationV2ThreadShell>;
+    unique: boolean;
+    requests: ReadonlyMap<ThreadId, PendingSubagentRequest>;
+    rows: ReadonlyArray<QuietRow>;
+    shells: ReadonlyArray<EnvironmentThreadShell>;
+  }>();
   const quietThreadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];
-    const rows = new Map<string, QuietRow>();
+    const active = new Set<EnvironmentId>();
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      active.add(environmentId);
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
-      // Rows resolve through the index, as the per-thread atoms did: a repeated id shows its last row each time.
-      const index = get(environmentThreadIndexAtom(environmentId));
-      for (const listed of get(environmentThreadsAtom(environmentId))) {
-        const thread = index.get(listed.id) ?? listed;
-        const key = threadKey({ environmentId, threadId: thread.id });
+      const listedThreads = get(environmentThreadsAtom(environmentId));
+      const slice = quietSlices.get(environmentId);
+      if (slice?.listed === listedThreads && slice.requests === subagentRequests) {
+        for (const shell of slice.shells) next.push(shell);
+        continue;
+      }
+      const samePositions = slice?.unique === true && slice.listed.length === listedThreads.length &&
+        listedThreads.every((thread, position) => thread.id === slice.listed[position]?.id);
+      // A repeated id resolves to its last row, just as it does in the index.
+      const index = samePositions ? null : get(environmentThreadIndexAtom(environmentId));
+      const rows: QuietRow[] = [];
+      const shells: EnvironmentThreadShell[] = [];
+      let moved: Map<ThreadId, QuietRow> | undefined;
+      for (const [position, listed] of listedThreads.entries()) {
+        const thread = index?.get(listed.id) ?? listed;
         const request = subagentRequests.get(thread.id);
-        const previous = previousQuietRows.get(key);
+        let previous = slice?.listed[position]?.id === listed.id ? slice.rows[position] : undefined;
+        if (slice && slice.listed[position]?.id !== listed.id) {
+          moved ??= new Map(slice.rows.map((row) => [row.source.id, row]));
+          previous = moved.get(thread.id);
+        }
         let shell: EnvironmentThreadShell;
         if (previous !== undefined && previous.source === thread && previous.request === request) {
           shell = previous.shell;
@@ -503,11 +553,13 @@ export function createEnvironmentThreadShellAtoms(input: {
           shell =
             previous !== undefined && sameApartFromStreaming(previous.shell, live) ? previous.shell : live;
         }
-        rows.set(key, { source: thread, request, shell });
+        rows.push({ source: thread, request, shell });
+        shells.push(shell);
         next.push(shell);
       }
+      quietSlices.set(environmentId, { listed: listedThreads, unique: index === null || index.size === listedThreads.length, requests: subagentRequests, rows, shells });
     }
-    previousQuietRows = rows;
+    for (const id of quietSlices.keys()) if (!active.has(id)) quietSlices.delete(id);
     if (arrayElementsEqual(previousQuietThreadShells, next)) return previousQuietThreadShells;
     previousQuietThreadShells = next;
     return next;

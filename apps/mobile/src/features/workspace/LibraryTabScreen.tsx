@@ -41,6 +41,7 @@ import type { MobileNoteWording, MobileNoteWordings } from "../goat-bot/mobileNo
 import { HostMemoryBrowser } from "../library/HostMemoryBrowser";
 import { ArtifactsBrowser } from "../artifacts/ArtifactsBrowser";
 import { submittedThreadParams } from "../threads/thread-route-state";
+import { libraryThreadTallies } from "./libraryThreadTallies";
 import { openSettings } from "../settings/settings-navigation";
 import {
   isMobilePreviewDemoAllowed,
@@ -122,7 +123,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const fleetUi = useFleetUiState();
   const { presentationById } = useEnvironments();
   const projects = useAtomValueWhileVisible(projectAtoms.projectsAtom, onScreen);
-  const threads = useAtomValueWhileVisible(environmentThreadShells.threadShellsAtom, onScreen);
+  // Quiet shells: a running thread's streaming ticks do not re-render Library.
+  const threads = useAtomValueWhileVisible(environmentThreadShells.quietThreadShellsAtom, onScreen);
   const hotShell = useAtomValueWhileVisible(hotShellSnapshotAtom, onScreen);
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
@@ -152,18 +154,10 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const sharedId = fleetUi.selectedEnvironmentId;
   // A new shared selection takes precedence over an earlier Library-only choice.
   const localChoice = override?.revision === fleetUi.selectionRevision ? override : null;
-  const latestActivity = new Map<string, number>();
+  const { latestActivity: threadActivity, activeByProject } = libraryThreadTallies(threads);
+  const latestActivity = new Map<string, number>(threadActivity);
   for (const machine of hotShell?.machines ?? []) {
-    latestActivity.set(machine.id, machine.lastActivityMs);
-  }
-  for (const thread of threads) {
-    const timestamp = Date.parse(thread.updatedAt);
-    if (Number.isFinite(timestamp)) {
-      latestActivity.set(
-        thread.environmentId,
-        Math.max(latestActivity.get(thread.environmentId) ?? 0, timestamp),
-      );
-    }
+    latestActivity.set(machine.id, Math.max(machine.lastActivityMs, threadActivity.get(machine.id) ?? 0));
   }
   const orderedMachines = [...fleetMachines].sort(
     (a, b) =>
@@ -555,16 +549,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
             {filteredProjects.length > 0 ? (
               <View>
                 {filteredProjects.map((project) => {
-                  const projectThreads = threads.filter(
-                    (thread) =>
-                      thread.environmentId === project.environmentId &&
-                      thread.projectId === project.id &&
-                      thread.deletedAt === null,
-                  );
-                  const activeProjectThreads = projectThreads.filter(
-                    (thread) => thread.archivedAt === null,
-                  );
-                  const threadCount = activeProjectThreads.length;
+                  const threadCount = activeByProject.get(`${project.environmentId}:${project.id}`) ?? 0;
                   const threadCountLabel = `${threadCount} ${threadCount === 1 ? "thread" : "threads"}`;
                   return (
                     <Pressable

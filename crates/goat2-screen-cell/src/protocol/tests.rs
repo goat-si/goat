@@ -4,6 +4,23 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
+/// #6352: a screen cell keeps its 30 s default but may ask for up to 120 s; code cells stay at
+/// 30 s, and every other limit still only lowers.
+#[test]
+fn screen_cells_may_raise_cell_wall_to_two_minutes() {
+    let wall =
+        |mode, ms: u64| Limits::parse(&json!({ "cellWallMs": ms }), mode).map(|limits| limits.wall);
+    assert_eq!(
+        Limits::parse(&json!({}), CellMode::Screen).unwrap().wall,
+        30_000
+    );
+    assert_eq!(wall(CellMode::Screen, 120_000), Ok(120_000));
+    assert_eq!(wall(CellMode::Screen, 45_000), Ok(45_000));
+    assert!(wall(CellMode::Screen, 120_001).is_err());
+    assert!(wall(CellMode::Code, 30_001).is_err());
+    assert!(Limits::parse(&json!({ "callsPerCell": 65 }), CellMode::Screen).is_err());
+}
+
 #[test]
 fn reset_rebuild_precedes_cell_budget_and_host_expiry() {
     let time = Cell::new(1000);

@@ -212,6 +212,9 @@ pub(super) fn phone_hello_for_live_view(
     live_view: MobileLiveView,
 ) -> MeshHello {
     let mut hello = phone_mesh_hello_for_mode(services, live_view);
+    hello
+        .capabilities
+        .push(goat2_contracts::LAUNCH_PAGES_CAPABILITY.to_owned());
     if push {
         hello
             .capabilities

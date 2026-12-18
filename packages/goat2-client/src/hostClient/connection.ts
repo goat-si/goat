@@ -15,6 +15,48 @@ import { threadKey, threadKeyParts } from "../threadIdentity.ts";
 const lost = () => new Error(LOST_BEFORE_ANSWER);
 
 export abstract class HostClientConnection extends HostClientForge {
+  /** This connection's cards subscription asks for launch pages; each connection learns them from its own host_status. */
+  private subscribedLaunchPages = false;
+  /** This connection's host refused launch pages: it is not asked again until the next connection. */
+  private launchRefused = false;
+  private pushEnabled = false;
+  /** The cards subscription sent with launchChildren, until it is answered or replaced. */
+  private launchSubId: string | null = null;
+
+  protected applyCardsCapabilities() {
+    if (this.snapshot.connection !== "open") return;
+    if (this.hostFlags.push && !this.pushEnabled) {
+      this.pushEnabled = true;
+      // Desktop already batches renders per animation frame; 100 ms is the minimum host window.
+      this.send({ type: "set_push", coalesceMs: 100 });
+    }
+    if (!this.hostFlags.launchPages || this.launchRefused || this.subscribedLaunchPages) return;
+    this.resubscribeCards(true);
+  }
+
+  /** A host that refuses launchChildren (bad_frame on that subscription): subscribe without it for the rest of the
+   * connection. Returns whether the frame was that refusal. */
+  protected refuseLaunchPages(frame: HostFrame): boolean {
+    if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined || frame.subId !== this.launchSubId) return false;
+    this.launchRefused = true;
+    this.resubscribeCards(false);
+    return true;
+  }
+
+  /** Replaces the cards subscription with a full one (the paged answer decides which cards this client holds). */
+  private resubscribeCards(launchChildren: boolean) {
+    this.subscribedLaunchPages = launchChildren;
+    const previous = this.snapshot.state.cardsSubId;
+    if (previous) this.send({ type: "unsubscribe", subId: previous });
+    const subId = `cards-${++this.subCounter}`;
+    this.pageReads.cancel(false);
+    this.pageAnswers.length = 0;
+    this.setState({ ...this.snapshot.state, cardsSubId: subId, cardsCaughtUp: false });
+    this.fullSync = startCardsSubscription(subId, true, this.snapshot.state.cardCursor).fullSync;
+    this.launchSubId = launchChildren ? subId : null;
+    this.send({ type: "subscribe_cards", subId, after: null, includeRemote: true,
+      projectPage: { kind: "initial", ...(launchChildren ? { launchChildren: true } : {}) } });
+  }
   protected readonly pageReads = new ProjectReads(
     frame => this.send(frame), this.platform.timers, () => `project-page-${++this.subCounter}`,
   );
@@ -27,7 +69,7 @@ export abstract class HostClientConnection extends HostClientForge {
       for (const card of cards) {
         const current = this.cardDraft?.cards ?? this.snapshot.state.cards;
         const key = threadKey(card.id, card.machine);
-        if (request.kind === "next") this.transientPageCards.delete(key);
+        if (request.kind === "next" || request.kind === "children") this.transientPageCards.delete(key);
         else if (!current[key]) this.transientPageCards.add(key);
         if (current[key] && current[key].cardSeq >= card.cardSeq) continue;
         const step = cardFrameStep({ type: "card_changed", card, subId }, current, null);
@@ -121,6 +163,11 @@ export abstract class HostClientConnection extends HostClientForge {
     const threads = freshThreadSubscriptions(this.snapshot.state.threads, this.watched.keys(), (id) => emptyThread(id, null), () => `thread-${++this.subCounter}`);
     const state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false, threads };
     this.setState(state);
+    // The host behind this address may have changed: launch pages wait for this connection's own host_status.
+    this.pushEnabled = false;
+    this.subscribedLaunchPages = false;
+    this.launchRefused = false;
+    this.launchSubId = null;
     const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;
     // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only

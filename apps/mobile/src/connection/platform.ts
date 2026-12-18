@@ -644,7 +644,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
 
 const wakeupChanges = Stream.mergeAll(
     [
-      Stream.callback<"application-active-probe" | "application-active-long">((queue) =>
+      Stream.callback<"application-active-probe" | "application-active-long" | "background">((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
             setMobileFleetHidden(AppState.currentState !== "active");
@@ -654,6 +654,8 @@ const wakeupChanges = Stream.mergeAll(
             let wakeWatchTimer: ReturnType<typeof setInterval> | null = null;
             let lastActiveTickMs = Date.now();
             let open = true;
+            /** Moves on every return to the background: a foreground wake still waiting on eviction is then stale. */
+            let backgroundTransitions = 0;
             /**
              * Tells the connections about a wake once the tunnel eviction this wake started has settled (bounded by
              * PEN_TUNNEL_EVICTION_WAIT_MS). Their probes, resume-race replacements and redials dial Pen streams over
@@ -661,16 +663,18 @@ const wakeupChanges = Stream.mergeAll(
              * suspension and hang until its open timeout.
              */
             const offerAfterEviction = (wakeup: "application-active-probe" | "application-active-long") => {
+              const transition = backgroundTransitions;
               void penTunnelEvictionSettled().then(() => {
-                if (open) Queue.offerUnsafe(queue, wakeup);
+                if (open && transition === backgroundTransitions) Queue.offerUnsafe(queue, wakeup);
               });
             };
             const offerAfterBackgroundRoam = (wakeup: "application-active-probe" | "application-active-long") => {
+              const transition = backgroundTransitions;
               void Promise.all([
                 forgetAllRelayWinnersBounded(PEN_TUNNEL_EVICTION_WAIT_MS),
                 penTunnelEvictionSettled(),
               ]).then(() => {
-                if (open) Queue.offerUnsafe(queue, wakeup);
+                if (open && transition === backgroundTransitions) Queue.offerUnsafe(queue, wakeup);
               });
             };
 
@@ -725,6 +729,10 @@ const wakeupChanges = Stream.mergeAll(
                 inactiveAtMs = null;
                 foregroundHandoff = isForegroundHandoffActive();
                 syncActiveAccountRoomsNetworkState("background");
+                // Every machine's redial timers and health checks wait for the return (sockets stay open). A foreground
+                // wake still waiting on tunnel eviction from before is dropped, so it cannot undo this.
+                backgroundTransitions += 1;
+                Queue.offerUnsafe(queue, "background");
                 return;
               }
               if (state === "inactive") {

@@ -169,7 +169,7 @@ fn every_limit_has_matching_positive_lowering_only_bounds() {
         ("consoleBytes", 16384),
         ("heapBytes", 16777216),
         ("stackBytes", 1048576),
-        ("cellWallMs", 30000),
+        ("cellWallMs", 120000),
         ("callsPerCell", 16),
         ("pendingCalls", 4),
         ("treeBytes", 131072),

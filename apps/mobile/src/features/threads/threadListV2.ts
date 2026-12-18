@@ -58,6 +58,7 @@ import {
   threadListV2PriorityRank,
   threadListV2Settled,
   threadListV2Snoozed,
+  THREAD_LIST_V2_LAUNCH_PAGE,
   type LaunchSubagentRow,
   type ThreadListV2LaunchGroupState,
   type ThreadListV2LaunchMarker,
@@ -414,6 +415,8 @@ export function buildThreadListV2Items(input: {
   readonly launchOwners?: ReadonlyArray<LaunchSubagentRow>;
   /** Expansion of launch groups; groups stay collapsed without it. */
   readonly launchGroups?: ThreadListV2LaunchGroupState;
+  /** Per launcher row key, the quiet launched threads the host counted but has not sent. */
+  readonly launchUnsent?: ReadonlyMap<string, number>;
   /** Rows every reorder path leaves out (threadListV2ReorderExcludedKeys). */
   readonly reorderExcludedKeys?: ReadonlySet<string>;
   /** Rows Priority showed last, kept there once read until Clear read releases them. */
@@ -690,7 +693,8 @@ export function buildThreadListV2Items(input: {
       appendWithLaunchChildren(items, launchMarkers, entry, {
         fold,
         isExpanded,
-        showAll: (parentKey) => groups?.showAll.has(parentKey) === true,
+        limit: (parentKey) => groups?.limits?.get(parentKey) ?? THREAD_LIST_V2_LAUNCH_PAGE,
+        unsent: (parentKey) => input.launchUnsent?.get(parentKey) ?? 0,
         routeKeys: new Set(
           selectedThreadKey === null ? [] : [selectedThreadKey, ...routeAncestorKeys],
         ),

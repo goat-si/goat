@@ -1,6 +1,8 @@
 import { act, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+// The Memory settings menu row draws a native chevron; SF Symbols / Tabler glyphs draw nothing here.
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./components/SettingsMotion", () => ({
   SettingsSectionEntrance: ({ children }: { readonly children?: ReactNode }) => <>{children}</>,
   SettingsDisclosure: (props: {

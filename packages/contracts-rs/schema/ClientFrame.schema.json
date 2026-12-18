@@ -5334,6 +5334,10 @@
               "const": "initial",
               "type": "string"
             },
+            "launchChildren": {
+              "description": "Also page quiet launched threads: each launcher keeps its newest\n[LAUNCH_PAGE_INITIAL], and a `card_page` with `parentThreadId` counts the rest\n([LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
+              "type": "boolean"
+            },
             "sort": {
               "description": "Defaults to updated_at. Also supports created_at and settled.",
               "maxLength": 256,
@@ -5453,6 +5457,42 @@
           "required": [
             "kind",
             "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Up to [LAUNCH_PAGE_STEP] more quiet threads launched by one thread on one machine\n([LAUNCH_PAGES_CAPABILITY]), newest update first.",
+          "properties": {
+            "before": {
+              "description": "Opaque page cursor from the launcher's last `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "children",
+              "type": "string"
+            },
+            "nodeId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "parentThreadId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "parentThreadId",
+            "before"
           ],
           "type": "object"
         }
@@ -8789,7 +8829,8 @@
           "additionalProperties": false,
           "properties": {
             "baseRef": {
-              "$ref": "#/$defs/GitRefName"
+              "$ref": "#/$defs/GitRefName",
+              "description": "Absent: start from the repository's current `HEAD`."
             },
             "branch": {
               "$ref": "#/$defs/GitRefName"
@@ -8808,8 +8849,7 @@
             }
           },
           "required": [
-            "type",
-            "baseRef"
+            "type"
           ],
           "type": "object"
         },
