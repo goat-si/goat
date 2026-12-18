@@ -7,7 +7,10 @@ const native = vi.hoisted(() => ({
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
   offerSchemaBinary: vi.fn(async () => {}), sendSchemaBinary: vi.fn(async () => {}),
 }));
-vi.mock("@goat/mobile-pen-native", () => native);
+// The socket double as the Rust transport adapter (mobile Pen L3-A: every Pen socket runs on Rust).
+vi.mock("./penTransportBridge", () => ({
+  resolveRustPenAdapter: async () => ({ ...native, compiledRelays: () => ["wss://relay.example"] }),
+}));
 import { PenSocket } from "./penSocket";
 import {
   CLOSE_TOO_BIG,
