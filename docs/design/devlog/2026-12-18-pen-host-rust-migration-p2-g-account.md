@@ -236,6 +236,31 @@ published binding has to wait for D7a's lift.
 
 ## Verification Proofs
 
+Review round 2, on the lane worktree (macOS, kache, `RUST_TEST_THREADS` default). The test and clippy runs are at
+`f5182ec9b8`. The commits after it (`discipline-allow` comments in test files and this entry) were checked with
+fmt, the discipline check and ratchets:
+
+- `scripts/disk-preflight.sh`: ok, 514 GB free.
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli`: 42 test binaries, 416 passed, 0 failed (goat2-pen-node
+  lib 228, goat2-pen-cli lib 50, `p2g_login_diff` 2).
+- `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings`: clean.
+- `cargo fmt --all -- --check`: clean. `git diff --check f1705a93bb HEAD`: clean.
+- `node scripts/check-discipline.ts f1705a93bb HEAD`: 0 findings. Moving the test-only files under `tests/` made the
+  check read their sleeps as test sleeps, so each now has its reason (bounded polls, paused-clock steps, the deadline
+  under test, quiet windows of negative checks).
+- `pnpm check:ratchets`: exit 0, no regression. `production-pre-exec`, `unlocked-spawns-and-pipes` and
+  `windows-visible-child` are 0 / 0, and `rust-file-lines-over-1000` is 133 / 134 (not grown).
+- Every Rust file changed since `f1705a93bb` is under 800 lines (largest `verbs/login.rs`, 799). No `.dSYM` under
+  `target/debug/deps`.
+
+NOT RUN (round 2): `cargo check --target x86_64-pc-windows-{gnu,msvc} --all-targets` (no Windows target is installed,
+and installing one is the owner's call). Instead, every P2-G test file and every `#[cfg(test)]` module under
+`account/` and the account verbs was audited for `std::os::unix`, `libc`, `UnixListener` / `UnixStream`,
+`PermissionsExt`, `AsRawFd` / `FromRawFd`, `pre_exec` and `/tmp`. The `p2g_*` integration files that stay whole-file
+`#![cfg(unix)]` (`p2g_account_flows`, `p2g_admission_ops`, `p2g_codes_ops`, `p2g_joiner_ops`, `p2g_local_ops`,
+`p2g_login_diff`) start Go daemons over Unix sockets or signal children. Also not run: the CI opt-in jobs, the Linux
+run, a review of round 2, the watcher task with a published binding (D7a), and P2-B's invite-join drain (hand-off 9).
+
 Review round 1, at `6beb18da4e` on the lane worktree (macOS, kache, `RUST_TEST_THREADS` default):
 
 - `cargo test --locked -p goat2-pen-node -p goat2-pen-cli --no-fail-fast`: 42 test binaries, 409 passed, 0 failed
