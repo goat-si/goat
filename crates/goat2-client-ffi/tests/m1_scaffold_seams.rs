@@ -378,7 +378,7 @@ fn megazord_pub_modules_register_all_twelve_m1_lanes_without_glob_collisions() {
     assert_eq!(rpc_ffi::WS_CLOSE_REVOKED, 4401);
     assert_eq!(thread_session_ffi::DEFAULT_STREAM_COALESCE_MS, 48);
     assert_eq!(thread_session_ffi::OFFSCREEN_BACKPRESSURE_MS, 250);
-    assert_eq!(cache_shell_ffi::CONVERSATION_SCHEMA_VERSION, 1);
+    assert_eq!(cache_shell_ffi::CONVERSATION_SCHEMA_VERSION, 2);
     assert_eq!(cache_shell_ffi::SHELL_STORE_FILENAME, "shell-store.sqlite");
 
     // Touch all remaining lane modules by type name to guarantee every module stays wired.

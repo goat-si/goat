@@ -634,7 +634,7 @@ impl ClientCache {
         Ok(())
     }
 
-    fn read<T>(
+    pub(crate) fn read<T>(
         &self,
         generation: u64,
         class: ReadClass,

@@ -9,8 +9,9 @@
 //!   closed on non-JPEG bytes, oversized payload (> 256 KiB), or a mid-capture generation bump.
 //!   An older backend's redaction refusal still maps to `Private`.
 //! - Zero page titles or URLs are ever read or emitted in any preview frame event.
-//! - Capture stops immediately when zero viewers remain; frame width (16..=960) and interval
-//!   (100..=5000 ms) are strictly bounded so paired phones stay cool.
+//! - Capture stops immediately when zero viewers remain; legacy callers without `frameCap` stay
+//!   within 16..=960 px and 100..=5000 ms, while DPR-aware HD `frameCap` viewers negotiate up to
+//!   1920 px strictly bounded by byte and FPS budgets.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,23 +31,13 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::headless_browser::FallbackTabPort;
-use super::live_control::{
-    ControlAlive, ControlRevokedCallback, LiveControlTable, LiveViewControlError,
-};
+use super::live_control::LiveControlTable;
 use super::relay::{TabOwner, TabPort, TabSend};
 
-/// Default browser live frame width (px) when caller omits `maxWidth`.
-pub const DEFAULT_BROWSER_MAX_WIDTH: u32 = 720;
-/// Minimum allowed browser live frame width (px).
-pub const MIN_BROWSER_MAX_WIDTH: u32 = 16;
-/// Maximum allowed browser live frame height (px).
-pub const MAX_BROWSER_FRAME_HEIGHT: u32 = 4096;
-/// Default browser live frame interval (ms) — 4 fps keeps paired phones cool.
-pub const DEFAULT_BROWSER_INTERVAL_MS: u32 = 250;
-/// Minimum browser live frame interval (ms) — caps capture at 10 fps.
-pub const MIN_BROWSER_INTERVAL_MS: u32 = 100;
-/// Maximum browser live frame interval (ms).
-pub const MAX_BROWSER_INTERVAL_MS: u32 = 5_000;
+mod control_api;
+mod frame_cap;
+pub use self::frame_cap::*;
+
 /// Per-frame capture deadline sent to the desktop or the headless browser.
 const CAPTURE_DEADLINE: Duration = Duration::from_millis(2_500);
 /// Default JPEG quality requested for browser live frames.
@@ -90,35 +81,6 @@ impl LiveStateSignal {
     pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
         self.notify.notified()
     }
-}
-
-/// Clamped width and pacing request for a browser live-view viewer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BrowserViewerAsk {
-    pub max_width: u32,
-    pub frame_interval_ms: u32,
-}
-
-impl BrowserViewerAsk {
-    pub fn clamped(max_width: Option<u32>, frame_interval_ms: Option<u32>) -> Self {
-        Self {
-            max_width: max_width.unwrap_or(DEFAULT_BROWSER_MAX_WIDTH).clamp(
-                MIN_BROWSER_MAX_WIDTH,
-                limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH,
-            ),
-            frame_interval_ms: frame_interval_ms
-                .unwrap_or(DEFAULT_BROWSER_INTERVAL_MS)
-                .clamp(MIN_BROWSER_INTERVAL_MS, MAX_BROWSER_INTERVAL_MS),
-        }
-    }
-}
-
-/// Subscription target for [BrowserLiveFramesHub::subscribe].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BrowserPreviewWatch {
-    pub thread_id: ThreadId,
-    pub tab_id: Option<String>,
-    pub ask: BrowserViewerAsk,
 }
 
 /// Backend port used by [BrowserLiveFramesHub] to resolve tabs and request live JPEG frames.
@@ -334,88 +296,6 @@ impl BrowserLiveFramesHub {
         &*self.port
     }
 
-    /// Allocates a unique viewer connection ID for remote peer panel streams.
-    pub fn alloc_control_conn_id(&self) -> u64 {
-        self.control.alloc_conn_id()
-    }
-
-    /// Acquires an exclusive paired-person takeover lease on a browser tab for `conn_id`.
-    /// Checks `alive` under the lease lock both before reserving and before completing so a
-    /// connection that dies or is revoked concurrently can never leave an orphaned takeover lease.
-    pub async fn take_control(
-        self: &Arc<Self>,
-        conn_id: u64,
-        alive: impl Into<ControlAlive>,
-        thread_id: &ThreadId,
-        tab_id: Option<&str>,
-        on_revoked: Option<ControlRevokedCallback>,
-    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
-        self.control
-            .take_control(self, conn_id, alive.into(), thread_id, tab_id, on_revoked)
-            .await
-    }
-
-    pub(crate) fn control_tab_lock(&self, key: &(String, String)) -> Arc<tokio::sync::Mutex<()>> {
-        self.control.tab_op_lock_pub(key)
-    }
-
-    /// [Self::take_control] for a viewer that is not the person at this machine (a paired phone or
-    /// another machine): its lease shows in [Self::remote_state] and is refused with
-    /// `live_view_paused` while the person here has paused remote control.
-    pub async fn take_control_remote(
-        self: &Arc<Self>,
-        conn_id: u64,
-        alive: impl Into<ControlAlive>,
-        thread_id: &ThreadId,
-        tab_id: Option<&str>,
-        on_revoked: Option<ControlRevokedCallback>,
-        viewer: goat2_contracts::LiveViewRemoteViewer,
-    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
-        self.control
-            .take_control_as(
-                self,
-                conn_id,
-                alive.into(),
-                thread_id,
-                tab_id,
-                on_revoked,
-                Some(viewer),
-            )
-            .await
-    }
-
-    /// Remote viewers' control sessions on this machine and whether they are paused.
-    pub fn remote_state(&self) -> goat2_contracts::LiveViewRemoteState {
-        self.control.remote_state()
-    }
-
-    /// Follows [Self::remote_state].
-    pub fn subscribe_remote(
-        &self,
-    ) -> tokio::sync::watch::Receiver<goat2_contracts::LiveViewRemoteState> {
-        self.control.subscribe_remote()
-    }
-
-    /// Whether remote viewers' input, takeovers and navigation are refused right now.
-    pub fn remote_paused(&self) -> bool {
-        self.control.remote_paused()
-    }
-
-    /// Pauses (`true`) or resumes remote viewers' control; the person here is never affected.
-    /// A pause returns once remote operations already under way have finished.
-    pub async fn set_remote_paused(&self, paused: bool) -> goat2_contracts::LiveViewRemoteState {
-        self.control.set_remote_paused(paused).await
-    }
-
-    /// Ends every remote viewer's control here; they keep watching.
-    pub fn cut_remote(self: &Arc<Self>) -> goat2_contracts::LiveViewRemoteState {
-        self.control.cut_remote(Arc::clone(self))
-    }
-
-    pub(crate) async fn drain_pending_control_releases(&self, key: &(String, String)) {
-        self.control.drain_pending_releases_pub(self, key).await;
-    }
-
     pub(crate) fn notify_worker(&self) {
         self.wake.notify_one();
     }
@@ -432,66 +312,6 @@ impl BrowserLiveFramesHub {
             }
         }
         self.wake.notify_one();
-    }
-
-    /// Opens a new browser tab or navigates an existing browser tab for `thread_id` from an
-    /// interactive live-view surface (paired human UI / hosted web / authorized peer only;
-    /// never exposed to MCP or agents).
-    pub async fn navigate_tab(
-        self: &Arc<Self>,
-        conn_id: u64,
-        alive: impl Into<ControlAlive>,
-        thread_id: &ThreadId,
-        tab_id: Option<&str>,
-        url: goat2_contracts::screen_relay::ScreenRelayUrl,
-        open_new_tab: bool,
-    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
-        self.navigate_tab_as(conn_id, alive, thread_id, tab_id, url, open_new_tab, false)
-            .await
-    }
-
-    /// [Self::navigate_tab] for a phone or another machine when `remote`: refused with
-    /// `live_view_paused` while the person here has paused remote control.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "navigate_tab's arguments plus whether the viewer is remote"
-    )]
-    pub async fn navigate_tab_as(
-        self: &Arc<Self>,
-        conn_id: u64,
-        alive: impl Into<ControlAlive>,
-        thread_id: &ThreadId,
-        tab_id: Option<&str>,
-        url: goat2_contracts::screen_relay::ScreenRelayUrl,
-        open_new_tab: bool,
-        remote: bool,
-    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
-        self.control
-            .navigate_tab(
-                self,
-                conn_id,
-                alive.into(),
-                super::live_control::LiveNavigateTabRequest {
-                    thread_id,
-                    tab_id,
-                    url,
-                    open_new_tab,
-                    remote,
-                },
-            )
-            .await
-    }
-
-    /// Closes one browser tab of `thread_id` because a person closed it in a live view (desktop
-    /// remote browser panel, hosted web, a paired phone or another machine when `remote`). The
-    /// tab's browser closes it, control leases on it end and its viewers see it gone; the desktop
-    /// relay then publishes the closed owner record to every subscribed client. Remote callers are
-    /// refused with `live_view_paused` while the person here has paused remote control.
-    pub async fn close_tab_as(
-        self: &Arc<Self>,
-        req: super::live_control::LiveCloseTabRequest<'_>,
-    ) -> Result<super::live_control::LiveTabClose, LiveViewControlError> {
-        self.control.close_tab(self, req).await
     }
 
     /// A tab closed: ends control leases on it and tells its viewers it is gone (the
@@ -544,50 +364,6 @@ impl BrowserLiveFramesHub {
                 Some((id, entry.watch.thread_id.clone()))
             })
             .collect()
-    }
-
-    /// Releases a paired-person takeover lease ("Give back"), restoring agent access.
-    pub async fn release_control(
-        self: &Arc<Self>,
-        conn_id: u64,
-        thread_id: &ThreadId,
-        tab_id: Option<&str>,
-    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
-        Ok(self
-            .control
-            .release_thread_for_connection(Arc::clone(self), conn_id, thread_id, tab_id))
-    }
-
-    /// Synchronously clears matching takeover leases held by `conn_id` for `thread_id` (and
-    /// optional `tab_id`) and spawns serialized `HumanReleaseControl` cleanup under `tab_op_lock`.
-    pub fn release_thread_for_connection(
-        self: &Arc<Self>,
-        conn_id: u64,
-        thread_id: &ThreadId,
-        tab_id: Option<&str>,
-    ) -> goat2_contracts::LiveViewControlState {
-        self.control
-            .release_thread_for_connection(Arc::clone(self), conn_id, thread_id, tab_id)
-    }
-
-    /// Synchronously clears every takeover lease held by `conn_id` (WS disconnect / revocation)
-    /// and spawns bounded cleanup to release held keys/buttons on the tab.
-    pub fn release_all_for_connection(self: &Arc<Self>, conn_id: u64) {
-        self.control
-            .release_all_for_connection(Arc::clone(self), conn_id);
-    }
-
-    /// Dispatches one paired-person interactive browser input event while `conn_id` holds control.
-    pub async fn send_input(
-        &self,
-        conn_id: u64,
-        thread_id: &ThreadId,
-        tab_id: Option<&str>,
-        event: goat2_contracts::LiveViewInputEvent,
-    ) -> Result<goat2_contracts::LiveViewInputAck, LiveViewControlError> {
-        self.control
-            .send_input(self, conn_id, thread_id, tab_id, event)
-            .await
     }
 
     pub fn from_tabs(tabs: Arc<FallbackTabPort>) -> Arc<Self> {
@@ -797,5 +573,7 @@ impl Drop for BrowserLiveFramesRx {
     }
 }
 
+#[cfg(test)]
+mod frame_cap_tests;
 #[cfg(test)]
 mod tests;

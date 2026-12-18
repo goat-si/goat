@@ -75,7 +75,11 @@ class GoatConversationCacheHost(
 
   fun scopes(): List<String> = cache.listScopes(cache.generation(), CacheReadClass.REQUIRED)
 
-  fun clear() = removeScopes(scopes())
+  fun clear() {
+    removeScopes(scopes())
+    cache.clearAllKv(cache.generation(), CacheWriteClass.ESSENTIAL)
+    cache.clearAllShellCards(cache.generation(), CacheWriteClass.ESSENTIAL)
+  }
 
   fun status(): Map<String, Any> {
     val stats = cache.stats()
@@ -88,7 +92,190 @@ class GoatConversationCacheHost(
       "committedWrites" to stats.committedWrites.toDouble(),
       "txP99Micros" to stats.txP99Micros.toDouble(),
       "closeFailures" to stats.closeFailures.toDouble(),
+      "walBytes" to stats.walBytes.toDouble(),
+      "incompleteCheckpoints" to stats.incompleteCheckpoints.toDouble(),
+      "walTruncations" to stats.walTruncations.toDouble(),
     )
+  }
+
+  fun getKv(key: String, nowMs: Long?): Map<String, Any>? =
+    cache.getKv(cache.generation(), CacheReadClass.REQUIRED, key, nowMs)?.let(::encodeKv)
+
+  fun getKvBatch(keys: List<String>, nowMs: Long?): List<Map<String, Any>> =
+    cache.getKvBatch(cache.generation(), CacheReadClass.REQUIRED, keys, nowMs).map(::encodeKv)
+
+  fun listKvPrefix(prefix: String, afterKey: String?, nowMs: Long?, limit: UInt): List<Map<String, Any>> =
+    cache.listKvPrefix(cache.generation(), CacheReadClass.REQUIRED, prefix, afterKey, nowMs, limit).map(::encodeKv)
+
+  fun clearKvPrefix(prefix: String, essential: Boolean): SaveOutcome = writeDeferred {
+    cache.clearKvPrefix(
+      cache.generation(),
+      if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL,
+      prefix,
+    )
+  }
+
+  fun clearAllKv(essential: Boolean): SaveOutcome = writeDeferred {
+    cache.clearAllKv(
+      cache.generation(),
+      if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL,
+    )
+  }
+
+  fun putKv(
+    key: String,
+    value: String,
+    version: ULong,
+    updatedAtMs: Long,
+    expiresAtMs: Long?,
+    essential: Boolean,
+  ): SaveOutcome = writeDeferred {
+    cache.putKv(
+      cache.generation(),
+      if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL,
+      FfiCacheKvEntry(key, value.toByteArray(Charsets.UTF_8), version, updatedAtMs, expiresAtMs),
+    )
+  }
+
+  fun deleteKv(key: String, essential: Boolean): SaveOutcome = writeDeferred {
+    cache.deleteKv(
+      cache.generation(),
+      if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL,
+      key,
+    )
+  }
+
+  fun pruneExpiredKv(nowMs: Long, essential: Boolean): SaveOutcome = writeDeferred {
+    cache.pruneExpiredKv(
+      cache.generation(),
+      if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL,
+      nowMs,
+    )
+  }
+
+  fun upsertShellCards(cards: List<FfiShellCardRecord>, essential: Boolean): SaveOutcome = writeDeferred {
+    val kind = if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL
+    for (chunk in cards.chunked(512)) {
+      cache.upsertShellCards(cache.generation(), kind, chunk)
+    }
+  }
+
+  fun deleteShellCards(keys: List<FfiCacheShellCardKey>, essential: Boolean): SaveOutcome = writeDeferred {
+    val kind = if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL
+    for (chunk in keys.chunked(512)) {
+      cache.deleteShellCards(cache.generation(), kind, chunk)
+    }
+  }
+
+  fun syncShellDelta(
+    upserts: List<FfiShellCardRecord>,
+    deletes: List<FfiCacheShellCardKey>,
+    kvPuts: List<FfiCacheKvEntry>,
+    kvDeletes: List<String>,
+    essential: Boolean,
+  ): SaveOutcome = writeDeferred {
+    cache.syncShellDelta(
+      cache.generation(),
+      if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL,
+      upserts,
+      deletes,
+      kvPuts,
+      kvDeletes,
+    )
+  }
+
+  fun clearShellMachine(machineId: String, essential: Boolean): SaveOutcome = writeDeferred {
+    cache.clearShellMachine(
+      cache.generation(),
+      if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL,
+      machineId,
+    )
+  }
+
+  fun clearAllShellCards(essential: Boolean): SaveOutcome = writeDeferred {
+    cache.clearAllShellCards(
+      cache.generation(),
+      if (essential) CacheWriteClass.ESSENTIAL else CacheWriteClass.OPTIONAL,
+    )
+  }
+
+  fun queryShellCards(
+    filter: FfiCardQueryFilter,
+    cursor: FfiCardQueryCursor?,
+    limit: UInt,
+  ): Map<String, Any> {
+    val page = cache.queryCards(cache.generation(), CacheReadClass.REQUIRED, filter, cursor, limit)
+    val out = mutableMapOf<String, Any>(
+      "cards" to page.cards.map(::encodeCard),
+      "hasMore" to page.hasMore,
+    )
+    page.nextCursor?.let { next ->
+      out["nextCursor"] = mapOf(
+        "updatedAtMs" to next.updatedAtMs.toDouble(),
+        "threadId" to next.threadId,
+        "machineId" to next.machineId,
+      )
+    }
+    return out
+  }
+
+  fun shellSummary(): Map<String, Any> {
+    val summary = cache.shellSummary(cache.generation(), CacheReadClass.REQUIRED)
+    return mapOf(
+      "totalCards" to summary.totalCards.toDouble(),
+      "archivedCards" to summary.archivedCards.toDouble(),
+      "totalRunning" to summary.totalRunning.toDouble(),
+      "totalNeedsYou" to summary.totalNeedsYou.toDouble(),
+      "machines" to summary.machines.map { m ->
+        mapOf(
+          "machineId" to m.machineId,
+          "totalCards" to m.totalCards.toDouble(),
+          "archivedCards" to m.archivedCards.toDouble(),
+          "runningCards" to m.runningCards.toDouble(),
+          "needsYouCards" to m.needsYouCards.toDouble(),
+          "latestUpdatedAtMs" to m.latestUpdatedAtMs.toDouble(),
+        )
+      },
+    )
+  }
+
+  private inline fun writeDeferred(block: () -> Unit): SaveOutcome =
+    try {
+      block()
+      SaveOutcome.Saved
+    } catch (error: ConversationCacheException) {
+      SaveOutcome.Deferred(deferral(error) ?: throw error)
+    }
+
+  private fun encodeKv(entry: FfiCacheKvEntry): Map<String, Any> {
+    val out = mutableMapOf<String, Any>(
+      "key" to entry.key,
+      "value" to entry.value.toString(Charsets.UTF_8),
+      "version" to entry.version.toDouble(),
+      "updatedAtMs" to entry.updatedAtMs.toDouble(),
+    )
+    entry.expiresAtMs?.let { out["expiresAtMs"] = it.toDouble() }
+    return out
+  }
+
+  private fun encodeCard(card: FfiShellCardRecord): Map<String, Any> {
+    val out = mutableMapOf<String, Any>(
+      "machineId" to card.machineId,
+      "threadId" to card.threadId,
+      "projectId" to card.projectId,
+      "title" to card.title,
+      "status" to card.status,
+      "running" to card.running,
+      "needsYou" to card.needsYou,
+      "archived" to card.archived,
+      "updatedAtMs" to card.updatedAtMs.toDouble(),
+      "cardSeq" to card.cardSeq.toDouble(),
+    )
+    card.parentThreadId?.let { out["parentThreadId"] = it }
+    if (card.payload.isNotEmpty()) {
+      out["payload"] = card.payload.toString(Charsets.UTF_8)
+    }
+    return out
   }
 
   companion object {

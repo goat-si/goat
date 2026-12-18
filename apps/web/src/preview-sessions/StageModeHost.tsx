@@ -45,6 +45,7 @@ import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { browserLiveTabId } from "./browserLiveTabId.ts";
 import { extractRuntimeTabId } from "../host/agentCursor.ts";
+import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { DeviceLiveView } from "../device/DeviceLiveView.tsx";
@@ -434,9 +435,16 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         // the person's input reaches it once the agent paused; Escape stays the stage's stop there.
         if (card.kind === "device" && card.deviceId) {
           const device = deviceState.devices.find((item) => item.hostId === card.deviceHostId && item.id === card.deviceId);
+          const cursorThreadId = card.threadId
+            ? card.machine && !threadKeyParts(card.threadId)
+              ? threadKey(card.threadId, card.machine)
+              : card.threadId
+            : undefined;
           return (
             <DeviceLiveView
               environmentId={GOAT2_ENVIRONMENT_ID}
+              threadId={cursorThreadId}
+              humanInput={card.status === "paused"}
               platform={card.devicePlatform ?? "ios"}
               deviceId={card.deviceId}
               deviceName={device?.name ?? card.target}

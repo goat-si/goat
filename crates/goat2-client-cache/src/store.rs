@@ -4,9 +4,11 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::CacheError;
+use crate::kv_store;
 use crate::model::{CacheWrite, ConsistencyViolation, Delta, ScopeSnapshot};
+use crate::shell_store;
 
-pub(crate) const SCHEMA_VERSION: i64 = 1;
+pub(crate) const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scopes (
@@ -25,21 +27,32 @@ CREATE TABLE IF NOT EXISTS deltas (
 ) WITHOUT ROWID;
 ";
 
-/// Creates the schema on a fresh file. An existing file at the current version is only read, so a reopen while
-/// another process holds the write lock does not need it.
+/// Creates or migrates the schema on a fresh (v0) or v1 file. An existing file at the current version is only
+/// read, so a reopen while another process holds the write lock does not need a write transaction.
 pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), CacheError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
         SCHEMA_VERSION => Ok(()),
-        0 => {
+        0 | 1 => {
             let tx = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
             )?;
             let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            if version == 0 {
-                tx.execute_batch(SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            match version {
+                0 => {
+                    tx.execute_batch(SCHEMA)?;
+                    tx.execute_batch(kv_store::KV_SCHEMA)?;
+                    tx.execute_batch(shell_store::SHELL_SCHEMA)?;
+                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                }
+                1 => {
+                    tx.execute_batch(kv_store::KV_SCHEMA)?;
+                    tx.execute_batch(shell_store::SHELL_SCHEMA)?;
+                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                }
+                SCHEMA_VERSION => {}
+                other => return Err(CacheError::UnsupportedSchema(other)),
             }
             tx.commit()?;
             Ok(())
@@ -127,6 +140,27 @@ pub(crate) fn apply(
             conn.prepare_cached("DELETE FROM scopes WHERE scope = ?1")?
                 .execute(params![scope])?;
         }
+        CacheWrite::PutKv {
+            key,
+            value,
+            version,
+            updated_at_ms,
+            expires_at_ms,
+        } => kv_store::put_kv(conn, key, value, *version, *updated_at_ms, *expires_at_ms)?,
+        CacheWrite::DeleteKv { key } => kv_store::delete_kv(conn, key)?,
+        CacheWrite::PruneExpiredKv { now_ms } => kv_store::prune_expired_kv(conn, *now_ms)?,
+        CacheWrite::ClearKvPrefix { prefix } => kv_store::clear_kv_prefix(conn, prefix)?,
+        CacheWrite::ClearAllKv => kv_store::clear_all_kv(conn)?,
+        CacheWrite::UpsertShellCards { cards } => {
+            shell_store::upsert_shell_cards(conn, cards, generation, between_ops)?
+        }
+        CacheWrite::DeleteShellCards { keys } => {
+            shell_store::delete_shell_cards(conn, keys, between_ops)?
+        }
+        CacheWrite::ClearShellMachine { machine_id } => {
+            shell_store::clear_shell_machine(conn, machine_id)?
+        }
+        CacheWrite::ClearAllShellCards => shell_store::clear_all_shell_cards(conn)?,
         CacheWrite::Batch(items) => {
             for item in items {
                 apply(conn, item, generation, between_ops)?;
@@ -232,6 +266,7 @@ pub(crate) fn verify(conn: &Connection) -> Result<Vec<ConsistencyViolation>, Cac
             detail: "deltas without a scope row".into(),
         });
     }
+    shell_store::verify_shell_counts(conn, &mut out)?;
     Ok(out)
 }
 

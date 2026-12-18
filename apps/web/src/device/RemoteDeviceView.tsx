@@ -8,7 +8,9 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, 
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useHostCapability } from "../host/hostCapabilityHook";
+import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { webT } from "../i18n/index.ts";
+import { PhoneLiveMirrorCursor } from "../preview-sessions/BrowserLiveMirrorCursor.tsx";
 import { readDevicePhysicalMeta } from "../state/device";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
 import { useWebT } from "./webI18n";
@@ -193,6 +195,10 @@ function RemoteDeviceState(props: {
   const activeHostId = activeTarget?.hostId ?? null;
   const activeDeviceId = activeTarget?.deviceId ?? null;
   const activeDevice = activeTarget ? deviceFor(activeTarget.hostId, activeTarget.deviceId) : undefined;
+  const cursorThreadId = threadKeyParts(props.threadId)
+    ? props.threadId
+    : threadKey(props.threadId, machineRef);
+  const activeDevicePaused = activeDevice ? readDevicePhysicalMeta(activeDevice).paused === true : false;
 
   // oxlint-disable-next-line goat/react-effect-budget -- polls Pen 2 phoneFrame snapshots for the selected remote device while visible
   useEffect(() => {
@@ -358,6 +364,16 @@ function RemoteDeviceState(props: {
                     draggable={false}
                     className="block max-h-[420px] w-auto select-none object-contain"
                   />
+                  {visible && !currentFrame?.secureScreen ? (
+                    <PhoneLiveMirrorCursor
+                      threadId={cursorThreadId}
+                      deviceId={activeTarget.deviceId}
+                      humanInput={activeDevicePaused}
+                      fit="contain"
+                      frameWidth={currentFrame?.frame?.width ?? 0}
+                      frameHeight={currentFrame?.frame?.height ?? 0}
+                    />
+                  ) : null}
                 </div>
               ) : frameError ? (
                 <p role="alert" className="py-6 text-center text-destructive">
