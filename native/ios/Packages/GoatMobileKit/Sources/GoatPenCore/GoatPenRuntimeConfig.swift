@@ -57,23 +57,37 @@ public enum GoatConversationCacheStorage {
     ["", "-wal", "-shm"].map { directory.appendingPathComponent(fileName + $0) }
   }
 
-  /// Creates the cache directory, excludes it from iCloud/iTunes backup, and applies
+  /// Creates the cache directory, excludes the directory and every existing database file from
+  /// iCloud/iTunes backup (per-item flag, not inherited), and applies
   /// `completeUntilFirstUserAuthentication` on iOS/Mac Catalyst.
   public static func prepare(directory: URL, fileManager: FileManager = .default) throws {
     #if os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst)
     let attributes: [FileAttributeKey: Any] = [.protectionKey: protection]
     try fileManager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: attributes)
     try fileManager.setAttributes(attributes, ofItemAtPath: directory.path)
-    for url in databaseFiles(in: directory) where fileManager.fileExists(atPath: url.path) {
-      try fileManager.setAttributes(attributes, ofItemAtPath: url.path)
-    }
     #else
     try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
     #endif
+
+    try protectDatabaseFiles(in: directory, fileManager: fileManager)
 
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
     var mutableDirectory = directory
     try mutableDirectory.setResourceValues(values)
+  }
+
+  /// Applies `completeUntilFirstUserAuthentication` (on iOS/Catalyst) and `isExcludedFromBackup = true`
+  /// to `conversations.sqlite`, `-wal`, and `-shm` where they exist.
+  public static func protectDatabaseFiles(in directory: URL, fileManager: FileManager = .default) throws {
+    for url in databaseFiles(in: directory) where fileManager.fileExists(atPath: url.path) {
+      #if os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst)
+      try fileManager.setAttributes([.protectionKey: protection], ofItemAtPath: url.path)
+      #endif
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      var mutableFile = url
+      try mutableFile.setResourceValues(values)
+    }
   }
 }

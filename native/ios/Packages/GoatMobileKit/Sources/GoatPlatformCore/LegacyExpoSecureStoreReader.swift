@@ -86,8 +86,8 @@ public final class LegacyExpoSecureStoreReader: @unchecked Sendable {
   }
 
   /// Reads the UTF-8 string value stored for `key`, probing `services` in exact order (`["app:no-auth", "app"]`).
-  /// Probes `kSecAttrAccount` + `kSecAttrGeneric` first (matching `expo-secure-store@58.0.2`),
-  /// then falls back to `kSecAttrAccount`-only for older entries that omitted `kSecAttrGeneric`.
+  /// Matches `expo-secure-store@58.0.2` exactly by supplying `Data(key.utf8)` for both `kSecAttrAccount`
+  /// and `kSecAttrGeneric`.
   public func readString(forKey key: String) throws -> String? {
     guard let data = try readData(forKey: key) else { return nil }
     guard let text = String(data: data, encoding: .utf8) else {
@@ -102,25 +102,23 @@ public final class LegacyExpoSecureStoreReader: @unchecked Sendable {
     let keyData = Data(key.utf8)
 
     for service in services {
-      for includeGeneric in [true, false] {
-        var query = baseQuery(service: service, key: key, keyData: keyData, includeGeneric: includeGeneric)
-        query[kSecReturnData as String] = kCFBooleanTrue
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
+      var query = baseQuery(service: service, keyData: keyData)
+      query[kSecReturnData as String] = kCFBooleanTrue
+      query[kSecMatchLimit as String] = kSecMatchLimitOne
 
-        let (status, result) = client.copyMatching(query)
-        switch status {
-        case errSecSuccess:
-          if let data = result as? Data {
-            return data
-          }
-          return nil
-        case errSecItemNotFound:
-          continue
-        case errSecInteractionNotAllowed:
-          throw LegacySecureStoreError.protectedDataUnavailable
-        default:
-          throw LegacySecureStoreError.keychainStatus(status)
+      let (status, result) = client.copyMatching(query)
+      switch status {
+      case errSecSuccess:
+        if let data = result as? Data {
+          return data
         }
+        return nil
+      case errSecItemNotFound:
+        continue
+      case errSecInteractionNotAllowed:
+        throw LegacySecureStoreError.protectedDataUnavailable
+      default:
+        throw LegacySecureStoreError.keychainStatus(status)
       }
     }
     return nil
@@ -135,19 +133,17 @@ public final class LegacyExpoSecureStoreReader: @unchecked Sendable {
     var deletedAny = false
 
     for service in services {
-      for includeGeneric in [true, false] {
-        let query = baseQuery(service: service, key: key, keyData: keyData, includeGeneric: includeGeneric)
-        let status = client.delete(query)
-        switch status {
-        case errSecSuccess:
-          deletedAny = true
-        case errSecItemNotFound:
-          continue
-        case errSecInteractionNotAllowed:
-          throw LegacySecureStoreError.protectedDataUnavailable
-        default:
-          throw LegacySecureStoreError.keychainStatus(status)
-        }
+      let query = baseQuery(service: service, keyData: keyData)
+      let status = client.delete(query)
+      switch status {
+      case errSecSuccess:
+        deletedAny = true
+      case errSecItemNotFound:
+        continue
+      case errSecInteractionNotAllowed:
+        throw LegacySecureStoreError.protectedDataUnavailable
+      default:
+        throw LegacySecureStoreError.keychainStatus(status)
       }
     }
     return deletedAny
@@ -155,18 +151,14 @@ public final class LegacyExpoSecureStoreReader: @unchecked Sendable {
 
   private func baseQuery(
     service: String,
-    key: String,
-    keyData: Data,
-    includeGeneric: Bool
+    keyData: Data
   ) -> [String: Any] {
     var query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: service,
-      kSecAttrAccount as String: key,
+      kSecAttrAccount as String: keyData,
+      kSecAttrGeneric as String: keyData,
     ]
-    if includeGeneric {
-      query[kSecAttrGeneric as String] = keyData
-    }
     if let accessGroup, !accessGroup.isEmpty {
       query[kSecAttrAccessGroup as String] = accessGroup
     }
@@ -185,6 +177,7 @@ public final class ProtectedDataGate: @unchecked Sendable {
   private var observing = false
   #if canImport(UIKit)
   private var observers: [NSObjectProtocol] = []
+  private var observedNotificationCenter: NotificationCenter?
   #endif
 
   public init(
@@ -239,11 +232,13 @@ public final class ProtectedDataGate: @unchecked Sendable {
     #if canImport(UIKit)
     lock.lock()
     let existing = observers
+    let center = observedNotificationCenter ?? .default
     observers.removeAll()
+    observedNotificationCenter = nil
     observing = false
     lock.unlock()
     for observer in existing {
-      NotificationCenter.default.removeObserver(observer)
+      center.removeObserver(observer)
     }
     #else
     lock.lock()
@@ -342,6 +337,7 @@ public extension ProtectedDataGate {
     lock.lock()
     if observing {
       observers = registered
+      observedNotificationCenter = notificationCenter
       lock.unlock()
     } else {
       lock.unlock()

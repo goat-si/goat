@@ -46,15 +46,24 @@ struct GoatOtherCoresTests {
     )
   }
 
-  @Test("GoatConversationCacheStorage prepares cache directory excluded from backup")
+  @Test("GoatConversationCacheStorage prepares cache directory and existing database files excluded from backup")
   func conversationCacheStoragePreparation() throws {
     let tempDir = FileManager.default.temporaryDirectory
       .appendingPathComponent("goat-cache-test-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    for file in GoatConversationCacheStorage.databaseFiles(in: tempDir) {
+      try Data().write(to: file)
+    }
+
     try GoatConversationCacheStorage.prepare(directory: tempDir)
-    let values = try tempDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
-    #expect(values.isExcludedFromBackup == true)
+    let dirValues = try tempDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+    #expect(dirValues.isExcludedFromBackup == true)
+    for file in GoatConversationCacheStorage.databaseFiles(in: tempDir) {
+      let fileValues = try file.resourceValues(forKeys: [.isExcludedFromBackupKey])
+      #expect(fileValues.isExcludedFromBackup == true)
+    }
     #expect(GoatConversationCacheStorage.databaseFiles(in: tempDir).map(\.lastPathComponent) == [
       "conversations.sqlite",
       "conversations.sqlite-wal",

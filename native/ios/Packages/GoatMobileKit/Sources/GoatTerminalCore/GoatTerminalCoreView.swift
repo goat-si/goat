@@ -308,7 +308,7 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate {
     }
   }
 
-  var readOnly = false {
+  public var readOnly = false {
     didSet {
       guard oldValue != readOnly else { return }
       if readOnly {
@@ -318,7 +318,7 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate {
     }
   }
 
-  var autoFocus = true {
+  public var autoFocus = true {
     didSet {
       guard oldValue != autoFocus else { return }
       if autoFocus {

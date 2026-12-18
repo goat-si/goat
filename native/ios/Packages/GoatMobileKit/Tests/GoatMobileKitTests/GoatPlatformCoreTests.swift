@@ -62,29 +62,30 @@ private final class RecordingParticipant: SuspensionParticipant, @unchecked Send
 private final class InMemoryKeychainClient: LegacySecureStoreKeychainClient, @unchecked Sendable {
   struct Slot: Hashable {
     let service: String
-    let account: String
-    let hasGeneric: Bool
+    let account: Data
+    let generic: Data?
     let accessGroup: String?
   }
 
   private let lock = NSLock()
   var storage: [Slot: Data] = [:]
   var forcedStatus: OSStatus?
-  var queriedServices: [(service: String, hasGeneric: Bool, accessGroup: String?)] = []
+  var queriedEntries: [(service: String, accountIsData: Bool, genericIsData: Bool, accessGroup: String?)] = []
 
   func copyMatching(_ query: [String: Any]) -> (status: OSStatus, result: AnyObject?) {
     lock.lock()
     defer { lock.unlock() }
     let service = query[kSecAttrService as String] as? String ?? ""
-    let account = query[kSecAttrAccount as String] as? String ?? ""
-    let hasGeneric = query[kSecAttrGeneric as String] != nil
+    let accountData = query[kSecAttrAccount as String] as? Data
+    let genericData = query[kSecAttrGeneric as String] as? Data
     let accessGroup = query[kSecAttrAccessGroup as String] as? String
-    queriedServices.append((service, hasGeneric, accessGroup))
+    queriedEntries.append((service, accountData != nil, genericData != nil, accessGroup))
 
     if let forcedStatus {
       return (forcedStatus, nil)
     }
-    let slot = Slot(service: service, account: account, hasGeneric: hasGeneric, accessGroup: accessGroup)
+    guard let accountData else { return (errSecItemNotFound, nil) }
+    let slot = Slot(service: service, account: accountData, generic: genericData, accessGroup: accessGroup)
     if let data = storage[slot] {
       return (errSecSuccess, data as NSData)
     }
@@ -98,10 +99,10 @@ private final class InMemoryKeychainClient: LegacySecureStoreKeychainClient, @un
       return forcedStatus
     }
     let service = query[kSecAttrService as String] as? String ?? ""
-    let account = query[kSecAttrAccount as String] as? String ?? ""
-    let hasGeneric = query[kSecAttrGeneric as String] != nil
+    guard let accountData = query[kSecAttrAccount as String] as? Data else { return errSecItemNotFound }
+    let genericData = query[kSecAttrGeneric as String] as? Data
     let accessGroup = query[kSecAttrAccessGroup as String] as? String
-    let slot = Slot(service: service, account: account, hasGeneric: hasGeneric, accessGroup: accessGroup)
+    let slot = Slot(service: service, account: accountData, generic: genericData, accessGroup: accessGroup)
     if storage.removeValue(forKey: slot) != nil {
       return errSecSuccess
     }
@@ -226,19 +227,27 @@ struct GoatPlatformCoreTests {
     driver.stop()
   }
 
-  @Test("LegacyExpoSecureStoreReader probes app:no-auth then app, matching account+generic before account-only")
+  @Test("LegacyExpoSecureStoreReader probes app:no-auth then app with Data account+generic matching expo-secure-store@58.0.2")
   func legacySecureStoreSearchOrderAndAccessibility() throws {
     let client = InMemoryKeychainClient()
     let group = "U9ATA49N28.si.goat.goat2.mobile"
-    client.storage[.init(service: "app", account: "goat.pen.machines", hasGeneric: false, accessGroup: group)] =
+    let keyData = Data("goat.pen.machines".utf8)
+    // Unrelated entry missing kSecAttrGeneric must NOT match or be deleted.
+    let unrelatedSlot = InMemoryKeychainClient.Slot(
+      service: "app:no-auth",
+      account: keyData,
+      generic: nil,
+      accessGroup: group
+    )
+    client.storage[unrelatedSlot] = Data("unrelated".utf8)
+    client.storage[.init(service: "app", account: keyData, generic: keyData, accessGroup: group)] =
       Data("[\"node-1\"]".utf8)
 
     let reader = LegacyExpoSecureStoreReader(accessGroup: group, client: client)
     let value = try reader.readString(forKey: "goat.pen.machines")
     #expect(value == "[\"node-1\"]")
-    #expect(client.queriedServices.map(\.service) == ["app:no-auth", "app:no-auth", "app", "app"])
-    #expect(client.queriedServices.map(\.hasGeneric) == [true, false, true, false])
-    #expect(client.queriedServices.allSatisfy { $0.accessGroup == group })
+    #expect(client.queriedEntries.map(\.service) == ["app:no-auth", "app"])
+    #expect(client.queriedEntries.allSatisfy { $0.accountIsData && $0.genericIsData && $0.accessGroup == group })
 
     #expect(LegacyExpoSecureStoreReader.expectedAccessibility(for: "goat.mobile.display.key.v1") == .whenUnlockedThisDeviceOnly)
     #expect(LegacyExpoSecureStoreReader.expectedAccessibility(for: "goat.voice.environment-grant.v1") == .whenUnlockedThisDeviceOnly)
@@ -247,6 +256,8 @@ struct GoatPlatformCoreTests {
     let deleted = try reader.delete(forKey: "goat.pen.machines")
     #expect(deleted == true)
     #expect(try reader.readString(forKey: "goat.pen.machines") == nil)
+    // Verify the unrelated generic-less Keychain entry was untouched.
+    #expect(client.storage[unrelatedSlot] == Data("unrelated".utf8))
   }
 
   @Test("LegacyExpoSecureStoreReader surfaces errSecInteractionNotAllowed as protectedDataUnavailable")

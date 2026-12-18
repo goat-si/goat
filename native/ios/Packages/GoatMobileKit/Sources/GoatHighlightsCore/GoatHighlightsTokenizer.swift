@@ -10,9 +10,10 @@ import CGoatHighlights
 public final class GoatHighlightsTokenizer: @unchecked Sendable {
   public static let shared = GoatHighlightsTokenizer()
 
-  private let lock = NSLock()
+  /// Process-global lock matching the single static `w2c_highlights` C instance in `goat_highlights.c`.
+  private static let lock = NSLock()
 
-  public init() {}
+  private init() {}
 
   /// Tokenizes `source` using @pierre/highlights `language` id into `(endUtf16, tokenId)` pairs.
   /// Returns `nil` when `language` is out of `UInt8` range or the C lexer rejects the input.
@@ -38,7 +39,7 @@ public final class GoatHighlightsTokenizer: @unchecked Sendable {
     _ body: (UnsafeBufferPointer<UInt32>) throws -> T
   ) rethrows -> T? {
     guard let languageId = UInt8(exactly: language) else { return nil }
-    return try lock.withLock {
+    return try Self.lock.withLock {
       var records: UnsafePointer<UInt32>?
       let count = goat_highlights_tokenize(utf8.baseAddress, utf8.count, languageId, &records)
       guard count >= 0 else { return nil }

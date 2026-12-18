@@ -50,6 +50,7 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
   private var started = false
   #if canImport(UIKit)
   private var observers: [NSObjectProtocol] = []
+  private var observedNotificationCenter: NotificationCenter?
   #endif
 
   public init(
@@ -172,11 +173,13 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
     #if canImport(UIKit)
     lock.lock()
     let existing = observers
+    let center = observedNotificationCenter ?? .default
     observers.removeAll()
+    observedNotificationCenter = nil
     started = false
     lock.unlock()
     for observer in existing {
-      NotificationCenter.default.removeObserver(observer)
+      center.removeObserver(observer)
     }
     #else
     lock.lock()
@@ -332,6 +335,7 @@ public extension GoatSuspensionDriver {
     lock.lock()
     if started {
       observers = [willResign, didEnterBg, willEnterFg, didBecomeActive, powerState]
+      observedNotificationCenter = notificationCenter
       lock.unlock()
     } else {
       lock.unlock()

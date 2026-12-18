@@ -96,7 +96,16 @@ let package = Package(
       dependencies: [
         .target(name: "GhosttyKit", condition: .when(platforms: [.iOS])),
       ],
-      swiftSettings: [.swiftLanguageMode(.v5)]
+      swiftSettings: [.swiftLanguageMode(.v5)],
+      linkerSettings: [
+        .linkedFramework("IOSurface", .when(platforms: [.iOS])),
+        .linkedFramework("Metal", .when(platforms: [.iOS])),
+        .linkedFramework("MetalKit", .when(platforms: [.iOS])),
+        .linkedFramework("QuartzCore", .when(platforms: [.iOS])),
+        .linkedFramework("UIKit", .when(platforms: [.iOS])),
+        .linkedLibrary("c++", .when(platforms: [.iOS])),
+        .linkedLibrary("z", .when(platforms: [.iOS])),
+      ]
     ),
 
     .target(
