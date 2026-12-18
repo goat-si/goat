@@ -47,17 +47,33 @@ impl SshEnv {
     pub fn from_env(ch: ChannelTag) -> Result<SshEnv, String> {
         Ok(SshEnv {
             exe: exe_path()?,
-            ..SshEnv::paths(ch)
+            ..SshEnv::paths(ch)?
         })
     }
 
-    /// The paths from the environment, with no binary (`--uninstall` needs none).
-    pub fn paths(ch: ChannelTag) -> SshEnv {
-        let var = |k: &str| std::env::var(env_name(ch, k)).unwrap_or_default();
-        let ssh_dir = var("SSH_DIR");
-        let home = user_home()
-            .map(|h| h.to_string_lossy().into_owned())
-            .unwrap_or_default();
+    /// The paths from the environment, with no binary (`--uninstall` needs none). A folder name that is not UTF-8 is
+    /// refused before anything is written: read as unset or rewritten, it would send the edits to another folder.
+    pub fn paths(ch: ChannelTag) -> Result<SshEnv, String> {
+        SshEnv::paths_from(ch, &|k| std::env::var_os(k), user_home())
+    }
+
+    /// [`SshEnv::paths`] with the environment and the user's home folder passed in.
+    pub fn paths_from(
+        ch: ChannelTag,
+        var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+        user_home: Option<PathBuf>,
+    ) -> Result<SshEnv, String> {
+        let text = |name: &str, v: Option<std::ffi::OsString>| -> Result<String, String> {
+            v.map_or(Ok(String::new()), |v| {
+                v.into_string().map_err(|_| {
+                    format!("{name} is not valid UTF-8; this ssh config cannot name it")
+                })
+            })
+        };
+        let ssh_dir = text(&env_name(ch, "SSH_DIR"), var(&env_name(ch, "SSH_DIR")))?;
+        let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let home = text(home_var, user_home.map(PathBuf::into_os_string))?;
+        let home_env = text(&env_name(ch, "HOME"), var(&env_name(ch, "HOME")))?;
         let dir = if ssh_dir.is_empty() {
             gopath::join(&home, ".ssh")
         } else {
@@ -73,13 +89,13 @@ impl SshEnv {
                 "known_hosts",
             )
         };
-        SshEnv {
+        Ok(SshEnv {
             channel: ch,
             dir,
             known_hosts,
-            home_env: var("HOME"),
+            home_env,
             exe: String::new(),
-        }
+        })
     }
 
     /// `<ssh dir>/goat2-pen`.
@@ -389,21 +405,17 @@ pub fn install_include(env: &SshEnv) -> Result<String, String> {
     }
     let mut backup = String::new();
     if existed {
+        // A new private file renamed over the backup: an existing backup that is a symlink or a hard link is replaced,
+        // never written through (Go's os.WriteFile follows it, sshconfig.go:281-288).
         backup = format!("{cfg}.{}-backup", ssh_dir_name(env.channel));
-        write_file(&backup, &rest)?;
+        let prefix = format!("config.{}-backup-tmp-", ssh_dir_name(env.channel));
+        replace_with(Path::new(&backup), &prefix, &rest, |tmp| {
+            goat2_pen_store::dirs::restrict_file(tmp)
+        })
+        .map_err(|e| path_error("write", &backup, &e))?;
     }
     replace_file(&cfg, &want, env.channel)?;
     Ok(backup)
-}
-
-/// `os.WriteFile(name, data, 0o600)`.
-fn write_file(name: &str, data: &[u8]) -> Result<(), String> {
-    let mut o = fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let mut f = o.open(name).map_err(|e| path_error("open", name, &e))?;
-    io::Write::write_all(&mut f, data).map_err(|e| path_error("write", name, &e))
 }
 
 /// `uninstallSSHConfig`: removes exactly the Include line `install_include` added and the config Pen wrote; the

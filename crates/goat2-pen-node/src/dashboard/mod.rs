@@ -29,6 +29,7 @@
 
 pub mod api;
 pub mod assets;
+mod deadline_io;
 pub mod gopath;
 pub mod hostkeys;
 pub mod loopback;
@@ -107,23 +108,34 @@ impl DashboardOptions {
         }
     }
 
-    /// `goat2-pen up`'s settings (`daemonOptions`): `GOAT2_PEN_HOSTKEYS`, `GOAT2_PEN_SSH_USER`, `GOAT2_PEN_SSH_DIR`
-    /// (whose `known_hosts` replaces `~/.ssh/goat2-pen/known_hosts`), and the ssh config refresh.
+    /// `goat2-pen up`'s settings (`daemonOptions`): `GOAT2_PEN_HOSTKEYS`, `GOAT2_PEN_SSH_USER` and `GOAT2_PEN_SSH_DIR`
+    /// (whose `known_hosts` replaces `~/.ssh/goat2-pen/known_hosts`; the folder is taken as the OS gives it, so a
+    /// name that is not UTF-8 is never mistaken for an unset one).
+    ///
+    /// The ssh config refresh (Go's `OnView`) stays off here: `goat2-pen-rust pipe` opens no sessions until lane P2-D's
+    /// opener is wired (`goat2-pen-cli/src/verbs/pipe.rs` `session_opener`), and a refresh would point an installed
+    /// config, Go's included, at it. The integrator turns it on with [`DashboardOptions::ssh_config`] in the change
+    /// that wires the opener.
     pub fn from_env(ch: ChannelTag) -> Result<Self, String> {
         let var = |k: &str| std::env::var(env_name(ch, k)).unwrap_or_default();
-        let ssh_dir = var("SSH_DIR");
-        let known_hosts = if ssh_dir.is_empty() {
-            hostkeys::default_known_hosts(ch).ok_or("$HOME is not defined")?
-        } else {
-            PathBuf::from(gopath::join(&ssh_dir, "known_hosts"))
+        let known_hosts = match std::env::var_os(env_name(ch, "SSH_DIR")).filter(|d| !d.is_empty())
+        {
+            Some(d) => PathBuf::from(d).join("known_hosts"),
+            None => hostkeys::default_known_hosts(ch).ok_or("$HOME is not defined")?,
         };
         Ok(DashboardOptions {
             host_key_glob: var("HOSTKEYS"),
             ssh_user: var("SSH_USER"),
             known_hosts: Some(known_hosts),
-            ssh_config: SshEnv::from_env(ch).ok(),
             ..DashboardOptions::new()
         })
+    }
+
+    /// Keeps the ssh config at `env` current on every view (Go's `OnView` `refreshSSHConfig`).
+    #[must_use]
+    pub fn ssh_config(mut self, env: SshEnv) -> Self {
+        self.ssh_config = Some(env);
+        self
     }
 
     /// Sets the presence hook.
@@ -150,8 +162,8 @@ struct Running {
 #[derive(Default)]
 struct Slot {
     running: Option<Running>,
-    /// Servers closed by the admission gate, kept until someone waits for their port and connections to close.
-    closed_servers: Vec<Arc<Server>>,
+    /// Closed servers whose listener or connections may still be open; [`Dash::stop`] waits for them.
+    closing: Vec<Arc<Server>>,
     /// Set once the daemon stops or fails closed: no dashboard opens again (`dashClosed`).
     closed: bool,
 }
@@ -200,10 +212,8 @@ impl Dash {
             let live = Live {
                 keep: Box::new(|_| true),
                 close: Box::new(move |_| {
-                    if let Some(d) = weak.upgrade()
-                        && let Some(srv) = d.take(&c, true)
-                    {
-                        lock(&d.slot).closed_servers.push(srv);
+                    if let Some(d) = weak.upgrade() {
+                        d.take(&c, true);
                     }
                 }),
             };
@@ -211,6 +221,7 @@ impl Dash {
                 Ok(k) => slot.running = Some(Running { srv, live: Some(k) }),
                 Err(e) => {
                     srv.close();
+                    slot.closing.push(srv);
                     return Err(e.to_string());
                 }
             }
@@ -221,39 +232,42 @@ impl Dash {
         }
     }
 
-    /// `stopDashboard`'s synchronous part: the server, if one runs, closed and handed back to be waited for.
-    fn take(&self, core: &Core, closing: bool) -> Option<Arc<Server>> {
+    /// `stopDashboard`'s synchronous part, in one critical section with `open` (as Go holds `dashMu`): the running
+    /// server stops accepting, every session and its token end and the redirect file goes before anyone can open a
+    /// new dashboard, and the server is kept in `closing` until its port and connections are gone. Whether one ran.
+    fn take(&self, core: &Core, closing: bool) -> bool {
         let mut slot = lock(&self.slot);
         if closing {
             slot.closed = true;
         }
         let Some(r) = slot.running.take() else {
             let _ = std::fs::remove_file(core.home().path(DASHBOARD_FILE));
-            return None;
+            return false;
         };
+        r.srv.close();
+        slot.closing.push(Arc::clone(&r.srv));
         drop(slot);
         if let Some(k) = r.live {
             core.release(k);
         }
-        r.srv.close();
-        Some(r.srv)
+        true
     }
 
-    /// `stopDashboard`: whether a dashboard was running; returns once its port and connections, and those of a
-    /// server the admission gate closed, are closed.
+    /// `stopDashboard`: whether a dashboard was running; returns once the port and connections of every closed
+    /// server (this call's, an earlier stop's, or one the admission gate closed) are gone.
     async fn stop(&self, core: &Core, closing: bool) -> bool {
-        let running = self.take(core, closing);
-        let earlier = std::mem::take(&mut lock(&self.slot).closed_servers);
-        for srv in earlier {
+        let stopped = self.take(core, closing);
+        self.drain().await;
+        stopped
+    }
+
+    /// Waits until every closed server's port and connections are gone.
+    async fn drain(&self) {
+        let waiting = lock(&self.slot).closing.clone();
+        for srv in &waiting {
             srv.join().await;
         }
-        match running {
-            Some(srv) => {
-                srv.join().await;
-                true
-            }
-            None => false,
-        }
+        lock(&self.slot).closing.retain(|s| !s.is_done());
     }
 
     /// `noteHostKeys`: keeps the problem for `ls` and logs it when it changes.
@@ -358,6 +372,12 @@ impl DashboardLane {
     /// The login published in hostkeys records (after install).
     pub fn ssh_user(&self) -> Option<String> {
         self.inner.ssh_user.get().cloned()
+    }
+
+    /// Waits until every closed dashboard's port and connections are gone (after `dashboard-stop`, the D7a
+    /// fail-closed state or the daemon's stop).
+    pub async fn closed(&self) {
+        self.inner.drain().await;
     }
 }
 

@@ -514,6 +514,12 @@ async fn idle_connections_do_not_lock_the_page_out() {
         held.push(c);
     }
     let mut extra = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    // a request on it gets no answer: the cap closes it unread, it never reaches the HTTP server
+    let _ = tokio::io::AsyncWriteExt::write_all(
+        &mut extra,
+        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
+    )
+    .await;
     assert!(
         reads_eof(&mut extra).await,
         "a 17th connection was served while 16 were held"
@@ -550,14 +556,31 @@ async fn dashboard_stop_closes_the_port_and_every_session() {
     );
     assert!(!s.path(DASHBOARD_FILE).exists(), "the unused link goes too");
     assert_eq!(lane.port(), None);
-    // a new dashboard knows no old session
+    // a new dashboard knows no old session, and the old one's close never takes the new link
     let (port2, _, _) = open(&s).await;
+    assert!(s.path(DASHBOARD_FILE).exists());
     assert_eq!(
         http(port2, Req::get("/api/state").bearer(&bearer))
             .await
             .code,
         401
     );
+    // two stops at once: both answer only once the port is closed
+    let sock = s.sock();
+    let (a, b) = tokio::join!(
+        call_verified(&sock, b"{\"op\":\"dashboard-stop\"}\n"),
+        call_verified(&sock, b"{\"op\":\"dashboard-stop\"}\n"),
+    );
+    let mut answers = [a, b];
+    answers.sort();
+    assert_eq!(
+        answers,
+        [
+            b"{\"stopped\":false}\n".to_vec(),
+            b"{\"stopped\":true}\n".to_vec()
+        ]
+    );
+    assert!(refused(port2).await);
     r.core.stop(goat2_pen_node::StopReason::Signal);
 }
 
@@ -568,7 +591,9 @@ async fn the_fail_closed_state_and_the_daemon_stop_close_the_dashboard() {
     let r = start(&s, s.options(), &[&lane]).await;
     let (port, tok, _) = open(&s).await;
     r.core.enter_fail_closed("test: account state");
-    until(|| lane.port().is_none()).await;
+    // the admission gate closed it synchronously; its port and connections are gone once it drained
+    assert_eq!(lane.port(), None);
+    tokio::time::timeout(WAIT, lane.closed()).await.unwrap();
     assert!(
         refused(port).await,
         "the fail-closed state closes the page at once"

@@ -142,10 +142,13 @@ async fn host_keys_and_known_hosts_match_go() {
     until(|| !kh(g.path()).is_empty() && !kh(s.dir.path()).is_empty()).await;
     assert_eq!(kh(s.dir.path()), kh(g.path()));
     let node = rust.core.keys().node_id.clone();
-    assert_eq!(
-        kh(g.path()),
-        format!("goat2-pen-hk,goat2-pen-{node} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk\n")
-    );
+    let ed = format!("goat2-pen-hk,goat2-pen-{node} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk\n");
+    if root_user {
+        // root reads the 000 key too
+        assert!(kh(g.path()).contains(&ed), "{}", kh(g.path()));
+    } else {
+        assert_eq!(kh(g.path()), ed);
+    }
 
     let cfg = |root: &Path| {
         std::fs::read_to_string(root.join("ssh/goat2-pen/config"))

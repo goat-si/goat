@@ -57,12 +57,16 @@ browser helpers (`OS-LAUNCH`, "a command the person typed").
    lane serves answers `unknown op` (today `approve` and `deny`, which are P2-G's, and `relays` until P2-C's lane is
    installed). The revoke answer is spliced from the op's bytes so its `results` keep Go's member order.
 2. **The server is registered with `Core::admit`** (keep always true). The D7a fail-closed state and the daemon's
-   stop close it at once; afterwards no dashboard opens again (`the daemon is stopping`). `dashboard-stop` answers
-   only after the port and every connection are closed. The lane task closes it again on stop and waits.
-3. **Idle timeout.** hyper's header read timeout runs while a kept-alive connection waits for its next request, so
-   it is Go's `IdleTimeout` and `ReadHeaderTimeout` at once (both 5 s in Go). The body has 10 s; an answer has 90 s,
-   after which the connection is dropped. A connection past the 16th is closed at once; a slot frees before its
-   socket closes.
+   stop close it at once; afterwards no dashboard opens again (`the daemon is stopping`). Closing happens in one
+   critical section with `open` (Go's `dashMu`): the server stops accepting, every session and its token end and
+   the redirect file goes before a new dashboard can mint, and the closed server is kept until its port and
+   connections are gone. `dashboard-stop`, from any number of callers, answers only after every closed server is
+   gone (a shared completion flag); the lane task waits the same way on stop.
+3. **Timeouts.** hyper's header read timeout runs while a kept-alive connection waits for its next request, so it is
+   Go's `IdleTimeout` and `ReadHeaderTimeout` at once (both 5 s in Go). The body has 10 s. Go's 90 s
+   `WriteTimeout` is a write deadline set when each request's headers are read (`deadline_io.rs`): every socket
+   write, flush or shutdown after it fails, so a client that stops reading cannot hold a slot. A connection past the
+   16th is closed unread; a slot frees before its socket closes.
 4. **Hooks for other lanes' state.** The state answer starts a presence sync through `DashboardOptions::presence`
    (P2-B's `refresh_presence`) and lists pending requests through `DashboardOptions::pending` (P2-G's book; empty
    until then, and D7a refuses a home with pending requests anyway). The integrator wires both when it adds
@@ -80,20 +84,34 @@ browser helpers (`OS-LAUNCH`, "a command the person typed").
    `GetComputerNameW`); `GOAT2_PEN_SSH_USER` still overrides it.
 9. **`ApproveQuestion` and `NormalizeFingerprint`** are delegated to P2-G by P2-A (`runtime/mod.rs:14-16`) and P2-G
    has not landed, so the dashboard keeps its own copies; the integrator can fold them into `account` later.
+10. **No ssh config that cannot connect.** `goat2-pen-rust pipe` opens no sessions until P2-D's opener is wired
+    (`goat2-pen-cli/src/verbs/pipe.rs` `session_opener` returns none). Until then `ssh-config --write` and
+    `--install` are refused before anything is written (printing and `--uninstall` work as in Go), and
+    `DashboardOptions::from_env` leaves the daemon's ssh config refresh off, because a refresh would point an
+    installed config, Go's included, at the Rust `pipe`. The integrator sets `PIPE_OPENS_SESSIONS` in
+    `verbs/ssh_config.rs` and adds `.ssh_config(SshEnv::from_env(channel)?)` in the change that wires the opener.
+11. **Hardening beyond Go, from review round 1.** The `--install` backup is a new private file renamed over the old
+    one, so a backup that is a symlink or hard link is replaced, never written through (Go's `os.WriteFile` follows
+    it, `sshconfig.go:281-288`). A `GOAT2_PEN_SSH_DIR`, `GOAT2_PEN_HOME` or home folder whose name is not UTF-8 is
+    refused before `ssh-config` writes (never read as unset, which would send the edits to `~/.ssh`); the daemon's
+    `known_hosts` path takes the OS name as it is. The loopback reads at most 64 KiB for the implementation check.
 
 ## Verification (head of this branch, macOS arm64)
 
 - `cargo test --locked -p goat2-pen-node -p goat2-pen-cli`: 36 test binaries, 234 passed, 0 failed.
 - New tests: `tests/p2i_dashboard.rs` (10: token, guard and refusals that close, Go's body checks, actions through
-  the socket with and without the serving lane, state shape and hooks, server id and logout, 16-connection cap and
-  idle timeout, `dashboard-stop`, fail-closed and daemon stop, link expiry by clock and timer); `tests/p2i_go.rs`
+  the socket with and without the serving lane, state shape and hooks, server id and logout, a request on the 17th
+  connection left unanswered and the idle timeout, `dashboard-stop` including two at once and a reopened link that
+  survives, fail-closed and daemon stop with the drain awaited, link expiry by clock and timer); `tests/p2i_go.rs`
   (the ops, 23 requests before a session, the served files whole, the state, 14 action bodies, invite, logout and
   stop, against a live Go daemon on a copy of the same home); `tests/p2i_sshconfig_go.rs` (9 scenarios of print,
   write, install below v1's Include, install again, through a symlink, uninstall; no mesh and a broken mesh; exit
   code, stdout, stderr and every file compared with the Go binary); `tests/p2i_hostkeys.rs` (Go and Rust sign the
   same keys and login, report the same `hostKeysError`, write byte-equal `known_hosts` and the same refreshed ssh
-  config; an invalid `SSH_USER` refuses the start); `verbs/dashboard/tests.rs` in the CLI (every message of the
-  `dashboard` verb against an in-process daemon); unit tests in `assets`, `session`, `api`, `gopath`, `hostkeys`.
+  config; an invalid `SSH_USER` refuses the start), plus the Rust-only backup symlink and non-UTF-8 tests;
+  `verbs/dashboard/tests.rs` in the CLI (every message of the `dashboard` verb against an in-process daemon); unit
+  tests in `assets`, `session`, `api`, `gopath`, `hostkeys` and `deadline_io` (a write the reader never takes fails
+  at the deadline, under a paused clock).
 - `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings`: clean.
 - `cargo fmt --all -- --check`, `scripts/check-layers.py` (cargo metadata and `--manifests`: 73 crates, 0
   violations), `node scripts/check-discipline.ts origin/goat2` (0 findings), `git diff --check`: clean.

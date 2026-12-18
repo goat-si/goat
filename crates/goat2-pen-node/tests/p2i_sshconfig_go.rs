@@ -397,3 +397,69 @@ fn the_config_text_is_channel_aware_and_leaves_reuse_out_when_the_socket_path_wo
     assert_eq!(sshconfig::quote_arg(r#"C:\a b\"x\"#), r#""C:\a b\\\"x\\""#);
     let _: PathBuf = PathBuf::new();
 }
+
+/// Rust-only hardening: an existing backup that is a symlink is replaced by a new private file, never written
+/// through (Go's os.WriteFile follows it).
+#[test]
+fn install_replaces_a_symlinked_backup_instead_of_writing_through_it() {
+    let tmp = tempfile::Builder::new()
+        .prefix("p2i-bak-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let ssh = root.join("ssh");
+    write(&ssh.join("config"), "Host a\n");
+    write(&root.join("elsewhere"), "precious\n");
+    std::os::unix::fs::symlink(root.join("elsewhere"), ssh.join("config.goat2-pen-backup"))
+        .unwrap();
+    let s = ssh.to_str().unwrap().to_owned();
+    let env = SshEnv {
+        channel: ChannelTag::Release,
+        known_hosts: format!("{s}/known_hosts"),
+        dir: s,
+        home_env: String::new(),
+        exe: "/bin/pen".into(),
+    };
+    let backup = sshconfig::install_include(&env).unwrap();
+    assert_eq!(backup, format!("{}/config.goat2-pen-backup", ssh.display()));
+    assert_eq!(
+        std::fs::read_to_string(root.join("elsewhere")).unwrap(),
+        "precious\n"
+    );
+    let meta = std::fs::symlink_metadata(&backup).unwrap();
+    assert!(
+        meta.file_type().is_file(),
+        "the backup is a file of its own now"
+    );
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "Host a\n");
+}
+
+/// A folder name that is not UTF-8 is refused, never read as unset (which would send the edits to ~/.ssh).
+#[test]
+fn non_utf8_folders_are_refused_before_anything_is_written() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+    let bad = OsString::from_vec(b"/tmp/\xffssh".to_vec());
+    let home = Some(PathBuf::from("/home/u"));
+    let var = |k: &str| (k == "GOAT2_PEN_SSH_DIR").then(|| bad.clone());
+    assert_eq!(
+        SshEnv::paths_from(ChannelTag::Release, &var, home.clone()),
+        Err("GOAT2_PEN_SSH_DIR is not valid UTF-8; this ssh config cannot name it".into())
+    );
+    let var = |k: &str| (k == "GOAT2_DEV_PEN_HOME").then(|| bad.clone());
+    assert!(SshEnv::paths_from(ChannelTag::Dev, &var, home.clone()).is_err());
+    assert!(
+        SshEnv::paths_from(
+            ChannelTag::Release,
+            &|_| None,
+            Some(PathBuf::from(bad.clone()))
+        )
+        .is_err()
+    );
+    let ok = SshEnv::paths_from(ChannelTag::Dev, &|_| None, home).unwrap();
+    assert_eq!(
+        (ok.dir.as_str(), ok.known_hosts.as_str()),
+        ("/home/u/.ssh", "/home/u/.ssh/goat2-dev-pen/known_hosts")
+    );
+}

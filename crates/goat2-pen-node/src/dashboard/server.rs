@@ -9,7 +9,7 @@
 //! `Origin` is not `http://<Host>`. Refusals close their connection, so 16 of them cannot lock the page out.
 //!
 //! [`Server::close`] stops accepting and drops every connection; [`Server::join`] waits until the listener and every
-//! connection are gone.
+//! connection are gone (any number of callers may wait).
 //!
 //! Owner: lane P2-I (dashboard). Ports `pen/internal/daemon/dashboard.go` (`startDashboard`, `origin`, `routes`,
 //! `guard`, `authed`, `writeJSON`, `jsonError`, `capListener`, `capConn`) and the `net/http` behaviour they rely on
@@ -32,9 +32,10 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 
 use super::assets::{Asset, assets};
+use super::deadline_io::{DeadlineIo, WriteDeadline};
 use super::session::{
     DASHBOARD_FILE, DashboardReply, Sessions, random_b64, redirect_page, server_id,
 };
@@ -67,7 +68,8 @@ pub(crate) struct Server {
     pub(crate) sess: Mutex<Sessions>,
     assets: Vec<Asset>,
     stop: watch::Sender<bool>,
-    task: Mutex<Option<JoinHandle<()>>>,
+    /// Set once the listener and every connection are closed.
+    done: watch::Sender<bool>,
     pub(crate) hooks: Hooks,
     ttl: Duration,
     idle: Duration,
@@ -97,13 +99,12 @@ impl Server {
             key: rand::random(),
             sess: Mutex::new(Sessions::default()),
             stop,
-            task: Mutex::new(None),
+            done: watch::channel(false).0,
             hooks,
             ttl,
             idle,
         });
-        let task = tokio::spawn(Arc::clone(&srv).serve(listener, rx));
-        *lock(&srv.task) = Some(task);
+        tokio::spawn(Arc::clone(&srv).serve(listener, rx));
         Ok(srv)
     }
 
@@ -158,10 +159,13 @@ impl Server {
 
     /// Waits until the listener and every connection are closed (after [`Server::close`]).
     pub(crate) async fn join(&self) {
-        let task = lock(&self.task).take();
-        if let Some(t) = task {
-            let _ = t.await;
-        }
+        let mut done = self.done.subscribe();
+        let _ = done.wait_for(|d| *d).await;
+    }
+
+    /// Whether the listener and every connection are closed.
+    pub(crate) fn is_done(&self) -> bool {
+        *self.done.borrow()
     }
 
     /// The accept loop (`capListener`): a connection past the cap is closed at once.
@@ -188,6 +192,7 @@ impl Server {
         drop(listener);
         conns.abort_all();
         while conns.join_next().await.is_some() {}
+        self.done.send_replace(true);
     }
 
     /// One connection; its slot frees before its socket closes (`capConn.Close`).
@@ -198,14 +203,20 @@ impl Server {
         mut stop: watch::Receiver<bool>,
     ) {
         let srv = Arc::clone(&self);
-        let svc = service_fn(move |req| Arc::clone(&srv).respond(req));
+        let deadline = WriteDeadline::default();
+        let per_request = deadline.clone();
+        let svc = service_fn(move |req| {
+            per_request.set(tokio::time::Instant::now() + WRITE_TIMEOUT);
+            Arc::clone(&srv).respond(req)
+        });
         let mut b = http1::Builder::new();
         // The header read deadline also runs while a kept-alive connection waits for its next request, so it is
         // Go's IdleTimeout and ReadHeaderTimeout at once (both 5 s there).
         b.timer(TokioTimer::new())
             .header_read_timeout(self.idle)
             .max_buf_size(MAX_HEADER_BYTES + 4096);
-        let mut conn = Box::pin(b.serve_connection(TokioIo::new(s), svc));
+        let io = TokioIo::new(DeadlineIo::new(s, deadline));
+        let mut conn = Box::pin(b.serve_connection(io, svc));
         tokio::select! {
             _ = &mut conn => {}
             () = stopped(&mut stop) => {}
@@ -214,7 +225,8 @@ impl Server {
         drop(conn);
     }
 
-    /// One request within the write timeout; past it the connection is dropped, as Go's write deadline does.
+    /// One request within the write timeout (the socket writes obey the same deadline through [`DeadlineIo`]); past
+    /// it the connection is dropped, as Go's write deadline does.
     async fn respond(self: Arc<Self>, req: Request<Incoming>) -> io::Result<Response<Body>> {
         tokio::time::timeout(WRITE_TIMEOUT, self.handle(req))
             .await

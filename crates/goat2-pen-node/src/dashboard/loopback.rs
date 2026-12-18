@@ -16,7 +16,10 @@ const CHECK: &[u8] = b"{\"op\":\"status\",\"continue\":true}\n";
 const CHECK_WAIT: Duration = Duration::from_secs(10);
 /// How long an op may take: approve, revoke and lock push to every member (30 s each), as Go's write timeout allows.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(90);
-/// The longest answer line read.
+/// The longest check answer read: a Rust daemon's compact status is under 4 KiB, and the switch contract reads at
+/// most 64 KiB (a longer line cannot be from Rust).
+const CHECK_CAP: usize = 64 << 10;
+/// The longest op answer read (an `ls` of a full mesh stays far below it).
 const LINE_CAP: usize = 16 << 20;
 
 #[cfg(unix)]
@@ -36,12 +39,17 @@ fn connect(path: &Path) -> io::Result<Stream> {
     Ok(s)
 }
 
-fn read_line(s: &mut Stream, buf: &mut Vec<u8>, deadline: Instant) -> io::Result<Vec<u8>> {
+fn read_line(
+    s: &mut Stream,
+    buf: &mut Vec<u8>,
+    cap: usize,
+    deadline: Instant,
+) -> io::Result<Vec<u8>> {
     loop {
         if let Some(i) = buf.iter().position(|&b| b == b'\n') {
             return Ok(buf.drain(..=i).collect());
         }
-        if buf.len() > LINE_CAP {
+        if buf.len() > cap {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "answer over the cap",
@@ -81,8 +89,8 @@ fn call_blocking(sock: &Path, line: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())?;
     s.write_all(CHECK).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
-    let first =
-        read_line(&mut s, &mut buf, Instant::now() + CHECK_WAIT).map_err(|e| e.to_string())?;
+    let first = read_line(&mut s, &mut buf, CHECK_CAP, Instant::now() + CHECK_WAIT)
+        .map_err(|e| e.to_string())?;
     let is_rust = serde_json::from_slice::<serde_json::Value>(&first)
         .ok()
         .is_some_and(|v| v.get("impl").and_then(|i| i.as_str()) == Some("rust"));
@@ -90,7 +98,7 @@ fn call_blocking(sock: &Path, line: &[u8]) -> Result<Vec<u8>, String> {
         return Err("the control socket is not served by this Rust node".into());
     }
     s.write_all(line).map_err(|e| e.to_string())?;
-    read_line(&mut s, &mut buf, Instant::now() + ANSWER_WAIT).map_err(|e| e.to_string())
+    read_line(&mut s, &mut buf, LINE_CAP, Instant::now() + ANSWER_WAIT).map_err(|e| e.to_string())
 }
 
 /// Runs the op `line` (LF included) on the control socket at `sock`: its answer line, or the `error` it answered.

@@ -14,11 +14,14 @@ fn is_sep(c: char) -> bool {
     c == '/' || (cfg!(windows) && c == '\\')
 }
 
-/// `filepath.Clean` (lexical; on Windows a drive prefix is kept as the first element).
+/// `filepath.Clean` (lexical; on Windows a drive prefix is kept as the first element and a UNC path keeps its two
+/// leading separators).
 pub fn clean(p: &str) -> String {
     if p.is_empty() {
         return ".".into();
     }
+    let unc =
+        cfg!(windows) && p.len() > 2 && p[..2].chars().all(is_sep) && !p[2..].starts_with(is_sep);
     let rooted = p.starts_with(is_sep);
     let mut out: Vec<&str> = Vec::new();
     for part in p.split(is_sep) {
@@ -35,6 +38,9 @@ pub fn clean(p: &str) -> String {
         }
     }
     let body = out.join(&SEP.to_string());
+    if unc {
+        return format!("{SEP}{SEP}{body}");
+    }
     match (rooted, body.is_empty()) {
         (true, _) => format!("{SEP}{body}"),
         (false, true) => ".".into(),
