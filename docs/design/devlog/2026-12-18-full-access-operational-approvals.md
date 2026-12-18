@@ -130,6 +130,27 @@ Regression tests added or rewritten:
 - `goat2-host` `tests/agent_grants.rs`, `tests/mcp_control_extended.rs`,
   `tests/remote_settings_mcp.rs`, `tests/pending_request_mcp.rs` updated to the new rule.
 
+## 2026-12-19: code-size ratchets
+
+CI's `Fast TypeScript checks` flagged `rust-file-lines-over-1000` (`control/gate.rs` reached
+1,020 lines) and `host-core-src-lines` (+100 production lines in `goat2-host-core/src`). The pure
+Decline scans (`declined_in_run`, `run_declined_any_approval`, `grant_guards_path`) and
+`mode_changed` moved to `goat2-host-ports::grants`. The provenance check and mode re-read moved
+to `goat2-host-cua` (`full_access_person_run_with_views`, `full_access_mode_now`), with thin
+wrappers and re-exports left in `goat2-host-core::grants`. The control gate's full-access shortcut
+moved to `control/gate/full_access.rs`. The branch merged `origin/goat2` once so the local check
+matched CI. `pnpm check:ratchets` then exited 0: `rust-file-lines-over-1000` 134 / 134,
+`host-core-src-lines` 91487 / 91495.
+
+Proofs after the merge, Linux, `CARGO_BUILD_JOBS=4`: `goat2-host-core --lib` 652 passed;
+`goat2-host-mcp-dispatch --lib` 626 passed, 3 failed: the two headless browser tests (failing on
+the base too) and `brain_tests::issue_6312::a_force_stop_taken_after_the_fence_ran_out_stops_nothing`,
+which arrived with the merge and passed 5 of 5 runs on its own (a timing test under full-suite
+load, unrelated to the approval gates); the five `goat2-host` integration files above,
+`goat2-host-control-runtime`, `goat2-host-ports`, `goat2-host-mcp-catalog` and `goat2-host-cua`
+passed; clippy `-D warnings` on those five crates, fmt, layers (both modes), discipline and
+`git diff --check` clean.
+
 ## Review
 
 - Round 1 (`gpt-6.3-astra`, high, default tier) on `f74acee146`: P1s on caller provenance
