@@ -1,273 +1,18 @@
-// File-level static analyzers backing scripts/lib/perf-guards.ts.
+// TypeScript/Swift/Kotlin static analyzers (Guards 3-8) backing scripts/lib/perf-guards.ts.
 import ts from "typescript";
-import {
-  CODE_FILE_PATTERN,
-  DECLARATION_FILE_PATTERN,
-  GENERATED_PATTERN,
-  IGNORED_DIRS_PATTERN,
-  isProductionRust,
-  isTestCode,
-  normalizeRepoPath,
-  rustProductionMask,
-  scriptKindFor,
-} from "./ratchet-source.ts";
+import { normalizeRepoPath, scriptKindFor } from "./ratchet-source.ts";
 import type { PerfGuardFinding } from "./perf-guards.ts";
-
-const TEST_HELPER_FILE = /(?:TestHarness|testkit|\.(?:test|spec)\.|\/__tests__\/|\/tests\/)/iu;
-
-export function isProductionTs(file: string): boolean {
-  const norm = normalizeRepoPath(file);
-  return (
-    CODE_FILE_PATTERN.test(norm) &&
-    !DECLARATION_FILE_PATTERN.test(norm) &&
-    !isTestCode(norm) &&
-    !TEST_HELPER_FILE.test(norm) &&
-    !GENERATED_PATTERN.test(norm) &&
-    !IGNORED_DIRS_PATTERN.test(norm)
-  );
-}
-
-function lineNumberAt(text: string, index: number): number {
-  let line = 1;
-  for (let i = 0; i < index && i < text.length; i++) {
-    if (text[i] === "\n") line++;
-  }
-  return line;
-}
-
-function unwrapExpr(node: ts.Expression): ts.Expression {
-  let cur = node;
-  while (
-    ts.isParenthesizedExpression(cur) ||
-    ts.isAsExpression(cur) ||
-    ts.isNonNullExpression(cur) ||
-    ts.isSatisfiesExpression(cur) ||
-    ts.isTypeAssertionExpression(cur)
-  ) {
-    cur = cur.expression;
-  }
-  return cur;
-}
-
-function lineOfNode(sf: ts.SourceFile, node: ts.Node): number {
-  return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-}
-
-/**
- * Blank Swift/Kotlin line comments, nested block comments, triple-quoted strings,
- * double-quoted strings, and char literals while preserving newlines for exact line numbers.
- */
-export function maskSwiftOrKotlin(text: string): string {
-  const out = text.split("");
-  const blank = (a: number, b: number) => {
-    for (let k = a; k < b; k++) {
-      if (text[k] !== "\n") out[k] = " ";
-    }
-  };
-  for (let i = 0; i < text.length; ) {
-    const start = i;
-    if (text[i] === "/" && text[i + 1] === "/") {
-      const end = text.indexOf("\n", i);
-      const stop = end < 0 ? text.length : end;
-      blank(start, stop);
-      i = stop;
-      continue;
-    }
-    if (text[i] === "/" && text[i + 1] === "*") {
-      let depth = 1;
-      i += 2;
-      while (i < text.length && depth > 0) {
-        if (text[i] === "/" && text[i + 1] === "*") {
-          depth++;
-          i += 2;
-        } else if (text[i] === "*" && text[i + 1] === "/") {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      blank(start, i);
-      continue;
-    }
-    if (text.startsWith('"""', i)) {
-      i += 3;
-      const close = text.indexOf('"""', i);
-      if (close < 0) {
-        blank(start, text.length);
-        break;
-      }
-      i = close + 3;
-      while (text[i] === '"') i++;
-      blank(start, i);
-      continue;
-    }
-    if (text[i] === '"') {
-      i++;
-      while (i < text.length) {
-        if (text[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (text[i] === '"' || text[i] === "\n") {
-          i++;
-          break;
-        }
-        i++;
-      }
-      blank(start, i);
-      continue;
-    }
-    if (text[i] === "'") {
-      i++;
-      while (i < text.length) {
-        if (text[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (text[i] === "'" || text[i] === "\n") {
-          i++;
-          break;
-        }
-        i++;
-      }
-      blank(start, i);
-      continue;
-    }
-    i++;
-  }
-  return out.join("");
-}
-
-/** Collect all string and template literal chunks in a TS/JS AST with their line numbers. */
-function collectTsStringChunks(
-  sf: ts.SourceFile,
-): Array<{ readonly text: string; readonly line: number }> {
-  const chunks: Array<{ readonly text: string; readonly line: number }> = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddle(node) ||
-      ts.isTemplateTail(node)
-    ) {
-      chunks.push({ text: node.text, line: lineOfNode(sf, node) });
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return chunks;
-}
-
-// ---------------------------------------------------------------------------
-// Guard 1 & 2: SQLite WAL pragmas & LENGTH(CAST(... AS BLOB))
-// ---------------------------------------------------------------------------
-
-const SQLITE_WAL_PRAGMA_RE =
-  /PRAGMA\s+journal_mode\s*=\s*WAL\b|pragma_update\s*\(\s*[^,;]+,\s*["']journal_mode["']\s*,\s*["']WAL["']\s*\)/iu;
-const SQLITE_LENGTH_CAST_BLOB_RE = /\bLENGTH\s*\(\s*CAST\s*\([^)]+\bAS\s+BLOB\s*\)\s*\)/giu;
-
-export function analyzeSqliteGuards(
-  filePath: string,
-  text: string,
-  sf?: ts.SourceFile,
-): PerfGuardFinding[] {
-  const file = normalizeRepoPath(filePath);
-  const findings: PerfGuardFinding[] = [];
-
-  if (file.endsWith(".rs")) {
-    if (!isProductionRust(file)) return findings;
-    if (!/journal_mode|length\s*\(/iu.test(text)) return findings;
-    const masked = rustProductionMask(text, true);
-
-    const walMatch = SQLITE_WAL_PRAGMA_RE.exec(masked);
-    if (walMatch !== null) {
-      const walLine = lineNumberAt(masked, walMatch.index);
-      if (!/\bjournal_size_limit\b/iu.test(masked)) {
-        findings.push({
-          guard: "sqlite-wal-missing-pragmas",
-          file,
-          line: walLine,
-          detail: "SQLite WAL open site missing PRAGMA journal_size_limit",
-        });
-      }
-      if (!/\bauto_vacuum\b/iu.test(masked)) {
-        findings.push({
-          guard: "sqlite-wal-missing-pragmas",
-          file,
-          line: walLine,
-          detail: "SQLite WAL open site missing PRAGMA auto_vacuum",
-        });
-      }
-    }
-
-    for (const m of masked.matchAll(SQLITE_LENGTH_CAST_BLOB_RE)) {
-      findings.push({
-        guard: "sqlite-length-cast-blob",
-        file,
-        line: lineNumberAt(masked, m.index ?? 0),
-        detail: `Use octet_length(...) instead of ${m[0]}`,
-      });
-    }
-    return findings;
-  }
-
-  if (file.endsWith(".sql")) {
-    if (TEST_HELPER_FILE.test(file) || isTestCode(file)) return findings;
-    for (const m of text.matchAll(SQLITE_LENGTH_CAST_BLOB_RE)) {
-      findings.push({
-        guard: "sqlite-length-cast-blob",
-        file,
-        line: lineNumberAt(text, m.index ?? 0),
-        detail: `Use octet_length(...) instead of ${m[0]}`,
-      });
-    }
-    return findings;
-  }
-
-  if (!isProductionTs(file)) return findings;
-  if (!/journal_mode|length\s*\(/iu.test(text)) return findings;
-
-  const source =
-    sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const chunks = collectTsStringChunks(source);
-  const joined = chunks.map((c) => c.text).join("\n");
-
-  const walChunk = chunks.find((c) => SQLITE_WAL_PRAGMA_RE.test(c.text));
-  if (walChunk !== undefined) {
-    if (!/\bjournal_size_limit\b/iu.test(joined)) {
-      findings.push({
-        guard: "sqlite-wal-missing-pragmas",
-        file,
-        line: walChunk.line,
-        detail: "SQLite WAL open site missing PRAGMA journal_size_limit",
-      });
-    }
-    if (!/\bauto_vacuum\b/iu.test(joined)) {
-      findings.push({
-        guard: "sqlite-wal-missing-pragmas",
-        file,
-        line: walChunk.line,
-        detail: "SQLite WAL open site missing PRAGMA auto_vacuum",
-      });
-    }
-  }
-
-  for (const chunk of chunks) {
-    for (const m of chunk.text.matchAll(SQLITE_LENGTH_CAST_BLOB_RE)) {
-      const offsetLines = (chunk.text.slice(0, m.index ?? 0).match(/\n/gu) ?? []).length;
-      findings.push({
-        guard: "sqlite-length-cast-blob",
-        file,
-        line: chunk.line + offsetLines,
-        detail: `Use octet_length(...) instead of ${m[0]}`,
-      });
-    }
-  }
-
-  return findings;
-}
+import {
+  bodyReachesPredicate,
+  buildLexicalFunctionIndex,
+  enclosingTsSymbol,
+  isProductionTs,
+  lineNumberAt,
+  lineOfNode,
+  maskSwiftOrKotlin,
+  unwrapExpr,
+  type LexicalFunctionIndex,
+} from "./perf-guards-sqlite.ts";
 
 // ---------------------------------------------------------------------------
 // Guard 3: Unbounded Atom.keepAlive on mobile detail atoms
@@ -314,6 +59,7 @@ export function analyzeMobileKeepAliveAtoms(
   const source =
     sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   const { atomNamespaces, familyNames, keepAliveNames } = importedReactivityAliases(source);
+  const index = buildLexicalFunctionIndex(source);
   const findings: PerfGuardFinding[] = [];
 
   const isFamilyCall = (node: ts.Node): boolean => {
@@ -334,34 +80,48 @@ export function analyzeMobileKeepAliveAtoms(
     }
     if (ts.isIdentifier(node) && keepAliveNames.has(node.text)) {
       const parent = node.parent;
-      // Ignore the import specifier itself.
       if (ts.isImportSpecifier(parent)) return false;
-      // Avoid double-counting `Atom.keepAlive` where `keepAlive` is the property name.
       if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
       return true;
     }
     return false;
   };
 
-  const visit = (node: ts.Node, inFamily: boolean): void => {
+  const seenSym = new Map<string, number>();
+  const visit = (node: ts.Node): void => {
     if (isFamilyCall(node)) {
       const call = node as ts.CallExpression;
-      for (const arg of call.arguments) visit(arg, true);
+      const factoryArg = call.arguments[0];
+      if (factoryArg !== undefined) {
+        const arg = unwrapExpr(factoryArg);
+        let leaks = false;
+        if (ts.isIdentifier(arg)) {
+          const target = index.resolve(arg.text, call);
+          if (target !== undefined && bodyReachesPredicate(target.body, isKeepAliveRef, index)) {
+            leaks = true;
+          }
+        } else {
+          leaks = bodyReachesPredicate(arg, isKeepAliveRef, index);
+        }
+        if (leaks) {
+          const sym = enclosingTsSymbol(call);
+          const ord = (seenSym.get(sym) ?? 0) + 1;
+          seenSym.set(sym, ord);
+          findings.push({
+            guard: "mobile-unbounded-keepalive-atom",
+            file,
+            site: `${file}#family:${sym}#${ord}`,
+            line: lineOfNode(source, call),
+            detail: "Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session",
+          });
+        }
+      }
       return;
     }
-    if (inFamily && isKeepAliveRef(node)) {
-      findings.push({
-        guard: "mobile-unbounded-keepalive-atom",
-        file,
-        line: lineOfNode(source, node),
-        detail: "Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session",
-      });
-      return;
-    }
-    ts.forEachChild(node, (child) => visit(child, inFamily));
+    ts.forEachChild(node, visit);
   };
 
-  visit(source, false);
+  visit(source);
   return findings;
 }
 
@@ -386,86 +146,6 @@ function isDateParseCall(node: ts.Node): boolean {
   );
 }
 
-interface LocalFnInfo {
-  readonly directHit: boolean;
-  readonly calls: ReadonlySet<string>;
-}
-
-function buildLocalCallGraph(
-  sf: ts.SourceFile,
-  predicate: (node: ts.Node) => boolean,
-): Map<string, LocalFnInfo> {
-  const graph = new Map<string, LocalFnInfo>();
-  const scanBody = (root: ts.Node): LocalFnInfo => {
-    let directHit = false;
-    const calls = new Set<string>();
-    const walk = (n: ts.Node): void => {
-      if (predicate(n)) directHit = true;
-      if (ts.isCallExpression(n)) {
-        const callee = unwrapExpr(n.expression);
-        if (ts.isIdentifier(callee)) calls.add(callee.text);
-      }
-      ts.forEachChild(n, walk);
-    };
-    walk(root);
-    return { directHit, calls };
-  };
-  const collect = (node: ts.Node): void => {
-    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
-      graph.set(node.name.text, scanBody(node.body));
-    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const init = unwrapExpr(node.initializer);
-      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-        graph.set(node.name.text, scanBody(init.body));
-      }
-    }
-    ts.forEachChild(node, collect);
-  };
-  collect(sf);
-  return graph;
-}
-
-function reachesHit(
-  name: string,
-  graph: ReadonlyMap<string, LocalFnInfo>,
-  seen = new Set<string>(),
-): boolean {
-  if (seen.has(name)) return false;
-  seen.add(name);
-  const info = graph.get(name);
-  if (info === undefined) return false;
-  if (info.directHit) return true;
-  for (const callee of info.calls) {
-    if (reachesHit(callee, graph, seen)) return true;
-  }
-  return false;
-}
-
-function expressionReachesPredicate(
-  node: ts.Node,
-  predicate: (n: ts.Node) => boolean,
-  graph: ReadonlyMap<string, LocalFnInfo>,
-): boolean {
-  let found = false;
-  const walk = (n: ts.Node): void => {
-    if (found) return;
-    if (predicate(n)) {
-      found = true;
-      return;
-    }
-    if (ts.isCallExpression(n)) {
-      const callee = unwrapExpr(n.expression);
-      if (ts.isIdentifier(callee) && reachesHit(callee.text, graph)) {
-        found = true;
-        return;
-      }
-    }
-    ts.forEachChild(n, walk);
-  };
-  walk(node);
-  return found;
-}
-
 export function analyzeSortComparatorDateParse(
   filePath: string,
   text: string,
@@ -479,8 +159,9 @@ export function analyzeSortComparatorDateParse(
 
   const source =
     sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const graph = buildLocalCallGraph(source, isDateParseCall);
+  const index = buildLexicalFunctionIndex(source);
   const findings: PerfGuardFinding[] = [];
+  const seenKey = new Map<string, number>();
 
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
@@ -495,14 +176,21 @@ export function analyzeSortComparatorDateParse(
           const cb = unwrapExpr(rawCb);
           let hasDateParse = false;
           if (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) {
-            hasDateParse = expressionReachesPredicate(cb.body, isDateParseCall, graph);
+            hasDateParse = bodyReachesPredicate(cb.body, isDateParseCall, index);
           } else if (ts.isIdentifier(cb)) {
-            hasDateParse = reachesHit(cb.text, graph);
+            const target = index.resolve(cb.text, node);
+            if (target !== undefined) {
+              hasDateParse = bodyReachesPredicate(target.body, isDateParseCall, index);
+            }
           }
           if (hasDateParse) {
+            const base = `${enclosingTsSymbol(node)}:${callee.name.text}`;
+            const ord = (seenKey.get(base) ?? 0) + 1;
+            seenKey.set(base, ord);
             findings.push({
               guard: "sort-comparator-date-parse",
               file,
+              site: `${file}#sort:${base}#${ord}`,
               line: lineOfNode(source, node),
               detail: `Date.parse() inside .${callee.name.text}() comparator (pre-parse timestamps before sorting)`,
             });
@@ -557,6 +245,13 @@ function isObjectValuesCardsCall(node: ts.Node): boolean {
   return firstArg !== undefined && isCardsExpr(firstArg);
 }
 
+function isCallbackExpr(expr: ts.Expression, index: LexicalFunctionIndex, useSite: ts.Node): boolean {
+  const cur = unwrapExpr(expr);
+  if (ts.isArrowFunction(cur) || ts.isFunctionExpression(cur)) return true;
+  if (ts.isIdentifier(cur)) return index.resolve(cur.text, useSite) !== undefined;
+  return false;
+}
+
 export function analyzeSyncCallbackCardsScan(
   filePath: string,
   text: string,
@@ -568,30 +263,41 @@ export function analyzeSyncCallbackCardsScan(
 
   const source =
     sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const graph = buildLocalCallGraph(source, isObjectValuesCardsCall);
+  const index = buildLexicalFunctionIndex(source);
   const findings: PerfGuardFinding[] = [];
+  const seenKey = new Map<string, number>();
+
+  const recordHit = (kind: string, callNode: ts.Node, customDetail?: string) => {
+    const base = `${enclosingTsSymbol(callNode)}:${kind}`;
+    const ord = (seenKey.get(base) ?? 0) + 1;
+    seenKey.set(base, ord);
+    findings.push({
+      guard: "sync-callback-cards-scan",
+      file,
+      site: `${file}#sync:${base}#${ord}`,
+      line: lineOfNode(source, callNode),
+      detail: customDetail ?? `Object.values(cards) scan inside high-frequency sync callback (${kind})`,
+    });
+  };
 
   const checkCallbackArg = (
     rawCb: ts.Expression | undefined,
     kind: string,
     callNode: ts.Node,
-  ): void => {
-    if (rawCb === undefined) return;
+  ): boolean => {
+    if (rawCb === undefined) return false;
     const cb = unwrapExpr(rawCb);
     let hits = false;
     if (ts.isIdentifier(cb)) {
-      hits = reachesHit(cb.text, graph);
+      const target = index.resolve(cb.text, callNode);
+      if (target !== undefined) {
+        hits = bodyReachesPredicate(target.body, isObjectValuesCardsCall, index);
+      }
     } else if (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) {
-      hits = expressionReachesPredicate(cb.body, isObjectValuesCardsCall, graph);
+      hits = bodyReachesPredicate(cb.body, isObjectValuesCardsCall, index);
     }
-    if (hits) {
-      findings.push({
-        guard: "sync-callback-cards-scan",
-        file,
-        line: lineOfNode(source, callNode),
-        detail: `Object.values(cards) scan inside high-frequency sync callback (${kind})`,
-      });
-    }
+    if (hits) recordHit(kind, callNode);
+    return hits;
   };
 
   const visit = (node: ts.Node): void => {
@@ -599,7 +305,15 @@ export function analyzeSyncCallbackCardsScan(
       const callee = unwrapExpr(node.expression);
       if (ts.isPropertyAccessExpression(callee)) {
         const method = callee.name.text;
-        if (method === "subscribe" || method === "watchCards") {
+        if (method === "subscribe") {
+          const arg0 = node.arguments[0];
+          const arg1 = node.arguments[1];
+          if (arg0 !== undefined && isCallbackExpr(arg0, index, node)) {
+            checkCallbackArg(arg0, method, node);
+          } else if (arg1 !== undefined && isCallbackExpr(arg1, index, node)) {
+            checkCallbackArg(arg1, method, node);
+          }
+        } else if (method === "watchCards") {
           checkCallbackArg(node.arguments[0], method, node);
         } else if (
           method === "make" &&
@@ -607,6 +321,8 @@ export function analyzeSyncCallbackCardsScan(
           (unwrapExpr(callee.expression) as ts.Identifier).text === "Atom"
         ) {
           checkCallbackArg(node.arguments[0], "Atom.make", node);
+        } else if (method === "useSyncExternalStore") {
+          checkCallbackArg(node.arguments[1], "useSyncExternalStore", node);
         }
       } else if (ts.isIdentifier(callee)) {
         if (callee.text === "useHostSelector") {
@@ -621,13 +337,29 @@ export function analyzeSyncCallbackCardsScan(
       /Delta$/u.test(node.name.text) &&
       node.body !== undefined
     ) {
-      if (expressionReachesPredicate(node.body, isObjectValuesCardsCall, graph)) {
-        findings.push({
-          guard: "sync-callback-cards-scan",
-          file,
-          line: lineOfNode(source, node),
-          detail: `Object.values(cards) scan inside incremental delta function (${node.name.text})`,
-        });
+      if (bodyReachesPredicate(node.body, isObjectValuesCardsCall, index)) {
+        recordHit(
+          `delta:${node.name.text}`,
+          node,
+          `Object.values(cards) scan inside incremental delta function (${node.name.text})`,
+        );
+      }
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      /Delta$/u.test(node.name.text) &&
+      node.initializer !== undefined
+    ) {
+      const init = unwrapExpr(node.initializer);
+      if (
+        (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) &&
+        bodyReachesPredicate(init.body, isObjectValuesCardsCall, index)
+      ) {
+        recordHit(
+          `delta:${node.name.text}`,
+          node,
+          `Object.values(cards) scan inside incremental delta function (${node.name.text})`,
+        );
       }
     }
     ts.forEachChild(node, visit);
@@ -642,8 +374,11 @@ export function analyzeSyncCallbackCardsScan(
 // ---------------------------------------------------------------------------
 
 export const UNIFFI_MODULE_PREFIX = "apps/mobile/modules/goat-pen-rs/";
-const SWIFT_STRONG_LISTENER_RE = /\.\s*(?:subscribe|subscribeActivity)\s*\(\s*(?:listener\s*:\s*)?self\b/gu;
-const KOTLIN_STRONG_LISTENER_RE = /\.\s*(?:subscribe|subscribeActivity)\s*\(\s*(?:listener\s*=\s*)?this\b/gu;
+// Require self/this to be the whole argument (followed by `)` or `,`), never `self.weakProxy`.
+const SWIFT_STRONG_LISTENER_RE =
+  /\.\s*(subscribe|subscribeActivity)\s*\(\s*(?:listener\s*:\s*)?self\s*(?=[),])/gu;
+const KOTLIN_STRONG_LISTENER_RE =
+  /\.\s*(subscribe|subscribeActivity)\s*\(\s*(?:listener\s*=\s*)?this\s*(?=[),])/gu;
 
 export function analyzeUniffiStrongListeners(filePath: string, text: string): PerfGuardFinding[] {
   const file = normalizeRepoPath(filePath);
@@ -656,10 +391,15 @@ export function analyzeUniffiStrongListeners(filePath: string, text: string): Pe
   const masked = maskSwiftOrKotlin(text);
   const pattern = isSwift ? SWIFT_STRONG_LISTENER_RE : KOTLIN_STRONG_LISTENER_RE;
   const findings: PerfGuardFinding[] = [];
+  const seen = new Map<string, number>();
   for (const m of masked.matchAll(pattern)) {
+    const method = m[1] ?? "subscribe";
+    const ord = (seen.get(method) ?? 0) + 1;
+    seen.set(method, ord);
     findings.push({
       guard: "uniffi-strong-self-listener",
       file,
+      site: `${file}#uniffi:${method}#${ord}`,
       line: lineNumberAt(masked, m.index ?? 0),
       detail: `Strong ${isSwift ? "Swift" : "Kotlin"} UniFFI listener retain cycle (${m[0].trim()}); wrap in a weak proxy`,
     });
@@ -673,6 +413,42 @@ export function analyzeUniffiStrongListeners(filePath: string, text: string): Pe
 
 export const RPC_PROTOCOL_FILE_RE = /^packages\/client-runtime\/src\/rpc\/protocol(?:\.[cm]?[jt]sx?|\/.*)$/u;
 
+function isInsideReaderOrPullContext(node: ts.Node, pullAliases: ReadonlySet<string>): boolean {
+  let cur: ts.Node | undefined = node.parent;
+  while (cur !== undefined) {
+    if (
+      ts.isPropertyAssignment(cur) &&
+      ts.isIdentifier(cur.name) &&
+      (cur.name.text === "reader" || cur.name.text === "pull")
+    ) {
+      return true;
+    }
+    if (
+      ts.isVariableDeclaration(cur) &&
+      ts.isIdentifier(cur.name) &&
+      (cur.name.text === "reader" || cur.name.text === "pull" || pullAliases.has(cur.name.text))
+    ) {
+      return true;
+    }
+    if (ts.isCallExpression(cur)) {
+      const exprText = cur.expression.getText();
+      if (/\bpull\b/u.test(exprText)) return true;
+      for (const alias of pullAliases) {
+        if (new RegExp(`\\b${alias}\\b`, "u").test(exprText)) return true;
+      }
+      for (const arg of cur.arguments) {
+        const argText = arg.getText();
+        if (/\bpull\b/u.test(argText)) return true;
+        for (const alias of pullAliases) {
+          if (new RegExp(`\\b${alias}\\b`, "u").test(argText)) return true;
+        }
+      }
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
 export function analyzeRpcProtocolRaceFirst(
   filePath: string,
   text: string,
@@ -684,7 +460,20 @@ export function analyzeRpcProtocolRaceFirst(
 
   const source =
     sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+  const pullAliases = new Set<string>();
+  const collectAliases = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrapExpr(node.initializer);
+      if (ts.isPropertyAccessExpression(init) && init.name.text === "pull") {
+        pullAliases.add(node.name.text);
+      }
+    }
+    ts.forEachChild(node, collectAliases);
+  };
+  collectAliases(source);
+
   const findings: PerfGuardFinding[] = [];
+  const seen = new Map<string, number>();
 
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
@@ -692,10 +481,14 @@ export function analyzeRpcProtocolRaceFirst(
       const isRaceFirst =
         (ts.isIdentifier(callee) && callee.text === "raceFirst") ||
         (ts.isPropertyAccessExpression(callee) && callee.name.text === "raceFirst");
-      if (isRaceFirst) {
+      if (isRaceFirst && isInsideReaderOrPullContext(node, pullAliases)) {
+        const sym = enclosingTsSymbol(node);
+        const ord = (seen.get(sym) ?? 0) + 1;
+        seen.set(sym, ord);
         findings.push({
           guard: "rpc-protocol-racefirst-pull",
           file,
+          site: `${file}#rpc:${sym}:raceFirst#${ord}`,
           line: lineOfNode(source, node),
           detail: "Avoid Effect.raceFirst on per-frame reader.pull in RPC protocol",
         });
@@ -709,7 +502,7 @@ export function analyzeRpcProtocolRaceFirst(
 }
 
 // ---------------------------------------------------------------------------
-// Guard 8: Unpaused setInterval loops in mobile hooks/screens
+// Guard 8: Unpaused setInterval loops in mobile hooks/screens (AST-only gating)
 // ---------------------------------------------------------------------------
 
 export const MOBILE_INTERVAL_PRIMITIVES = new Set<string>([
@@ -717,8 +510,8 @@ export const MOBILE_INTERVAL_PRIMITIVES = new Set<string>([
   "apps/mobile/src/lib/useLiveClock.ts",
 ]);
 
-const FOREGROUND_SIGNAL_RE =
-  /\b(?:appActive|isAppActive|foreground|isForeground|appForeground|screenActive|isScreenActive)\b/u;
+const FOREGROUND_IDENT_RE =
+  /^(?:appActive|isAppActive|foreground|isForeground|appForeground|screenActive|isScreenActive)$/u;
 
 function isSetIntervalCall(node: ts.Node): boolean {
   if (!ts.isCallExpression(node)) return false;
@@ -731,45 +524,153 @@ function isSetIntervalCall(node: ts.Node): boolean {
   return false;
 }
 
-function isClearIntervalCall(node: ts.Node): boolean {
-  if (!ts.isCallExpression(node)) return false;
-  const callee = unwrapExpr(node.expression);
-  if (ts.isIdentifier(callee)) return callee.text === "clearInterval";
-  if (ts.isPropertyAccessExpression(callee) && callee.name.text === "clearInterval") {
-    const base = unwrapExpr(callee.expression);
-    return ts.isIdentifier(base) && (base.text === "globalThis" || base.text === "window");
+function assignedTimerIdentifier(callNode: ts.CallExpression): string | null {
+  const parent = callNode.parent;
+  if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+    return parent.name.text;
+  }
+  if (
+    ts.isBinaryExpression(parent) &&
+    parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ts.isIdentifier(unwrapExpr(parent.left))
+  ) {
+    return (unwrapExpr(parent.left) as ts.Identifier).text;
+  }
+  return null;
+}
+
+function exprTestsForegroundSignal(expr: ts.Expression): boolean {
+  let matched = false;
+  const walk = (n: ts.Node): void => {
+    if (matched) return;
+    if (ts.isIdentifier(n) && FOREGROUND_IDENT_RE.test(n.text)) {
+      matched = true;
+      return;
+    }
+    if (
+      ts.isPropertyAccessExpression(n) &&
+      n.name.text === "currentState" &&
+      ts.isIdentifier(unwrapExpr(n.expression)) &&
+      (unwrapExpr(n.expression) as ts.Identifier).text === "AppState"
+    ) {
+      matched = true;
+      return;
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(expr);
+  return matched;
+}
+
+function statementAlwaysReturns(stmt: ts.Statement): boolean {
+  if (ts.isReturnStatement(stmt)) return true;
+  if (ts.isBlock(stmt)) {
+    return stmt.statements.some((s) => ts.isReturnStatement(s));
   }
   return false;
 }
 
-function scopeHasAppStateClearInterval(
+function isGuardedByForegroundAst(target: ts.CallExpression, boundary: ts.Node): boolean {
+  let cur: ts.Node | undefined = target;
+  while (cur !== undefined && cur !== boundary) {
+    const parent: ts.Node | undefined = cur.parent;
+    if (parent === undefined) break;
+    if (ts.isIfStatement(parent) && cur === parent.thenStatement && exprTestsForegroundSignal(parent.expression)) {
+      return true;
+    }
+    if (
+      ts.isConditionalExpression(parent) &&
+      (cur === parent.whenTrue || cur === parent.whenFalse) &&
+      exprTestsForegroundSignal(parent.condition)
+    ) {
+      return true;
+    }
+    if (
+      ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+      cur === parent.right &&
+      exprTestsForegroundSignal(parent.left)
+    ) {
+      return true;
+    }
+    if (ts.isBlock(parent)) {
+      const idx = parent.statements.indexOf(cur as ts.Statement);
+      if (idx > 0) {
+        for (let i = 0; i < idx; i++) {
+          const earlier = parent.statements[i];
+          if (
+            earlier !== undefined &&
+            ts.isIfStatement(earlier) &&
+            statementAlwaysReturns(earlier.thenStatement) &&
+            exprTestsForegroundSignal(earlier.expression)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    cur = parent;
+  }
+  return false;
+}
+
+function clearsTimerPredicate(timerName: string | null): (n: ts.Node) => boolean {
+  return (n: ts.Node): boolean => {
+    if (!ts.isCallExpression(n)) return false;
+    const callee = unwrapExpr(n.expression);
+    const isClear =
+      (ts.isIdentifier(callee) && callee.text === "clearInterval") ||
+      (ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === "clearInterval" &&
+        ts.isIdentifier(unwrapExpr(callee.expression)) &&
+        ((unwrapExpr(callee.expression) as ts.Identifier).text === "globalThis" ||
+          (unwrapExpr(callee.expression) as ts.Identifier).text === "window"));
+    if (!isClear || timerName === null) return false;
+    const arg = n.arguments[0];
+    return arg !== undefined && ts.isIdentifier(unwrapExpr(arg)) && (unwrapExpr(arg) as ts.Identifier).text === timerName;
+  };
+}
+
+function appStateListenerCallback(call: ts.CallExpression): ts.Expression | undefined {
+  const callee = unwrapExpr(call.expression);
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === "addEventListener" &&
+    ts.isIdentifier(unwrapExpr(callee.expression)) &&
+    (unwrapExpr(callee.expression) as ts.Identifier).text === "AppState"
+  ) {
+    return call.arguments[1];
+  }
+  if (ts.isIdentifier(callee) && callee.text === "subscribeAppState") {
+    return call.arguments[0];
+  }
+  return undefined;
+}
+
+function scopeHasAppStateClearOfTimer(
   scopeNode: ts.Node,
-  clearGraph: ReadonlyMap<string, LocalFnInfo>,
+  timerName: string | null,
+  index: LexicalFunctionIndex,
 ): boolean {
+  if (timerName === null) return false;
+  const pred = clearsTimerPredicate(timerName);
   let paused = false;
   const walk = (n: ts.Node): void => {
     if (paused) return;
     if (ts.isCallExpression(n)) {
-      const callee = unwrapExpr(n.expression);
-      if (
-        ts.isPropertyAccessExpression(callee) &&
-        callee.name.text === "addEventListener" &&
-        ts.isIdentifier(unwrapExpr(callee.expression)) &&
-        (unwrapExpr(callee.expression) as ts.Identifier).text === "AppState"
-      ) {
-        const handler = n.arguments[1];
-        if (handler !== undefined) {
-          const cb = unwrapExpr(handler);
-          if (ts.isIdentifier(cb)) {
-            if (reachesHit(cb.text, clearGraph)) {
-              paused = true;
-              return;
-            }
-          } else if (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) {
-            if (expressionReachesPredicate(cb.body, isClearIntervalCall, clearGraph)) {
-              paused = true;
-              return;
-            }
+      const handler = appStateListenerCallback(n);
+      if (handler !== undefined) {
+        const cb = unwrapExpr(handler);
+        if (ts.isIdentifier(cb)) {
+          const target = index.resolve(cb.text, n);
+          if (target !== undefined && bodyReachesPredicate(target.body, pred, index)) {
+            paused = true;
+            return;
+          }
+        } else if (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) {
+          if (bodyReachesPredicate(cb.body, pred, index)) {
+            paused = true;
+            return;
           }
         }
       }
@@ -782,13 +683,9 @@ function scopeHasAppStateClearInterval(
 
 function hasForegroundPauseInScope(
   callNode: ts.CallExpression,
-  sf: ts.SourceFile,
-  clearGraph: ReadonlyMap<string, LocalFnInfo>,
+  index: LexicalFunctionIndex,
 ): boolean {
-  // Walk up through enclosing function/effect scopes; a setInterval inside a hook/effect is
-  // foreground-paused when its enclosing effect/function explicitly checks a foreground/AppState
-  // signal or wires AppState.addEventListener("change", handler) where `handler` reaches
-  // clearInterval (not merely an unmount cleanup or an active-only refresh).
+  const timerName = assignedTimerIdentifier(callNode);
   let cur: ts.Node | undefined = callNode.parent;
   let inspectedFunctions = 0;
   while (cur !== undefined && inspectedFunctions < 3) {
@@ -798,19 +695,12 @@ function hasForegroundPauseInScope(
       ts.isFunctionDeclaration(cur)
     ) {
       inspectedFunctions++;
-      const scopeText = cur.getText(sf);
-      if (
-        /\bif\s*\([^)]*(?:appActive|isAppActive|foreground|isForeground|appForeground|screenActive|isScreenActive|AppState\.currentState)/u.test(
-          scopeText,
-        )
-      ) {
+      if (isGuardedByForegroundAst(callNode, cur)) {
         return true;
       }
-      if (scopeHasAppStateClearInterval(cur, clearGraph)) {
+      if (scopeHasAppStateClearOfTimer(cur, timerName, index)) {
         return true;
       }
-      // Stop climbing at a useEffect/useFocusEffect call boundary so an unrelated AppState
-      // listener in a sibling effect does not falsely exempt an unpaused interval.
       const parent = cur.parent;
       if (ts.isCallExpression(parent)) {
         const callee = unwrapExpr(parent.expression);
@@ -819,14 +709,11 @@ function hasForegroundPauseInScope(
           : ts.isPropertyAccessExpression(callee)
             ? callee.name.text
             : "";
-        if (hookName === "useEffect" || hookName === "useLayoutEffect") {
-          const deps = parent.arguments[1];
-          if (deps !== undefined && FOREGROUND_SIGNAL_RE.test(deps.getText(sf))) {
-            return true;
-          }
-          return false;
-        }
-        if (hookName === "useFocusEffect") {
+        if (
+          hookName === "useEffect" ||
+          hookName === "useLayoutEffect" ||
+          hookName === "useFocusEffect"
+        ) {
           return false;
         }
       }
@@ -848,16 +735,21 @@ export function analyzeMobileUnpausedIntervals(
 
   const source =
     sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const clearGraph = buildLocalCallGraph(source, isClearIntervalCall);
+  const index = buildLexicalFunctionIndex(source);
   const findings: PerfGuardFinding[] = [];
+  const seen = new Map<string, number>();
 
   const visit = (node: ts.Node): void => {
     if (isSetIntervalCall(node)) {
       const call = node as ts.CallExpression;
-      if (!hasForegroundPauseInScope(call, source, clearGraph)) {
+      if (!hasForegroundPauseInScope(call, index)) {
+        const sym = enclosingTsSymbol(call);
+        const ord = (seen.get(sym) ?? 0) + 1;
+        seen.set(sym, ord);
         findings.push({
           guard: "mobile-unpaused-setinterval",
           file,
+          site: `${file}#interval:${sym}#${ord}`,
           line: lineOfNode(source, call),
           detail:
             "Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background",
@@ -870,4 +762,3 @@ export function analyzeMobileUnpausedIntervals(
   visit(source);
   return findings;
 }
-

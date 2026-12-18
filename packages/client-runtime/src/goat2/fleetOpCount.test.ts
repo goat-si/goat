@@ -1,10 +1,10 @@
 // Deterministic fleet-scale operation-count and algorithmic-complexity regression harness
 // (20 machines, 8,432 cards, 1,344 children: 672 launched + 672 subagent).
 //
-// Strictly wall-clock-free: every assertion bounds deterministic operation counts (Proxy element
-// reads, ownKeys enumerations, callback invocations, atom notifications, and object identity
-// reuse) with zero wall-clock or timer deltas, plus mutation proofs verifying each guard fails
-// on injected regressions.
+// Strictly wall-clock-free: every assertion bounds deterministic operation counts (row.id reads
+// tracked through array copies, Proxy element/record accesses, callback invocations, Date.parse
+// calls, atom notifications, and reference reuse) with zero wall-clock or timer deltas, plus
+// mutation proofs that run the exact same budget assertion helpers against injected regressions.
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   EnvironmentId,
@@ -34,13 +34,14 @@ const FLEET_CARDS = 8_432;
 const FLEET_LAUNCHED_CHILDREN = 672;
 const FLEET_SUBAGENT_CHILDREN = 672;
 const FLEET_CHILDREN = FLEET_LAUNCHED_CHILDREN + FLEET_SUBAGENT_CHILDREN;
-const FOLD_DATE_PARSE_BUDGET = FLEET_LAUNCHED_CHILDREN * 4;
+// Multiple siblings per parent (4 parents per machine => 8-9 launched siblings each) so
+// launchFold.ts's sibling comparator (`sortByRankThenPrompt`) runs non-trivial multi-item sorts.
+const LAUNCHED_PARENTS_PER_MACHINE = 4;
 const HOME_ENV = EnvironmentId.make("env-node-00");
 const FIXED_NOW_ISO = "2026-12-18T12:00:00.000Z";
 const BASE_EPOCH_MS = Date.UTC(2026, 11, 18, 0, 0, 0);
 
 function fixedIso(offsetSeconds: number): string {
-  // Deterministic UTC timestamp string without reading the wall clock.
   const totalSeconds = Math.floor(BASE_EPOCH_MS / 1000) + offsetSeconds;
   const sec = ((totalSeconds % 60) + 60) % 60;
   const totalMinutes = Math.floor(totalSeconds / 60);
@@ -77,8 +78,8 @@ function buildFleetDataset(): FleetDataset {
 
   // Distribute 8,432 cards evenly across 20 machines:
   // first 12 machines get 422 cards, remaining 8 machines get 421 cards (12*422 + 8*421 = 8,432).
-  // Reserve 1,344 children: 672 launched children + 672 subagent children attached to root parents
-  // on the same machine.
+  // Reserve 1,344 children: 672 launched children (grouped 8-9 per parent with shuffled timestamps
+  // so launchFold's sibling sort executes on every group) + 672 subagent children.
   let globalIndex = 0;
   let launchedAssigned = 0;
   let subagentAssigned = 0;
@@ -102,26 +103,31 @@ function buildFleetDataset(): FleetDataset {
       const isSubagentChild = !isRoot && !isLaunchedChild && machineSubagent < subagentQuota;
 
       let parentStr: string | null = null;
+      let timestampOffset = globalIndex;
       if (isRoot) {
         machineRootIds.push(idStr);
-      } else {
-        const parentSlot = (isLaunchedChild ? machineLaunched : machineSubagent) % machineRootIds.length;
+      } else if (isLaunchedChild) {
+        // Assign 8-9 launched children per parent (4 parents/machine) with deterministic shuffled
+        // timestamps so launchFold's sibling sort performs real multi-element comparisons.
+        const parentSlot = machineLaunched % LAUNCHED_PARENTS_PER_MACHINE;
         parentStr = machineRootIds[parentSlot] ?? machineRootIds[0] ?? null;
-        if (isLaunchedChild) {
-          machineLaunched++;
-          launchedAssigned++;
-          launchedChildIds.push(threadId);
-        } else if (isSubagentChild) {
-          machineSubagent++;
-          subagentAssigned++;
-          subagentChildIds.push(threadId);
-        }
+        const siblingRank = Math.floor(machineLaunched / LAUNCHED_PARENTS_PER_MACHINE);
+        timestampOffset = 20_000 + ((siblingRank * 7 + machine * 3) % 29) * 60 + machineLaunched;
+        machineLaunched++;
+        launchedAssigned++;
+        launchedChildIds.push(threadId);
+      } else if (isSubagentChild) {
+        const parentSlot = machineSubagent % machineRootIds.length;
+        parentStr = machineRootIds[parentSlot] ?? machineRootIds[0] ?? null;
+        machineSubagent++;
+        subagentAssigned++;
+        subagentChildIds.push(threadId);
       }
 
       const running = isRoot && local === 0 && machine < 12;
       const pendingApproval = isSubagentChild && machine < 12 && machineSubagent === 1;
-      const createdAt = fixedIso(globalIndex);
-      const updatedAt = fixedIso(10_000 + globalIndex);
+      const createdAt = fixedIso(timestampOffset);
+      const updatedAt = fixedIso(10_000 + timestampOffset);
 
       const card = {
         ...(machine === 0 ? {} : { machine: { nodeId, name: `Machine ${machine}` } }),
@@ -313,7 +319,6 @@ function buildFleetDataset(): FleetDataset {
 function instrumentArrayReads<T>(items: readonly T[]): {
   readonly proxy: readonly T[];
   readonly reads: () => number;
-  readonly reset: () => void;
 } {
   let count = 0;
   const proxy = new Proxy(items, {
@@ -327,9 +332,31 @@ function instrumentArrayReads<T>(items: readonly T[]): {
   return {
     proxy,
     reads: () => count,
-    reset: () => {
-      count = 0;
-    },
+  };
+}
+
+/**
+ * Wrap each row object in a Proxy that counts `.id` reads. Because the proxies live on the row
+ * objects themselves, array copies (`.map()`, `.filter()`, spread) keep counting every `.id` scan
+ * across multi-step unbatched reductions.
+ */
+function instrumentShellRowIdReads(rows: readonly OrchestrationV2ThreadShell[]): {
+  readonly rows: readonly OrchestrationV2ThreadShell[];
+  readonly idReads: () => number;
+} {
+  let count = 0;
+  const wrapped = rows.map(
+    (row) =>
+      new Proxy(row, {
+        get(target, prop, receiver) {
+          if (prop === "id") count++;
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+  );
+  return {
+    rows: wrapped,
+    idReads: () => count,
   };
 }
 
@@ -337,7 +364,6 @@ function instrumentRecordAccess<T extends Record<string, unknown>>(record: T): {
   readonly proxy: T;
   readonly ownKeysCalls: () => number;
   readonly propReads: () => number;
-  readonly reset: () => void;
 } {
   let ownKeys = 0;
   let propReads = 0;
@@ -355,44 +381,149 @@ function instrumentRecordAccess<T extends Record<string, unknown>>(record: T): {
     proxy,
     ownKeysCalls: () => ownKeys,
     propReads: () => propReads,
-    reset: () => {
-      ownKeys = 0;
-      propReads = 0;
-    },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Shared budget assertion helpers (reused identically by green tests & red mutation proofs)
+// ---------------------------------------------------------------------------
+
+const REDUCER_BATCH_SIZE = 20;
+const REDUCER_BATCH_ID_READ_BUDGET = FLEET_CARDS + REDUCER_BATCH_SIZE * 8;
+// O(C) pre-parse ceiling: at most 2 Date.parse calls per launched sibling (createdAt + latestUserMessageAt),
+// never O(C log C) per-comparison parsing inside the comparator.
+const LAUNCH_FOLD_DATE_PARSE_BUDGET = FLEET_LAUNCHED_CHILDREN * 2;
+const CARD_DELTA_OWN_KEYS_BUDGET = 0;
+const SUBAGENT_SCAN_READ_BUDGET = FLEET_CARDS * 2 + 64;
+
+function buildBatchEvents(baseSnapshot: OrchestrationV2ShellSnapshot): ShellStreamEvent[] {
+  const events: ShellStreamEvent[] = [];
+  for (let i = 0; i < REDUCER_BATCH_SIZE; i++) {
+    const target = fleet.shells[i * 400];
+    if (!target) continue;
+    events.push({
+      kind: "thread.updated",
+      sequence: baseSnapshot.snapshotSequence + i + 1,
+      location: "active",
+      thread: { ...target, title: `${target.title} (tick ${i})` },
+    });
+  }
+  return events;
+}
+
+function assertReducerBatchComplexity(
+  applyBatch: (
+    snapshot: OrchestrationV2ShellSnapshot,
+    events: readonly ShellStreamEvent[],
+  ) => OrchestrationV2ShellSnapshot,
+): void {
+  const tracked = instrumentShellRowIdReads(fleet.shells);
+  const initial: OrchestrationV2ShellSnapshot = {
+    ...fleet.snapshot,
+    threads: tracked.rows,
+  };
+  const events = buildBatchEvents(initial);
+  const next = applyBatch(initial, events);
+  expect(next.threads.length).toBe(FLEET_CARDS);
+  // Single-pass Map index reads each existing row's `.id` once (O(N + K)), never O(K * N).
+  expect(tracked.idReads()).toBeLessThanOrEqual(REDUCER_BATCH_ID_READ_BUDGET);
+}
+
+function assertSiblingSortDateParseBudget(runSort: () => void): void {
+  const spy = vi.spyOn(Date, "parse");
+  try {
+    runSort();
+    // Pre-parsed sibling ordering calls Date.parse at most O(C) (<= 2 per launched child),
+    // never O(C log C) inside the sort comparator.
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(LAUNCH_FOLD_DATE_PARSE_BUDGET);
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+function assertStreamingNavStability(mutateTick: (row: OrchestrationV2ThreadShell, tick: number) => OrchestrationV2ThreadShell): void {
+  const catalog = Atom.make<EnvironmentCatalogState>({
+    isReady: true,
+    entries: new Map([[HOME_ENV, { enabled: true }]]),
+  } as unknown as EnvironmentCatalogState);
+  const liveSnapshots = Atom.family((_env: EnvironmentId) =>
+    Atom.make<OrchestrationV2ShellSnapshot | null>(fleet.snapshot),
+  );
+  const atoms = createEnvironmentThreadShellAtoms({
+    catalogValueAtom: catalog,
+    snapshotAtom: liveSnapshots,
+  });
+  const registry = AtomRegistry.make();
+
+  let navNotifications = 0;
+  const stopNav = registry.subscribe(atoms.navigationThreadShellsAtom, () => {
+    navNotifications++;
+  });
+  const initialNav = registry.get(atoms.navigationThreadShellsAtom);
+  expect(initialNav.length).toBe(FLEET_CARDS - FLEET_SUBAGENT_CHILDREN);
+  navNotifications = 0;
+
+  let current = fleet.snapshot;
+  const runningIndices = Array.from({ length: 12 }, (_, m) => m * 422);
+  for (let tick = 1; tick <= 5; tick++) {
+    const nextThreads = [...current.threads];
+    for (const idx of runningIndices) {
+      const row = nextThreads[idx];
+      if (!row) continue;
+      nextThreads[idx] = mutateTick(row, tick);
+    }
+    current = {
+      ...current,
+      snapshotSequence: current.snapshotSequence + 1,
+      threads: nextThreads,
+    };
+    registry.set(liveSnapshots(HOME_ENV), current);
+    expect(registry.get(atoms.navigationThreadShellsAtom)).toBe(initialNav);
+  }
+
+  stopNav();
+  expect(navNotifications).toBe(0);
+}
+
+function assertCardDeltaOwnKeysBudget(
+  computeDelta: (previous: Record<string, ThreadCard>, next: Record<string, ThreadCard>, key: string) => readonly string[] | null,
+): void {
+  const tracked = instrumentRecordAccess(fleet.cards);
+  let previous: Record<string, ThreadCard> = tracked.proxy;
+  for (let step = 0; step < 25; step++) {
+    const key = fleet.cardKeys[step * 200];
+    if (!key) continue;
+    const base = fleet.cards[key];
+    if (!base) continue;
+    const updated = { ...base, cardSeq: base.cardSeq + 1 };
+    const next = instrumentRecordAccess({ ...fleet.cards, [key]: updated });
+    publishCardRevision(previous, next.proxy, new Set([key]));
+    const delta = computeDelta(previous, next.proxy, key);
+    expect(delta).toEqual([key]);
+    expect(next.ownKeysCalls()).toBeLessThanOrEqual(CARD_DELTA_OWN_KEYS_BUDGET);
+    previous = next.proxy;
+  }
+  expect(tracked.ownKeysCalls()).toBeLessThanOrEqual(CARD_DELTA_OWN_KEYS_BUDGET);
+}
+
+function assertSubagentLookupBudget(
+  resolveParents: (rows: readonly OrchestrationV2ThreadShell[]) => number,
+): void {
+  const tracked = instrumentArrayReads(fleet.shells);
+  const resolved = resolveParents(tracked.proxy);
+  expect(resolved).toBe(12);
+  expect(tracked.reads()).toBeLessThanOrEqual(SUBAGENT_SCAN_READ_BUDGET);
 }
 
 const fleet = buildFleetDataset();
 
 describe("fleet op-count regression harness (20 machines, 8,432 cards, 1,344 children)", () => {
-  it("keeps batched shell reducer updates O(N + K) and preserves reference on no-op batch", () => {
-    const tracked = instrumentArrayReads(fleet.shells);
-    const instrumentedSnapshot: OrchestrationV2ShellSnapshot = {
-      ...fleet.snapshot,
-      threads: tracked.proxy,
-    };
-
-    const batchSize = 20;
-    const events: ShellStreamEvent[] = [];
-    for (let i = 0; i < batchSize; i++) {
-      const target = fleet.shells[i * 400];
-      expect(target).toBeDefined();
-      if (!target) continue;
-      events.push({
-        kind: "thread.updated",
-        sequence: fleet.snapshot.snapshotSequence + i + 1,
-        location: "active",
-        thread: { ...target, title: `${target.title} (tick ${i})` },
-      });
-    }
-
-    const next = applyShellStreamEvents(instrumentedSnapshot, events);
-    const batchedReads = tracked.reads();
-    expect(next.threads.length).toBe(FLEET_CARDS);
-    // Single-pass index build reads each element once (O(N)), never O(K * N).
-    expect(batchedReads).toBeLessThanOrEqual(FLEET_CARDS + batchSize * 4);
+  it("keeps batched shell reducer updates O(N + K) row.id reads and preserves reference on no-op batch", () => {
+    assertReducerBatchComplexity((snapshot, events) => applyShellStreamEvents(snapshot, events));
 
     // No-op duplicate batch preserves exact thread array reference.
+    const events = buildBatchEvents(fleet.snapshot);
+    const next = applyShellStreamEvents(fleet.snapshot, events);
     const noopEvents: ShellStreamEvent[] = events.map((ev, idx) => ({
       ...ev,
       sequence: next.snapshotSequence + idx + 1,
@@ -402,59 +533,16 @@ describe("fleet op-count regression harness (20 machines, 8,432 cards, 1,344 chi
   });
 
   it("keeps quiet/navigation shell atoms silent on streaming ticks across 8,432 threads", () => {
-    const catalog = Atom.make<EnvironmentCatalogState>({
-      isReady: true,
-      entries: new Map([[HOME_ENV, { enabled: true }]]),
-    } as unknown as EnvironmentCatalogState);
-    const liveSnapshots = Atom.family((_env: EnvironmentId) =>
-      Atom.make<OrchestrationV2ShellSnapshot | null>(fleet.snapshot),
-    );
-    const atoms = createEnvironmentThreadShellAtoms({
-      catalogValueAtom: catalog,
-      snapshotAtom: liveSnapshots,
-    });
-    const registry = AtomRegistry.make();
-
-    let navNotifications = 0;
-    const stopNav = registry.subscribe(atoms.navigationThreadShellsAtom, () => {
-      navNotifications++;
-    });
-    const initialNav = registry.get(atoms.navigationThreadShellsAtom);
-    // 8,432 total - 672 subagents = 7,760 visible navigation rows.
-    expect(initialNav.length).toBe(FLEET_CARDS - FLEET_SUBAGENT_CHILDREN);
-    navNotifications = 0;
-
-    // Stream 10 ticks on 12 running threads changing only streaming fields.
-    let current = fleet.snapshot;
-    const runningIndices = Array.from({ length: 12 }, (_, m) => m * 422);
-    for (let tick = 1; tick <= 10; tick++) {
-      const nextThreads = [...current.threads];
-      for (const idx of runningIndices) {
-        const row = nextThreads[idx];
-        if (!row) continue;
-        nextThreads[idx] = {
-          ...row,
-          updatedAt: DateTime.makeUnsafe(fixedIso(50_000 + tick)),
-          latestAnswerExcerpt: `stream-tick-${tick}`,
-          itemCount: row.itemCount + 1,
-          visibleItemCount: row.visibleItemCount + 1,
-        };
-      }
-      current = {
-        ...current,
-        snapshotSequence: current.snapshotSequence + 1,
-        threads: nextThreads,
-      };
-      registry.set(liveSnapshots(HOME_ENV), current);
-      const nav = registry.get(atoms.navigationThreadShellsAtom);
-      expect(nav).toBe(initialNav);
-    }
-
-    stopNav();
-    expect(navNotifications).toBe(0);
+    assertStreamingNavStability((row, tick) => ({
+      ...row,
+      updatedAt: DateTime.makeUnsafe(fixedIso(50_000 + tick)),
+      latestAnswerExcerpt: `stream-tick-${tick}`,
+      itemCount: row.itemCount + 1,
+      visibleItemCount: row.visibleItemCount + 1,
+    }));
   });
 
-  it("folds 8,432 shells and 1,344 children in linear callback count and reuses sibling arrays", () => {
+  it("folds 8,432 shells and 672 shuffled multi-sibling launched children with O(C) Date.parse calls and array reuse", () => {
     const visible = fleet.foldThreads.filter(
       (row) => row.lineage.relationshipToParent !== "subagent",
     );
@@ -462,9 +550,10 @@ describe("fleet op-count regression harness (20 machines, 8,432 cards, 1,344 chi
 
     let unseenCalls = 0;
     let snoozedCalls = 0;
-    const dateParseSpy = vi.spyOn(Date, "parse");
-    try {
-      const fold1 = foldLaunchedThreads({
+    let fold1!: ReturnType<typeof foldLaunchedThreads<LaunchFoldThread>>;
+
+    assertSiblingSortDateParseBudget(() => {
+      fold1 = foldLaunchedThreads({
         visible,
         all: fleet.foldThreads,
         now: FIXED_NOW_ISO,
@@ -477,57 +566,34 @@ describe("fleet op-count regression harness (20 machines, 8,432 cards, 1,344 chi
           return false;
         },
       });
+    });
 
-      expect(fold1.folded.length).toBe(FLEET_LAUNCHED_CHILDREN);
-      expect(fold1.roots.length).toBe(visible.length - FLEET_LAUNCHED_CHILDREN);
-      expect(unseenCalls).toBeLessThanOrEqual(visible.length);
-      expect(snoozedCalls).toBeLessThanOrEqual(visible.length * 2);
-      // Bounded Date.parse work (only folded groups are sorted, never quadratic over visible).
-      expect(dateParseSpy.mock.calls.length).toBeLessThanOrEqual(FOLD_DATE_PARSE_BUDGET);
+    // Confirm multi-sibling groups actually existed and were sorted (80 groups of 8-9 children = 672).
+    expect(fold1.folded.length).toBe(FLEET_LAUNCHED_CHILDREN);
+    expect(fold1.childrenByParentKey.size).toBe(FLEET_MACHINES * LAUNCHED_PARENTS_PER_MACHINE);
+    for (const children of fold1.childrenByParentKey.values()) {
+      expect(children.length).toBeGreaterThanOrEqual(8);
+    }
+    expect(unseenCalls).toBeLessThanOrEqual(visible.length);
+    expect(snoozedCalls).toBeLessThanOrEqual(visible.length * 2);
 
-      // Re-folding with previous preserves sibling arrays for unchanged parents.
-      const fold2 = foldLaunchedThreads({
-        previous: fold1,
-        visible,
-        all: fleet.foldThreads,
-        now: FIXED_NOW_ISO,
-        unseen: () => false,
-        snoozed: () => false,
-      });
-      let reusedGroups = 0;
-      for (const [parentKey, children] of fold2.childrenByParentKey) {
-        if (fold1.childrenByParentKey.get(parentKey) === children) reusedGroups++;
-      }
-      expect(reusedGroups).toBe(fold2.childrenByParentKey.size);
-      expect(reusedGroups).toBeGreaterThan(0);
-    } finally {
-      dateParseSpy.mockRestore();
+    // Re-folding with previous preserves sibling array references for every unchanged parent.
+    const fold2 = foldLaunchedThreads({
+      previous: fold1,
+      visible,
+      all: fleet.foldThreads,
+      now: FIXED_NOW_ISO,
+      unseen: () => false,
+      snoozed: () => false,
+    });
+    for (const [parentKey, children] of fold2.childrenByParentKey) {
+      expect(fold1.childrenByParentKey.get(parentKey)).toBe(children);
     }
   });
 
-  it("resolves card revision deltas in O(1) and launcher ownership across 1,344 children in O(N + C)", () => {
-    const tracked = instrumentRecordAccess(fleet.cards);
-    let previous: Record<string, ThreadCard> = tracked.proxy;
+  it("resolves card revision deltas in O(1) ownKeys and launcher ownership across 1,344 children in O(N + C)", () => {
+    assertCardDeltaOwnKeysBudget((previous, next) => changedCardKeys(previous, next));
 
-    // 50 single-card updates tracked via publishCardRevision -> changedCardKeys uses 0 ownKeys scans.
-    for (let step = 0; step < 50; step++) {
-      const key = fleet.cardKeys[step * 100];
-      expect(key).toBeDefined();
-      if (!key) continue;
-      const base = fleet.cards[key];
-      expect(base).toBeDefined();
-      if (!base) continue;
-      const updated = { ...base, cardSeq: base.cardSeq + 1 };
-      const next = instrumentRecordAccess({ ...fleet.cards, [key]: updated });
-      publishCardRevision(previous, next.proxy, new Set([key]));
-      const delta = changedCardKeys(previous, next.proxy);
-      expect(delta).toEqual([key]);
-      expect(next.ownKeysCalls()).toBe(0);
-      previous = next.proxy;
-    }
-    expect(tracked.ownKeysCalls()).toBe(0);
-
-    // Launcher owner index builds once across 8,432 cards, then answers 1,344 child lookups in O(1) each.
     const trackedList = instrumentArrayReads(fleet.cardList);
     const index = makeLauncherOwnerIndex(trackedList.proxy);
     let resolved = 0;
@@ -535,29 +601,24 @@ describe("fleet op-count regression harness (20 machines, 8,432 cards, 1,344 chi
       const card = fleet.cards[key];
       if (!card) continue;
       if (card.launchedBy) {
-        const owner = index.ownerOf(card.launchedBy, card);
-        expect(owner).not.toBeUndefined();
+        expect(index.ownerOf(card.launchedBy, card)).not.toBeUndefined();
         resolved++;
       } else if (card.parent) {
-        const owner = index.ownerOf(
-          { threadId: card.parent.threadId, environmentId: card.machine?.nodeId ?? null },
-          card,
-        );
-        expect(owner).not.toBeUndefined();
+        expect(
+          index.ownerOf(
+            { threadId: card.parent.threadId, environmentId: card.machine?.nodeId ?? null },
+            card,
+          ),
+        ).not.toBeUndefined();
         resolved++;
       }
     }
     expect(resolved).toBe(FLEET_CHILDREN);
-    // Index scans the 8,432-card list exactly once (O(N)), never per child (O(C * N)).
     expect(trackedList.reads()).toBeLessThanOrEqual(FLEET_CARDS + 16);
   });
 
   it("aggregates pending subagent requests and derives relationship graph in O(N) array reads", () => {
-    const trackedSub = instrumentArrayReads(fleet.shells);
-    const pending = pendingSubagentRequestsByThread(trackedSub.proxy);
-    expect(pending.size).toBe(12);
-    // Single pass + lazy byId map build: at most 2*N reads, never O(pending * N).
-    expect(trackedSub.reads()).toBeLessThanOrEqual(FLEET_CARDS * 2 + 64);
+    assertSubagentLookupBudget((rows) => pendingSubagentRequestsByThread(rows).size);
 
     const trackedGraph = instrumentArrayReads(fleet.shells);
     const graph = deriveThreadRelationshipGraph({
@@ -570,124 +631,70 @@ describe("fleet op-count regression harness (20 machines, 8,432 cards, 1,344 chi
   });
 });
 
-describe("mutation proofs: fleet op-count budgets fail on injected complexity regressions", () => {
-  it("fails the batched reducer read budget when updates run unbatched (O(K * N))", () => {
-    const tracked = instrumentArrayReads(fleet.shells);
-    let state: OrchestrationV2ShellSnapshot = {
-      ...fleet.snapshot,
-      threads: tracked.proxy,
-    };
-    const batchSize = 20;
-    const budget = FLEET_CARDS + batchSize * 4;
-    let totalReads = 0;
-
-    for (let i = 0; i < batchSize; i++) {
-      const target = fleet.shells[i * 400];
-      if (!target) continue;
-      const stepTracked = instrumentArrayReads(state.threads);
-      state = applyShellStreamEvent(
-        { ...state, threads: stepTracked.proxy },
-        {
-          kind: "thread.updated",
-          sequence: state.snapshotSequence + 1,
-          location: "active",
-          thread: { ...target, title: `${target.title} (unbatched ${i})` },
-        },
-      );
-      totalReads += stepTracked.reads();
-    }
-
-    // Injected unbatched regression exceeds the batched O(N + K) budget by >20x.
-    expect(totalReads).toBeGreaterThan(budget * 10);
+describe("mutation proofs: exact shared budget helpers fail on injected complexity regressions", () => {
+  it("real events.reduce(applyShellStreamEvent, snapshot) fails assertReducerBatchComplexity", () => {
+    expect(() =>
+      assertReducerBatchComplexity((snapshot, events) =>
+        events.reduce((acc, ev) => applyShellStreamEvent(acc, ev), snapshot),
+      ),
+    ).toThrow();
   });
 
-  it("fails the streaming stability budget when a regression breaks quiet-shell reuse", () => {
-    const catalog = Atom.make<EnvironmentCatalogState>({
-      isReady: true,
-      entries: new Map([[HOME_ENV, { enabled: true }]]),
-    } as unknown as EnvironmentCatalogState);
-    const liveSnapshots = Atom.family((_env: EnvironmentId) =>
-      Atom.make<OrchestrationV2ShellSnapshot | null>(fleet.snapshot),
-    );
-    const atoms = createEnvironmentThreadShellAtoms({
-      catalogValueAtom: catalog,
-      snapshotAtom: liveSnapshots,
-    });
-    const registry = AtomRegistry.make();
-
-    let notifications = 0;
-    const stop = registry.subscribe(atoms.navigationThreadShellsAtom, () => {
-      notifications++;
-    });
-    registry.get(atoms.navigationThreadShellsAtom);
-    notifications = 0;
-
-    // Inject non-ignored field churn on every tick (simulating broken streaming filter).
-    let current = fleet.snapshot;
-    for (let tick = 1; tick <= 5; tick++) {
-      const nextThreads = [...current.threads];
-      const first = nextThreads[0];
-      if (first) {
-        nextThreads[0] = { ...first, title: `mutated-${tick}` };
-      }
-      current = {
-        ...current,
-        snapshotSequence: current.snapshotSequence + 1,
-        threads: nextThreads,
-      };
-      registry.set(liveSnapshots(HOME_ENV), current);
-      registry.get(atoms.navigationThreadShellsAtom);
-    }
-    stop();
-
-    // Budget is 0; injected churn produces 5 notifications.
-    expect(notifications).toBeGreaterThan(0);
+  it("breaking quiet-shell streaming reuse fails assertStreamingNavStability", () => {
+    expect(() =>
+      assertStreamingNavStability((row, tick) => ({
+        ...row,
+        title: `mutated-${tick}`,
+      })),
+    ).toThrow();
   });
 
-  it("fails the O(1) card-delta budget when a regression scans Object.values(cards) per update", () => {
-    const tracked = instrumentRecordAccess(fleet.cards);
-    const ownKeysBudget = 0;
-    // Simulating a naive sync callback calling Object.values(cards) on 5 updates.
-    for (let step = 0; step < 5; step++) {
-      const list = Object.values(tracked.proxy);
-      expect(list.length).toBe(FLEET_CARDS);
+  it("sorting the shuffled multi-sibling launched child groups with raw Date.parse fails assertSiblingSortDateParseBudget", () => {
+    // Group the exact shuffled input siblings (pre-sort) by launcher parent, matching what
+    // foldLaunchedThreads sorts in launchFold.ts.
+    const unsortedByParent = new Map<string, LaunchFoldThread[]>();
+    for (const row of fleet.foldThreads) {
+      const parentId = row.source.launchedBy?.threadId;
+      if (parentId === undefined) continue;
+      const list = unsortedByParent.get(parentId);
+      if (list) list.push(row);
+      else unsortedByParent.set(parentId, [row]);
     }
-    expect(tracked.ownKeysCalls()).toBeGreaterThan(ownKeysBudget);
-    expect(tracked.propReads()).toBeGreaterThan(FLEET_CARDS * 4);
+    expect(unsortedByParent.size).toBe(FLEET_MACHINES * LAUNCHED_PARENTS_PER_MACHINE);
+    // Mutating the sibling sort to parse ISO timestamps inside the comparator trips the O(C) budget.
+    expect(() =>
+      assertSiblingSortDateParseBudget(() => {
+        for (const siblings of unsortedByParent.values()) {
+          [...siblings].sort(
+            (a, b) =>
+              Date.parse(b.latestUserMessageAt ?? b.createdAt) -
+              Date.parse(a.latestUserMessageAt ?? a.createdAt),
+          );
+        }
+      }),
+    ).toThrow();
   });
 
-  it("fails the O(N) subagent-request budget when parent lookup regresses to linear scan per pending child", () => {
-    const tracked = instrumentArrayReads(fleet.shells);
-    const linearBudget = FLEET_CARDS * 2 + 64;
-
-    // Simulating an unindexed parent lookup (threads.find) for each of the 12 pending subagents.
-    const pendingChildren = fleet.shells.filter((t) => t.pendingRuntimeRequest !== null);
-    expect(pendingChildren.length).toBe(12);
-    for (const child of pendingChildren) {
-      const parentId = child.lineage.parentThreadId;
-      if (parentId !== null) {
-        const found = tracked.proxy.find((candidate) => candidate.id === parentId);
-        expect(found).toBeDefined();
-      }
-    }
-
-    expect(tracked.reads()).toBeGreaterThan(linearBudget);
+  it("scanning Object.values(cards) inside card-delta lookup fails assertCardDeltaOwnKeysBudget", () => {
+    expect(() =>
+      assertCardDeltaOwnKeysBudget((_previous, next, key) => {
+        const found = Object.values(next).find((c) => c.id === key || `${c.machine?.nodeId}:${c.id}` === key);
+        return found ? [key] : null;
+      }),
+    ).toThrow();
   });
 
-  it("fails the launch-fold Date.parse budget when a regression parses ISO dates inside a full-list sort comparator", () => {
-    const visible = fleet.foldThreads.filter(
-      (row) => row.lineage.relationshipToParent !== "subagent",
-    );
-    const dateParseSpy = vi.spyOn(Date, "parse");
-    try {
-      // Simulating a naive full-list comparator calling Date.parse on every comparison.
-      const sorted = [...visible].sort(
-        (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
-      );
-      expect(sorted.length).toBe(visible.length);
-      expect(dateParseSpy.mock.calls.length).toBeGreaterThan(FOLD_DATE_PARSE_BUDGET);
-    } finally {
-      dateParseSpy.mockRestore();
-    }
+  it("linearly scanning threads.find per pending subagent fails assertSubagentLookupBudget", () => {
+    expect(() =>
+      assertSubagentLookupBudget((rows) => {
+        let count = 0;
+        for (const child of rows) {
+          if (child.pendingRuntimeRequest !== null && child.lineage.parentThreadId !== null) {
+            if (rows.find((c) => c.id === child.lineage.parentThreadId) !== undefined) count++;
+          }
+        }
+        return count;
+      }),
+    ).toThrow();
   });
 });

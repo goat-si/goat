@@ -4,8 +4,8 @@
 //
 //   node scripts/check-perf-guards.ts             verify zero new violations and zero stale entries
 //   node scripts/check-perf-guards.ts --verbose   show extra summary details
-//   node scripts/check-perf-guards.ts --shrink    shrink allowlist counts / remove fixed entries (never raises)
-//   node scripts/check-perf-guards.ts --init      generate initial allowlist from current repo state
+//   node scripts/check-perf-guards.ts --shrink    remove fixed entries (shrink-only; never raises)
+//   node scripts/check-perf-guards.ts --init      bootstrap allowlist only when file does not exist
 //
 // pnpm check:ratchets runs this automatically alongside scripts/audit-unwired-seams.ts.
 import * as NodeChildProcess from "node:child_process";
@@ -22,7 +22,6 @@ import {
   shrinkPerfGuardAllowlist,
   type PerfGuardAllowlist,
   type PerfGuardFinding,
-  type PerfGuardId,
   type PerfGuardRepo,
 } from "./lib/perf-guards.ts";
 
@@ -42,7 +41,7 @@ function currentHeadSha(): string {
   }).trim();
 }
 
-const startedAt = Date.now();
+const startedAt = performance.now();
 const files = listPerfGuardRepoFiles(repoRoot);
 const fileSet = new Set(files);
 const repo: PerfGuardRepo = {
@@ -59,13 +58,17 @@ const repo: PerfGuardRepo = {
 };
 
 const measured = measurePerfGuards(repo);
-const elapsedMs = Date.now() - startedAt;
+const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
 
 if (initMode) {
-  const describeSite = (_id: PerfGuardId, _file: string, list: readonly PerfGuardFinding[]): string => {
-    const details = [...new Set(list.map((f) => f.detail))];
-    return `Pre-existing baseline (${details.join("; ")})`;
-  };
+  if (NodeFS.existsSync(allowlistPath)) {
+    console.error(
+      `Refusing --init: ${PERF_GUARDS_ALLOWLIST_FILE} already exists. The allowlist is shrink-only; use --shrink after fixing violations.`,
+    );
+    process.exit(1);
+  }
+  const describeSite = (finding: PerfGuardFinding): string =>
+    `Pre-existing baseline (${finding.detail})`;
   const next = allowlistFromMeasured(measured, currentHeadSha(), describeSite);
   NodeFS.writeFileSync(allowlistPath, `${JSON.stringify(next, null, 2)}\n`);
   const evaluations = evaluatePerfGuards(measured, next, (f) => fileSet.has(f));

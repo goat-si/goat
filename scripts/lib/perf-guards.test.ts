@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, test } from "node:test";
@@ -46,7 +47,7 @@ function makeVirtualRepo(files: Readonly<Record<string, string>>): PerfGuardRepo
 }
 
 describe("perf-guards: Guard 1 (sqlite-wal-missing-pragmas)", () => {
-  test("flags Rust and TS WAL open sites missing journal_size_limit or auto_vacuum", () => {
+  test("checks per opening function in Rust and TS, including helper calls and appending to a compliant file", () => {
     const rustBothMissing = `
       pub fn open(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -55,42 +56,56 @@ describe("perf-guards: Guard 1 (sqlite-wal-missing-pragmas)", () => {
     `;
     const both = analyzeSqliteGuards("crates/goat2-store/src/db.rs", rustBothMissing);
     assert.equal(both.length, 2);
-    assert.equal(both.filter((f) => f.guard === "sqlite-wal-missing-pragmas").length, 2);
 
-    const rustLimitOnly = `
-      pub fn open(conn: &Connection) -> Result<()> {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
-        Ok(())
-      }
-    `;
-    const missingAutoVac = analyzeSqliteGuards("crates/goat2-store/src/db.rs", rustLimitOnly);
-    assert.equal(missingAutoVac.length, 1);
-    assert.match(missingAutoVac[0]?.detail ?? "", /auto_vacuum/);
-
-    const rustCompliant = `
-      pub fn open(conn: &Connection) -> Result<()> {
+    const rustHelperCompliant = `
+      fn configure_pragmas(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
         Ok(())
       }
-    `;
-    assert.equal(analyzeSqliteGuards("crates/goat2-store/src/db.rs", rustCompliant).length, 0);
-
-    const tsMissing = `
-      export async function initDb(db: { execAsync(sql: string): Promise<void> }) {
-        await db.execAsync("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+      pub fn open_good(conn: &Connection) -> Result<()> {
+        configure_pragmas(conn)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Ok(())
+      }
+      pub fn open_bad(conn: &Connection) -> Result<()> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Ok(())
       }
     `;
-    assert.equal(analyzeSqliteGuards("apps/mobile/src/persistence/db.ts", tsMissing).length, 2);
+    const mixed = analyzeSqliteGuards("crates/goat2-store/src/db.rs", rustHelperCompliant);
+    assert.equal(mixed.length, 2);
+    assert.ok(mixed.every((f) => f.site.includes("#wal:open_bad:")));
 
-    const tsCompliant = `
-      export async function initDb(db: { execAsync(sql: string): Promise<void> }) {
+    // Appending an unconfigured WAL open function to a real compliant file must still fail.
+    const realMailboxPath = "crates/goat2-host-mcp/src/external_mailbox/mod.rs";
+    const realMailbox = NodeFS.readFileSync(NodePath.join(repoRoot, realMailboxPath), "utf8");
+    assert.equal(analyzeSqliteGuards(realMailboxPath, realMailbox).length, 0);
+    const mutatedMailbox = `${realMailbox}\npub fn open_unconfigured(conn: &rusqlite::Connection) -> rusqlite::Result<()> {\n  conn.pragma_update(None, "journal_mode", "WAL")?;\n  Ok(())\n}\n`;
+    const mailboxFindings = analyzeSqliteGuards(realMailboxPath, mutatedMailbox);
+    assert.equal(mailboxFindings.length, 2);
+    assert.ok(mailboxFindings.every((f) => f.site.includes("#wal:open_unconfigured:")));
+
+    // TS per-function check: a good function cannot mask an unconfigured sibling function.
+    const tsMixed = `
+      export async function openGood(db: { execAsync(sql: string): Promise<void> }) {
         await db.execAsync("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 4194304;");
       }
+      export async function openBad(db: { execAsync(sql: string): Promise<void> }) {
+        await db.execAsync("PRAGMA journal_mode = WAL;");
+      }
     `;
-    assert.equal(analyzeSqliteGuards("apps/mobile/src/persistence/db.ts", tsCompliant).length, 0);
+    const tsFindings = analyzeSqliteGuards("apps/mobile/src/persistence/db.ts", tsMixed);
+    assert.equal(tsFindings.length, 2);
+    assert.ok(tsFindings.every((f) => f.site.includes("#wal:openBad:")));
+
+    // .sql WAL check with comment masking.
+    const sqlUnconfigured = `
+      -- PRAGMA auto_vacuum = INCREMENTAL;
+      /* PRAGMA journal_size_limit = 1024; */
+      PRAGMA journal_mode = WAL;
+    `;
+    assert.equal(analyzeSqliteGuards("crates/goat2-store/src/init.sql", sqlUnconfigured).length, 2);
   });
 
   test("ignores Rust comments and #[cfg(test)] blocks", () => {
@@ -109,20 +124,23 @@ describe("perf-guards: Guard 1 (sqlite-wal-missing-pragmas)", () => {
 });
 
 describe("perf-guards: Guard 2 (sqlite-length-cast-blob)", () => {
-  test("flags LENGTH(CAST(... AS BLOB)) in Rust, TS, and SQL while allowing octet_length", () => {
+  test("flags simple and nested LENGTH(CAST(... AS BLOB)), ignores SQL comments, allows octet_length", () => {
     const rustSql = `
       pub fn bytes(conn: &Connection) -> i64 {
-        let q = "SELECT SUM(length(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB))) FROM kv";
+        let q = "SELECT SUM(length(CAST(COALESCE(key, '') AS BLOB)) + LENGTH(CAST(value AS BLOB))) FROM kv";
         q.len() as i64
       }
     `;
     const rustFindings = analyzeSqliteGuards("crates/goat2-store/src/kv.rs", rustSql);
     assert.equal(rustFindings.filter((f) => f.guard === "sqlite-length-cast-blob").length, 2);
 
-    const tsSql = `
-      export const Q = \`SELECT LENGTH(CAST(payload AS BLOB)) AS bytes FROM cache\`;
+    const sqlWithComment = `
+      -- LENGTH(CAST(commented AS BLOB)) must be ignored
+      /* LENGTH(CAST(block_comment AS BLOB)) */
+      SELECT LENGTH(CAST(TRIM(payload) AS BLOB)) FROM cache;
     `;
-    assert.equal(analyzeSqliteGuards("apps/mobile/src/persistence/cache.ts", tsSql).length, 1);
+    const sqlFindings = analyzeSqliteGuards("crates/goat2-store/src/query.sql", sqlWithComment);
+    assert.equal(sqlFindings.length, 1);
 
     const compliantSql = `
       export const Q = \`SELECT octet_length(payload) AS bytes FROM cache\`;
@@ -132,13 +150,15 @@ describe("perf-guards: Guard 2 (sqlite-length-cast-blob)", () => {
 });
 
 describe("perf-guards: Guard 3 (mobile-unbounded-keepalive-atom)", () => {
-  test("flags Atom.keepAlive inside Atom.family and allows singletons or non-keepAlive families", () => {
+  test("flags inline, direct, aliased, and named-factory Atom.keepAlive inside Atom.family", () => {
     const bad = `
       import { Atom } from "effect/reactivity";
+      const makeDetail = (id: string) => Atom.make(id).pipe(Atom.keepAlive);
       const leaked = Atom.family((id: string) => Atom.make(0).pipe(Atom.keepAlive));
       const direct = Atom.family((id: string) => Atom.keepAlive(Atom.make(id)));
+      const named = Atom.family(makeDetail);
     `;
-    assert.equal(analyzeMobileKeepAliveAtoms("apps/mobile/src/state/detail.ts", bad).length, 2);
+    assert.equal(analyzeMobileKeepAliveAtoms("apps/mobile/src/state/detail.ts", bad).length, 3);
 
     const aliased = `
       import { family as mkFamily, keepAlive as pin } from "effect/reactivity/Atom";
@@ -156,7 +176,7 @@ describe("perf-guards: Guard 3 (mobile-unbounded-keepalive-atom)", () => {
 });
 
 describe("perf-guards: Guard 4 (sort-comparator-date-parse)", () => {
-  test("flags inline, named, and transitive Date.parse inside .sort()/.toSorted()", () => {
+  test("flags inline/named/transitive Date.parse and respects lexical scope boundaries", () => {
     const bad = `
       const parseTs = (iso: string) => Date.parse(iso);
       const compareByAt = (a: { at: string }, b: { at: string }) => parseTs(a.at) - parseTs(b.at);
@@ -168,20 +188,23 @@ describe("perf-guards: Guard 4 (sort-comparator-date-parse)", () => {
     `;
     assert.equal(analyzeSortComparatorDateParse("packages/client-runtime/src/state/order.ts", bad).length, 3);
 
-    const compliant = `
-      export function order(rows: Array<{ at: string }>) {
-        return rows
-          .map((row) => ({ row, ms: Date.parse(row.at) }))
-          .sort((a, b) => a.ms - b.ms)
-          .map((entry) => entry.row);
+    // Lexical scoping: inner clean `compare` must not collide with an outer Date.parse `compare`.
+    const scoped = `
+      function outer() {
+        const compare = (a: { at: string }, b: { at: string }) => Date.parse(a.at) - Date.parse(b.at);
+        return compare;
+      }
+      export function cleanSort(rows: Array<{ ms: number }>) {
+        const compare = (a: { ms: number }, b: { ms: number }) => a.ms - b.ms;
+        return rows.toSorted(compare);
       }
     `;
-    assert.equal(analyzeSortComparatorDateParse("packages/client-runtime/src/state/order.ts", compliant).length, 0);
+    assert.equal(analyzeSortComparatorDateParse("packages/client-runtime/src/state/order.ts", scoped).length, 0);
   });
 });
 
 describe("perf-guards: Guard 5 (sync-callback-cards-scan)", () => {
-  test("flags direct, transitive, and *Delta Object.values(cards) scans", () => {
+  test("flags subscribe (1st & 2nd arg), React.useSyncExternalStore, useHostSelector, and arrow *Delta scans", () => {
     const bad = `
       function scan(cards: Record<string, unknown>) {
         return Object.values(cards).length;
@@ -189,15 +212,15 @@ describe("perf-guards: Guard 5 (sync-callback-cards-scan)", () => {
       function onChange() {
         return scan(state.cards);
       }
-      export function wire(client: { subscribe(cb: () => void): void }) {
+      export function wire(client: { subscribe(cb: () => void): void }, reg: { subscribe(a: unknown, cb: () => void): void }) {
         client.subscribe(onChange);
+        reg.subscribe(myAtom, () => Object.values(state.cards));
+        React.useSyncExternalStore(sub, () => Object.values(state.cards).length);
         useHostSelector((s) => Object.values(s.state.cards).length);
       }
-      function cardsDelta(cards: Record<string, unknown>) {
-        return Object.values(cards);
-      }
+      const cardsDelta = (cards: Record<string, unknown>) => Object.values(cards);
     `;
-    assert.equal(analyzeSyncCallbackCardsScan("apps/web/src/state/sync.ts", bad).length, 3);
+    assert.equal(analyzeSyncCallbackCardsScan("apps/web/src/state/sync.ts", bad).length, 5);
 
     const compliant = `
       export function summarizeOnce(cards: Record<string, unknown>) {
@@ -212,7 +235,7 @@ describe("perf-guards: Guard 5 (sync-callback-cards-scan)", () => {
 });
 
 describe("perf-guards: Guard 6 (uniffi-strong-self-listener)", () => {
-  test("flags strong Swift self and Kotlin this listener calls while allowing weak proxies and comments", () => {
+  test("flags direct self/this while allowing self.weakProxy, this.weakProxy, and comments", () => {
     const swiftBad = `
       final class Bridge {
         func start() throws {
@@ -230,9 +253,8 @@ describe("perf-guards: Guard 6 (uniffi-strong-self-listener)", () => {
       // engine.subscribe(listener: self) in comment must not trigger
       final class Bridge {
         func start() throws {
-          let proxy = WeakBridgeListener(self)
-          _ = try engine.subscribeActivity(listener: proxy)
-          _ = try engine.subscribe(listener: proxy)
+          _ = try engine.subscribeActivity(listener: self.weakProxy)
+          _ = try engine.subscribe(listener: self.weakProxy)
         }
       }
     `;
@@ -260,9 +282,8 @@ describe("perf-guards: Guard 6 (uniffi-strong-self-listener)", () => {
     const ktGood = `
       class Bridge {
         fun start() {
-          val proxy = WeakListener(this)
-          engine.subscribeActivity(proxy)
-          engine.subscribe(proxy)
+          engine.subscribeActivity(this.weakProxy)
+          engine.subscribe(this.weakProxy)
         }
       }
     `;
@@ -277,59 +298,89 @@ describe("perf-guards: Guard 6 (uniffi-strong-self-listener)", () => {
 });
 
 describe("perf-guards: Guard 7 (rpc-protocol-racefirst-pull)", () => {
-  test("flags Effect.raceFirst in packages/client-runtime/src/rpc/protocol.ts", () => {
-    const bad = `
+  test("flags direct and aliased reader.pull raceFirst while ignoring unrelated raceFirst calls", () => {
+    const badDirect = `
       export const wrap = (reader: any, expired: any) => ({
         ...reader,
         pull: reader.pull.pipe(Effect.raceFirst(Deferred.await(expired))),
       });
     `;
     assert.equal(
-      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", bad).length,
+      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", badDirect).length,
       1,
     );
 
-    const compliant = `
-      export const wrap = (reader: any) => ({ ...reader, pull: reader.pull });
+    const badAliased = `
+      export const wrap = (reader: any, expired: any) => {
+        const nextFrame = reader.pull;
+        return nextFrame.pipe(Effect.raceFirst(Deferred.await(expired)));
+      };
     `;
     assert.equal(
-      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", compliant).length,
+      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", badAliased).length,
+      1,
+    );
+
+    const unrelated = `
+      export const connect = (a: any, b: any) => Effect.raceFirst(a, b);
+    `;
+    assert.equal(
+      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", unrelated).length,
       0,
     );
   });
 });
 
 describe("perf-guards: Guard 8 (mobile-unpaused-setinterval)", () => {
-  test("flags unpaused mobile intervals including active-only AppState refresh without clearInterval", () => {
-    const unpausedEffect = `
-      export function useTicker() {
+  test("requires real AST foreground gating or AppState clear of the exact timer (rejects deps-only, comments, wrong timer)", () => {
+    // Deps-only [appActive] without actual condition must FAIL.
+    const depsOnly = `
+      export function useTicker(appActive: boolean) {
         useEffect(() => {
           const id = setInterval(() => tick(), 1000);
           return () => clearInterval(id);
+        }, [appActive]);
+      }
+    `;
+    assert.equal(
+      analyzeMobileUnpausedIntervals("apps/mobile/src/features/demo/useTicker.ts", depsOnly).length,
+      1,
+    );
+
+    // Commented-out guard must FAIL.
+    const commentedGuard = `
+      export function useTicker(appActive: boolean) {
+        useEffect(() => {
+          // if (!appActive) return;
+          const id = setInterval(() => tick(), 1000);
+          return () => clearInterval(id);
+        }, [appActive]);
+      }
+    `;
+    assert.equal(
+      analyzeMobileUnpausedIntervals("apps/mobile/src/features/demo/useTicker.ts", commentedGuard).length,
+      1,
+    );
+
+    // Clearing a DIFFERENT timer in AppState listener must FAIL for the unpaused timer.
+    const wrongTimerCleared = `
+      export function useTicker() {
+        useEffect(() => {
+          let other: ReturnType<typeof setInterval> | null = null;
+          const sub = AppState.addEventListener("change", () => {
+            if (other !== null) clearInterval(other);
+          });
+          const unpaused = setInterval(() => tick(), 1000);
+          return () => { sub.remove(); clearInterval(unpaused); };
         }, []);
       }
     `;
     assert.equal(
-      analyzeMobileUnpausedIntervals("apps/mobile/src/features/demo/useTicker.ts", unpausedEffect).length,
+      analyzeMobileUnpausedIntervals("apps/mobile/src/features/demo/useTicker.ts", wrongTimerCleared).length,
       1,
     );
 
-    const activeOnlyRefresh = `
-      export function Screen() {
-        useFocusEffect(useCallback(() => {
-          const sub = AppState.addEventListener("change", (next) => {
-            if (next === "active") refresh();
-          });
-          const id = setInterval(() => refresh(), 60_000);
-          return () => { sub.remove(); clearInterval(id); };
-        }, []));
-      }
-    `;
-    assert.equal(
-      analyzeMobileUnpausedIntervals("apps/mobile/src/features/demo/Screen.tsx", activeOnlyRefresh).length,
-      1,
-    );
-
+    // Real AST foreground guard PASSES.
     const pausedWithHook = `
       export function useTicker() {
         const appActive = useAppActive();
@@ -345,6 +396,7 @@ describe("perf-guards: Guard 8 (mobile-unpaused-setinterval)", () => {
       0,
     );
 
+    // AppState listener clearing the exact timer variable PASSES.
     const pausedWithAppStateClear = `
       export function useTicker() {
         useEffect(() => {
@@ -366,46 +418,47 @@ describe("perf-guards: Guard 8 (mobile-unpaused-setinterval)", () => {
   });
 });
 
-describe("perf-guards: shrink-only allowlist evaluation and mutation proofs", () => {
-  test("passes on exact allowlist match, fails on new violation, fails on stale entry, and refuses to raise", () => {
-    const repo = makeVirtualRepo({
-      "apps/mobile/src/state/a.ts": `import { Atom } from "effect/reactivity"; const f = Atom.family(() => Atom.make(0).pipe(Atom.keepAlive));`,
+describe("perf-guards: site-keyed shrink-only allowlist and CLI protection", () => {
+  test("fails on same-file site replacement (1 -> 1 swap), fails on stale site, refuses to raise, and --init refuses overwrite", () => {
+    const repoA = makeVirtualRepo({
+      "apps/mobile/src/state/a.ts": `import { Atom } from "effect/reactivity"; const familyA = Atom.family(() => Atom.make(0).pipe(Atom.keepAlive));`,
     });
-    const measured = measurePerfGuards(repo);
+    const measuredA = measurePerfGuards(repoA);
+    const siteA = measuredA["mobile-unbounded-keepalive-atom"][0]?.site;
+    assert.ok(siteA);
+
     const allowlist: PerfGuardAllowlist = {
       ...emptyAllowlist(),
       guards: {
         ...emptyAllowlist().guards,
         "mobile-unbounded-keepalive-atom": [
-          { file: "apps/mobile/src/state/a.ts", count: 1, reason: "baseline" },
+          { file: "apps/mobile/src/state/a.ts", site: siteA, reason: "baseline" },
         ],
       },
     };
 
-    const passEval = evaluatePerfGuards(measured, allowlist, (f) => f in { "apps/mobile/src/state/a.ts": 1 });
+    const passEval = evaluatePerfGuards(measuredA, allowlist, (f) => f === "apps/mobile/src/state/a.ts");
     assert.equal(passEval.every((e) => e.status === "pass"), true);
 
-    // Mutation 1: inject a second keepAlive into allowlisted file -> FAIL
-    const regressedRepo = makeVirtualRepo({
-      "apps/mobile/src/state/a.ts": `
-        import { Atom } from "effect/reactivity";
-        const f1 = Atom.family(() => Atom.make(0).pipe(Atom.keepAlive));
-        const f2 = Atom.family(() => Atom.make(1).pipe(Atom.keepAlive));
-      `,
+    // Same-file site replacement: fix familyA while adding familyB in the SAME file (count stays 1 -> 1).
+    // Site-keyed allowlist MUST fail with 1 new violation AND 1 stale entry!
+    const swappedRepo = makeVirtualRepo({
+      "apps/mobile/src/state/a.ts": `import { Atom } from "effect/reactivity"; const familyB = Atom.family(() => Atom.make(1).pipe(Atom.keepAlive));`,
     });
-    const regressedMeasured = measurePerfGuards(regressedRepo);
-    const regressedEval = evaluatePerfGuards(regressedMeasured, allowlist, () => true);
-    const keepAliveReg = regressedEval.find((e) => e.id === "mobile-unbounded-keepalive-atom");
-    assert.equal(keepAliveReg?.status, "fail");
-    assert.equal(keepAliveReg?.newViolations.length, 1);
+    const swappedMeasured = measurePerfGuards(swappedRepo);
+    const swappedEval = evaluatePerfGuards(swappedMeasured, allowlist, () => true);
+    const swapGuard = swappedEval.find((e) => e.id === "mobile-unbounded-keepalive-atom");
+    assert.equal(swapGuard?.status, "fail");
+    assert.equal(swapGuard?.newViolations.length, 1);
+    assert.equal(swapGuard?.staleEntries.length, 1);
     assert.throws(
-      () => shrinkPerfGuardAllowlist(regressedMeasured, allowlist, () => true),
+      () => shrinkPerfGuardAllowlist(swappedMeasured, allowlist, () => true),
       /refusing to raise perf-guard allowlist/,
     );
 
-    // Mutation 2: fix the allowlisted file -> FAIL with stale entry, then --shrink succeeds
+    // Fixing familyA without adding a new one -> FAIL with stale entry, then --shrink succeeds.
     const fixedRepo = makeVirtualRepo({
-      "apps/mobile/src/state/a.ts": `import { Atom } from "effect/reactivity"; const f = Atom.family(() => Atom.make(0));`,
+      "apps/mobile/src/state/a.ts": `import { Atom } from "effect/reactivity"; const familyA = Atom.family(() => Atom.make(0));`,
     });
     const fixedMeasured = measurePerfGuards(fixedRepo);
     const staleEval = evaluatePerfGuards(fixedMeasured, allowlist, () => true);
@@ -418,6 +471,15 @@ describe("perf-guards: shrink-only allowlist evaluation and mutation proofs", ()
     assert.equal(shrunk.guards["mobile-unbounded-keepalive-atom"].length, 0);
     const afterShrink = evaluatePerfGuards(fixedMeasured, shrunk, () => true);
     assert.equal(afterShrink.every((e) => e.status === "pass"), true);
+
+    // CLI --init refuses to overwrite an existing checked-in allowlist.
+    const initResult = NodeChildProcess.spawnSync(
+      process.execPath,
+      ["scripts/check-perf-guards.ts", "--init"],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+    assert.notEqual(initResult.status, 0);
+    assert.match(initResult.stderr, /Refusing --init/);
   });
 
   test("mutation proof: every one of the 8 static guards fails on an injected regression against the live allowlist", () => {
@@ -440,7 +502,6 @@ describe("perf-guards: shrink-only allowlist evaluation and mutation proofs", ()
       );
     }
 
-    // Inject one synthetic regression per guard and verify the evaluator fails that exact guard.
     const mutations: ReadonlyArray<{ readonly id: PerfGuardId; readonly file: string; readonly content: string }> = [
       {
         id: "sqlite-wal-missing-pragmas",
@@ -475,7 +536,7 @@ describe("perf-guards: shrink-only allowlist evaluation and mutation proofs", ()
       {
         id: "rpc-protocol-racefirst-pull",
         file: "packages/client-runtime/src/rpc/protocol.ts",
-        content: `export const p = (r: any, d: any) => ({ ...r, pull: r.pull.pipe(Effect.raceFirst(d)) });`,
+        content: `export const extraWrap = (reader: any, d: any) => { const next = reader.pull; return next.pipe(Effect.raceFirst(d)); };`,
       },
       {
         id: "mobile-unpaused-setinterval",

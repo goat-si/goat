@@ -2,7 +2,7 @@
 // mobile atom retention, sort-comparator date parsing, high-frequency card scans, UniFFI
 // listener retain cycles, per-frame RPC reader racing, and unpaused mobile intervals.
 //
-// Runs fast (<2 s across the repository) with pure AST/source scanning (no Rust build).
+// Runs fast (~1 s warm across the repository) with pure AST/source scanning (no Rust build).
 // Wired into scripts/check-ratchets.ts via scripts/check-perf-guards.ts against
 // scripts/perf-guards-allowlist.json.
 import * as NodeChildProcess from "node:child_process";
@@ -16,15 +16,17 @@ import {
   scriptKindFor,
 } from "./ratchet-source.ts";
 import {
+  analyzeSqliteGuards,
+  isProductionTs,
+  maskSwiftOrKotlin,
+} from "./perf-guards-sqlite.ts";
+import {
   analyzeMobileKeepAliveAtoms,
   analyzeMobileUnpausedIntervals,
   analyzeRpcProtocolRaceFirst,
   analyzeSortComparatorDateParse,
-  analyzeSqliteGuards,
   analyzeSyncCallbackCardsScan,
   analyzeUniffiStrongListeners,
-  isProductionTs,
-  maskSwiftOrKotlin,
   MOBILE_INTERVAL_PRIMITIVES,
   RPC_PROTOCOL_FILE_RE,
   SORT_DATE_PARSE_PREFIXES,
@@ -80,13 +82,15 @@ export const PERF_GUARDS_ALLOWLIST_FILE = "scripts/perf-guards-allowlist.json";
 export interface PerfGuardFinding {
   readonly guard: PerfGuardId;
   readonly file: string;
+  /** Line-number-independent stable site key so same-file replacements cannot hide behind a count. */
+  readonly site: string;
   readonly line: number;
   readonly detail: string;
 }
 
 export interface PerfGuardAllowlistEntry {
   readonly file: string;
-  readonly count: number;
+  readonly site: string;
   readonly reason: string;
 }
 
@@ -103,8 +107,7 @@ export interface PerfGuardEvaluation {
   readonly newViolations: readonly PerfGuardFinding[];
   readonly staleEntries: readonly {
     readonly file: string;
-    readonly allowed: number;
-    readonly actual: number;
+    readonly site: string;
     readonly exists: boolean;
   }[];
   readonly status: "pass" | "fail";
@@ -114,11 +117,6 @@ export interface PerfGuardRepo {
   readonly files: readonly string[];
   read(file: string): string | undefined;
 }
-
-
-// ---------------------------------------------------------------------------
-// Whole-repo runner, shrink-only allowlist evaluation, and formatting
-// ---------------------------------------------------------------------------
 
 export function isPerfGuardCandidateFile(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
@@ -194,9 +192,8 @@ export function listPerfGuardRepoFiles(repoRoot: string): string[] {
 }
 
 export function measurePerfGuards(repo: PerfGuardRepo): Readonly<Record<PerfGuardId, PerfGuardFinding[]>> {
-  const byGuard = Object.fromEntries(
-    PERF_GUARD_IDS.map((id) => [id, [] as PerfGuardFinding[]]),
-  ) as Record<PerfGuardId, PerfGuardFinding[]>;
+  const byGuard = {} as Record<PerfGuardId, PerfGuardFinding[]>;
+  for (const id of PERF_GUARD_IDS) byGuard[id] = [];
 
   for (const file of repo.files) {
     if (!isPerfGuardCandidateFile(file)) continue;
@@ -218,64 +215,57 @@ export function evaluatePerfGuards(
     const findings = measured[id] ?? [];
     const entries = allowlist.guards[id] ?? [];
 
-    const findingsByFile = new Map<string, PerfGuardFinding[]>();
-    for (const f of findings) {
-      const list = findingsByFile.get(f.file);
-      if (list) list.push(f);
-      else findingsByFile.set(f.file, [f]);
-    }
-
-    const allowedByFile = new Map<string, number>();
+    const allowedSites = new Set<string>();
     const duplicateEntries: PerfGuardFinding[] = [];
     for (const entry of entries) {
       const file = normalizeRepoPath(entry.file);
-      if (allowedByFile.has(file)) {
+      if (allowedSites.has(entry.site)) {
         duplicateEntries.push({
           guard: id,
           file,
+          site: entry.site,
           line: 1,
-          detail: `Duplicate allowlist entry for ${file} in ${PERF_GUARDS_ALLOWLIST_FILE}`,
+          detail: `Duplicate allowlist site ${entry.site} in ${PERF_GUARDS_ALLOWLIST_FILE}`,
         });
       }
-      allowedByFile.set(file, entry.count);
+      allowedSites.add(entry.site);
     }
 
+    const foundSites = new Set<string>();
     const newViolations: PerfGuardFinding[] = [...duplicateEntries];
-    for (const [file, list] of [...findingsByFile.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      const allowed = allowedByFile.get(file) ?? 0;
-      if (list.length > allowed) {
-        const sorted = [...list].sort((a, b) => a.line - b.line);
-        newViolations.push(...sorted.slice(allowed));
+    const sortedFindings = [...findings].sort(
+      (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.site.localeCompare(b.site),
+    );
+    for (const finding of sortedFindings) {
+      if (!allowedSites.has(finding.site) || foundSites.has(finding.site)) {
+        newViolations.push(finding);
       }
+      foundSites.add(finding.site);
     }
 
     const staleEntries: Array<{
       readonly file: string;
-      readonly allowed: number;
-      readonly actual: number;
+      readonly site: string;
       readonly exists: boolean;
     }> = [];
     for (const entry of entries) {
       const file = normalizeRepoPath(entry.file);
-      const actual = findingsByFile.get(file)?.length ?? 0;
-      if (entry.count <= 0 || actual < entry.count) {
+      if (!foundSites.has(entry.site)) {
         staleEntries.push({
           file,
-          allowed: entry.count,
-          actual,
+          site: entry.site,
           exists: fileExists(file),
         });
       }
     }
 
-    const allowedTotal = entries.reduce((sum, e) => sum + e.count, 0);
     const status = newViolations.length > 0 || staleEntries.length > 0 ? "fail" : "pass";
 
     return {
       id,
       description: PERF_GUARD_DESCRIPTIONS[id],
       totalFindings: findings.length,
-      allowedTotal,
+      allowedTotal: entries.length,
       newViolations,
       staleEntries,
       status,
@@ -284,8 +274,8 @@ export function evaluatePerfGuards(
 }
 
 /**
- * Produce a shrunk allowlist matching current counts. Throws if any guard has a new or increased
- * violation (shrink-only: never raises counts or adds new files).
+ * Produce a shrunk allowlist matching current sites. Throws if any guard has a new/unlisted
+ * violation (shrink-only: never adds new sites or swaps one site for another).
  */
 export function shrinkPerfGuardAllowlist(
   measured: Readonly<Record<PerfGuardId, readonly PerfGuardFinding[]>>,
@@ -303,23 +293,18 @@ export function shrinkPerfGuardAllowlist(
 
   const guards = {} as Record<PerfGuardId, PerfGuardAllowlistEntry[]>;
   for (const id of PERF_GUARD_IDS) {
-    const counts = new Map<string, number>();
-    for (const f of measured[id] ?? []) {
-      counts.set(f.file, (counts.get(f.file) ?? 0) + 1);
-    }
-    const nextEntries: PerfGuardAllowlistEntry[] = [];
+    const presentSites = new Set((measured[id] ?? []).map((f) => f.site));
+    const kept: PerfGuardAllowlistEntry[] = [];
     for (const entry of allowlist.guards[id] ?? []) {
-      const file = normalizeRepoPath(entry.file);
-      const actual = counts.get(file) ?? 0;
-      if (actual > 0) {
-        nextEntries.push({
-          file,
-          count: Math.min(entry.count, actual),
+      if (presentSites.has(entry.site)) {
+        kept.push({
+          file: normalizeRepoPath(entry.file),
+          site: entry.site,
           reason: entry.reason,
         });
       }
     }
-    guards[id] = nextEntries.sort((a, b) => a.file.localeCompare(b.file));
+    guards[id] = kept.sort((a, b) => a.site.localeCompare(b.site));
   }
   return {
     baselineCommit: allowlist.baselineCommit,
@@ -330,22 +315,20 @@ export function shrinkPerfGuardAllowlist(
 export function allowlistFromMeasured(
   measured: Readonly<Record<PerfGuardId, readonly PerfGuardFinding[]>>,
   baselineCommit: string,
-  reasonFor: (id: PerfGuardId, file: string, findings: readonly PerfGuardFinding[]) => string,
+  reasonFor: (finding: PerfGuardFinding) => string,
 ): PerfGuardAllowlist {
   const guards = {} as Record<PerfGuardId, PerfGuardAllowlistEntry[]>;
   for (const id of PERF_GUARD_IDS) {
-    const byFile = new Map<string, PerfGuardFinding[]>();
+    const bySite = new Map<string, PerfGuardFinding>();
     for (const f of measured[id] ?? []) {
-      const list = byFile.get(f.file);
-      if (list) list.push(f);
-      else byFile.set(f.file, [f]);
+      if (!bySite.has(f.site)) bySite.set(f.site, f);
     }
-    guards[id] = [...byFile.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([file, list]) => ({
-        file,
-        count: list.length,
-        reason: reasonFor(id, file, list),
+    guards[id] = [...bySite.values()]
+      .sort((a, b) => a.site.localeCompare(b.site))
+      .map((finding) => ({
+        file: finding.file,
+        site: finding.site,
+        reason: reasonFor(finding),
       }));
   }
   return { baselineCommit, guards };
@@ -363,14 +346,14 @@ export function formatPerfGuardReport(
       `  [${label.padEnd(4)}] ${e.id.padEnd(32)} ${String(e.totalFindings).padStart(3)} / ${String(e.allowedTotal).padStart(3)}  ${e.description}`,
     );
     for (const v of e.newViolations) {
-      lines.push(`      + NEW ${v.file}:${v.line}: ${v.detail}`);
+      lines.push(`      + NEW ${v.file}:${v.line} [${v.site}]: ${v.detail}`);
     }
     for (const s of e.staleEntries) {
-      const why = !s.exists ? "file removed" : s.actual === 0 ? "now compliant (0 findings)" : `shrunk (${s.allowed} -> ${s.actual})`;
-      lines.push(`      - STALE ${s.file}: allowlist has ${s.allowed}, ${why} — remove/shrink entry`);
+      const why = !s.exists ? "file removed" : "site now compliant";
+      lines.push(`      - STALE ${s.site} (${why}) — remove entry`);
     }
     if (verbose && e.status === "pass" && e.totalFindings > 0) {
-      lines.push(`      (all ${e.totalFindings} finding(s) accounted for in shrink-only allowlist)`);
+      lines.push(`      (all ${e.totalFindings} site(s) accounted for in shrink-only allowlist)`);
     }
   }
   if (evaluations.some((e) => e.staleEntries.length > 0) && !evaluations.some((e) => e.newViolations.length > 0)) {
