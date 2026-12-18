@@ -958,3 +958,25 @@ fn eviction_stops_when_a_delete_cannot_remove_its_victim() {
         "admission must not retry an undeletable victim forever"
     );
 }
+
+#[test]
+fn startup_reconcile_purges_now_and_leaves_reclaim_to_the_background_upkeep() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("code_cell_journals.sqlite");
+    let peak;
+    {
+        let store = CellJournalStore::open(&db_path).unwrap();
+        fill_lineages(&store, "gone");
+        peak = journal_pragma(&store, "page_count");
+        store.begin_thread_delete("gone").unwrap();
+    }
+    let store = CellJournalStore::open(&db_path).unwrap();
+    store.reconcile_fences(|_| false).unwrap();
+    assert_eq!(steps_count(&store), 0, "the purge itself stays synchronous");
+    assert!(
+        journal_pragma(&store, "freelist_count") > peak / 2,
+        "reconciliation does no optional reclaim"
+    );
+    store.background_upkeep();
+    assert_freelist_bounded(&store, peak);
+}

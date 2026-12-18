@@ -502,6 +502,12 @@ impl CellJournalStore {
 
     /// Purge all retained cell state while leaving the fence in place.
     pub fn purge_fenced_thread(&self, thread_id: &str) -> Result<(), String> {
+        self.purge_fenced_thread_with(thread_id, true)
+    }
+
+    /// `upkeep`: return freed pages and truncate the WAL after a purge that deleted rows. Startup
+    /// reconciliation passes false and leaves that to [Self::background_upkeep].
+    fn purge_fenced_thread_with(&self, thread_id: &str, upkeep: bool) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let fenced: bool = tx
@@ -540,7 +546,7 @@ impl CellJournalStore {
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         // An empty purge (a fence with nothing left behind) skips the upkeep.
-        if deleted > 0 {
+        if upkeep && deleted > 0 {
             Self::maintain_locked(&conn);
         }
         Ok(())
@@ -564,7 +570,7 @@ impl CellJournalStore {
             if card_exists(&thread) {
                 self.unfence_thread(&thread)?;
             } else {
-                self.purge_fenced_thread(&thread)?;
+                self.purge_fenced_thread_with(&thread, false)?;
             }
         }
         Ok(())
