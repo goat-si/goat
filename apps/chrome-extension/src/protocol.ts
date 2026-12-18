@@ -153,7 +153,10 @@ export type LifecycleOp =
   | "arm_download_guard"
   | "notify_turn_ended"
   | "sync_blocked_hosts"
-  | "sync_allowlisted_hosts";
+  | "sync_allowlisted_hosts"
+  | "authorize_vault_session"
+  | "revoke_vault_session"
+  | "open_panel_fallback";
 
 export interface LifecycleReqFrame {
   readonly v: number;
@@ -320,7 +323,8 @@ export type UiMessage =
   | { readonly type: "goat.ui.take_over_tab"; readonly tabId: number }
   | { readonly type: "goat.ui.hand_back_tab"; readonly tabId: number }
   | { readonly type: "goat.ui.detach_all" }
-  | { readonly type: "goat.ui.reconnect" };
+  | { readonly type: "goat.ui.reconnect" }
+  | { readonly type: "goat.ui.open_panel"; readonly windowId: number };
 
 export class BridgeOperationError extends Error {
   readonly code: string;
