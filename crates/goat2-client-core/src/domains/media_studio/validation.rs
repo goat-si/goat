@@ -61,19 +61,34 @@ pub(crate) fn validate_aspect_ratio(aspect: &str) -> Result<(), MediaStudioDomai
     Ok(())
 }
 
+/// Validate that a preview cache path is strictly canonical and contained within the cache root
+/// (relative POSIX path, no leading `/`, no `\`, no drive prefix, no empty/`./`/`..` segments).
 pub(crate) fn validate_cache_path(path: &str) -> Result<(), MediaStudioDomainError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if path.is_empty() || path.trim() != path || path.contains('\0') {
         return Err(MediaStudioDomainError::InvalidCachePath {
             path: path.to_owned(),
-            reason: "cache path cannot be empty or contain NUL".into(),
+            reason: "cache path cannot be empty, have outer whitespace, or contain NUL".into(),
         });
     }
-    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
+    if path.starts_with('/') || path.contains('\\') || has_drive_prefix(path) {
         return Err(MediaStudioDomainError::InvalidCachePath {
             path: path.to_owned(),
-            reason: "cache path cannot contain parent traversal ('..')".into(),
+            reason: "cache path must be a relative POSIX path inside the preview cache root".into(),
+        });
+    }
+    if path
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(MediaStudioDomainError::InvalidCachePath {
+            path: path.to_owned(),
+            reason: "cache path cannot contain empty, '.', or '..' segments".into(),
         });
     }
     Ok(())
+}
+
+fn has_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }

@@ -1,36 +1,33 @@
-//! Pure deterministic reducer for Live View sessions, fail-closed privacy curtain, leases, and input clamping.
+//! Pure deterministic reducer for Live View sessions, fail-closed privacy curtain, and telemetry.
 
 use std::collections::{BTreeMap, VecDeque};
-
-use serde_json::json;
 
 use crate::contracts::{DEFAULT_DRAIN_BATCH_BYTES, RpcRequestSpec};
 use crate::domains::live_view::types::{
     ControlLease, ControlLeaseHolder, LiveViewAccessMode, LiveViewChange, LiveViewChangeBatch,
-    LiveViewDomainError, LiveViewFrameTelemetryInput, LiveViewInputAction, LiveViewSession,
-    LiveViewSessionStatus, LiveViewTargetKind, LiveViewTelemetry, PrivacyCurtainReason,
-    PrivacyCurtainState, ValidatedLiveViewInput,
+    LiveViewDomainError, LiveViewFrameTelemetryInput, LiveViewSession, LiveViewSessionStatus,
+    LiveViewTargetKind, LiveViewTelemetry, PrivacyCurtainReason, PrivacyCurtainState,
 };
-use crate::domains::live_view::validation::{
-    compute_fps_x10, validate_and_clamp_action, validate_frame_dimensions,
-};
+use crate::domains::live_view::validation::{compute_fps_x10, validate_frame_dimensions};
 
 /// Sliding window size for deterministic FPS estimation.
 const FPS_WINDOW_SAMPLES: usize = 30;
 /// Maximum retained undrained change events.
 const MAX_PENDING_CHANGES: usize = 2_048;
+/// Maximum UTF-8 bytes allowed for a session identifier.
+const MAX_SESSION_ID_BYTES: usize = 1_024;
 
 #[derive(Debug, Clone)]
-struct SessionEntry {
-    session: LiveViewSession,
-    frame_timestamps_ms: VecDeque<u64>,
+pub(super) struct SessionEntry {
+    pub(super) session: LiveViewSession,
+    pub(super) frame_timestamps_ms: VecDeque<u64>,
 }
 
 /// Deterministic store for Phone, Desktop, and Browser live view stream sessions.
 #[derive(Debug, Clone)]
 pub struct LiveViewStore {
     environment_id: String,
-    sessions: BTreeMap<String, SessionEntry>,
+    pub(super) sessions: BTreeMap<String, SessionEntry>,
     changes: VecDeque<(u64, LiveViewChange)>,
     revision: u64,
     delivered_revision: u64,
@@ -70,9 +67,12 @@ impl LiveViewStore {
     ) -> Result<LiveViewSession, LiveViewDomainError> {
         let session_id = session_id.into();
         let target_id = target_id.into();
-        if session_id.trim().is_empty() || target_id.trim().is_empty() {
+        if session_id.trim().is_empty()
+            || session_id.len() > MAX_SESSION_ID_BYTES
+            || target_id.trim().is_empty()
+        {
             return Err(LiveViewDomainError::InvalidFrameMetadata {
-                reason: "session_id and target_id must be non-empty".into(),
+                reason: "session_id (1..=1024 bytes) and target_id must be non-empty".into(),
             });
         }
         let initial_curtain = if access_mode == LiveViewAccessMode::Off {
@@ -113,25 +113,40 @@ impl LiveViewStore {
     }
 
     /// Transition session lifecycle status (e.g. `Streaming`, `Paused`, `Stopped`).
-    /// Stopping or pausing clears any local operator lease and redacts frames when stopped.
+    /// Relinquishing streaming (`Paused`, `Stopped`, `Error`, `Connecting`) clears any active
+    /// operator control lease; `Stopped` and `Error` also redact frames and clear FPS history.
     pub fn set_session_status(
         &mut self,
         session_id: &str,
         status: LiveViewSessionStatus,
     ) -> Result<(), LiveViewDomainError> {
-        let Some(entry) = self.sessions.get_mut(session_id) else {
-            return Err(LiveViewDomainError::SessionNotFound {
-                session_id: session_id.to_owned(),
-            });
+        let cleared_lease = {
+            let Some(entry) = self.sessions.get_mut(session_id) else {
+                return Err(LiveViewDomainError::SessionNotFound {
+                    session_id: session_id.to_owned(),
+                });
+            };
+            entry.session.status = status;
+            let cleared_lease = status != LiveViewSessionStatus::Streaming
+                && entry.session.control_lease.holder != ControlLeaseHolder::None;
+            if cleared_lease {
+                entry.session.control_lease = ControlLease::default();
+            }
+            if matches!(
+                status,
+                LiveViewSessionStatus::Stopped | LiveViewSessionStatus::Error
+            ) {
+                entry.session.telemetry.frame_redacted = true;
+                entry.frame_timestamps_ms.clear();
+            }
+            cleared_lease
         };
-        entry.session.status = status;
-        if matches!(
-            status,
-            LiveViewSessionStatus::Stopped | LiveViewSessionStatus::Error
-        ) {
-            entry.session.control_lease = ControlLease::default();
-            entry.session.telemetry.frame_redacted = true;
-            entry.frame_timestamps_ms.clear();
+        if cleared_lease {
+            self.push_change(LiveViewChange::ControlLeaseChanged {
+                session_id: session_id.to_owned(),
+                holder: ControlLeaseHolder::None,
+                expires_at_ms: 0,
+            });
         }
         self.push_change(LiveViewChange::SessionStatusChanged {
             session_id: session_id.to_owned(),
@@ -146,12 +161,13 @@ impl LiveViewStore {
         session_id: &str,
         mode: LiveViewAccessMode,
     ) -> Result<(), LiveViewDomainError> {
-        let (cleared_lease, engaged_curtain) = {
+        let (mode_changed, cleared_lease, engaged_curtain) = {
             let Some(entry) = self.sessions.get_mut(session_id) else {
                 return Err(LiveViewDomainError::SessionNotFound {
                     session_id: session_id.to_owned(),
                 });
             };
+            let mode_changed = entry.session.access_mode != mode;
             entry.session.access_mode = mode;
             let cleared_lease = mode != LiveViewAccessMode::Control
                 && entry.session.control_lease.holder == ControlLeaseHolder::LocalOperator;
@@ -168,8 +184,14 @@ impl LiveViewStore {
             } else {
                 None
             };
-            (cleared_lease, engaged_curtain)
+            (mode_changed, cleared_lease, engaged_curtain)
         };
+        if mode_changed {
+            self.push_change(LiveViewChange::AccessModeChanged {
+                session_id: session_id.to_owned(),
+                mode,
+            });
+        }
         if cleared_lease {
             self.push_change(LiveViewChange::ControlLeaseChanged {
                 session_id: session_id.to_owned(),
@@ -216,78 +238,92 @@ impl LiveViewStore {
     }
 
     /// Ingest incoming frame telemetry. Fails closed whenever `curtain_engaged` is `None` or `Some(true)`,
-    /// or when `access_mode == Off`. Tracks dropped out-of-order frames and rolling FPS.
+    /// or when `access_mode == Off`, even if frame dimensions are invalid. Stale frames are dropped
+    /// and can NEVER relax an active privacy curtain or clear `frame_redacted`.
     pub fn ingest_frame_telemetry(
         &mut self,
         session_id: &str,
         frame: LiveViewFrameTelemetryInput,
     ) -> Result<LiveViewTelemetry, LiveViewDomainError> {
+        let restrictive_curtain = {
+            let Some(entry) = self.sessions.get_mut(session_id) else {
+                return Err(LiveViewDomainError::SessionNotFound {
+                    session_id: session_id.to_owned(),
+                });
+            };
+            if matches!(
+                entry.session.status,
+                LiveViewSessionStatus::Stopped | LiveViewSessionStatus::Error
+            ) {
+                return Err(LiveViewDomainError::SessionInactive {
+                    session_id: session_id.to_owned(),
+                });
+            }
+            let incoming_curtain = effective_curtain(entry.session.access_mode, &frame);
+            if !incoming_curtain.is_clear() {
+                entry.session.telemetry.frame_redacted = true;
+                if entry.session.privacy_curtain != incoming_curtain {
+                    entry.session.privacy_curtain = incoming_curtain;
+                    Some(incoming_curtain)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(curtain) = restrictive_curtain {
+            self.push_change(LiveViewChange::PrivacyCurtainChanged {
+                session_id: session_id.to_owned(),
+                curtain,
+            });
+        }
+
         validate_frame_dimensions(&frame)?;
-        let Some(entry) = self.sessions.get_mut(session_id) else {
-            return Err(LiveViewDomainError::SessionNotFound {
-                session_id: session_id.to_owned(),
-            });
+
+        let (curtain_changed, next_curtain, snapshot) = {
+            let Some(entry) = self.sessions.get_mut(session_id) else {
+                return Err(LiveViewDomainError::SessionNotFound {
+                    session_id: session_id.to_owned(),
+                });
+            };
+            let seq_stale = entry.session.telemetry.frames_received > 0
+                && frame.seq <= entry.session.telemetry.last_frame_seq;
+            if seq_stale {
+                entry.session.telemetry.frames_dropped =
+                    entry.session.telemetry.frames_dropped.saturating_add(1);
+                (
+                    false,
+                    entry.session.privacy_curtain,
+                    entry.session.telemetry.clone(),
+                )
+            } else {
+                let next_curtain = effective_curtain(entry.session.access_mode, &frame);
+                let changed = entry.session.privacy_curtain != next_curtain;
+                entry.session.privacy_curtain = next_curtain;
+                if entry.session.status == LiveViewSessionStatus::Connecting {
+                    entry.session.status = LiveViewSessionStatus::Streaming;
+                }
+                entry.session.telemetry.frame_width = frame.frame_width;
+                entry.session.telemetry.frame_height = frame.frame_height;
+                entry.session.telemetry.viewport_width = frame.viewport_width;
+                entry.session.telemetry.viewport_height = frame.viewport_height;
+                entry.session.telemetry.last_frame_seq = frame.seq;
+                entry.session.telemetry.frames_received =
+                    entry.session.telemetry.frames_received.saturating_add(1);
+                entry.session.telemetry.last_frame_age_ms = frame.age_ms;
+                entry.session.telemetry.last_frame_at_ms = frame.captured_at_ms;
+                if entry.frame_timestamps_ms.len() >= FPS_WINDOW_SAMPLES {
+                    entry.frame_timestamps_ms.pop_front();
+                }
+                entry.frame_timestamps_ms.push_back(frame.captured_at_ms);
+                entry.session.telemetry.estimated_fps_x10 =
+                    compute_fps_x10(&entry.frame_timestamps_ms);
+                entry.session.telemetry.frame_redacted = !next_curtain.is_clear();
+                (changed, next_curtain, entry.session.telemetry.clone())
+            }
         };
-        if matches!(
-            entry.session.status,
-            LiveViewSessionStatus::Stopped | LiveViewSessionStatus::Error
-        ) {
-            return Err(LiveViewDomainError::SessionInactive {
-                session_id: session_id.to_owned(),
-            });
-        }
 
-        // Fail-closed privacy check: only explicit `Some(false)` with access_mode != Off clears curtain.
-        let next_curtain = if entry.session.access_mode == LiveViewAccessMode::Off {
-            PrivacyCurtainState::Engaged {
-                reason: PrivacyCurtainReason::AccessOff,
-            }
-        } else {
-            match frame.curtain_engaged {
-                Some(false) => PrivacyCurtainState::Clear,
-                Some(true) => PrivacyCurtainState::Engaged {
-                    reason: frame
-                        .curtain_reason
-                        .unwrap_or(PrivacyCurtainReason::Unknown),
-                },
-                None => PrivacyCurtainState::Engaged {
-                    reason: frame
-                        .curtain_reason
-                        .unwrap_or(PrivacyCurtainReason::Unknown),
-                },
-            }
-        };
-
-        let curtain_changed = entry.session.privacy_curtain != next_curtain;
-        entry.session.privacy_curtain = next_curtain;
-        if entry.session.status == LiveViewSessionStatus::Connecting {
-            entry.session.status = LiveViewSessionStatus::Streaming;
-        }
-
-        let seq_stale = entry.session.telemetry.frames_received > 0
-            && frame.seq <= entry.session.telemetry.last_frame_seq;
-        if seq_stale {
-            entry.session.telemetry.frames_dropped =
-                entry.session.telemetry.frames_dropped.saturating_add(1);
-        } else {
-            entry.session.telemetry.frame_width = frame.frame_width;
-            entry.session.telemetry.frame_height = frame.frame_height;
-            entry.session.telemetry.viewport_width = frame.viewport_width;
-            entry.session.telemetry.viewport_height = frame.viewport_height;
-            entry.session.telemetry.last_frame_seq = frame.seq;
-            entry.session.telemetry.frames_received =
-                entry.session.telemetry.frames_received.saturating_add(1);
-            entry.session.telemetry.last_frame_age_ms = frame.age_ms;
-            entry.session.telemetry.last_frame_at_ms = frame.captured_at_ms;
-            if entry.frame_timestamps_ms.len() >= FPS_WINDOW_SAMPLES {
-                entry.frame_timestamps_ms.pop_front();
-            }
-            entry.frame_timestamps_ms.push_back(frame.captured_at_ms);
-            entry.session.telemetry.estimated_fps_x10 = compute_fps_x10(&entry.frame_timestamps_ms);
-        }
-        entry.session.telemetry.frame_redacted = !next_curtain.is_clear();
-
-        let snapshot = entry.session.telemetry.clone();
         if curtain_changed {
             self.push_change(LiveViewChange::PrivacyCurtainChanged {
                 session_id: session_id.to_owned(),
@@ -301,133 +337,6 @@ impl LiveViewStore {
             frame_redacted: snapshot.frame_redacted,
         });
         Ok(snapshot)
-    }
-
-    /// Build a `live_view.control.acquire` RPC request, rejecting if inactive, view-only/off, or curtained.
-    pub fn build_acquire_control_request(
-        &self,
-        session_id: &str,
-    ) -> Result<RpcRequestSpec, LiveViewDomainError> {
-        let session = self.require_streaming_control_clear(session_id)?;
-        Ok(self.rpc(
-            "live_view.control.acquire",
-            json!({
-                "sessionId": session.session_id,
-                "targetKind": session.target_kind,
-                "targetId": session.target_id,
-            }),
-        ))
-    }
-
-    /// Apply a host-issued operator control lease state update.
-    pub fn apply_control_lease(
-        &mut self,
-        session_id: &str,
-        lease: ControlLease,
-    ) -> Result<(), LiveViewDomainError> {
-        let Some(entry) = self.sessions.get_mut(session_id) else {
-            return Err(LiveViewDomainError::SessionNotFound {
-                session_id: session_id.to_owned(),
-            });
-        };
-        if lease.holder != ControlLeaseHolder::None && lease.expires_at_ms <= lease.granted_at_ms {
-            return Err(LiveViewDomainError::InvalidFrameMetadata {
-                reason: "control lease expires_at_ms must be greater than granted_at_ms".into(),
-            });
-        }
-        let holder = lease.holder;
-        let expires_at_ms = lease.expires_at_ms;
-        entry.session.control_lease = lease;
-        self.push_change(LiveViewChange::ControlLeaseChanged {
-            session_id: session_id.to_owned(),
-            holder,
-            expires_at_ms,
-        });
-        Ok(())
-    }
-
-    /// Release local operator control and return the `live_view.control.release` RPC request.
-    pub fn build_release_control_request(
-        &mut self,
-        session_id: &str,
-    ) -> Result<RpcRequestSpec, LiveViewDomainError> {
-        let Some(entry) = self.sessions.get_mut(session_id) else {
-            return Err(LiveViewDomainError::SessionNotFound {
-                session_id: session_id.to_owned(),
-            });
-        };
-        let lease_id = entry.session.control_lease.lease_id.clone();
-        entry.session.control_lease = ControlLease::default();
-        self.push_change(LiveViewChange::ControlLeaseChanged {
-            session_id: session_id.to_owned(),
-            holder: ControlLeaseHolder::None,
-            expires_at_ms: 0,
-        });
-        Ok(self.rpc(
-            "live_view.control.release",
-            json!({
-                "sessionId": session_id,
-                "leaseId": lease_id,
-            }),
-        ))
-    }
-
-    /// Validate an interactive input action against session status, access mode, privacy curtain,
-    /// active non-expired operator lease, target capabilities, and viewport coordinate bounds.
-    pub fn prepare_input_action(
-        &mut self,
-        session_id: &str,
-        action: LiveViewInputAction,
-        now_ms: u64,
-    ) -> Result<ValidatedLiveViewInput, LiveViewDomainError> {
-        let (target_kind, viewport_w, viewport_h, lease_id) = {
-            let session = self.require_streaming_control_clear(session_id)?;
-            if session.control_lease.holder != ControlLeaseHolder::LocalOperator {
-                return Err(LiveViewDomainError::ControlLeaseRequired {
-                    session_id: session_id.to_owned(),
-                    holder: session.control_lease.holder,
-                });
-            }
-            if now_ms < session.control_lease.granted_at_ms
-                || now_ms >= session.control_lease.expires_at_ms
-            {
-                // Auto-expire stale lease before returning error.
-                if let Some(entry) = self.sessions.get_mut(session_id) {
-                    entry.session.control_lease = ControlLease::default();
-                }
-                self.push_change(LiveViewChange::ControlLeaseChanged {
-                    session_id: session_id.to_owned(),
-                    holder: ControlLeaseHolder::None,
-                    expires_at_ms: 0,
-                });
-                return Err(LiveViewDomainError::LeaseExpired {
-                    session_id: session_id.to_owned(),
-                });
-            }
-            (
-                session.target_kind,
-                session.telemetry.viewport_width,
-                session.telemetry.viewport_height,
-                session.control_lease.lease_id.clone(),
-            )
-        };
-
-        let (clamped_action, was_clamped) =
-            validate_and_clamp_action(target_kind, viewport_w, viewport_h, action)?;
-        let request = self.rpc(
-            "live_view.input",
-            json!({
-                "sessionId": session_id,
-                "leaseId": lease_id,
-                "action": clamped_action,
-            }),
-        );
-        Ok(ValidatedLiveViewInput {
-            session_id: session_id.to_owned(),
-            clamped_action,
-            was_clamped,
-            request,
-        })
     }
 
     /// Close and forget a live view session.
@@ -478,7 +387,7 @@ impl LiveViewStore {
         }
     }
 
-    fn require_streaming_control_clear(
+    pub(super) fn require_streaming_control_clear(
         &self,
         session_id: &str,
     ) -> Result<&LiveViewSession, LiveViewDomainError> {
@@ -508,7 +417,7 @@ impl LiveViewStore {
         Ok(session)
     }
 
-    fn rpc(&self, method: &str, params: serde_json::Value) -> RpcRequestSpec {
+    pub(super) fn rpc(&self, method: &str, params: serde_json::Value) -> RpcRequestSpec {
         RpcRequestSpec {
             environment_id: self.environment_id.clone(),
             method: method.to_owned(),
@@ -517,11 +426,30 @@ impl LiveViewStore {
         }
     }
 
-    fn push_change(&mut self, change: LiveViewChange) {
+    pub(super) fn push_change(&mut self, change: LiveViewChange) {
         self.revision = self.revision.saturating_add(1);
         if self.changes.len() >= MAX_PENDING_CHANGES {
             self.changes.pop_front();
         }
         self.changes.push_back((self.revision, change));
+    }
+}
+
+fn effective_curtain(
+    access_mode: LiveViewAccessMode,
+    frame: &LiveViewFrameTelemetryInput,
+) -> PrivacyCurtainState {
+    if access_mode == LiveViewAccessMode::Off {
+        return PrivacyCurtainState::Engaged {
+            reason: PrivacyCurtainReason::AccessOff,
+        };
+    }
+    match frame.curtain_engaged {
+        Some(false) => PrivacyCurtainState::Clear,
+        Some(true) | None => PrivacyCurtainState::Engaged {
+            reason: frame
+                .curtain_reason
+                .unwrap_or(PrivacyCurtainReason::Unknown),
+        },
     }
 }

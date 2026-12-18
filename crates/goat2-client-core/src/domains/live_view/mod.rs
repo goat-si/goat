@@ -4,6 +4,7 @@
 //! Disjoint lane ownership: `M1-H2` owns `crates/goat2-client-core/src/domains/live_view/**` and
 //! `crates/goat2-client-ffi/src/domains_parity_ffi*`.
 
+mod control;
 mod store;
 mod types;
 mod validation;

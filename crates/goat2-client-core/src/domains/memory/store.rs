@@ -2,30 +2,29 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use serde_json::json;
-
 use crate::contracts::{DEFAULT_DRAIN_BATCH_BYTES, RpcRequestSpec};
 use crate::domains::memory::types::{
     MemoryBucket, MemoryChange, MemoryChangeBatch, MemoryDomainError, MemoryEntry, MemoryEntryKind,
-    MemoryMutationKind, MemoryMutationStatus, MemoryScope, MemorySearchState,
-    PendingMemoryMutation,
+    MemoryMutationStatus, MemoryScope, MemorySearchState, PendingMemoryMutation,
 };
 
 /// Maximum UTF-8 bytes allowed for a single memory entry edit (`64 KiB`, matching MEM topic cap).
 pub const MAX_MEMORY_CONTENT_BYTES: usize = 64 * 1024;
 /// Maximum number of active queued mutations before rejecting new writes.
 pub const MAX_MUTATION_QUEUE: usize = 128;
+/// Maximum UTF-8 bytes allowed for a memory entry identifier.
+const MAX_ENTRY_ID_BYTES: usize = 1_024;
 /// Maximum retained undrained change events.
 const MAX_PENDING_CHANGES: usize = 2_048;
 
 /// Deterministic Memory v2 browser and revision-guarded mutation queue.
 #[derive(Debug, Clone)]
 pub struct MemoryStore {
-    environment_id: String,
-    entries: BTreeMap<String, MemoryEntry>,
-    search: MemorySearchState,
-    mutations: BTreeMap<String, PendingMemoryMutation>,
-    next_mutation_seq: u64,
+    pub(super) environment_id: String,
+    pub(super) entries: BTreeMap<String, MemoryEntry>,
+    pub(super) search: MemorySearchState,
+    pub(super) mutations: BTreeMap<String, PendingMemoryMutation>,
+    pub(super) next_mutation_seq: u64,
     changes: VecDeque<(u64, MemoryChange)>,
     revision: u64,
     delivered_revision: u64,
@@ -74,30 +73,47 @@ impl MemoryStore {
             .collect()
     }
 
-    /// Hydrate a listing or search snapshot from the host and mark stale queued mutations conflicted.
+    /// Hydrate a listing or search snapshot from the host, rejecting foreign environments atomically,
+    /// marking stale queued mutations conflicted, and invalidating queued mutations for removed entries.
     pub fn hydrate_entries(
         &mut self,
         entries: Vec<MemoryEntry>,
         incomplete: bool,
         incomplete_reason: Option<String>,
-    ) {
+    ) -> Result<(), MemoryDomainError> {
+        for entry in &entries {
+            self.validate_incoming_entry(entry)?;
+        }
         let mut incoming = BTreeSet::new();
         for entry in entries {
             incoming.insert(entry.entry_id.clone());
             self.flag_stale_mutations(&entry.entry_id, &entry.revision);
             self.entries.insert(entry.entry_id.clone(), entry);
         }
+        let removed_ids: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|id| !incoming.contains(*id))
+            .cloned()
+            .collect();
         self.entries.retain(|id, _| incoming.contains(id));
+        if !incomplete {
+            for removed_id in removed_ids {
+                self.invalidate_removed_entry_mutations(&removed_id);
+            }
+        }
         self.search.incomplete = incomplete;
         self.search.incomplete_reason = incomplete_reason;
         self.push_change(MemoryChange::EntriesHydrated {
             entry_count: self.entries.len() as u64,
             incomplete,
         });
+        Ok(())
     }
 
-    /// Upsert one remote memory entry and detect revision drift on queued mutations.
-    pub fn upsert_remote_entry(&mut self, entry: MemoryEntry) {
+    /// Upsert one remote memory entry, rejecting foreign environments and detecting revision drift.
+    pub fn upsert_remote_entry(&mut self, entry: MemoryEntry) -> Result<(), MemoryDomainError> {
+        self.validate_incoming_entry(&entry)?;
         let entry_id = entry.entry_id.clone();
         let rev = entry.revision.clone();
         self.flag_stale_mutations(&entry_id, &rev);
@@ -106,6 +122,7 @@ impl MemoryStore {
             entry_id,
             revision: rev,
         });
+        Ok(())
     }
 
     /// Update browser filter (`shared` vs `bot`, scope, kind, search query).
@@ -184,218 +201,6 @@ impl MemoryStore {
         bots.into_iter().collect()
     }
 
-    /// Enqueue an optimistic-revision-checked edit mutation for an existing writable entry.
-    pub fn queue_edit(
-        &mut self,
-        entry_id: &str,
-        expected_revision: &str,
-        new_title: impl Into<String>,
-        new_content: impl Into<String>,
-        new_tags: Vec<String>,
-        now_ms: u64,
-    ) -> Result<PendingMemoryMutation, MemoryDomainError> {
-        self.ensure_queue_capacity()?;
-        let entry = self.require_writable_matching_revision(entry_id, expected_revision)?;
-        let title = new_title.into();
-        let content = new_content.into();
-        if content.trim().is_empty() {
-            return Err(MemoryDomainError::EmptyContent);
-        }
-        if content.len() > MAX_MEMORY_CONTENT_BYTES {
-            return Err(MemoryDomainError::ContentTooLarge {
-                bytes: content.len() as u64,
-                max: MAX_MEMORY_CONTENT_BYTES as u64,
-            });
-        }
-        let tags = normalize_tags(&new_tags);
-        let request = self.rpc(
-            "memory.edit",
-            json!({
-                "entryId": entry_id,
-                "bucket": entry.bucket,
-                "scope": entry.scope,
-                "expectedRevision": expected_revision,
-                "title": title.trim(),
-                "content": content,
-                "tags": tags,
-            }),
-        );
-        let mutation = self.insert_mutation(
-            entry_id,
-            expected_revision,
-            MemoryMutationKind::Edit {
-                title: title.trim().to_owned(),
-                content,
-                tags,
-            },
-            request,
-            now_ms,
-        );
-        Ok(mutation)
-    }
-
-    /// Enqueue an optimistic-revision-checked delete/forget mutation.
-    pub fn queue_delete(
-        &mut self,
-        entry_id: &str,
-        expected_revision: &str,
-        reason: Option<String>,
-        now_ms: u64,
-    ) -> Result<PendingMemoryMutation, MemoryDomainError> {
-        self.ensure_queue_capacity()?;
-        let entry = self.require_writable_matching_revision(entry_id, expected_revision)?;
-        let cleaned_reason = reason.and_then(|r| {
-            let trimmed = r.trim().to_owned();
-            (!trimmed.is_empty()).then_some(trimmed)
-        });
-        let request = self.rpc(
-            "memory.forget",
-            json!({
-                "entryId": entry_id,
-                "bucket": entry.bucket,
-                "scope": entry.scope,
-                "expectedRevision": expected_revision,
-                "reason": cleaned_reason,
-            }),
-        );
-        let mutation = self.insert_mutation(
-            entry_id,
-            expected_revision,
-            MemoryMutationKind::Delete {
-                reason: cleaned_reason,
-            },
-            request,
-            now_ms,
-        );
-        Ok(mutation)
-    }
-
-    /// Cancel (undo) a queued mutation before host dispatch.
-    pub fn cancel_mutation(&mut self, mutation_id: &str) -> Result<(), MemoryDomainError> {
-        let Some(mutation) = self.mutations.get_mut(mutation_id) else {
-            return Err(MemoryDomainError::MutationNotFound {
-                mutation_id: mutation_id.to_owned(),
-            });
-        };
-        if !matches!(mutation.status, MemoryMutationStatus::Queued) {
-            return Err(MemoryDomainError::MutationNotFound {
-                mutation_id: mutation_id.to_owned(),
-            });
-        }
-        mutation.status = MemoryMutationStatus::Cancelled;
-        let entry_id = mutation.entry_id.clone();
-        self.push_change(MemoryChange::MutationUpdated {
-            mutation_id: mutation_id.to_owned(),
-            entry_id,
-            status: MemoryMutationStatus::Cancelled,
-        });
-        Ok(())
-    }
-
-    /// Mark a queued mutation as in-flight when dispatched over host RPC.
-    pub fn mark_mutation_in_flight(&mut self, mutation_id: &str) -> Result<(), MemoryDomainError> {
-        let Some(mutation) = self.mutations.get_mut(mutation_id) else {
-            return Err(MemoryDomainError::MutationNotFound {
-                mutation_id: mutation_id.to_owned(),
-            });
-        };
-        if !matches!(mutation.status, MemoryMutationStatus::Queued) {
-            return Err(MemoryDomainError::MutationNotFound {
-                mutation_id: mutation_id.to_owned(),
-            });
-        }
-        mutation.status = MemoryMutationStatus::InFlight;
-        let entry_id = mutation.entry_id.clone();
-        self.push_change(MemoryChange::MutationUpdated {
-            mutation_id: mutation_id.to_owned(),
-            entry_id,
-            status: MemoryMutationStatus::InFlight,
-        });
-        Ok(())
-    }
-
-    /// Commit an acknowledged mutation, updating or removing the entry deterministically.
-    pub fn ack_mutation(
-        &mut self,
-        mutation_id: &str,
-        new_revision: Option<&str>,
-        committed_at_ms: u64,
-    ) -> Result<(), MemoryDomainError> {
-        let Some(mutation) = self.mutations.get_mut(mutation_id) else {
-            return Err(MemoryDomainError::MutationNotFound {
-                mutation_id: mutation_id.to_owned(),
-            });
-        };
-        let entry_id = mutation.entry_id.clone();
-        let kind = mutation.kind.clone();
-        mutation.status = MemoryMutationStatus::Committed;
-
-        match kind {
-            MemoryMutationKind::Edit {
-                title,
-                content,
-                tags,
-            } => {
-                if let Some(entry) = self.entries.get_mut(&entry_id) {
-                    entry.title = title;
-                    entry.content = content;
-                    entry.tags = tags;
-                    if let Some(rev) = new_revision {
-                        entry.revision = rev.to_owned();
-                    }
-                    entry.updated_at_ms = committed_at_ms;
-                    let rev = entry.revision.clone();
-                    self.push_change(MemoryChange::EntryUpserted {
-                        entry_id: entry_id.clone(),
-                        revision: rev,
-                    });
-                }
-            }
-            MemoryMutationKind::Delete { .. } => {
-                self.entries.remove(&entry_id);
-                self.push_change(MemoryChange::EntryRemoved {
-                    entry_id: entry_id.clone(),
-                });
-            }
-        }
-        self.push_change(MemoryChange::MutationUpdated {
-            mutation_id: mutation_id.to_owned(),
-            entry_id,
-            status: MemoryMutationStatus::Committed,
-        });
-        Ok(())
-    }
-
-    /// Record a host-side failure or revision conflict for a mutation.
-    pub fn fail_mutation(
-        &mut self,
-        mutation_id: &str,
-        reason: impl Into<String>,
-        actual_revision: Option<String>,
-    ) -> Result<(), MemoryDomainError> {
-        let Some(mutation) = self.mutations.get_mut(mutation_id) else {
-            return Err(MemoryDomainError::MutationNotFound {
-                mutation_id: mutation_id.to_owned(),
-            });
-        };
-        let status = match actual_revision {
-            Some(actual) => MemoryMutationStatus::Conflict {
-                actual_revision: actual,
-            },
-            None => MemoryMutationStatus::Failed {
-                reason: reason.into(),
-            },
-        };
-        mutation.status = status.clone();
-        let entry_id = mutation.entry_id.clone();
-        self.push_change(MemoryChange::MutationUpdated {
-            mutation_id: mutation_id.to_owned(),
-            entry_id,
-            status,
-        });
-        Ok(())
-    }
-
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -433,77 +238,6 @@ impl MemoryStore {
         }
     }
 
-    fn ensure_queue_capacity(&self) -> Result<(), MemoryDomainError> {
-        let active = self
-            .mutations
-            .values()
-            .filter(|m| {
-                matches!(
-                    m.status,
-                    MemoryMutationStatus::Queued | MemoryMutationStatus::InFlight
-                )
-            })
-            .count();
-        if active >= MAX_MUTATION_QUEUE {
-            return Err(MemoryDomainError::MutationQueueFull {
-                limit: MAX_MUTATION_QUEUE as u64,
-            });
-        }
-        Ok(())
-    }
-
-    fn require_writable_matching_revision(
-        &self,
-        entry_id: &str,
-        expected_revision: &str,
-    ) -> Result<&MemoryEntry, MemoryDomainError> {
-        let Some(entry) = self.entries.get(entry_id) else {
-            return Err(MemoryDomainError::NotFound {
-                entry_id: entry_id.to_owned(),
-            });
-        };
-        if entry.read_only {
-            return Err(MemoryDomainError::ReadOnlyEntry {
-                entry_id: entry_id.to_owned(),
-            });
-        }
-        if entry.revision != expected_revision {
-            return Err(MemoryDomainError::RevisionMismatch {
-                entry_id: entry_id.to_owned(),
-                expected_revision: expected_revision.to_owned(),
-                actual_revision: entry.revision.clone(),
-            });
-        }
-        Ok(entry)
-    }
-
-    fn insert_mutation(
-        &mut self,
-        entry_id: &str,
-        expected_revision: &str,
-        kind: MemoryMutationKind,
-        request: RpcRequestSpec,
-        now_ms: u64,
-    ) -> PendingMemoryMutation {
-        self.next_mutation_seq = self.next_mutation_seq.saturating_add(1);
-        let mutation_id = format!("memmut_{:06}", self.next_mutation_seq);
-        let mutation = PendingMemoryMutation {
-            mutation_id: mutation_id.clone(),
-            entry_id: entry_id.to_owned(),
-            expected_revision: expected_revision.to_owned(),
-            kind,
-            status: MemoryMutationStatus::Queued,
-            request,
-            queued_at_ms: now_ms,
-        };
-        self.mutations.insert(mutation_id.clone(), mutation.clone());
-        self.push_change(MemoryChange::MutationQueued {
-            mutation_id,
-            entry_id: entry_id.to_owned(),
-        });
-        mutation
-    }
-
     fn flag_stale_mutations(&mut self, entry_id: &str, actual_revision: &str) {
         let mut updates = Vec::new();
         for mutation in self.mutations.values_mut() {
@@ -527,7 +261,44 @@ impl MemoryStore {
         }
     }
 
-    fn rpc(&self, method: &str, params: serde_json::Value) -> RpcRequestSpec {
+    fn validate_incoming_entry(&self, entry: &MemoryEntry) -> Result<(), MemoryDomainError> {
+        if entry.environment_id != self.environment_id {
+            return Err(MemoryDomainError::EnvironmentMismatch {
+                expected: self.environment_id.clone(),
+                actual: entry.environment_id.clone(),
+            });
+        }
+        if entry.entry_id.trim().is_empty() || entry.entry_id.len() > MAX_ENTRY_ID_BYTES {
+            return Err(MemoryDomainError::InvalidEntryId {
+                reason: format!("entry_id must be 1..={MAX_ENTRY_ID_BYTES} bytes"),
+            });
+        }
+        Ok(())
+    }
+
+    fn invalidate_removed_entry_mutations(&mut self, entry_id: &str) {
+        let mut updates = Vec::new();
+        for mutation in self.mutations.values_mut() {
+            if mutation.entry_id == entry_id
+                && matches!(mutation.status, MemoryMutationStatus::Queued)
+            {
+                let status = MemoryMutationStatus::Failed {
+                    reason: "entry removed remotely".into(),
+                };
+                mutation.status = status.clone();
+                updates.push((mutation.mutation_id.clone(), status));
+            }
+        }
+        for (mutation_id, status) in updates {
+            self.push_change(MemoryChange::MutationUpdated {
+                mutation_id,
+                entry_id: entry_id.to_owned(),
+                status,
+            });
+        }
+    }
+
+    pub(super) fn rpc(&self, method: &str, params: serde_json::Value) -> RpcRequestSpec {
         RpcRequestSpec {
             environment_id: self.environment_id.clone(),
             method: method.to_owned(),
@@ -536,22 +307,11 @@ impl MemoryStore {
         }
     }
 
-    fn push_change(&mut self, change: MemoryChange) {
+    pub(super) fn push_change(&mut self, change: MemoryChange) {
         self.revision = self.revision.saturating_add(1);
         if self.changes.len() >= MAX_PENDING_CHANGES {
             self.changes.pop_front();
         }
         self.changes.push_back((self.revision, change));
     }
-}
-
-fn normalize_tags(tags: &[String]) -> Vec<String> {
-    let mut set = BTreeSet::new();
-    for raw in tags {
-        let tag = raw.trim().to_ascii_lowercase();
-        if !tag.is_empty() {
-            set.insert(tag);
-        }
-    }
-    set.into_iter().collect()
 }

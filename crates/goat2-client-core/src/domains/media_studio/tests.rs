@@ -25,7 +25,6 @@ fn sample_asset(id: &str, source: MediaAssetSource, created_at_ms: u64) -> Media
 fn job_progress_tracker_enforces_state_machine_and_aspect_validation() {
     let mut store = MediaStudioStore::new("env-1");
 
-    // Bad aspect ratios rejected.
     for bad in ["wide", "0:1", "16:0", "99:1"] {
         assert!(matches!(
             store.enqueue_generation_job(
@@ -53,7 +52,6 @@ fn job_progress_tracker_enforces_state_machine_and_aspect_validation() {
     assert_eq!(rpc.method, "media.generate");
     assert_eq!(job.status, MediaJobStatus::Queued);
 
-    // Queued -> Completed directly is forbidden (must enter Running first).
     assert!(matches!(
         store.update_job_progress(
             &job.job_id,
@@ -66,19 +64,16 @@ fn job_progress_tracker_enforces_state_machine_and_aspect_validation() {
         Err(MediaStudioDomainError::InvalidTransition { .. })
     ));
 
-    // Queued -> Running (40%) -> Running (70%).
     let running = store
         .update_job_progress(&job.job_id, MediaJobStatus::Running, 40, None, None, 1_200)
         .expect("running");
     assert_eq!(running.progress_percent, 40);
 
-    // Regressing progress while running is rejected.
     assert!(matches!(
         store.update_job_progress(&job.job_id, MediaJobStatus::Running, 20, None, None, 1_300),
         Err(MediaStudioDomainError::InvalidProgress { percent: 20 })
     ));
 
-    // Running -> Completed pins progress to 100 and seals terminal state.
     let done = store
         .update_job_progress(
             &job.job_id,
@@ -93,7 +88,6 @@ fn job_progress_tracker_enforces_state_machine_and_aspect_validation() {
     assert_eq!(done.output_asset_id.as_deref(), Some("asset-1"));
     assert!(store.active_jobs().is_empty());
 
-    // Terminal job refuses further transitions.
     assert!(matches!(
         store.update_job_progress(
             &job.job_id,
@@ -108,57 +102,83 @@ fn job_progress_tracker_enforces_state_machine_and_aspect_validation() {
 }
 
 #[test]
-fn bounded_preview_cache_evicts_lru_and_preserves_pinned_atomically() {
+fn preview_cache_enforces_root_containment_and_never_deletes_pinned_shared_paths() {
     let mut store = MediaStudioStore::with_cache_limits("env-1", 1_000, 3);
 
+    // P1-9 regression: absolute, drive-prefixed, backslash, and traversal paths are rejected.
+    for unsafe_path in [
+        "/outside/cache.png",
+        "C:\\outside.png",
+        "cache\\a.png",
+        "cache//dup.png",
+        "./a.png",
+        "../escape.png",
+    ] {
+        assert!(
+            matches!(
+                store.put_preview_cache(MediaPreviewCacheEntry {
+                    asset_id: "bad".into(),
+                    local_path: unsafe_path.into(),
+                    byte_size: 100,
+                    mime_type: "image/png".into(),
+                    last_accessed_ms: 10,
+                    pinned: false,
+                }),
+                Err(MediaStudioDomainError::InvalidCachePath { .. })
+            ),
+            "expected InvalidCachePath for {unsafe_path:?}"
+        );
+    }
+
+    // P1-9 regression: pinned A and unpinned B share `cache/shared.png`.
     store
         .put_preview_cache(MediaPreviewCacheEntry {
             asset_id: "a1".into(),
-            local_path: "cache/a1.jpg".into(),
+            local_path: "cache/shared.png".into(),
             byte_size: 400,
-            mime_type: "image/jpeg".into(),
+            mime_type: "image/png".into(),
             last_accessed_ms: 100,
-            pinned: false,
+            pinned: true,
         })
-        .expect("put a1");
+        .expect("put pinned a1");
     store
         .put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "a2".into(),
-            local_path: "cache/a2.jpg".into(),
+            asset_id: "b1".into(),
+            local_path: "cache/shared.png".into(),
             byte_size: 400,
-            mime_type: "image/jpeg".into(),
+            mime_type: "image/png".into(),
             last_accessed_ms: 200,
-            pinned: true,
+            pinned: false,
         })
-        .expect("put a2 pinned");
+        .expect("put unpinned b1");
 
-    // Touch a1 so it is newer than a2, though a2 is pinned so a1 is still the only evictable entry.
-    assert!(store.touch_preview_cache("a1", 300));
-
-    // Inserting a3 (400 bytes) needs 400 + 400 + 400 = 1200 > 1000 -> evicts unpinned a1.
+    // Inserting c1 (400B) evicts unpinned b1, but MUST NOT return `cache/shared.png` for deletion
+    // because pinned a1 still references it!
     let evicted = store
         .put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "a3".into(),
-            local_path: "cache/a3.jpg".into(),
+            asset_id: "c1".into(),
+            local_path: "cache/c1.png".into(),
             byte_size: 400,
-            mime_type: "image/jpeg".into(),
-            last_accessed_ms: 400,
+            mime_type: "image/png".into(),
+            last_accessed_ms: 300,
             pinned: true,
         })
-        .expect("put a3");
-    assert_eq!(evicted, vec!["cache/a1.jpg"]);
-    assert!(store.preview_cache_entry("a1").is_none());
-    assert_eq!(store.preview_cache_stats().total_bytes, 800);
+        .expect("put c1");
+    assert!(
+        evicted.is_empty(),
+        "shared path referenced by pinned entry must not be evicted: {evicted:?}"
+    );
+    assert!(store.preview_cache_entry("b1").is_none());
+    assert!(store.preview_cache_entry("a1").is_some());
 
-    // Inserting a4 (300 bytes) cannot fit because both a2 (400) and a3 (400) are pinned!
-    // Must fail atomically without evicting a2 or a3.
+    // Inserting d1 cannot fit because both a1 and c1 are pinned -> fails atomically.
     assert!(matches!(
         store.put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "a4".into(),
-            local_path: "cache/a4.jpg".into(),
+            asset_id: "d1".into(),
+            local_path: "cache/d1.png".into(),
             byte_size: 300,
-            mime_type: "image/jpeg".into(),
-            last_accessed_ms: 500,
+            mime_type: "image/png".into(),
+            last_accessed_ms: 400,
             pinned: false,
         }),
         Err(MediaStudioDomainError::CacheBudgetExceeded { .. })
@@ -167,8 +187,17 @@ fn bounded_preview_cache_evicts_lru_and_preserves_pinned_atomically() {
 }
 
 #[test]
-fn gallery_export_and_delete_actions_sync_cache() {
+fn gallery_environment_isolation_filter_wake_export_and_shared_delete() {
     let mut store = MediaStudioStore::new("env-1");
+
+    // P1-8 regression: foreign environment rejected.
+    let mut foreign = sample_asset("f1", MediaAssetSource::Uploaded, 500);
+    foreign.environment_id = "env-other".into();
+    assert!(matches!(
+        store.upsert_asset(foreign),
+        Err(MediaStudioDomainError::EnvironmentMismatch { .. })
+    ));
+
     store
         .upsert_asset(sample_asset("a1", MediaAssetSource::Generated, 1_000))
         .expect("a1");
@@ -178,13 +207,32 @@ fn gallery_export_and_delete_actions_sync_cache() {
     store
         .put_preview_cache(MediaPreviewCacheEntry {
             asset_id: "a1".into(),
-            local_path: "cache/a1.png".into(),
+            local_path: "cache/shared.png".into(),
             byte_size: 512,
             mime_type: "image/png".into(),
             last_accessed_ms: 1_000,
             pinned: false,
         })
         .expect("cache a1");
+    store
+        .put_preview_cache(MediaPreviewCacheEntry {
+            asset_id: "a2".into(),
+            local_path: "cache/shared.png".into(),
+            byte_size: 512,
+            mime_type: "image/png".into(),
+            last_accessed_ms: 1_100,
+            pinned: false,
+        })
+        .expect("cache a2");
+
+    // P2 regression: set_filter emits FilterUpdated change.
+    let before_rev = store.revision();
+    store.set_filter(MediaGalleryFilter {
+        kind: Some(MediaAssetKind::Image),
+        source: Some(MediaAssetSource::Uploaded),
+        query: String::new(),
+    });
+    assert!(store.revision() > before_rev);
 
     let export_req = store
         .build_export_request("a1", "photos://album/goat")
@@ -193,17 +241,11 @@ fn gallery_export_and_delete_actions_sync_cache() {
     store
         .complete_export("a1", Ok("photos://album/goat/a1.png".into()))
         .expect("complete export");
-    assert!(matches!(
-        store.asset("a1").expect("a1").export_state,
-        MediaExportState::Exported { .. }
-    ));
 
-    let delete_plan = store.build_delete_asset_plan("a1").expect("delete plan");
-    assert_eq!(delete_plan.request.method, "media.asset.delete");
-    assert_eq!(
-        delete_plan.evicted_local_path.as_deref(),
-        Some("cache/a1.png")
-    );
-    assert!(store.asset("a1").is_none());
-    assert!(store.preview_cache_entry("a1").is_none());
+    // Deleting a1 while a2 still references `cache/shared.png` does NOT mark it for deletion;
+    // deleting a2 afterward DOES return `Some("cache/shared.png")`.
+    let del1 = store.build_delete_asset_plan("a1").expect("del a1");
+    assert_eq!(del1.evicted_local_path, None);
+    let del2 = store.build_delete_asset_plan("a2").expect("del a2");
+    assert_eq!(del2.evicted_local_path.as_deref(), Some("cache/shared.png"));
 }

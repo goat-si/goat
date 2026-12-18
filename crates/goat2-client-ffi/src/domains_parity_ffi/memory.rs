@@ -361,15 +361,18 @@ impl MemoryStoreHandle {
         incomplete_reason: Option<String>,
     ) -> Result<(), FfiParityStoreError> {
         let converted: Vec<MemoryEntry> = entries.into_iter().map(Into::into).collect();
-        self.cell.mutate(
-            |store| store.hydrate_entries(converted, incomplete, incomplete_reason),
-            meta,
-        )
+        self.cell
+            .mutate(
+                |store| store.hydrate_entries(converted, incomplete, incomplete_reason),
+                meta,
+            )?
+            .map_err(Into::into)
     }
 
     pub fn upsert_remote_entry(&self, entry: FfiMemoryEntry) -> Result<(), FfiParityStoreError> {
         self.cell
-            .mutate(|store| store.upsert_remote_entry(entry.into()), meta)
+            .mutate(|store| store.upsert_remote_entry(entry.into()), meta)?
+            .map_err(Into::into)
     }
 
     pub fn set_search_state(

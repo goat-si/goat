@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde_json::json;
 
 use crate::contracts::{DEFAULT_DRAIN_BATCH_BYTES, RpcRequestSpec};
-use crate::domains::git_write::confirmation::ConfirmationFence;
+use crate::domains::git_write::confirmation::{ConfirmationFence, ConsumeConfirmationRequest};
 use crate::domains::git_write::types::{
-    GitCommitDraft, GitConfirmationChallenge, GitRepoSnapshot, GitWorkingFile, GitWorktreeSummary,
-    GitWriteAction, GitWriteChange, GitWriteChangeBatch, GitWriteDomainError,
+    GitCommitDraft, GitConfirmationChallenge, GitFileStatus, GitRepoSnapshot, GitWorkingFile,
+    GitWorktreeSummary, GitWriteAction, GitWriteChange, GitWriteChangeBatch, GitWriteDomainError,
 };
 use crate::domains::git_write::validation::{
     validate_git_branch_name, validate_repo_relative_path, validate_worktree_path,
@@ -101,12 +101,27 @@ impl GitWriteStore {
         &self.commit_draft
     }
 
-    /// Hydrate repository working-tree state from a host snapshot, pruning stale selections.
-    pub fn apply_snapshot(&mut self, snapshot: GitRepoSnapshot) {
-        self.environment_id = snapshot.environment_id;
-        self.repo_path = snapshot.repo_path;
+    /// Hydrate repository working-tree state from a host snapshot, rejecting foreign environments,
+    /// invalidating confirmations on repository switch, and pruning stale selections.
+    pub fn apply_snapshot(&mut self, snapshot: GitRepoSnapshot) -> Result<(), GitWriteDomainError> {
+        if snapshot.environment_id != self.environment_id {
+            return Err(GitWriteDomainError::EnvironmentMismatch {
+                expected: self.environment_id.clone(),
+                actual: snapshot.environment_id,
+            });
+        }
+        if snapshot.repo_path != self.repo_path {
+            self.fence.clear();
+            self.selected_stage.clear();
+            self.selected_unstage.clear();
+            self.commit_draft = GitCommitDraft::default();
+            self.repo_path = snapshot.repo_path;
+        }
         self.current_branch = snapshot.current_branch;
-        let any_conflicted = snapshot.files.iter().any(|f| f.conflicted);
+        let any_conflicted = snapshot
+            .files
+            .iter()
+            .any(|f| f.conflicted || f.status == GitFileStatus::Conflicted);
         self.has_merge_conflicts = snapshot.has_merge_conflicts || any_conflicted;
         self.files.clear();
         for file in snapshot.files {
@@ -126,6 +141,7 @@ impl GitWriteStore {
             file_count: self.files.len() as u64,
             has_merge_conflicts: self.has_merge_conflicts,
         });
+        Ok(())
     }
 
     /// Select paths for staging. Every path must be safe and present as unstaged/untracked.
@@ -404,13 +420,15 @@ impl GitWriteStore {
         let canonical: Vec<String> = sorted.into_iter().collect();
         let fp = format!("discard:{}", canonical.join("\0"));
         let summary = format!("discard {} file(s)", canonical.len());
-        self.fence.consume(
-            GitWriteAction::DiscardChanges,
-            &fp,
-            &summary,
-            confirmation_token,
+        self.fence.consume(ConsumeConfirmationRequest {
+            environment_id: &self.environment_id,
+            repo_path: &self.repo_path,
+            action: GitWriteAction::DiscardChanges,
+            expected_fp: &fp,
+            target_summary: &summary,
+            token: confirmation_token,
             now_ms,
-        )?;
+        })?;
         self.push_change(GitWriteChange::ConfirmationConsumed {
             action: GitWriteAction::DiscardChanges,
         });
@@ -439,13 +457,15 @@ impl GitWriteStore {
         } else {
             "stash working tree changes"
         };
-        self.fence.consume(
-            GitWriteAction::Stash,
-            &fp,
-            summary,
-            confirmation_token,
+        self.fence.consume(ConsumeConfirmationRequest {
+            environment_id: &self.environment_id,
+            repo_path: &self.repo_path,
+            action: GitWriteAction::Stash,
+            expected_fp: &fp,
+            target_summary: summary,
+            token: confirmation_token,
             now_ms,
-        )?;
+        })?;
         self.push_change(GitWriteChange::ConfirmationConsumed {
             action: GitWriteAction::Stash,
         });

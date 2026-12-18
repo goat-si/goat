@@ -56,6 +56,8 @@ pub enum GitWriteDomainError {
     InvalidPath { path: String, reason: String },
     #[error("invalid worktree path: {reason}")]
     WorktreePathInvalid { reason: String },
+    #[error("snapshot environment `{actual}` does not match store environment `{expected}`")]
+    EnvironmentMismatch { expected: String, actual: String },
     #[error(transparent)]
     Domain(#[from] DomainError),
 }

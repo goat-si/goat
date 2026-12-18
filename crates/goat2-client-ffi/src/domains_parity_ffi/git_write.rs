@@ -336,7 +336,8 @@ impl GitWriteStoreHandle {
 
     pub fn apply_snapshot(&self, snapshot: FfiGitRepoSnapshot) -> Result<(), FfiParityStoreError> {
         self.cell
-            .mutate(|store| store.apply_snapshot(snapshot.into()), meta)
+            .mutate(|store| store.apply_snapshot(snapshot.into()), meta)?
+            .map_err(Into::into)
     }
 
     pub fn select_for_stage(&self, paths: Vec<String>) -> Result<(), FfiParityStoreError> {

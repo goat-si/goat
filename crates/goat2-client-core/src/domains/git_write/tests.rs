@@ -39,13 +39,18 @@ fn sample_snapshot(has_conflicts: bool) -> GitRepoSnapshot {
 #[test]
 fn staging_unstaging_and_commit_validation() {
     let mut store = GitWriteStore::new("env-1", "/repo/goat");
-    store.apply_snapshot(sample_snapshot(false));
+    store.apply_snapshot(sample_snapshot(false)).expect("snap");
 
-    // Path traversal is rejected.
-    assert!(matches!(
-        store.select_for_stage(&["../etc/passwd".into()]),
-        Err(GitWriteDomainError::InvalidPath { .. })
-    ));
+    // Path traversal, drive prefixes, current-dir, and git pathspec magic are rejected.
+    for unsafe_path in ["../etc/passwd", "C:\\out", ".", "./a.rs", ":(glob)**"] {
+        assert!(
+            matches!(
+                store.select_for_stage(&[unsafe_path.into()]),
+                Err(GitWriteDomainError::InvalidPath { .. })
+            ),
+            "expected rejection for {unsafe_path:?}"
+        );
+    }
 
     store
         .select_for_stage(&["src/lib.rs".into(), "README.md".into()])
@@ -84,10 +89,21 @@ fn staging_unstaging_and_commit_validation() {
 }
 
 #[test]
-fn commit_rejects_merge_conflicts_and_no_staged_files() {
+fn commit_rejects_merge_conflicts_conflicted_status_and_no_staged_files() {
     let mut store = GitWriteStore::new("env-1", "/repo/goat");
-    store.apply_snapshot(sample_snapshot(true));
+    store.apply_snapshot(sample_snapshot(true)).expect("snap");
     store.set_commit_draft("fix: resolve", "", false);
+    assert_eq!(
+        store.build_commit_request(),
+        Err(GitWriteDomainError::MergeConflict)
+    );
+
+    // P2 regression: GitFileStatus::Conflicted blocks commit even when `conflicted: false`.
+    let mut status_conflicted = sample_snapshot(false);
+    status_conflicted.files[0].status = GitFileStatus::Conflicted;
+    status_conflicted.files[0].conflicted = false;
+    store.apply_snapshot(status_conflicted).expect("snap");
+    assert!(store.has_merge_conflicts());
     assert_eq!(
         store.build_commit_request(),
         Err(GitWriteDomainError::MergeConflict)
@@ -96,7 +112,7 @@ fn commit_rejects_merge_conflicts_and_no_staged_files() {
     // Snapshot without any staged files rejects non-amend commits, allows amend.
     let mut clean = sample_snapshot(false);
     clean.files[0].staged = false;
-    store.apply_snapshot(clean);
+    store.apply_snapshot(clean).expect("snap");
     assert_eq!(
         store.build_commit_request(),
         Err(GitWriteDomainError::NoStagedFiles)
@@ -108,7 +124,7 @@ fn commit_rejects_merge_conflicts_and_no_staged_files() {
 #[test]
 fn branch_and_worktree_request_validation() {
     let mut store = GitWriteStore::new("env-1", "/repo/goat");
-    store.apply_snapshot(sample_snapshot(false));
+    store.apply_snapshot(sample_snapshot(false)).expect("snap");
 
     assert!(matches!(
         store.build_create_branch_request("feat/existing", None, true),
@@ -146,9 +162,9 @@ fn branch_and_worktree_request_validation() {
 }
 
 #[test]
-fn destructive_discard_and_stash_require_single_use_matching_token() {
+fn destructive_confirmations_enforce_single_use_and_invalidate_on_repo_or_env_switch() {
     let mut store = GitWriteStore::new("env-1", "/repo/goat");
-    store.apply_snapshot(sample_snapshot(false));
+    store.apply_snapshot(sample_snapshot(false)).expect("snap");
 
     // Missing confirmation token fails closed.
     assert!(matches!(
@@ -169,27 +185,48 @@ fn destructive_discard_and_stash_require_single_use_matching_token() {
         )
         .expect("issue challenge");
 
-    // Token bound to different path is refused.
+    // Token bound to different path or wrong action is refused.
     assert_eq!(
         store.build_discard_request(&["README.md".into()], Some(&challenge.token), 1_500),
         Err(GitWriteDomainError::InvalidConfirmationToken)
     );
-
-    // Token bound to wrong action (stash) is refused.
     assert_eq!(
         store.build_stash_request(None, false, Some(&challenge.token), 1_500),
         Err(GitWriteDomainError::InvalidConfirmationToken)
     );
 
-    // Valid token succeeds once and is consumed.
+    // P1-5 regression: switching repo invalidates outstanding confirmation tokens!
+    let mut other_repo = sample_snapshot(false);
+    other_repo.repo_path = "/repo/other".into();
+    store.apply_snapshot(other_repo).expect("switch repo");
+    assert_eq!(
+        store.build_discard_request(&["src/lib.rs".into()], Some(&challenge.token), 1_500),
+        Err(GitWriteDomainError::InvalidConfirmationToken)
+    );
+
+    // P1-8 regression: foreign environment snapshot is rejected without changing store state.
+    let mut foreign_env = sample_snapshot(false);
+    foreign_env.environment_id = "env-foreign".into();
+    assert!(matches!(
+        store.apply_snapshot(foreign_env),
+        Err(GitWriteDomainError::EnvironmentMismatch { .. })
+    ));
+    assert_eq!(store.repo_path(), "/repo/other");
+
+    // Fresh token in new repo succeeds once and rejects replay.
+    let challenge2 = store
+        .request_confirmation(
+            GitWriteAction::DiscardChanges,
+            &["src/lib.rs".into()],
+            2_000,
+        )
+        .expect("challenge2");
     let discard_req = store
-        .build_discard_request(&["src/lib.rs".into()], Some(&challenge.token), 1_500)
+        .build_discard_request(&["src/lib.rs".into()], Some(&challenge2.token), 2_100)
         .expect("discard succeeds");
     assert_eq!(discard_req.method, "git.discard");
-
-    // Replay of consumed token fails.
     assert_eq!(
-        store.build_discard_request(&["src/lib.rs".into()], Some(&challenge.token), 1_600),
+        store.build_discard_request(&["src/lib.rs".into()], Some(&challenge2.token), 2_200),
         Err(GitWriteDomainError::InvalidConfirmationToken)
     );
 
@@ -211,7 +248,7 @@ fn destructive_discard_and_stash_require_single_use_matching_token() {
 #[test]
 fn change_queue_drains_within_budget() {
     let mut store = GitWriteStore::new("env-1", "/repo/goat");
-    store.apply_snapshot(sample_snapshot(false));
+    store.apply_snapshot(sample_snapshot(false)).expect("snap");
     store.set_commit_draft("a", "", false);
     store.set_commit_draft("b", "", false);
     assert_eq!(store.pending_changes(), 3);

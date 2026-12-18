@@ -37,6 +37,10 @@ pub enum NotesDomainError {
     ContentTooLarge { bytes: u64, max: u64 },
     #[error("invalid note tag `{tag}`")]
     InvalidTag { tag: String },
+    #[error("note environment `{actual}` does not match store environment `{expected}`")]
+    EnvironmentMismatch { expected: String, actual: String },
+    #[error("invalid note id: {reason}")]
+    InvalidNoteId { reason: String },
     #[error(transparent)]
     Domain(#[from] DomainError),
 }

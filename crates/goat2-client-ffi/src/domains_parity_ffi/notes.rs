@@ -320,12 +320,14 @@ impl NotesStoreHandle {
     pub fn hydrate_catalog(&self, records: Vec<FfiNoteRecord>) -> Result<(), FfiParityStoreError> {
         let converted: Vec<NoteRecord> = records.into_iter().map(Into::into).collect();
         self.cell
-            .mutate(|store| store.hydrate_catalog(converted), meta)
+            .mutate(|store| store.hydrate_catalog(converted), meta)?
+            .map_err(Into::into)
     }
 
     pub fn upsert_remote_note(&self, record: FfiNoteRecord) -> Result<(), FfiParityStoreError> {
         self.cell
-            .mutate(|store| store.upsert_remote_note(record.into()), meta)
+            .mutate(|store| store.upsert_remote_note(record.into()), meta)?
+            .map_err(Into::into)
     }
 
     pub fn remove_remote_note(&self, note_id: String) -> Result<bool, FfiParityStoreError> {

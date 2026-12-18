@@ -3,6 +3,7 @@
 //! Disjoint lane ownership: `M1-H2` owns `crates/goat2-client-core/src/domains/memory/**` and
 //! `crates/goat2-client-ffi/src/domains_parity_ffi*`.
 
+mod mutations;
 mod store;
 mod types;
 

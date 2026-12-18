@@ -2,7 +2,7 @@
 
 use crate::domains::git_write::types::GitWriteDomainError;
 
-/// Validate a repository-relative file path (no empty, NUL, leading slash, or `..` traversal).
+/// Validate a repository-relative file path (no empty, NUL, leading slash, drive prefix, `.`, `..`, or git pathspec magic).
 pub(crate) fn validate_repo_relative_path(path: &str) -> Result<(), GitWriteDomainError> {
     if path.is_empty() || path.contains('\0') {
         return Err(GitWriteDomainError::InvalidPath {
@@ -16,13 +16,33 @@ pub(crate) fn validate_repo_relative_path(path: &str) -> Result<(), GitWriteDoma
             reason: "path must be repository-relative".into(),
         });
     }
-    if path.split(['/', '\\']).any(|seg| seg == "..") {
+    if has_drive_prefix(path) {
         return Err(GitWriteDomainError::InvalidPath {
             path: path.to_owned(),
-            reason: "path traversal segments are forbidden".into(),
+            reason: "drive-prefixed paths are forbidden".into(),
+        });
+    }
+    if path.starts_with(":(") || path == "." || path.starts_with("./") || path.starts_with(".\\") {
+        return Err(GitWriteDomainError::InvalidPath {
+            path: path.to_owned(),
+            reason: "ambiguous pathspecs and current-dir paths are forbidden".into(),
+        });
+    }
+    if path
+        .split(['/', '\\'])
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(GitWriteDomainError::InvalidPath {
+            path: path.to_owned(),
+            reason: "path contains empty, '.', or '..' traversal segments".into(),
         });
     }
     Ok(())
+}
+
+fn has_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// Validate a git branch or ref name per `git-check-ref-format` rules.

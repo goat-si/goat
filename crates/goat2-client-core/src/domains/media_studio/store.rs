@@ -93,8 +93,14 @@ impl MediaStudioStore {
         }
     }
 
-    /// Upsert a generated or uploaded asset into the gallery.
+    /// Upsert a generated or uploaded asset into the gallery, rejecting foreign environments.
     pub fn upsert_asset(&mut self, asset: MediaAsset) -> Result<(), MediaStudioDomainError> {
+        if asset.environment_id != self.environment_id {
+            return Err(MediaStudioDomainError::EnvironmentMismatch {
+                expected: self.environment_id.clone(),
+                actual: asset.environment_id,
+            });
+        }
         validate_aspect_ratio(&asset.aspect_ratio)?;
         let asset_id = asset.asset_id.clone();
         let source = asset.source;
@@ -103,9 +109,11 @@ impl MediaStudioStore {
         Ok(())
     }
 
-    /// Set the active gallery filter.
+    /// Set the active gallery filter and emit a change event.
     pub fn set_filter(&mut self, filter: MediaGalleryFilter) {
         self.filter = filter;
+        let matched_count = self.filtered_assets().len() as u64;
+        self.push_change(MediaStudioChange::FilterUpdated { matched_count });
     }
 
     /// Return gallery assets matching the active filter, ordered newest-first (`created_at_ms` desc, `asset_id` asc).
@@ -333,13 +341,14 @@ impl MediaStudioStore {
             });
         }
 
-        // Apply planned evictions and insertion atomically.
-        let mut evicted_paths = Vec::with_capacity(to_evict_ids.len());
+        // Apply planned evictions and insertion atomically; only mark a local path for deletion
+        // when ZERO retained manifest entries (including pinned ones) still reference that path.
+        let mut candidate_evicted_paths = Vec::with_capacity(to_evict_ids.len());
         for evict_id in to_evict_ids {
             if let Some(removed) = self.preview_cache.remove(&evict_id) {
                 self.preview_cache_bytes =
                     self.preview_cache_bytes.saturating_sub(removed.byte_size);
-                evicted_paths.push(removed.local_path);
+                candidate_evicted_paths.push(removed.local_path);
             }
         }
         if let Some(old) = self
@@ -348,10 +357,20 @@ impl MediaStudioStore {
         {
             self.preview_cache_bytes = self.preview_cache_bytes.saturating_sub(old.byte_size);
             if old.local_path != entry.local_path {
-                evicted_paths.push(old.local_path);
+                candidate_evicted_paths.push(old.local_path);
             }
         }
         self.preview_cache_bytes = self.preview_cache_bytes.saturating_add(entry.byte_size);
+        let mut evicted_paths = Vec::new();
+        for path in candidate_evicted_paths {
+            let still_referenced = self
+                .preview_cache
+                .values()
+                .any(|retained| retained.local_path == path);
+            if !still_referenced && !evicted_paths.contains(&path) {
+                evicted_paths.push(path);
+            }
+        }
         self.push_change(MediaStudioChange::PreviewCacheUpdated {
             entry_count: self.preview_cache.len() as u64,
             total_bytes: self.preview_cache_bytes,
@@ -437,9 +456,13 @@ impl MediaStudioStore {
                 asset_id: asset_id.to_owned(),
             });
         }
-        let evicted_local_path = self.preview_cache.remove(asset_id).map(|removed| {
+        let evicted_local_path = self.preview_cache.remove(asset_id).and_then(|removed| {
             self.preview_cache_bytes = self.preview_cache_bytes.saturating_sub(removed.byte_size);
-            removed.local_path
+            let still_referenced = self
+                .preview_cache
+                .values()
+                .any(|retained| retained.local_path == removed.local_path);
+            (!still_referenced).then_some(removed.local_path)
         });
         let request = self.rpc(
             "media.asset.delete",

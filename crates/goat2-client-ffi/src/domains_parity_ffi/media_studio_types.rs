@@ -324,6 +324,9 @@ pub enum FfiMediaStudioChange {
         asset_id: String,
         state: FfiMediaExportState,
     },
+    FilterUpdated {
+        matched_count: u64,
+    },
 }
 
 impl From<MediaStudioChange> for FfiMediaStudioChange {
@@ -356,6 +359,9 @@ impl From<MediaStudioChange> for FfiMediaStudioChange {
                 asset_id,
                 state: state.into(),
             },
+            MediaStudioChange::FilterUpdated { matched_count } => {
+                Self::FilterUpdated { matched_count }
+            }
         }
     }
 }

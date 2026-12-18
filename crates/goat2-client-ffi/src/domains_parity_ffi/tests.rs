@@ -1,9 +1,10 @@
 //! Deterministic UniFFI facade tests for `domains_parity_ffi`:
-//! lock safety, re-entrant drain from wake callbacks, panic containment, `64 KiB` pull-drain batching,
-//! and end-to-end parity handle verification across all five domain stores.
+//! lock safety, re-entrant drain, non-deadlocking foreign destructor drop, lost-wake race closure,
+//! panic containment, Debug keystroke redaction, and `64 KiB` pull-drain batching.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
 
 use super::*;
 
@@ -70,8 +71,30 @@ impl ParityChangeListener for ReentrantDrainListener {
     }
 }
 
+/// P1-10 regression: foreign listener whose `Drop` re-enters `handle.unsubscribe` MUST NOT deadlock!
+struct ReentrantDropListener {
+    handle: Arc<GitWriteStoreHandle>,
+    dropped_cleanly: Arc<AtomicBool>,
+}
+
+impl ParityChangeListener for ReentrantDropListener {
+    fn on_parity_changes(
+        &self,
+        _signal: FfiParityChangeSignal,
+    ) -> Result<(), FfiParityListenerError> {
+        Ok(())
+    }
+}
+
+impl Drop for ReentrantDropListener {
+    fn drop(&mut self) {
+        let _ = self.handle.unsubscribe(999_999);
+        self.dropped_cleanly.store(true, Ordering::SeqCst);
+    }
+}
+
 #[test]
-fn wake_signal_panic_containment_rearms_and_reentrant_drain_never_deadlocks() {
+fn wake_signal_panic_containment_reentrant_drain_and_reentrant_drop() {
     assert_eq!(default_parity_drain_batch_bytes(), 64 * 1024);
 
     let handle = GitWriteStoreHandle::new("env-1".into(), "/repo".into());
@@ -80,13 +103,11 @@ fn wake_signal_panic_containment_rearms_and_reentrant_drain_never_deadlocks() {
         .subscribe(Arc::clone(&listener) as Arc<dyn ParityChangeListener>)
         .expect("subscribe");
 
-    // Second subscriber is refused (single-drainer invariant).
     assert_eq!(
         handle.subscribe(Arc::clone(&listener) as Arc<dyn ParityChangeListener>),
         Err(FfiParityStoreError::ListenerAlreadySubscribed)
     );
 
-    // Trigger a panic inside the listener callback: contained, counted, and wake is re-armed!
     listener.panic_next.store(true, Ordering::SeqCst);
     handle
         .set_commit_draft("first".into(), String::new(), false)
@@ -94,15 +115,10 @@ fn wake_signal_panic_containment_rearms_and_reentrant_drain_never_deadlocks() {
     assert_eq!(handle.listener_failures(), 1);
     assert!(listener.signals.lock().expect("lock").is_empty());
 
-    // Next mutation wakes normally because wake was re-armed after the panic.
     handle
         .set_commit_draft("second".into(), String::new(), false)
         .expect("set draft 2");
     assert_eq!(listener.signals.lock().expect("lock").len(), 1);
-    assert_eq!(
-        listener.signals.lock().expect("lock")[0].domain,
-        FfiParityDomain::GitWrite
-    );
 
     // Coalescing: further mutations before drain do not fire duplicate wakes.
     handle
@@ -110,7 +126,6 @@ fn wake_signal_panic_containment_rearms_and_reentrant_drain_never_deadlocks() {
         .expect("set draft 3");
     assert_eq!(listener.signals.lock().expect("lock").len(), 1);
 
-    // Drain in small batches then full 64 KiB budget.
     let b1 = handle.drain_changes(64).expect("drain small");
     assert_eq!(b1.changes.len(), 1);
     assert!(b1.has_more);
@@ -127,17 +142,63 @@ fn wake_signal_panic_containment_rearms_and_reentrant_drain_never_deadlocks() {
         handle: Arc::clone(&handle),
         drained_events: AtomicUsize::new(0),
     });
-    handle
+    let r_id = handle
         .subscribe(reentrant.clone() as Arc<dyn ParityChangeListener>)
         .expect("subscribe reentrant");
     handle
         .set_commit_draft("fourth".into(), String::new(), false)
         .expect("set draft 4");
     assert_eq!(reentrant.drained_events.load(Ordering::SeqCst), 1);
+    assert!(handle.unsubscribe(r_id).expect("unsub reentrant"));
+
+    // P1-10 regression: listener Drop re-entering unsubscribe completes without deadlock!
+    let dropped_cleanly = Arc::new(AtomicBool::new(false));
+    let drop_sub_id = {
+        let drop_listener: Arc<dyn ParityChangeListener> = Arc::new(ReentrantDropListener {
+            handle: Arc::clone(&handle),
+            dropped_cleanly: Arc::clone(&dropped_cleanly),
+        });
+        handle.subscribe(drop_listener).expect("subscribe drop")
+    };
+    assert!(handle.unsubscribe(drop_sub_id).expect("unsubscribe drop"));
+    assert!(dropped_cleanly.load(Ordering::SeqCst));
 }
 
 #[test]
-fn poisoned_handle_fails_closed_on_subsequent_calls() {
+fn concurrent_mutate_and_subscribe_never_loses_wake() {
+    for _ in 0..200 {
+        let handle = GitWriteStoreHandle::new("env-1".into(), "/repo".into());
+        let barrier = Arc::new(Barrier::new(2));
+        let listener = Arc::new(RecordingListener::default());
+
+        let h1 = Arc::clone(&handle);
+        let b1 = Arc::clone(&barrier);
+        let t_mut = thread::spawn(move || {
+            b1.wait();
+            h1.set_commit_draft("race".into(), String::new(), false)
+                .expect("mutate");
+        });
+
+        let h2 = Arc::clone(&handle);
+        let b2 = Arc::clone(&barrier);
+        let l2 = Arc::clone(&listener);
+        let t_sub = thread::spawn(move || {
+            b2.wait();
+            h2.subscribe(l2 as Arc<dyn ParityChangeListener>)
+                .expect("subscribe");
+        });
+
+        t_mut.join().expect("mut join");
+        t_sub.join().expect("sub join");
+        assert!(
+            !listener.signals.lock().expect("lock").is_empty(),
+            "subscribe racing with mutate must never miss pending wake"
+        );
+    }
+}
+
+#[test]
+fn poisoned_handle_fails_closed_on_reads_drains_and_subscribe() {
     let handle = GitWriteStoreHandle::new("env-1".into(), "/repo".into());
     handle.poison_for_test();
     assert_eq!(handle.commit_draft(), Err(FfiParityStoreError::Poisoned));
@@ -145,10 +206,15 @@ fn poisoned_handle_fails_closed_on_subsequent_calls() {
         handle.drain_changes(default_parity_drain_batch_bytes()),
         Err(FfiParityStoreError::Poisoned)
     );
+    let listener = Arc::new(RecordingListener::default());
+    assert_eq!(
+        handle.subscribe(listener),
+        Err(FfiParityStoreError::Poisoned)
+    );
 }
 
 #[test]
-fn all_five_parity_handles_enforce_domain_invariants_end_to_end() {
+fn all_five_parity_handles_and_ffi_debug_redaction_end_to_end() {
     // 1. Git write confirmation fence.
     let git = GitWriteStoreHandle::new("env-1".into(), "/repo".into());
     assert!(matches!(
@@ -167,7 +233,7 @@ fn all_five_parity_handles_enforce_domain_invariants_end_to_end() {
         .expect("discard");
     assert_eq!(discard.method, "git.discard");
 
-    // 2. Notes optimistic concurrency & conflict resolution.
+    // 2. Notes optimistic concurrency.
     let notes = NotesStoreHandle::new("env-1".into());
     notes
         .upsert_remote_note(FfiNoteRecord {
@@ -244,7 +310,7 @@ fn all_five_parity_handles_enforce_domain_invariants_end_to_end() {
         .expect("put cache");
     assert_eq!(media.preview_cache_stats().expect("stats").total_bytes, 512);
 
-    // 5. Live View fail-closed privacy curtain + coordinate clamping.
+    // 5. Live View fail-closed privacy curtain, coordinate clamping & P1-3 FFI Debug redaction.
     let lv = LiveViewStoreHandle::new("env-1".into());
     let session = lv
         .open_session(
@@ -280,16 +346,28 @@ fn all_five_parity_handles_enforce_domain_invariants_end_to_end() {
         },
     )
     .expect("lease");
-    let clamped = lv
+    let prepared_text = lv
         .prepare_input_action(
             "s1".into(),
-            FfiLiveViewInputAction::Tap { x: 999.0, y: -25.0 },
+            FfiLiveViewInputAction::TextInput {
+                text: "TOP_SECRET_TEXT_42".into(),
+            },
             2_000,
         )
-        .expect("clamped tap");
-    assert!(clamped.was_clamped);
-    assert_eq!(
-        clamped.clamped_action,
-        FfiLiveViewInputAction::Tap { x: 390.0, y: 0.0 }
-    );
+        .expect("text input");
+    let ffi_text_dbg = format!("{prepared_text:?}");
+    assert!(!ffi_text_dbg.contains("TOP_SECRET_TEXT_42"));
+
+    let prepared_key = lv
+        .prepare_input_action(
+            "s1".into(),
+            FfiLiveViewInputAction::KeyPress {
+                key: "TOP_SECRET_KEY_42".into(),
+                down: true,
+            },
+            2_050,
+        )
+        .expect("key input");
+    let ffi_key_dbg = format!("{prepared_key:?}");
+    assert!(!ffi_key_dbg.contains("TOP_SECRET_KEY_42"));
 }

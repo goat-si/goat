@@ -324,6 +324,10 @@ pub enum FfiLiveViewChange {
         session_id: String,
         status: FfiLiveViewSessionStatus,
     },
+    AccessModeChanged {
+        session_id: String,
+        mode: FfiLiveViewAccessMode,
+    },
     PrivacyCurtainChanged {
         session_id: String,
         curtain: FfiPrivacyCurtainState,
@@ -360,6 +364,10 @@ impl From<LiveViewChange> for FfiLiveViewChange {
                     status: status.into(),
                 }
             }
+            LiveViewChange::AccessModeChanged { session_id, mode } => Self::AccessModeChanged {
+                session_id,
+                mode: mode.into(),
+            },
             LiveViewChange::PrivacyCurtainChanged {
                 session_id,
                 curtain,

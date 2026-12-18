@@ -47,6 +47,8 @@ pub enum MediaStudioDomainError {
     InvalidCachePath { path: String, reason: String },
     #[error("invalid export destination: {reason}")]
     InvalidExportDestination { reason: String },
+    #[error("media asset environment `{actual}` does not match store environment `{expected}`")]
+    EnvironmentMismatch { expected: String, actual: String },
     #[error(transparent)]
     Domain(#[from] DomainError),
 }
@@ -189,6 +191,9 @@ pub enum MediaStudioChange {
         asset_id: String,
         state: MediaExportState,
     },
+    FilterUpdated {
+        matched_count: u64,
+    },
 }
 
 impl MediaStudioChange {
@@ -200,7 +205,7 @@ impl MediaStudioChange {
                 asset_id.len() as u64
             }
             Self::JobUpdated { job_id, .. } => job_id.len() as u64,
-            Self::PreviewCacheUpdated { .. } => 24,
+            Self::PreviewCacheUpdated { .. } | Self::FilterUpdated { .. } => 24,
             Self::ExportUpdated { asset_id, state } => {
                 let extra = match state {
                     MediaExportState::Idle => 0,

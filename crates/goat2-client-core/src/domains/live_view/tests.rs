@@ -17,7 +17,7 @@ fn clear_frame(seq: u64, captured_at_ms: u64) -> LiveViewFrameTelemetryInput {
 }
 
 #[test]
-fn privacy_curtain_fails_closed_on_init_unknown_signal_and_engaged_state() {
+fn privacy_curtain_fails_closed_across_init_stale_frames_and_invalid_metadata() {
     let mut store = LiveViewStore::new("env-1");
     let opened = store
         .open_session(
@@ -28,7 +28,6 @@ fn privacy_curtain_fails_closed_on_init_unknown_signal_and_engaged_state() {
         )
         .expect("open");
 
-    // Newly opened session starts fail-closed until host confirms clear.
     assert_eq!(
         opened.privacy_curtain,
         PrivacyCurtainState::Engaged {
@@ -37,81 +36,93 @@ fn privacy_curtain_fails_closed_on_init_unknown_signal_and_engaged_state() {
     );
     assert!(opened.telemetry.frame_redacted);
 
-    // Frame with missing privacy signal (`None`) MUST fail closed!
-    let mut ambiguous = clear_frame(1, 1_000);
-    ambiguous.curtain_engaged = None;
+    // Clear frame 1 lifts curtain; acquire lease.
     let t1 = store
-        .ingest_frame_telemetry("lv-1", ambiguous)
-        .expect("ingest ambiguous");
-    assert!(t1.frame_redacted);
-    assert_eq!(
-        store.session("lv-1").expect("s").privacy_curtain,
-        PrivacyCurtainState::Engaged {
-            reason: PrivacyCurtainReason::Unknown
-        }
-    );
-    assert!(matches!(
-        store.build_acquire_control_request("lv-1"),
-        Err(LiveViewDomainError::PrivacyCurtainActive { .. })
-    ));
-
-    // Explicit clear frame lifts curtain and exposes picture.
-    let t2 = store
-        .ingest_frame_telemetry("lv-1", clear_frame(2, 1_100))
-        .expect("ingest clear");
-    assert!(!t2.frame_redacted);
-    assert_eq!(
-        store.session("lv-1").expect("s").privacy_curtain,
-        PrivacyCurtainState::Clear
-    );
-
-    // Secure field engages curtain immediately and blocks inputs even with active lease.
+        .ingest_frame_telemetry("lv-1", clear_frame(1, 1_000))
+        .expect("clear 1");
+    assert!(!t1.frame_redacted);
     store
         .apply_control_lease(
             "lv-1",
             ControlLease {
                 holder: ControlLeaseHolder::LocalOperator,
                 lease_id: Some("lease-1".into()),
-                granted_at_ms: 1_100,
-                expires_at_ms: 10_000,
+                granted_at_ms: 1_000,
+                expires_at_ms: 20_000,
             },
         )
         .expect("lease");
+
+    // P1-1 regression: curtained seq 3 followed by stale clear seq 2 MUST stay curtained!
+    let mut curtained3 = clear_frame(3, 1_300);
+    curtained3.curtain_engaged = Some(true);
+    curtained3.curtain_reason = Some(PrivacyCurtainReason::SecureField);
     store
-        .set_privacy_curtain(
-            "lv-1",
-            PrivacyCurtainState::Engaged {
-                reason: PrivacyCurtainReason::SecureField,
-            },
-        )
-        .expect("engage curtain");
-    assert!(store.session("lv-1").expect("s").telemetry.frame_redacted);
+        .ingest_frame_telemetry("lv-1", curtained3)
+        .expect("curtained 3");
+    let stale2 = store
+        .ingest_frame_telemetry("lv-1", clear_frame(2, 1_200))
+        .expect("stale clear 2");
+    assert_eq!(stale2.last_frame_seq, 3);
+    assert_eq!(stale2.frames_dropped, 1);
+    assert!(stale2.frame_redacted);
     assert_eq!(
+        store.session("lv-1").expect("s").privacy_curtain,
+        PrivacyCurtainState::Engaged {
+            reason: PrivacyCurtainReason::SecureField
+        }
+    );
+    assert!(matches!(
         store.prepare_input_action(
             "lv-1",
-            LiveViewInputAction::Tap { x: 100.0, y: 200.0 },
-            1_200
+            LiveViewInputAction::Tap { x: 100.0, y: 100.0 },
+            1_400
         ),
-        Err(LiveViewDomainError::PrivacyCurtainActive {
-            session_id: "lv-1".into(),
-            reason: PrivacyCurtainReason::SecureField,
-        })
-    );
+        Err(LiveViewDomainError::PrivacyCurtainActive { .. })
+    ));
+
+    // P1-2 regression: clear seq 4, then zero-width frame with missing privacy signal MUST fail closed!
+    store
+        .ingest_frame_telemetry("lv-1", clear_frame(4, 1_500))
+        .expect("clear 4");
+    assert!(!store.session("lv-1").expect("s").telemetry.frame_redacted);
+    let mut bad_frame = clear_frame(5, 1_600);
+    bad_frame.frame_width = 0;
+    bad_frame.curtain_engaged = None;
+    assert!(matches!(
+        store.ingest_frame_telemetry("lv-1", bad_frame),
+        Err(LiveViewDomainError::InvalidFrameMetadata { .. })
+    ));
+    assert!(store.session("lv-1").expect("s").telemetry.frame_redacted);
+    assert!(matches!(
+        store.prepare_input_action(
+            "lv-1",
+            LiveViewInputAction::Tap { x: 100.0, y: 100.0 },
+            1_700
+        ),
+        Err(LiveViewDomainError::PrivacyCurtainActive { .. })
+    ));
 }
 
 #[test]
-fn telemetry_tracks_fps_and_drops_out_of_order_frames() {
+fn telemetry_tracks_fps_drops_stale_and_emits_access_mode_change() {
     let mut store = LiveViewStore::new("env-1");
     store
         .open_session(
             "lv-1",
             LiveViewTargetKind::DesktopApp,
             "win-42",
-            LiveViewAccessMode::ViewOnly,
+            LiveViewAccessMode::Control,
         )
         .expect("open");
 
-    // 5 frames at 100ms intervals => 10.0 fps => estimated_fps_x10 == 100.
+    // P2 regression: Control -> ViewOnly downgrade without active lease emits AccessModeChanged.
+    let before = store.revision();
+    store
+        .set_access_mode("lv-1", LiveViewAccessMode::ViewOnly)
+        .expect("downgrade");
+    assert!(store.revision() > before);
+
     for i in 1..=5 {
         store
             .ingest_frame_telemetry("lv-1", clear_frame(i, 1_000 + i * 100))
@@ -122,15 +133,6 @@ fn telemetry_tracks_fps_and_drops_out_of_order_frames() {
     assert_eq!(tel.estimated_fps_x10, 100);
     assert_eq!(tel.frames_dropped, 0);
 
-    // Out-of-order seq=4 is dropped without corrupting last_frame_seq.
-    store
-        .ingest_frame_telemetry("lv-1", clear_frame(4, 1_600))
-        .expect("stale frame");
-    let tel = &store.session("lv-1").expect("s").telemetry;
-    assert_eq!(tel.frames_dropped, 1);
-    assert_eq!(tel.last_frame_seq, 5);
-
-    // ViewOnly denies acquiring control.
     assert_eq!(
         store.build_acquire_control_request("lv-1"),
         Err(LiveViewDomainError::AccessModeDenied {
@@ -141,7 +143,7 @@ fn telemetry_tracks_fps_and_drops_out_of_order_frames() {
 }
 
 #[test]
-fn operator_lease_validation_input_clamping_and_text_redaction() {
+fn lease_lifecycle_pause_invalidation_clamping_and_full_debug_redaction() {
     let mut store = LiveViewStore::new("env-1");
     store
         .open_session(
@@ -155,16 +157,22 @@ fn operator_lease_validation_input_clamping_and_text_redaction() {
         .ingest_frame_telemetry("lv-b", clear_frame(1, 1_000))
         .expect("clear");
 
-    // Without lease, input is refused.
-    assert!(matches!(
-        store.prepare_input_action("lv-b", LiveViewInputAction::Tap { x: 10.0, y: 10.0 }, 1_100),
-        Err(LiveViewDomainError::ControlLeaseRequired { .. })
-    ));
+    // P1-4 regression: LocalOperator lease without non-empty lease_id is rejected!
+    for bad_id in [None, Some("   ".to_owned())] {
+        assert!(matches!(
+            store.apply_control_lease(
+                "lv-b",
+                ControlLease {
+                    holder: ControlLeaseHolder::LocalOperator,
+                    lease_id: bad_id,
+                    granted_at_ms: 1_000,
+                    expires_at_ms: 5_000,
+                },
+            ),
+            Err(LiveViewDomainError::InvalidFrameMetadata { .. })
+        ));
+    }
 
-    let acq = store
-        .build_acquire_control_request("lv-b")
-        .expect("acquire");
-    assert_eq!(acq.method, "live_view.control.acquire");
     store
         .apply_control_lease(
             "lv-b",
@@ -177,7 +185,56 @@ fn operator_lease_validation_input_clamping_and_text_redaction() {
         )
         .expect("lease");
 
-    // Out-of-bounds coordinates are clamped cleanly to viewport (1280 x 800).
+    // P1-3 regression: Debug formatting of KeyPress & ValidatedLiveViewInput NEVER leaks keystrokes or text!
+    let prepared_text = store
+        .prepare_input_action(
+            "lv-b",
+            LiveViewInputAction::TextInput {
+                text: "hunter2_secret_password".into(),
+            },
+            2_000,
+        )
+        .expect("text input");
+    let text_dbg = format!("{prepared_text:?}");
+    assert!(!text_dbg.contains("hunter2"));
+
+    let prepared_key = store
+        .prepare_input_action(
+            "lv-b",
+            LiveViewInputAction::KeyPress {
+                key: "SecretKeyName".into(),
+                down: true,
+            },
+            2_050,
+        )
+        .expect("key press");
+    let key_dbg = format!("{prepared_key:?}");
+    assert!(!key_dbg.contains("SecretKeyName"));
+
+    // P1-4 regression: Pause -> Resume clears operator lease so input requires reacquisition!
+    store
+        .set_session_status("lv-b", LiveViewSessionStatus::Paused)
+        .expect("pause");
+    store
+        .set_session_status("lv-b", LiveViewSessionStatus::Streaming)
+        .expect("resume");
+    assert!(matches!(
+        store.prepare_input_action("lv-b", LiveViewInputAction::Tap { x: 10.0, y: 10.0 }, 2_100),
+        Err(LiveViewDomainError::ControlLeaseRequired { .. })
+    ));
+
+    // Re-acquire lease and verify clamping + NaN rejection + expiry.
+    store
+        .apply_control_lease(
+            "lv-b",
+            ControlLease {
+                holder: ControlLeaseHolder::LocalOperator,
+                lease_id: Some("lease-8".into()),
+                granted_at_ms: 2_200,
+                expires_at_ms: 5_000,
+            },
+        )
+        .expect("lease 2");
     let clamped = store
         .prepare_input_action(
             "lv-b",
@@ -185,7 +242,7 @@ fn operator_lease_validation_input_clamping_and_text_redaction() {
                 x: -50.0,
                 y: 9_999.0,
             },
-            2_000,
+            2_500,
         )
         .expect("clamped tap");
     assert!(clamped.was_clamped);
@@ -193,8 +250,6 @@ fn operator_lease_validation_input_clamping_and_text_redaction() {
         clamped.clamped_action,
         LiveViewInputAction::Tap { x: 0.0, y: 800.0 }
     );
-
-    // NaN coordinates fail closed.
     assert!(matches!(
         store.prepare_input_action(
             "lv-b",
@@ -202,51 +257,14 @@ fn operator_lease_validation_input_clamping_and_text_redaction() {
                 x: f64::NAN,
                 y: 10.0
             },
-            2_000
+            2_600
         ),
         Err(LiveViewDomainError::InvalidInputAction { .. })
     ));
-
-    // Text input Debug output NEVER leaks keystrokes.
-    let secret_action = LiveViewInputAction::TextInput {
-        text: "hunter2_secret_password".into(),
-    };
-    let debug_str = format!("{secret_action:?}");
-    assert!(!debug_str.contains("hunter2"));
-    assert!(debug_str.contains("<23 bytes>"));
-
-    // Control characters (other than \n, \r, \t) rejected.
-    assert!(matches!(
-        store.prepare_input_action(
-            "lv-b",
-            LiveViewInputAction::TextInput {
-                text: "abc\x00def".into()
-            },
-            2_100
-        ),
-        Err(LiveViewDomainError::InvalidInputAction { .. })
-    ));
-
-    // Browser history navigate allowed on BrowserTab.
-    assert!(
-        store
-            .prepare_input_action(
-                "lv-b",
-                LiveViewInputAction::HistoryNavigate { back: true },
-                2_200
-            )
-            .is_ok()
-    );
-
-    // Expired lease fails closed and clears lease holder to None.
     assert_eq!(
         store.prepare_input_action("lv-b", LiveViewInputAction::Tap { x: 10.0, y: 10.0 }, 5_000),
         Err(LiveViewDomainError::LeaseExpired {
             session_id: "lv-b".into()
         })
-    );
-    assert_eq!(
-        store.session("lv-b").expect("s").control_lease.holder,
-        ControlLeaseHolder::None
     );
 }

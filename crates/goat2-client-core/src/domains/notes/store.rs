@@ -16,6 +16,8 @@ pub const MAX_NOTE_TITLE_CHARS: usize = 256;
 pub const MAX_NOTE_BODY_BYTES: usize = 256 * 1024;
 /// Maximum length of a single normalized tag.
 const MAX_TAG_CHARS: usize = 64;
+/// Maximum UTF-8 bytes allowed for a note identifier (keeps individual change events bounded << 64 KiB).
+const MAX_NOTE_ID_BYTES: usize = 1_024;
 /// Maximum queued changes retained in memory.
 const MAX_PENDING_CHANGES: usize = 2_048;
 
@@ -70,8 +72,12 @@ impl NotesStore {
         &self.filter
     }
 
-    /// Hydrate full catalog snapshot from host while preserving dirty drafts & detecting conflicts.
-    pub fn hydrate_catalog(&mut self, records: Vec<NoteRecord>) {
+    /// Hydrate full catalog snapshot from host while rejecting foreign environments atomically
+    /// and preserving dirty drafts & detecting conflicts.
+    pub fn hydrate_catalog(&mut self, records: Vec<NoteRecord>) -> Result<(), NotesDomainError> {
+        for record in &records {
+            self.validate_incoming_record(record)?;
+        }
         let mut incoming_ids = BTreeSet::new();
         for mut record in records {
             record.tags = normalize_tags_lossy(&record.tags);
@@ -85,10 +91,12 @@ impl NotesStore {
             note_count: self.notes.len() as u64,
             conflict_count: self.conflicts.len() as u64,
         });
+        Ok(())
     }
 
-    /// Upsert one remote note revision, flagging a draft conflict if local edits diverge.
-    pub fn upsert_remote_note(&mut self, mut record: NoteRecord) {
+    /// Upsert one remote note revision, rejecting foreign environments and flagging draft conflicts.
+    pub fn upsert_remote_note(&mut self, mut record: NoteRecord) -> Result<(), NotesDomainError> {
+        self.validate_incoming_record(&record)?;
         record.tags = normalize_tags_lossy(&record.tags);
         let note_id = record.note_id.clone();
         let version = record.version;
@@ -105,6 +113,7 @@ impl NotesStore {
                 remote_version,
             });
         }
+        Ok(())
     }
 
     /// Remove a deleted note from the catalog and clean up any conflict state.
@@ -153,6 +162,12 @@ impl NotesStore {
             dirty,
         };
         self.drafts.insert(note_id.to_owned(), draft.clone());
+        // Keep any active conflict's local snapshot synchronized with the newest draft edits.
+        if let Some(conflict) = self.conflicts.get_mut(note_id) {
+            conflict.local_title = draft.title.clone();
+            conflict.local_body = draft.body.clone();
+            conflict.local_tags = draft.tags.clone();
+        }
         self.push_change(NotesChange::DraftUpdated {
             note_id: note_id.to_owned(),
             base_version,
@@ -266,6 +281,18 @@ impl NotesStore {
             .notes
             .get(note_id)
             .map_or(NoteItemKind::Note, |n| n.kind);
+        // Resolve against the latest live draft content if still present so edits made after
+        // conflict detection are never silently discarded.
+        let (local_title, local_body, local_tags) = self.drafts.get(note_id).map_or_else(
+            || {
+                (
+                    conflict.local_title.clone(),
+                    conflict.local_body.clone(),
+                    conflict.local_tags.clone(),
+                )
+            },
+            |draft| (draft.title.clone(), draft.body.clone(), draft.tags.clone()),
+        );
         let outcome = match strategy {
             NoteConflictResolution::KeepLocal => {
                 // Rebase draft onto latest remote version so the explicit overwrite succeeds.
@@ -274,9 +301,9 @@ impl NotesStore {
                     NoteDraft {
                         note_id: note_id.to_owned(),
                         base_version: conflict.remote_version,
-                        title: conflict.local_title.clone(),
-                        body: conflict.local_body.clone(),
-                        tags: conflict.local_tags.clone(),
+                        title: local_title.clone(),
+                        body: local_body.clone(),
+                        tags: local_tags.clone(),
                         updated_at_ms: now_ms,
                         dirty: true,
                     },
@@ -286,9 +313,9 @@ impl NotesStore {
                     json!({
                         "noteId": note_id,
                         "expectedVersion": conflict.remote_version,
-                        "title": conflict.local_title.trim(),
-                        "body": conflict.local_body,
-                        "tags": conflict.local_tags,
+                        "title": local_title.trim(),
+                        "body": local_body,
+                        "tags": local_tags,
                     }),
                 );
                 NoteConflictOutcome {
@@ -308,15 +335,16 @@ impl NotesStore {
                 }
             }
             NoteConflictResolution::SaveAsCopy => {
-                self.drafts.remove(note_id);
-                let copy_title = make_copy_title(&conflict.local_title);
+                // Keep the local draft recoverable until the caller confirms the copy write
+                // succeeded and explicitly discards the draft.
+                let copy_title = make_copy_title(&local_title);
                 let req = self.rpc(
                     "notes.create",
                     json!({
                         "kind": kind,
                         "title": copy_title,
-                        "body": conflict.local_body,
-                        "tags": conflict.local_tags,
+                        "body": local_body,
+                        "tags": local_tags,
                     }),
                 );
                 NoteConflictOutcome {
@@ -463,6 +491,21 @@ impl NotesStore {
             },
         );
         Some((base_version, remote_version))
+    }
+
+    fn validate_incoming_record(&self, record: &NoteRecord) -> Result<(), NotesDomainError> {
+        if record.environment_id != self.environment_id {
+            return Err(NotesDomainError::EnvironmentMismatch {
+                expected: self.environment_id.clone(),
+                actual: record.environment_id.clone(),
+            });
+        }
+        if record.note_id.trim().is_empty() || record.note_id.len() > MAX_NOTE_ID_BYTES {
+            return Err(NotesDomainError::InvalidNoteId {
+                reason: format!("note_id must be 1..={MAX_NOTE_ID_BYTES} bytes"),
+            });
+        }
+        Ok(())
     }
 
     fn rpc(&self, method: &str, params: serde_json::Value) -> RpcRequestSpec {

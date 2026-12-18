@@ -14,13 +14,26 @@ const MAX_PENDING_CONFIRMATIONS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingConfirmation {
+    environment_id: String,
+    repo_path: String,
     action: GitWriteAction,
     target_fingerprint: String,
     issued_at_ms: u64,
     expires_at_ms: u64,
 }
 
-/// Deterministic, single-use confirmation token registry.
+/// Verification context required to consume a single-use destructive confirmation token.
+pub(crate) struct ConsumeConfirmationRequest<'a> {
+    pub(crate) environment_id: &'a str,
+    pub(crate) repo_path: &'a str,
+    pub(crate) action: GitWriteAction,
+    pub(crate) expected_fp: &'a str,
+    pub(crate) target_summary: &'a str,
+    pub(crate) token: Option<&'a str>,
+    pub(crate) now_ms: u64,
+}
+
+/// Deterministic, single-use confirmation token registry bound to `(environment_id, repo_path, action, targets)`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ConfirmationFence {
     pending: BTreeMap<String, PendingConfirmation>,
@@ -28,7 +41,12 @@ pub(crate) struct ConfirmationFence {
 }
 
 impl ConfirmationFence {
-    /// Mint a single-use token bound to `(action, canonical_target_fingerprint, ttl)`.
+    /// Invalidate every outstanding confirmation challenge (e.g. on repository switch).
+    pub(crate) fn clear(&mut self) {
+        self.pending.clear();
+    }
+
+    /// Mint a single-use token bound to `(environment_id, repo_path, action, canonical_target_fingerprint, ttl)`.
     pub(crate) fn issue(
         &mut self,
         environment_id: &str,
@@ -82,6 +100,8 @@ impl ConfirmationFence {
         self.pending.insert(
             token.clone(),
             PendingConfirmation {
+                environment_id: environment_id.to_owned(),
+                repo_path: repo_path.to_owned(),
                 action,
                 target_fingerprint: canonical_fp,
                 issued_at_ms: now_ms,
@@ -97,29 +117,29 @@ impl ConfirmationFence {
         })
     }
 
-    /// Verify and atomically consume a single-use token matching `action` and `expected_fp`.
+    /// Verify and atomically consume a single-use token matching `(environment_id, repo_path, action, expected_fp)`.
     pub(crate) fn consume(
         &mut self,
-        action: GitWriteAction,
-        expected_fp: &str,
-        target_summary: &str,
-        token: Option<&str>,
-        now_ms: u64,
+        req: ConsumeConfirmationRequest<'_>,
     ) -> Result<(), GitWriteDomainError> {
-        let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) else {
+        let Some(tok) = req.token.map(str::trim).filter(|t| !t.is_empty()) else {
             return Err(GitWriteDomainError::ConfirmationRequired {
-                action,
-                target: target_summary.to_owned(),
+                action: req.action,
+                target: req.target_summary.to_owned(),
             });
         };
         let Some(pending) = self.pending.get(tok) else {
             return Err(GitWriteDomainError::InvalidConfirmationToken);
         };
-        if now_ms < pending.issued_at_ms || now_ms > pending.expires_at_ms {
+        if req.now_ms < pending.issued_at_ms || req.now_ms > pending.expires_at_ms {
             self.pending.remove(tok);
             return Err(GitWriteDomainError::ConfirmationExpired);
         }
-        if pending.action != action || pending.target_fingerprint != expected_fp {
+        if pending.environment_id != req.environment_id
+            || pending.repo_path != req.repo_path
+            || pending.action != req.action
+            || pending.target_fingerprint != req.expected_fp
+        {
             return Err(GitWriteDomainError::InvalidConfirmationToken);
         }
         self.pending.remove(tok);

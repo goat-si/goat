@@ -3,13 +3,17 @@
 //!
 //! Locking contract:
 //! - Two locks per handle (`state`, `listener`), never held at the same time.
-//! - Foreign callbacks (`ParityChangeListener::on_parity_changes`) ALWAYS run with zero locks held,
-//!   isolated inside `catch_unwind`, so a callback may safely re-enter `drain_changes` without deadlocking.
-//! - A poisoned `state` lock fails closed with [`FfiParityStoreError::Poisoned`].
+//! - Foreign callbacks (`ParityChangeListener::on_parity_changes`) AND foreign `Arc` drops ALWAYS
+//!   run with zero Rust locks held, isolated inside `catch_unwind`, so callbacks or destructors
+//!   may safely re-enter `drain_changes` / `unsubscribe` without deadlocking.
+//! - Wake delivery coordinates `listener_gen`, `pending_changes`, and `wake_armed` via a
+//!   lock-free compare-and-recheck loop so concurrent `subscribe` never loses a pending wake.
+//! - A poisoned `state` or `listener` lock fails closed with [`FfiParityStoreError::Poisoned`].
 
+use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_client_core::contracts::{DEFAULT_DRAIN_BATCH_BYTES, RpcRequestSpec};
 use goat2_client_core::domains::git_write::GitWriteDomainError;
@@ -75,12 +79,29 @@ pub trait ParityChangeListener: Send + Sync {
 }
 
 /// Typed host JSON-RPC request descriptor returned by parity domain store builders.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+///
+/// Custom [`fmt::Debug`] redacts `params_json` to its byte length so sensitive parameters
+/// (e.g. live-view keystrokes, typed text, note/memory contents) never leak into logs.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiParityRpcRequest {
     pub environment_id: String,
     pub method: String,
     pub params_json: String,
     pub timeout_ms: Option<u64>,
+}
+
+impl fmt::Debug for FfiParityRpcRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiParityRpcRequest")
+            .field("environment_id", &self.environment_id)
+            .field("method", &self.method)
+            .field(
+                "params_json",
+                &format!("<{} bytes>", self.params_json.len()),
+            )
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
 }
 
 impl From<RpcRequestSpec> for FfiParityRpcRequest {
@@ -122,15 +143,13 @@ pub enum FfiParityStoreError {
 impl From<GitWriteDomainError> for FfiParityStoreError {
     fn from(err: GitWriteDomainError) -> Self {
         match err {
-            GitWriteDomainError::MergeConflict => Self::Conflict {
+            GitWriteDomainError::MergeConflict
+            | GitWriteDomainError::BranchAlreadyExists { .. } => Self::Conflict {
                 reason: err.to_string(),
             },
             GitWriteDomainError::ConfirmationRequired { .. }
             | GitWriteDomainError::InvalidConfirmationToken
             | GitWriteDomainError::ConfirmationExpired => Self::ConfirmationRequired {
-                reason: err.to_string(),
-            },
-            GitWriteDomainError::BranchAlreadyExists { .. } => Self::Conflict {
                 reason: err.to_string(),
             },
             GitWriteDomainError::EmptyCommitMessage
@@ -139,7 +158,8 @@ impl From<GitWriteDomainError> for FfiParityStoreError {
             | GitWriteDomainError::EmptySelection { .. }
             | GitWriteDomainError::InvalidBranchName { .. }
             | GitWriteDomainError::InvalidPath { .. }
-            | GitWriteDomainError::WorktreePathInvalid { .. } => Self::InvalidInput {
+            | GitWriteDomainError::WorktreePathInvalid { .. }
+            | GitWriteDomainError::EnvironmentMismatch { .. } => Self::InvalidInput {
                 reason: err.to_string(),
             },
             GitWriteDomainError::Domain(_) => Self::Internal {
@@ -164,7 +184,9 @@ impl From<NotesDomainError> for FfiParityStoreError {
             },
             NotesDomainError::EmptyTitle
             | NotesDomainError::TitleTooLong { .. }
-            | NotesDomainError::InvalidTag { .. } => Self::InvalidInput {
+            | NotesDomainError::InvalidTag { .. }
+            | NotesDomainError::EnvironmentMismatch { .. }
+            | NotesDomainError::InvalidNoteId { .. } => Self::InvalidInput {
                 reason: err.to_string(),
             },
             NotesDomainError::Domain(_) => Self::Internal {
@@ -182,7 +204,8 @@ impl From<MemoryDomainError> for FfiParityStoreError {
                     reason: err.to_string(),
                 }
             }
-            MemoryDomainError::RevisionMismatch { .. } => Self::Conflict {
+            MemoryDomainError::RevisionMismatch { .. }
+            | MemoryDomainError::InvalidMutationTransition { .. } => Self::Conflict {
                 reason: err.to_string(),
             },
             MemoryDomainError::MutationQueueFull { .. }
@@ -192,11 +215,12 @@ impl From<MemoryDomainError> for FfiParityStoreError {
             MemoryDomainError::ReadOnlyEntry { .. } => Self::PermissionDenied {
                 reason: err.to_string(),
             },
-            MemoryDomainError::EmptyContent | MemoryDomainError::InvalidBotId => {
-                Self::InvalidInput {
-                    reason: err.to_string(),
-                }
-            }
+            MemoryDomainError::EmptyContent
+            | MemoryDomainError::InvalidBotId
+            | MemoryDomainError::EnvironmentMismatch { .. }
+            | MemoryDomainError::InvalidEntryId { .. } => Self::InvalidInput {
+                reason: err.to_string(),
+            },
             MemoryDomainError::Domain(_) => Self::Internal {
                 reason: err.to_string(),
             },
@@ -221,7 +245,8 @@ impl From<MediaStudioDomainError> for FfiParityStoreError {
             | MediaStudioDomainError::InvalidPrompt { .. }
             | MediaStudioDomainError::InvalidAspectRatio { .. }
             | MediaStudioDomainError::InvalidCachePath { .. }
-            | MediaStudioDomainError::InvalidExportDestination { .. } => Self::InvalidInput {
+            | MediaStudioDomainError::InvalidExportDestination { .. }
+            | MediaStudioDomainError::EnvironmentMismatch { .. } => Self::InvalidInput {
                 reason: err.to_string(),
             },
             MediaStudioDomainError::Domain(_) => Self::Internal {
@@ -276,6 +301,7 @@ struct LockedStore<S> {
 #[derive(Default)]
 struct ListenerSlot {
     next_id: u64,
+    generation: u64,
     active: Option<(u64, Arc<dyn ParityChangeListener>)>,
 }
 
@@ -304,8 +330,10 @@ impl<S> ParityStoreCell<S> {
         self.state.lock().map_err(|_| FfiParityStoreError::Poisoned)
     }
 
-    fn lock_listener(&self) -> MutexGuard<'_, ListenerSlot> {
-        self.listener.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock_listener(&self) -> Result<MutexGuard<'_, ListenerSlot>, FfiParityStoreError> {
+        self.listener
+            .lock()
+            .map_err(|_| FfiParityStoreError::Poisoned)
     }
 
     pub(crate) fn read<R>(&self, f: impl FnOnce(&S) -> R) -> Result<R, FfiParityStoreError> {
@@ -316,7 +344,7 @@ impl<S> ParityStoreCell<S> {
     pub(crate) fn mutate<R>(
         &self,
         f: impl FnOnce(&mut S) -> R,
-        snapshot_meta: impl FnOnce(&S) -> (u64, u64),
+        snapshot_meta: fn(&S) -> (u64, u64),
     ) -> Result<R, FfiParityStoreError> {
         let (out, wake_signal) = {
             let mut guard = self.lock_state()?;
@@ -335,7 +363,7 @@ impl<S> ParityStoreCell<S> {
             (out, signal)
         };
         if let Some(signal) = wake_signal {
-            self.deliver_wake(signal)?;
+            self.deliver_wake(signal, snapshot_meta)?;
         }
         Ok(out)
     }
@@ -355,14 +383,19 @@ impl<S> ParityStoreCell<S> {
     pub(crate) fn subscribe(
         &self,
         listener: Arc<dyn ParityChangeListener>,
-        snapshot_meta: impl FnOnce(&S) -> (u64, u64),
+        snapshot_meta: fn(&S) -> (u64, u64),
     ) -> Result<u64, FfiParityStoreError> {
+        // Verify state lock health before installing a listener so a poisoned handle never leaks a slot.
+        drop(self.lock_state()?);
         let id = {
-            let mut slot = self.lock_listener();
+            let mut slot = self.lock_listener()?;
             if slot.active.is_some() {
+                drop(slot);
+                drop(listener);
                 return Err(FfiParityStoreError::ListenerAlreadySubscribed);
             }
             slot.next_id = slot.next_id.saturating_add(1);
+            slot.generation = slot.generation.saturating_add(1);
             let id = slot.next_id;
             slot.active = Some((id, listener));
             id
@@ -383,21 +416,24 @@ impl<S> ParityStoreCell<S> {
             }
         };
         if let Some(signal) = initial_signal {
-            self.deliver_wake(signal)?;
+            self.deliver_wake(signal, snapshot_meta)?;
         }
         Ok(id)
     }
 
     pub(crate) fn unsubscribe(&self, id: u64) -> Result<bool, FfiParityStoreError> {
-        let removed = {
-            let mut slot = self.lock_listener();
+        // Extract foreign listener Arc out of the mutex BEFORE dropping it so foreign `Drop` /
+        // `uniffi_free` runs with zero locks held and can never deadlock on re-entry.
+        let removed_listener: Option<Arc<dyn ParityChangeListener>> = {
+            let mut slot = self.lock_listener()?;
             if slot.active.as_ref().is_some_and(|(cur, _)| *cur == id) {
-                slot.active = None;
-                true
+                slot.active.take().map(|(_, listener)| listener)
             } else {
-                false
+                None
             }
         };
+        let removed = removed_listener.is_some();
+        drop(removed_listener);
         if removed {
             self.lock_state()?.wake_armed = true;
         }
@@ -408,26 +444,71 @@ impl<S> ParityStoreCell<S> {
         self.listener_failures.load(Ordering::Relaxed)
     }
 
-    fn deliver_wake(&self, signal: FfiParityChangeSignal) -> Result<(), FfiParityStoreError> {
-        let listener = self
-            .lock_listener()
-            .active
-            .as_ref()
-            .map(|(_, l)| Arc::clone(l));
-        let delivered = listener.is_some_and(|l| {
-            let ok = matches!(
-                catch_unwind(AssertUnwindSafe(|| l.on_parity_changes(signal))),
-                Ok(Ok(()))
-            );
-            if !ok {
-                self.listener_failures.fetch_add(1, Ordering::Relaxed);
+    fn deliver_wake(
+        &self,
+        mut signal: FfiParityChangeSignal,
+        snapshot_meta: fn(&S) -> (u64, u64),
+    ) -> Result<(), FfiParityStoreError> {
+        loop {
+            let (gen_seen, listener) = {
+                let slot = self.lock_listener()?;
+                (
+                    slot.generation,
+                    slot.active.as_ref().map(|(_, l)| Arc::clone(l)),
+                )
+            };
+
+            if let Some(l) = listener {
+                let ok = matches!(
+                    catch_unwind(AssertUnwindSafe(|| l.on_parity_changes(signal))),
+                    Ok(Ok(()))
+                );
+                // Explicitly drop foreign listener Arc with zero locks held.
+                drop(l);
+                if !ok {
+                    self.listener_failures.fetch_add(1, Ordering::Relaxed);
+                    self.lock_state()?.wake_armed = true;
+                }
+                return Ok(());
             }
-            ok
-        });
-        if !delivered {
-            self.lock_state()?.wake_armed = true;
+
+            // No listener observed: re-arm wake under state lock, then recheck listener generation
+            // to close the subscribe/mutate lost-wake race window.
+            let pending_after_rearm = {
+                let mut guard = self.lock_state()?;
+                guard.wake_armed = true;
+                snapshot_meta(&guard.store).1
+            };
+            if pending_after_rearm == 0 {
+                return Ok(());
+            }
+            let raced_subscriber = {
+                let slot = self.lock_listener()?;
+                slot.generation != gen_seen && slot.active.is_some()
+            };
+            if !raced_subscriber {
+                return Ok(());
+            }
+            // A subscriber raced in while wake was disarmed: claim the armed wake and deliver once.
+            let next_signal = {
+                let mut guard = self.lock_state()?;
+                let (revision, pending_changes) = snapshot_meta(&guard.store);
+                if pending_changes > 0 && guard.wake_armed {
+                    guard.wake_armed = false;
+                    Some(FfiParityChangeSignal {
+                        domain: self.domain,
+                        revision,
+                        pending_changes,
+                    })
+                } else {
+                    None
+                }
+            };
+            match next_signal {
+                Some(next) => signal = next,
+                None => return Ok(()),
+            }
         }
-        Ok(())
     }
 
     #[cfg(test)]

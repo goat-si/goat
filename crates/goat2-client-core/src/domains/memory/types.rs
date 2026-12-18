@@ -57,6 +57,12 @@ pub enum MemoryDomainError {
     ContentTooLarge { bytes: u64, max: u64 },
     #[error("invalid memory bot id: cannot be empty")]
     InvalidBotId,
+    #[error("memory environment `{actual}` does not match store environment `{expected}`")]
+    EnvironmentMismatch { expected: String, actual: String },
+    #[error("invalid memory entry id: {reason}")]
+    InvalidEntryId { reason: String },
+    #[error("invalid mutation state transition for `{mutation_id}`: {reason}")]
+    InvalidMutationTransition { mutation_id: String, reason: String },
     #[error(transparent)]
     Domain(#[from] DomainError),
 }

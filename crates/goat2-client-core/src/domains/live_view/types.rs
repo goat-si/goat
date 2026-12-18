@@ -239,9 +239,9 @@ impl fmt::Debug for LiveViewInputAction {
             Self::TextInput { text } => {
                 write!(f, "TextInput {{ text: <{} bytes> }}", text.len())
             }
-            Self::KeyPress { key, down } => f
+            Self::KeyPress { down, .. } => f
                 .debug_struct("KeyPress")
-                .field("key", key)
+                .field("key", &"<redacted>")
                 .field("down", down)
                 .finish(),
             Self::HistoryNavigate { back } => f
@@ -253,13 +253,32 @@ impl fmt::Debug for LiveViewInputAction {
 }
 
 /// Validated, coordinate-clamped live-view input paired with its host RPC request.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Custom [`fmt::Debug`] redacts `request.params_json` to byte length so typed text and key names
+/// never leak through nested RPC payloads.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidatedLiveViewInput {
     pub session_id: String,
     pub clamped_action: LiveViewInputAction,
     pub was_clamped: bool,
     pub request: RpcRequestSpec,
+}
+
+impl fmt::Debug for ValidatedLiveViewInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidatedLiveViewInput")
+            .field("session_id", &self.session_id)
+            .field("clamped_action", &self.clamped_action)
+            .field("was_clamped", &self.was_clamped)
+            .field("request_environment_id", &self.request.environment_id)
+            .field("request_method", &self.request.method)
+            .field(
+                "request_params_json",
+                &format!("<{} bytes>", self.request.params_json.len()),
+            )
+            .finish()
+    }
 }
 
 /// Full deterministic state of one live stream session.
@@ -323,6 +342,10 @@ pub enum LiveViewChange {
         session_id: String,
         status: LiveViewSessionStatus,
     },
+    AccessModeChanged {
+        session_id: String,
+        mode: LiveViewAccessMode,
+    },
     PrivacyCurtainChanged {
         session_id: String,
         curtain: PrivacyCurtainState,
@@ -350,6 +373,7 @@ impl LiveViewChange {
         let id_len = match self {
             Self::SessionOpened { session_id, .. }
             | Self::SessionStatusChanged { session_id, .. }
+            | Self::AccessModeChanged { session_id, .. }
             | Self::PrivacyCurtainChanged { session_id, .. }
             | Self::ControlLeaseChanged { session_id, .. }
             | Self::TelemetryUpdated { session_id, .. }
