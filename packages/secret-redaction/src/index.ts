@@ -5,7 +5,7 @@
 // ASCII case only and classes match UTF-16 units, as the Rust engine's byte regexes do.
 import rules from "../rules.json" with { type: "json" };
 import {
-  isStructuralRule,
+  canMatchExposedBoundary,
   redactSnapshot,
   type CompiledRule,
   type RedactSpan,
@@ -47,7 +47,7 @@ const compileRules = (list: TextRule[]): CompiledRule[] =>
   list.map((rule) => ({
     rule,
     regex: new RegExp(rule.pattern, `g${rule.flags}`),
-    anchoredRegex: isStructuralRule(rule) ? new RegExp(rule.pattern, `y${rule.flags}`) : null,
+    anchoredRegex: canMatchExposedBoundary(rule) ? new RegExp(rule.pattern, `y${rule.flags}`) : null,
     issuer: rule.kind === "luhn" ? new RegExp(rule.issuerPrefix) : null,
     notFollowedBy: rule.kind !== "named" && rule.notFollowedBy ? new RegExp(`(?:${rule.notFollowedBy})`, "y") : null,
     followedBy: rule.kind === "regex" && rule.followedBy ? new RegExp(`(?:${rule.followedBy})`, "y") : null,
@@ -209,11 +209,41 @@ function collectCardsInSlice(
   }
 }
 
+function collectExposedCardAtStart(
+  gap: string,
+  baseOffset: number,
+  { rule, anchoredRegex, issuer, notFollowedBy }: CompiledRule,
+  priority: number,
+  out: RedactSpan[],
+): void {
+  if (rule.kind !== "luhn" || !anchoredRegex) return;
+  anchoredRegex.lastIndex = 0;
+  const match = anchoredRegex.exec(gap);
+  if (!match) return;
+  const candidate = match[rule.digitsGroup];
+  if (candidate === undefined) return;
+  const start = match.index + match[0].length - candidate.length;
+  const end = start + candidate.length;
+  const digits = candidate.replace(/[^0-9]/g, "");
+  if (notFollowedBy) notFollowedBy.lastIndex = end;
+  if (
+    !(notFollowedBy?.test(gap) ?? false) &&
+    !insideGeneratedId(gap, start, end) &&
+    digits.length >= rule.minDigits &&
+    digits.length <= rule.maxDigits &&
+    (issuer?.test(digits) ?? true) &&
+    luhn(digits)
+  ) {
+    out.push({ start: baseOffset + start, end: baseOffset + end, priority });
+  }
+}
+
 const snapshotHelpers: SnapshotHelpers = {
   replacement: REPLACEMENT,
   secretName,
   decodeName,
   collectCardsInSlice,
+  collectExposedCardAtStart,
 };
 
 /** Replaces every secret the ruleset recognises in `text` with the replacement marker. */

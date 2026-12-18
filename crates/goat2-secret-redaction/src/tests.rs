@@ -336,3 +336,19 @@ fn union_merge_handles_200k_matches_linearly() {
         "200k redaction took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn repeated_pem_header_with_midline_authorization_stays_linear() {
+    let unit = concat!("-----BE", "GIN PRI", "VATE KEY-----Authorization: x");
+    let count = 12_000;
+    let input = unit.repeat(count);
+    let expected = "[REDACTED]Authorization: x".repeat(count);
+    let started = std::time::Instant::now();
+    let output = redact_text(&input);
+    let elapsed = started.elapsed();
+    assert!(output == expected, "mid-line PEM+Authorization mismatch");
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "PEM+Authorization took too long: {elapsed:?}"
+    );
+}

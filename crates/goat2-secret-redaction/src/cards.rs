@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use crate::rules::{CompiledRule, TextRule, compile};
-use crate::spans::{ByteRange, RedactSpan, overlaps_any_range};
+use crate::spans::RedactSpan;
 
 fn luhn(digits: &[u8]) -> bool {
     let sum: u32 = digits
@@ -143,19 +143,55 @@ pub(crate) fn collect_card_spans_in_slice(
     }
 }
 
-/// Finds cards exposed after rendering credential replacements, skipping any span that overlaps
-/// an already-rendered replacement marker (sorted disjoint `excluded`).
-pub(crate) fn find_post_render_cards(
-    rendered: &[u8],
-    rules: &[CompiledRule],
-    excluded: &[ByteRange],
-) -> Vec<RedactSpan> {
-    let mut raw = Vec::new();
-    for (priority, compiled) in rules.iter().enumerate() {
-        if matches!(compiled.rule, TextRule::Luhn { .. }) {
-            collect_card_spans_in_slice(rendered, 0, compiled, priority, &mut raw);
-        }
+/// Checks whether a Luhn card rule matches anchored at offset 0 of `gap` (immediately after a
+/// rendered marker). Strictly O(1) on non-matching gaps and never inspects rendered markers.
+pub(crate) fn collect_exposed_card_at_start(
+    gap: &[u8],
+    base_offset: usize,
+    compiled: &CompiledRule,
+    priority: usize,
+    out: &mut Vec<RedactSpan>,
+) {
+    let TextRule::Luhn {
+        digits_group,
+        min_digits,
+        max_digits,
+        ..
+    } = &compiled.rule
+    else {
+        return;
+    };
+    let Some(anchored) = compiled.anchored_regex.as_ref() else {
+        return;
+    };
+    let Some(caps) = anchored.captures(gap) else {
+        return;
+    };
+    let Some(candidate) = caps.get(*digits_group) else {
+        return;
+    };
+    let start = candidate.start();
+    let end = candidate.end();
+    let digits: Vec<u8> = candidate
+        .as_bytes()
+        .iter()
+        .copied()
+        .filter(u8::is_ascii_digit)
+        .collect();
+    if compiled
+        .not_followed_by
+        .as_ref()
+        .is_none_or(|p| !p.is_match(&gap[end..]))
+        && !inside_generated_id(gap, start, end)
+        && (*min_digits..=*max_digits).contains(&digits.len())
+        && compiled.issuer.as_ref().is_none_or(|p| p.is_match(&digits))
+        && luhn(&digits)
+    {
+        out.push(RedactSpan {
+            start: base_offset + start,
+            end: base_offset + end,
+            priority,
+            format: None,
+        });
     }
-    raw.retain(|span| !overlaps_any_range(excluded, span.start, span.end));
-    crate::spans::merge_spans(raw)
 }

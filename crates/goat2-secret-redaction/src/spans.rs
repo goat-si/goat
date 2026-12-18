@@ -1,4 +1,4 @@
-use crate::cards::{collect_card_spans_in_slice, find_post_render_cards};
+use crate::cards::{collect_card_spans_in_slice, collect_exposed_card_at_start};
 use crate::rules::{
     CompiledRule, RULES, TextRule, decode_json_ascii, decode_percent_ascii,
     is_authorization_header, split_auth_scheme, trim_ascii_spaces,
@@ -34,15 +34,6 @@ pub(crate) fn pem_block_containing(pem_blocks: &[ByteRange], start: usize, end: 
     pem_blocks
         .get(idx)
         .is_some_and(|block| block.start <= start && end <= block.end)
-}
-
-/// Binary-search check: whether `[start, end)` overlaps any sorted disjoint range in `ranges`.
-pub(crate) fn overlaps_any_range(ranges: &[ByteRange], start: usize, end: usize) -> bool {
-    if ranges.is_empty() || start >= end {
-        return false;
-    }
-    let idx = ranges.partition_point(|range| range.end <= start);
-    ranges.get(idx).is_some_and(|range| range.start < end)
 }
 
 /// Partitions `[0, text_len)` into sorted non-empty segments outside `pem_blocks`.
@@ -129,39 +120,41 @@ fn build_credential_span(
     priority: usize,
     opts: ScanOptions<'_>,
 ) -> Option<RedactSpan> {
-    let (id, keep, separator, wrap, auth_header) = match &compiled.rule {
+    let (id, keep, redact_group, separator, wrap, auth_header) = match &compiled.rule {
         TextRule::Regex {
             id,
             keep,
+            redact_group,
             separator,
             wrap,
             ..
         } => (
             id.as_str(),
             keep,
+            *redact_group,
             separator.as_bytes(),
             wrap.as_bytes(),
             opts.preserve_auth_scheme && id == "header-line",
         ),
         TextRule::Named { id, keep, wrap, .. } => {
-            (id.as_str(), keep, &b""[..], wrap.as_bytes(), false)
+            (id.as_str(), keep, None, &b""[..], wrap.as_bytes(), false)
         }
         TextRule::Luhn { .. } => return None,
     };
 
     let whole = caps.get(0)?;
-    let end = whole.end();
+    let whole_end = whole.end();
     if compiled
         .not_followed_by
         .as_ref()
-        .is_some_and(|pattern| pattern.is_match(&slice[end..]))
+        .is_some_and(|pattern| pattern.is_match(&slice[whole_end..]))
     {
         return None;
     }
     if compiled
         .followed_by
         .as_ref()
-        .is_some_and(|pattern| !pattern.is_match(&slice[end..]))
+        .is_some_and(|pattern| !pattern.is_match(&slice[whole_end..]))
     {
         return None;
     }
@@ -189,6 +182,10 @@ fn build_credential_span(
             .filter_map(|&g| caps.get(g))
             .map(|m| m.len())
             .sum::<usize>();
+    let end = match redact_group {
+        Some(group) => start + caps.get(group)?.len(),
+        None => whole_end,
+    };
     let value = &slice[start..end];
     if matches!(id, "query-secret-param" | "secret-assignment")
         && (value == opts.replacement || value.eq_ignore_ascii_case(b"%5BREDACTED%5D"))
@@ -197,7 +194,10 @@ fn build_credential_span(
     }
     if matches!(
         id,
-        "url-userinfo" | "secret-assignment-quoted-double" | "secret-assignment-quoted-single"
+        "url-userinfo"
+            | "secret-assignment-json-escaped-double"
+            | "secret-assignment-quoted-double"
+            | "secret-assignment-quoted-single"
     ) && value == opts.replacement
     {
         return None;
@@ -387,11 +387,11 @@ pub(crate) fn redact_snapshot(
                 &pem_blocks,
                 &mut candidates,
             );
-            if !pem_blocks.is_empty() {
+            if !pem_blocks.is_empty() && compiled.rule.needs_pem_boundary_start_check() {
                 for seg in &segments {
                     if seg.start > 0 {
                         collect_boundary_start_span(
-                            &snapshot[seg.start..],
+                            &snapshot[seg.start..seg.end],
                             seg.start,
                             compiled,
                             priority,
@@ -421,13 +421,50 @@ pub(crate) fn redact_snapshot(
     if merged.is_empty() {
         return snapshot.to_vec();
     }
-    let (mut out, markers) = render_spans(snapshot, &merged, replacement);
+    let (mut out, mut markers) = render_spans(snapshot, &merged, replacement);
 
-    // 4. A credential replacement can expose a new card boundary (e.g. after an AWS key).
-    let exposed_cards = find_post_render_cards(&out, base, &markers);
-    if !exposed_cards.is_empty() {
-        let (final_out, _) = render_spans(&out, &exposed_cards, replacement);
-        out = final_out;
+    // 4. A credential replacement can expose an immediately adjacent boundary (e.g. an AWS key
+    // glued to a card number or prefix-bounded token). Check only the bounded gap right after
+    // each newly rendered marker using anchored O(1) rules; never re-scan rendered markers.
+    const MAX_EXPOSED_ROUNDS: usize = 4;
+    for _ in 0..MAX_EXPOSED_ROUNDS {
+        let mut exposed = Vec::new();
+        for (idx, marker) in markers.iter().enumerate() {
+            let gap_start = marker.end;
+            let gap_end = markers.get(idx + 1).map_or(out.len(), |next| next.start);
+            if gap_start >= gap_end {
+                continue;
+            }
+            let first_byte = out[gap_start];
+            if !(first_byte.is_ascii_alphanumeric() || matches!(first_byte, b'-' | b'_')) {
+                continue;
+            }
+            let gap = &out[gap_start..gap_end];
+            for &(priority, compiled) in &all_rules {
+                if !compiled.rule.can_match_exposed_boundary() {
+                    continue;
+                }
+                if matches!(compiled.rule, TextRule::Luhn { .. }) {
+                    collect_exposed_card_at_start(gap, gap_start, compiled, priority, &mut exposed);
+                } else {
+                    collect_boundary_start_span(
+                        gap,
+                        gap_start,
+                        compiled,
+                        priority,
+                        opts,
+                        &mut exposed,
+                    );
+                }
+            }
+        }
+        let merged_exposed = merge_spans(exposed);
+        if merged_exposed.is_empty() {
+            break;
+        }
+        let (next_out, next_markers) = render_spans(&out, &merged_exposed, replacement);
+        out = next_out;
+        markers = next_markers;
     }
     out
 }

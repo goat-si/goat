@@ -46,6 +46,8 @@ pub(crate) enum TextRule {
         pattern: String,
         flags: String,
         keep: Vec<usize>,
+        #[serde(default)]
+        redact_group: Option<usize>,
         separator: String,
         /// Around the replacement ('"' keeps a JSON value a string).
         #[serde(default)]
@@ -101,6 +103,7 @@ impl TextRule {
                 | "query-secret-param"
                 | "cli-secret-flag"
                 | "url-userinfo"
+                | "secret-assignment-json-escaped-double"
                 | "secret-assignment-quoted-double"
                 | "secret-assignment-quoted-single"
                 | "secret-assignment"
@@ -108,6 +111,22 @@ impl TextRule {
                 | "credential-field-quoted-name-bare-value"
                 | "credential-field"
         )
+    }
+
+    /// Structural rules whose left boundary can be blocked by a preceding PEM `-` character,
+    /// excluding line-start (`header-line`) and delimiter-started (`json-secret-pair`,
+    /// `query-secret-param`) rules.
+    pub(crate) fn needs_pem_boundary_start_check(&self) -> bool {
+        self.is_structural()
+            && !matches!(
+                self.id(),
+                "header-line" | "json-secret-pair" | "query-secret-param"
+            )
+    }
+
+    /// Rules eligible to match a newly exposed boundary immediately after a rendered marker.
+    pub(crate) fn can_match_exposed_boundary(&self) -> bool {
+        !self.is_pem() && self.id() != "header-line"
     }
 }
 
@@ -156,7 +175,7 @@ fn compile_rules(rules: Vec<TextRule>) -> Vec<CompiledRule> {
                     ..
                 } => (
                     compile(pattern, flags),
-                    rule.is_structural()
+                    rule.can_match_exposed_boundary()
                         .then(|| compile(&format!(r"\A(?:{pattern})"), flags)),
                     None,
                     not_followed_by.as_deref(),
@@ -177,7 +196,7 @@ fn compile_rules(rules: Vec<TextRule>) -> Vec<CompiledRule> {
                     );
                     (
                         compile(pattern, flags),
-                        rule.is_structural()
+                        rule.can_match_exposed_boundary()
                             .then(|| compile(&format!(r"\A(?:{pattern})"), flags)),
                         None,
                         None,
@@ -192,7 +211,7 @@ fn compile_rules(rules: Vec<TextRule>) -> Vec<CompiledRule> {
                     ..
                 } => (
                     compile(pattern, flags),
-                    None,
+                    Some(compile(&format!(r"\A(?:{pattern})"), flags)),
                     Some(compile(issuer_prefix, "")),
                     not_followed_by.as_deref(),
                     None,

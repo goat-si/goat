@@ -42,4 +42,16 @@ describe("single-snapshot union merge, PEM segmentation, url-userinfo, assignmen
     expect(output === expected).toBe(true);
     expect(elapsedMs).toBeLessThan(4_000);
   });
+
+  it("stays linear on repeated PEM headers followed by mid-line Authorization text", () => {
+    const unit = ["-----BE", "GIN PRI", "VATE KEY-----Authorization: x"].join("");
+    const count = 12_000;
+    const input = unit.repeat(count);
+    const expected = "[REDACTED]Authorization: x".repeat(count);
+    const started = performance.now();
+    const output = redactText(input);
+    const elapsedMs = performance.now() - started;
+    expect(output === expected).toBe(true);
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
 });

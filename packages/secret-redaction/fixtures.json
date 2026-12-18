@@ -1199,6 +1199,84 @@
         "VATE KEY-----https://alice:s3cr3t@example.com/v1"
       ],
       "output": "[REDACTED]https://alice:[REDACTED]@example.com/v1"
+    },
+    {
+      "input": "http://localhost:8080,https://alice:supersecret@real.com",
+      "output": "http://localhost:8080,https://alice:[REDACTED]@real.com"
+    },
+    {
+      "input": "[http://localhost:8080](https://alice:supersecret@real.com)",
+      "output": "[http://localhost:8080](https://alice:[REDACTED]@real.com)"
+    },
+    {
+      "input": "proxy=http://localhost:8080&url=https://alice:supersecret@real.com",
+      "output": "proxy=http://localhost:8080&url=https://alice:[REDACTED]@real.com"
+    },
+    {
+      "input": "http://localhost:8080:https://alice:supersecret@real.com",
+      "output": "http://localhost:8080:https://alice:[REDACTED]@real.com"
+    },
+    {
+      "input": "http://localhost:8080,alice@example.com and http://example.com,mailto:alice@example.com",
+      "output": "http://localhost:8080,alice@example.com and http://example.com,mailto:alice@example.com"
+    },
+    {
+      "input": "{\"cmd\": \"export OPENAI_API_KEY=\\\"plain_api_secret\\\"\"}",
+      "output": "{\"cmd\": \"export OPENAI_API_KEY=\\\"[REDACTED]\\\"\"}"
+    },
+    {
+      "input": "{\"cmd\": \"export OPENAI_API_KEY=\\\"unclosed_secret\"}",
+      "output": "{\"cmd\": \"export OPENAI_API_KEY=\\\"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"cmd\": \"echo token=\"} and {\"cmd\": \"token=\", \"other\": \"val\"}",
+      "output": "{\"cmd\": \"echo token=\"} and {\"cmd\": \"token=\", \"other\": \"val\"}"
+    },
+    {
+      "input": "token=\"unclosed_secret_value",
+      "output": "token=\"[REDACTED]"
+    },
+    {
+      "input": "token='unclosed_secret_value",
+      "output": "token='[REDACTED]"
+    },
+    {
+      "input": "SECRET_KEY=django_secret_123 JWT_SECRET_KEY=\"jwt_sec_456\"",
+      "output": "SECRET_KEY=[REDACTED] JWT_SECRET_KEY=\"[REDACTED]\""
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----Authorization: x"
+      ],
+      "output": "[REDACTED]Authorization: x"
+    },
+    {
+      "inputParts": [
+        "AK",
+        "IA1234567890123456",
+        "sk",
+        "-proj-ABCDEFGHIJKLMNOP1234"
+      ],
+      "output": "[REDACTED][REDACTED]"
+    },
+    {
+      "inputParts": [
+        "AK",
+        "IA1234567890123456",
+        "h",
+        "f_AbCdEfGhIjKlMnOpQrStUvWxYz12345678"
+      ],
+      "output": "[REDACTED][REDACTED]"
+    },
+    {
+      "inputParts": [
+        "4111111111111111",
+        "sk",
+        "-proj-ABCDEFGHIJKLMNOP1234"
+      ],
+      "output": "[REDACTED][REDACTED]"
     }
   ],
   "diagnosticTexts": [
