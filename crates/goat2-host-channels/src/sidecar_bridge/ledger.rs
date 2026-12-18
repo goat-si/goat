@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS sidecar_outbound_ledger (
     updated_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sidecar_outbound_slot ON sidecar_outbound_ledger (slot_id, state, created_at_ms);
+CREATE TABLE IF NOT EXISTS sidecar_endpoint (
+    slot_id TEXT PRIMARY KEY,
+    base_url TEXT NOT NULL
+);
 ";
 
 /// Final state of one inbound row.
@@ -103,6 +107,9 @@ pub struct PendingInbound {
     pub event_type: String,
     pub payload: serde_json::Value,
     pub attempts: u32,
+    /// The bot thread resolved at the first dispatch; replays go there whatever the slot's bot
+    /// is now (the host dedups a request id only within one thread).
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,6 +215,7 @@ fn pending_row(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<PendingInbo
         event_type: r.get(at + 2)?,
         payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
         attempts: u32::try_from(r.get::<_, i64>(at + 4)?).unwrap_or(u32::MAX),
+        thread_id: r.get(at + 5)?,
     })
 }
 
@@ -262,8 +270,8 @@ impl SidecarStateDb {
         }
         let (state, row) = conn
             .query_row(
-                "SELECT state, dedup_key, event_id, event_type, payload, attempts FROM sidecar_inbound_ledger
-                 WHERE slot_id = ?1 AND dedup_key = ?2",
+                "SELECT state, dedup_key, event_id, event_type, payload, attempts, thread_id
+                 FROM sidecar_inbound_ledger WHERE slot_id = ?1 AND dedup_key = ?2",
                 params![slot_id, dedup_key],
                 |r| Ok((r.get::<_, String>(0)?, pending_row(r, 1)?)),
             )
@@ -297,6 +305,23 @@ impl SidecarStateDb {
             )
             .map_err(err)?;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// Pins the bot thread of a `Pending` row before its first dispatch (kept for replays).
+    pub fn set_inbound_thread(
+        &self,
+        slot_id: &str,
+        dedup_key: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        self.conn()
+            .execute(
+                "UPDATE sidecar_inbound_ledger SET thread_id = ?3
+                 WHERE slot_id = ?1 AND dedup_key = ?2 AND thread_id IS NULL",
+                params![slot_id, dedup_key, thread_id],
+            )
+            .map(|_| ())
+            .map_err(err)
     }
 
     /// Moves a `Pending` row to its final state, drops its stored payload, and (in the same
@@ -346,7 +371,7 @@ impl SidecarStateDb {
         let conn = self.conn();
         let mut stmt = conn
             .prepare(
-                "SELECT dedup_key, event_id, event_type, payload, attempts FROM sidecar_inbound_ledger
+                "SELECT dedup_key, event_id, event_type, payload, attempts, thread_id FROM sidecar_inbound_ledger
                  WHERE slot_id = ?1 AND state = 'Pending' ORDER BY created_at_ms, rowid",
             )
             .map_err(err)?;
@@ -563,32 +588,61 @@ impl SidecarStateDb {
             .flatten()
     }
 
-    /// A slot moved to another endpoint: the old sidecar's resume cursor is dropped and replies
-    /// still waiting for the old endpoint fail as `Rejected` (never sent to the new one).
-    pub fn reset_endpoint(&self, slot_id: &str, now_ms: i64) -> Result<(), String> {
+    /// Binds the slot's state to its endpoint. The first start records it; a start on another
+    /// endpoint drops everything of the old one in one transaction: its inbound ledger (dedup
+    /// and unadmitted events), resume cursor and conversation routes, and fails its held replies
+    /// as `Rejected`, so nothing of the old sidecar reaches the new one. Idempotent: a crash
+    /// anywhere converges at the next start; a failure keeps the slot from starting.
+    pub fn ensure_endpoint(
+        &self,
+        slot_id: &str,
+        base_url: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(err)?;
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT base_url FROM sidecar_endpoint WHERE slot_id = ?1",
+                params![slot_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if current.as_deref() == Some(base_url) {
+            return Ok(());
+        }
+        if current.is_some() {
+            for sql in [
+                "DELETE FROM sidecar_inbound_ledger WHERE slot_id = ?1",
+                "DELETE FROM sidecar_cursor WHERE slot_id = ?1",
+                "DELETE FROM sidecar_conversations WHERE slot_id = ?1",
+            ] {
+                tx.execute(sql, params![slot_id]).map_err(err)?;
+            }
+            tx.execute(
+                "UPDATE sidecar_outbound_ledger SET state = 'Failed', failure_reason = 'Rejected', updated_at_ms = ?2
+                 WHERE slot_id = ?1 AND state = 'PendingSend'",
+                params![slot_id, now_ms],
+            )
+            .map_err(err)?;
+        }
         tx.execute(
-            "DELETE FROM sidecar_cursor WHERE slot_id = ?1",
-            params![slot_id],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "UPDATE sidecar_outbound_ledger SET state = 'Failed', failure_reason = 'Rejected', updated_at_ms = ?2
-             WHERE slot_id = ?1 AND state = 'PendingSend'",
-            params![slot_id, now_ms],
+            "INSERT INTO sidecar_endpoint (slot_id, base_url) VALUES (?1, ?2)
+             ON CONFLICT(slot_id) DO UPDATE SET base_url = excluded.base_url",
+            params![slot_id, base_url],
         )
         .map_err(err)?;
         tx.commit().map_err(err)
     }
 
-    /// A removed slot: its unadmitted inbound rows, cursor and conversations go, and replies
-    /// still waiting to be sent fail as `Rejected` (finished rows stay for dedup).
+    /// A removed slot: its inbound ledger, cursor, endpoint and conversations go, and replies
+    /// still waiting to be sent fail as `Rejected` (a slot added again later starts clean).
     pub fn forget_slot(&self, slot_id: &str, now_ms: i64) -> Result<(), String> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(err)?;
         tx.execute(
-            "DELETE FROM sidecar_inbound_ledger WHERE slot_id = ?1 AND state = 'Pending'",
+            "DELETE FROM sidecar_inbound_ledger WHERE slot_id = ?1",
             params![slot_id],
         )
         .map_err(err)?;
@@ -599,6 +653,11 @@ impl SidecarStateDb {
         .map_err(err)?;
         tx.execute(
             "DELETE FROM sidecar_conversations WHERE slot_id = ?1",
+            params![slot_id],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM sidecar_endpoint WHERE slot_id = ?1",
             params![slot_id],
         )
         .map_err(err)?;

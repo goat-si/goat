@@ -59,6 +59,9 @@ pub enum SidecarError {
     ResponseHeadersTooLarge { limit: usize },
     #[error("sidecar HTTP response body exceeded limit of {limit} bytes")]
     BodyTooLarge { limit: usize },
+    /// Our own outbound request is larger than the configured body limit (never sent).
+    #[error("sidecar HTTP request body exceeded limit of {limit} bytes")]
+    RequestTooLarge { limit: usize },
     #[error("sidecar SSE {kind} exceeded limit of {limit} bytes")]
     FrameTooLarge { kind: &'static str, limit: usize },
     #[error("sidecar protocol error: {0}")]

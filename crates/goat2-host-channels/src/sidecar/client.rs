@@ -88,7 +88,7 @@ impl SidecarHttpClient {
         let payload = serde_json::to_vec(message)
             .map_err(|err| SidecarError::Serialization(self.redact(&err.to_string())))?;
         if payload.len() > self.config.max_http_body_bytes {
-            return Err(SidecarError::BodyTooLarge {
+            return Err(SidecarError::RequestTooLarge {
                 limit: self.config.max_http_body_bytes,
             });
         }

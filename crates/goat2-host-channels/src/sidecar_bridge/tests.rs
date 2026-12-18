@@ -160,11 +160,22 @@ fn bridge_tuned(
     bridge.manifests.save(m).unwrap();
     bridge
         .secrets
-        .set(&bearer_secret_name(&m.slot_id), TOKEN.as_bytes())
+        .set(
+            &bearer_secret_name(&m.slot_id),
+            &bound_token(&m.base_url, TOKEN),
+        )
         .unwrap();
     let dyn_sink: Arc<dyn UnifiedChannelInboundSink> = sink.clone();
     *bridge.inbound_sink.write().unwrap() = Some(dyn_sink);
     bridge
+}
+
+fn bound_token(base_url: &str, token: &str) -> Vec<u8> {
+    serde_json::to_vec(&BoundToken {
+        base_url: base_url.into(),
+        token: token.into(),
+    })
+    .unwrap()
 }
 
 fn envelope(
@@ -499,7 +510,7 @@ async fn pending_rows_recover_to_delivered_and_a_failed_admission_keeps_the_curs
                 EventOrigin::Live,
             )
             .await
-            .unwrap();
+            .unwrap_err();
         assert_eq!(
             bridge
                 .db
@@ -562,9 +573,9 @@ async fn admission_gives_up_after_the_attempt_limit() {
             EventOrigin::Live,
         )
         .await
-        .unwrap();
+        .unwrap_err();
     for _ in 1..MAX_INBOUND_ATTEMPTS {
-        bridge.replay_pending("relay").await.unwrap();
+        let _ = bridge.replay_pending("relay").await;
     }
     assert_eq!(
         bridge
@@ -749,9 +760,19 @@ async fn mock_events(State(mock): State<Arc<Mock>>, headers: HeaderMap) -> Respo
             None => std::future::pending().await,
         };
         let (id, kind, data) = rx.recv().await?;
-        let event = Event::default().event(kind).data(data.to_string());
-        // An empty id sends a frame without an id field (it inherits the stream's last id).
-        let event = if id.is_empty() { event } else { event.id(id) };
+        // "id-only": a frame with only an id field; "raw/<type>": data sent verbatim.
+        let event = if kind == "id-only" {
+            Event::default().id(id)
+        } else {
+            let event = match kind.strip_prefix("raw/") {
+                Some(raw_kind) => Event::default()
+                    .event(raw_kind)
+                    .data(data.as_str().unwrap_or_default()),
+                None => Event::default().event(kind).data(data.to_string()),
+            };
+            // An empty id sends a frame without an id field (it inherits the stream's last id).
+            if id.is_empty() { event } else { event.id(id) }
+        };
         Some((Ok::<Event, Infallible>(event), Some(rx)))
     })
     .boxed();
@@ -802,7 +823,8 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
     let (tx1, rx1) = mpsc::unbounded_channel();
     let (tx2, rx2) = mpsc::unbounded_channel();
     let (_tx3, rx3) = mpsc::unbounded_channel();
-    let (base, mock) = start_mock(vec![rx1, rx2, rx3]).await;
+    let (_tx4, rx4) = mpsc::unbounded_channel();
+    let (base, mock) = start_mock(vec![rx1, rx2, rx3, rx4]).await;
     let sink = Arc::new(FakeSink::default());
     let m = manifest("relay", &base);
     let bridge = bridge_with(dir.path(), &m, &sink);
@@ -812,19 +834,19 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
     })
     .await;
     assert_eq!(mock.last_event_ids.lock().unwrap()[0], None);
-
-    tx1.send(("k1".into(), "message.inbound".into(), msg("alice", "one")))
-        .unwrap();
-    wait_until("k1 committed", || {
+    let committed = |id: &str| {
         bridge
             .db
             .committed_cursor("relay")
             .ok()
             .flatten()
             .as_deref()
-            == Some("k1")
-    })
-    .await;
+            == Some(id)
+    };
+
+    tx1.send(("k1".into(), "message.inbound".into(), msg("alice", "one")))
+        .unwrap();
+    wait_until("k1 committed", || committed("k1")).await;
     sink.fail_deliver.store(true, Ordering::SeqCst);
     tx1.send(("k2".into(), "message.inbound".into(), msg("alice", "two")))
         .unwrap();
@@ -832,15 +854,11 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
         bridge.db.pending_inbound_count("relay") == 1
     })
     .await;
-    let slot = bridge.registry.get("relay").unwrap();
-    assert_eq!(
-        slot.summary().last_event_id.as_deref(),
-        Some("k2"),
-        "the slot read k2"
-    );
+    assert!(committed("k1"));
+    sink.fail_deliver.store(false, Ordering::SeqCst);
 
-    // Mid-run reconnect: resumes from the committed k1, so the sidecar resends k2.
-    bridge.reconnect_slot("relay").await.unwrap();
+    // The generation that read k2 ended; the next one admits k2 from the ledger, then resumes
+    // the stream from the committed k1 (never from the k2 the old stream had read).
     wait_until("second SSE connect", || {
         mock.last_event_ids.lock().unwrap().len() == 2
     })
@@ -849,25 +867,27 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
         mock.last_event_ids.lock().unwrap()[1].as_deref(),
         Some("k1")
     );
+    assert_eq!(sink.delivered().len(), 2);
+    tx2.send(("k2".into(), "message.inbound".into(), msg("alice", "two")))
+        .unwrap();
+    wait_until("k2 committed", || committed("k2")).await;
+    assert_eq!(sink.delivered().len(), 2, "the resent k2 is a duplicate");
+
+    // Mid-run reconnect from Settings: resumes from the committed k2, no POST /shutdown.
+    bridge.reconnect_slot("relay").await.unwrap();
+    wait_until("third SSE connect", || {
+        mock.last_event_ids.lock().unwrap().len() == 3
+    })
+    .await;
+    assert_eq!(
+        mock.last_event_ids.lock().unwrap()[2].as_deref(),
+        Some("k2")
+    );
     assert_eq!(
         mock.shutdown_calls.load(Ordering::SeqCst),
         0,
         "reconnect never sends POST /shutdown"
     );
-    sink.fail_deliver.store(false, Ordering::SeqCst);
-    tx2.send(("k2".into(), "message.inbound".into(), msg("alice", "two")))
-        .unwrap();
-    wait_until("k2 committed", || {
-        bridge
-            .db
-            .committed_cursor("relay")
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("k2")
-    })
-    .await;
-    assert_eq!(sink.delivered().len(), 2);
     bridge.shutdown().await;
     assert_eq!(
         mock.shutdown_calls.load(Ordering::SeqCst),
@@ -879,11 +899,11 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
     let bridge = bridge_with(dir.path(), &m, &sink);
     bridge.start(sink.clone());
     wait_until("boot SSE connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 3
+        mock.last_event_ids.lock().unwrap().len() == 4
     })
     .await;
     assert_eq!(
-        mock.last_event_ids.lock().unwrap()[2].as_deref(),
+        mock.last_event_ids.lock().unwrap()[3].as_deref(),
         Some("k2")
     );
     bridge.shutdown().await;
@@ -1004,11 +1024,12 @@ async fn replies_persist_before_send_keep_only_allowlisted_ack_fields_and_confir
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(mock.message_calls.load(Ordering::SeqCst), 1);
 
-    // delivery.confirmed from the recipient upgrades the receipt; it never opens a bot turn.
+    // delivery.confirmed from an allowed sender upgrades the receipt; it never opens a bot turn
+    // (a group reply has no single recipient to attribute it to, so it names its sender).
     tx.send((
         "in2".into(),
         "delivery.confirmed".into(),
-        json!({"requestId": request_id, "externalMessageId": "ext-43"}),
+        json!({"requestId": request_id, "externalMessageId": "ext-43", "senderId": "alice"}),
     ))
     .unwrap();
     wait_until("confirmed", || {
@@ -1243,18 +1264,16 @@ async fn a_queue_drop_starts_a_fresh_generation_from_the_committed_cursor() {
         mock.last_event_ids.lock().unwrap().len() == 2
     })
     .await;
+    // The queued prefix (d2) was admitted before the generation ended.
     assert_eq!(
         mock.last_event_ids.lock().unwrap()[1].as_deref(),
-        Some("d1")
+        Some("d2")
     );
-    // The sidecar resends from d2, one at a time (this queue holds a single event).
-    for (n, (id, text)) in [("d2", "two"), ("d3", "three"), ("d4", "four")]
-        .into_iter()
-        .enumerate()
-    {
+    // The sidecar resends from d3, one at a time (this queue holds a single event).
+    for (n, (id, text)) in [("d3", "three"), ("d4", "four")].into_iter().enumerate() {
         tx2.send((id.into(), "message.inbound".into(), msg("alice", text)))
             .unwrap();
-        wait_until("resent delivery", || sink.delivered().len() == n + 2).await;
+        wait_until("resent delivery", || sink.delivered().len() == n + 3).await;
     }
     let texts: Vec<String> = sink.delivered().iter().map(|d| d.text.clone()).collect();
     assert_eq!(
@@ -1283,7 +1302,7 @@ async fn a_redelivered_pending_event_is_admitted_as_first_recorded() {
             EventOrigin::Live,
         )
         .await
-        .unwrap();
+        .unwrap_err();
     sink.fail_deliver.store(false, Ordering::SeqCst);
     bridge
         .process_event(
@@ -1337,7 +1356,8 @@ async fn conversations_bind_the_slot_bot_and_replies_go_to_the_latest_sender() {
     );
     assert_eq!(
         bridge.db.conversation(&first).unwrap().unwrap().sender_id,
-        "bob"
+        "",
+        "a group conversation has no single recipient"
     );
 
     m.target_bot_id = Some(BotId::new("other-bot"));
@@ -1515,6 +1535,11 @@ async fn a_new_base_url_needs_the_token_again_and_drops_the_old_endpoint_state()
     let sink = Arc::new(FakeSink::default());
     let m = manifest("relay", "http://127.0.0.1:9");
     let bridge = bridge_with(dir.path(), &m, &sink);
+    // The slot ran on its first endpoint before.
+    bridge
+        .db
+        .ensure_endpoint("relay", "http://127.0.0.1:9", 1)
+        .unwrap();
     bridge.db.commit_cursor("relay", "old-1", 1).unwrap();
     let input = SidecarSlotInput {
         slot_id: "relay".into(),
@@ -1543,6 +1568,7 @@ async fn a_new_base_url_needs_the_token_again_and_drops_the_old_endpoint_state()
     );
     let with_token = SidecarSlotInput {
         bearer_token: Some(SecretPlaintext::new("sc_tok_new_endpoint_99")),
+        enabled: true,
         ..input
     };
     bridge.upsert_slot(with_token).await.unwrap();
@@ -1582,4 +1608,197 @@ async fn a_new_base_url_needs_the_token_again_and_drops_the_old_endpoint_state()
         assert!(manifest::validate_slot_id(reserved).is_err(), "{reserved}");
     }
     assert!(manifest::validate_slot_id("com0").is_ok());
+    bridge.shutdown().await;
+}
+
+// ---------------------------------------------------------------- C-gate round 2 regressions
+
+#[tokio::test]
+async fn admission_is_strictly_in_order_and_the_cursor_never_passes_an_unadmitted_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx1, rx1) = mpsc::unbounded_channel();
+    let (tx2, rx2) = mpsc::unbounded_channel();
+    let (_tx3, rx3) = mpsc::unbounded_channel();
+    let (_tx4, rx4) = mpsc::unbounded_channel();
+    let (base, mock) = start_mock(vec![rx1, rx2, rx3, rx4]).await;
+    let sink = Arc::new(FakeSink::default());
+    let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
+    bridge.start(sink.clone());
+    wait_until("first connect", || {
+        mock.last_event_ids.lock().unwrap().len() == 1
+    })
+    .await;
+    tx1.send(("a".into(), "message.inbound".into(), msg("alice", "A")))
+        .unwrap();
+    wait_until("A", || sink.delivered().len() == 1).await;
+    sink.fail_deliver.store(true, Ordering::SeqCst);
+    tx1.send(("b".into(), "message.inbound".into(), msg("alice", "B")))
+        .unwrap();
+    tx1.send(("c".into(), "message.inbound".into(), msg("alice", "C")))
+        .unwrap();
+    wait_until("B pending", || {
+        bridge.db.pending_inbound_count("relay") == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // C was not processed past the unadmitted B, and the cursor stayed on A.
+    assert_eq!(bridge.db.inbound_state("relay", "evt:c").unwrap(), None);
+    assert_eq!(
+        bridge.db.committed_cursor("relay").unwrap().as_deref(),
+        Some("a")
+    );
+    sink.fail_deliver.store(false, Ordering::SeqCst);
+    // The next generation replays B first, then resumes the stream after A.
+    wait_until("B replayed", || sink.delivered().len() == 2).await;
+    wait_until("reconnect after A", || {
+        mock.last_event_ids
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .any(|id| id.as_deref() == Some("a"))
+    })
+    .await;
+    let connects = mock.last_event_ids.lock().unwrap().len();
+    let tx = if connects == 2 {
+        tx2
+    } else {
+        panic!("unexpected connects: {connects}")
+    };
+    tx.send(("b".into(), "message.inbound".into(), msg("alice", "B")))
+        .unwrap();
+    tx.send(("c".into(), "message.inbound".into(), msg("alice", "C")))
+        .unwrap();
+    wait_until("C", || sink.delivered().len() == 3).await;
+    let texts: Vec<String> = sink.delivered().iter().map(|d| d.text.clone()).collect();
+    assert_eq!(texts, ["A", "B", "C"]);
+    assert_eq!(
+        bridge.db.committed_cursor("relay").unwrap().as_deref(),
+        Some("c")
+    );
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_id_only_frame_and_long_ids_never_merge_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (base, mock) = start_mock(vec![rx]).await;
+    let sink = Arc::new(FakeSink::default());
+    let mut m = manifest("relay", &base);
+    m.open_dm = true;
+    m.allowed_sender_ids.clear();
+    let bridge = bridge_with(dir.path(), &m, &sink);
+    bridge.start(sink.clone());
+    wait_until("SSE connect", || {
+        !mock.last_event_ids.lock().unwrap().is_empty()
+    })
+    .await;
+    tx.send(("x1".into(), "message.inbound".into(), msg("alice", "first")))
+        .unwrap();
+    tx.send(("x2".into(), "id-only".into(), json!(null)))
+        .unwrap();
+    tx.send((
+        String::new(),
+        "message.inbound".into(),
+        msg("alice", "second"),
+    ))
+    .unwrap();
+    let long_a = format!("{}a", "x".repeat(200));
+    let long_b = format!("{}b", "x".repeat(200));
+    tx.send((long_a, "message.inbound".into(), msg("alice", "same")))
+        .unwrap();
+    tx.send((long_b, "message.inbound".into(), msg("alice", "same")))
+        .unwrap();
+    wait_until("four deliveries", || sink.delivered().len() == 4).await;
+    let texts: Vec<String> = sink.delivered().iter().map(|d| d.text.clone()).collect();
+    assert_eq!(texts, ["first", "second", "same", "same"]);
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_json_escaped_bearer_echo_is_redacted_after_decoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (base, mock) = start_mock(vec![rx]).await;
+    let sink = Arc::new(FakeSink::default());
+    let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
+    bridge.start(sink.clone());
+    wait_until("SSE connect", || {
+        !mock.last_event_ids.lock().unwrap().is_empty()
+    })
+    .await;
+    // The first character of the token as a JSON unicode escape, in a value and in a key.
+    let escaped = format!("\\u{:04x}{}", u32::from(TOKEN.as_bytes()[0]), &TOKEN[1..]);
+    let raw = format!(r#"{{"senderId":"alice","text":"echo {escaped}","{escaped}":"k"}}"#);
+    tx.send(("j1".into(), "raw/message.inbound".into(), json!(raw)))
+        .unwrap();
+    wait_until("delivery", || sink.delivered().len() == 1).await;
+    assert!(
+        !sink.delivered()[0].text.contains(TOKEN),
+        "{}",
+        sink.delivered()[0].text
+    );
+    bridge.shutdown().await;
+    for name in ["sidecar_state.sqlite", "sidecar_state.sqlite-wal"] {
+        if let Ok(bytes) = std::fs::read(dir.path().join("channels/sidecars").join(name)) {
+            assert!(!String::from_utf8_lossy(&bytes).contains(TOKEN), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_replay_after_a_bot_change_goes_to_the_thread_of_the_first_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(FakeSink::default());
+    let mut m = manifest("relay", "http://127.0.0.1:9");
+    let bridge = bridge_with(dir.path(), &m, &sink);
+    sink.fail_deliver.store(true, Ordering::SeqCst);
+    let first = bridge
+        .process_event(
+            envelope(
+                "relay",
+                Some("q1"),
+                "message.inbound",
+                msg("alice", "hi"),
+                1,
+            ),
+            EventOrigin::Live,
+        )
+        .await;
+    assert!(matches!(
+        first,
+        Err(super::pump::Halt::NotAdmitted { attempts: 1 })
+    ));
+    m.target_bot_id = Some(BotId::new("other-bot"));
+    bridge.manifests.save(&m).unwrap();
+    sink.fail_deliver.store(false, Ordering::SeqCst);
+    bridge.replay_pending("relay").await.unwrap();
+    let pinned = gate::conversation_thread_id("relay", "http://127.0.0.1:9", "helper", "dm:alice");
+    assert_eq!(sink.delivered()[0].suggested_thread_id, pinned);
+}
+
+#[tokio::test]
+async fn a_token_is_used_only_with_the_endpoint_it_was_entered_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(FakeSink::default());
+    let m = manifest("relay", "http://127.0.0.1:9");
+    let bridge = bridge_with(dir.path(), &m, &sink);
+    assert!(bridge.load_token(&m).unwrap().is_some());
+    // A manifest that now names another endpoint (a crash between the writes, a hand edit)
+    // finds no token, so the slot never sends the old token there.
+    let moved = SidecarSlotManifest {
+        base_url: "http://127.0.0.1:10".into(),
+        ..m.clone()
+    };
+    bridge.manifests.save(&moved).unwrap();
+    assert!(bridge.load_token(&moved).unwrap().is_none());
+    let view = bridge.view(&moved);
+    assert!(!view.settings.has_bearer_token);
+    // A plain (unbound) stored token is never used either.
+    bridge
+        .secrets
+        .set(&bearer_secret_name("relay"), TOKEN.as_bytes())
+        .unwrap();
+    assert!(bridge.load_token(&m).unwrap().is_none());
 }

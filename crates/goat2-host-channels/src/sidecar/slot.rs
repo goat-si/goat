@@ -589,8 +589,12 @@ async fn run_sse_loop(
                             // data, the type or the id is redacted before anything else sees it.
                             let secret = &shared.config.bearer_token;
                             let data = super::strip_bearer_echo(&evt.data, secret);
-                            let payload = serde_json::from_str::<serde_json::Value>(&data)
-                                .unwrap_or(serde_json::Value::String(data));
+                            // Redacted again after decoding: JSON escapes can spell the token.
+                            let payload = super::strip_bearer_echo_json(
+                                serde_json::from_str::<serde_json::Value>(&data)
+                                    .unwrap_or(serde_json::Value::String(data)),
+                                secret,
+                            );
                             let echoed_id = evt
                                 .id
                                 .as_deref()
@@ -603,7 +607,7 @@ async fn run_sse_loop(
                                 slot_id: shared.config.slot_id.clone(),
                                 // Only an id this frame set names the event; an inherited one is
                                 // the stream's resume point, not this event's identity.
-                                event_id: evt.id.clone().filter(|_| evt.id_updated && !echoed_id),
+                                event_id: evt.id.clone().filter(|_| evt.id_in_frame && !echoed_id),
                                 event_type: super::strip_bearer_echo(&evt.event_type, secret),
                                 payload,
                                 received_at_ms: now_ms,
@@ -659,6 +663,10 @@ async fn run_sse_loop(
                                                 dropped,
                                                 "inbound sidecar event queue full; dropping newest event",
                                             );
+                                            if shared.config.stop_stream_on_drop {
+                                                should_exit = true;
+                                                break;
+                                            }
                                         }
                                         Err(mpsc::error::TrySendError::Closed(_)) => {
                                             should_exit = true;
@@ -689,6 +697,10 @@ async fn run_sse_loop(
                                                 dropped,
                                                 "inbound sidecar event queue timed out; dropping event",
                                             );
+                                            if shared.config.stop_stream_on_drop {
+                                                should_exit = true;
+                                                break;
+                                            }
                                         }
                                         Err(mpsc::error::SendTimeoutError::Closed(_)) => {
                                             should_exit = true;

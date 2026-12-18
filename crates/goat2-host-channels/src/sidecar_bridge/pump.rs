@@ -20,8 +20,11 @@ use crate::unified_runtime::{UnifiedChannelInboundSink, UnifiedInboundMessage};
 
 /// A `Pending` row whose admission failed this many times is given up (`Failed`).
 pub(super) const MAX_INBOUND_ATTEMPTS: u32 = 8;
-const PENDING_RETRY_INTERVAL: Duration = Duration::from_secs(15);
+/// A held reply whose send failed transiently this many times is given up (`Failed`).
+pub(super) const MAX_SEND_ATTEMPTS: u32 = 20;
 const OUTBOUND_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+const RESTART_BASE_DELAY: Duration = Duration::from_millis(500);
+const RESTART_MAX_DELAY: Duration = Duration::from_secs(30);
 
 /// Where an event came from: the live stream (its id may become the committed cursor) or a
 /// replayed `Pending` row (older than the cursor, never moves it).
@@ -31,9 +34,28 @@ pub(super) enum EventOrigin {
     Replay,
 }
 
-/// The event could not be recorded: committing any later cursor would skip it.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct NotRecorded;
+/// Why the slot's events stop at this one. Admission is strictly in stream order: no later event
+/// is processed before this one is admitted or given up, so the committed cursor only moves
+/// over a contiguous prefix of admitted (or finally refused) events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Halt {
+    /// The event could not be recorded or decided (ledger or manifest unreadable).
+    NotRecorded,
+    /// Downstream admission failed; retried after a backoff (`attempts` so far).
+    NotAdmitted { attempts: u32 },
+}
+
+impl Halt {
+    pub(super) fn retry_delay(self) -> Duration {
+        let attempts = match self {
+            Self::NotRecorded => 1,
+            Self::NotAdmitted { attempts } => attempts,
+        };
+        RESTART_BASE_DELAY
+            .saturating_mul(1u32 << attempts.min(6))
+            .min(RESTART_MAX_DELAY)
+    }
+}
 
 fn slot_stopped(state: SidecarSlotState) -> bool {
     matches!(
@@ -42,9 +64,10 @@ fn slot_stopped(state: SidecarSlotState) -> bool {
     )
 }
 
-/// Reads one slot generation's events in stream order. A drop (a full queue) or an event the
-/// ledger could not record would leave a gap behind a later committed cursor, so either ends this
-/// generation: the pump drops its queue and a fresh generation resumes from the committed cursor.
+/// Reads one slot generation's events in stream order. The slot ends its stream at a drop (a
+/// full queue), so every queued event precedes the gap and is processed; then a fresh
+/// generation resumes from the committed cursor. An event that cannot be admitted ends the
+/// generation too (after a backoff the next one replays it first).
 pub(super) async fn run_inbound_pump(
     bridge: Arc<SidecarBridge>,
     slot: Arc<SidecarSlot>,
@@ -52,9 +75,6 @@ pub(super) async fn run_inbound_pump(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let slot_id = slot.slot_id().to_owned();
-    let mut retry = tokio::time::interval(PENDING_RETRY_INTERVAL);
-    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    retry.tick().await;
     loop {
         tokio::select! {
             biased;
@@ -65,27 +85,24 @@ pub(super) async fn run_inbound_pump(
             }
             event = rx.recv() => {
                 let Some(event) = event else { break };
-                // A fresh slot starts at zero drops; any drop ends the generation.
-                if slot.summary().events_dropped > 0 {
-                    tracing::warn!(slot_id = %slot_id, "sidecar events were dropped; resuming from the committed cursor");
+                if let Err(halt) = bridge.process_event(event, EventOrigin::Live).await {
                     drop(rx);
-                    bridge.restart_generation(&slot_id);
+                    bridge.restart_generation(&slot_id, Some(Arc::downgrade(&slot)), halt.retry_delay());
                     return;
                 }
-                if bridge.process_event(event, EventOrigin::Live).await == Err(NotRecorded) {
-                    drop(rx);
-                    bridge.restart_generation(&slot_id);
-                    return;
-                }
-            }
-            _ = retry.tick() => {
-                let _ = bridge.replay_pending(&slot_id).await;
             }
         }
     }
-    // The stream ended: the slot halted. Tell the owner when it stopped on its own.
+    if *shutdown.borrow() {
+        return;
+    }
     let summary = slot.summary();
-    if summary.state == SidecarSlotState::Failed && !*shutdown.borrow() {
+    if summary.events_dropped > 0 && summary.state != SidecarSlotState::Failed {
+        tracing::warn!(slot_id = %slot_id, "sidecar events were dropped; resuming from the committed cursor");
+        bridge.restart_generation(&slot_id, Some(Arc::downgrade(&slot)), RESTART_BASE_DELAY);
+    } else if summary.state == SidecarSlotState::Failed {
+        // The stream ended because the slot stopped on its own (rejected credentials): no
+        // automatic restart; the owner is told once.
         let reason = summary
             .last_error
             .unwrap_or_else(|| "the slot stopped".into());
@@ -99,16 +116,13 @@ pub(super) async fn run_inbound_pump(
 }
 
 impl SidecarBridge {
-    /// Processes the slot's `Pending` rows again (idempotent: the dedup key binds the input's
-    /// client request id).
-    pub(super) async fn replay_pending(&self, slot_id: &str) -> Result<(), NotRecorded> {
-        let rows = match self.db.pending_inbound(slot_id) {
-            Ok(rows) => rows,
-            Err(err) => {
-                tracing::warn!(slot_id = %slot_id, %err, "could not read pending sidecar events");
-                return Err(NotRecorded);
-            }
-        };
+    /// Processes the slot's `Pending` rows in arrival order, stopping at the first one that
+    /// cannot be admitted (idempotent: the dedup key binds the input's client request id).
+    pub(super) async fn replay_pending(&self, slot_id: &str) -> Result<(), Halt> {
+        let rows = self.db.pending_inbound(slot_id).map_err(|err| {
+            tracing::warn!(slot_id = %slot_id, %err, "could not read pending sidecar events");
+            Halt::NotRecorded
+        })?;
         for row in rows {
             let envelope = SidecarEventEnvelope {
                 slot_id: slot_id.to_owned(),
@@ -122,13 +136,13 @@ impl SidecarBridge {
         Ok(())
     }
 
-    /// The unified inbound gate, for message and non-message events alike. `Err(NotRecorded)`
-    /// only when the event could not be written to the ledger.
+    /// The unified inbound gate, for message and non-message events alike. `Ok` when the event
+    /// is final (admitted, refused or a duplicate); `Err` when the slot must stop here.
     pub(super) async fn process_event(
         &self,
         received: SidecarEventEnvelope,
         origin: EventOrigin,
-    ) -> Result<(), NotRecorded> {
+    ) -> Result<(), Halt> {
         let slot_id = received.slot_id.clone();
         let key = gate::dedup_key(&received);
         let cursor = match origin {
@@ -146,7 +160,7 @@ impl SidecarBridge {
             &received.payload,
             now,
         );
-        let envelope = match begin {
+        let (envelope, pinned_thread, prior_attempts) = match begin {
             Ok(InboundBegin::Done) => {
                 if let Some(c) = cursor.as_deref()
                     && let Err(err) = self.db.commit_cursor(&slot_id, c, now)
@@ -155,70 +169,69 @@ impl SidecarBridge {
                 }
                 return Ok(());
             }
-            Ok(InboundBegin::New) => received,
+            Ok(InboundBegin::New) => (received, None, 0),
             // The recorded event is the one admitted, never a different copy under the same key.
-            Ok(InboundBegin::Pending(stored)) => SidecarEventEnvelope {
-                event_id: stored.event_id,
-                event_type: stored.event_type,
-                payload: stored.payload,
-                ..received
-            },
+            Ok(InboundBegin::Pending(stored)) => (
+                SidecarEventEnvelope {
+                    event_id: stored.event_id,
+                    event_type: stored.event_type,
+                    payload: stored.payload,
+                    ..received
+                },
+                stored.thread_id,
+                stored.attempts,
+            ),
             Err(err) => {
                 tracing::warn!(slot_id = %slot_id, %err, "could not record sidecar event");
-                return Err(NotRecorded);
+                return Err(Halt::NotRecorded);
             }
         };
         let finish = |outcome: InboundOutcome, thread_id: Option<&str>| {
-            if let Err(err) = self.db.finish_inbound(
-                &slot_id,
-                &key,
-                outcome,
-                thread_id,
-                cursor.as_deref(),
-                now_ms(),
-            ) {
-                tracing::warn!(slot_id = %slot_id, %err, "could not finish sidecar event; it stays pending");
-            }
+            self.db
+                .finish_inbound(
+                    &slot_id,
+                    &key,
+                    outcome,
+                    thread_id,
+                    cursor.as_deref(),
+                    now_ms(),
+                )
+                .map_err(|err| {
+                    tracing::warn!(slot_id = %slot_id, %err, "could not finish sidecar event");
+                    Halt::NotRecorded
+                })
         };
         let reject = |reason: &str| {
             tracing::info!(slot_id = %slot_id, reason, event_type = %envelope.event_type, "sidecar event rejected");
-            finish(InboundOutcome::Rejected, None);
+            finish(InboundOutcome::Rejected, None)
         };
         // Step 1: the slot exists and is on.
         let manifest = match self.manifests.load(&slot_id) {
             Ok(Some(m)) if m.enabled => m,
-            Ok(_) => {
-                reject("slot missing or disabled");
-                return Ok(());
-            }
+            Ok(_) => return reject("slot missing or disabled"),
             Err(err) => {
-                tracing::warn!(slot_id = %slot_id, %err, "sidecar manifest unreadable; event stays pending");
-                return Ok(());
+                tracing::warn!(slot_id = %slot_id, %err, "sidecar manifest unreadable");
+                return Err(Halt::NotRecorded);
             }
         };
         let kind = match gate::classify(&envelope) {
             Ok(kind) => kind,
-            Err(reason) => {
-                reject(reason);
-                return Ok(());
-            }
+            Err(reason) => return reject(reason),
         };
-        // Step 2: the fail-closed sender policy. A confirmation is attributed to the recipient of
-        // the reply it confirms when it names no sender.
+        // Step 2: the fail-closed sender policy. A confirmation of a direct reply is attributed
+        // to that reply's recipient when it names no sender.
         let sender = match &kind {
             SidecarEventKind::Message(m) => Some(m.sender_id.clone()),
             SidecarEventKind::App { sender_id } => sender_id.clone(),
             SidecarEventKind::DeliveryConfirmed(c) => match self.db.outbound(&c.request_id) {
-                Ok(Some(row)) if row.slot_id == slot_id => {
-                    c.sender_id.clone().or(Some(row.recipient_id))
-                }
-                Ok(_) => {
-                    reject("confirmation names no reply of this slot");
-                    return Ok(());
-                }
+                Ok(Some(row)) if row.slot_id == slot_id => c
+                    .sender_id
+                    .clone()
+                    .or(Some(row.recipient_id).filter(|r| !r.is_empty())),
+                Ok(_) => return reject("confirmation names no reply of this slot"),
                 Err(err) => {
-                    tracing::warn!(slot_id = %slot_id, %err, "sidecar receipt lookup failed; event stays pending");
-                    return Ok(());
+                    tracing::warn!(slot_id = %slot_id, %err, "sidecar receipt lookup failed");
+                    return Err(Halt::NotRecorded);
                 }
             },
         };
@@ -227,12 +240,14 @@ impl SidecarBridge {
             manifest.open_dm,
             sender.as_deref(),
         ) {
-            reject("sender not allowed");
-            return Ok(());
+            return reject("sender not allowed");
         }
         // Steps 3 and 5: host-owned routing, then dispatch.
         let admitted = match kind {
-            SidecarEventKind::Message(msg) => self.admit_message(&manifest, &key, msg).await,
+            SidecarEventKind::Message(msg) => {
+                self.admit_message(&manifest, &key, pinned_thread, msg)
+                    .await
+            }
             SidecarEventKind::DeliveryConfirmed(c) => self
                 .db
                 .confirm_outbound(
@@ -258,27 +273,35 @@ impl SidecarBridge {
         match admitted {
             // Only now, after downstream admission, the row turns Delivered and the cursor moves.
             Ok(thread_id) => finish(InboundOutcome::Delivered, thread_id.as_deref()),
-            Err(err) => {
-                let attempts = self
-                    .db
-                    .note_inbound_attempt(&slot_id, &key, now_ms())
-                    .unwrap_or(MAX_INBOUND_ATTEMPTS);
-                tracing::warn!(slot_id = %slot_id, attempts, %err, "sidecar event not admitted yet");
-                if attempts >= MAX_INBOUND_ATTEMPTS {
-                    finish(InboundOutcome::Failed, None);
+            Err(err) => match self.db.note_inbound_attempt(&slot_id, &key, now_ms()) {
+                Ok(attempts) if attempts >= MAX_INBOUND_ATTEMPTS => {
+                    tracing::warn!(slot_id = %slot_id, attempts, %err, "sidecar event given up");
+                    finish(InboundOutcome::Failed, None)
                 }
-            }
+                Ok(attempts) => {
+                    tracing::warn!(slot_id = %slot_id, attempts, %err, "sidecar event not admitted yet");
+                    Err(Halt::NotAdmitted { attempts })
+                }
+                // The attempt could not be counted: keep the row Pending, never give it up here.
+                Err(count_err) => {
+                    tracing::warn!(slot_id = %slot_id, %err, %count_err, "sidecar event not admitted yet");
+                    Err(Halt::NotAdmitted {
+                        attempts: prior_attempts.saturating_add(1),
+                    })
+                }
+            },
         }
-        Ok(())
     }
 
     /// Hands a message to the host as an unlinked external sender on the slot's own bot, runtime
-    /// mode and attachment policy; nothing in the event can change those. The conversation thread
-    /// is bound to the slot's bot, and replies go to the latest admitted sender.
+    /// mode and attachment policy; nothing in the event can change those. The thread is pinned
+    /// on the row before the first dispatch, so a replay after a settings change goes to the
+    /// same thread (the host dedups the request id within it).
     async fn admit_message(
         &self,
         manifest: &SidecarSlotManifest,
         key: &str,
+        pinned_thread: Option<String>,
         msg: gate::InboundMessage,
     ) -> Result<Option<String>, String> {
         let sink = self
@@ -289,13 +312,33 @@ impl SidecarBridge {
             .as_ref()
             .map_or("main", |b| b.as_str());
         let conversation_key = gate::conversation_key(&msg);
-        let thread_id = gate::conversation_thread_id(&manifest.slot_id, bot_key, &conversation_key);
+        let thread_id = match pinned_thread {
+            Some(pinned) => pinned,
+            None => {
+                let derived = gate::conversation_thread_id(
+                    &manifest.slot_id,
+                    &manifest.base_url,
+                    bot_key,
+                    &conversation_key,
+                );
+                self.db
+                    .set_inbound_thread(&manifest.slot_id, key, &derived)?;
+                derived
+            }
+        };
         let existing = self.db.conversation(&thread_id)?;
+        // Replies of a direct conversation go to its sender; a group conversation's replies go
+        // to the conversation (no single recipient).
+        let recipient = if msg.conversation_id.is_none() {
+            msg.sender_id.clone()
+        } else {
+            String::new()
+        };
         self.db.upsert_conversation(&SidecarConversation {
             thread_id: thread_id.clone(),
             slot_id: manifest.slot_id.clone(),
             conversation_key: format!("bot:{bot_key}|{conversation_key}"),
-            sender_id: msg.sender_id.clone(),
+            sender_id: recipient,
             conversation_id: msg.conversation_id.clone(),
             notified_seq: 0,
         })?;
@@ -393,15 +436,18 @@ impl SidecarBridge {
             if slot_stopped(slot.summary().state) {
                 return;
             }
+            let mut metadata = json!({ "replySeq": row.reply_seq });
+            if !row.recipient_id.is_empty() {
+                metadata["recipientId"] = json!(row.recipient_id);
+            }
             let message = SidecarOutboundMessage {
                 request_id: row.request_id.clone(),
                 kind: "reply".to_owned(),
                 thread_id: row.conversation_id.clone(),
                 text: Some(row.text.clone()),
-                metadata: Some(
-                    json!({ "recipientId": row.recipient_id, "replySeq": row.reply_seq }),
-                ),
+                metadata: Some(metadata),
             };
+            let rejected = Some(SidecarDeliveryFailureReason::Rejected);
             let (state, failure, status, external_id, stop) = match slot.send_message(message).await
             {
                 Ok(ack) => {
@@ -409,7 +455,7 @@ impl SidecarBridge {
                     if ack_fields.accepted == Some(false) {
                         (
                             SidecarDeliveryReceiptState::Failed,
-                            Some(SidecarDeliveryFailureReason::Rejected),
+                            rejected,
                             Some(ack.status),
                             ack_fields.external_message_id,
                             false,
@@ -442,20 +488,30 @@ impl SidecarBridge {
                 {
                     (
                         SidecarDeliveryReceiptState::Failed,
-                        Some(SidecarDeliveryFailureReason::Rejected),
+                        rejected,
                         Some(status),
                         None,
                         false,
                     )
                 }
                 // Our own message cannot be sent as it is: retrying the same bytes cannot help.
-                Err(SidecarError::BodyTooLarge { .. } | SidecarError::Serialization(_)) => (
+                Err(SidecarError::RequestTooLarge { .. } | SidecarError::Serialization(_)) => (
                     SidecarDeliveryReceiptState::Failed,
-                    Some(SidecarDeliveryFailureReason::Rejected),
+                    rejected,
                     None,
                     None,
                     false,
                 ),
+                Err(err) if row.attempts.saturating_add(1) >= MAX_SEND_ATTEMPTS => {
+                    tracing::warn!(slot_id = %slot_id, error = %err, "sidecar reply given up after repeated failures");
+                    (
+                        SidecarDeliveryReceiptState::Failed,
+                        rejected,
+                        None,
+                        None,
+                        false,
+                    )
+                }
                 Err(err) => {
                     tracing::debug!(slot_id = %slot_id, error = %err, "sidecar reply send will be retried");
                     (

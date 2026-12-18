@@ -51,10 +51,12 @@ pub struct DeliveryConfirmation {
 /// The host-generated `received_at_ms` never takes part, so a redelivered event maps to the
 /// same key after any restart.
 pub fn dedup_key(envelope: &SidecarEventEnvelope) -> String {
-    if let Some(id) = envelope.event_id.as_deref()
-        && is_printable_ascii(id, MAX_EVENT_ID_KEY_LEN)
-    {
-        return format!("evt:{id}");
+    if let Some(id) = envelope.event_id.as_deref().filter(|id| !id.is_empty()) {
+        if is_printable_ascii(id, MAX_EVENT_ID_KEY_LEN) {
+            return format!("evt:{id}");
+        }
+        // A long or unusual id still names the event: hash the id itself, never the payload.
+        return format!("evth:{}", hex(&Sha256::digest(id.as_bytes())));
     }
     let mut hasher = Sha256::new();
     hasher.update(envelope.slot_id.as_bytes());
@@ -246,12 +248,19 @@ pub fn conversation_key(msg: &InboundMessage) -> String {
     }
 }
 
-/// Stable bot thread id of one slot conversation with one bot (`thr_sidecar_<slot>_<hash>`). The
+/// Stable bot thread id of one slot conversation on one endpoint with one bot (`thr_sidecar_<slot>_<hash>`). The
 /// bot is part of the key: after the owner points the slot at another bot, the conversation
 /// continues in a new thread of that bot, never in the old bot's thread.
-pub fn conversation_thread_id(slot_id: &str, bot_key: &str, conversation_key: &str) -> String {
+pub fn conversation_thread_id(
+    slot_id: &str,
+    endpoint: &str,
+    bot_key: &str,
+    conversation_key: &str,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(slot_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(endpoint.as_bytes());
     hasher.update([0u8]);
     hasher.update(bot_key.as_bytes());
     hasher.update([0u8]);
