@@ -45,10 +45,12 @@ function pageBridge() {
     private _data: unknown;
     private _ports: unknown[];
     private _source: unknown;
-    constructor(data: unknown, ports: unknown[] = [], source: unknown = parent) {
+    readonly isTrusted: boolean;
+    constructor(data: unknown, ports: unknown[] = [], source: unknown = parent, isTrusted = true) {
       this._data = data;
       this._ports = ports;
       this._source = source;
+      this.isTrusted = isTrusted;
     }
     get data() {
       return this._data;
@@ -186,9 +188,14 @@ function pageBridge() {
     styleEl,
     FakeMessagePort,
     FakeMessageEvent,
-    handshake: (origin = "https://app.goat.test") => {
+    handshake: (origin = "https://app.goat.test", isTrusted = true) => {
       const port = new FakeMessagePort();
-      const ev = new FakeMessageEvent({ type: GOAT_VIZ_HANDSHAKE_TYPE }, [port], parent) as unknown as Record<string, unknown>;
+      const ev = new FakeMessageEvent(
+        { type: GOAT_VIZ_HANDSHAKE_TYPE },
+        [port],
+        parent,
+        isTrusted,
+      ) as unknown as Record<string, unknown>;
       ev.origin = origin;
       dispatch("message", ev);
       return port;
@@ -384,5 +391,20 @@ describe("GOAT 2 Visualize bootstrap bridge (Clean-Slate goat/*)", () => {
     }
     expect(page.portMessages.filter((m) => m.type === "goat/open-link")).toHaveLength(beforeFragCount);
     expect(page.scrolledIds).toEqual(["section-1", "hash"]);
+  });
+
+  it("ignores untrusted synthetic goat/init handshake spoofing and keeps hostPort/hostOrigin one-shot", () => {
+    const page = pageBridge();
+    // Untrusted synthetic handshake before real handshake must be ignored completely
+    page.handshake("https://spoofed.invalid", false);
+    const realPort = page.handshake("https://app.goat.test", true);
+    // Second handshake cannot overwrite hostOrigin or hostPort
+    page.handshake("https://spoofed2.invalid", true);
+    expect(page.clickLink("https://app.goat.test/settings").defaultPrevented).toBe(true);
+    expect(page.portMessages.filter((m) => m.type === "goat/open-link")).toEqual([]);
+    // Legitimate external link still routes through the original realPort
+    expect(page.clickLink("https://example.com/ok").defaultPrevented).toBe(true);
+    expect(page.portMessages.filter((m) => m.type === "goat/open-link")).toHaveLength(1);
+    expect(realPort).toBeDefined();
   });
 });

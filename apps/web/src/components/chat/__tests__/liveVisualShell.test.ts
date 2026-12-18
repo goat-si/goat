@@ -52,11 +52,18 @@ class FakeMessageEvent {
   readonly data: unknown;
   readonly ports: ReadonlyArray<FakeMessagePort>;
   readonly source: unknown;
+  readonly isTrusted: boolean;
 
-  constructor(data: unknown, ports: ReadonlyArray<FakeMessagePort>, source: unknown) {
+  constructor(
+    data: unknown,
+    ports: ReadonlyArray<FakeMessagePort>,
+    source: unknown,
+    isTrusted = true,
+  ) {
     this.data = data;
     this.ports = ports;
     this.source = source;
+    this.isTrusted = isTrusted;
   }
 }
 
@@ -193,7 +200,7 @@ function bootLiveShellVm() {
         },
       };
       dispatchDoc(options.eventType ?? "click", event);
-      return { defaultPrevented: event.defaultPrevented };
+      return { defaultPrevented: event.defaultPrevented, linkAttrs };
     },
   };
 }
@@ -519,5 +526,15 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
     }
     expect(openLinks()).toHaveLength(1);
     expect(vm.scrolledIds).toEqual(["section-1", "hash"]);
+
+    // Standalone mode (window.parent === window): trusted valid external link sets target/rel/href without preventDefault
+    vm.windowObj.parent = vm.windowObj;
+    const standaloneOk = vm.clickLink(" https://example.com/standalone ");
+    expect(standaloneOk.defaultPrevented).toBe(false);
+    expect(standaloneOk.linkAttrs.get("href")).toBe("https://example.com/standalone");
+    expect(standaloneOk.linkAttrs.get("target")).toBe("_blank");
+    expect(standaloneOk.linkAttrs.get("rel")).toBe("noopener noreferrer");
+    // Same-origin link in standalone mode is still prevented
+    expect(vm.clickLink("https://app.goat.test/settings").defaultPrevented).toBe(true);
   });
 });

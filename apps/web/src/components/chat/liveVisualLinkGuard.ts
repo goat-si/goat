@@ -44,6 +44,15 @@ export function formatExternalLinkForConfirm(safeHref: string): string {
   return `${safeHref.slice(0, MAX_PROMPT_URL_CHARS - 1)}…`;
 }
 
+export function formatExternalLinkConfirmMessage(
+  promptTitle: string,
+  safeHref: string,
+): string {
+  const trimmed = promptTitle.trim();
+  const header = trimmed.endsWith("?") ? trimmed : `${trimmed}?`;
+  return `${header}\n\n${formatExternalLinkForConfirm(safeHref)}`;
+}
+
 /**
  * Requires an explicit host-side user confirmation before opening an external link requested
  * from an untrusted sandboxed visual iframe (defeats borrowed user activation where frame
@@ -57,7 +66,7 @@ export async function confirmLiveVisualExternalLink(
   if (!localApi) return false;
   try {
     const confirmed = await localApi.dialogs.confirm(
-      `${promptTitle}\n\n${formatExternalLinkForConfirm(safeHref)}`,
+      formatExternalLinkConfirmMessage(promptTitle, safeHref),
       { initialFocus: "cancel" },
     );
     return confirmed === true;
