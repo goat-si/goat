@@ -48,5 +48,12 @@ Class: C3 (cross-module performance changes across `apps/web` and `apps/desktop`
   - `pnpm lint:oxlint` (passed)
   - `pnpm check:ratchets` (passed)
   - `git diff --check` (passed)
-  - `node scripts/check-discipline.ts origin/goat2 HEAD` (run after commit)
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` (passed, 0 findings)
+- Independent local review (`gpt-6.3-astra`, `high`, `default` tier): **PASS (0 P0, 0 P1)**. Follow-up polish applied for P2/P3 notes:
+  - Bounded synchronized-output `indexOf(0x1b)` scan to the written subarray in `core.ts`.
+  - Refreshed `memoryBytes()` inside `setTheme`'s `setRgb` helper so mid-call WASM memory growth cannot detach the cached view.
+  - Restricted `instantiateStreaming` in `runtime.ts` to exact `application/wasm` MIME with cloned buffered fallback on streaming rejection.
+  - Kept per-run horizontal clip for `first.italic` runs in `renderer.ts` so italic glyphs cannot overhang into adjacent columns while upright runs clip once per row.
+  - Ignored header button/anchor/viewed-toggle clicks in `StyledDiffCodeView.tsx` before arming the expand fade.
+  - Noted reviewer observation that `Memory.purgeMemory` may be absent on some Electron/Chromium builds; the call remains best-effort behind `try/catch` alongside `HeapProfiler.collectGarbage` so full GC and debugger detach always succeed.
 - `NOT RUN:` Rust `cargo` builds/tests (TypeScript-only change, zero Rust files touched); packaged Electron installer/notarization build.

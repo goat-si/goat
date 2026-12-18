@@ -402,16 +402,24 @@ export function renderGhosttySnapshot(options: {
           lastFillStyle = foregroundColor;
         }
         const text = joinCellText(row.cells, runStart, runEnd);
+        const runLeft = padding + runStart * metrics.width;
+        if (first.italic) {
+          context.save();
+          context.beginPath();
+          context.rect(runLeft, top, (runEnd - runStart) * metrics.width, height);
+          context.clip();
+        }
         fillGhosttyRunText(
           context,
           row.cells,
           runStart,
           runEnd,
           text,
-          padding + runStart * metrics.width,
+          runLeft,
           top + metrics.baseline,
           metrics.width,
         );
+        if (first.italic) context.restore();
       }
       runStart = runEnd;
     }

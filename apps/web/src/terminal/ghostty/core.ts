@@ -415,10 +415,10 @@ export class GhosttyTerminalCore {
       for (let start = 0; start < byteLength;) {
         let end = byteLength;
         if (synchronized && start + 1 < byteLength) {
-          const memory = this.runtime.memoryBytes();
-          const escapeAt = memory.indexOf(0x1b, pointer + start + 1);
-          if (escapeAt !== -1 && escapeAt < pointer + byteLength) {
-            end = escapeAt - pointer;
+          const slice = this.runtime.memoryBytes().subarray(pointer, pointer + byteLength);
+          const escapeAt = slice.indexOf(0x1b, start + 1);
+          if (escapeAt !== -1) {
+            end = escapeAt;
           }
         }
         this.runtime.call("ghostty_terminal_vt_write", this.terminal, pointer + start, end - start);
@@ -478,8 +478,8 @@ export class GhosttyTerminalCore {
 
   setTheme(theme: GhosttyTheme): void {
     this.ensureActive();
-    const bytes = this.runtime.memoryBytes();
     const setRgb = (option: number, value: GhosttyColor) => {
+      const bytes = this.runtime.memoryBytes();
       bytes[this.scratch] = value.r;
       bytes[this.scratch + 1] = value.g;
       bytes[this.scratch + 2] = value.b;

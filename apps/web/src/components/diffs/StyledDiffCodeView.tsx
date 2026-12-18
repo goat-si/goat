@@ -266,7 +266,21 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
         if (document.documentElement.getAttribute("data-reduced-motion") === "true") return;
         for (const target of event.composedPath()) {
           if (!(target instanceof HTMLElement)) continue;
-          if (target.hasAttribute("data-diffs-header") || target.hasAttribute("data-expand-button")) {
+          if (target.hasAttribute("data-expand-button")) {
+            if (clearTimer !== null) clearTimeout(clearTimer);
+            node.style.setProperty("--goat-diff-expand-transition", "opacity 200ms ease-out");
+            node.style.setProperty("--goat-diff-expand-start-opacity", "0");
+            clearTimer = setTimeout(clearExpandFade, EXPAND_FADE_WINDOW_MS);
+            return;
+          }
+          if (
+            target instanceof HTMLButtonElement ||
+            target instanceof HTMLAnchorElement ||
+            target.hasAttribute("data-viewed-toggle")
+          ) {
+            return;
+          }
+          if (target.hasAttribute("data-diffs-header")) {
             if (clearTimer !== null) clearTimeout(clearTimer);
             node.style.setProperty("--goat-diff-expand-transition", "opacity 200ms ease-out");
             node.style.setProperty("--goat-diff-expand-start-opacity", "0");

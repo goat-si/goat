@@ -23,12 +23,17 @@ async function instantiateWasm(
   response: Response,
   imports: WebAssembly.Imports,
 ): Promise<WebAssembly.WebAssemblyInstantiatedSource> {
-  const contentType = response.headers?.get("content-type")?.toLowerCase() ?? "";
+  const rawContentType = response.headers?.get("content-type")?.trim().toLowerCase() ?? "";
   if (
     typeof WebAssembly.instantiateStreaming === "function" &&
-    contentType.includes("application/wasm")
+    rawContentType === "application/wasm"
   ) {
-    return WebAssembly.instantiateStreaming(response, imports);
+    const fallback = response.clone();
+    try {
+      return await WebAssembly.instantiateStreaming(response, imports);
+    } catch {
+      return WebAssembly.instantiate(await fallback.arrayBuffer(), imports);
+    }
   }
   return WebAssembly.instantiate(await response.arrayBuffer(), imports);
 }
