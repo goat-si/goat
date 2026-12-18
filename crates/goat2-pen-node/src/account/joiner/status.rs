@@ -445,6 +445,8 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
 
     fn st(state: &str, target: &str) -> AccountMeshJoinStatus {
         join_status(state, "solo", target, "fp")
