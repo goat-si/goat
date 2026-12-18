@@ -54,17 +54,56 @@ export function lineOfNode(sf: ts.SourceFile, node: ts.Node): number {
   return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
 }
 
-export function enclosingTsSymbol(node: ts.Node): string {
+/**
+ * Stable owning symbol chain for a TS AST node (e.g. `MobileMediaStudioContent>useEffect`,
+ * `MobileMediaStudioContent>useFocusEffect`, `keptFamily`). Skips transient local non-callable
+ * variable names like `timer` so two unrelated functions cannot collide on `#interval:timer`.
+ */
+export function enclosingTsOwnerChain(node: ts.Node): string {
+  const parts: string[] = [];
   let cur: ts.Node | undefined = node.parent;
   while (cur !== undefined) {
-    if (ts.isFunctionDeclaration(cur) && cur.name) return cur.name.text;
-    if (ts.isMethodDeclaration(cur) && ts.isIdentifier(cur.name)) return cur.name.text;
-    if (ts.isVariableDeclaration(cur) && ts.isIdentifier(cur.name)) return cur.name.text;
-    if (ts.isPropertyAssignment(cur) && ts.isIdentifier(cur.name)) return cur.name.text;
-    if (ts.isClassDeclaration(cur) && cur.name) return cur.name.text;
+    if (ts.isFunctionDeclaration(cur) && cur.name) {
+      parts.push(cur.name.text);
+    } else if (ts.isMethodDeclaration(cur) && ts.isIdentifier(cur.name)) {
+      parts.push(cur.name.text);
+    } else if (ts.isClassDeclaration(cur) && cur.name) {
+      parts.push(cur.name.text);
+    } else if (ts.isVariableDeclaration(cur) && ts.isIdentifier(cur.name)) {
+      const init = cur.initializer ? unwrapExpr(cur.initializer) : undefined;
+      const isTopLevel =
+        cur.parent !== undefined &&
+        ts.isVariableDeclarationList(cur.parent) &&
+        cur.parent.parent !== undefined &&
+        ts.isVariableStatement(cur.parent.parent) &&
+        ts.isSourceFile(cur.parent.parent.parent);
+      const isCallable =
+        init !== undefined && (ts.isArrowFunction(init) || ts.isFunctionExpression(init));
+      if (isTopLevel || isCallable) {
+        parts.push(cur.name.text);
+      }
+    } else if (ts.isPropertyAssignment(cur) && ts.isIdentifier(cur.name)) {
+      parts.push(cur.name.text);
+    } else if (ts.isCallExpression(cur)) {
+      const callee = unwrapExpr(cur.expression);
+      const hook = ts.isIdentifier(callee)
+        ? callee.text
+        : ts.isPropertyAccessExpression(callee)
+          ? callee.name.text
+          : "";
+      if (
+        hook === "useEffect" ||
+        hook === "useLayoutEffect" ||
+        hook === "useFocusEffect" ||
+        hook === "useMemo"
+      ) {
+        parts.push(hook);
+      }
+    }
     cur = cur.parent;
   }
-  return "<top>";
+  if (parts.length === 0) return "<top>";
+  return parts.reverse().join(">");
 }
 
 /**
@@ -138,8 +177,8 @@ export function maskSwiftOrKotlin(text: string): string {
   return out.join("");
 }
 
-/** Blank SQL `--` line comments and block comments while preserving newlines and string literals. */
-function maskSqlComments(text: string): string {
+/** Blank SQL `--` line comments and block comments while preserving newlines and SQL string literals. */
+export function maskSqlComments(text: string): string {
   const out = text.split("");
   const blank = (a: number, b: number) => {
     for (let k = a; k < b; k++) {
@@ -148,12 +187,11 @@ function maskSqlComments(text: string): string {
   };
   for (let i = 0; i < text.length; ) {
     const start = i;
-    if (text[i] === "'" || text[i] === '"') {
-      const quote = text[i];
+    if (text[i] === "'") {
       i++;
       while (i < text.length) {
-        if (text[i] === quote) {
-          if (text[i + 1] === quote) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") {
             i += 2;
             continue;
           }
@@ -181,6 +219,56 @@ function maskSqlComments(text: string): string {
     i++;
   }
   return out.join("");
+}
+
+/** Mask SQL line and block comments inside string literals of comment-masked Rust code. */
+function maskEmbeddedSqlCommentsInRust(codeWithStrings: string): string {
+  // Replace only double-quoted regular/raw string contents through maskSqlComments so Rust
+  // code syntax outside strings is untouched and line counts remain exact.
+  let out = "";
+  let i = 0;
+  while (i < codeWithStrings.length) {
+    if (codeWithStrings[i] === "r" && (codeWithStrings[i + 1] === '"' || codeWithStrings[i + 1] === "#")) {
+      let hashes = 0;
+      let j = i + 1;
+      while (codeWithStrings[j] === "#") {
+        hashes++;
+        j++;
+      }
+      if (codeWithStrings[j] === '"') {
+        const delim = '"' + "#".repeat(hashes);
+        const contentStart = j + 1;
+        const close = codeWithStrings.indexOf(delim, contentStart);
+        if (close >= 0) {
+          const content = codeWithStrings.slice(contentStart, close);
+          out += codeWithStrings.slice(i, contentStart) + maskSqlComments(content) + delim;
+          i = close + delim.length;
+          continue;
+        }
+      }
+    }
+    if (codeWithStrings[i] === '"') {
+      const contentStart = i + 1;
+      let j = contentStart;
+      while (j < codeWithStrings.length) {
+        if (codeWithStrings[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (codeWithStrings[j] === '"') break;
+        j++;
+      }
+      if (j < codeWithStrings.length) {
+        const content = codeWithStrings.slice(contentStart, j);
+        out += '"' + maskSqlComments(content) + '"';
+        i = j + 1;
+        continue;
+      }
+    }
+    out += codeWithStrings[i];
+    i++;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -294,16 +382,20 @@ export function bodyReachesPredicate(
 }
 
 // ---------------------------------------------------------------------------
-// Guard 1 & 2: SQLite WAL pragmas (per opening function) & LENGTH(CAST(... AS BLOB))
+// Guard 1 & 2: SQLite WAL pragmas (real setter writes, per opening fn) & LENGTH(CAST(... AS BLOB))
 // ---------------------------------------------------------------------------
 
+// Matches unquoted and quoted WAL mode assignments in SQL and rusqlite pragma_update calls.
 const SQLITE_WAL_PRAGMA_RE =
-  /PRAGMA\s+journal_mode\s*=\s*WAL\b|pragma_update\s*\(\s*[^,;]+,\s*["']journal_mode["']\s*,\s*["']WAL["']\s*\)/iu;
+  /PRAGMA\s+(?:main\.)?journal_mode\s*=\s*['"]?WAL['"]?\b|pragma_update(?:_and_check)?\s*\(\s*[^,;]+,\s*["']journal_mode["']\s*,\s*["']WAL["']/iu;
 
-/**
- * Find every `LENGTH(CAST(<expr> AS BLOB))` occurrence supporting arbitrary nested parentheses
- * inside `<expr>` (e.g. `LENGTH(CAST(COALESCE(col, '') AS BLOB))`).
- */
+// Matches ONLY actual SQLite pragma WRITES (SQL assignment or rusqlite pragma_update*),
+// never reads (`pragma_query_value`) or diagnostic error strings.
+const SQLITE_LIMIT_WRITE_RE =
+  /PRAGMA\s+(?:main\.)?journal_size_limit\s*=|pragma_update(?:_and_check)?\s*\(\s*[^,;]+,\s*["']journal_size_limit["']\s*,/iu;
+const SQLITE_AUTOVAC_WRITE_RE =
+  /PRAGMA\s+(?:main\.)?auto_vacuum\s*=|pragma_update(?:_and_check)?\s*\(\s*[^,;]+,\s*["']auto_vacuum["']\s*,/iu;
+
 function findLengthCastBlobMatches(
   text: string,
 ): Array<{ readonly index: number; readonly match: string }> {
@@ -360,7 +452,7 @@ function collectTsStringChunks(
       ts.isTemplateMiddle(node) ||
       ts.isTemplateTail(node)
     ) {
-      chunks.push({ text: node.text, line: lineOfNode(sf, node) });
+      chunks.push({ text: maskSqlComments(node.text), line: lineOfNode(sf, node) });
     }
     ts.forEachChild(node, visit);
   };
@@ -368,13 +460,19 @@ function collectTsStringChunks(
   return chunks;
 }
 
-interface RustFnBlock {
+export interface RustFnBlock {
   readonly name: string;
   readonly hasWal: boolean;
   readonly walLine: number;
-  readonly hasLimit: boolean;
-  readonly hasAutoVac: boolean;
+  readonly hasLimitWrite: boolean;
+  readonly hasAutoVacWrite: boolean;
   readonly calls: ReadonlySet<string>;
+}
+
+export function extractRustFunctionsFromSource(text: string): RustFnBlock[] {
+  const maskedWithStrings = maskEmbeddedSqlCommentsInRust(rustProductionMask(text, true));
+  const maskedNoStrings = rustProductionMask(text, false);
+  return extractRustFunctions(maskedNoStrings, maskedWithStrings);
 }
 
 function extractRustFunctions(codeNoStrings: string, codeWithStrings: string): RustFnBlock[] {
@@ -418,14 +516,12 @@ function extractRustFunctions(codeNoStrings: string, codeWithStrings: string): R
     for (const c of bodyNoStrings.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(/gu)) {
       if (c[1] !== undefined) calls.add(c[1]);
     }
-    const callsLimitHelper = [...calls].some((c) => /journal_size_limit/iu.test(c));
-    const callsAutoVacHelper = [...calls].some((c) => /auto_vacuum/iu.test(c));
     fns.push({
       name,
       hasWal: walMatch !== null,
       walLine: walMatch !== null ? lineNumberAt(codeWithStrings, openBrace + 1 + walMatch.index) : 0,
-      hasLimit: /\bjournal_size_limit\b/iu.test(bodyWithStrings) || callsLimitHelper,
-      hasAutoVac: /\bauto_vacuum\b/iu.test(bodyWithStrings) || callsAutoVacHelper,
+      hasLimitWrite: SQLITE_LIMIT_WRITE_RE.test(bodyWithStrings),
+      hasAutoVacWrite: SQLITE_AUTOVAC_WRITE_RE.test(bodyWithStrings),
       calls,
     });
   }
@@ -449,10 +545,16 @@ function rustFnReaches(
   return false;
 }
 
+export interface SqliteAnalyzeContext {
+  /** Optional sibling Rust function definitions in the same module directory for resolving helper bodies. */
+  readonly siblingRustFns?: ReadonlyMap<string, readonly RustFnBlock[]>;
+}
+
 export function analyzeSqliteGuards(
   filePath: string,
   text: string,
   sf?: ts.SourceFile,
+  context?: SqliteAnalyzeContext,
 ): PerfGuardFinding[] {
   const file = normalizeRepoPath(filePath);
   const findings: PerfGuardFinding[] = [];
@@ -460,12 +562,17 @@ export function analyzeSqliteGuards(
   if (file.endsWith(".rs")) {
     if (!isProductionRust(file)) return findings;
     if (!/journal_mode|length\s*\(/iu.test(text)) return findings;
-    const maskedWithStrings = rustProductionMask(text, true);
+    const maskedWithStrings = maskEmbeddedSqlCommentsInRust(rustProductionMask(text, true));
     const maskedNoStrings = rustProductionMask(text, false);
 
     if (SQLITE_WAL_PRAGMA_RE.test(maskedWithStrings)) {
       const fns = extractRustFunctions(maskedNoStrings, maskedWithStrings);
       const byName = new Map<string, RustFnBlock[]>();
+      if (context?.siblingRustFns !== undefined) {
+        for (const [k, list] of context.siblingRustFns) {
+          byName.set(k, [...list]);
+        }
+      }
       for (const f of fns) {
         const list = byName.get(f.name);
         if (list) list.push(f);
@@ -478,44 +585,44 @@ export function analyzeSqliteGuards(
           const ord = (seenFnCount.get(fn.name) ?? 0) + 1;
           seenFnCount.set(fn.name, ord);
           const tag = ord > 1 ? `${fn.name}#${ord}` : fn.name;
-          if (!rustFnReaches(fn, byName, (f) => f.hasLimit)) {
+          if (!rustFnReaches(fn, byName, (f) => f.hasLimitWrite)) {
             findings.push({
               guard: "sqlite-wal-missing-pragmas",
               file,
               site: `${file}#wal:${tag}:journal_size_limit`,
               line: fn.walLine,
-              detail: `SQLite WAL open in fn ${fn.name} missing PRAGMA journal_size_limit`,
+              detail: `SQLite WAL open in fn ${fn.name} missing PRAGMA journal_size_limit write`,
             });
           }
-          if (!rustFnReaches(fn, byName, (f) => f.hasAutoVac)) {
+          if (!rustFnReaches(fn, byName, (f) => f.hasAutoVacWrite)) {
             findings.push({
               guard: "sqlite-wal-missing-pragmas",
               file,
               site: `${file}#wal:${tag}:auto_vacuum`,
               line: fn.walLine,
-              detail: `SQLite WAL open in fn ${fn.name} missing PRAGMA auto_vacuum`,
+              detail: `SQLite WAL open in fn ${fn.name} missing PRAGMA auto_vacuum write`,
             });
           }
         }
       } else {
         const walMatch = SQLITE_WAL_PRAGMA_RE.exec(maskedWithStrings);
         const walLine = walMatch !== null ? lineNumberAt(maskedWithStrings, walMatch.index) : 1;
-        if (!/\bjournal_size_limit\b/iu.test(maskedWithStrings)) {
+        if (!SQLITE_LIMIT_WRITE_RE.test(maskedWithStrings)) {
           findings.push({
             guard: "sqlite-wal-missing-pragmas",
             file,
             site: `${file}#wal:<top>:journal_size_limit`,
             line: walLine,
-            detail: "SQLite WAL open site missing PRAGMA journal_size_limit",
+            detail: "SQLite WAL open site missing PRAGMA journal_size_limit write",
           });
         }
-        if (!/\bauto_vacuum\b/iu.test(maskedWithStrings)) {
+        if (!SQLITE_AUTOVAC_WRITE_RE.test(maskedWithStrings)) {
           findings.push({
             guard: "sqlite-wal-missing-pragmas",
             file,
             site: `${file}#wal:<top>:auto_vacuum`,
             line: walLine,
-            detail: "SQLite WAL open site missing PRAGMA auto_vacuum",
+            detail: "SQLite WAL open site missing PRAGMA auto_vacuum write",
           });
         }
       }
@@ -543,22 +650,22 @@ export function analyzeSqliteGuards(
     const walMatch = SQLITE_WAL_PRAGMA_RE.exec(cleaned);
     if (walMatch !== null) {
       const walLine = lineNumberAt(cleaned, walMatch.index);
-      if (!/\bjournal_size_limit\b/iu.test(cleaned)) {
+      if (!SQLITE_LIMIT_WRITE_RE.test(cleaned)) {
         findings.push({
           guard: "sqlite-wal-missing-pragmas",
           file,
           site: `${file}#wal:<sql>:journal_size_limit`,
           line: walLine,
-          detail: "SQLite WAL open site missing PRAGMA journal_size_limit",
+          detail: "SQLite WAL open site missing PRAGMA journal_size_limit write",
         });
       }
-      if (!/\bauto_vacuum\b/iu.test(cleaned)) {
+      if (!SQLITE_AUTOVAC_WRITE_RE.test(cleaned)) {
         findings.push({
           guard: "sqlite-wal-missing-pragmas",
           file,
           site: `${file}#wal:<sql>:auto_vacuum`,
           line: walLine,
-          detail: "SQLite WAL open site missing PRAGMA auto_vacuum",
+          detail: "SQLite WAL open site missing PRAGMA auto_vacuum write",
         });
       }
     }
@@ -592,7 +699,7 @@ export function analyzeSqliteGuards(
       ts.isTemplateHead(n) ||
       ts.isTemplateMiddle(n) ||
       ts.isTemplateTail(n)) &&
-    /\bjournal_size_limit\b/iu.test(n.text);
+    SQLITE_LIMIT_WRITE_RE.test(maskSqlComments(n.text));
 
   const hasAutoVacPred = (n: ts.Node) =>
     (ts.isStringLiteral(n) ||
@@ -600,7 +707,7 @@ export function analyzeSqliteGuards(
       ts.isTemplateHead(n) ||
       ts.isTemplateMiddle(n) ||
       ts.isTemplateTail(n)) &&
-    /\bauto_vacuum\b/iu.test(n.text);
+    SQLITE_AUTOVAC_WRITE_RE.test(maskSqlComments(n.text));
 
   const walSites: Array<{ readonly fnName: string; readonly scope: ts.Node; readonly line: number }> = [];
   const handledScopes = new Set<ts.Node>();
@@ -611,7 +718,7 @@ export function analyzeSqliteGuards(
         ts.isTemplateHead(node) ||
         ts.isTemplateMiddle(node) ||
         ts.isTemplateTail(node)) &&
-      SQLITE_WAL_PRAGMA_RE.test(node.text)
+      SQLITE_WAL_PRAGMA_RE.test(maskSqlComments(node.text))
     ) {
       let cur: ts.Node | undefined = node.parent;
       let fnScope: ts.Node = source;
@@ -624,7 +731,7 @@ export function analyzeSqliteGuards(
           ts.isMethodDeclaration(cur)
         ) {
           fnScope = cur;
-          fnName = enclosingTsSymbol(node);
+          fnName = enclosingTsOwnerChain(node);
           break;
         }
         cur = cur.parent;
@@ -649,7 +756,7 @@ export function analyzeSqliteGuards(
         file,
         site: `${file}#wal:${tag}:journal_size_limit`,
         line: site.line,
-        detail: `SQLite WAL open in ${site.fnName} missing PRAGMA journal_size_limit`,
+        detail: `SQLite WAL open in ${site.fnName} missing PRAGMA journal_size_limit write`,
       });
     }
     if (!bodyReachesPredicate(site.scope, hasAutoVacPred, index)) {
@@ -658,7 +765,7 @@ export function analyzeSqliteGuards(
         file,
         site: `${file}#wal:${tag}:auto_vacuum`,
         line: site.line,
-        detail: `SQLite WAL open in ${site.fnName} missing PRAGMA auto_vacuum`,
+        detail: `SQLite WAL open in ${site.fnName} missing PRAGMA auto_vacuum write`,
       });
     }
   }

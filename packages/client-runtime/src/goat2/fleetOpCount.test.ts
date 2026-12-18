@@ -488,15 +488,18 @@ function assertStreamingNavStability(mutateTick: (row: OrchestrationV2ThreadShel
 function assertCardDeltaOwnKeysBudget(
   computeDelta: (previous: Record<string, ThreadCard>, next: Record<string, ThreadCard>, key: string) => readonly string[] | null,
 ): void {
-  const tracked = instrumentRecordAccess(fleet.cards);
+  let currentRaw: Record<string, ThreadCard> = { ...fleet.cards };
+  const tracked = instrumentRecordAccess(currentRaw);
   let previous: Record<string, ThreadCard> = tracked.proxy;
   for (let step = 0; step < 25; step++) {
     const key = fleet.cardKeys[step * 200];
     if (!key) continue;
-    const base = fleet.cards[key];
+    const base = currentRaw[key];
     if (!base) continue;
     const updated = { ...base, cardSeq: base.cardSeq + 1 };
-    const next = instrumentRecordAccess({ ...fleet.cards, [key]: updated });
+    // Accumulate updates onto currentRaw so prior updates persist and each step truly changes one key.
+    currentRaw = { ...currentRaw, [key]: updated };
+    const next = instrumentRecordAccess(currentRaw);
     publishCardRevision(previous, next.proxy, new Set([key]));
     const delta = computeDelta(previous, next.proxy, key);
     expect(delta).toEqual([key]);

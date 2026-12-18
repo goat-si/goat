@@ -17,8 +17,11 @@ import {
 } from "./ratchet-source.ts";
 import {
   analyzeSqliteGuards,
+  extractRustFunctionsFromSource,
   isProductionTs,
   maskSwiftOrKotlin,
+  type RustFnBlock,
+  type SqliteAnalyzeContext,
 } from "./perf-guards-sqlite.ts";
 import {
   analyzeMobileKeepAliveAtoms,
@@ -129,10 +132,14 @@ export function isPerfGuardCandidateFile(filePath: string): boolean {
   return false;
 }
 
-export function analyzePerfGuardsInFile(filePath: string, text: string): PerfGuardFinding[] {
+export function analyzePerfGuardsInFile(
+  filePath: string,
+  text: string,
+  sqliteContext?: SqliteAnalyzeContext,
+): PerfGuardFinding[] {
   const file = normalizeRepoPath(filePath);
   if (file.endsWith(".rs") || file.endsWith(".sql")) {
-    return analyzeSqliteGuards(file, text);
+    return analyzeSqliteGuards(file, text, undefined, sqliteContext);
   }
   if (file.endsWith(".swift") || file.endsWith(".kt")) {
     return analyzeUniffiStrongListeners(file, text);
@@ -195,11 +202,63 @@ export function measurePerfGuards(repo: PerfGuardRepo): Readonly<Record<PerfGuar
   const byGuard = {} as Record<PerfGuardId, PerfGuardFinding[]>;
   for (const id of PERF_GUARD_IDS) byGuard[id] = [];
 
+  // Index Rust helper functions per directory lazily for directories containing WAL opens,
+  // so cross-module calls (e.g. search/mod.rs -> search/sqlite.rs::configure_auto_vacuum)
+  // verify actual pragma writes inside helper bodies instead of guessing by name.
+  const rustFilesByDir = new Map<string, string[]>();
+  for (const file of repo.files) {
+    if (!file.endsWith(".rs") || !isProductionRust(file)) continue;
+    const dir = NodePath.posix.dirname(normalizeRepoPath(file));
+    const list = rustFilesByDir.get(dir);
+    if (list) list.push(file);
+    else rustFilesByDir.set(dir, [file]);
+  }
+  const dirRustFnsCache = new Map<string, ReadonlyMap<string, readonly RustFnBlock[]>>();
+  const siblingFnsFor = (
+    rustFile: string,
+    callerText: string,
+  ): ReadonlyMap<string, readonly RustFnBlock[]> => {
+    const normCaller = normalizeRepoPath(rustFile);
+    const dir = NodePath.posix.dirname(normCaller);
+    let dirEntries = dirRustFnsCache.get(dir);
+    if (dirEntries === undefined) {
+      const byFile = new Map<string, readonly RustFnBlock[]>();
+      for (const sibling of rustFilesByDir.get(dir) ?? []) {
+        const siblingText = repo.read(sibling);
+        if (siblingText === undefined || !/journal_size_limit|auto_vacuum/iu.test(siblingText)) continue;
+        byFile.set(normalizeRepoPath(sibling), extractRustFunctionsFromSource(siblingText));
+      }
+      dirEntries = byFile;
+      dirRustFnsCache.set(dir, dirEntries);
+    }
+    const map = new Map<string, RustFnBlock[]>();
+    for (const [siblingPath, fns] of dirEntries) {
+      if (siblingPath === normCaller) continue;
+      const modStem = NodePath.posix.basename(siblingPath, ".rs");
+      for (const fn of fns) {
+        // Only link a sibling helper when the caller actually imports it (`use ...::<fn>`) or
+        // calls it qualified (`<mod>::<fn>(`), preventing unrelated `open()` collisions across files.
+        const importedOrQualified =
+          new RegExp(`\\buse\\b[^;]*\\b${fn.name}\\b`, "u").test(callerText) ||
+          new RegExp(`\\b${modStem}::${fn.name}\\s*\\(`, "u").test(callerText);
+        if (!importedOrQualified) continue;
+        const list = map.get(fn.name);
+        if (list) list.push(fn);
+        else map.set(fn.name, [fn]);
+      }
+    }
+    return map;
+  };
+
   for (const file of repo.files) {
     if (!isPerfGuardCandidateFile(file)) continue;
     const text = repo.read(file);
     if (text === undefined) continue;
-    for (const finding of analyzePerfGuardsInFile(file, text)) {
+    const sqliteContext =
+      file.endsWith(".rs") && /journal_mode/iu.test(text)
+        ? { siblingRustFns: siblingFnsFor(file, text) }
+        : undefined;
+    for (const finding of analyzePerfGuardsInFile(file, text, sqliteContext)) {
       byGuard[finding.guard].push(finding);
     }
   }

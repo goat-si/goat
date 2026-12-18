@@ -86,6 +86,31 @@ describe("perf-guards: Guard 1 (sqlite-wal-missing-pragmas)", () => {
     assert.equal(mailboxFindings.length, 2);
     assert.ok(mailboxFindings.every((f) => f.site.includes("#wal:open_unconfigured:")));
 
+    // Removing both auto_vacuum writes from real external_mailbox/mod.rs (leaving reads & diagnostics) must fail.
+    const noAutoVacWrites = realMailbox.replaceAll(
+      'conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")',
+      'Ok::<(), rusqlite::Error>(())',
+    );
+    const removedAutoVacFindings = analyzeSqliteGuards(realMailboxPath, noAutoVacWrites);
+    assert.equal(removedAutoVacFindings.length, 1);
+    assert.equal(
+      removedAutoVacFindings[0]?.site,
+      `${realMailboxPath}#wal:init_connection:auto_vacuum`,
+    );
+
+    // Quoted PRAGMA journal_mode = 'wal' and embedded SQL comments inside Rust/TS strings.
+    const rustQuotedAndCommented = `
+      pub fn open(conn: &Connection) -> Result<()> {
+        conn.execute_batch("
+          -- PRAGMA auto_vacuum = INCREMENTAL;
+          /* PRAGMA journal_size_limit = 4096; */
+          PRAGMA journal_mode = 'wal';
+        ")?;
+        Ok(())
+      }
+    `;
+    assert.equal(analyzeSqliteGuards("crates/goat2-store/src/quoted.rs", rustQuotedAndCommented).length, 2);
+
     // TS per-function check: a good function cannot mask an unconfigured sibling function.
     const tsMixed = `
       export async function openGood(db: { execAsync(sql: string): Promise<void> }) {
@@ -239,8 +264,9 @@ describe("perf-guards: Guard 6 (uniffi-strong-self-listener)", () => {
     const swiftBad = `
       final class Bridge {
         func start() throws {
+          let alias = self
           _ = try engine.subscribeActivity(listener: self)
-          _ = try engine.subscribe(listener: self)
+          _ = try engine.subscribe(listener: alias)
         }
       }
     `;
@@ -266,8 +292,9 @@ describe("perf-guards: Guard 6 (uniffi-strong-self-listener)", () => {
     const ktBad = `
       class Bridge {
         fun start() {
+          val listener = this
           engine.subscribeActivity(this)
-          engine.subscribe(this)
+          engine.subscribe(listener)
         }
       }
     `;
@@ -298,8 +325,9 @@ describe("perf-guards: Guard 6 (uniffi-strong-self-listener)", () => {
 });
 
 describe("perf-guards: Guard 7 (rpc-protocol-racefirst-pull)", () => {
-  test("flags direct and aliased reader.pull raceFirst while ignoring unrelated raceFirst calls", () => {
+  test("flags direct, standalone, piped, and aliased reader.pull raceFirst while ignoring unrelated handshake races", () => {
     const badDirect = `
+      import * as Effect from "effect/Effect";
       export const wrap = (reader: any, expired: any) => ({
         ...reader,
         pull: reader.pull.pipe(Effect.raceFirst(Deferred.await(expired))),
@@ -310,22 +338,33 @@ describe("perf-guards: Guard 7 (rpc-protocol-racefirst-pull)", () => {
       1,
     );
 
-    const badAliased = `
+    const badStandaloneAndAliased = `
+      import { raceFirst as race } from "effect/Effect";
       export const wrap = (reader: any, expired: any) => {
         const nextFrame = reader.pull;
-        return nextFrame.pipe(Effect.raceFirst(Deferred.await(expired)));
+        const a = Effect.raceFirst(reader.pull, expired);
+        const b = race(nextFrame, expired);
+        return [a, b];
       };
     `;
     assert.equal(
-      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", badAliased).length,
-      1,
+      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", badStandaloneAndAliased).length,
+      2,
     );
 
-    const unrelated = `
-      export const connect = (a: any, b: any) => Effect.raceFirst(a, b);
+    // Unrelated raceFirst inside Effect.gen beside a compliant reader.pull must NOT be flagged.
+    const unrelatedInReaderGen = `
+      import * as Effect from "effect/Effect";
+      export const socket = {
+        reader: Effect.gen(function* () {
+          const reader = yield* base.reader;
+          yield* Effect.raceFirst(handshake, timeout);
+          return { ...reader, pull: reader.pull };
+        }),
+      };
     `;
     assert.equal(
-      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", unrelated).length,
+      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", unrelatedInReaderGen).length,
       0,
     );
   });
@@ -415,6 +454,27 @@ describe("perf-guards: Guard 8 (mobile-unpaused-setinterval)", () => {
       analyzeMobileUnpausedIntervals("apps/mobile/src/features/demo/useTicker.ts", pausedWithAppStateClear).length,
       0,
     );
+
+    // Mutating real useOfflineSnapshotAge.ts in memory: removing appActive from deps, removing
+    // clearInterval(timer), or reversing guard polarity must each fail independently.
+    const offlineAgePath = "apps/mobile/src/features/connection/useOfflineSnapshotAge.ts";
+    const offlineAgeSrc = NodeFS.readFileSync(NodePath.join(repoRoot, offlineAgePath), "utf8");
+    assert.equal(analyzeMobileUnpausedIntervals(offlineAgePath, offlineAgeSrc).length, 0);
+    assert.equal(
+      analyzeMobileUnpausedIntervals(offlineAgePath, offlineAgeSrc.replace("[visible, appActive]", "[visible]")).length,
+      1,
+    );
+    assert.equal(
+      analyzeMobileUnpausedIntervals(offlineAgePath, offlineAgeSrc.replace("clearInterval(timer);", "")).length,
+      1,
+    );
+    assert.equal(
+      analyzeMobileUnpausedIntervals(
+        offlineAgePath,
+        offlineAgeSrc.replace("if (!visible || !appActive) return;", "if (appActive) return;"),
+      ).length,
+      1,
+    );
   });
 });
 
@@ -471,6 +531,42 @@ describe("perf-guards: site-keyed shrink-only allowlist and CLI protection", () 
     assert.equal(shrunk.guards["mobile-unbounded-keepalive-atom"].length, 0);
     const afterShrink = evaluatePerfGuards(fixedMeasured, shrunk, () => true);
     assert.equal(afterShrink.every((e) => e.status === "pass"), true);
+
+    // Cross-function swap in real MobileMediaStudioScreen.tsx: replacing the line-145 interval
+    // with setTimeout while adding an unrelated `useNewPoll` with `const timer = setInterval(...)`
+    // must fail with 1 stale entry AND 1 new violation (no timer#1/#2 key collision).
+    const studioPath = "apps/mobile/src/features/media-gen/MobileMediaStudioScreen.tsx";
+    const studioSrc = NodeFS.readFileSync(NodePath.join(repoRoot, studioPath), "utf8");
+    const mutatedStudio =
+      studioSrc.replace(
+        "const timer = setInterval(() => setNow(Date.now()), 1000);",
+        "const timer = setTimeout(() => setNow(Date.now()), 1000);",
+      ) +
+      `\nexport function useNewPoll() { useEffect(() => { const timer = setInterval(() => {}, 1000); return () => clearInterval(timer); }, []); }\n`;
+    const studioFindings = analyzeMobileUnpausedIntervals(studioPath, mutatedStudio);
+    const liveAllowlist = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(repoRoot, PERF_GUARDS_ALLOWLIST_FILE), "utf8"),
+    ) as PerfGuardAllowlist;
+    const studioMeasured = {} as Record<PerfGuardId, PerfGuardFinding[]>;
+    for (const id of PERF_GUARD_IDS) studioMeasured[id] = [];
+    studioMeasured["mobile-unpaused-setinterval"] = [
+      ...liveAllowlist.guards["mobile-unpaused-setinterval"]
+        .filter((e) => e.file !== studioPath)
+        .map((e) => ({
+          guard: "mobile-unpaused-setinterval" as const,
+          file: e.file,
+          site: e.site,
+          line: 1,
+          detail: e.reason,
+        })),
+      ...studioFindings,
+    ];
+    const studioEval = evaluatePerfGuards(studioMeasured, liveAllowlist, () => true).find(
+      (e) => e.id === "mobile-unpaused-setinterval",
+    );
+    assert.equal(studioEval?.status, "fail");
+    assert.equal(studioEval?.newViolations.length, 1);
+    assert.equal(studioEval?.staleEntries.length, 1);
 
     // CLI --init refuses to overwrite an existing checked-in allowlist.
     const initResult = NodeChildProcess.spawnSync(

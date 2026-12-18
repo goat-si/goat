@@ -5,7 +5,7 @@ import type { PerfGuardFinding } from "./perf-guards.ts";
 import {
   bodyReachesPredicate,
   buildLexicalFunctionIndex,
-  enclosingTsSymbol,
+  enclosingTsOwnerChain,
   isProductionTs,
   lineNumberAt,
   lineOfNode,
@@ -104,7 +104,7 @@ export function analyzeMobileKeepAliveAtoms(
           leaks = bodyReachesPredicate(arg, isKeepAliveRef, index);
         }
         if (leaks) {
-          const sym = enclosingTsSymbol(call);
+          const sym = enclosingTsOwnerChain(call);
           const ord = (seenSym.get(sym) ?? 0) + 1;
           seenSym.set(sym, ord);
           findings.push({
@@ -184,7 +184,7 @@ export function analyzeSortComparatorDateParse(
             }
           }
           if (hasDateParse) {
-            const base = `${enclosingTsSymbol(node)}:${callee.name.text}`;
+            const base = `${enclosingTsOwnerChain(node)}:${callee.name.text}`;
             const ord = (seenKey.get(base) ?? 0) + 1;
             seenKey.set(base, ord);
             findings.push({
@@ -268,7 +268,7 @@ export function analyzeSyncCallbackCardsScan(
   const seenKey = new Map<string, number>();
 
   const recordHit = (kind: string, callNode: ts.Node, customDetail?: string) => {
-    const base = `${enclosingTsSymbol(callNode)}:${kind}`;
+    const base = `${enclosingTsOwnerChain(callNode)}:${kind}`;
     const ord = (seenKey.get(base) ?? 0) + 1;
     seenKey.set(base, ord);
     findings.push({
@@ -370,15 +370,33 @@ export function analyzeSyncCallbackCardsScan(
 }
 
 // ---------------------------------------------------------------------------
-// Guard 6: Strong Swift/Kotlin UniFFI listener retain cycles
+// Guard 6: Strong Swift/Kotlin UniFFI listener retain cycles (direct self/this + strong aliases)
 // ---------------------------------------------------------------------------
 
 export const UNIFFI_MODULE_PREFIX = "apps/mobile/modules/goat-pen-rs/";
-// Require self/this to be the whole argument (followed by `)` or `,`), never `self.weakProxy`.
-const SWIFT_STRONG_LISTENER_RE =
-  /\.\s*(subscribe|subscribeActivity)\s*\(\s*(?:listener\s*:\s*)?self\s*(?=[),])/gu;
-const KOTLIN_STRONG_LISTENER_RE =
-  /\.\s*(subscribe|subscribeActivity)\s*\(\s*(?:listener\s*=\s*)?this\s*(?=[),])/gu;
+
+function collectStrongSelfAliases(masked: string, isSwift: boolean): Set<string> {
+  const aliases = new Set<string>([isSwift ? "self" : "this"]);
+  const declRe = isSwift
+    ? /\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*[^=\n]+)?\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?=[;\n]|$)/gu
+    : /\b(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*[^=\n]+)?\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?=[;\n]|$)/gu;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const m of masked.matchAll(declRe)) {
+      const lhs = m[1] ?? "";
+      const rhs = m[2] ?? "";
+      if (lhs && aliases.has(rhs) && !aliases.has(lhs)) {
+        // Skip explicit weak bindings (`weak var x = self`).
+        const prefix = masked.slice(Math.max(0, (m.index ?? 0) - 16), m.index ?? 0);
+        if (/\b(?:weak|unowned)\s*$/u.test(prefix)) continue;
+        aliases.add(lhs);
+        changed = true;
+      }
+    }
+  }
+  return aliases;
+}
 
 export function analyzeUniffiStrongListeners(filePath: string, text: string): PerfGuardFinding[] {
   const file = normalizeRepoPath(filePath);
@@ -389,11 +407,17 @@ export function analyzeUniffiStrongListeners(filePath: string, text: string): Pe
   if (!isSwift && !isKotlin) return [];
 
   const masked = maskSwiftOrKotlin(text);
-  const pattern = isSwift ? SWIFT_STRONG_LISTENER_RE : KOTLIN_STRONG_LISTENER_RE;
+  const strongAliases = collectStrongSelfAliases(masked, isSwift);
+  const callRe = isSwift
+    ? /\.\s*(subscribe|subscribeActivity)\s*\(\s*(?:listener\s*:\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?=[),])/gu
+    : /\.\s*(subscribe|subscribeActivity)\s*\(\s*(?:listener\s*=\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?=[),])/gu;
+
   const findings: PerfGuardFinding[] = [];
   const seen = new Map<string, number>();
-  for (const m of masked.matchAll(pattern)) {
+  for (const m of masked.matchAll(callRe)) {
     const method = m[1] ?? "subscribe";
+    const arg = m[2] ?? "";
+    if (!strongAliases.has(arg)) continue;
     const ord = (seen.get(method) ?? 0) + 1;
     seen.set(method, ord);
     findings.push({
@@ -413,38 +437,65 @@ export function analyzeUniffiStrongListeners(filePath: string, text: string): Pe
 
 export const RPC_PROTOCOL_FILE_RE = /^packages\/client-runtime\/src\/rpc\/protocol(?:\.[cm]?[jt]sx?|\/.*)$/u;
 
-function isInsideReaderOrPullContext(node: ts.Node, pullAliases: ReadonlySet<string>): boolean {
-  let cur: ts.Node | undefined = node.parent;
-  while (cur !== undefined) {
-    if (
-      ts.isPropertyAssignment(cur) &&
-      ts.isIdentifier(cur.name) &&
-      (cur.name.text === "reader" || cur.name.text === "pull")
-    ) {
-      return true;
-    }
-    if (
-      ts.isVariableDeclaration(cur) &&
-      ts.isIdentifier(cur.name) &&
-      (cur.name.text === "reader" || cur.name.text === "pull" || pullAliases.has(cur.name.text))
-    ) {
-      return true;
-    }
-    if (ts.isCallExpression(cur)) {
-      const exprText = cur.expression.getText();
-      if (/\bpull\b/u.test(exprText)) return true;
-      for (const alias of pullAliases) {
-        if (new RegExp(`\\b${alias}\\b`, "u").test(exprText)) return true;
-      }
-      for (const arg of cur.arguments) {
-        const argText = arg.getText();
-        if (/\bpull\b/u.test(argText)) return true;
-        for (const alias of pullAliases) {
-          if (new RegExp(`\\b${alias}\\b`, "u").test(argText)) return true;
-        }
+function importedEffectRaceFirstNames(sf: ts.SourceFile): {
+  readonly namespaces: Set<string>;
+  readonly directNames: Set<string>;
+} {
+  const namespaces = new Set<string>(["Effect"]);
+  const directNames = new Set<string>(["raceFirst"]);
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const spec = stmt.moduleSpecifier.text;
+    if (!/^effect(?:\/Effect)?$/u.test(spec)) continue;
+    const clause = stmt.importClause;
+    if (!clause?.namedBindings) continue;
+    if (ts.isNamespaceImport(clause.namedBindings)) {
+      namespaces.add(clause.namedBindings.name.text);
+    } else if (ts.isNamedImports(clause.namedBindings)) {
+      for (const el of clause.namedBindings.elements) {
+        const exported = (el.propertyName ?? el.name).text;
+        const local = el.name.text;
+        if (exported === "Effect") namespaces.add(local);
+        if (exported === "raceFirst") directNames.add(local);
       }
     }
-    cur = cur.parent;
+  }
+  return { namespaces, directNames };
+}
+
+function exprReferencesPull(expr: ts.Node, pullAliases: ReadonlySet<string>): boolean {
+  let found = false;
+  const walk = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isPropertyAccessExpression(n) && n.name.text === "pull") {
+      found = true;
+      return;
+    }
+    if (ts.isIdentifier(n) && pullAliases.has(n.text)) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(expr);
+  return found;
+}
+
+function raceFirstTargetsPull(call: ts.CallExpression, pullAliases: ReadonlySet<string>): boolean {
+  // Case 1: direct call `Effect.raceFirst(reader.pull, expired)` or `race(nextFrame, expired)`.
+  for (const arg of call.arguments) {
+    if (exprReferencesPull(arg, pullAliases)) return true;
+  }
+  // Case 2: piped call `reader.pull.pipe(..., Effect.raceFirst(expired))` or `pipe(nextFrame, race(expired))`.
+  const parent = call.parent;
+  if (parent !== undefined && ts.isCallExpression(parent)) {
+    const pCallee = unwrapExpr(parent.expression);
+    if (ts.isPropertyAccessExpression(pCallee) && pCallee.name.text === "pipe") {
+      if (exprReferencesPull(pCallee.expression, pullAliases)) return true;
+    } else if (ts.isIdentifier(pCallee) && pCallee.text === "pipe") {
+      const firstArg = parent.arguments[0];
+      if (firstArg !== undefined && exprReferencesPull(firstArg, pullAliases)) return true;
+    }
   }
   return false;
 }
@@ -460,11 +511,16 @@ export function analyzeRpcProtocolRaceFirst(
 
   const source =
     sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const pullAliases = new Set<string>();
+  const { namespaces, directNames } = importedEffectRaceFirstNames(source);
+
+  const pullAliases = new Set<string>(["pull"]);
   const collectAliases = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const init = unwrapExpr(node.initializer);
-      if (ts.isPropertyAccessExpression(init) && init.name.text === "pull") {
+      if (
+        (ts.isPropertyAccessExpression(init) && init.name.text === "pull") ||
+        (ts.isIdentifier(init) && pullAliases.has(init.text))
+      ) {
         pullAliases.add(node.name.text);
       }
     }
@@ -479,10 +535,13 @@ export function analyzeRpcProtocolRaceFirst(
     if (ts.isCallExpression(node)) {
       const callee = unwrapExpr(node.expression);
       const isRaceFirst =
-        (ts.isIdentifier(callee) && callee.text === "raceFirst") ||
-        (ts.isPropertyAccessExpression(callee) && callee.name.text === "raceFirst");
-      if (isRaceFirst && isInsideReaderOrPullContext(node, pullAliases)) {
-        const sym = enclosingTsSymbol(node);
+        (ts.isIdentifier(callee) && directNames.has(callee.text)) ||
+        (ts.isPropertyAccessExpression(callee) &&
+          callee.name.text === "raceFirst" &&
+          ts.isIdentifier(unwrapExpr(callee.expression)) &&
+          namespaces.has((unwrapExpr(callee.expression) as ts.Identifier).text));
+      if (isRaceFirst && raceFirstTargetsPull(node, pullAliases)) {
+        const sym = enclosingTsOwnerChain(node);
         const ord = (seen.get(sym) ?? 0) + 1;
         seen.set(sym, ord);
         findings.push({
@@ -502,7 +561,9 @@ export function analyzeRpcProtocolRaceFirst(
 }
 
 // ---------------------------------------------------------------------------
-// Guard 8: Unpaused setInterval loops in mobile hooks/screens (AST-only gating)
+// Guard 8: Unpaused setInterval loops in mobile hooks/screens
+// Requires active polarity + effect reactivity (deps) + clearInterval cleanup, OR
+// AppState.addEventListener/subscribeAppState clearing the exact timer on background.
 // ---------------------------------------------------------------------------
 
 export const MOBILE_INTERVAL_PRIMITIVES = new Set<string>([
@@ -539,27 +600,102 @@ function assignedTimerIdentifier(callNode: ts.CallExpression): string | null {
   return null;
 }
 
-function exprTestsForegroundSignal(expr: ts.Expression): boolean {
-  let matched = false;
-  const walk = (n: ts.Node): void => {
-    if (matched) return;
-    if (ts.isIdentifier(n) && FOREGROUND_IDENT_RE.test(n.text)) {
-      matched = true;
-      return;
+function isAppStateCurrentState(expr: ts.Expression): boolean {
+  const cur = unwrapExpr(expr);
+  return (
+    ts.isPropertyAccessExpression(cur) &&
+    cur.name.text === "currentState" &&
+    ts.isIdentifier(unwrapExpr(cur.expression)) &&
+    (unwrapExpr(cur.expression) as ts.Identifier).text === "AppState"
+  );
+}
+
+function isStringLiteralText(expr: ts.Expression, expected: string): boolean {
+  const cur = unwrapExpr(expr);
+  return ts.isStringLiteral(cur) && cur.text === expected;
+}
+
+/**
+ * Determine whether `expr` guarantees the app is active (`"positive"` — active when true) or
+ * inactive/backgrounded (`"negative"` — inactive when true), and return the foreground identifier(s)
+ * checked so callers can verify effect dependency reactivity.
+ */
+function classifyForegroundCondition(expr: ts.Expression): {
+  readonly polarity: "positive" | "negative" | null;
+  readonly identifiers: readonly string[];
+} {
+  const cur = unwrapExpr(expr);
+  if (ts.isIdentifier(cur) && FOREGROUND_IDENT_RE.test(cur.text)) {
+    return { polarity: "positive", identifiers: [cur.text] };
+  }
+  if (ts.isPrefixUnaryExpression(cur) && cur.operator === ts.SyntaxKind.ExclamationToken) {
+    const inner = classifyForegroundCondition(cur.operand);
+    if (inner.polarity === "positive") return { polarity: "negative", identifiers: inner.identifiers };
+    if (inner.polarity === "negative") return { polarity: "positive", identifiers: inner.identifiers };
+    return { polarity: null, identifiers: [] };
+  }
+  if (ts.isBinaryExpression(cur)) {
+    const op = cur.operatorToken.kind;
+    if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken) {
+      const left = unwrapExpr(cur.left);
+      const right = unwrapExpr(cur.right);
+      if (ts.isIdentifier(left) && FOREGROUND_IDENT_RE.test(left.text)) {
+        if (right.kind === ts.SyntaxKind.TrueKeyword) return { polarity: "positive", identifiers: [left.text] };
+        if (right.kind === ts.SyntaxKind.FalseKeyword) return { polarity: "negative", identifiers: [left.text] };
+      }
+      if (ts.isIdentifier(right) && FOREGROUND_IDENT_RE.test(right.text)) {
+        if (left.kind === ts.SyntaxKind.TrueKeyword) return { polarity: "positive", identifiers: [right.text] };
+        if (left.kind === ts.SyntaxKind.FalseKeyword) return { polarity: "negative", identifiers: [right.text] };
+      }
+      if (
+        (isAppStateCurrentState(left) && isStringLiteralText(right, "active")) ||
+        (isAppStateCurrentState(right) && isStringLiteralText(left, "active"))
+      ) {
+        return { polarity: "positive", identifiers: [] };
+      }
     }
-    if (
-      ts.isPropertyAccessExpression(n) &&
-      n.name.text === "currentState" &&
-      ts.isIdentifier(unwrapExpr(n.expression)) &&
-      (unwrapExpr(n.expression) as ts.Identifier).text === "AppState"
-    ) {
-      matched = true;
-      return;
+    if (op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) {
+      const left = unwrapExpr(cur.left);
+      const right = unwrapExpr(cur.right);
+      if (ts.isIdentifier(left) && FOREGROUND_IDENT_RE.test(left.text)) {
+        if (right.kind === ts.SyntaxKind.FalseKeyword) return { polarity: "positive", identifiers: [left.text] };
+        if (right.kind === ts.SyntaxKind.TrueKeyword) return { polarity: "negative", identifiers: [left.text] };
+      }
+      if (ts.isIdentifier(right) && FOREGROUND_IDENT_RE.test(right.text)) {
+        if (left.kind === ts.SyntaxKind.FalseKeyword) return { polarity: "positive", identifiers: [right.text] };
+        if (left.kind === ts.SyntaxKind.TrueKeyword) return { polarity: "negative", identifiers: [right.text] };
+      }
+      if (
+        (isAppStateCurrentState(left) && isStringLiteralText(right, "active")) ||
+        (isAppStateCurrentState(right) && isStringLiteralText(left, "active"))
+      ) {
+        return { polarity: "negative", identifiers: [] };
+      }
     }
-    ts.forEachChild(n, walk);
-  };
-  walk(expr);
-  return matched;
+    // `a && b` is active-positive if EITHER operand requires active (`visible && appActive`).
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      const l = classifyForegroundCondition(cur.left);
+      const r = classifyForegroundCondition(cur.right);
+      const ids: string[] = [];
+      if (l.polarity === "positive") ids.push(...l.identifiers);
+      if (r.polarity === "positive") ids.push(...r.identifiers);
+      if (l.polarity === "positive" || r.polarity === "positive") {
+        return { polarity: "positive", identifiers: ids };
+      }
+    }
+    // `a || b` is inactive-negative if EITHER operand triggers on inactive (`!visible || !appActive`).
+    if (op === ts.SyntaxKind.BarBarToken) {
+      const l = classifyForegroundCondition(cur.left);
+      const r = classifyForegroundCondition(cur.right);
+      const ids: string[] = [];
+      if (l.polarity === "negative") ids.push(...l.identifiers);
+      if (r.polarity === "negative") ids.push(...r.identifiers);
+      if (l.polarity === "negative" || r.polarity === "negative") {
+        return { polarity: "negative", identifiers: ids };
+      }
+    }
+  }
+  return { polarity: null, identifiers: [] };
 }
 
 function statementAlwaysReturns(stmt: ts.Statement): boolean {
@@ -570,28 +706,39 @@ function statementAlwaysReturns(stmt: ts.Statement): boolean {
   return false;
 }
 
-function isGuardedByForegroundAst(target: ts.CallExpression, boundary: ts.Node): boolean {
+/**
+ * Returns the list of foreground identifiers that guard `target` with POSITIVE active polarity
+ * inside `boundary`, or null if no active-polarity guard protects `target`.
+ */
+function activeForegroundGuardIds(
+  target: ts.CallExpression,
+  boundary: ts.Node,
+): readonly string[] | null {
   let cur: ts.Node | undefined = target;
   while (cur !== undefined && cur !== boundary) {
     const parent: ts.Node | undefined = cur.parent;
     if (parent === undefined) break;
-    if (ts.isIfStatement(parent) && cur === parent.thenStatement && exprTestsForegroundSignal(parent.expression)) {
-      return true;
+    if (ts.isIfStatement(parent)) {
+      const cond = classifyForegroundCondition(parent.expression);
+      if (cur === parent.thenStatement && cond.polarity === "positive") {
+        return cond.identifiers;
+      }
+      if (cur === parent.elseStatement && cond.polarity === "negative") {
+        return cond.identifiers;
+      }
     }
-    if (
-      ts.isConditionalExpression(parent) &&
-      (cur === parent.whenTrue || cur === parent.whenFalse) &&
-      exprTestsForegroundSignal(parent.condition)
-    ) {
-      return true;
+    if (ts.isConditionalExpression(parent)) {
+      const cond = classifyForegroundCondition(parent.condition);
+      if (cur === parent.whenTrue && cond.polarity === "positive") return cond.identifiers;
+      if (cur === parent.whenFalse && cond.polarity === "negative") return cond.identifiers;
     }
     if (
       ts.isBinaryExpression(parent) &&
       parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
-      cur === parent.right &&
-      exprTestsForegroundSignal(parent.left)
+      cur === parent.right
     ) {
-      return true;
+      const cond = classifyForegroundCondition(parent.left);
+      if (cond.polarity === "positive") return cond.identifiers;
     }
     if (ts.isBlock(parent)) {
       const idx = parent.statements.indexOf(cur as ts.Statement);
@@ -601,17 +748,19 @@ function isGuardedByForegroundAst(target: ts.CallExpression, boundary: ts.Node):
           if (
             earlier !== undefined &&
             ts.isIfStatement(earlier) &&
-            statementAlwaysReturns(earlier.thenStatement) &&
-            exprTestsForegroundSignal(earlier.expression)
+            statementAlwaysReturns(earlier.thenStatement)
           ) {
-            return true;
+            const cond = classifyForegroundCondition(earlier.expression);
+            if (cond.polarity === "negative") {
+              return cond.identifiers;
+            }
           }
         }
       }
     }
     cur = parent;
   }
-  return false;
+  return null;
 }
 
 function clearsTimerPredicate(timerName: string | null): (n: ts.Node) => boolean {
@@ -629,6 +778,55 @@ function clearsTimerPredicate(timerName: string | null): (n: ts.Node) => boolean
     const arg = n.arguments[0];
     return arg !== undefined && ts.isIdentifier(unwrapExpr(arg)) && (unwrapExpr(arg) as ts.Identifier).text === timerName;
   };
+}
+
+function depsArrayContainsAny(depsArg: ts.Expression | undefined, identifiers: readonly string[]): boolean {
+  if (identifiers.length === 0) return true;
+  if (depsArg === undefined) return false;
+  const arr = unwrapExpr(depsArg);
+  if (!ts.isArrayLiteralExpression(arr)) return false;
+  const wanted = new Set(identifiers);
+  for (const el of arr.elements) {
+    const inner = unwrapExpr(el);
+    if (ts.isIdentifier(inner) && wanted.has(inner.text)) return true;
+  }
+  return false;
+}
+
+/** True when an effect callback returns a cleanup that reaches `clearInterval(timerName)`. */
+function effectReturnsTimerCleanup(
+  effectFn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
+  timerName: string | null,
+  index: LexicalFunctionIndex,
+): boolean {
+  if (timerName === null) return false;
+  const pred = clearsTimerPredicate(timerName);
+  const body = effectFn.body;
+  if (body === undefined) return false;
+  if (!ts.isBlock(body)) return bodyReachesPredicate(body, pred, index);
+  let hasCleanup = false;
+  const findReturns = (node: ts.Node): void => {
+    if (hasCleanup) return;
+    if (node !== body && ts.isFunctionLike(node)) return;
+    if (ts.isReturnStatement(node) && node.expression !== undefined) {
+      const ret = unwrapExpr(node.expression);
+      if (ts.isArrowFunction(ret) || ts.isFunctionExpression(ret)) {
+        if (bodyReachesPredicate(ret.body, pred, index)) {
+          hasCleanup = true;
+          return;
+        }
+      } else if (ts.isIdentifier(ret)) {
+        const target = index.resolve(ret.text, node);
+        if (target !== undefined && bodyReachesPredicate(target.body, pred, index)) {
+          hasCleanup = true;
+          return;
+        }
+      }
+    }
+    ts.forEachChild(node, findReturns);
+  };
+  findReturns(body);
+  return hasCleanup;
 }
 
 function appStateListenerCallback(call: ts.CallExpression): ts.Expression | undefined {
@@ -681,6 +879,40 @@ function scopeHasAppStateClearOfTimer(
   return paused;
 }
 
+function enclosingEffectCall(
+  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
+): { readonly kind: "effect" | "callback"; readonly call: ts.CallExpression } | null {
+  const parent = fn.parent;
+  if (parent === undefined || !ts.isCallExpression(parent)) return null;
+  const callee = unwrapExpr(parent.expression);
+  const name = ts.isIdentifier(callee)
+    ? callee.text
+    : ts.isPropertyAccessExpression(callee)
+      ? callee.name.text
+      : "";
+  if (name === "useEffect" || name === "useLayoutEffect") {
+    return { kind: "effect", call: parent };
+  }
+  if (name === "useCallback") {
+    const outer = parent.parent;
+    if (outer !== undefined && ts.isCallExpression(outer)) {
+      const oCallee = unwrapExpr(outer.expression);
+      const oName = ts.isIdentifier(oCallee)
+        ? oCallee.text
+        : ts.isPropertyAccessExpression(oCallee)
+          ? oCallee.name.text
+          : "";
+      if (oName === "useFocusEffect") {
+        return { kind: "callback", call: parent };
+      }
+    }
+  }
+  if (name === "useFocusEffect") {
+    return { kind: "effect", call: parent };
+  }
+  return null;
+}
+
 function hasForegroundPauseInScope(
   callNode: ts.CallExpression,
   index: LexicalFunctionIndex,
@@ -695,27 +927,28 @@ function hasForegroundPauseInScope(
       ts.isFunctionDeclaration(cur)
     ) {
       inspectedFunctions++;
-      if (isGuardedByForegroundAst(callNode, cur)) {
-        return true;
-      }
+      const effectInfo = enclosingEffectCall(cur);
+      const guardIds = activeForegroundGuardIds(callNode, cur);
+
       if (scopeHasAppStateClearOfTimer(cur, timerName, index)) {
         return true;
       }
-      const parent = cur.parent;
-      if (ts.isCallExpression(parent)) {
-        const callee = unwrapExpr(parent.expression);
-        const hookName = ts.isIdentifier(callee)
-          ? callee.text
-          : ts.isPropertyAccessExpression(callee)
-            ? callee.name.text
-            : "";
-        if (
-          hookName === "useEffect" ||
-          hookName === "useLayoutEffect" ||
-          hookName === "useFocusEffect"
-        ) {
-          return false;
+
+      if (guardIds !== null) {
+        if (effectInfo !== null) {
+          // Inside a React effect, foreground gating only pauses on background when the effect
+          // re-runs on the foreground signal (in deps) AND cleans up the interval on teardown.
+          const reactive = depsArrayContainsAny(effectInfo.call.arguments[1], guardIds);
+          const cleansUp = effectReturnsTimerCleanup(cur, timerName, index);
+          if (reactive && cleansUp) return true;
+        } else if (guardIds.length === 0) {
+          // Non-effect synchronous check like `if (AppState.currentState === "active") startWakeWatch()`.
+          // Only valid when paired with an AppState listener clearing the timer (handled above).
         }
+      }
+
+      if (effectInfo !== null) {
+        return false;
       }
     }
     cur = cur.parent;
@@ -743,13 +976,13 @@ export function analyzeMobileUnpausedIntervals(
     if (isSetIntervalCall(node)) {
       const call = node as ts.CallExpression;
       if (!hasForegroundPauseInScope(call, index)) {
-        const sym = enclosingTsSymbol(call);
-        const ord = (seen.get(sym) ?? 0) + 1;
-        seen.set(sym, ord);
+        const owner = enclosingTsOwnerChain(call);
+        const ord = (seen.get(owner) ?? 0) + 1;
+        seen.set(owner, ord);
         findings.push({
           guard: "mobile-unpaused-setinterval",
           file,
-          site: `${file}#interval:${sym}#${ord}`,
+          site: `${file}#interval:${owner}#${ord}`,
           line: lineOfNode(source, call),
           detail:
             "Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background",

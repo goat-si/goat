@@ -24,26 +24,31 @@ Prevent permanent regressions in SQLite WAL hygiene, SQLite blob-length query co
    - Exercises 20 machines, 8,432 cards, and 1,344 children (672 launched grouped 8-9 per parent across 80 parents with shuffled timestamps so `launchFold.ts` runs real multi-sibling sorts + 672 subagent children).
    - Counts row `.id` accesses through array copies via row-level `Proxy` instrumentation, `Proxy` array/record counters, `vi.spyOn(Date, "parse")`, and atom subscriber counts with zero `performance.now()` / `Date.now()` deltas.
    - Shares the exact budget assertion helpers between green fleet tests and red mutation proofs (`events.reduce(applyShellStreamEvent, snapshot)`, broken streaming quiet-shell reuse, raw `Date.parse` sorting of the shuffled sibling groups, `Object.values(cards)` scan per delta, and unindexed `threads.find` per pending subagent).
-3. **Review Round 1 remediation (`gpt-6.3-astra`, high, default tier)**:
-   - Round 1 requested changes on `e5799bb6a3` (5 P1, 6 P2, 1 P3). All P1/P2/P3 findings were addressed in `94db11bb38`: row-level `.id` instrumentation + shared assertion helpers, multi-sibling shuffled launch-fold groups, per-opening-function WAL checks, AST-only interval gating with exact-timer clearing, site-keyed allowlist + `--init` overwrite refusal, nested SQL/comment/lexical-scope/proxy/raceFirst/sync-callback precision fixes, and clean EOF/diff formatting.
+3. **Review Round 1 & 2 remediation (`gpt-6.3-astra`, high, default tier)**:
+   - Round 1 requested changes on `e5799bb6a3` (5 P1, 6 P2, 1 P3); addressed in `94db11bb38`.
+   - Round 2 requested changes on `2a7d7f0652` (3 P1, 4 P2); addressed in the next commit:
+     - SQLite WAL guard now checks actual pragma write statements (`PRAGMA ... =` / `pragma_update*`), never reads or diagnostics, and resolves sibling Rust helper bodies only when imported or module-qualified in the caller; also matches quoted `PRAGMA journal_mode = 'wal'` and masks embedded SQL comments.
+     - Mobile `setInterval` guard now enforces active guard polarity (`if (!appActive) return` / `if (appActive) { ... }`), effect dependency reactivity (`appActive` in deps), and `clearInterval(timer)` cleanup on teardown (or matching `AppState` listener clearing the exact timer).
+     - Site keys use full enclosing owner chains (`enclosingTsOwnerChain`, e.g., `MobileMediaStudioContent>useEffect#1`) so replacing an interval in one hook and adding one in another hook with the same local `timer` variable fails with both 1 stale entry and 1 new violation.
+     - RPC `raceFirst` guard catches standalone `Effect.raceFirst(reader.pull, ...)` and aliased imports while ignoring unrelated handshake races in the same `Effect.gen`; UniFFI guard tracks local strong `self`/`this` aliases; fleet card-delta test accumulates updates cumulatively across all 25 steps.
 
 ## Active Branches/SHAs
 | Branch | Scope | Tip SHA (date) |
 |---|---|---|
-| `goat/17df786a` | Static performance/WAL/memory-leak guards, site-keyed allowlist, unit/mutation tests, fleet op-count Vitest harness, devlog | `2980cb2cf5` + devlog update (2026-12-18) |
+| `goat/17df786a` | Static performance/WAL/memory-leak guards, site-keyed allowlist, unit/mutation tests, fleet op-count Vitest harness, devlog | R2-hardened commit (2026-12-18) |
 
 ## Verification Proofs
 - `pnpm exec tsc --noEmit --target esnext --module nodenext --moduleResolution nodenext --strict --skipLibCheck --allowImportingTsExtensions scripts/check-perf-guards.ts scripts/lib/perf-guards.ts scripts/lib/perf-guards-sqlite.ts scripts/lib/perf-guards-analyzers.ts scripts/lib/perf-guards.test.ts` -> exit 0.
-- `node --test scripts/lib/perf-guards.test.ts` -> 11/11 passed (including appending an unconfigured WAL open to real `external_mailbox/mod.rs`, same-file 1->1 site swap rejection, `--init` refusal, and 8-for-8 live-allowlist mutation proofs).
-- `node scripts/check-perf-guards.ts` -> PASS across all 8 guards in ~1.9-2.1s.
-- `pnpm --filter @goat2/client-runtime exec vp test run src/goat2/fleetOpCount.test.ts` -> 10/10 passed in 228ms (5 fleet op-count invariants + 5 shared-helper mutation proofs).
+- `node --test scripts/lib/perf-guards.test.ts` -> 11/11 passed (including in-memory mutations on real `external_mailbox/mod.rs`, `useOfflineSnapshotAge.ts`, and `MobileMediaStudioScreen.tsx`, plus 8-for-8 live-allowlist mutation proofs).
+- `node scripts/check-perf-guards.ts` -> PASS across all 8 guards (23 / 8 / 11 / 27 / 14 / 4 / 1 / 10).
+- `pnpm --filter @goat2/client-runtime exec vp test run src/goat2/fleetOpCount.test.ts` -> 10/10 passed in 276ms (5 fleet op-count invariants + 5 shared-helper mutation proofs).
 - `pnpm --filter @goat2/client-runtime typecheck` -> exit 0.
-- `pnpm check:ratchets` -> exit 0 on `2980cb2cf5` (all `scripts/lib/**/*.test.ts`, codegen, unwired seams, perf guards 8/8, `rust-file-lines-over-1000` 134/134, `file-lines-over-1000` 0/0, and all other ratchets PASS).
+- `pnpm check:ratchets` -> exit 0 (re-verified on final head).
 - `pnpm lint:oxlint` -> 0 warnings, 0 errors across 13,255 files.
 - `node scripts/check-discipline.ts` -> `discipline: 0 finding(s)`.
 - `git diff --check origin/goat2...HEAD` -> clean (exit 0).
 - `NOT RUN:` Rust `cargo` builds/tests (TypeScript/Node-only scope; zero Rust files modified).
 
 ## Open Gaps
-- Round 2 independent review (`gpt-6.3-astra`, high, default tier) on the hardened head, followed by opening the non-draft PR against `goat2`.
+- Final verification review (`gpt-6.3-astra`, high, default tier) on the R2-hardened head, followed by opening the non-draft PR against `goat2`.
 - As optimization PRs fix allowlisted sites, each fixing PR runs `node scripts/check-perf-guards.ts --shrink` to remove resolved sites from `scripts/perf-guards-allowlist.json` until counts reach 0.
