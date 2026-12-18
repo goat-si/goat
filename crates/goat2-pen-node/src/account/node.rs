@@ -163,10 +163,17 @@ impl Account {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// The account half of Go's `beginOutgoingJoin` (outgoing.go:25-32), shared by the code join and the account
-    /// join (account_join.go:806): after P2-B's barrier, waits for the account admissions and approvals under way
-    /// (`accountAdmissions`) to finish, polling every 20 ms, until `cancel` ends or the daemon stops (Go's
-    /// `ctx.Done()`, an error the caller maps to `context canceled`).
+    /// The account half of Go's `beginOutgoingJoin` (outgoing.go:25-32), owed by every outgoing join: the code join,
+    /// the account join (account_join.go:806) and P2-B's invite join (ops.go:208, through [`Account::admission_drain`];
+    /// see the lane devlog's hand-off). Call it right after P2-B's `Membership::begin_outgoing_join` set the
+    /// joining-out flag and took the admission lock once, while the guard it returned is held.
+    ///
+    /// It waits until no account admission is under way: the served `account` sessions (`serve_account`), `approve`
+    /// and the QR approval each count themselves in `Shared::admissions` (Go's `accountAdmissions`) and then read the
+    /// joining-out flag again, so one that counted itself before the flag is waited for and one that counts itself
+    /// after it refuses. Polls every 20 ms (`ADMISSIONS_POLL`). Returns `Err(DrainCanceled)` (Go's `ctx.Err()`,
+    /// reported as `context canceled`) when `cancel` ends or the daemon stops first; the caller then drops its
+    /// joining-out guard (Go's `end()`) and fails the join. Holds no lock while it waits.
     pub(crate) async fn drain_account_admissions(
         &self,
         cancel: Option<&goat2_pen_net::clock::Cancel>,
@@ -193,14 +200,39 @@ impl Account {
         }
         Ok(())
     }
+
+    /// [`Account::drain_account_admissions`] as a handle another lane can keep without the account lane's types (P2-B's
+    /// invite join). It holds the account weakly: once the account is gone, nothing can be under way and it returns
+    /// `Ok` at once.
+    pub fn admission_drain(self: &Arc<Self>) -> AdmissionDrain {
+        let weak = Arc::downgrade(self);
+        Arc::new(move |cancel| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                match weak.upgrade() {
+                    Some(a) => a.drain_account_admissions(cancel.as_ref()).await,
+                    None => Ok(()),
+                }
+            })
+        })
+    }
 }
+
+/// [`Account::admission_drain`]'s handle: called with the join's cancellation (none: until the daemon stops).
+pub type AdmissionDrain = Arc<
+    dyn Fn(
+            Option<goat2_pen_net::clock::Cancel>,
+        ) -> futures_util::future::BoxFuture<'static, Result<(), DrainCanceled>>
+        + Send
+        + Sync,
+>;
 
 /// `beginOutgoingJoin`'s poll of account admissions under way (`outgoing.go:25-32`).
 pub(crate) const ADMISSIONS_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The drain of [`Account::drain_account_admissions`] ended by its context (Go's `ctx.Err()`, `context canceled`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DrainCanceled;
+pub struct DrainCanceled;
 
 /// The account lane (see the module docs).
 pub struct AccountLane {

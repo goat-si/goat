@@ -43,7 +43,9 @@ mod local;
 mod node;
 pub mod ports;
 
-pub use node::{Account, AccountLane, AccountOptions, Hooks, Shared};
+pub use node::{
+    Account, AccountLane, AccountOptions, AdmissionDrain, DrainCanceled, Hooks, Shared,
+};
 
 // What the CLI's login verb calls (Go's `cli/login.go` reaches these in packages `daemon` and `login`: `JoinCtx` with
 // `account_join`, `sync_approved`, `sync_with_members` and `finish_join`, built without a daemon; `check_joined`; the

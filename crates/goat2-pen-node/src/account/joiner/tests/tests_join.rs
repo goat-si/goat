@@ -444,6 +444,71 @@ async fn the_join_barrier_drains_account_admissions_and_its_cancel_ends_the_wait
     admissions.store(0, Ordering::SeqCst);
 }
 
+/// The drain contract P2-B's invite join relies on (the lane devlog's hand-off), through the handle another lane keeps:
+/// it returns at once when nothing is under way, waits while any admission counts itself and ends once none does,
+/// and ends with `DrainCanceled` on the join's cancel or on the daemon's stop.
+#[tokio::test]
+async fn the_admission_drain_handle_keeps_the_drain_contract() {
+    use crate::account::DrainCanceled;
+    let n = node(Fake::new(), None, |_| {});
+    let drain = n.acct.admission_drain();
+    let admissions = &n.acct.shared().admissions;
+    tokio::time::timeout(Duration::from_secs(10), drain(None))
+        .await
+        .expect("nothing under way: no wait")
+        .unwrap();
+
+    admissions.store(2, Ordering::SeqCst);
+    let wait = drain(Some(Cancel::new()));
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut wait)
+            .await
+            .is_err(),
+        "two admissions under way hold the join"
+    );
+    admissions.fetch_sub(1, Ordering::SeqCst);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut wait)
+            .await
+            .is_err(),
+        "one admission still under way holds the join"
+    );
+    admissions.fetch_sub(1, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("the drain ends once no admission runs")
+        .unwrap();
+
+    admissions.store(1, Ordering::SeqCst);
+    let cancel = Cancel::new();
+    let wait = drain(Some(cancel.clone()));
+    cancel.cancel();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("the cancel ends the wait"),
+        Err(DrainCanceled)
+    );
+
+    let wait = drain(None);
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut wait)
+            .await
+            .is_err(),
+        "with no cancel the drain waits for the admission"
+    );
+    n.acct.core().stop(crate::runtime::StopReason::Stopped);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("the daemon's stop ends the wait"),
+        Err(DrainCanceled)
+    );
+    admissions.store(0, Ordering::SeqCst);
+}
+
 /// A dialer whose account session opens on an in-memory pipe whose far end the test holds.
 struct HeldPeer(Mutex<Option<goat2_pen_net::conn::BoxConn>>);
 
