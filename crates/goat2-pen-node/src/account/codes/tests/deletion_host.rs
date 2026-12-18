@@ -13,6 +13,7 @@ async fn a_host_deletion_while_both_sides_confirm_refuses_the_bound_invite() {
         Setup {
             sessions: true,
             direct: true,
+            no_port: true,
             ..Setup::default()
         },
     )
@@ -50,19 +51,26 @@ async fn a_host_deletion_while_both_sides_confirm_refuses_the_bound_invite() {
     let del: serde_json::Value = serde_json::from_slice(&del).unwrap();
     assert!(del["steps"].is_array(), "{del}");
     assert!(!an.acct.is_account_deleting());
+    let offers = || std::fs::read(a.home.path("offers.json")).ok();
+    let before = offers();
     join.send(b"{\"op\":\"confirm\"}\n").await;
     let w = watch.json().await;
     assert_eq!(w["requests"][0]["confirmed"], true, "{w}");
-    call(
+    let answered = call(
         &an.sock,
         format!("{{\"op\":\"join.code.answer\",\"id\":\"{id}\",\"accept\":true}}\n").as_bytes(),
     )
     .await;
+    let answered: serde_json::Value = serde_json::from_slice(&answered).unwrap();
+    assert_eq!(answered["state"], "accepted", "{answered}");
     let end = join.json().await;
-    assert!(
-        end.get("error").is_some(),
-        "the join was not refused: {end}"
+    // the host closes the confirmed session 4401 instead of minting the joiner's bound invite
+    assert_eq!(
+        end,
+        serde_json::json!({"error": "closed 4401"}),
+        "the join was not refused"
     );
+    assert_eq!(offers(), before, "the host minted a bound invite");
     let va = an.core.view();
     assert_eq!(va.members.len(), 1, "the host admitted the joiner");
     assert!(

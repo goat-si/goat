@@ -155,14 +155,17 @@ async fn serve_code_join(
         code,
         expires_at,
     };
+    // The book and its sweep epoch before the request is shown to the person (review rounds 3 and 4): the bound invite
+    // below is refused at its publication when a deletion's sweep ran since, also one that ran while both sides
+    // confirmed (`create_bound`; Go samples after the confirmations, `codejoin.go:429-444`).
+    let live = seams::invite_book(acct);
+    let since = live.as_ref().map_or(0, |b| b.epoch());
+    if acct.is_account_deleting() {
+        return link.close(close_code::NOT_ADMITTED).await;
+    }
     if !acct.codes.joins.ready(&res.id, res.seq, hello) {
         return link.close(close_code::CAPS).await;
     }
-    // The book and its sweep epoch as the request is shown to the person (review round 3): the bound invite below is
-    // refused at its publication when a deletion's sweep ran since, also one that ran while both sides confirmed
-    // (`create_bound`; Go samples after the confirmations, `codejoin.go:429-444`).
-    let live = seams::invite_book(acct);
-    let since = live.as_ref().map_or(0, |b| b.epoch());
     let mut ticker = tokio::time::interval_at(Instant::now() + WAIT_EVERY, WAIT_EVERY);
     let (mut accepted, mut confirmed) = (false, false);
     let lines = Lines::new(Arc::clone(&link));
