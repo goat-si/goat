@@ -113,15 +113,15 @@ On `feat/p2-2b-wire-g2b` (macOS arm64, 2026-12-18; Go oracle, relay and `loginte
 without the machine's build cache wrapper, whose store was unreachable):
 
 - `cargo test --locked -p goat2-pen-node -p goat2-pen-cli --no-fail-fast` on `8351ce1e66` (this branch rebased onto `goat2` at
-  `5ff90467`): exit 0, 71 result lines, 587 passed, 0 failed. Before the rebase, the run on `0e3fa0b2` had 585 passed and
-  2 failed: `g2b_accounts` caught a running daemon's `.daemon.json.tmp<n>` in a home listing (left out since `162e7efc`, test
+  `5ff90467`): exit 0, 71 result lines, 587 passed, 0 failed. Before the rebase, the run on `8229f653` had 585 passed and
+  2 failed: `g2b_accounts` caught a running daemon's `.daemon.json.tmp<n>` in a home listing (left out since `87308734`, test
   only; 3 runs of 3 passed then), and `p2g_local_oracle` failed on this machine's Go JSON error texts, which #6396 on
   `goat2` fixed (it passes after the rebase).
 - In the run before the rebase: G2 `g2_mesh` 3, `g2_paths` 3, `g2_daemon` 11, `g2_services` 9, `g2_clientops` 4, `g2_d7a` 4; G2b `g2b_state` 4,
   `g2b_phones` 3, `g2b_dashboard` 1; `t3_control` 3; node `p2b2_runtime` 7, `p2b2_membership` 5, `p2b2_review` 6,
   `p2b2_review2` 4, `p2h2_clients` 6, `p2h2_review` 2, `p2h3_grants` 1, `wiring_lifecycle` 1. An earlier full run (on
-  `b20689b1`) found `g2_d7a`'s batch scenario comparing member lists in node id order, which differs per run; fixed in
-  `e4b981ad` and passed since.
+  `85bc7a88`) found `g2_d7a`'s batch scenario comparing member lists in node id order, which differs per run; fixed in
+  `611dd889` and passed since.
 - Failing-before proofs: each new behaviour's test was run with the behaviour removed and failed (the lanes' reports and
   the review tables name the failure seen); the runtime tests and the two process-level D7a and T3 rewrites assert behaviour
   the base refused outright.
@@ -144,38 +144,40 @@ without the machine's build cache wrapper, whose store was unreachable):
 
 ## Review
 
-Code review, Codex `gpt-6.3-astra` (high, default service tier).
+Code review, Codex `gpt-6.3-astra` (high, default service tier). Commit ids in this entry are those after the rebase onto
+`5ff90467`; the reviews and the runs before the rebase saw the same commits under their earlier ids (the rebase's one conflict,
+`verbs/mod.rs`'s dead `unsupported`, was taken from `goat2`, which had removed it too).
 
-Round 1 on `23c2c275`: CHANGES REQUESTED, 4 P1, 2 P2, 1 P3 (74 node tests passed in its run).
+Round 1 on `57bb52b6`: CHANGES REQUESTED, 4 P1, 2 P2, 1 P3 (74 node tests passed in its run).
 
 | # | Finding | Fix (commit) | Test |
 |---|---|---|---|
-| P1 | no account-deletion check for plain invite, served join, join, adopt (Go `control.go:733`, `accept.go:311`, `ops.go:191,239`) | `AccountHooks::deleting`; the four paths refuse at Go's points and recheck after each wait, the served join also inside its burn commit (`b20689b1`) | `p2b2_review` (6) |
-| P1 | `service.invite` held in the direct candidate lookup, or a non-empty `service.clients`, could publish after the deletion's sweeps | decided under the book's lock against an epoch both sweeps raise and the live deleting flag, Go's text `account deletion is in progress` (`fa9801dc`) | `p2h2_review` (2), `services::book` unit test |
-| P1 | a gate on a node without `honour_accounts` delegated the sign-out; the flag before the gate lifted the commit check | `Core::account_gate`: flag and gate both (`4b844e83`) | `p2b2_runtime::{a_gate_without_the_flag_keeps_d7a, the_flag_without_a_gate_keeps_the_commit_check}` |
-| P1 | a bound A to bound B mesh replacement left account-verified browsers open (Go shares it) | the replace fence also closes them (`b20689b1`); stricter than Go on purpose | `p2b2_membership::a_join_replacement_runs_the_account_fence` |
+| P1 | no account-deletion check for plain invite, served join, join, adopt (Go `control.go:733`, `accept.go:311`, `ops.go:191,239`) | `AccountHooks::deleting`; the four paths refuse at Go's points and recheck after each wait, the served join also inside its burn commit (`85bc7a88`) | `p2b2_review` (6) |
+| P1 | `service.invite` held in the direct candidate lookup, or a non-empty `service.clients`, could publish after the deletion's sweeps | decided under the book's lock against an epoch both sweeps raise and the live deleting flag, Go's text `account deletion is in progress` (`d959d565`) | `p2h2_review` (2), `services::book` unit test |
+| P1 | a gate on a node without `honour_accounts` delegated the sign-out; the flag before the gate lifted the commit check | `Core::account_gate`: flag and gate both (`a6a24941`) | `p2b2_runtime::{a_gate_without_the_flag_keeps_d7a, the_flag_without_a_gate_keeps_the_commit_check}` |
+| P1 | a bound A to bound B mesh replacement left account-verified browsers open (Go shares it) | the replace fence also closes them (`85bc7a88`); stricter than Go on purpose | `p2b2_membership::a_join_replacement_runs_the_account_fence` |
 | P2 | store copies of invite secrets dropped unwiped | not taken: Open Gap 1 | |
-| P2 | a case-folded grant object with a type error lost its error after a later `null` and a valid grant | each grant object is read on its own first (`fa9801dc`) | `sessions::respond` table, `p2h3_grants` (live Go) |
-| P3 | a test dropped the daemon's stop result | asserts `StopReason::Signal` (`b20689b1`) | |
+| P2 | a case-folded grant object with a type error lost its error after a later `null` and a valid grant | each grant object is read on its own first (`d959d565`) | `sessions::respond` table, `p2h3_grants` (live Go) |
+| P3 | a test dropped the daemon's stop result | asserts `StopReason::Signal` (`85bc7a88`) | |
 
-Round 2, same reviewer (continued conversation), on `b20689b1`: CHANGES REQUESTED, 2 residual P1 (Go shares both gaps,
+Round 2, same reviewer (continued conversation), on `85bc7a88`: CHANGES REQUESTED, 2 residual P1 (Go shares both gaps,
 `codejoin.go:464,689-706`, `control.go:733`, `account.go:2086`), the store P2 confirmed as Open Gap 1, 1 P3.
 
 | # | Finding | Fix (commit) | Test |
 |---|---|---|---|
-| P1 | a code join confirmed before a deletion, or a join or adopt waiting on `acct_save`, could replace the mesh after the deletion sampled the view | the deletion's start sets `deleting` under `acct_save` and raises a deletion count; every replacement samples the count at entry and the fence refuses when a deletion runs or the count moved; the old book's retirement and its rollback moved inside the fence (`93ab8577`) | `account::local::tests::a_deletion_begins_under_acct_save_and_raises_the_deletion_count`, `account::codes::node_tests::{a_code_join_confirmed_before_a_deletion_is_refused_after_it, a_replacement_waiting_at_the_fence_leaves_the_book_to_the_deletion_sweep}`, `p2b2_review2::a_deletion_that_ends_while_a_token_join_is_outstanding_leaves_the_pre_join_mesh` |
-| P1 | a plain invite or a bound mint decided before the deletion's sweep could publish after it | the invite book's sweep epoch, raised under its lock by every sweep; plain invite, bound mint and the code-join host's invite refuse at publication when it moved or a deletion runs (`93ab8577`) | `account::codes::port::tests::a_sweep_refuses_a_plain_invite_decided_before_it`, `p2b2_review2::{a_plain_invite_held_across_the_deletion_sweep_is_refused, a_bound_mint_held_across_the_deletion_sweep_is_refused}` |
-| P3 | unbounded receive in a review test | bounded (`93ab8577`) | |
+| P1 | a code join confirmed before a deletion, or a join or adopt waiting on `acct_save`, could replace the mesh after the deletion sampled the view | the deletion's start sets `deleting` under `acct_save` and raises a deletion count; every replacement samples the count at entry and the fence refuses when a deletion runs or the count moved; the old book's retirement and its rollback moved inside the fence (`a6212c16`) | `account::local::tests::a_deletion_begins_under_acct_save_and_raises_the_deletion_count`, `account::codes::node_tests::{a_code_join_confirmed_before_a_deletion_is_refused_after_it, a_replacement_waiting_at_the_fence_leaves_the_book_to_the_deletion_sweep}`, `p2b2_review2::a_deletion_that_ends_while_a_token_join_is_outstanding_leaves_the_pre_join_mesh` |
+| P1 | a plain invite or a bound mint decided before the deletion's sweep could publish after it | the invite book's sweep epoch, raised under its lock by every sweep; plain invite, bound mint and the code-join host's invite refuse at publication when it moved or a deletion runs (`a6212c16`) | `account::codes::port::tests::a_sweep_refuses_a_plain_invite_decided_before_it`, `p2b2_review2::{a_plain_invite_held_across_the_deletion_sweep_is_refused, a_bound_mint_held_across_the_deletion_sweep_is_refused}` |
+| P3 | unbounded receive in a review test | bounded (`a6212c16`) | |
 
-Round 3 on `93ab8577`: CHANGES REQUESTED, 1 P1 (a regression of round 2's fence), 1 P2, the store P2.
+Round 3 on `a6212c16`: CHANGES REQUESTED, 1 P1 (a regression of round 2's fence), 1 P2, the store P2.
 
 | # | Finding | Fix (commit) | Test |
 |---|---|---|---|
-| P1 | the fence's refusal came after the card: the inviter (or code-join host) signed an admit for a joiner that then refused the replacement | the token join and the code join send no card once a deletion runs or began since the join started (`mesh/join.go:215-219`, `codejoin.go:689-695`); the fence stays (`038925a5`) | `p2b2_review2::a_deletion_before_the_card_sends_no_card` (fails without: the inviter has 2 members), `account::codes::node_tests::a_code_join_confirmed_before_a_deletion_is_refused_after_it` now checks the host's mesh |
-| P2 | the code-join host sampled the sweep epoch only after both confirmations | sampled when the request is shown (`038925a5`), then before it is shown (`0e3fa0b2`, round 4) | `account::codes::deletion_host_tests::a_host_deletion_while_both_sides_confirm_refuses_the_bound_invite` (fails with the old placement: the joiner joins) |
+| P1 | the fence's refusal came after the card: the inviter (or code-join host) signed an admit for a joiner that then refused the replacement | the token join and the code join send no card once a deletion runs or began since the join started (`mesh/join.go:215-219`, `codejoin.go:689-695`); the fence stays (`09271d43`) | `p2b2_review2::a_deletion_before_the_card_sends_no_card` (fails without: the inviter has 2 members), `account::codes::node_tests::a_code_join_confirmed_before_a_deletion_is_refused_after_it` now checks the host's mesh |
+| P2 | the code-join host sampled the sweep epoch only after both confirmations | sampled when the request is shown (`09271d43`), then before it is shown (`8229f653`, round 4) | `account::codes::deletion_host_tests::a_host_deletion_while_both_sides_confirm_refuses_the_bound_invite` (fails with the old placement: the joiner joins) |
 
-Round 4 on `038925a5`: **APPROVE**, 0 P0 and 0 P1. Its P2 (read the epoch before `ready` publishes the request) and P3 (the
-host test on the real membership port, the answer and the refusal pinned, offers.json compared) were taken in `0e3fa0b2`;
+Round 4 on `09271d43`: **APPROVE**, 0 P0 and 0 P1. Its P2 (read the epoch before `ready` publishes the request) and P3 (the
+host test on the real membership port, the answer and the refusal pinned, offers.json compared) were taken in `8229f653`;
 the store P2 stays Open Gap 1.
 
 ## Open Gaps
