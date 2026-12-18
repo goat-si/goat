@@ -113,12 +113,8 @@ pub(super) async fn handle_ui_start(
     peer: &Peer,
     request: UiStartRequest,
 ) -> SurfaceResult {
-    if host
-        .inner
-        .mesh
-        .remote_dispatch()
-        .ui_receipt_store_unreadable
-    {
+    let svc = host.inner.mesh.remote_dispatch();
+    if svc.ui_receipt_store_unreadable {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_available",
@@ -139,47 +135,42 @@ pub(super) async fn handle_ui_start(
             false,
         );
     }
-    let key = format!("{}:ui:{}", peer.node_id, request.client_request_id);
-    let fingerprint = match serde_json::to_vec(&request) {
-        Ok(value) => {
-            use sha2::Digest;
-            format!("{:x}", sha2::Sha256::digest(value))
-        }
-        Err(_) => {
+    let client_request_id = request.client_request_id.clone();
+    let (key, fingerprint, command, attachments) =
+        match crate::mcp::remote_attachments::prepare_ui_start_command(peer, request) {
+            Ok(prepared) => prepared,
+            Err(refused) => return refused,
+        };
+    if let Some(attachments) = attachments {
+        let has_receipt = svc
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .persisted
+            .ui_launch_receipts
+            .contains_key(&key);
+        if !has_receipt
+            && !crate::mcp::remote_attachments::verify_ui_start_peer_attachments(
+                host.inner.files.uploads().clone(),
+                peer.node_id.clone(),
+                attachments,
+            )
+            .await
+        {
             return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_request",
-                "invalid UI launch request",
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "attachments were not uploaded by this peer",
                 false,
             );
         }
-    };
-    let command = goat2_contracts::ClientFrame::StartThread {
-        interaction_mode: request.interaction_mode,
-        req_id: key.clone(),
-        client_request_id: key.clone(),
-        kind: ThreadKind::User,
-        title: request.title,
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        machine: None,
-        model_selection: Some(request.model_selection),
-        runtime_mode: request.runtime_mode,
-        cwd: request.cwd,
-        text: request.text,
-        attachments: None,
-        context_records: None,
-        mode: None,
-        workspace_strategy: request.workspace_strategy,
-        project_id: request.project_id,
-    };
+    }
     Box::pin(run_ui_start(
         host,
         &peer.node_id,
         key,
         fingerprint,
-        &request.client_request_id,
+        &client_request_id,
         command,
     ))
     .await

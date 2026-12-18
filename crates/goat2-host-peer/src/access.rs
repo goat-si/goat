@@ -570,6 +570,7 @@ mod tests {
                     text: Some("hi".into()),
                     project_id: None,
                     workspace_strategy: None,
+                    attachments: None,
                 },
             },
             // Lane RP: a person's Add project on this machine.

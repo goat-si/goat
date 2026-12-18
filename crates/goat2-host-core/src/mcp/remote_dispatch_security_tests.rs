@@ -162,6 +162,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                         text: Some("escalate".into()),
                         project_id: None,
                         workspace_strategy: None,
+                        attachments: None,
                     },
                 },
             ),
@@ -273,7 +274,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             PeerRpcRequest::new(
                 "req-att-offer",
                 PeerRpcBody::UiAttachmentOffer {
-                    thread_id: thread_id.clone(),
+                    thread_id: Some(thread_id.clone()),
                     source_id: "src-1".into(),
                     attachment: UiAttachmentMeta {
                         kind: "file".into(),
@@ -290,7 +291,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             PeerRpcRequest::new(
                 "req-att-chunk",
                 PeerRpcBody::UiAttachmentChunk {
-                    thread_id,
+                    thread_id: Some(thread_id),
                     attachment_id: "att-1".into(),
                     offset: 0,
                     data: "aGVsbG8=".into(),
