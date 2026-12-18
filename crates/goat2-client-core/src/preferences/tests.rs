@@ -109,16 +109,36 @@ fn invalid_patch_is_transactional_and_rejects_unknown_keys_or_bad_values() {
     let before = store.snapshot();
     let rev_before = store.revision();
 
-    // Unknown key in same patch as valid key must reject whole patch atomically.
+    // Unknown key in same patch as valid key must reject whole patch atomically without echoing
+    // untrusted key text.
     let err = store
-        .apply_patch_json(r#"{"theme": "dark", "injectedAdminFlag": true}"#)
+        .apply_patch_json(r#"{"theme": "dark", "Bearer SECRET_KEY_NAME": true}"#)
         .expect_err("unknown key");
     assert!(matches!(
         err,
-        PreferencesError::InvalidPreference { ref key, .. } if key == "injectedAdminFlag"
+        PreferencesError::InvalidPreference { ref key, .. } if key == "unknown"
     ));
+    assert!(!err.to_string().contains("SECRET_KEY_NAME"));
     assert_eq!(store.snapshot(), before);
     assert_eq!(store.revision(), rev_before);
+
+    // P2-5: duplicate JSON keys and conflicting camelCase/snake_case aliases must be rejected.
+    assert!(matches!(
+        store.apply_patch_json(
+            r#"{"notificationPrivacy":42,"notificationPrivacy":"full_preview"}"#
+        ),
+        Err(PreferencesError::InvalidPreference { ref key, .. }) if key == "notificationPrivacy"
+    ));
+    assert!(matches!(
+        store.apply_patch_json(
+            r#"{"notificationPrivacy":"safe_generic","notification_privacy":"full_preview"}"#
+        ),
+        Err(PreferencesError::InvalidPreference { ref key, .. }) if key == "notificationPrivacy"
+    ));
+    assert_eq!(
+        store.snapshot().notification_privacy,
+        NotificationPrivacyMode::SafeGeneric
+    );
 
     // Invalid enum value.
     assert!(matches!(

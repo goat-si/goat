@@ -1,5 +1,6 @@
-use super::redactor::{
-    REDACTED_PLACEHOLDER, is_sensitive_key, is_word_boundary_before, next_char_len,
+use super::redact_common::{
+    REDACTED_PLACEHOLDER, is_key_boundary_before, is_sensitive_key, next_char_len,
+    percent_decode_ascii_lossy, scan_quoted_value_fail_closed,
 };
 
 const SENSITIVE_HEADER_NAMES: &[&str] = &[
@@ -77,7 +78,7 @@ fn redact_headers_in_line(line: &str) -> String {
 
     while pos < bytes.len() {
         let mut matched_header = None;
-        if is_header_boundary_before(bytes, pos) {
+        if is_key_boundary_before(bytes, pos) {
             for header in SENSITIVE_HEADER_NAMES {
                 if let Some(rest) = lower[pos..].strip_prefix(header)
                     && rest.starts_with(':')
@@ -90,22 +91,20 @@ fn redact_headers_in_line(line: &str) -> String {
         if let Some(hdr_len) = matched_header {
             let colon_pos = pos + hdr_len;
             let mut val_start = colon_pos + 1;
-            while val_start < bytes.len() && bytes[val_start] == b' ' {
+            while val_start < bytes.len() && bytes[val_start].is_ascii_whitespace() {
                 val_start += 1;
             }
             out.push_str(&body[pos..=colon_pos]);
             out.push(' ');
             out.push_str(REDACTED_PLACEHOLDER);
-            // If header starts the line, redact the entire line value; if mid-line (e.g., inside
-            // parentheses or JSON-like text), redact up to closing delimiter or end of line.
+
+            // Header at line start redacts the entire header value through end of line.
             if body[..pos].trim().is_empty() {
                 break;
             }
-            let mut end = val_start;
-            while end < bytes.len() && !matches!(bytes[end], b')' | b']' | b'}' | b'"' | b'\'') {
-                end += 1;
-            }
-            pos = end;
+            // Inline header redacts past quoted values and cookie pairs up to an unquoted closing
+            // structural delimiter (`)`, `]`, `}`), recognizing existing `[REDACTED]` atomically.
+            pos = scan_inline_header_value_end(body, bytes, val_start);
             continue;
         }
         let ch = next_char_len(body, pos);
@@ -115,6 +114,24 @@ fn redact_headers_in_line(line: &str) -> String {
 
     out.push_str(ending);
     out
+}
+
+fn scan_inline_header_value_end(body: &str, bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() {
+        if body[end..].starts_with(REDACTED_PLACEHOLDER) {
+            end += REDACTED_PLACEHOLDER.len();
+            continue;
+        }
+        match bytes[end] {
+            b'"' | b'\'' => {
+                end = scan_quoted_value_fail_closed(bytes, end);
+            }
+            b'{' | b')' | b']' | b'}' => break,
+            _ => end += 1,
+        }
+    }
+    end
 }
 
 pub(super) fn redact_urls_in_text(input: &str) -> String {
@@ -133,8 +150,20 @@ pub(super) fn redact_urls_in_text(input: &str) -> String {
         }
         if found_scheme {
             let mut end = pos;
-            while end < bytes.len() && !is_url_terminator(bytes[end]) {
+            while end < bytes.len() {
+                if input[end..].starts_with(REDACTED_PLACEHOLDER) {
+                    end += REDACTED_PLACEHOLDER.len();
+                    continue;
+                }
+                if is_url_terminator(bytes[end]) {
+                    break;
+                }
                 end += 1;
+            }
+            // Trim trailing sentence punctuation (e.g. `,` or `.`) only at the very end of the URL,
+            // never stopping early on RFC 3986 sub-delimiters like `,` inside userinfo or queries.
+            while end > pos && matches!(bytes[end - 1], b',' | b'.' | b';') {
+                end -= 1;
             }
             out.push_str(&redact_url(&input[pos..end]));
             pos = end;
@@ -176,9 +205,10 @@ fn redact_query_pairs(query: &str) -> String {
             out.push('&');
         }
         if let Some(eq_idx) = pair.find('=') {
-            let key = &pair[..eq_idx];
-            if is_sensitive_key(key) {
-                out.push_str(key);
+            let raw_key = &pair[..eq_idx];
+            let decoded_key = percent_decode_ascii_lossy(raw_key);
+            if is_sensitive_key(raw_key) || is_sensitive_key(&decoded_key) {
+                out.push_str(raw_key);
                 out.push('=');
                 out.push_str(REDACTED_PLACEHOLDER);
             } else {
@@ -191,13 +221,6 @@ fn redact_query_pairs(query: &str) -> String {
     out
 }
 
-fn is_header_boundary_before(bytes: &[u8], pos: usize) -> bool {
-    if !is_word_boundary_before(bytes, pos) {
-        return false;
-    }
-    pos == 0 || bytes[pos - 1] != b'-'
-}
-
 fn is_url_start_boundary(bytes: &[u8], pos: usize) -> bool {
     if pos == 0 {
         return true;
@@ -207,5 +230,5 @@ fn is_url_start_boundary(bytes: &[u8], pos: usize) -> bool {
 }
 
 fn is_url_terminator(b: u8) -> bool {
-    b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | b',')
+    b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}')
 }

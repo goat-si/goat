@@ -10,6 +10,7 @@ use super::types::{
     FfiDismissDirective, FfiIncomingNotification, FfiLiveActivityDecision, FfiLiveActivityInput,
     FfiNotificationActionKind, FfiNotificationDecision, FfiNotificationError, FfiNotificationTap,
     FfiPushRegistrationOutcome, FfiPushRegistrationRecord, FfiRegisterPushInput,
+    FfiTapRouteOutcome,
 };
 
 fn lock_guard<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, FfiNotificationError> {
@@ -178,6 +179,23 @@ impl NotificationCoordinatorHandle {
                 action: action.into(),
                 projected: projected.into(),
             })
+        })
+    }
+
+    pub fn route_tap_with_catalog(
+        &self,
+        tap: FfiNotificationTap,
+        known_environment_ids: Vec<String>,
+        catalog_ready: bool,
+    ) -> Result<FfiTapRouteOutcome, FfiNotificationError> {
+        run_contained(|| {
+            let mut guard = lock_guard(&self.inner)?;
+            let known: BTreeSet<String> = known_environment_ids.into_iter().collect();
+            let core_tap = tap.into();
+            guard
+                .route_tap_with_catalog(&core_tap, &known, catalog_ready)
+                .map(Into::into)
+                .map_err(Into::into)
         })
     }
 

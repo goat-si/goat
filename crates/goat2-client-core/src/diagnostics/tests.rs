@@ -47,6 +47,76 @@ fn redacts_bearer_dpop_jwt_cookies_query_secrets_and_private_keys() {
 }
 
 #[test]
+fn redacts_p1_bypass_vectors_tabs_quotes_encoded_keys_commas_and_truncated_json() {
+    let vectors = [
+        "Bearer\tCANARY",
+        "DPoP\tCANARY",
+        "Basic\tCANARY",
+        "headers Cookie: sid=\"CANARY\"",
+        "https://a:CANARY,xyz@host/path",
+        "https://host/?%74oken=CANARY&safe=ok",
+        "{\"password\":\n\"CANARY\"}",
+        "password = \"CANARY\"",
+        "{\"token\":\"CANARY",
+        "ws fail (Cookie: sid=CANARY; DPoP: CANARY) uri=goat2-approve:mesh/v1?c=CANARY",
+    ];
+
+    let mut collector = DiagnosticsCollector::new();
+    for (idx, raw) in vectors.iter().enumerate() {
+        let scrubbed = redact_text(raw);
+        assert!(
+            !scrubbed.contains("CANARY"),
+            "vector #{idx} leaked CANARY: raw={raw:?} scrubbed={scrubbed:?}"
+        );
+        // P3-1 idempotence check: repeated redaction never mutates or adds stray brackets.
+        let twice = redact_text(&scrubbed);
+        assert_eq!(
+            twice, scrubbed,
+            "redaction is not idempotent for vector #{idx}: once={scrubbed:?} twice={twice:?}"
+        );
+
+        collector.record(
+            100 + idx as u64,
+            DiagnosticSeverity::Warn,
+            "net",
+            raw,
+            BTreeMap::new(),
+        );
+    }
+
+    let bundle = collector
+        .export_support_bundle_json("2.5.0", "ios", 999)
+        .expect("export");
+    assert!(!bundle.contains("CANARY"));
+    assert!(!bundle.contains("[REDACTED]]"));
+}
+
+#[test]
+fn classifies_sensitive_field_keys_before_truncation_and_scales_linearly() {
+    let mut collector = DiagnosticsCollector::new();
+    let long_sensitive_key = format!("{}Token", "a".repeat(64));
+    let mut fields = BTreeMap::new();
+    fields.insert(long_sensitive_key, "FIELD_CANARY_999".into());
+
+    let entry = collector.record(200, DiagnosticSeverity::Info, "auth", "field test", fields);
+    assert_eq!(entry.fields.len(), 1);
+    assert_eq!(
+        entry.fields.values().next().map(String::as_str),
+        Some(REDACTED_PLACEHOLDER)
+    );
+    let bundle = collector
+        .export_support_bundle_json("2.5.0", "android", 300)
+        .expect("export");
+    assert!(!bundle.contains("FIELD_CANARY_999"));
+
+    // P1-3 linear-time regression: 16 KiB repeated hyphenated key must scrub cleanly without
+    // quadratic blowup.
+    let adversarial = format!("{}=CANARY_TAIL&token=CANARY_REAL", "x-".repeat(8192));
+    let scrubbed = redact_text(&adversarial);
+    assert!(!scrubbed.contains("CANARY_REAL"));
+}
+
+#[test]
 fn redacts_truncated_pem_key_and_sensitive_urls() {
     let truncated_pem =
         "crash log:\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw";
@@ -60,14 +130,6 @@ fn redacts_truncated_pem_key_and_sensitive_urls() {
         safe_url,
         "goat2://connect/join?token=[REDACTED]&handoff=[REDACTED]&env=env-1"
     );
-
-    // Mid-line Cookie/DPoP headers and goat2-approve QR challenge URIs are also scrubbed.
-    let inline = "ws fail (Cookie: sid=INLINE_COOKIE_77; DPoP: raw_dpop_proof_88) uri=goat2-approve:mesh/v1?c=CHALLENGE_99";
-    let scrubbed_inline = redact_text(inline);
-    assert!(!scrubbed_inline.contains("INLINE_COOKIE_77"));
-    assert!(!scrubbed_inline.contains("raw_dpop_proof_88"));
-    assert!(!scrubbed_inline.contains("CHALLENGE_99"));
-    assert!(scrubbed_inline.contains("goat2-approve:[REDACTED]"));
 }
 
 #[test]
@@ -101,6 +163,7 @@ fn collector_redacts_on_ingest_and_export_and_bounds_ring_buffer() {
     assert_eq!(entries[2].sequence, 5);
     for entry in &entries {
         assert!(!entry.message.contains(secret_token));
+        assert!(!entry.message.contains("[REDACTED]]"));
         assert_eq!(
             entry.fields.get("cookie").map(String::as_str),
             Some(REDACTED_PLACEHOLDER)
@@ -121,12 +184,12 @@ fn collector_redacts_on_ingest_and_export_and_bounds_ring_buffer() {
     assert!(!json.contains(secret_token));
     assert!(!json.contains(secret_field));
     assert!(!json.contains("TOK_"));
+    assert!(!json.contains("[REDACTED]]"));
     assert!(json.contains("\"schemaVersion\":1"));
     assert!(json.contains("\"redacted\":true"));
     assert!(json.contains("\"droppedCount\":2"));
     assert!(json.contains("\"first_frame\""));
 
-    // Deterministic export.
     let json_repeat = collector
         .export_support_bundle_json("2.4.0", "ios", 2000)
         .expect("export json 2");

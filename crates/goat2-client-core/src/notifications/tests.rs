@@ -6,8 +6,8 @@ use crate::preferences::NotificationPrivacyMode;
 use super::{
     DismissDirective, IncomingNotification, LiveActivityInput, NotificationActionKind,
     NotificationCategory, NotificationCoordinator, NotificationDecisionReason, NotificationError,
-    NotificationSource, NotificationTap, PushPlatform, RegisterPushInput, project_live_activity,
-    project_notification,
+    NotificationSource, NotificationTap, PushPlatform, RegisterPushInput, TapRouteOutcome,
+    project_live_activity, project_notification,
 };
 
 #[test]
@@ -45,7 +45,6 @@ fn push_token_registry_isolates_side_by_side_bundles_on_same_device() {
     assert_eq!(native_dev.generation, 1);
     assert_eq!(coord.registry().list_for_device("dev-iphone-1").len(), 2);
 
-    // Re-registering identical state is idempotent (changed == false).
     let (_, changed_again) = coord
         .register_push_token(RegisterPushInput {
             device_id: "dev-iphone-1".into(),
@@ -60,7 +59,6 @@ fn push_token_registry_isolates_side_by_side_bundles_on_same_device() {
         .expect("re-register idempotent");
     assert!(!changed_again);
 
-    // Rotating dev token NEVER touches prod token.
     let rotated = coord
         .rotate_push_token(
             "dev-iphone-1",
@@ -79,7 +77,6 @@ fn push_token_registry_isolates_side_by_side_bundles_on_same_device() {
         "apns_prod_token_aaa"
     );
 
-    // Unregistering dev bundle leaves prod bundle intact.
     assert!(coord.unregister_push_token("dev-iphone-1", "ai.trygoat.native.dev"));
     assert_eq!(coord.registry().list_for_device("dev-iphone-1").len(), 1);
     assert!(
@@ -89,14 +86,13 @@ fn push_token_registry_isolates_side_by_side_bundles_on_same_device() {
             .is_some()
     );
 
-    // Debug representation never leaks raw push token.
     let debug_str = format!("{rotated:?}");
     assert!(!debug_str.contains("apns_dev_token_ccc"));
 }
 
 #[test]
-fn safe_generic_projection_never_leaks_prompts_code_titles_or_secrets() {
-    let secret_prompt = "Deploy prod DB with Bearer SUPER_SECRET_TOKEN_999";
+fn safe_generic_and_full_preview_never_leak_secrets_including_tab_bearer() {
+    let secret_prompt = "Deploy prod DB with Bearer\tSUPER_SECRET_TOKEN_999";
     let secret_code = "fn leak() { const API_KEY = \"sk-proj-SECRET_KEY_123456\"; }";
     let secret_title = "Confidential Acquisition Repo";
 
@@ -121,7 +117,6 @@ fn safe_generic_projection_never_leaks_prompts_code_titles_or_secrets() {
     assert_eq!(projected.subtitle, None);
     assert_eq!(projected.body, "An agent needs your decision");
     assert_eq!(projected.privacy_mode, NotificationPrivacyMode::SafeGeneric);
-    // Routing metadata preserved without leaking content.
     assert_eq!(projected.environment_id.as_deref(), Some("env-mac-1"));
     assert_eq!(projected.request_id.as_deref(), Some("req-77"));
     assert_eq!(projected.badge_count, Some(3));
@@ -141,7 +136,7 @@ fn safe_generic_projection_never_leaks_prompts_code_titles_or_secrets() {
         );
     }
 
-    // Even in FullPreview mode, embedded secrets are scrubbed as defense in depth.
+    // Even in FullPreview mode, tab-separated Bearer/DPoP and embedded secrets are scrubbed.
     let full = project_notification(&incoming, NotificationPrivacyMode::FullPreview)
         .expect("full_preview projection");
     assert!(!full.body.contains("sk-proj-SECRET_KEY_123456"));
@@ -154,14 +149,13 @@ fn safe_generic_projection_never_leaks_prompts_code_titles_or_secrets() {
     );
     assert!(full.title.contains("Confidential"));
 
-    // Live Activity also obeys B-18 safe_generic.
     let la = project_live_activity(
         &LiveActivityInput {
             active_count: 2,
             phase: "working".into(),
             raw_project_title: Some("TopSecretProject".into()),
             raw_thread_title: Some("Rotate prod password=hunter2".into()),
-            raw_status_detail: Some("Running Bearer TOP_SECRET_JWT".into()),
+            raw_status_detail: Some("Running Bearer\tTOP_SECRET_JWT".into()),
         },
         NotificationPrivacyMode::SafeGeneric,
     );
@@ -173,8 +167,50 @@ fn safe_generic_projection_never_leaks_prompts_code_titles_or_secrets() {
 }
 
 #[test]
-fn deduplicates_local_and_remote_events_and_exempts_approvals_from_fatigue() {
+fn deduplicates_without_delimiter_collision_and_exempts_approvals_from_fatigue() {
     let mut coord = NotificationCoordinator::with_coalesce_window_ms(5_000);
+
+    // P2-3: `(env="a::b", event="c")` must NOT collide with `(env="a", event="b::c")`.
+    let first_pair = IncomingNotification {
+        event_id: "c".into(),
+        source: NotificationSource::LocalSocket,
+        category: NotificationCategory::TurnCompleted,
+        environment_id: Some("a::b".into()),
+        thread_id: Some("thr-1".into()),
+        bot_id: None,
+        request_id: None,
+        raw_title: None,
+        raw_subtitle: None,
+        raw_body: None,
+        badge_count: None,
+    };
+    let second_pair = IncomingNotification {
+        event_id: "b::c".into(),
+        source: NotificationSource::RemotePush,
+        category: NotificationCategory::NeedsApproval,
+        environment_id: Some("a".into()),
+        thread_id: Some("thr-1".into()),
+        bot_id: None,
+        request_id: Some("req-distinct".into()),
+        raw_title: None,
+        raw_subtitle: None,
+        raw_body: None,
+        badge_count: None,
+    };
+    assert_eq!(
+        coord
+            .evaluate_incoming(&first_pair, NotificationPrivacyMode::SafeGeneric, 1_000)
+            .expect("first pair")
+            .action,
+        NotificationActionKind::Display
+    );
+    assert_eq!(
+        coord
+            .evaluate_incoming(&second_pair, NotificationPrivacyMode::SafeGeneric, 1_010)
+            .expect("second pair must not collide")
+            .action,
+        NotificationActionKind::Display
+    );
 
     let local = IncomingNotification {
         event_id: "evt-100".into(),
@@ -196,7 +232,6 @@ fn deduplicates_local_and_remote_events_and_exempts_approvals_from_fatigue() {
     assert_eq!(d1.action, NotificationActionKind::Display);
     assert_eq!(d1.reason, NotificationDecisionReason::DeliverNormal);
 
-    // Same event arriving via remote push is deduplicated.
     let mut remote_dup = local.clone();
     remote_dup.source = NotificationSource::RemotePush;
     let d2 = coord
@@ -206,7 +241,6 @@ fn deduplicates_local_and_remote_events_and_exempts_approvals_from_fatigue() {
     assert_eq!(d2.reason, NotificationDecisionReason::DuplicateEvent);
     assert!(d2.projected.is_none());
 
-    // Rapid second non-urgent event on the same thread within coalesce window is suppressed.
     let mut rapid = local.clone();
     rapid.event_id = "evt-101".into();
     let d3 = coord
@@ -215,7 +249,6 @@ fn deduplicates_local_and_remote_events_and_exempts_approvals_from_fatigue() {
     assert_eq!(d3.action, NotificationActionKind::SuppressFatigue);
     assert_eq!(d3.reason, NotificationDecisionReason::CoalesceWindow);
 
-    // Urgent approval on the SAME thread inside coalesce window is NEVER suppressed.
     let approval = IncomingNotification {
         event_id: "evt-102".into(),
         source: NotificationSource::RemotePush,
@@ -237,56 +270,111 @@ fn deduplicates_local_and_remote_events_and_exempts_approvals_from_fatigue() {
 }
 
 #[test]
-fn dismiss_fencing_and_tap_routing_deduplicate_and_validate_known_envs() {
+fn dismiss_fencing_preserves_independent_threads_and_requests_while_fencing_stale_sweeps() {
     let mut coord = NotificationCoordinator::new();
 
-    let first = coord
-        .evaluate_dismiss(&DismissDirective {
-            event_id: "dis-1".into(),
-            environment_id: "env-1".into(),
-            thread_id: "thr-1".into(),
-            request_id: Some("req-1".into()),
-            sequence: 5,
-            badge_count: Some(0),
-        })
-        .expect("dismiss seq 5");
-    assert_eq!(first, NotificationActionKind::DismissExisting);
+    // P1-4 exact scenario: (E, A, R1, 5) -> (E, B, None, 4) -> (E, A, R2, 3) -> (E, A, None, 2)
+    // must ALL return DismissExisting because none supersedes another.
+    for (event_id, thread_id, request_id, seq) in [
+        ("dis-1", "thr-a", Some("req-1"), 5u64),
+        ("dis-2", "thr-b", None, 4),
+        ("dis-3", "thr-a", Some("req-2"), 3),
+        ("dis-4", "thr-a", None, 2),
+    ] {
+        let action = coord
+            .evaluate_dismiss(&DismissDirective {
+                event_id: event_id.into(),
+                environment_id: "env-e".into(),
+                thread_id: thread_id.into(),
+                request_id: request_id.map(str::to_owned),
+                sequence: seq,
+                badge_count: Some(0),
+            })
+            .expect(event_id);
+        assert_eq!(
+            action,
+            NotificationActionKind::DismissExisting,
+            "independent dismissal {event_id} must not be suppressed"
+        );
+    }
 
-    // Older sequence is ignored.
-    let stale = coord
-        .evaluate_dismiss(&DismissDirective {
-            event_id: "dis-2".into(),
-            environment_id: "env-1".into(),
-            thread_id: "thr-1".into(),
-            request_id: None,
-            sequence: 4,
-            badge_count: Some(0),
-        })
-        .expect("dismiss seq 4");
-    assert_eq!(stale, NotificationActionKind::Ignore);
-
-    let known: BTreeSet<String> = ["env-1".to_owned()].into_iter().collect();
-    let tap = NotificationTap {
-        notification_id: "notif-tap-1".into(),
-        category: NotificationCategory::NeedsApproval,
-        environment_id: Some("env-1".into()),
-        thread_id: Some("thr-1".into()),
-        bot_id: None,
-        request_id: Some("req-1".into()),
-    };
-    let routed = coord.route_tap(&tap, &known).expect("route tap");
+    // Earlier request on thr-a (seq 1 <= sweep seq 2) IS fenced.
     assert_eq!(
-        routed,
-        Some(DeepLinkTarget::Approval {
-            environment_id: "env-1".into(),
-            request_id: "req-1".into(),
-            thread_id: Some("thr-1".into()),
-        })
+        coord
+            .evaluate_dismiss(&DismissDirective {
+                event_id: "dis-5".into(),
+                environment_id: "env-e".into(),
+                thread_id: "thr-a".into(),
+                request_id: Some("req-old".into()),
+                sequence: 1,
+                badge_count: None,
+            })
+            .expect("covered by sweep"),
+        NotificationActionKind::Ignore
     );
-    // Repeated tap with same notification_id is ignored.
-    assert_eq!(coord.route_tap(&tap, &known).expect("dup tap"), None);
 
-    // Unknown environment falls back safely to Inbox approvals queue.
+    // P2-7: whitespace-padded env `" env-e "` canonicalizes to `"env-e"` and is fenced by sweep 4!
+    assert_eq!(
+        coord
+            .evaluate_dismiss(&DismissDirective {
+                event_id: "dis-6".into(),
+                environment_id: " env-e ".into(),
+                thread_id: " thr-b ".into(),
+                request_id: None,
+                sequence: 3,
+                badge_count: None,
+            })
+            .expect("padded stale sweep"),
+        NotificationActionKind::Ignore
+    );
+}
+
+#[test]
+fn tap_routing_defers_while_catalog_loading_and_deduplicates_once_routed() {
+    let mut coord = NotificationCoordinator::new();
+    let empty_catalog: BTreeSet<String> = BTreeSet::new();
+    let loaded_catalog: BTreeSet<String> = ["env-1".to_owned()].into_iter().collect();
+
+    let bot_tap = NotificationTap {
+        notification_id: "notif-cold-1".into(),
+        category: NotificationCategory::BotReply,
+        environment_id: Some("env-1".into()),
+        thread_id: Some("thr-bot-1".into()),
+        bot_id: Some("bot-main".into()),
+        request_id: None,
+    };
+
+    // P2-4: Before catalog loads, tap defers WITHOUT consuming notification_id.
+    assert_eq!(
+        coord
+            .route_tap_with_catalog(&bot_tap, &empty_catalog, false)
+            .expect("defer"),
+        TapRouteOutcome::DeferredCatalogNotReady
+    );
+
+    // Once catalog loads, retrying the SAME tap routes directly to the intended bot conversation.
+    assert_eq!(
+        coord
+            .route_tap_with_catalog(&bot_tap, &loaded_catalog, true)
+            .expect("routed"),
+        TapRouteOutcome::Routed {
+            target: DeepLinkTarget::Bot {
+                environment_id: Some("env-1".into()),
+                bot_id: Some("bot-main".into()),
+                task_id: Some("thr-bot-1".into()),
+            }
+        }
+    );
+
+    // Second delivery after routing is deduplicated.
+    assert_eq!(
+        coord
+            .route_tap_with_catalog(&bot_tap, &loaded_catalog, true)
+            .expect("duplicate"),
+        TapRouteOutcome::Duplicate
+    );
+
+    // Unknown environment with loaded catalog falls back safely to Inbox approvals queue.
     let unknown_env_tap = NotificationTap {
         notification_id: "notif-tap-2".into(),
         category: NotificationCategory::NeedsApproval,
@@ -296,7 +384,9 @@ fn dismiss_fencing_and_tap_routing_deduplicate_and_validate_known_envs() {
         request_id: Some("req-2".into()),
     };
     assert_eq!(
-        coord.route_tap(&unknown_env_tap, &known).expect("fallback"),
+        coord
+            .route_tap(&unknown_env_tap, &loaded_catalog)
+            .expect("fallback"),
         Some(DeepLinkTarget::Inbox {
             environment_id: None,
             filter: Some("approvals".into()),
@@ -313,7 +403,7 @@ fn dismiss_fencing_and_tap_routing_deduplicate_and_validate_known_envs() {
         request_id: None,
     };
     assert!(matches!(
-        coord.route_tap(&bad_tap, &known),
+        coord.route_tap(&bad_tap, &loaded_catalog),
         Err(NotificationError::InvalidPayload { .. })
     ));
 }

@@ -84,7 +84,10 @@ impl DeepLinkRouterHandle {
     ) -> Result<FfiDispatchOutcome, FfiCorePlatformError> {
         run_contained(|| {
             let mut guard = lock_guard(&self.inner)?;
-            Ok(guard.submit_push_tap(target.into(), received_at_ms).into())
+            guard
+                .submit_push_tap(target.into(), received_at_ms)
+                .map(Into::into)
+                .map_err(Into::into)
         })
     }
 
@@ -205,15 +208,16 @@ impl DiagnosticsCollectorHandle {
         fields: Vec<FfiDiagnosticField>,
     ) -> Result<FfiDiagnosticEntry, FfiCorePlatformError> {
         run_contained(|| {
-            let mut guard = lock_guard(&self.inner)?;
-            let entry = guard.record(
+            // Scrub and bound input BEFORE acquiring the ring-buffer lock.
+            let prepared = DiagnosticsCollector::prepare_record(
                 timestamp_ms,
                 severity.into(),
                 &component,
                 &message,
                 fields_to_map(fields),
             );
-            Ok(entry.into())
+            let mut guard = lock_guard(&self.inner)?;
+            Ok(guard.push_prepared(prepared).into())
         })
     }
 

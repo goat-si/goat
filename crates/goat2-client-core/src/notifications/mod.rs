@@ -28,6 +28,7 @@ pub use registry::{
 };
 pub use router::{
     DEFAULT_COALESCE_WINDOW_MS, MAX_HANDLED_TAPS, MAX_SEEN_EVENTS, NotificationCoordinator,
+    TapRouteOutcome,
 };
 
 use crate::contracts::CoreContractError;

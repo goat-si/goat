@@ -33,9 +33,9 @@ pub fn parse_deep_link(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
         });
     }
 
-    // Reject control characters (including CRLF and NUL) before trimming so leading/trailing
-    // injected `\r`/`\n` never silently pass.
-    if contains_raw_control_char(raw_url) || contains_encoded_control_char(raw_url) {
+    // Reject Unicode/ASCII control characters (including CRLF, NUL, and C1 controls like U+0085)
+    // before trimming so leading/trailing injected controls never silently pass.
+    if contains_control_char(raw_url) || contains_encoded_control_char(raw_url) {
         return Err(DeepLinkError::Blocked {
             reason: BlockedLinkReason::UnsafeCharacters,
             detail: "URL contains forbidden control or CRLF characters".into(),
@@ -69,7 +69,7 @@ pub fn parse_deep_link(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
     if DANGEROUS_SCHEMES.contains(&lower_scheme.as_str()) {
         return Err(DeepLinkError::Blocked {
             reason: BlockedLinkReason::DangerousScheme,
-            detail: format!("dangerous scheme `{lower_scheme}` is forbidden"),
+            detail: "dangerous URL scheme is forbidden".into(),
         });
     }
 
@@ -81,7 +81,7 @@ pub fn parse_deep_link(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
         _ => {
             return Err(DeepLinkError::Blocked {
                 reason: BlockedLinkReason::UnsupportedScheme,
-                detail: format!("scheme `{lower_scheme}` is not supported"),
+                detail: "URL scheme is not supported".into(),
             });
         }
     };
@@ -122,7 +122,7 @@ pub fn parse_deep_link(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
     if is_blocked_approval_route(&segments) {
         return Err(DeepLinkError::Blocked {
             reason: BlockedLinkReason::ExternalApprovalForbidden,
-            detail: format!("external `{head}` deep links are forbidden"),
+            detail: "external approval deep links are forbidden".into(),
         });
     }
 
@@ -130,8 +130,25 @@ pub fn parse_deep_link(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
     Ok(ParsedDeepLink { scheme, target })
 }
 
-pub(super) fn contains_raw_control_char(s: &str) -> bool {
-    s.bytes().any(|b| b < 0x20 || b == 0x7F)
+pub(super) fn contains_control_char(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+/// Reject residual percent-encoded traversal, separator, or control sequences (e.g. `%2e`, `%2f`,
+/// `%5c`, `%00`, `%0d`, `%0a`) that survive one decoding pass due to double-encoding (`%252e%252e`).
+pub(super) fn contains_dangerous_residual_escape(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(decoded) = decode_hex_pair(bytes[i + 1], bytes[i + 2])
+            && (decoded < 0x20 || decoded == 0x7F || matches!(decoded, b'.' | b'/' | b'\\' | b'%'))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 fn contains_encoded_control_char(s: &str) -> bool {
@@ -206,7 +223,12 @@ fn check_raw_traversal(raw_authority_and_path: &str) -> Result<(), DeepLinkError
             continue;
         }
         let decoded = percent_decode_segment(raw_seg)?;
-        if decoded == "." || decoded == ".." || decoded.contains('/') || decoded.contains('\\') {
+        if decoded == "."
+            || decoded == ".."
+            || decoded.contains('/')
+            || decoded.contains('\\')
+            || contains_dangerous_residual_escape(&decoded)
+        {
             return Err(DeepLinkError::Blocked {
                 reason: BlockedLinkReason::PathTraversal,
                 detail: "URL path contains traversal or encoded separator segment".into(),
@@ -245,9 +267,16 @@ fn percent_decode_segment(raw: &str) -> Result<String, DeepLinkError> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| DeepLinkError::Malformed {
+    let decoded = String::from_utf8(out).map_err(|_| DeepLinkError::Malformed {
         reason: "percent-decoded path segment is not valid UTF-8".into(),
-    })
+    })?;
+    if contains_control_char(&decoded) {
+        return Err(DeepLinkError::Blocked {
+            reason: BlockedLinkReason::UnsafeCharacters,
+            detail: "percent-decoded segment contains Unicode control characters".into(),
+        });
+    }
+    Ok(decoded)
 }
 
 fn extract_route_segments(
@@ -273,7 +302,7 @@ fn extract_route_segments(
             if !ALLOWED_UNIVERSAL_HOSTS.contains(&host.as_str()) {
                 return Err(DeepLinkError::Blocked {
                     reason: BlockedLinkReason::UntrustedHost,
-                    detail: format!("universal link host `{host}` is not allowlisted"),
+                    detail: "universal link host is not allowlisted".into(),
                 });
             }
         }
@@ -308,23 +337,28 @@ fn extract_route_segments(
     Ok(out)
 }
 
-fn validate_segment_safety(segment: &str) -> Result<(), DeepLinkError> {
+pub(super) fn validate_segment_safety(segment: &str) -> Result<(), DeepLinkError> {
     if segment.is_empty() || segment.len() > MAX_ID_SEGMENT_BYTES {
         return Err(DeepLinkError::Blocked {
             reason: BlockedLinkReason::MalformedTarget,
             detail: "path segment length is invalid".into(),
         });
     }
-    if segment == "." || segment == ".." || segment.contains('/') || segment.contains('\\') {
-        return Err(DeepLinkError::Blocked {
-            reason: BlockedLinkReason::PathTraversal,
-            detail: "path segment contains traversal or path separator".into(),
-        });
-    }
-    if contains_raw_control_char(segment) {
+    if contains_control_char(segment) {
         return Err(DeepLinkError::Blocked {
             reason: BlockedLinkReason::UnsafeCharacters,
             detail: "path segment contains control characters".into(),
+        });
+    }
+    if segment == "."
+        || segment == ".."
+        || segment.contains('/')
+        || segment.contains('\\')
+        || contains_dangerous_residual_escape(segment)
+    {
+        return Err(DeepLinkError::Blocked {
+            reason: BlockedLinkReason::PathTraversal,
+            detail: "path segment contains traversal or encoded separator".into(),
         });
     }
     Ok(())

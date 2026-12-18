@@ -34,6 +34,20 @@ fn deep_link_handle_buffers_cold_start_and_blocks_unsafe_urls() {
             .expect("buffer"),
         FfiDispatchOutcome::Buffered { pending_count: 1 }
     );
+    // P2-1: Foreign-constructed push tap with unsafe relay hint is rejected at the FFI boundary.
+    assert!(matches!(
+        router.submit_push_tap(
+            FfiDeepLinkTarget::Pairing {
+                invite_code: Some("abc".into()),
+                relay_hint: Some("javascript:CANARY".into()),
+            },
+            101,
+        ),
+        Err(FfiCorePlatformError::LinkBlocked {
+            reason: FfiBlockedLinkReason::DangerousScheme,
+            ..
+        })
+    ));
     let drained = router.mark_ready().expect("mark_ready");
     assert_eq!(drained.len(), 1);
     assert!(router.is_ready().expect("ready now"));
@@ -60,10 +74,27 @@ fn preferences_handle_defaults_and_atomic_json_patch() {
     assert!(updated.compact_density);
     assert_eq!(store.revision().expect("rev"), 1);
 
+    let err = store
+        .apply_patch_json(r#"{"Bearer CANARY":1}"#.into())
+        .expect_err("unknown key");
     assert!(matches!(
-        store.apply_patch_json(r#"{"unknownKey":1}"#.into()),
+        err,
+        FfiCorePlatformError::InvalidPreference { .. }
+    ));
+    assert!(!err.to_string().contains("CANARY"));
+
+    // P2-5: duplicate / conflicting privacy keys fail closed without changing privacy mode.
+    assert!(matches!(
+        store.apply_patch_json(
+            r#"{"notificationPrivacy":"safe_generic","notification_privacy":"full_preview"}"#
+                .into()
+        ),
         Err(FfiCorePlatformError::InvalidPreference { .. })
     ));
+    assert_eq!(
+        store.snapshot().expect("snap").notification_privacy,
+        FfiNotificationPrivacyMode::SafeGeneric
+    );
 
     let json = store.to_json().expect("to_json");
     let restored = PreferencesStoreHandle::from_json(json).expect("from_json");
@@ -72,29 +103,42 @@ fn preferences_handle_defaults_and_atomic_json_patch() {
 
 #[test]
 fn diagnostics_handle_redacts_secrets_in_entries_and_support_bundle() {
-    let secret = "Bearer TOP_SECRET_FFI_TOKEN_8899";
+    let secret = "Bearer\tTOP_SECRET_FFI_TOKEN_8899";
     assert!(!redact_diagnostic_text(secret.into()).contains("TOP_SECRET_FFI_TOKEN_8899"));
 
     let diag = DiagnosticsCollectorHandle::with_capacity(4);
+    let long_key = format!("{}Token", "a".repeat(64));
     let entry = diag
         .record(
             500,
             FfiDiagnosticSeverity::Error,
             "auth".into(),
-            format!("token refresh failed: Authorization: {secret}"),
-            vec![FfiDiagnosticField {
-                key: "cookie".into(),
-                value: "sid=COOKIE_SECRET_VALUE".into(),
-            }],
+            format!(
+                "token refresh failed: Authorization: {secret} {{\"password\":\n\"PW_CANARY\"}}"
+            ),
+            vec![
+                FfiDiagnosticField {
+                    key: "cookie".into(),
+                    value: "sid=COOKIE_SECRET_VALUE".into(),
+                },
+                FfiDiagnosticField {
+                    key: long_key,
+                    value: "LONG_KEY_CANARY".into(),
+                },
+            ],
         )
         .expect("record");
     assert!(!entry.message.contains("TOP_SECRET_FFI_TOKEN_8899"));
-    assert_eq!(entry.fields[0].value, "[REDACTED]");
+    assert!(!entry.message.contains("PW_CANARY"));
+    assert!(entry.fields.iter().all(|f| f.value == "[REDACTED]"));
 
     let bundle = diag
         .export_support_bundle_json("2.5.0".into(), "android".into(), 600)
         .expect("export");
     assert!(!bundle.contains("TOP_SECRET_FFI_TOKEN_8899"));
     assert!(!bundle.contains("COOKIE_SECRET_VALUE"));
+    assert!(!bundle.contains("LONG_KEY_CANARY"));
+    assert!(!bundle.contains("PW_CANARY"));
+    assert!(!bundle.contains("[REDACTED]]"));
     assert!(bundle.contains("\"redacted\":true"));
 }

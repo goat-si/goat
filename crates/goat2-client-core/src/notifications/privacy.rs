@@ -170,7 +170,8 @@ fn sanitize_preview_text(raw: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    collapsed.split_whitespace().collect::<Vec<_>>().join(" ")
+    let normalized = collapsed.split_whitespace().collect::<Vec<_>>().join(" ");
+    redact_text(&normalized)
 }
 
 fn validate_opaque_id(field: &str, raw: &str) -> Result<(), NotificationError> {
@@ -180,7 +181,7 @@ fn validate_opaque_id(field: &str, raw: &str) -> Result<(), NotificationError> {
             reason: format!("`{field}` must be 1..=256 bytes"),
         });
     }
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7F)
+    if trimmed.chars().any(char::is_control)
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed == "."

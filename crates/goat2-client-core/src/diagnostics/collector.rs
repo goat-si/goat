@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
+use super::redact_common::truncate_utf8;
 use super::{
     DiagnosticEntry, DiagnosticSeverity, DiagnosticsError, REDACTED_PLACEHOLDER, StartupMetric,
     SupportBundle, is_sensitive_key, redact_text,
@@ -17,6 +18,16 @@ pub const MAX_FIELDS_PER_ENTRY: usize = 16;
 pub const MAX_DIAGNOSTICS_TOTAL_BYTES: usize = 512 * 1024;
 /// Maximum startup metrics retained per session.
 const MAX_STARTUP_METRICS: usize = 64;
+
+/// Redacted, bounded entry payload prepared outside any mutex lock.
+#[derive(Debug, Clone)]
+pub struct PreparedDiagnosticRecord {
+    pub(super) timestamp_ms: u64,
+    pub(super) severity: DiagnosticSeverity,
+    pub(super) component: String,
+    pub(super) message: String,
+    pub(super) fields: BTreeMap<String, String>,
+}
 
 /// Bounded, redacting ring-buffer diagnostics collector.
 #[derive(Debug, Clone)]
@@ -53,18 +64,18 @@ impl DiagnosticsCollector {
         }
     }
 
-    /// Record a diagnostic entry, redacting secrets before inserting into the ring buffer.
-    pub fn record(
-        &mut self,
+    /// Scrub and bound a diagnostic record before acquiring any ring-buffer lock.
+    ///
+    /// Classifies structured field keys for sensitivity on the **complete untruncated key** before
+    /// truncating the stored key name so a long key ending in `Token` or `Secret` never loses its
+    /// sensitive classification.
+    pub fn prepare_record(
         timestamp_ms: u64,
         severity: DiagnosticSeverity,
         component: &str,
         message: &str,
         fields: BTreeMap<String, String>,
-    ) -> DiagnosticEntry {
-        let sequence = self.next_sequence;
-        self.next_sequence = self.next_sequence.saturating_add(1);
-
+    ) -> PreparedDiagnosticRecord {
         let safe_component = truncate_utf8(&redact_text(component.trim()), 64);
         let safe_component = if safe_component.is_empty() {
             "unknown".to_owned()
@@ -75,26 +86,46 @@ impl DiagnosticsCollector {
         let safe_message = truncate_utf8(&redact_text(message), MAX_MESSAGE_BYTES);
 
         let mut safe_fields = BTreeMap::new();
-        for (key, value) in fields.into_iter().take(MAX_FIELDS_PER_ENTRY) {
-            let clean_key = truncate_utf8(&redact_text(key.trim()), 64);
+        for (raw_key, raw_value) in fields.into_iter().take(MAX_FIELDS_PER_ENTRY) {
+            let trimmed_key = raw_key.trim();
+            if trimmed_key.is_empty() {
+                continue;
+            }
+            // Classify sensitivity on the full untruncated key BEFORE redacting/truncating the key.
+            let key_is_sensitive = is_sensitive_key(trimmed_key);
+            let clean_key = truncate_utf8(&redact_text(trimmed_key), 64);
             if clean_key.is_empty() {
                 continue;
             }
-            let clean_value = if is_sensitive_key(&clean_key) {
+            let clean_value = if key_is_sensitive || is_sensitive_key(&clean_key) {
                 REDACTED_PLACEHOLDER.to_owned()
             } else {
-                truncate_utf8(&redact_text(&value), 512)
+                truncate_utf8(&redact_text(&raw_value), 512)
             };
             safe_fields.insert(clean_key, clean_value);
         }
 
-        let entry = DiagnosticEntry {
-            sequence,
+        PreparedDiagnosticRecord {
             timestamp_ms,
             severity,
             component: safe_component,
             message: safe_message,
             fields: safe_fields,
+        }
+    }
+
+    /// Insert a previously prepared redacted record into the bounded ring buffer.
+    pub fn push_prepared(&mut self, prepared: PreparedDiagnosticRecord) -> DiagnosticEntry {
+        let sequence = self.next_sequence;
+        self.next_sequence = self.next_sequence.saturating_add(1);
+
+        let entry = DiagnosticEntry {
+            sequence,
+            timestamp_ms: prepared.timestamp_ms,
+            severity: prepared.severity,
+            component: prepared.component,
+            message: prepared.message,
+            fields: prepared.fields,
         };
 
         let entry_bytes = estimate_entry_bytes(&entry);
@@ -113,6 +144,19 @@ impl DiagnosticsCollector {
         self.retained_bytes = self.retained_bytes.saturating_add(entry_bytes);
         self.entries.push_back(entry.clone());
         entry
+    }
+
+    /// Record a diagnostic entry, redacting secrets before inserting into the ring buffer.
+    pub fn record(
+        &mut self,
+        timestamp_ms: u64,
+        severity: DiagnosticSeverity,
+        component: &str,
+        message: &str,
+        fields: BTreeMap<String, String>,
+    ) -> DiagnosticEntry {
+        let prepared = Self::prepare_record(timestamp_ms, severity, component, message, fields);
+        self.push_prepared(prepared)
     }
 
     /// Record a startup timing metric (bounded to 64 phases).
@@ -236,15 +280,4 @@ fn estimate_entry_bytes(entry: &DiagnosticEntry) -> usize {
         .saturating_add(entry.message.len())
         .saturating_add(field_bytes)
         .saturating_add(64)
-}
-
-fn truncate_utf8(input: &str, max_bytes: usize) -> String {
-    if input.len() <= max_bytes {
-        return input.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    input[..end].to_owned()
 }

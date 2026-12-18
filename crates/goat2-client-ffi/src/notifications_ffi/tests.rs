@@ -3,26 +3,31 @@ use crate::core_platform_ffi::{FfiDeepLinkTarget, FfiNotificationPrivacyMode};
 use super::{
     FfiDismissDirective, FfiIncomingNotification, FfiLiveActivityInput, FfiNotificationActionKind,
     FfiNotificationCategory, FfiNotificationSource, FfiNotificationTap, FfiPushPlatform,
-    FfiRegisterPushInput, NotificationCoordinatorHandle,
+    FfiRegisterPushInput, FfiTapRouteOutcome, NotificationCoordinatorHandle,
 };
 
 #[test]
 fn notification_handle_enforces_bundle_isolation_safe_generic_and_tap_routing() {
     let handle = NotificationCoordinatorHandle::new();
 
+    let prod_input = FfiRegisterPushInput {
+        device_id: "dev-1".into(),
+        bundle_id: "ai.trygoat.mobile".into(),
+        platform: FfiPushPlatform::Apns,
+        push_token: "tok_prod_secret_99".into(),
+        aps_environment: Some("production".into()),
+        app_version: Some("2.4.0".into()),
+        notifications_enabled: true,
+        updated_at_ms: 100,
+    };
+    // P2-6: FFI Debug representation never exposes raw push tokens.
+    assert!(!format!("{prod_input:?}").contains("tok_prod_secret_99"));
+
     let prod = handle
-        .register_push_token(FfiRegisterPushInput {
-            device_id: "dev-1".into(),
-            bundle_id: "ai.trygoat.mobile".into(),
-            platform: FfiPushPlatform::Apns,
-            push_token: "tok_prod".into(),
-            aps_environment: Some("production".into()),
-            app_version: Some("2.4.0".into()),
-            notifications_enabled: true,
-            updated_at_ms: 100,
-        })
+        .register_push_token(prod_input)
         .expect("register prod");
     assert!(prod.changed);
+    assert!(!format!("{:?}", prod.record).contains("tok_prod_secret_99"));
 
     let dev = handle
         .register_push_token(FfiRegisterPushInput {
@@ -110,20 +115,35 @@ fn notification_handle_enforces_bundle_isolation_safe_generic_and_tap_routing() 
     assert_eq!(la.projected.title, "GOAT");
     assert_eq!(la.projected.subtitle, "1 agent active");
 
-    // Dismiss fencing works across FFI.
-    let dismiss = handle
-        .evaluate_dismiss(FfiDismissDirective {
-            event_id: "d-1".into(),
-            environment_id: "env-1".into(),
-            thread_id: "thr-1".into(),
-            request_id: Some("req-42".into()),
-            sequence: 1,
-            badge_count: Some(0),
-        })
-        .expect("dismiss");
-    assert_eq!(dismiss, FfiNotificationActionKind::DismissExisting);
+    // P1-4: Independent request/thread dismissals are preserved across FFI.
+    assert_eq!(
+        handle
+            .evaluate_dismiss(FfiDismissDirective {
+                event_id: "d-1".into(),
+                environment_id: "env-1".into(),
+                thread_id: "thr-a".into(),
+                request_id: Some("req-42".into()),
+                sequence: 5,
+                badge_count: Some(0),
+            })
+            .expect("dismiss req-42"),
+        FfiNotificationActionKind::DismissExisting
+    );
+    assert_eq!(
+        handle
+            .evaluate_dismiss(FfiDismissDirective {
+                event_id: "d-2".into(),
+                environment_id: "env-1".into(),
+                thread_id: "thr-b".into(),
+                request_id: None,
+                sequence: 4,
+                badge_count: Some(0),
+            })
+            .expect("dismiss thr-b"),
+        FfiNotificationActionKind::DismissExisting
+    );
 
-    // Tap routing resolves to Approval and deduplicates.
+    // P2-4: Cold-start tap defers when catalog is not ready, then routes once catalog loads.
     let tap = FfiNotificationTap {
         notification_id: "n-1".into(),
         category: FfiNotificationCategory::NeedsApproval,
@@ -132,21 +152,28 @@ fn notification_handle_enforces_bundle_isolation_safe_generic_and_tap_routing() 
         bot_id: None,
         request_id: Some("req-42".into()),
     };
-    let target = handle
-        .route_tap(tap.clone(), vec!["env-1".into()])
-        .expect("route");
     assert_eq!(
-        target,
-        Some(FfiDeepLinkTarget::Approval {
-            environment_id: "env-1".into(),
-            request_id: "req-42".into(),
-            thread_id: Some("thr-1".into()),
-        })
+        handle
+            .route_tap_with_catalog(tap.clone(), vec![], false)
+            .expect("defer"),
+        FfiTapRouteOutcome::DeferredCatalogNotReady
     );
     assert_eq!(
         handle
-            .route_tap(tap, vec!["env-1".into()])
+            .route_tap_with_catalog(tap.clone(), vec!["env-1".into()], true)
+            .expect("route"),
+        FfiTapRouteOutcome::Routed {
+            target: FfiDeepLinkTarget::Approval {
+                environment_id: "env-1".into(),
+                request_id: "req-42".into(),
+                thread_id: Some("thr-1".into()),
+            }
+        }
+    );
+    assert_eq!(
+        handle
+            .route_tap_with_catalog(tap, vec!["env-1".into()], true)
             .expect("dup tap"),
-        None
+        FfiTapRouteOutcome::Duplicate
     );
 }

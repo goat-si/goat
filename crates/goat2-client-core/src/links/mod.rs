@@ -23,6 +23,7 @@ mod tests;
 
 pub use buffer::{ColdStartLinkBuffer, MAX_BUFFERED_LINKS};
 pub use parser::{ALLOWED_UNIVERSAL_HOSTS, MAX_DEEP_LINK_URL_BYTES, parse_deep_link};
+pub use routes::validate_target;
 
 use crate::contracts::CoreContractError;
 use serde::{Deserialize, Serialize};

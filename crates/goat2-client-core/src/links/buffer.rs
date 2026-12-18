@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use super::{
     DeepLinkError, DeepLinkTarget, DispatchOutcome, PendingNavigation, PendingNavigationSource,
-    parse_deep_link,
+    parse_deep_link, validate_target,
 };
 
 /// Maximum number of cold-start deep links / push taps buffered before oldest entries are evicted.
@@ -74,19 +74,20 @@ impl ColdStartLinkBuffer {
         Ok(self.enqueue_or_dispatch(nav))
     }
 
-    /// Submit a pre-validated notification tap target for immediate dispatch or cold-start buffering.
+    /// Validate and submit a notification tap target for immediate dispatch or cold-start buffering.
     pub fn submit_push_tap(
         &mut self,
         target: DeepLinkTarget,
         received_at_ms: u64,
-    ) -> DispatchOutcome {
+    ) -> Result<DispatchOutcome, DeepLinkError> {
+        validate_target(&target)?;
         let nav = PendingNavigation {
             source: PendingNavigationSource::PushTap,
             scheme: None,
             target,
             received_at_ms,
         };
-        self.enqueue_or_dispatch(nav)
+        Ok(self.enqueue_or_dispatch(nav))
     }
 
     /// Mark the UI ready and drain all buffered cold-start navigations in FIFO order.

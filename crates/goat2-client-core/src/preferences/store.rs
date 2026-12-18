@@ -1,4 +1,7 @@
-use serde_json::{Map, Value};
+use std::fmt;
+
+use serde::de::{Deserializer, MapAccess, Visitor};
+use serde_json::Value;
 
 use crate::contracts::CoreContractError;
 
@@ -138,8 +141,9 @@ impl PreferencesStore {
 
     /// Parse, strictly validate, and atomically apply a JSON merge patch object.
     ///
-    /// Accepts canonical camelCase keys (and snake_case aliases for ergonomics) while rejecting
-    /// unknown keys, non-object JSON, oversized inputs, and mismatched types.
+    /// Rejects duplicate JSON keys, conflicting camelCase/snake_case aliases for the same field,
+    /// unknown keys, non-object JSON, oversized inputs, and mismatched types without echoing raw
+    /// untrusted key text into errors.
     pub fn apply_patch_json(
         &mut self,
         patch_json: &str,
@@ -153,65 +157,149 @@ impl PreferencesStore {
             ));
         }
 
-        let value: Value = serde_json::from_str(patch_json).map_err(|_| {
-            PreferencesError::Contract(CoreContractError::InvalidJson {
-                context: "preferences patch".into(),
-                reason: "payload is not valid JSON".into(),
-            })
-        })?;
-
-        let Some(map) = value.as_object() else {
-            return Err(PreferencesError::InvalidPreference {
-                key: "$".into(),
-                reason: "preferences patch must be a JSON object".into(),
-            });
-        };
-
-        let patch = parse_patch_object(map)?;
+        let entries = parse_unique_json_object(patch_json)?;
+        let patch = parse_patch_entries(&entries)?;
         self.apply_patch(patch)
     }
 }
 
-fn parse_patch_object(map: &Map<String, Value>) -> Result<PreferencesPatch, PreferencesError> {
+/// Raw JSON object deserialized without collapsing duplicate keys.
+struct RawPatchEntries(Vec<(String, Value)>);
+
+impl<'de> serde::Deserialize<'de> for RawPatchEntries {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntriesVisitor;
+
+        impl<'de> Visitor<'de> for EntriesVisitor {
+            type Value = RawPatchEntries;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut entries = Vec::new();
+                while let Some((key, val)) = map.next_entry::<String, Value>()? {
+                    entries.push((key, val));
+                }
+                Ok(RawPatchEntries(entries))
+            }
+        }
+
+        deserializer.deserialize_any(EntriesVisitor)
+    }
+}
+
+fn parse_unique_json_object(raw: &str) -> Result<Vec<(String, Value)>, PreferencesError> {
+    let mut deserializer = serde_json::Deserializer::from_str(raw);
+    let parsed = match <RawPatchEntries as serde::Deserialize>::deserialize(&mut deserializer) {
+        Ok(entries) => entries.0,
+        Err(err) => {
+            if err.is_syntax() || err.is_eof() {
+                return Err(PreferencesError::Contract(CoreContractError::InvalidJson {
+                    context: "preferences patch".into(),
+                    reason: "payload is not valid JSON".into(),
+                }));
+            }
+            return Err(PreferencesError::InvalidPreference {
+                key: "$".into(),
+                reason: "preferences patch must be a JSON object".into(),
+            });
+        }
+    };
+    deserializer.end().map_err(|_| {
+        PreferencesError::Contract(CoreContractError::InvalidJson {
+            context: "preferences patch".into(),
+            reason: "trailing characters after JSON object".into(),
+        })
+    })?;
+    Ok(parsed)
+}
+
+fn set_once<T>(
+    slot: &mut Option<T>,
+    canonical_key: &str,
+    value: T,
+) -> Result<(), PreferencesError> {
+    if slot.is_some() {
+        return Err(PreferencesError::InvalidPreference {
+            key: canonical_key.to_owned(),
+            reason: "duplicate or conflicting preference key in patch".into(),
+        });
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+fn parse_patch_entries(entries: &[(String, Value)]) -> Result<PreferencesPatch, PreferencesError> {
     let mut patch = PreferencesPatch::default();
-    for (key, value) in map {
-        match key.as_str() {
+    for (raw_key, value) in entries {
+        match raw_key.as_str() {
             "theme" => {
-                patch.theme = Some(parse_theme(key, value)?);
+                set_once(&mut patch.theme, "theme", parse_theme("theme", value)?)?;
             }
             "agentVisibility" | "agent_visibility" => {
-                patch.agent_visibility = Some(parse_agent_visibility(key, value)?);
+                set_once(
+                    &mut patch.agent_visibility,
+                    "agentVisibility",
+                    parse_agent_visibility("agentVisibility", value)?,
+                )?;
             }
             "notificationPrivacy" | "notification_privacy" => {
-                patch.notification_privacy = Some(parse_notification_privacy(key, value)?);
+                set_once(
+                    &mut patch.notification_privacy,
+                    "notificationPrivacy",
+                    parse_notification_privacy("notificationPrivacy", value)?,
+                )?;
             }
             "compactDensity" | "compact_density" => {
-                patch.compact_density = Some(parse_bool(key, value)?);
+                set_once(
+                    &mut patch.compact_density,
+                    "compactDensity",
+                    parse_bool("compactDensity", value)?,
+                )?;
             }
             "hapticsEnabled" | "haptics_enabled" => {
-                patch.haptics_enabled = Some(parse_bool(key, value)?);
+                set_once(
+                    &mut patch.haptics_enabled,
+                    "hapticsEnabled",
+                    parse_bool("hapticsEnabled", value)?,
+                )?;
             }
             "activeMachineId" | "active_machine_id" => {
-                patch.active_machine_id = Some(parse_optional_string(key, value)?);
+                set_once(
+                    &mut patch.active_machine_id,
+                    "activeMachineId",
+                    parse_optional_string("activeMachineId", value)?,
+                )?;
             }
             "liveActivitiesEnabled" | "live_activities_enabled" => {
-                patch.live_activities_enabled = Some(parse_bool(key, value)?);
+                set_once(
+                    &mut patch.live_activities_enabled,
+                    "liveActivitiesEnabled",
+                    parse_bool("liveActivitiesEnabled", value)?,
+                )?;
             }
             "syncHostTheme" | "sync_host_theme" => {
-                patch.sync_host_theme = Some(parse_bool(key, value)?);
+                set_once(
+                    &mut patch.sync_host_theme,
+                    "syncHostTheme",
+                    parse_bool("syncHostTheme", value)?,
+                )?;
             }
             "locale" => {
                 let s = value
                     .as_str()
                     .ok_or_else(|| PreferencesError::InvalidPreference {
-                        key: key.clone(),
+                        key: "locale".into(),
                         reason: "expected string".into(),
                     })?;
-                patch.locale = Some(s.to_owned());
+                set_once(&mut patch.locale, "locale", s.to_owned())?;
             }
-            unknown => {
+            _ => {
+                // Never echo raw untrusted key text into displayable errors.
                 return Err(PreferencesError::InvalidPreference {
-                    key: unknown.to_owned(),
+                    key: "unknown".into(),
                     reason: "unknown preference key".into(),
                 });
             }

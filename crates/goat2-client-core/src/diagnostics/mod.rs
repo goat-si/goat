@@ -11,6 +11,7 @@
 //! - Strictly bounded entry count, per-entry message size, field count, and total memory budget.
 
 mod collector;
+mod redact_common;
 mod redactor;
 mod url_redact;
 
@@ -19,9 +20,10 @@ mod tests;
 
 pub use collector::{
     DEFAULT_DIAGNOSTICS_CAPACITY, DiagnosticsCollector, MAX_DIAGNOSTICS_CAPACITY,
-    MAX_DIAGNOSTICS_TOTAL_BYTES, MAX_FIELDS_PER_ENTRY, MAX_MESSAGE_BYTES,
+    MAX_DIAGNOSTICS_TOTAL_BYTES, MAX_FIELDS_PER_ENTRY, MAX_MESSAGE_BYTES, PreparedDiagnosticRecord,
 };
-pub use redactor::{REDACTED_PLACEHOLDER, is_sensitive_key, redact_text};
+pub use redact_common::{MAX_REDACT_INPUT_BYTES, REDACTED_PLACEHOLDER, is_sensitive_key};
+pub use redactor::redact_text;
 pub use url_redact::redact_url;
 
 use std::collections::BTreeMap;

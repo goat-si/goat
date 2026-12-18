@@ -1,11 +1,13 @@
+use std::fmt;
+
 use goat2_client_core::notifications::{
     DismissDirective, IncomingNotification, LiveActivityInput, NotificationActionKind,
     NotificationCategory, NotificationDecision, NotificationDecisionReason, NotificationError,
     NotificationSource, NotificationTap, ProjectedLiveActivity, ProjectedNotification,
-    PushPlatform, PushRegistrationKey, PushRegistrationRecord, RegisterPushInput,
+    PushPlatform, PushRegistrationKey, PushRegistrationRecord, RegisterPushInput, TapRouteOutcome,
 };
 
-use crate::core_platform_ffi::FfiNotificationPrivacyMode;
+use crate::core_platform_ffi::{FfiDeepLinkTarget, FfiNotificationPrivacyMode};
 
 /// Error surface for `M1-G` notification coordination FFI calls.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -67,7 +69,7 @@ pub struct FfiPushRegistrationKey {
     pub bundle_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRegisterPushInput {
     pub device_id: String,
     pub bundle_id: String,
@@ -79,7 +81,22 @@ pub struct FfiRegisterPushInput {
     pub updated_at_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+impl fmt::Debug for FfiRegisterPushInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiRegisterPushInput")
+            .field("device_id", &self.device_id)
+            .field("bundle_id", &self.bundle_id)
+            .field("platform", &self.platform)
+            .field("push_token", &"[REDACTED]")
+            .field("aps_environment", &self.aps_environment)
+            .field("app_version", &self.app_version)
+            .field("notifications_enabled", &self.notifications_enabled)
+            .field("updated_at_ms", &self.updated_at_ms)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPushRegistrationRecord {
     pub key: FfiPushRegistrationKey,
     pub platform: FfiPushPlatform,
@@ -89,6 +106,21 @@ pub struct FfiPushRegistrationRecord {
     pub notifications_enabled: bool,
     pub updated_at_ms: u64,
     pub generation: u64,
+}
+
+impl fmt::Debug for FfiPushRegistrationRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiPushRegistrationRecord")
+            .field("key", &self.key)
+            .field("platform", &self.platform)
+            .field("push_token", &"[REDACTED]")
+            .field("aps_environment", &self.aps_environment)
+            .field("app_version", &self.app_version)
+            .field("notifications_enabled", &self.notifications_enabled)
+            .field("updated_at_ms", &self.updated_at_ms)
+            .field("generation", &self.generation)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -176,6 +208,25 @@ pub struct FfiNotificationTap {
     pub thread_id: Option<String>,
     pub bot_id: Option<String>,
     pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTapRouteOutcome {
+    Routed { target: FfiDeepLinkTarget },
+    DeferredCatalogNotReady,
+    Duplicate,
+}
+
+impl From<TapRouteOutcome> for FfiTapRouteOutcome {
+    fn from(value: TapRouteOutcome) -> Self {
+        match value {
+            TapRouteOutcome::Routed { target } => Self::Routed {
+                target: target.into(),
+            },
+            TapRouteOutcome::DeferredCatalogNotReady => Self::DeferredCatalogNotReady,
+            TapRouteOutcome::Duplicate => Self::Duplicate,
+        }
+    }
 }
 
 impl From<NotificationError> for FfiNotificationError {

@@ -234,7 +234,7 @@ fn rejects_crlf_control_chars_path_traversal_and_untrusted_hosts() {
         Err(DeepLinkError::Malformed { .. })
     ));
 
-    // Reject dangerous relay scheme and traversal in query ID parameters.
+    // Reject dangerous relay scheme, double-encoded escapes, and Unicode C1 controls.
     assert!(matches!(
         parse_deep_link("goat2://pair?pen=abc&relay=javascript:alert(1)"),
         Err(DeepLinkError::Blocked {
@@ -242,10 +242,27 @@ fn rejects_crlf_control_chars_path_traversal_and_untrusted_hosts() {
             ..
         })
     ));
+    for encoded_bypass in [
+        "goat2://threads/env-1/thr-1?message=..",
+        "goat2://threads/env-1/%252e%252e",
+        "goat2://threads/env-1/a%252fb",
+        "goat2://threads/env-1/thr-1?message=%2500",
+    ] {
+        assert!(
+            matches!(
+                parse_deep_link(encoded_bypass),
+                Err(DeepLinkError::Blocked {
+                    reason: BlockedLinkReason::PathTraversal,
+                    ..
+                })
+            ),
+            "expected PathTraversal for {encoded_bypass}"
+        );
+    }
     assert!(matches!(
-        parse_deep_link("goat2://threads/env-1/thr-1?message=.."),
+        parse_deep_link("goat2://threads/env-1/a%C2%85b"),
         Err(DeepLinkError::Blocked {
-            reason: BlockedLinkReason::PathTraversal,
+            reason: BlockedLinkReason::UnsafeCharacters,
             ..
         })
     ));
@@ -268,16 +285,34 @@ fn cold_start_buffer_holds_links_and_push_taps_until_mark_ready() {
         .expect("dup");
     assert_eq!(dup, DispatchOutcome::Deduplicated { pending_count: 1 });
 
-    // Push tap buffers alongside deep links.
-    let tap = buffer.submit_push_tap(
-        DeepLinkTarget::Approval {
-            environment_id: "env-1".into(),
-            request_id: "req-9".into(),
-            thread_id: Some("thr-1".into()),
-        },
-        102,
-    );
+    // Push tap buffers alongside deep links and validates target invariants.
+    let tap = buffer
+        .submit_push_tap(
+            DeepLinkTarget::Approval {
+                environment_id: "env-1".into(),
+                request_id: "req-9".into(),
+                thread_id: Some("thr-1".into()),
+            },
+            102,
+        )
+        .expect("valid push tap");
     assert_eq!(tap, DispatchOutcome::Buffered { pending_count: 2 });
+
+    // Unsafe foreign-constructed push tap is rejected without mutating the buffer.
+    assert!(matches!(
+        buffer.submit_push_tap(
+            DeepLinkTarget::Pairing {
+                invite_code: Some("abc".into()),
+                relay_hint: Some("javascript:CANARY".into()),
+            },
+            102,
+        ),
+        Err(DeepLinkError::Blocked {
+            reason: BlockedLinkReason::DangerousScheme,
+            ..
+        })
+    ));
+    assert_eq!(buffer.pending_count(), 2);
 
     // Invalid link is rejected without corrupting buffer.
     assert!(buffer.submit_url("javascript:alert(1)", 103).is_err());
