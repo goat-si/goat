@@ -700,6 +700,10 @@ pub(super) async fn execute_remote_launch(
     };
     let card = match created {
         Ok(card) => card,
+        // Refused at creation: the sender's brain fence ran out while the workspace was staged.
+        Err(_) if crate::bot::pool_brain::call_deadline_refusal().is_some() => {
+            return crate::bot::pool_brain::deadline_refusal();
+        }
         Err(e) => {
             return SurfaceResult::err(
                 ErrorCode::Internal,

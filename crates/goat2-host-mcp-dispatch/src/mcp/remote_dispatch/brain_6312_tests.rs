@@ -516,3 +516,264 @@ async fn a_force_stop_taken_after_the_fence_ran_out_stops_nothing() {
     assert!(stopped.ok, "{stopped:?}");
     p.shutdown().await;
 }
+
+/// Review round 2 (#6312): the commit points themselves check a fenced call's deadline, after any
+/// wait before them (workspace staging, the thread's write lock): a thread is never created and a
+/// direct organize never lands once the deadline has run out.
+#[tokio::test]
+async fn a_thread_is_never_created_after_the_call_deadline() {
+    use goat2_engine_api::brain_deadline::test_clock;
+    use goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), SENDER).await;
+    let expired = test_clock::deadline(Duration::from_secs(3600));
+    test_clock::expire(expired);
+    let new = |title: &str| crate::core::commands::NewThread {
+        kind: ThreadKind::User,
+        title: title.into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: None,
+        engine: crate::core::commands::engine_config(
+            &goat2_contracts::ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            goat2_contracts::RuntimeMode::FullAccess,
+            dir.path().display().to_string(),
+        ),
+        project_id: None,
+    };
+    let before = host.store().cards().len();
+    let late = CALL_BRAIN_DEADLINE.sync_scope(expired, || {
+        crate::core::commands::create_thread(&host, None, new("late"))
+    });
+    assert!(late.is_err(), "{late:?}");
+    assert_eq!(
+        host.store().cards().len(),
+        before,
+        "no thread after the deadline"
+    );
+
+    host.shutdown().await;
+}
+
+/// Review round 2 (#6312): a direct organize is decided under the thread's write lock and
+/// changes nothing once the fenced call's deadline has run out.
+#[tokio::test]
+async fn a_direct_organize_never_lands_after_the_call_deadline() {
+    use goat2_engine_api::brain_deadline::test_clock;
+    use goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), SENDER).await;
+    let expired = test_clock::deadline(Duration::from_secs(3600));
+    test_clock::expire(expired);
+    let new = |title: &str| crate::core::commands::NewThread {
+        kind: ThreadKind::User,
+        title: title.into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: None,
+        engine: crate::core::commands::engine_config(
+            &goat2_contracts::ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            goat2_contracts::RuntimeMode::FullAccess,
+            dir.path().display().to_string(),
+        ),
+        project_id: None,
+    };
+    let thread = crate::core::commands::create_thread(&host, None, new("to pin"))
+        .unwrap()
+        .id;
+    let pin = || {
+        serde_json::from_value(json!({
+            "action": "pin",
+            "threadId": thread,
+            "clientRequestId": "pin-commit",
+        }))
+        .unwrap()
+    };
+    let full = goat2_contracts::RuntimeMode::FullAccess;
+    let late = CALL_BRAIN_DEADLINE.sync_scope(expired, || {
+        host.apply_outside_client_organize(&thread, pin(), &full)
+    });
+    assert_eq!(reason(&late), Some("brain_fenced"), "{late:?}");
+    assert!(host.store().card(&thread).unwrap().pinned_at.is_none());
+    let open = test_clock::deadline(Duration::from_secs(3600));
+    let pinned = CALL_BRAIN_DEADLINE.sync_scope(open, || {
+        host.apply_outside_client_organize(&thread, pin(), &full)
+    });
+    assert!(matches!(pinned, SurfaceResult::Ok { .. }), "{pinned:?}");
+    assert!(host.store().card(&thread).unwrap().pinned_at.is_some());
+    host.shutdown().await;
+}
+
+/// The thread's launcher on another machine, as this machine's Pen bindings know it.
+struct Launcher;
+
+#[async_trait]
+impl PeerDialer for Launcher {
+    async fn open_rpc_stream(&self, wanted: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        Err(RemoteDialError::UnknownPeer(wanted.into()))
+    }
+    fn is_bound_peer(&self, node_id: &str) -> bool {
+        node_id == SENDER_PEN
+    }
+}
+
+/// Review round 2 (#6312): a remote force stop of a busy thread tears its engine down from outside
+/// the actor only by the local rule (the named run still runs) and only inside the sender's brain
+/// fence. Neither a stop naming a run that already ended nor one whose fence ran out touches the
+/// current run's engine.
+#[tokio::test(start_paused = true)]
+async fn a_remote_force_stop_tears_down_only_the_named_live_run_inside_its_fence() {
+    use crate::core::mcp_ops::task_cancel_pending_start_tests::{fixture, send_input};
+    use crate::engine::fake::FakeCall;
+    use goat2_engine_api::brain_deadline::test_clock;
+    let fx = fixture(|_| {}).await;
+    send_input(&fx.host, &fx.child).await;
+    let run = loop {
+        if let Some(run) = fx
+            .host
+            .store()
+            .card(&fx.child)
+            .and_then(|c| c.active_run_id)
+        {
+            break run;
+        }
+        tokio::task::yield_now().await;
+    };
+    let origin = ThreadId::new("thr_origin_6312");
+    fx.host.set_peer_dialer(Arc::new(Launcher));
+    {
+        let svc = fx.host.mesh_state().remote_dispatch();
+        let mut state = svc.state.lock().unwrap();
+        state.persisted.origin_bindings.insert(
+            fx.child.as_str().to_owned(),
+            RemoteOriginBinding {
+                thread_id: fx.child.clone(),
+                origin_peer_node_id: SENDER_PEN.into(),
+                origin_peer_name: SENDER.into(),
+                origin_thread_id: origin.clone(),
+                origin_thread_title: None,
+                correlation_id: "corr-6312-force".into(),
+                notify_on_completion: false,
+                report_delivery: ReportDeliveryMode::None,
+                work_kind: RemoteWorkKind::Launch,
+                runtime_mode_ceiling: goat2_contracts::RuntimeMode::FullAccess,
+                next_report_seq: 0,
+                report_receipts: Default::default(),
+                created_at: crate::util::now_rfc3339(),
+                completion_seq: None,
+                personal_origin: false,
+            },
+        );
+    }
+    // The actor waits on an engine that never answers a steer: it cannot take a stop meanwhile.
+    let steer_hold = fx.fake.hold_steers();
+    let host = fx.host.clone();
+    let child = fx.child.clone();
+    let steer = tokio::spawn(async move {
+        crate::api::WsHost::command(
+            &host,
+            goat2_contracts::ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "r-steer-6312".into(),
+                client_request_id: "steer-6312".into(),
+                thread_id: child,
+                text: "also check the tests".into(),
+                mode: goat2_contracts::InputMode::Steer,
+                attachments: None,
+                workspace_strategy: None,
+                expected_pool_owner: None,
+                model_override: None,
+            },
+        )
+        .await
+    });
+    while !fx
+        .fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &fx.child))
+    {
+        tokio::task::yield_now().await;
+    }
+    let teardowns = || {
+        fx.fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::ForceShutdown { thread_id, .. } if thread_id == &fx.child))
+            .count()
+    };
+    let force = |run_id: goat2_contracts::RunId| PeerRpcBody::ForceStopThread {
+        caller_thread_id: origin.clone(),
+        thread_id: fx.child.clone(),
+        run_id: Some(run_id),
+        reason: Some("6312".into()),
+        caller_runtime_mode: None,
+    };
+    let from = Peer {
+        node_id: SENDER_PEN.into(),
+        name: SENDER.into(),
+    };
+
+    // A run that already ended: the current run's engine stays.
+    let ended = handle_peer_rpc_body(
+        &fx.host,
+        &from,
+        "rpc-ended".into(),
+        force(goat2_contracts::RunId::new("run-ended")),
+        None,
+    )
+    .await;
+    assert!(ended.ok, "{ended:?}");
+    assert_eq!(ended.value.as_ref().unwrap()["status"], "pending");
+    assert_eq!(
+        teardowns(),
+        0,
+        "a stop for an ended run tore the current run down"
+    );
+
+    // The current run, but the sender's fence runs out before the fallback.
+    let deadline = test_clock::deadline(Duration::from_secs(3600));
+    let (reached, release) = fx
+        .host
+        .mesh_state()
+        .remote_dispatch()
+        .pause_at("remote_force_stop");
+    let host = fx.host.clone();
+    let body = force(run.clone());
+    let late = tokio::spawn(async move {
+        goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+            .scope(
+                deadline,
+                handle_peer_rpc_body(&host, &from, "rpc-late".into(), body, None),
+            )
+            .await
+    });
+    reached.await.unwrap();
+    test_clock::expire(deadline);
+    drop(release);
+    let late = late.await.unwrap();
+    assert!(late.ok, "{late:?}");
+    assert_eq!(late.value.as_ref().unwrap()["status"], "pending");
+    assert_eq!(teardowns(), 0, "a fenced-out stop tore the engine down");
+    assert_eq!(
+        fx.host.store().card(&fx.child).unwrap().active_run_id,
+        Some(run),
+        "the run still runs"
+    );
+    steer_hold.release();
+    let _ = steer.await;
+    fx.host.shutdown().await;
+}

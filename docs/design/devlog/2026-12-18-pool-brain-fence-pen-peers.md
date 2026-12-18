@@ -93,6 +93,29 @@ created a thread, the late organize answered `sequence 3` (pinned), and the late
 answered `stopped`. With the checks, 5 of 5 pass. The tests run the deadline out at the exact
 point with `brain_deadline::test_clock` and `RemoteDispatchService::pause_at`, without sleeps.
 
+## Review round 2 (same reviewer) on `f9d55c2ca0`
+
+Verdict BLOCK, 0 P0 / 2 P1, both narrower than round 1 and none caused by the round-1 edits:
+
+1. P1, fixed: the force stop fallback checked the deadline once and did not check the named run, so
+   a stop naming a run that already ended could tear down a newer run's engine. It now follows the
+   local force stop's rule (`still_targeted`: the live session, and the named run still running and
+   not ending) and checks the deadline before each of its two teardown steps.
+2. P1, fixed: the post-receipt checks still came before real waits (worktree staging, the thread's
+   write lock). The commit points check now: thread creation after staging and right before
+   `host.create` (a staged workspace is rolled back), and a direct organize inside its
+   `append_decided` closure under the publish lock, also for each cascaded side chat.
+3. P2, fix forward: a remote force stop answered `pending` keeps no settlement after its wait
+   (`peer_thread_ops.rs`), as before this change. P2 raw Pen fallback unchanged (round 1 item 3).
+
+The deadline check stays out of the generic `append_decided`, because the actor scopes the deadline
+while it handles a fenced message (`actor/spawn.rs:250`) and would then refuse its own writes.
+
+RED for the round-2 fixes (observed): with the four production files of `f9d55c2ca0` restored,
+`cargo test --locked -p goat2-host-mcp-dispatch --lib issue_6312` failed 3 of 8. A thread was
+created after the deadline, a direct organize pinned after it, and a stop for an ended run tore the
+current run down (1 `force_shutdown`). With the fixes, 8 of 8 pass.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
