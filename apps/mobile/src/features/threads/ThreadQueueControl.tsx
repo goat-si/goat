@@ -33,6 +33,7 @@ import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions, nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { useAssetUrl } from "../../state/assets";
 import { useQuietThreadShell } from "../../state/entities";
@@ -583,7 +584,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             >
               {content}
               <ScreenStackHeaderConfig
-                backgroundColor="rgba(0,0,0,0)"
+                backgroundColor={
+                  NATIVE_LIQUID_GLASS_SUPPORTED ? "rgba(0,0,0,0)" : theme["--color-sheet-solid"]
+                }
                 color={theme["--color-foreground"]}
                 headerRightBarButtonItems={[
                   {
@@ -595,12 +598,12 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                   },
                 ]}
                 hideBackButton
-                hideShadow={false}
+                hideShadow={!NATIVE_LIQUID_GLASS_SUPPORTED}
                 title="Queued"
                 titleColor={theme["--color-foreground"]}
                 titleFontSize={18}
-                titleFontWeight="800"
-                translucent
+                titleFontWeight="600"
+                translucent={NATIVE_LIQUID_GLASS_SUPPORTED}
               />
             </Screen>
           </ScreenStack>

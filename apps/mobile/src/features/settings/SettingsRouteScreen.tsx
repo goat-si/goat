@@ -218,6 +218,7 @@ function SettingsList(props: {
   const insets = useSafeAreaInsets();
   const workspace = useWorkspaceTabs();
   const compactTabs = useCompactWorkspaceTabs();
+  const deviceType = useDeviceType();
   const query = workspace?.state.tabs.settings.query ?? "";
   const overflowRows = useOverflowRows();
   const indexSections = useSettingsIndexSections(props.visibility);
@@ -239,12 +240,13 @@ function SettingsList(props: {
         className={`flex-1 ${listSurface}`}
         contentContainerClassName="gap-4 px-5 pt-4"
         contentContainerStyle={{
-          // On compact iOS phones ScreenScrollViewBottomInset already reserves the floating Muse dock
-          // above the automatic safe area; keep modest trailing padding so the bottom "App" section
-          // clears the dock cleanly without double-counting.
-          paddingBottom: compactTabs
-            ? 24
-            : Math.max(Math.max(insets.bottom, 18) + 18, workspace?.bottomClearance ?? 0),
+          // On compact iOS phones and iPad, ScreenScrollViewBottomInset already reserves the bottom
+          // tab bar height above the automatic safe area; keep modest trailing padding so the bottom
+          // "App" section clears the bar cleanly without double-counting.
+          paddingBottom:
+            compactTabs || deviceType === "pad"
+              ? 24
+              : Math.max(Math.max(insets.bottom, 18) + 18, workspace?.bottomClearance ?? 0),
         }}
       >
         {query.trim().length === 0 ? (

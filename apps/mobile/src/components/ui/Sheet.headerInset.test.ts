@@ -2,9 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-// iOS Sheet (Sheet.tsx) floats a translucent native header over its content: only a scroll view with automatic
-// content insets is pushed below it. Anything else starts under the header, so its first row cannot be tapped
-// (the Media Studio Mode sheet hid "Image" this way). Android's Sheet lays the header out in its own row.
+// iOS Sheet (Sheet.tsx) uses a native header (translucent on iOS 26+ Liquid Glass, opaque Recessed
+// Precision on pre-iOS 26): keeping a scroll view with automatic content insets guarantees content
+// clears the header on every iOS version without overlap (the Media Studio Mode sheet hid "Image"
+// without it). Android's Sheet lays the header out in its own row.
 const SRC_ROOT = path.resolve(import.meta.dirname, "../..");
 /** Components that render `<Sheet>` around the caller's children; their callers are checked like Sheet callers. */
 const PASS_THROUGH_SHEETS = ["WorktreeSetupSheet"];

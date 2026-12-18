@@ -25,6 +25,7 @@ import { Platform, Pressable, RefreshControl, ScrollView, View } from "react-nat
 import { ScreenStack } from "react-native-screens";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeInspectorContent } from "../../../native/NativeInspectorContent";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../../native/native-glass";
 import { NativeHeader, NativeScreen } from "../../../native/ThemedScreenStack";
 import {
   AndroidHeaderIconButton,
@@ -389,16 +390,17 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
           >
             <NativeInspectorContent>{content}</NativeInspectorContent>
             <NativeHeader
-              backgroundColor="rgba(0,0,0,0)"
+              backgroundColor={NATIVE_LIQUID_GLASS_SUPPORTED ? "rgba(0,0,0,0)" : undefined}
+              backgroundColorClassName={NATIVE_LIQUID_GLASS_SUPPORTED ? undefined : "bg-sheet-solid"}
               tintColorClassName="accent-foreground"
               hideBackButton
-              hideShadow={false}
+              hideShadow={!NATIVE_LIQUID_GLASS_SUPPORTED}
               navigationItemStyle="editor"
               title={currentBranchLabel}
               titleColorClassName="accent-foreground"
               titleFontSize={17}
-              titleFontWeight="700"
-              translucent
+              titleFontWeight="600"
+              translucent={NATIVE_LIQUID_GLASS_SUPPORTED}
             />
           </NativeScreen>
         </ScreenStack>

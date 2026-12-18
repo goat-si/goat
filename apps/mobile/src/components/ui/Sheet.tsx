@@ -3,6 +3,7 @@ import { Platform, View } from "react-native";
 import { FormSheet, ScreenStack } from "react-native-screens";
 import { useResolveClassNames } from "uniwind";
 
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
@@ -42,15 +43,16 @@ export function Sheet(props: SheetProps) {
           >
             {props.children}
             <NativeHeader
-              backgroundColor="rgba(0,0,0,0)"
+              backgroundColor={NATIVE_LIQUID_GLASS_SUPPORTED ? "rgba(0,0,0,0)" : undefined}
+              backgroundColorClassName={NATIVE_LIQUID_GLASS_SUPPORTED ? undefined : "bg-sheet-solid"}
               tintColorClassName="accent-foreground"
               hideBackButton
-              hideShadow={false}
+              hideShadow={!NATIVE_LIQUID_GLASS_SUPPORTED}
               title={props.title}
               titleColorClassName="accent-foreground"
               titleFontSize={18}
-              titleFontWeight="800"
-              translucent
+              titleFontWeight="600"
+              translucent={NATIVE_LIQUID_GLASS_SUPPORTED}
               headerRightBarButtonItems={[
                 {
                   type: "button",

@@ -25,6 +25,7 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { FilesHeader } from "./FilesHeader";
 import { useSafeGT } from "../../i18n/safeGT";
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -195,18 +196,18 @@ export function ThreadFileNavigatorPane(props: {
           >
             <NativeInspectorContent>{fileTree}</NativeInspectorContent>
             <ScreenStackHeaderConfig
-              backgroundColor="rgba(0,0,0,0)"
+              backgroundColor={NATIVE_LIQUID_GLASS_SUPPORTED ? "rgba(0,0,0,0)" : sheetColor}
               color={foregroundColor}
               headerRightBarButtonItems={nativeHeaderRightBarButtonItems}
               hideBackButton
-              hideShadow={false}
+              hideShadow={!NATIVE_LIQUID_GLASS_SUPPORTED}
               navigationItemStyle="editor"
               subtitle={props.projectName}
               title="Files"
               titleColor={foregroundColor}
               titleFontSize={17}
-              titleFontWeight="700"
-              translucent
+              titleFontWeight="600"
+              translucent={NATIVE_LIQUID_GLASS_SUPPORTED}
             >
               <ScreenStackHeaderSearchBarView>
                 <SearchBar

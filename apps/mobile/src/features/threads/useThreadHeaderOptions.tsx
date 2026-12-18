@@ -68,7 +68,23 @@ export function useThreadHeaderOptions(props: {
               type: "button" as const,
             }),
           ]
-        : []),
+        : !usesNativeWorkspaceColumns
+          ? [
+              withNativeGlassHeaderItem({
+                accessibilityLabel: "Back",
+                icon: { name: "chevron.left", type: "sfSymbol" as const },
+                identifier: "thread-left-back",
+                onPress: () => {
+                  if (navigation.canGoBack()) {
+                    navigation.goBack();
+                  } else {
+                    navigation.dispatch(StackActions.replace("Home"));
+                  }
+                },
+                type: "button" as const,
+              }),
+            ]
+          : []),
       sidebarHeaderItem,
       ...(!usesDuoHeader && !props.draft
         ? [
@@ -83,7 +99,15 @@ export function useThreadHeaderOptions(props: {
           ]
         : []),
     ],
-    [sidebarHeaderItem, props.onReturnToThread, props.draft, startNewTask, usesDuoHeader],
+    [
+      sidebarHeaderItem,
+      props.onReturnToThread,
+      props.draft,
+      startNewTask,
+      usesDuoHeader,
+      usesNativeWorkspaceColumns,
+      navigation,
+    ],
   );
   const canGoBack = navigation.canGoBack();
   const compactHomeHeaderItems = useMemo<NativeHeaderItems>(

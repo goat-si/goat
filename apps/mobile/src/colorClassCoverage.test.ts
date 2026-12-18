@@ -328,6 +328,37 @@ describe("mobile colour classes and $dev-design lint gate", () => {
     expect(violations).toEqual([]);
   });
 
+  it("blocks sparkles SF symbols and hardcoded systemBlue tint in iOS native Swift modules", () => {
+    const modulesDir = NodePath.join(mobileRoot, "modules");
+    const swiftFiles: Array<string> = [];
+    const walkSwift = (dir: string) => {
+      for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+        const full = NodePath.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === "tests" || entry.name === "build" || entry.name === "Vendor") continue;
+          walkSwift(full);
+        } else if (entry.name.endsWith(".swift")) {
+          swiftFiles.push(full);
+        }
+      }
+    };
+    walkSwift(modulesDir);
+    expect(swiftFiles.length).toBeGreaterThan(10);
+
+    const violations: Array<string> = [];
+    for (const file of swiftFiles) {
+      const source = NodeFS.readFileSync(file, "utf8");
+      const rel = NodePath.relative(mobileRoot, file);
+      if (/"sparkles"/.test(source)) {
+        violations.push(`${rel}: hardcoded "sparkles" SF Symbol`);
+      }
+      if (/(?:UIColor)?\.systemBlue\b/.test(source)) {
+        violations.push(`${rel}: hardcoded .systemBlue tint`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("blocks anatomical brain icon slop in UI source", () => {
     const violations: Array<string> = [];
     for (const { file, strings } of getParsedSources()) {

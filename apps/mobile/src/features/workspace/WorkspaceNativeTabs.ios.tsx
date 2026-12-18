@@ -7,6 +7,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import {
   createElement,
   memo,
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -32,6 +33,7 @@ import {
   type WorkspaceTab,
 } from "./workspace-tabs-state";
 import {
+  NativeWorkspaceModeContext,
   NativeWorkspaceTabActivityContext,
   WorkspaceSlotOptionsContext,
 } from "../../native/v5-workspace-context";
@@ -44,6 +46,7 @@ import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 
 type SidebarTabsProps = {
   readonly compact?: boolean;
+  readonly centered?: boolean;
   readonly reserveComposeSpace?: boolean;
   readonly onNewTask?: (() => void) | undefined;
 };
@@ -211,10 +214,12 @@ export function WorkspaceNativeTabs(props: {
     return true;
   };
   const systemTabBar = useSystemWorkspaceTabBar();
+  const nativeWorkspace = use(NativeWorkspaceModeContext);
   const deviceType = useDeviceType();
   const compactTabs = useCompactWorkspaceTabs();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   const compactSidebarTabs = deviceType === "phone" || !layout.usesSplitView;
+  const centeredJsSplitBar = !nativeWorkspace && deviceType === "pad";
   const { width } = useWindowDimensions();
   const { colors } = useControlTheme();
   const selectedTab = workspace.state.selectedTab;
@@ -358,17 +363,28 @@ export function WorkspaceNativeTabs(props: {
       !props.hidden ? (
         <View
           pointerEvents="box-none"
-          style={{
-            position: "absolute",
-            left: 0,
-            bottom: 0,
-            width: layout.listPaneWidth ?? width,
-            height: 128,
-          }}
+          style={
+            centeredJsSplitBar
+              ? {
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 128,
+                }
+              : {
+                  position: "absolute",
+                  left: 0,
+                  bottom: 0,
+                  width: layout.listPaneWidth ?? width,
+                  height: 128,
+                }
+          }
         >
           {createElement(loadWorkspaceSidebarTabs(), {
             compact: compactSidebarTabs,
-            reserveComposeSpace: compactSidebarTabs,
+            centered: centeredJsSplitBar,
+            reserveComposeSpace: centeredJsSplitBar ? false : compactSidebarTabs,
             onNewTask:
               compactSidebarTabs && !workspace.settingsOpen && selectedTab === "threads"
                 ? startNewTask

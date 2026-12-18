@@ -324,6 +324,7 @@ const config: ExpoConfig = {
       // Background audio supports system picture in picture; remote-notification enables background push delivery.
       UIBackgroundModes: ["audio", "remote-notification"],
       ITSAppUsesNonExemptEncryption: false,
+      ...(APP_VARIANT === "development" ? { GOATLegacyPreIos26PreviewAllowed: true } : {}),
       // iPad supports every orientation so it can join Split View, Slide Over and Stage Manager;
       // the layout follows the window size, not the orientation. Capture builds additionally require
       // full screen (above) because iPadOS otherwise ignores their orientation requests.

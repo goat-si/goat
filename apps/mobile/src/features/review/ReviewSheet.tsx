@@ -49,6 +49,7 @@ import { useEnvironmentPresentation } from "../../state/presentation";
 import { useThreadShell } from "../../state/entities";
 import { useThreadProjection } from "../../state/use-thread-detail";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useThreadDraftForThread } from "../../state/thread-draft-review";
 import { EnvironmentConnectionNotice } from "../connection/EnvironmentConnectionNotice";
@@ -415,17 +416,17 @@ function ReviewFileNavigator({
           >
             <NativeInspectorContent>{fileList}</NativeInspectorContent>
             <ScreenStackHeaderConfig
-              backgroundColor="rgba(0,0,0,0)"
+              backgroundColor={NATIVE_LIQUID_GLASS_SUPPORTED ? "rgba(0,0,0,0)" : sheetColor}
               color={foregroundColor}
               hideBackButton
-              hideShadow={false}
+              hideShadow={!NATIVE_LIQUID_GLASS_SUPPORTED}
               navigationItemStyle="editor"
               subtitle={gt("{count, plural, one {# file} other {# files}}", { count: files.length })}
               title={gt("Changed files")}
               titleColor={foregroundColor}
               titleFontSize={17}
-              titleFontWeight="700"
-              translucent
+              titleFontWeight="600"
+              translucent={NATIVE_LIQUID_GLASS_SUPPORTED}
             />
           </Screen>
         </ScreenStack>

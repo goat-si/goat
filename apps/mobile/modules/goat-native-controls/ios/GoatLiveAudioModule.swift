@@ -67,7 +67,13 @@ public final class GoatLiveAudioModule: Module {
 
   private func startCapture(_ id: String) throws {
     dispatchPrecondition(condition: .onQueue(audioQueue))
-    guard AVAudioApplication.shared.recordPermission == .granted else {
+    let recordGranted: Bool
+    if #available(iOS 17.0, *) {
+      recordGranted = AVAudioApplication.shared.recordPermission == .granted
+    } else {
+      recordGranted = AVAudioSession.sharedInstance().recordPermission == .granted
+    }
+    guard recordGranted else {
       throw LiveAudioError.unavailable
     }
     let engine = AVAudioEngine()

@@ -6,5 +6,6 @@ export function createNativeComposerTheme(theme: MobileThemeVariables) {
   return {
     text: flattenThemeColor(theme["--color-foreground"], surface),
     placeholder: flattenThemeColor(theme["--color-placeholder"], surface),
+    tint: flattenThemeColor(theme["--color-primary"], surface),
   };
 }
