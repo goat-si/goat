@@ -391,12 +391,14 @@ async fn p3e_1000_concurrent_rooms_and_sessions_drain_cleanly() {
     const ROOMS: usize = 1_000;
     const ACTIVE_CLIENTS: usize = 200;
 
-    let mut cfg = Config::default();
-    cfg.transport = TransportConfig {
-        max_sockets: 4096,
-        max_per_ip: 4096,
-        max_unauth_per_node: 64,
-        ..TransportConfig::default()
+    let cfg = Config {
+        transport: TransportConfig {
+            max_sockets: 4096,
+            max_per_ip: 4096,
+            max_unauth_per_node: 64,
+            ..TransportConfig::default()
+        },
+        ..Config::default()
     };
     let srv = RunningRelay::start(cfg).await;
     let addr = srv.addr.clone();
@@ -525,12 +527,14 @@ async fn p3e_reconnect_storm_replaces_uplinks_without_deadlock_or_leaks() {
     const ROOMS: usize = 64;
     const REPLACEMENT_WAVES: usize = 4;
 
-    let mut cfg = Config::default();
-    cfg.transport = TransportConfig {
-        max_sockets: 4096,
-        max_per_ip: 4096,
-        max_unauth_per_node: 64,
-        ..TransportConfig::default()
+    let cfg = Config {
+        transport: TransportConfig {
+            max_sockets: 4096,
+            max_per_ip: 4096,
+            max_unauth_per_node: 64,
+            ..TransportConfig::default()
+        },
+        ..Config::default()
     };
     let srv = RunningRelay::start(cfg).await;
     let addr = srv.addr.clone();
@@ -650,15 +654,17 @@ async fn p3e_slow_reader_backpressure_and_budget_caps_isolate_healthy_sessions()
     const MAX_QUEUED: usize = 512 * 1024;
     const MAX_PER_SOURCE: usize = 256 * 1024;
 
-    let mut cfg = Config::default();
-    cfg.limits = Limits {
-        write_timeout: Duration::from_secs(2),
-        ..Limits::default()
-    };
-    cfg.budget = BudgetConfig {
-        max_queued: MAX_QUEUED,
-        max_queued_per_source: MAX_PER_SOURCE,
-        max_reading: 256 * 1024,
+    let cfg = Config {
+        limits: Limits {
+            write_timeout: Duration::from_secs(2),
+            ..Limits::default()
+        },
+        budget: BudgetConfig {
+            max_queued: MAX_QUEUED,
+            max_queued_per_source: MAX_PER_SOURCE,
+            max_reading: 256 * 1024,
+        },
+        ..Config::default()
     };
     let srv = RunningRelay::start(cfg).await;
     let addr = srv.addr.clone();
@@ -824,12 +830,14 @@ async fn p3e_soak_waves_leak_zero_fds_and_zero_relay_state() {
     const WAVES: usize = 5;
     const ROOMS_PER_WAVE: usize = 100;
 
-    let mut cfg = Config::default();
-    cfg.transport = TransportConfig {
-        max_sockets: 4096,
-        max_per_ip: 4096,
-        max_unauth_per_node: 64,
-        ..TransportConfig::default()
+    let cfg = Config {
+        transport: TransportConfig {
+            max_sockets: 4096,
+            max_per_ip: 4096,
+            max_unauth_per_node: 64,
+            ..TransportConfig::default()
+        },
+        ..Config::default()
     };
     let srv = RunningRelay::start(cfg).await;
     let addr = srv.addr.clone();

@@ -86,17 +86,18 @@ impl RelayProc {
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
         }
-        let deadline = std::time::Instant::now() + WAIT;
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                return status;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
+        let log_path = self.dir.path().join("relay.log");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait());
+        });
+        match rx.recv_timeout(WAIT) {
+            Ok(Ok(status)) => status,
+            Ok(Err(err)) => panic!("wait for relay child failed: {err}"),
+            Err(_) => panic!(
                 "relay did not exit cleanly after SIGTERM; log:\n{}",
-                std::fs::read_to_string(self.dir.path().join("relay.log")).unwrap_or_default()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+                std::fs::read_to_string(&log_path).unwrap_or_default()
+            ),
         }
     }
 }

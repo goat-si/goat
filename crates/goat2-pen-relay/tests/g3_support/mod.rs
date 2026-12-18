@@ -1,4 +1,5 @@
 //! Shared harness helpers for Gate G3 full-stack Go-vs-Rust differential parity tests.
+#![allow(dead_code)]
 
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;

@@ -16,6 +16,7 @@
 use crate::contract::or_default;
 
 mod admission;
+mod dispatch;
 mod http;
 mod listen;
 mod server;

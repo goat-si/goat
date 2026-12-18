@@ -5,9 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_pen_proto::wire::close_code::{
-    CAPS, OFFLINE, OVER_CAP, RELAY_AUTH,
-};
+use goat2_pen_proto::wire::close_code::{CAPS, OFFLINE, OVER_CAP, RELAY_AUTH};
 
 use super::sock::SockId;
 use super::state::{Member, Room, RoomState};
@@ -159,7 +157,8 @@ impl Room {
                 let Some(host) = self.host.upgrade() else {
                     return;
                 };
-                let Some(new_ent) = host.swap_uplink_entitlement(&sock, &mut st.billing, *ent) else {
+                let Some(new_ent) = host.swap_uplink_entitlement(&sock, &mut st.billing, *ent)
+                else {
                     if let Some(m) = st.members.get(&k) {
                         m.out.text(&revoked);
                     }

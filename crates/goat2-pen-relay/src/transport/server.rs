@@ -11,20 +11,12 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
 use futures_util::future::BoxFuture;
-use goat2_pen_proto::identity::valid_node_id;
-use goat2_pen_proto::wire;
 use hyper::body::Incoming;
-use hyper::upgrade::OnUpgrade;
-use hyper::{Request, Response, StatusCode};
+use hyper::{Request, Response};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
 
-use super::http::{
-    bad_request, decode_path, healthz, http_error, not_found, query_get, request_host,
-    switching_protocols, verify_client_request, wants_websocket,
-};
 use super::listen::{CapAdmission, CapListener};
-use super::socket::{self, ConnWriter};
 use super::wiring::{CoreMeterState, LogSinkWriter, match_view};
 use crate::accounting::meter::{
     Account, MeterBook, RoomBilling, RoomId, Usage, strip_billing_prefix,
@@ -33,28 +25,22 @@ use crate::accounting::observe::{EntitlementCounters, ObserveSnapshot};
 use crate::accounting::quota::{AccountOf, QuotaBook, QuotaStats};
 use crate::accounting::traffic::{Collect, LiveBytes, ObserveSource, Traffic};
 use crate::accounting::{Meter, Quota};
-use crate::budget::{Budget, OutQueue, Pool, Shares};
+use crate::budget::{Budget, Pool, Shares};
 use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
-use crate::contract::{CODE_TRY_AGAIN_LATER, Limits};
+use crate::contract::Limits;
 use crate::error::Error;
-use crate::extensions::account_room::{AccountRoomHost, AccountRooms, serve_account_room};
-use crate::extensions::push::http::serve_push;
+use crate::extensions::Grant;
+use crate::extensions::account_room::AccountRooms;
 use crate::extensions::push::service::PushService;
-use crate::extensions::{EntitlementGate, Grant};
 use crate::hooks::{Hooks, NoHooks, Role};
-use crate::policy::admission::{
-    CloseRefusal, HttpRefusal, REASON_ENTITLEMENT_REQUIRED, SocketJwt, UplinkRefusal,
-};
+use crate::policy::admission::SocketJwt;
 use crate::policy::core::{Policy, PolicyHandles, StoreFullHook};
-use crate::policy::entitlement::{Entitlement, extract_entitlement_token};
+use crate::policy::entitlement::Entitlement;
 use crate::policy::jwt::JwtVerifier;
-use crate::policy::proxy::client_source_key;
 use crate::policy::sockets::{EntitlementMatch, SocketMatch};
 use crate::policy::verifier::EntitlementVerifier;
-use crate::policy::ws_ticket::WS_TUNNEL_SUBPROTOCOL;
 use crate::room::{Room, RoomEnv, RoomHost, Sock, SockId};
-use crate::route::{self, AdminRoute, Route};
 use crate::serve::LogSink;
 use crate::service::{Body, MemoryPressure, Peer, RelayService};
 use crate::transport::TransportConfig;
@@ -104,20 +90,20 @@ struct RoomEntry {
     account_id: String,
 }
 
-struct SockEntry {
-    sock: Arc<Sock>,
+pub(super) struct SockEntry {
+    pub(super) sock: Arc<Sock>,
     owner_lineage_id: String,
     ent: Option<Arc<Entitlement>>,
 }
 
 /// The server's state under its lock (Go's `s.mu`).
 #[derive(Default)]
-struct ServerState {
+pub(super) struct ServerState {
     /// Once [`RelayService::close`] starts, new sockets are refused.
-    closing: bool,
+    pub(super) closing: bool,
     rooms: HashMap<String, RoomEntry>,
     rooms_by_id: HashMap<RoomId, Arc<Room>>,
-    socks: HashMap<SockId, SockEntry>,
+    pub(super) socks: HashMap<SockId, SockEntry>,
     /// Live owner-lineage sockets grouped by `owner_account_id` (Go's `ownerAccountSocks`).
     owner_account_socks: HashMap<String, HashSet<SockId>>,
     total: usize,
@@ -141,21 +127,21 @@ impl Drop for HandlerGuard {
 }
 
 pub(crate) struct Core {
-    env: Arc<RoomEnv>,
-    transport: TransportConfig,
-    disable_public_admin: bool,
+    pub(super) env: Arc<RoomEnv>,
+    pub(super) transport: TransportConfig,
+    pub(super) disable_public_admin: bool,
     meter_cfg: Meter,
     quota_cfg: Quota,
     pool: Arc<Pool>,
-    memory: Option<Arc<dyn MemoryPressure>>,
-    push: Option<Arc<PushService>>,
-    account_rooms: Arc<AccountRooms>,
-    observe: Arc<EntitlementCounters>,
+    pub(super) memory: Option<Arc<dyn MemoryPressure>>,
+    pub(super) push: Option<Arc<PushService>>,
+    pub(super) account_rooms: Arc<AccountRooms>,
+    pub(super) observe: Arc<EntitlementCounters>,
     traffic_sink: Mutex<Option<LogSink>>,
     traffic_started: AtomicBool,
-    close_started: AtomicBool,
-    handlers: AtomicUsize,
-    handlers_done: Notify,
+    pub(super) close_started: AtomicBool,
+    pub(super) handlers: AtomicUsize,
+    pub(super) handlers_done: Notify,
     state: Mutex<ServerState>,
     next_id: AtomicU64,
     next_room_id: AtomicU64,
@@ -355,7 +341,11 @@ impl RelayService for Relay {
         Box::pin(async move { core.serve_public(req, peer).await })
     }
 
-    fn serve_admin(&self, req: Request<Incoming>, peer: Peer) -> BoxFuture<'static, Response<Body>> {
+    fn serve_admin(
+        &self,
+        req: Request<Incoming>,
+        peer: Peer,
+    ) -> BoxFuture<'static, Response<Body>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.serve_admin(req, peer).await })
     }
@@ -454,11 +444,11 @@ impl Core {
         self.quota_cfg
     }
 
-    fn lock(&self) -> MutexGuard<'_, ServerState> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, ServerState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn hooks(&self) -> &dyn Hooks {
+    pub(super) fn hooks(&self) -> &dyn Hooks {
         &*self.env.hooks
     }
 
@@ -473,7 +463,7 @@ impl Core {
         }
     }
 
-    fn count_entitlement(&self, role: Role, admitted: bool) {
+    pub(super) fn count_entitlement(&self, role: Role, admitted: bool) {
         self.observe.count(role, admitted);
         self.ensure_traffic_started();
     }
@@ -501,14 +491,12 @@ impl Core {
             };
             core.collect_all_live_bytes()
         });
-        self.env.traffic.start(
-            Box::new(LogSinkWriter::new(sink)),
-            observe,
-            Some(collect),
-        );
+        self.env
+            .traffic
+            .start(Box::new(LogSinkWriter::new(sink)), observe, Some(collect));
     }
 
-    fn collect_all_live_bytes(&self) -> Vec<LiveBytes> {
+    pub(super) fn collect_all_live_bytes(&self) -> Vec<LiveBytes> {
         let rooms: Vec<Arc<Room>> = {
             let st = self.lock();
             st.rooms.values().map(|e| Arc::clone(&e.room)).collect()
@@ -613,341 +601,11 @@ impl Core {
         has_competing_owner_locked(&st, account_id, lineage_id)
     }
 
-    /// Whether the request's Host names the public origin (`hostMatches`).
-    fn host_matches(&self, host: &str) -> bool {
-        let origin = &self.transport.public_origin;
-        let scheme = origin.split_once("://").map_or(origin.as_str(), |(s, _)| s);
-        wire::relay_origin(&format!("{scheme}://{host}")).is_ok_and(|o| &o == origin)
-    }
-
-    /// The origin an uplink or extension signs (`requestOrigin`).
-    pub(crate) fn request_origin_for_host(&self, host: &str, tls: bool) -> String {
-        if !self.transport.public_origin.is_empty() {
-            return self.transport.public_origin.clone();
-        }
-        if host.is_empty() {
-            return String::new();
-        }
-        let scheme = if tls { "wss" } else { "ws" };
-        wire::relay_origin(&format!("{scheme}://{host}")).unwrap_or_default()
-    }
-
-    fn request_origin<B>(&self, req: &Request<B>, tls: bool) -> String {
-        self.request_origin_for_host(&request_host(req), tls)
-    }
-
-    /// `AdminHandler`: `/healthz`, `/entitlement/observe`, `/revocations/*`, `/owner-slot*`.
-    async fn serve_admin(self: Arc<Self>, req: Request<Incoming>, _peer: Peer) -> Response<Body> {
-        let Some(path) = decode_path(req.uri().path()) else {
-            return bad_request();
-        };
-        match route::admin(&path) {
-            Route::Healthz => healthz(),
-            Route::Admin(route) => self.dispatch_admin(route, req).await,
-            _ => not_found(),
-        }
-    }
-
-    async fn dispatch_admin(
-        self: Arc<Self>,
-        route: AdminRoute,
-        req: Request<Incoming>,
-    ) -> Response<Body> {
-        match route {
-            AdminRoute::EntitlementObserve => self.observe.handle(&self.env.policy, &req),
-            AdminRoute::RevocationsPush => {
-                self.env
-                    .policy
-                    .handle_revocation_push(req, self.as_ref())
-                    .await
-            }
-            AdminRoute::RevocationsStream => self.env.policy.handle_revocation_stream(&req),
-            AdminRoute::OwnerSlotClaim => {
-                self.env
-                    .policy
-                    .handle_owner_slot_claim(req, self.as_ref())
-                    .await
-            }
-            AdminRoute::OwnerSlotTransfer => {
-                self.env
-                    .policy
-                    .handle_owner_slot_transfer(req, self.as_ref())
-                    .await
-            }
-            AdminRoute::OwnerSlot => self.env.policy.handle_owner_slot_get(&req),
-        }
-    }
-
-    /// `ServeHTTP`.
-    async fn serve_public(self: Arc<Self>, req: Request<Incoming>, peer: Peer) -> Response<Body> {
-        if !self.transport.public_origin.is_empty() && !self.host_matches(&request_host(&req)) {
-            return http_error(StatusCode::MISDIRECTED_REQUEST, "misdirected request", &[]);
-        }
-        let Some(path) = decode_path(req.uri().path()) else {
-            return bad_request();
-        };
-        match route::public(&path) {
-            Route::Healthz => healthz(),
-            Route::Admin(route) => {
-                if self.disable_public_admin {
-                    return not_found();
-                }
-                self.dispatch_admin(route, req).await
-            }
-            Route::WsTicket => {
-                let origin = self.request_origin(&req, peer.tls);
-                self.env.policy.handle_ws_ticket(req, peer, &origin).await
-            }
-            Route::AccountRoom(id) => {
-                let id = id.to_owned();
-                let host: Arc<dyn AccountRoomHost> = Arc::clone(&self) as Arc<dyn AccountRoomHost>;
-                let gate: Arc<dyn EntitlementGate> = Arc::clone(&self) as Arc<dyn EntitlementGate>;
-                serve_account_room(&self.account_rooms, host, gate, req, peer, &id).await
-            }
-            Route::Push(_) => serve_push(self.push.as_ref(), self.as_ref(), req, peer).await,
-            Route::Socket { role, node_id } => {
-                let node_id = node_id.to_owned();
-                self.serve_socket(req, peer, role, node_id)
-            }
-            Route::NotFound => not_found(),
-        }
-    }
-
-    fn serve_socket(
-        self: Arc<Self>,
-        mut req: Request<Incoming>,
-        peer: Peer,
-        role: Role,
-        node_id: String,
-    ) -> Response<Body> {
-        if role == Role::Tunnel && !self.env.tunnel.enable_v2 {
-            return not_found();
-        }
-        if !valid_node_id(&node_id) {
-            return http_error(StatusCode::BAD_REQUEST, "bad node id", &[]);
-        }
-        let origin = self.request_origin(&req, peer.tls);
-        let (ent, offered_pen_v2, reject): (Option<Entitlement>, bool, Option<CloseRefusal>) =
-            if role == Role::Node {
-                match self
-                    .env
-                    .policy
-                    .verify_uplink_entitlement(req.headers(), &origin, &node_id)
-                {
-                    Ok(ent) => (ent, false, None),
-                    Err(UplinkRefusal::Http { status, reason }) => {
-                        if reason == REASON_ENTITLEMENT_REQUIRED && wants_websocket(req.headers()) {
-                            self.count_entitlement(role, false);
-                        }
-                        let status =
-                            StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
-                        return http_error(status, reason, &[]);
-                    }
-                    Err(UplinkRefusal::Close(c)) => (None, false, Some(c)),
-                }
-            } else {
-                let auth = self.env.policy.verify_client_or_tunnel_auth(
-                    req.headers(),
-                    req.uri().query(),
-                    role,
-                    &node_id,
-                    &origin,
-                );
-                match auth.result {
-                    Ok(ent) => (ent, auth.offered_pen_v2, None),
-                    Err(c) => (None, auth.offered_pen_v2, Some(c)),
-                }
-            };
-        if !wants_websocket(req.headers()) {
-            return http_error(
-                StatusCode::UPGRADE_REQUIRED,
-                "websocket upgrade required",
-                &[],
-            );
-        }
-        let subproto = (role == Role::Tunnel && offered_pen_v2).then_some(WS_TUNNEL_SUBPROTOCOL);
-        let ip = client_source_key(self.env.policy.config(), peer.remote, req.headers());
-        if let Some(c) = reject {
-            let Some((k, _, handler)) =
-                self.reserve(&node_id, &ip, role, false, false, SocketJwt::default(), None)
-            else {
-                return too_many();
-            };
-            let count_req = c.reason == REASON_ENTITLEMENT_REQUIRED;
-            return self.accept_and_close(
-                &mut req, k, handler, c.code, c.reason, subproto, count_req,
-            );
-        }
-        let jwt = match self.env.policy.check_upgrade_jwt(
-            req.headers(),
-            &node_id,
-            ent.as_ref(),
-            self.as_ref(),
-        ) {
-            Ok(j) => j,
-            Err(HttpRefusal { status, reason }) => {
-                let status = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
-                return http_error(status, reason, &[]);
-            }
-        };
-        let control = matches!(role, Role::Client | Role::Tunnel)
-            && query_get(req.uri().query(), wire::CHANNEL_PARAM) == wire::CHANNEL_CONTROL
-            && self.env.policy.control_channel(ent.as_ref());
-        let had_ent_token = !extract_entitlement_token(req.headers()).is_empty();
-        let ent = ent.map(Arc::new);
-        let Some((k, victim, handler)) =
-            self.reserve(&node_id, &ip, role, control, role == Role::Node, jwt, ent)
-        else {
-            return too_many();
-        };
-        if let Some(v) = victim {
-            self.evict(&v);
-        }
-        if self.memory.as_ref().is_some_and(|m| m.tight()) {
-            return self.accept_and_close(
-                &mut req,
-                k,
-                handler,
-                CODE_TRY_AGAIN_LATER,
-                "busy",
-                subproto,
-                false,
-            );
-        }
-        let key = match verify_client_request(&req) {
-            Ok(key) => key,
-            Err(refused) => {
-                self.unreserve(&k);
-                drop(handler);
-                return *refused;
-            }
-        };
-        let upgrade = hyper::upgrade::on(&mut req);
-        tokio::spawn(Arc::clone(&self).run_socket(upgrade, k, handler, origin, had_ent_token));
-        switching_protocols(&key, subproto)
-    }
-
-    /// Upgrades only to close with `code` and `reason`, holding the socket's reservation meanwhile.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors Go's websocket.Accept + Close refusal path"
-    )]
-    fn accept_and_close(
-        self: Arc<Self>,
-        req: &mut Request<Incoming>,
-        k: Arc<Sock>,
-        handler: HandlerGuard,
-        code: u16,
-        reason: &'static str,
-        subproto: Option<&'static str>,
-        count_entitlement_required: bool,
-    ) -> Response<Body> {
-        let key = match verify_client_request(req) {
-            Ok(key) => key,
-            Err(refused) => {
-                self.unreserve(&k);
-                drop(handler);
-                return *refused;
-            }
-        };
-        let upgrade = hyper::upgrade::on(req);
-        tokio::spawn(async move {
-            if let Ok(upgraded) = upgrade.await {
-                if count_entitlement_required {
-                    self.count_entitlement(k.role, false);
-                }
-                socket::close_with(upgraded, k.budget.clone(), code, reason).await;
-            }
-            self.unreserve(&k);
-            drop(handler);
-        });
-        switching_protocols(&key, subproto)
-    }
-
-    /// The socket's life once upgraded: join its room, run its protocol, then give back what it held.
-    async fn run_socket(
-        self: Arc<Self>,
-        upgrade: OnUpgrade,
-        k: Arc<Sock>,
-        handler: HandlerGuard,
-        origin: String,
-        had_ent_token: bool,
-    ) {
-        let Ok(upgraded) = upgrade.await else {
-            self.unreserve(&k);
-            drop(handler);
-            return;
-        };
-        if k.initial_ent.is_none()
-            && !self.env.policy.entitlement_required()
-            && self.env.policy.entitlements().is_some()
-            && !had_ent_token
-        {
-            self.count_entitlement(k.role, true);
-        }
-        let (conn, mut reader) = socket::open(upgraded, k.budget.clone(), Arc::clone(&k.abort));
-        let (reader_done, reader_done_rx) = watch::channel(false);
-        let hooks = Arc::clone(&self.env.hooks);
-        let role = k.role;
-        let out = OutQueue::start(
-            Box::new(ConnWriter::new(conn, reader_done_rx)),
-            Arc::clone(&k.abort),
-            self.env.limits.write_timeout,
-            Some(k.budget.clone()),
-            Some(Box::new(move || hooks.on_write_failed(role))),
-        );
-        let (room, closing, competing_owner) = self.join(&k);
-        room.join(Arc::clone(&k), Arc::clone(&out));
-        let evicted = self.publish_room(&k, &room);
-        self.hooks().on_socket_start(&k.node_id, k.role, k.control);
-        if closing {
-            k.abort.abort();
-        }
-        let recheck = self.env.policy.recheck_joined(
-            &k.node_id,
-            k.initial_ent.as_deref(),
-            &k.jwt,
-            competing_owner,
-        );
-        let handle = if let Some(code) = recheck {
-            room.close_joined(k.id, code);
-            false
-        } else {
-            match k.role {
-                Role::Node => {
-                    room.accept_uplink(k.id, origin);
-                    if evicted {
-                        room.fail_open(k.id, wire::close_code::CAPS);
-                    }
-                    true
-                }
-                Role::Tunnel => room.accept_tunnel(k.id),
-                Role::Client => room.accept_client(k.id),
-            }
-        };
-        socket::read_loop(&room, &k, &mut reader, handle).await;
-        reader_done.send_replace(true);
-        out.wait().await;
-        let left = room.leave(k.id);
-        self.release(&k);
-        // After release, so a slow traffic log never holds the socket's caps (relayserver.go:773-780).
-        if k.role == Role::Client
-            && let Some(member) = left
-        {
-            room.finish_client_tally(member);
-        }
-        drop(handler);
-        self.hooks().on_socket_done(&k.node_id, k.role);
-    }
-
     /// Registers `k` and counts it in its node's room, made if need be (`ServeHTTP` after `Accept`).
-    fn join(&self, k: &Arc<Sock>) -> (Arc<Room>, bool, bool) {
+    pub(super) fn join(&self, k: &Arc<Sock>) -> (Arc<Room>, bool, bool) {
         let mut st = self.lock();
-        let competing = has_competing_owner_locked(
-            &st,
-            &k.jwt.owner_account_id,
-            &k.jwt.owner_lineage_id,
-        );
+        let competing =
+            has_competing_owner_locked(&st, &k.jwt.owner_account_id, &k.jwt.owner_lineage_id);
         let effective_lineage = if competing {
             String::new()
         } else {
@@ -1003,7 +661,7 @@ impl Core {
     }
 
     /// Makes `room` the socket's, under the server lock, and reports whether a newer uplink evicted it meanwhile.
-    fn publish_room(&self, k: &Arc<Sock>, room: &Arc<Room>) -> bool {
+    pub(super) fn publish_room(&self, k: &Arc<Sock>, room: &Arc<Room>) -> bool {
         let _st = self.lock();
         let _ = k.room.set(Arc::clone(room));
         k.evicted.load(Ordering::SeqCst)
@@ -1014,7 +672,7 @@ impl Core {
         clippy::too_many_arguments,
         reason = "reserves socket caps, unauth eviction and upgrade auth state atomically"
     )]
-    fn reserve(
+    pub(super) fn reserve(
         self: &Arc<Self>,
         node_id: &str,
         ip: &str,
@@ -1104,20 +762,20 @@ impl Core {
     }
 
     /// Closes an unauthenticated uplink 4429 unless it authenticated meanwhile (`evict`).
-    fn evict(&self, v: &Sock) {
+    pub(super) fn evict(&self, v: &Sock) {
         if let Some(room) = v.room.get() {
             room.evict(v);
         }
     }
 
     /// Gives back what [`Core::reserve`] counted (`unreserve`).
-    fn unreserve(&self, k: &Sock) {
+    pub(super) fn unreserve(&self, k: &Sock) {
         let mut st = self.lock();
         unreserve_locked(&mut st, k);
     }
 
     /// A socket's handler ended: give back its caps, its share, its owner-lineage entry and its room (`release`).
-    fn release(&self, k: &Sock) {
+    pub(super) fn release(&self, k: &Sock) {
         let removed_room = {
             let mut st = self.lock();
             unreserve_locked(&mut st, k);
@@ -1152,53 +810,6 @@ impl Core {
             rm.release_billing();
         }
     }
-
-    /// `Close`: stop revocation streams, refuse new sockets, mark open sessions going-away, abort every socket and
-    /// account room, wait up to `WriteTimeout` for handlers when logging traffic, then flush and stop the traffic log.
-    async fn close(self: Arc<Self>) {
-        if self.close_started.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.env.policy.close();
-        let all: Vec<Arc<Sock>> = {
-            let mut st = self.lock();
-            st.closing = true;
-            st.socks.values().map(|e| Arc::clone(&e.sock)).collect()
-        };
-        if self.env.traffic_enabled {
-            for k in &all {
-                if let Some(rm) = k.room.get() {
-                    rm.note_going_away(k.id);
-                }
-            }
-        }
-        for k in &all {
-            k.abort.abort();
-        }
-        self.account_rooms.close();
-        if self.env.traffic_enabled {
-            let timeout = self.env.limits.write_timeout;
-            let _ = tokio::time::timeout(timeout, async {
-                loop {
-                    let notified = self.handlers_done.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    if self.handlers.load(Ordering::Acquire) == 0 {
-                        return;
-                    }
-                    notified.await;
-                }
-            })
-            .await;
-            let core = Arc::clone(&self);
-            let _ = tokio::task::spawn_blocking(move || {
-                core.env
-                    .traffic
-                    .stop(timeout, &|| core.collect_all_live_bytes());
-            })
-            .await;
-        }
-    }
 }
 
 fn has_competing_owner_locked(st: &ServerState, account_id: &str, lineage_id: &str) -> bool {
@@ -1227,14 +838,11 @@ fn unreserve_locked(st: &mut ServerState, k: &Sock) {
     authed_locked(st, k);
 }
 
-fn too_many() -> Response<Body> {
-    http_error(StatusCode::TOO_MANY_REQUESTS, "too many sockets", &[])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::accounting::Meter;
+    use crate::budget::OutQueue;
     use crate::policy::Token;
 
     struct Sink;

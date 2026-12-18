@@ -714,7 +714,7 @@ fn p3c_close_ends_a_stream_waiting_for_a_resync_snapshot() {
                 tokio::time::Instant::now() < deadline,
                 "the stream kept its subscription while waiting for a snapshot after Close"
             );
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::task::yield_now().await;
         }
         release.send(()).unwrap();
         busy.await.unwrap();
