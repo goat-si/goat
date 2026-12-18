@@ -101,7 +101,7 @@ On the P3-B branch, base `63f13bd1` (the PR carries the exact head):
   the tunnel, frames for unknown or closed SIDs ignored, a tunnel closing 4000 and one dropping (1006), the uplink
   dropping (tunnel 4404), a tunnel to an offline node (4404), nine malformed or duplicate frames (4402 with an uplink
   CLOSE per stream), and the per-node pending cap across two tunnels: another tunnel's eviction costs nothing, sixteen
-  own evictions pass, the seventeenth closes the tunnel 4429 with an uplink CLOSE for each of its 99 remaining streams.
+  own evictions pass, the seventeenth closes the tunnel 4429 with an uplink CLOSE for each of its 97 remaining streams.
 
 NOT RUN: the stream cap and the OPEN rate against the Go relay (`relay serve` has no flag for `MaxTunnelStreams` or
 the OPEN rate, and the 64/s refill makes a 129-OPEN burst timing-dependent over a socket); both run on the model
