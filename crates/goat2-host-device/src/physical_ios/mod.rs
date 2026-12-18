@@ -335,7 +335,10 @@ const UPSTREAM_PUBLIC_CODES: &[&str] = &[
 /// Nothing from the message itself is ever repeated.
 const UPSTREAM_DIAGNOSTICS: &[(&[&str], &str)] = &[
     (
-        &["developer mode", "kamdmobileimagemounterdiskimagerestricted"],
+        &[
+            "developer mode",
+            "kamdmobileimagemounterdiskimagerestricted",
+        ],
         "Developer Mode is off on the device. Turn it on in Settings > Privacy & Security > Developer Mode, restart the device and confirm.",
     ),
     (
