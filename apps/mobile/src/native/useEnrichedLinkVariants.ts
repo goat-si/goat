@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Image } from "react-native";
+import { Image, useWindowDimensions } from "react-native";
 import type { LinkPillContent, MarkdownStyle } from "react-native-enriched-markdown";
 import type { ComposerContextRecord } from "@goat2/contracts";
 import { contextChipAccent, contextChipPresentation } from "../lib/composerChipPresentation";
@@ -16,6 +16,7 @@ import type {
 } from "./SelectableMarkdownText.types";
 import {
   enrichedContextLinkPresentation,
+  enrichedLinkPillMaxWidth,
   enrichedLinkVariantPattern,
   enrichedSkillDisplayName,
   enrichedSkillReference,
@@ -100,6 +101,7 @@ export function useEnrichedLinkVariants(
 ) {
   const { linkCustomization, skills, textStyle, fileEmbedLabel } = props;
   const theme = useUniwindTheme();
+  const pillMaxWidth = enrichedLinkPillMaxWidth(useWindowDimensions().width);
   const links = useMemo(() => {
     const byUrl = new Map<string, MarkdownLinkCustomization>();
     for (const url of urls) {
@@ -145,6 +147,7 @@ export function useEnrichedLinkVariants(
                 borderRadius: 6,
                 paddingHorizontal: isNeutralPill ? 6 : 5,
                 paddingVertical: 2,
+                maxWidth: pillMaxWidth,
               },
               fontFamily: isNeutralPill || chipForeground ? FONT_FAMILIES.medium : textStyle.fontFamily,
               color: isNeutralPill
@@ -156,7 +159,7 @@ export function useEnrichedLinkVariants(
           ];
         }),
       ),
-    [chipForegrounds, links, textStyle],
+    [chipForegrounds, links, pillMaxWidth, textStyle],
   );
   const linkPillContent = useMemo<Record<string, LinkPillContent>>(
     () =>
