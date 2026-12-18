@@ -31,6 +31,7 @@ import type { FoldedTurnDigest } from "./FoldedTurnDigest.ts";
 import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
+import type { HomeWidgetSnapshot } from "./HomeWidgetSnapshot.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
@@ -105,7 +106,7 @@ import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "storage_cleanup_run", subId: string, run: StorageCleanupRun, } | { "type": "artifact_updated", subId: string, artifact: ArtifactRecord,
+export type HostFrame = { "type": "home_widget_snapshot_updated", subId: string, snapshot: HomeWidgetSnapshot, } | { "type": "published_apps_changed", } | { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "storage_cleanup_run", subId: string, run: StorageCleanupRun, } | { "type": "artifact_updated", subId: string, artifact: ArtifactRecord,
 /**
  * True when the artifact was deleted. Omitted when false.
  */
@@ -166,6 +167,13 @@ remoteThreadCommands?: boolean,
  * `run.accepted.actualExecution`. Omitted when false.
  */
 botModelPolicy?: boolean,
+/**
+ * This host reads, runs and decides `goat-team-routine/v2` routines with approval steps
+ * ([crate::TEAM_ROUTINES_V2_CAPABILITY]): `save_team_routine`, `list_team_routine_runs`,
+ * `decide_team_routine_approval`, `delete_team_routine`, `restore_team_routine` and
+ * `create_scheduled_task.teamRoutineV2Ref`. Omitted when false.
+ */
+teamRoutinesV2?: boolean,
 /**
  * This host runs bot chat tabs (#4246): `bot_chat_tab` and [crate::BotProfile::chat_tabs].
  * Clients show a bot's tab bar only when this is true. Omitted when false.

@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "PublishFindingField": {
+      "enum": [
+        "body",
+        "title",
+        "metadata"
+      ],
+      "type": "string"
+    },
+    "PublishFindingKind": {
+      "enum": [
+        "secret",
+        "local_path"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "field": {
+      "$ref": "#/$defs/PublishFindingField"
+    },
+    "kind": {
+      "$ref": "#/$defs/PublishFindingKind"
+    },
+    "line": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "line",
+    "kind",
+    "field"
+  ],
+  "title": "PublishFinding",
+  "type": "object"
+}

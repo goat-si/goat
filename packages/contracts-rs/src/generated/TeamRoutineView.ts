@@ -5,4 +5,8 @@ import type { TeamRoutineStepView } from "./TeamRoutineStepView.ts";
 /**
  * Public wire representation of a declarative multi-bot team routine spec from `<dataDir>/team-routines/`.
  */
-export type TeamRoutineView = { id: string, name: string, enabled: boolean, schedule: ScheduledTaskSchedule, gateScript?: string, gateTimeoutMs?: number, maxParallelSteps: number, steps: Array<TeamRoutineStepView>, sourceFile?: string, };
+export type TeamRoutineView = { id: string, name: string, enabled: boolean, schedule: ScheduledTaskSchedule, gateScript?: string, gateTimeoutMs?: number, maxParallelSteps: number, steps: Array<TeamRoutineStepView>, sourceFile?: string,
+/**
+ * 2 for a `goat-team-routine/v2` routine (`<dataDir>/team-routines-v2/`); omitted for v1.
+ */
+formatVersion?: number, };

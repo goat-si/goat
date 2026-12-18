@@ -1,0 +1,162 @@
+{
+  "$defs": {
+    "ArtifactId": {
+      "description": "A durable artifact (`art_<32 hex>`); stable across versions.",
+      "type": "string"
+    },
+    "ArtifactPublishVisibility": {
+      "enum": [
+        "private_owner_only",
+        "anyone_with_link",
+        "passcode_protected"
+      ],
+      "type": "string"
+    },
+    "ArtifactVersionId": {
+      "description": "One immutable version of an artifact (`artv_<32 hex>`).",
+      "type": "string"
+    },
+    "PublishQuotaView": {
+      "properties": {
+        "apps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "appsMax": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytesMax": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotMax": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "apps",
+        "appsMax",
+        "bytes",
+        "bytesMax",
+        "snapshotMax"
+      ],
+      "type": "object"
+    },
+    "PublishedAppSummary": {
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publishedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/PublishedSnapshotId"
+        },
+        "state": {
+          "$ref": "#/$defs/PublishedSnapshotState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "versionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        },
+        "visibility": {
+          "$ref": "#/$defs/ArtifactPublishVisibility"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "artifactId",
+        "versionId",
+        "version",
+        "title",
+        "visibility",
+        "state",
+        "createdAtMs",
+        "expiresAtMs",
+        "publishedBytes"
+      ],
+      "type": "object"
+    },
+    "PublishedSnapshotId": {
+      "description": "A published snapshot (`pub_<32 hex>`, 128 random bits): the unguessable part of its link.",
+      "type": "string"
+    },
+    "PublishedSnapshotState": {
+      "enum": [
+        "pending",
+        "active",
+        "revoking",
+        "revoked"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "apps": {
+      "items": {
+        "$ref": "#/$defs/PublishedAppSummary"
+      },
+      "type": "array"
+    },
+    "configured": {
+      "type": "boolean"
+    },
+    "quota": {
+      "$ref": "#/$defs/PublishQuotaView"
+    }
+  },
+  "required": [
+    "apps",
+    "quota",
+    "configured"
+  ],
+  "title": "PublishedAppsResult",
+  "type": "object"
+}

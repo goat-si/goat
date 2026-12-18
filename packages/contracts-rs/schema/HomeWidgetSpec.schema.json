@@ -1,0 +1,125 @@
+{
+  "$defs": {
+    "HomeWidgetDataSource": {
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "host_metrics",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "botId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "taskIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "routine_last_output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "taskIds"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "scriptPath": {
+              "type": "string"
+            },
+            "type": {
+              "const": "local_check_script",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "scriptPath"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HomeWidgetTemplate": {
+      "enum": [
+        "metric_grid",
+        "status_list",
+        "progress_card"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "builtIn": {
+      "type": "boolean"
+    },
+    "dataSource": {
+      "$ref": "#/$defs/HomeWidgetDataSource"
+    },
+    "deepLinkRoute": {
+      "type": "string"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "hostCollectIntervalSecs": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "staleAfterMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "template": {
+      "$ref": "#/$defs/HomeWidgetTemplate"
+    },
+    "title": {
+      "type": "string"
+    },
+    "updatedAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "template",
+    "dataSource",
+    "deepLinkRoute",
+    "hostCollectIntervalSecs",
+    "updatedAtMs",
+    "staleAfterMs",
+    "builtIn",
+    "enabled"
+  ],
+  "title": "HomeWidgetSpec",
+  "type": "object"
+}

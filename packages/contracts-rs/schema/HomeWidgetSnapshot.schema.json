@@ -1,0 +1,109 @@
+{
+  "$defs": {
+    "HomeWidgetItem": {
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "progressPermille": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HomeWidgetItemStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value",
+        "sensitive"
+      ],
+      "type": "object"
+    },
+    "HomeWidgetItemStatus": {
+      "enum": [
+        "ok",
+        "warn",
+        "error",
+        "idle"
+      ],
+      "type": "string"
+    },
+    "HomeWidgetTemplate": {
+      "enum": [
+        "metric_grid",
+        "status_list",
+        "progress_card"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "collectedAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "deepLinkRoute": {
+      "type": "string"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/HomeWidgetItem"
+      },
+      "type": "array"
+    },
+    "specId": {
+      "type": "string"
+    },
+    "staleAfterMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "template": {
+      "$ref": "#/$defs/HomeWidgetTemplate"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "specId",
+    "title",
+    "template",
+    "items",
+    "deepLinkRoute",
+    "collectedAtMs",
+    "staleAfterMs"
+  ],
+  "title": "HomeWidgetSnapshot",
+  "type": "object"
+}

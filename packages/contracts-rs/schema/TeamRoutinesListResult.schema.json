@@ -249,9 +249,27 @@
       ],
       "type": "string"
     },
+    "TeamRoutineStepKind": {
+      "description": "The kind of one step. Omitted on the wire for a bot step (every v1 step).",
+      "enum": [
+        "bot",
+        "approval"
+      ],
+      "type": "string"
+    },
     "TeamRoutineStepView": {
       "description": "Public wire representation of one step inside a declarative team routine.",
       "properties": {
+        "approvalTimeoutMs": {
+          "description": "How long an approval step waits for a person (60 s to 7 days, default 24 h).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "botId": {
           "type": [
             "string",
@@ -282,6 +300,17 @@
         "id": {
           "type": "string"
         },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamRoutineStepKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`approval` for a v2 human approval step (its `prompt` is the question); omitted for a bot step."
+        },
         "onFailure": {
           "$ref": "#/$defs/TeamRoutineStepFailurePolicy"
         },
@@ -310,6 +339,16 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "formatVersion": {
+          "description": "2 for a `goat-team-routine/v2` routine (`<dataDir>/team-routines-v2/`); omitted for v1.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "gateScript": {
           "type": [

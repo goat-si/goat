@@ -88,15 +88,15 @@ final class M4BParityRegistryAndTokensTests: XCTestCase {
 
     func testVisualTokenInvariantsMatchDesignSystemSSOT() {
         // Light palette invariants
-        XCTAssertEqual(GoatColorPalette.light.screen.hexString, "#FFFFFF")
-        XCTAssertEqual(GoatColorPalette.light.card.hexString, "#F7F7F7")
-        XCTAssertEqual(GoatColorPalette.light.foreground.hexString, "#0D0D0D")
-        XCTAssertEqual(GoatColorPalette.light.primary.hexString, "#0D0D0D")
+        XCTAssertEqual(GoatColorPalette.light.screen.hexString, "#F1F2F4")
+        XCTAssertEqual(GoatColorPalette.light.card.hexString, "#FDFDFE")
+        XCTAssertEqual(GoatColorPalette.light.foreground.hexString, "#15171B")
+        XCTAssertEqual(GoatColorPalette.light.primary.hexString, "#15171B")
 
         // Dark palette invariants (no pure #000000 canvas)
         XCTAssertNotEqual(GoatColorPalette.dark.screen.hexString, "#000000")
-        XCTAssertEqual(GoatColorPalette.dark.screen.hexString, "#181818")
-        XCTAssertEqual(GoatColorPalette.dark.foreground.hexString, "#ECECEC")
+        XCTAssertEqual(GoatColorPalette.dark.screen.hexString, "#0B0B0D")
+        XCTAssertEqual(GoatColorPalette.dark.foreground.hexString, "#F1F2F5")
 
         // WCAG AA contrast >= 4.5:1 on both palettes for primary foreground ink
         XCTAssertGreaterThanOrEqual(

@@ -1,0 +1,186 @@
+{
+  "$defs": {
+    "ArtifactId": {
+      "description": "A durable artifact (`art_<32 hex>`); stable across versions.",
+      "type": "string"
+    },
+    "ArtifactPublishVisibility": {
+      "enum": [
+        "private_owner_only",
+        "anyone_with_link",
+        "passcode_protected"
+      ],
+      "type": "string"
+    },
+    "ArtifactVersionId": {
+      "description": "One immutable version of an artifact (`artv_<32 hex>`).",
+      "type": "string"
+    },
+    "PublishFinding": {
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/PublishFindingField"
+        },
+        "kind": {
+          "$ref": "#/$defs/PublishFindingKind"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "kind",
+        "field"
+      ],
+      "type": "object"
+    },
+    "PublishFindingField": {
+      "enum": [
+        "body",
+        "title",
+        "metadata"
+      ],
+      "type": "string"
+    },
+    "PublishFindingKind": {
+      "enum": [
+        "secret",
+        "local_path"
+      ],
+      "type": "string"
+    },
+    "PublishQuotaView": {
+      "properties": {
+        "apps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "appsMax": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytesMax": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotMax": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "apps",
+        "appsMax",
+        "bytes",
+        "bytesMax",
+        "snapshotMax"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "accountId": {
+      "type": "string"
+    },
+    "approvalId": {
+      "type": "string"
+    },
+    "artifactId": {
+      "$ref": "#/$defs/ArtifactId"
+    },
+    "challengeSha256": {
+      "type": "string"
+    },
+    "expiresAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "externalManifestSha256": {
+      "type": "string"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/PublishFinding"
+      },
+      "type": "array"
+    },
+    "localPathPreview": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ownerSessionId": {
+      "type": "string"
+    },
+    "publishedBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "publishedSha256": {
+      "type": "string"
+    },
+    "quota": {
+      "$ref": "#/$defs/PublishQuotaView"
+    },
+    "secretFindingsPresent": {
+      "type": "boolean"
+    },
+    "sourceSha256": {
+      "type": "string"
+    },
+    "uploadDestination": {
+      "type": "string"
+    },
+    "versionId": {
+      "$ref": "#/$defs/ArtifactVersionId"
+    },
+    "visibility": {
+      "$ref": "#/$defs/ArtifactPublishVisibility"
+    }
+  },
+  "required": [
+    "approvalId",
+    "ownerSessionId",
+    "accountId",
+    "artifactId",
+    "versionId",
+    "sourceSha256",
+    "publishedSha256",
+    "externalManifestSha256",
+    "visibility",
+    "expiresAtMs",
+    "uploadDestination",
+    "challengeSha256",
+    "findings",
+    "secretFindingsPresent",
+    "localPathPreview",
+    "publishedBytes",
+    "quota"
+  ],
+  "title": "ArtifactPublishReviewChallenge",
+  "type": "object"
+}

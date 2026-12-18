@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Neutral-ink primary capsule button (`#0D0D0D` light / `#ECECEC` dark) meeting the `44pt` touch floor.
+/// Neutral-ink primary capsule button (`#15171B` light / `#F1F2F5` dark) meeting the `44pt` touch floor.
 public struct GoatPrimaryButton: View {
     @Environment(\.goatPalette) private var palette
     public let title: String

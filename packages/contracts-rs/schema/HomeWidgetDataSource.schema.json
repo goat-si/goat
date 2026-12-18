@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "type": {
+          "const": "host_metrics",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "taskIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "routine_last_output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "taskIds"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "scriptPath": {
+          "type": "string"
+        },
+        "type": {
+          "const": "local_check_script",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "scriptPath"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "HomeWidgetDataSource"
+}

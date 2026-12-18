@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `save_team_routine`.",
+  "properties": {
+    "formatVersion": {
+      "description": "1 or 2: the format the host wrote.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "routineId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "routineId",
+    "formatVersion"
+  ],
+  "title": "TeamRoutineSaveResult",
+  "type": "object"
+}

@@ -1195,6 +1195,101 @@
         }
       ]
     },
+    "ArtifactPublishReviewChallenge": {
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "approvalId": {
+          "type": "string"
+        },
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "challengeSha256": {
+          "type": "string"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "externalManifestSha256": {
+          "type": "string"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/PublishFinding"
+          },
+          "type": "array"
+        },
+        "localPathPreview": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ownerSessionId": {
+          "type": "string"
+        },
+        "publishedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publishedSha256": {
+          "type": "string"
+        },
+        "quota": {
+          "$ref": "#/$defs/PublishQuotaView"
+        },
+        "secretFindingsPresent": {
+          "type": "boolean"
+        },
+        "sourceSha256": {
+          "type": "string"
+        },
+        "uploadDestination": {
+          "type": "string"
+        },
+        "versionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        },
+        "visibility": {
+          "$ref": "#/$defs/ArtifactPublishVisibility"
+        }
+      },
+      "required": [
+        "approvalId",
+        "ownerSessionId",
+        "accountId",
+        "artifactId",
+        "versionId",
+        "sourceSha256",
+        "publishedSha256",
+        "externalManifestSha256",
+        "visibility",
+        "expiresAtMs",
+        "uploadDestination",
+        "challengeSha256",
+        "findings",
+        "secretFindingsPresent",
+        "localPathPreview",
+        "publishedBytes",
+        "quota"
+      ],
+      "type": "object"
+    },
+    "ArtifactPublishVisibility": {
+      "enum": [
+        "private_owner_only",
+        "anyone_with_link",
+        "passcode_protected"
+      ],
+      "type": "string"
+    },
     "ArtifactRecord": {
       "description": "A durable artifact: identity and metadata. Its text lives in its versions.",
       "properties": {
@@ -6694,6 +6789,15 @@
           "$ref": "#/$defs/HandoffTakeOverResult",
           "description": "Result of `handoff_take_over`. Absent-only; null is invalid."
         },
+        "homeWidgetSnapshot": {
+          "$ref": "#/$defs/HomeWidgetSnapshot"
+        },
+        "homeWidgetSpec": {
+          "$ref": "#/$defs/HomeWidgetSpec"
+        },
+        "homeWidgets": {
+          "$ref": "#/$defs/HomeWidgetsResult"
+        },
         "identity": {
           "$ref": "#/$defs/MachineIdentity",
           "description": "Result of `identity_read` and `identity_set`."
@@ -7112,6 +7216,18 @@
           "$ref": "#/$defs/PublishRepositoryResult",
           "description": "Result of `publish_repository`. Absent-only; null is invalid."
         },
+        "publishReview": {
+          "$ref": "#/$defs/ArtifactPublishReviewChallenge"
+        },
+        "publishedApp": {
+          "$ref": "#/$defs/PublishedAppSummary"
+        },
+        "publishedAppOpen": {
+          "$ref": "#/$defs/PublishedAppOpenResult"
+        },
+        "publishedApps": {
+          "$ref": "#/$defs/PublishedAppsResult"
+        },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestSummary",
           "description": "Result of `pull_request_get` (P3-G). Absent-only; null is invalid."
@@ -7380,6 +7496,26 @@
         "tailnetPeers": {
           "$ref": "#/$defs/TailnetPeerList",
           "description": "Result of `tailnet_peers_list`."
+        },
+        "teamRoutineDeleted": {
+          "$ref": "#/$defs/TeamRoutineDeleteReceipt",
+          "description": "Result of `delete_team_routine`."
+        },
+        "teamRoutineRestored": {
+          "$ref": "#/$defs/TeamRoutineRestoreResult",
+          "description": "Result of `restore_team_routine`."
+        },
+        "teamRoutineRun": {
+          "$ref": "#/$defs/TeamRoutineRunSummaryView",
+          "description": "Result of `decide_team_routine_approval`: the run after the committed answer."
+        },
+        "teamRoutineRuns": {
+          "$ref": "#/$defs/TeamRoutineRunsListResult",
+          "description": "Result of `list_team_routine_runs`."
+        },
+        "teamRoutineSaved": {
+          "$ref": "#/$defs/TeamRoutineSaveResult",
+          "description": "Result of `save_team_routine`."
         },
         "teamRoutines": {
           "$ref": "#/$defs/TeamRoutinesListResult",
@@ -12909,6 +13045,249 @@
         "requestId",
         "runId",
         "inputs"
+      ],
+      "type": "object"
+    },
+    "HomeWidgetDataSource": {
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "host_metrics",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "botId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "taskIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "routine_last_output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "taskIds"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "scriptPath": {
+              "type": "string"
+            },
+            "type": {
+              "const": "local_check_script",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "scriptPath"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HomeWidgetItem": {
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "progressPermille": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HomeWidgetItemStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value",
+        "sensitive"
+      ],
+      "type": "object"
+    },
+    "HomeWidgetItemStatus": {
+      "enum": [
+        "ok",
+        "warn",
+        "error",
+        "idle"
+      ],
+      "type": "string"
+    },
+    "HomeWidgetSnapshot": {
+      "properties": {
+        "collectedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deepLinkRoute": {
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/HomeWidgetItem"
+          },
+          "type": "array"
+        },
+        "specId": {
+          "type": "string"
+        },
+        "staleAfterMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "template": {
+          "$ref": "#/$defs/HomeWidgetTemplate"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "specId",
+        "title",
+        "template",
+        "items",
+        "deepLinkRoute",
+        "collectedAtMs",
+        "staleAfterMs"
+      ],
+      "type": "object"
+    },
+    "HomeWidgetSpec": {
+      "properties": {
+        "builtIn": {
+          "type": "boolean"
+        },
+        "dataSource": {
+          "$ref": "#/$defs/HomeWidgetDataSource"
+        },
+        "deepLinkRoute": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "hostCollectIntervalSecs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "staleAfterMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "template": {
+          "$ref": "#/$defs/HomeWidgetTemplate"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "template",
+        "dataSource",
+        "deepLinkRoute",
+        "hostCollectIntervalSecs",
+        "updatedAtMs",
+        "staleAfterMs",
+        "builtIn",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "HomeWidgetTemplate": {
+      "enum": [
+        "metric_grid",
+        "status_list",
+        "progress_card"
+      ],
+      "type": "string"
+    },
+    "HomeWidgetsResult": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "snapshots": {
+          "items": {
+            "$ref": "#/$defs/HomeWidgetSnapshot"
+          },
+          "type": "array"
+        },
+        "specs": {
+          "items": {
+            "$ref": "#/$defs/HomeWidgetSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "specs",
+        "snapshots",
+        "available"
       ],
       "type": "object"
     },
@@ -23545,6 +23924,43 @@
       ],
       "type": "object"
     },
+    "PublishFinding": {
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/PublishFindingField"
+        },
+        "kind": {
+          "$ref": "#/$defs/PublishFindingKind"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "kind",
+        "field"
+      ],
+      "type": "object"
+    },
+    "PublishFindingField": {
+      "enum": [
+        "body",
+        "title",
+        "metadata"
+      ],
+      "type": "string"
+    },
+    "PublishFindingKind": {
+      "enum": [
+        "secret",
+        "local_path"
+      ],
+      "type": "string"
+    },
     "PublishProtocol": {
       "enum": [
         "auto",
@@ -23552,6 +23968,48 @@
         "https"
       ],
       "type": "string"
+    },
+    "PublishQuotaView": {
+      "properties": {
+        "apps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "appsMax": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytesMax": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotMax": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "apps",
+        "appsMax",
+        "bytes",
+        "bytesMax",
+        "snapshotMax"
+      ],
+      "type": "object"
     },
     "PublishRepositoryResult": {
       "description": "Answer to `publish_repository`.",
@@ -23599,6 +24057,111 @@
       ],
       "type": "string"
     },
+    "PublishedAppOpenResult": {
+      "properties": {
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
+    "PublishedAppSummary": {
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publishedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/PublishedSnapshotId"
+        },
+        "state": {
+          "$ref": "#/$defs/PublishedSnapshotState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "versionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        },
+        "visibility": {
+          "$ref": "#/$defs/ArtifactPublishVisibility"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "artifactId",
+        "versionId",
+        "version",
+        "title",
+        "visibility",
+        "state",
+        "createdAtMs",
+        "expiresAtMs",
+        "publishedBytes"
+      ],
+      "type": "object"
+    },
+    "PublishedAppsResult": {
+      "properties": {
+        "apps": {
+          "items": {
+            "$ref": "#/$defs/PublishedAppSummary"
+          },
+          "type": "array"
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "quota": {
+          "$ref": "#/$defs/PublishQuotaView"
+        }
+      },
+      "required": [
+        "apps",
+        "quota",
+        "configured"
+      ],
+      "type": "object"
+    },
     "PublishedRepository": {
       "properties": {
         "nameWithOwner": {
@@ -23621,6 +24184,19 @@
         "sshUrl"
       ],
       "type": "object"
+    },
+    "PublishedSnapshotId": {
+      "description": "A published snapshot (`pub_<32 hex>`, 128 random bits): the unguessable part of its link.",
+      "type": "string"
+    },
+    "PublishedSnapshotState": {
+      "enum": [
+        "pending",
+        "active",
+        "revoking",
+        "revoked"
+      ],
+      "type": "string"
     },
     "PullRequestActionResult": {
       "additionalProperties": false,
@@ -27112,6 +27688,13 @@
         },
         "scheduledTaskId": {
           "type": "string"
+        },
+        "teamRoutineV2Ref": {
+          "description": "The `goat-team-routine/v2` routine this schedule runs; omitted for every other schedule.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "title": {
           "type": "string"
@@ -32702,6 +33285,95 @@
       ],
       "type": "object"
     },
+    "TeamRoutineApprovalDecision": {
+      "description": "A person's answer to an approval step.",
+      "enum": [
+        "approved",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "TeamRoutineApprovalView": {
+      "description": "The pending approval of a step a person can answer. Carries no step prompt beyond its\nredacted question.",
+      "properties": {
+        "approvalRequestId": {
+          "type": "string"
+        },
+        "decidedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamRoutineApprovalDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "question": {
+          "description": "What the routine asks the person, redacted and at most 2000 characters.",
+          "type": "string"
+        },
+        "requestedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "approvalRequestId",
+        "question",
+        "requestedAtMs",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineDeleteReceipt": {
+      "description": "Result of `delete_team_routine`: the definition moved to the trash for 7 days.",
+      "properties": {
+        "cancelledRuns": {
+          "description": "Waiting runs of this routine that the delete cancelled (their approvals fail closed).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "receiptId": {
+          "type": "string"
+        },
+        "routineId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "receiptId",
+        "routineId",
+        "expiresAtMs",
+        "cancelledRuns"
+      ],
+      "type": "object"
+    },
     "TeamRoutineParseIssue": {
       "description": "Non-fatal parse or validation issue for a file in `<dataDir>/team-routines/`.",
       "properties": {
@@ -32718,6 +33390,191 @@
       ],
       "type": "object"
     },
+    "TeamRoutineRestoreResult": {
+      "description": "Result of `restore_team_routine`.",
+      "properties": {
+        "formatVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "routineId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "routineId",
+        "formatVersion"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineRunStatus": {
+      "description": "Where a whole run is.",
+      "enum": [
+        "running",
+        "waiting_approval",
+        "succeeded",
+        "gate_skipped",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "TeamRoutineRunStepStatus": {
+      "description": "Where one step of a run is. `waiting_approval` and `failed` are the only states a client\nmarks with an accent; everything else stays quiet.",
+      "enum": [
+        "pending",
+        "gate_running",
+        "running",
+        "waiting_approval",
+        "succeeded",
+        "gate_skipped",
+        "dependency_skipped",
+        "approval_rejected",
+        "approval_expired",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "TeamRoutineRunStepSummaryView": {
+      "description": "One step of a run as any client sees it: no gate script, prompt body, local path or raw\noutput crosses the wire.",
+      "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamRoutineApprovalView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependsOn": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/TeamRoutineStepKind"
+        },
+        "reason": {
+          "description": "A short, redacted reason for a failed or skipped step.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/TeamRoutineRunStepStatus"
+        },
+        "stepId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "stepId",
+        "status"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineRunSummaryView": {
+      "description": "One run of a v2 routine, redacted for every client (desktop, phone and web alike).",
+      "properties": {
+        "finishedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Increases by one on every committed change; `decide_team_routine_approval` names the\nrevision it saw.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "routineId": {
+          "type": "string"
+        },
+        "routineName": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "startedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/TeamRoutineRunStatus"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/TeamRoutineRunStepSummaryView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "runId",
+        "routineId",
+        "routineName",
+        "status",
+        "revision",
+        "startedAtMs",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineRunsListResult": {
+      "description": "Result of `list_team_routine_runs`: newest first, at most 50.",
+      "properties": {
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/TeamRoutineRunSummaryView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "runs"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineSaveResult": {
+      "description": "Result of `save_team_routine`.",
+      "properties": {
+        "formatVersion": {
+          "description": "1 or 2: the format the host wrote.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "routineId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "routineId",
+        "formatVersion"
+      ],
+      "type": "object"
+    },
     "TeamRoutineStepFailurePolicy": {
       "description": "How a team routine reacts when an individual step fails.",
       "enum": [
@@ -32727,9 +33584,27 @@
       ],
       "type": "string"
     },
+    "TeamRoutineStepKind": {
+      "description": "The kind of one step. Omitted on the wire for a bot step (every v1 step).",
+      "enum": [
+        "bot",
+        "approval"
+      ],
+      "type": "string"
+    },
     "TeamRoutineStepView": {
       "description": "Public wire representation of one step inside a declarative team routine.",
       "properties": {
+        "approvalTimeoutMs": {
+          "description": "How long an approval step waits for a person (60 s to 7 days, default 24 h).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "botId": {
           "type": [
             "string",
@@ -32760,6 +33635,17 @@
         "id": {
           "type": "string"
         },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamRoutineStepKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`approval` for a v2 human approval step (its `prompt` is the question); omitted for a bot step."
+        },
         "onFailure": {
           "$ref": "#/$defs/TeamRoutineStepFailurePolicy"
         },
@@ -32788,6 +33674,16 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "formatVersion": {
+          "description": "2 for a `goat-team-routine/v2` routine (`<dataDir>/team-routines-v2/`); omitted for v1.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "gateScript": {
           "type": [
@@ -38900,6 +39796,38 @@
   "oneOf": [
     {
       "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/HomeWidgetSnapshot"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "home_widget_snapshot_updated",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "snapshot"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "published_apps_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
         "clones": {
           "items": {
             "$ref": "#/$defs/ProjectCloneSnapshot"
@@ -39628,6 +40556,10 @@
         },
         "tailnetPeers": {
           "description": "True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "teamRoutinesV2": {
+          "description": "This host reads, runs and decides `goat-team-routine/v2` routines with approval steps\n([crate::TEAM_ROUTINES_V2_CAPABILITY]): `save_team_routine`, `list_team_routine_runs`,\n`decide_team_routine_approval`, `delete_team_routine`, `restore_team_routine` and\n`create_scheduled_task.teamRoutineV2Ref`. Omitted when false.",
           "type": "boolean"
         },
         "threadFind": {

@@ -129,6 +129,21 @@ public struct ThreadComposerBarView: View {
         self.onMessageSent = onMessageSent
     }
 
+    private var isThreadLoaded: Bool {
+        if case .loaded = viewModel.loadState { return true }
+        return false
+    }
+
+    private var railPhrase: ComposerRailPhrase {
+        let config = viewModel.composerConfig
+        let model = viewModel.availableModels.first { $0.id == config.modelID }
+        return ComposerRailPhrase(
+            config: config,
+            supportsEffort: model?.supportsReasoningEffort ?? true,
+            providerLabel: model?.providerLabel
+        )
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !viewModel.autocompleteSuggestions.isEmpty {
@@ -192,21 +207,14 @@ public struct ThreadComposerBarView: View {
                 Button {
                     viewModel.isModelPickerPresented = true
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 12, weight: .medium))
-                        Text("\(viewModel.composerConfig.modelLabel) · \(viewModel.composerConfig.effort.rawValue) · \(viewModel.composerConfig.mode.rawValue)")
-                            .font(GoatTokens.Typography.badge)
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .background(palette.groupedCard.color)
-                    .clipShape(Capsule())
+                    ComposerRailPhraseView(phrase: railPhrase)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Model, reasoning effort, and mode settings")
+                // The picker edits the loaded thread's settings; before load there is nothing to edit.
+                .disabled(!isThreadLoaded)
+                .opacity(isThreadLoaded ? 1 : 0.5)
+                .accessibilityLabel(railPhrase.accessibilityLabel)
+                .accessibilityHint("Opens model, effort and mode settings")
 
                 Spacer()
 
@@ -297,126 +305,150 @@ public struct ThreadComposerBarView: View {
     }
 }
 
-/// Model, reasoning effort, and execution mode picker sheet.
+/// The closed composer rail's fused model phrase: `[⚡] [provider] Model Effort-or-∞ [Mode]`.
+/// Default values stay silent: no bolt at Standard speed, no mode at Auto (`PHIL-02`, `PHIL-06`).
+struct ComposerRailPhraseView: View {
+    @Environment(\.goatPalette) private var palette
+    let phrase: ComposerRailPhrase
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if phrase.boltCount > 0 {
+                ComposerSpeedGlyph(level: phrase.boltCount >= 2 ? .ultrafast : .fast, size: 11)
+            }
+            if phrase.providerLabel != nil {
+                ComposerProviderMark(providerLabel: phrase.providerLabel, size: 14)
+            }
+            Text(phrase.modelLabel)
+                .font(GoatTokens.Typography.badge)
+                .foregroundStyle(palette.foreground.color)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let effort = phrase.effortLabel {
+                Text(effort)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+            }
+            if let mode = phrase.modeLabel {
+                Text(mode)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+            }
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(palette.iconMuted.color)
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Model, reasoning effort, and execution mode picker: one sheet in two stages (owner Option A, RN `#6356`).
+///
+/// Stage 1 is the compact effort sheet; its model line expands the same sheet upward into Stage 2, the model picker,
+/// with the effort deck and dropdowns pinned in the thumb zone. Changes apply when the sheet closes, however it closes.
 public struct ComposerModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.goatPalette) private var palette
     public let models: [ComposerModelOption]
-    @State private var draftConfig: ComposerConfiguration
     public let onSave: (ComposerConfiguration) -> Void
+    public let onExtrasChange: ((ComposerPickerExtras) -> Void)?
+    private let currentConfig: ComposerConfiguration
+    private let traits: [String: ComposerModelTraits]
+    private let extras: ComposerPickerExtras
+    @State private var session: ComposerPickerSession
+    @AppStorage("goat.composer.favoriteModelIDs") private var storedFavorites: String = ""
 
+    /// - Parameters:
+    ///   - traits: what each model offers (effort steps, speed, Persistent). Models without an entry fall back to
+    ///     `ComposerModelTraits.inferred(from:)`, so speed and `∞` stay hidden until the host reports them.
+    ///   - extras: the current speed and Persistent choice.
+    ///   - onExtrasChange: receives speed and Persistent changes when the sheet closes.
     public init(
         models: [ComposerModelOption],
         currentConfig: ComposerConfiguration,
-        onSave: @escaping (ComposerConfiguration) -> Void
+        traits: [String: ComposerModelTraits] = [:],
+        extras: ComposerPickerExtras = ComposerPickerExtras(),
+        initialStage: ComposerPickerStage = .effort,
+        onSave: @escaping (ComposerConfiguration) -> Void,
+        onExtrasChange: ((ComposerPickerExtras) -> Void)? = nil
     ) {
         self.models = models
-        self._draftConfig = State(initialValue: currentConfig)
         self.onSave = onSave
+        self.onExtrasChange = onExtrasChange
+        self.currentConfig = currentConfig
+        self.traits = traits
+        self.extras = extras
+        self._session = State(
+            initialValue: ComposerPickerSession(
+                models: models,
+                config: currentConfig,
+                traits: traits,
+                extras: extras,
+                stage: initialStage
+            )
+        )
+    }
+
+    private var stateBinding: Binding<ComposerPickerState> {
+        Binding(get: { session.state }, set: { session.update($0) })
+    }
+
+    private var detentSelection: Binding<PresentationDetent> {
+        Binding(
+            get: { session.state.stage == .models ? .large : .height(ComposerPickerLayout.effortStageHeight) },
+            set: { next in
+                var state = session.state
+                if next == .large {
+                    if state.stage != .models { state.expand() }
+                } else {
+                    state.collapse()
+                }
+                session.update(state)
+            }
+        )
     }
 
     public var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Model")
-                            .font(GoatTokens.Typography.sectionTitle)
-                            .foregroundStyle(palette.foreground.color)
-                        ForEach(models) { model in
-                            let selected = draftConfig.modelID == model.id
-                            Button {
-                                draftConfig.modelID = model.id
-                                draftConfig.modelLabel = model.displayName
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(model.displayName)
-                                            .font(GoatTokens.Typography.rowTitle)
-                                            .foregroundStyle(palette.foreground.color)
-                                        Text(model.providerLabel)
-                                            .font(GoatTokens.Typography.caption)
-                                            .foregroundStyle(palette.foregroundMuted.color)
-                                    }
-                                    Spacer()
-                                    if selected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(palette.primary.color)
-                                    }
-                                }
-                                .padding(GoatTokens.Layout.cardPadding)
-                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                                .goatCardStyle(palette)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Reasoning effort")
-                            .font(GoatTokens.Typography.sectionTitle)
-                            .foregroundStyle(palette.foreground.color)
-                        HStack(spacing: 8) {
-                            ForEach(ReasoningEffortLevel.allCases) { level in
-                                GoatFilterChip(level.rawValue, isSelected: draftConfig.effort == level) {
-                                    draftConfig.effort = level
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Execution mode")
-                            .font(GoatTokens.Typography.sectionTitle)
-                            .foregroundStyle(palette.foreground.color)
-                        ForEach(AgentExecutionMode.allCases) { mode in
-                            let selected = draftConfig.mode == mode
-                            Button {
-                                draftConfig.mode = mode
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(mode.rawValue)
-                                            .font(GoatTokens.Typography.rowTitle)
-                                            .foregroundStyle(palette.foreground.color)
-                                        Text(mode.subtitle)
-                                            .font(GoatTokens.Typography.caption)
-                                            .foregroundStyle(palette.foregroundMuted.color)
-                                    }
-                                    Spacer()
-                                    if selected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(palette.primary.color)
-                                    }
-                                }
-                                .padding(GoatTokens.Layout.cardPadding)
-                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                                .goatCardStyle(palette)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    GoatPrimaryButton("Apply", isFullWidth: true) {
-                        onSave(draftConfig)
-                        dismiss()
-                    }
-                }
-                .padding(GoatTokens.Layout.screenHorizontalPadding)
+        ComposerPickerStagesView(state: stateBinding) { dismiss() }
+            .presentationDetents([.height(ComposerPickerLayout.effortStageHeight), .large], selection: detentSelection)
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(ComposerPickerLayout.sheetCornerRadius)
+            .presentationBackground(palette.sheet.color)
+            .onAppear(perform: restoreFavorites)
+            .onChange(of: currentConfig) { _, _ in reconcile() }
+            .onChange(of: models) { _, _ in reconcile() }
+            .onChange(of: traits) { _, _ in reconcile() }
+            .onChange(of: extras) { _, _ in reconcile() }
+            .onChange(of: session.state.extras.favoriteModelIDs) { _, next in
+                storedFavorites = next.sorted().joined(separator: "\n")
             }
-            .background(palette.screen.color.ignoresSafeArea())
-            .navigationTitle("Composer Settings")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .foregroundStyle(palette.foreground.color)
-                }
-            }
+            .onDisappear(perform: commit)
+    }
+
+    private func reconcile() {
+        session.reconcile(models: models, config: currentConfig, traits: traits, extras: extras)
+    }
+
+    private func restoreFavorites() {
+        var state = session.state
+        let stored = Set(storedFavorites.split(separator: "\n").map(String.init))
+        for id in stored where !state.extras.favoriteModelIDs.contains(id) {
+            state.toggleFavorite(modelID: id)
+        }
+        session.update(state)
+    }
+
+    private func commit() {
+        let changes = session.commit()
+        if let config = changes.config {
+            onSave(config)
+        }
+        if let extras = changes.extras {
+            onExtrasChange?(extras)
         }
     }
 }

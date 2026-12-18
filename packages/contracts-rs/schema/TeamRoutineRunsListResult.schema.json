@@ -1,0 +1,216 @@
+{
+  "$defs": {
+    "TeamRoutineApprovalDecision": {
+      "description": "A person's answer to an approval step.",
+      "enum": [
+        "approved",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "TeamRoutineApprovalView": {
+      "description": "The pending approval of a step a person can answer. Carries no step prompt beyond its\nredacted question.",
+      "properties": {
+        "approvalRequestId": {
+          "type": "string"
+        },
+        "decidedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamRoutineApprovalDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "question": {
+          "description": "What the routine asks the person, redacted and at most 2000 characters.",
+          "type": "string"
+        },
+        "requestedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "approvalRequestId",
+        "question",
+        "requestedAtMs",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineRunStatus": {
+      "description": "Where a whole run is.",
+      "enum": [
+        "running",
+        "waiting_approval",
+        "succeeded",
+        "gate_skipped",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "TeamRoutineRunStepStatus": {
+      "description": "Where one step of a run is. `waiting_approval` and `failed` are the only states a client\nmarks with an accent; everything else stays quiet.",
+      "enum": [
+        "pending",
+        "gate_running",
+        "running",
+        "waiting_approval",
+        "succeeded",
+        "gate_skipped",
+        "dependency_skipped",
+        "approval_rejected",
+        "approval_expired",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "TeamRoutineRunStepSummaryView": {
+      "description": "One step of a run as any client sees it: no gate script, prompt body, local path or raw\noutput crosses the wire.",
+      "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamRoutineApprovalView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependsOn": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/TeamRoutineStepKind"
+        },
+        "reason": {
+          "description": "A short, redacted reason for a failed or skipped step.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/TeamRoutineRunStepStatus"
+        },
+        "stepId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "stepId",
+        "status"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineRunSummaryView": {
+      "description": "One run of a v2 routine, redacted for every client (desktop, phone and web alike).",
+      "properties": {
+        "finishedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Increases by one on every committed change; `decide_team_routine_approval` names the\nrevision it saw.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "routineId": {
+          "type": "string"
+        },
+        "routineName": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "startedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/TeamRoutineRunStatus"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/TeamRoutineRunStepSummaryView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "runId",
+        "routineId",
+        "routineName",
+        "status",
+        "revision",
+        "startedAtMs",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineStepKind": {
+      "description": "The kind of one step. Omitted on the wire for a bot step (every v1 step).",
+      "enum": [
+        "bot",
+        "approval"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `list_team_routine_runs`: newest first, at most 50.",
+  "properties": {
+    "runs": {
+      "items": {
+        "$ref": "#/$defs/TeamRoutineRunSummaryView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "runs"
+  ],
+  "title": "TeamRoutineRunsListResult",
+  "type": "object"
+}
