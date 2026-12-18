@@ -1,0 +1,115 @@
+# Bot sprint W2-B11: loopback sidecar slots wired into the unified bot channels manager (B-11)
+
+## Goal
+
+An owner can add a loopback HTTP+SSE sidecar slot in Settings > Channels, and the slot becomes a
+two-way messenger channel. Inbound `message.inbound` events open bot turns as unlinked external
+senders, under a fail-closed sender policy and on host-owned routing. Bot replies flow back to the
+sidecar through a persist-before-send receipt ledger. Delivery confirmations upgrade receipts.
+Other event types reach an injectable app event sink, which B-05 can wire from a higher layer.
+
+## Baseline & Audit Evidence
+
+- Baseline: `origin/goat2` at `7bb52514635` (2026-12-18).
+- Process: `$cxc-loop` is not installed on this Linux VM, so Plan, Audit, Build, Check and Done
+  ran by hand and are recorded here. No kache on this VM (expected); `CARGO_INCREMENTAL=0` and
+  the no-debug dev profile stayed untouched. Cargo installed the pinned toolchain from
+  `rust-toolchain.toml` on first use; no `rustup` command was run by hand.
+- Observed (read at baseline): `crates/goat2-host-channels/src/sidecar/` already held the
+  loopback client, SSE decoder, slot supervisor and `SidecarRegistry` (max 32 slots) with tests,
+  but nothing wired it to the unified manager, contracts, WS policy or UI.
+- Observed: `ChannelPlatform` and `InputSource` are matched exhaustively across host-channels,
+  host-core, host-ports and parity. `InputSource` decides personal capabilities
+  (`crates/goat2-host-core/src/bot/capabilities.rs`). A sidecar input therefore needs its own
+  variant: reusing `System` would skip the external-sender capability downgrade.
+- Observed: every mobile import of channel types goes through `@goat2/client/bot-channels`
+  (`packages/goat2-client/src/appState/botChannels.ts`). Mobile switches on `ChannelPlatform`
+  without a default branch, so the generated union growing `"sidecar"` would break
+  `@goat/mobile` typecheck unless the client narrows it.
+
+## Decisions
+
+- **Layering.** `goat2-host-channels` (layer 2) defines `SidecarAppEventSink` with a
+  default no-op sink and `UnifiedBotChannelsManager::set_sidecar_app_event_sink`. It never
+  depends on the scheduler (layer 6). `python3 scripts/check-layers.py --manifests` is green.
+- **Contracts (L0).** Added `ChannelPlatform::Sidecar`, the ops `ListSidecarSlots`,
+  `UpsertSidecarSlot{slot}`, `ReconnectSidecarSlot`, `StopAndRestartSidecarSlot` and
+  `RemoveSidecarSlot`, the results `SidecarSlots` and `SidecarSlot`, and the types
+  `SidecarDeliveryReceiptState {PendingSend, SidecarAccepted, UpstreamConfirmed, Failed}`,
+  `SidecarDeliveryFailureReason`, `SidecarSlotSettings`, `SidecarSlotView` and
+  `SidecarSlotInput` (write-only `bearerToken`). Also `host_status.sidecars`,
+  `InputSource::Sidecar`, and the `thr_sidecar_` prefix, which the untrusted and external
+  thread predicates both count. Removal reuses `BotChannelResult::Removed`. Connection ops that
+  name `platform: sidecar` fail as an invalid request, and `list_connections` with
+  `sidecar` lists none.
+- **`InputSource::Sidecar` is an external human sender**, handled like Telegram: human
+  priority, `NO_PERSONAL_CAPABILITIES`, Slack origin denied, an external channel source, and a
+  sender note in the engine text.
+- **Storage.** Manifests live at `<dataDir>/sidecars/<slot_id>.json` (written `0600` with an
+  atomic rename, `deny_unknown_fields`, never holding the token). Each manifest's
+  `secretRef` is `sidecar:<slot_id>:bearer`. The token sits in a `FileSecretStore` at
+  `<dataDir>/channels/sidecars/secrets`, under a SHA-256-derived file name so the name is
+  portable (no `:` on Windows). State lives in
+  `<dataDir>/channels/sidecars/sidecar_state.sqlite`. Slot ids follow
+  `^[a-z0-9][a-z0-9_-]{0,63}$`.
+- **Inbound gate**, the same for message and non-message events:
+  (1) the slot manifest exists and is enabled;
+  (2) fail-closed sender policy, where an empty `allowedSenderIds` rejects everyone unless
+  `openDm` (default off). A `delivery.confirmed` that names no sender is attributed to the
+  recipient of the reply it confirms;
+  (3) host-owned bot, runtime mode (default `approval-required`) and attachment policy, with
+  `linked = false`. Attachments are never fetched. They are listed as a text notice when
+  allowed and reported as dropped otherwise;
+  (4) dedup key = `evt:<event id>`, or `sha256:` over slot, type and canonical JSON. The key
+  never uses `received_at_ms`. `INSERT OR IGNORE ... 'Pending'` runs before dispatch, and
+  only after downstream admission does the row move to `Delivered` and the cursor commit in the
+  same transaction. Bot turns bind `client_request_id = sidecar:<slot>:<key>`;
+  (5) dispatch.
+- **Committed cursor.** `SidecarSlot` takes an optional `SidecarCursorProvider` and reads it
+  on every connect and reconnect, at boot and mid-run. A queue drop would leave a gap behind a
+  later commit, so the pump discards the queue and reconnects from the committed cursor whenever
+  `events_dropped` grows. `Pending` rows replay before the slot's stream opens on start, and
+  every 15 s after that. Admission gives up after 8 failed attempts (`Failed`).
+- **Outbound.** `request_id = sha256(thread_id \0 run_id \0 reply_seq)`. Run ids come from a
+  new `read_thread_reply_items` sink method; the default implementation reports none. Rows are
+  persisted as `PendingSend` in the same transaction that advances the reply cursor, before any
+  HTTP send. HTTP 2xx means `SidecarAccepted` and stores only `status`,
+  `externalMessageId` (at most 128 ASCII characters) and `accepted`. `accepted: false`
+  and non-retryable 4xx statuses fail the row as `Rejected`. A 401/403 fails it as
+  `Unauthorized`, alerts the owner through the app sink, and stops the flush; there is no retry
+  loop. Transport errors keep `PendingSend` and retry every 5 s with the same id.
+- **Deviation from the spec: slot state after a 401/403.** The existing `SidecarSlot` already
+  moves to `Failed` and halts its stream on a 401/403, which is stricter than `Degraded`. It
+  was kept, so no credential retries happen until the owner reconnects or updates the token.
+- **`POST /shutdown`** is sent only by `StopAndRestartSidecarSlot` and `RemoveSidecarSlot`.
+  Host shutdown, settings saves and `ReconnectSidecarSlot` halt without it, because the sidecar
+  process belongs to the owner.
+- **Replaced manager.** A bridge started on a data dir that already has a live bridge shuts the
+  earlier one down first, so the same slots never stream twice.
+- **Phone policy** (`crates/goat2-host-ws/src/ws/phone_policy.rs`): `ListSidecarSlots` needs
+  `orchestration:read`, `ReconnectSidecarSlot` needs `settings:write`, and upsert (it
+  carries the token), stop-and-restart (it sends `POST /shutdown`) and remove are
+  `LocalUiOnly`. `BOT_CHANNEL_PHONE_POLICY` in `botChannels.ts` mirrors this exhaustively.
+- **Client narrowing.** `@goat2/client/bot-channels` exports messenger-only
+  `ChannelPlatform`, `ChannelConnectionConfig` and `BotChannelResult`, keeps the full union
+  as `BotChannelPlatform`, and narrows at runtime with `toMessengerBotChannelResult`
+  (client-runtime applies it). `apps/mobile` is untouched and its typecheck stays green.
+- **Runtime gate.** Like Discord and Telegram connections, enabled slots start whenever the
+  host opens the unified channels manager. `host_status.sidecars` (management from Settings) is
+  on only while `bot_channels_enabled` is on.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `feat/bot-sprint-w2-b11-sidecar-wiring` | W2-B11 | contracts, host-channels, host-ports/core/ws, client, web | see PR description head (2026-12-18) |
+
+## Verification Proofs
+
+Filled in at Check, below.
+
+## Open Gaps
+
+- B-05 wires a real `SidecarAppEventSink` from the scheduler layer. Until then, app events are
+  admitted and dropped by the no-op sink.
+- Mobile Settings surface for sidecar slots: lane W2-B09.

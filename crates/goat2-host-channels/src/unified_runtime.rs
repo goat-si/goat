@@ -72,8 +72,8 @@ mod unified_discord_outbox;
 mod unified_outbox;
 
 pub use unified_conversations::{
-    ChannelReplyItem, extract_reply_items, extract_reply_texts, is_unified_channel_thread,
-    read_replies, unified_wake_ids,
+    ChannelReplyItem, ReplyItems, extract_reply_items, extract_reply_texts,
+    is_unified_channel_thread, read_replies, read_reply_items, unified_wake_ids,
 };
 use unified_conversations::{ManagedSlackConv, ManagedSlackConvs};
 
@@ -184,30 +184,24 @@ pub trait UnifiedChannelInboundSink: Send + Sync {
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         None
     }
+    /// A thread's replies after `after_seq` and the last seq read. Derived from
+    /// [Self::read_thread_reply_items], which an implementor overrides.
     async fn read_thread_replies(
-        &self,
-        _thread_id: &ThreadId,
-        after_seq: u64,
-    ) -> Result<(Vec<(u64, String)>, u64), String> {
-        Ok((Vec::new(), after_seq))
-    }
-    /// Like [Self::read_thread_replies], keeping the run that wrote each reply (sidecar
-    /// outbound request ids bind it). The default reports no run ids.
-    async fn read_thread_reply_items(
         &self,
         thread_id: &ThreadId,
         after_seq: u64,
-    ) -> Result<(Vec<ChannelReplyItem>, u64), String> {
-        let (replies, last) = self.read_thread_replies(thread_id, after_seq).await?;
-        let items = replies
-            .into_iter()
-            .map(|(seq, text)| ChannelReplyItem {
-                seq,
-                run_id: None,
-                text,
-            })
-            .collect();
-        Ok((items, last))
+    ) -> Result<(Vec<(u64, String)>, u64), String> {
+        let (items, last) = self.read_thread_reply_items(thread_id, after_seq).await?;
+        Ok((items.into_iter().map(|i| (i.seq, i.text)).collect(), last))
+    }
+    /// Like [Self::read_thread_replies], keeping the run that wrote each reply (sidecar
+    /// outbound request ids bind it). The default reads nothing.
+    async fn read_thread_reply_items(
+        &self,
+        _thread_id: &ThreadId,
+        after_seq: u64,
+    ) -> Result<ReplyItems, String> {
+        Ok((Vec::new(), after_seq))
     }
     fn entitlement_credentials(&self) -> Option<(String, String)> {
         None

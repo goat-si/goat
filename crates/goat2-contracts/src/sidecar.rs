@@ -372,4 +372,47 @@ mod tests {
             health
         );
     }
+
+    #[test]
+    fn sidecar_slot_input_debug_redacts_bearer_token() {
+        let canary = "sidecar-bearer-canary-7f3a";
+        let input = SidecarSlotInput {
+            slot_id: "relay-1".into(),
+            display_name: "Relay".into(),
+            base_url: "http://127.0.0.1:4100".into(),
+            enabled: true,
+            target_bot_id: None,
+            effective_runtime_mode: None,
+            allowed_sender_ids: None,
+            open_dm: None,
+            allow_attachments: None,
+            backpressure_policy: None,
+            events_path: None,
+            health_path: None,
+            outbound_path: None,
+            shutdown_path: None,
+            bearer_token: Some(SecretPlaintext::new(canary)),
+        };
+        let debug = format!("{input:?} {input:#?}");
+        assert!(!debug.contains(canary), "{debug}");
+        assert!(debug.contains("SecretPlaintext(<redacted>)"), "{debug}");
+    }
+
+    #[test]
+    fn sidecar_slot_settings_deserialize_fail_closed_defaults() {
+        let settings: SidecarSlotSettings = serde_json::from_value(json!({
+            "slotId": "relay-1",
+            "displayName": "Relay",
+            "baseUrl": "http://127.0.0.1:4100",
+            "enabled": true,
+            "backpressurePolicy": "drop_newest"
+        }))
+        .unwrap();
+        assert_eq!(
+            settings.effective_runtime_mode,
+            RuntimeMode::ApprovalRequired
+        );
+        assert!(!settings.open_dm);
+        assert!(!settings.allow_attachments);
+    }
 }

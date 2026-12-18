@@ -180,9 +180,6 @@ impl WsHost for Host {
     fn serves_bot_channels(&self) -> bool {
         self.bot_channels_enabled()
     }
-    fn serves_sidecars(&self) -> bool {
-        self.bot_channels_enabled() && self.bot_channels().is_some()
-    }
     fn serves_remote_thread_context(&self) -> bool {
         true
     }

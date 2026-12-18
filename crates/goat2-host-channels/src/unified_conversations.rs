@@ -53,8 +53,23 @@ pub struct ChannelReplyItem {
     pub text: String,
 }
 
+/// Replies with their run ids, and the last seq read.
+pub type ReplyItems = (Vec<ChannelReplyItem>, u64);
+
+/// Like [read_replies], keeping each reply's run id.
+pub async fn read_reply_items<E: std::fmt::Display + Send + 'static>(
+    read: impl FnOnce() -> Result<Vec<LogLine>, E> + Send + 'static,
+    after: u64,
+) -> Result<ReplyItems, String> {
+    let lines = tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(extract_reply_items(&lines, after))
+}
+
 /// Like [extract_reply_texts], keeping each reply's run id.
-pub fn extract_reply_items(lines: &[LogLine], after: u64) -> (Vec<ChannelReplyItem>, u64) {
+pub fn extract_reply_items(lines: &[LogLine], after: u64) -> ReplyItems {
     let last = lines.last().map_or(after, |l| l.seq);
     let replies = crate::slack_attachments_extract::collect_slack_scan_items(lines)
         .replies

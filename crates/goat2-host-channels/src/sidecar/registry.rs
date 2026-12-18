@@ -145,7 +145,7 @@ impl SidecarRegistry {
     /// Returns whether the slot was registered.
     pub async fn unregister_and_halt(&self, slot_id: &str) -> bool {
         let removed = {
-            let mut guard = self.inner.write().expect("sidecar registry lock poisoned");
+            let mut guard = self.inner.write().unwrap_or_else(|p| p.into_inner());
             guard.slots.remove(slot_id)
         };
         match removed {
@@ -161,7 +161,7 @@ impl SidecarRegistry {
     /// sidecar processes are not the host's to stop).
     pub async fn halt_all(&self) {
         let drained: Vec<Arc<SidecarSlot>> = {
-            let mut guard = self.inner.write().expect("sidecar registry lock poisoned");
+            let mut guard = self.inner.write().unwrap_or_else(|p| p.into_inner());
             guard.closed = true;
             std::mem::take(&mut guard.slots).into_values().collect()
         };

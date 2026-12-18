@@ -142,17 +142,17 @@ pub fn with_message_sender_note(sender: &MessageSender<'_>, text: &str) -> Strin
                 frame_literal(channel_id),
             ),
         })
-    } else if let Some((chat_id, user_id)) = sender.telegram_source {
+    } else if let Some((kind, place, user_id, place_id)) = sender
+        .telegram_source
+        .map(|(chat_id, user_id)| ("Telegram", "chat", user_id, chat_id))
+        .or(sender
+            .sidecar_source
+            .map(|(slot_id, sender_id)| ("sidecar", "slot", sender_id, slot_id)))
+    {
         Some(format!(
-            "[GOAT: this message came from Telegram user {} in chat {}, not from the user typing in this app.]",
+            "[GOAT: this message came from {kind} user {} in {place} {}, not from the user typing in this app.]",
             frame_literal(user_id),
-            frame_literal(chat_id),
-        ))
-    } else if let Some((slot_id, sender_id)) = sender.sidecar_source {
-        Some(format!(
-            "[GOAT: this message came from sender {} through sidecar slot {}, not from the user typing in this app.]",
-            frame_literal(sender_id),
-            frame_literal(slot_id),
+            frame_literal(place_id),
         ))
     } else {
         None

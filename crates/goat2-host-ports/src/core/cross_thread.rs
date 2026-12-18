@@ -335,6 +335,23 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_source_is_an_external_channel() {
+        let sidecar = InputSource::Sidecar {
+            slot_id: "relay-1".into(),
+            sender_id: "sender-1".into(),
+            conversation_id: Some("conversation-1".into()),
+            event_key: "event-1".into(),
+        };
+        assert!(is_external_channel_source(&sidecar));
+        assert!(!is_person_authored_input(&accepted(
+            "sidecar-1",
+            sidecar,
+            None,
+            None
+        )));
+    }
+
+    #[test]
     fn person_driven_run_rejects_duplicate_run_started_and_untrusted_steers_or_deliveries() {
         let run = RunId::new("run_1");
         let ok_lines = vec![
