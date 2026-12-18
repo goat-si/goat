@@ -104,7 +104,9 @@ All decisions below are this lane's.
 
 ## Verification Proofs
 
-On `feat/p3-a-relay-core` over `63f13bd1`, on Linux x86_64. Code as of `89b23e2c`. The PR carries the exact head.
+On `feat/p3-a-relay-core` over `63f13bd1`, on Linux x86_64. Code as of `89b23e2c`. The last commit only moves `transport/ws_io.rs`'s unit tests into
+`transport/ws_io_tests.rs` (the repository's `*_tests.rs` convention), so no production file of this lane passes 1000
+lines. The PR carries the exact head.
 
 - `cargo test --locked -p goat2-pen-relay` -> exit 0. Lib 67 passed (P3-0's 17 and 50 new ones: Go size classes and
   `allocSize`, budget totals and shares, the read schedule for a 1 MiB limit step by step, the full-pool and over-budget
@@ -155,7 +157,8 @@ On `feat/p3-a-relay-core` over `63f13bd1`, on Linux x86_64. Code as of `89b23e2c
 - `cargo clippy --locked -p goat2-pen-relay --all-targets -- -D warnings` -> exit 0. `cargo fmt --all --check` -> exit 0.
 - `python3 scripts/check-layers.py --manifests` and `cargo metadata --format-version 1 --no-deps --locked | python3
   scripts/check-layers.py` -> `check-layers: ok, 74 crates, 0 without a layer, 0 layer violations` (both).
-- `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 133 / 134 (largest new file `room/state.rs`, 901 lines).
+- `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 133 / 134 (largest new production file
+  `room/state.rs`, 901 lines).
   `node scripts/check-discipline.ts` -> `discipline: 0 finding(s)`. `git diff --check` -> clean.
 - `git diff 63f13bd1 -- Cargo.lock Cargo.toml crates/goat2-pen-relay/Cargo.toml` -> empty.
 
