@@ -3,9 +3,9 @@
 //! redials at once instead of waiting out the silence deadline. A forward wall clock step over 10 s (an NTP
 //! correction) looks the same and costs one redial.
 //!
-//! Owner: lane P2-C (links). Ports \`pen/internal/daemon/wake.go\`. The other steps Go takes on a wake (the
+//! Owner: lane P2-C (links). Ports `pen/internal/daemon/wake.go`. The other steps Go takes on a wake (the
 //! entitlement refresh poke, forgetting relay winners, the direct address kick) belong to P2-G, P2-D and P2-F; they
-//! follow [\`super::Links::wakes\`].
+//! follow [`super::Links::wakes`].
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -16,11 +16,11 @@ use crate::runtime::bus::StopSignal;
 
 /// How often the clocks are compared (Go's 5 s ticker).
 pub const WAKE_POLL: Duration = Duration::from_secs(5);
-/// \`wakeJump\`: how far the wall clock may run ahead of the awake clock between two checks.
+/// `wakeJump`: how far the wall clock may run ahead of the awake clock between two checks.
 pub const WAKE_JUMP: Duration = Duration::from_secs(10);
 
-/// How long the machine slept between two readings, when the wall clock ran more than [\`WAKE_JUMP\`] ahead of the
-/// awake clock (\`wall - awake > wakeJump\`); a wall clock set back never counts.
+/// How long the machine slept between two readings, when the wall clock ran more than [`WAKE_JUMP`] ahead of the
+/// awake clock (`wall - awake > wakeJump`); a wall clock set back never counts.
 pub fn slept(
     last_wall: SystemTime,
     wall: SystemTime,
@@ -38,7 +38,7 @@ pub fn slept(
     (slept > jump).then(|| Duration::from_nanos(u64::try_from(slept).unwrap_or(u64::MAX)))
 }
 
-/// \`wakeLoop\` on the links' clock (sleeps, awake reading \`now\`, wall reading \`wall\`).
+/// `wakeLoop` on the links' clock (sleeps, awake reading `now`, wall reading `wall`).
 pub(super) async fn wake_loop(links: Arc<Links>, core: Arc<Core>, mut stop: StopSignal) {
     let clock = Arc::clone(&links.opts.clock);
     let (mut last_wall, mut last_awake) = (clock.wall(), clock.now());

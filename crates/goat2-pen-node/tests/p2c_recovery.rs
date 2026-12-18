@@ -1,4 +1,4 @@
-//! P2-C relay recovery, live against Go \`relay serve --plain\`: a node whose configured relay is gone opens fallback
+//! P2-C relay recovery, live against Go `relay serve --plain`: a node whose configured relay is gone opens fallback
 //! uplinks on this build's other relays after three failed checks (the checks run on an injected clock), learns the
 //! relay a member answered on, closes the other fallbacks once a learned uplink is up, and reopens the learned relay
 //! after a restart; a learned file of another configured list, or a relay off the list, is never used, and a relay
@@ -35,7 +35,7 @@ async fn fallback_after_three_failed_checks_then_learn_close_the_rest_and_reopen
     let mut ticks = links.recovery_ticks();
     // the wake loop and the recovery loop each wait on the clock
     for n in 1..=2 {
-        clock.wait_for_sleepers(2).await;
+        sleepers(&clock, 2).await;
         clock.advance(CHECK);
         count(&mut ticks, n).await;
         assert_eq!(
@@ -44,7 +44,7 @@ async fn fallback_after_three_failed_checks_then_learn_close_the_rest_and_reopen
             "no fallback before the third failed check"
         );
     }
-    clock.wait_for_sleepers(2).await;
+    sleepers(&clock, 2).await;
     clock.advance(CHECK);
     count(&mut ticks, 3).await;
     assert!(logs.has(&format!(
@@ -79,7 +79,7 @@ async fn fallback_after_three_failed_checks_then_learn_close_the_rest_and_reopen
     links.note_member_relay("direct");
     assert_eq!(links.learned(), vec![b.url()]);
     // the next check sees a learned uplink up: the remaining fallback closes
-    clock.wait_for_sleepers(2).await;
+    sleepers(&clock, 2).await;
     clock.advance(CHECK);
     count(&mut ticks, 4).await;
     until("fallback closed", || {
@@ -104,6 +104,7 @@ async fn fallback_after_three_failed_checks_then_learn_close_the_rest_and_reopen
     // an explicit relay change forgets what was learned
     l2.links()
         .set_relays(&d.core, &[a.clone(), c.url()])
+        .await
         .unwrap();
     assert!(l2.links().learned().is_empty());
     assert!(!s.home.path(LEARNED_RELAYS_FILE).exists());
@@ -166,7 +167,7 @@ async fn learned_relays_of_another_configured_list_or_off_the_list_are_never_dia
     let d = start(options(&p, false, &logs), &[&l]).await;
     let mut ticks = links.recovery_ticks();
     for n in 1..=4 {
-        clock.wait_for_sleepers(2).await;
+        sleepers(&clock, 2).await;
         clock.advance(CHECK);
         count(&mut ticks, n).await;
     }

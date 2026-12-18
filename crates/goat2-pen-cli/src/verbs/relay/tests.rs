@@ -1,5 +1,5 @@
-//! The \`relay\` verbs on scratch homes: Go's texts and exit codes offline (\`relaycmd_test.go\`), unchanged bytes on a
-//! refused or no-op edit, \`download\`, the online path through op \`relays\` on an in-process Rust daemon, and a Go
+//! The `relay` verbs on scratch homes: Go's texts and exit codes offline (`relaycmd_test.go`), unchanged bytes on a
+//! refused or no-op edit, `download`, the online path through op `relays` on an in-process Rust daemon, and a Go
 //! daemon refused with nothing changed.
 
 use std::path::Path;
@@ -44,7 +44,7 @@ fn scratch(ch: ChannelTag, relays: &[&str]) -> Scratch {
     Scratch { _dir: dir, home }
 }
 
-/// Runs \`relay <args>\`: exit code, stdout, stderr.
+/// Runs `relay <args>`: exit code, stdout, stderr.
 fn relay(s: &Scratch, args: &[&str]) -> (i32, String, String) {
     let home = s.home.clone();
     let open = move || Ok(home.clone());

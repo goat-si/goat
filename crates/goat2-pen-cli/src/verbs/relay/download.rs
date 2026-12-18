@@ -1,8 +1,8 @@
-//! \`relay download [url]\`: where invitees fetch install.sh. With no argument it prints the download relay (a Dev
-//! node has none); with one it checks the origin and saves it as \`downloadRelay\` (a running node reads config.json
+//! `relay download [url]`: where invitees fetch install.sh. With no argument it prints the download relay (a Dev
+//! node has none); with one it checks the origin and saves it as `downloadRelay` (a running node reads config.json
 //! for every invite, so it needs no op).
 //!
-//! Owner: lane P2-C (links). Ports \`pen/internal/cli/relaycmd.go:762-830\` (\`runRelayDownload\`, \`downloadOrigin\`).
+//! Owner: lane P2-C (links). Ports `pen/internal/cli/relaycmd.go:762-830` (`runRelayDownload`, `downloadOrigin`).
 
 use goat2_pen_node::links::{download_origin, download_relay_of};
 use goat2_pen_store::dirs::binary;

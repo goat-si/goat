@@ -1,5 +1,5 @@
-//! Shared helpers of the P2-C live tests (included with \`#[path]\` by \`p2c_links.rs\` and \`p2c_recovery.rs\`): the Go
-//! \`goat2-pen\` oracle built from this checkout, \`relay serve --plain\` children in scratch homes (each proves it
+//! Shared helpers of the P2-C live tests (included with `#[path]` by `p2c_links.rs` and `p2c_recovery.rs`): the Go
+//! `goat2-pen` oracle built from this checkout, `relay serve --plain` children in scratch homes (each proves it
 //! started by its listening line before any test deadline is armed, AGENTS.md fake-child rule), scratch Pen homes, an
 //! in-process daemon with the links lane, and test entitlements. Nothing here touches a live data home.
 #![allow(dead_code)]
@@ -28,7 +28,7 @@ use tokio::task::JoinHandle;
 /// Bound on any wait (only after every child and daemon reported ready).
 pub const WAIT: Duration = Duration::from_secs(15);
 
-/// Builds \`goat2-pen\` from this checkout once per test binary.
+/// Builds `goat2-pen` from this checkout once per test binary.
 pub fn goat2_pen() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -44,7 +44,7 @@ pub fn goat2_pen() -> PathBuf {
     .clone()
 }
 
-/// One \`goat2-pen relay serve --plain\` child in a scratch home, killed and reaped on drop.
+/// One `goat2-pen relay serve --plain` child in a scratch home, killed and reaped on drop.
 pub struct GoRelay {
     child: Child,
     pub addr: String,
@@ -112,7 +112,7 @@ pub fn dead_url() -> String {
     format!("http://{}", l.local_addr().unwrap())
 }
 
-/// A scratch Pen home with an identity, a config naming \`relays\` and a founded mesh.
+/// A scratch Pen home with an identity, a config naming `relays` and a founded mesh.
 pub struct Scratch {
     pub dir: tempfile::TempDir,
     pub home: Home,
@@ -167,7 +167,7 @@ impl Logs {
     }
 }
 
-/// Daemon options: uplinks open (\`zero_relay_anonymous\` as given), the log captured.
+/// Daemon options: uplinks open (`zero_relay_anonymous` as given), the log captured.
 pub fn options(s: &Scratch, zero_relay_anonymous: bool, logs: &Logs) -> Options {
     let mut o = Options::new(s.home.clone());
     let l = Arc::clone(&logs.0);
@@ -206,7 +206,7 @@ impl Running {
     }
 }
 
-/// Starts a daemon with \`lanes\` and waits for its ready callback.
+/// Starts a daemon with `lanes` and waits for its ready callback.
 pub async fn start(opts: Options, lanes: &[&dyn Lane]) -> Running {
     let mut opts = opts;
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -227,7 +227,7 @@ pub async fn start(opts: Options, lanes: &[&dyn Lane]) -> Running {
     Running { core, task }
 }
 
-/// Waits (bounded, polling) until \`f\` holds.
+/// Waits (bounded, polling) until `f` holds.
 pub async fn until(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !f() {
@@ -240,7 +240,7 @@ pub async fn until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
-/// Waits (bounded) until a watch counter reaches \`n\`.
+/// Waits (bounded) until a watch counter reaches `n`.
 pub async fn count(rx: &mut tokio::sync::watch::Receiver<u64>, n: u64) {
     tokio::time::timeout(WAIT, rx.wait_for(|v| *v >= n))
         .await
@@ -248,7 +248,7 @@ pub async fn count(rx: &mut tokio::sync::watch::Receiver<u64>, n: u64) {
         .unwrap();
 }
 
-/// (url, uplink, source) of every relay as \`status\` lists them.
+/// (url, uplink, source) of every relay as `status` lists them.
 pub fn relays(core: &Core) -> Vec<(String, String, String)> {
     core.relays()
         .states(&core.config().relay_list())
@@ -285,8 +285,11 @@ pub async fn call(sock: &Path, line: &str) -> serde_json::Value {
     serde_json::from_str(&b).unwrap()
 }
 
-/// Every \`watch.snapshot\` frame's relay states, collected in the background.
-pub async fn watch_relays(sock: &Path) -> (Arc<Mutex<Vec<Vec<(String, String)>>>>, JoinHandle<()>) {
+/// One `watch.snapshot` frame: its LAN advice and its relays' (url, uplink).
+pub type Frame = (String, Vec<(String, String)>);
+
+/// Every `watch.snapshot` frame, collected until the stream ends (the task returns whether every frame parsed).
+pub async fn watch_relays(sock: &Path) -> (Arc<Mutex<Vec<Frame>>>, JoinHandle<bool>) {
     let s = tokio::net::UnixStream::connect(sock).await.unwrap();
     let (r, mut w) = s.into_split();
     let mut r = tokio::io::BufReader::new(r);
@@ -303,9 +306,11 @@ pub async fn watch_relays(sock: &Path) -> (Arc<Mutex<Vec<Vec<(String, String)>>>
         loop {
             let mut b = String::new();
             if !matches!(r.read_line(&mut b).await, Ok(n) if n > 0) {
-                return;
+                return true;
             }
-            let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&b) else {
+                return false;
+            };
             let rs = v["relays"]
                 .as_array()
                 .map(|a| {
@@ -319,10 +324,18 @@ pub async fn watch_relays(sock: &Path) -> (Arc<Mutex<Vec<Vec<(String, String)>>>
                         .collect()
                 })
                 .unwrap_or_default();
-            f.lock().unwrap().push(rs);
+            let advice = v["lanAdvice"].as_str().unwrap_or_default().to_owned();
+            f.lock().unwrap().push((advice, rs));
         }
     });
     (frames, h)
+}
+
+/// Waits (bounded) until at least `n` sleeps wait on the manual clock.
+pub async fn sleepers(clock: &goat2_pen_net::clock::ManualClock, n: usize) {
+    tokio::time::timeout(WAIT, clock.wait_for_sleepers(n))
+        .await
+        .expect("the loops wait on the clock in time");
 }
 
 /// An entitlement the test changes.
@@ -335,7 +348,7 @@ impl Entitlement for TestToken {
     }
 }
 
-/// A test entitlement signer (\`relayserver.SignEntitlement\`) and the \`--entitlement-key\` flag that trusts it.
+/// A test entitlement signer (`relayserver.SignEntitlement`) and the `--entitlement-key` flag that trusts it.
 pub struct Signer(PenIdentity);
 
 fn b64(b: &[u8]) -> String {
@@ -351,7 +364,7 @@ impl Signer {
         format!("k1={}", b64(self.0.sign_pub()))
     }
 
-    /// A relay-allowed uplink entitlement for \`node_id\` that expires \`secs\` from now.
+    /// A relay-allowed uplink entitlement for `node_id` that expires `secs` from now.
     pub fn token(&self, node_id: &str, secs: u64) -> String {
         let exp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -370,7 +383,7 @@ impl Signer {
     }
 }
 
-/// The links lane with \`opts\`.
+/// The links lane with `opts`.
 pub fn lane(opts: LinkOptions) -> LinksLane {
     LinksLane::new(opts)
 }

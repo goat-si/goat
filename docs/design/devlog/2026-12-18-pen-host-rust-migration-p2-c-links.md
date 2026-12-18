@@ -147,9 +147,41 @@ P2-D consumes `Links::accept_queue`; P2-G calls `Links::renew_uplinks` and sets 
 
 ## Review
 
-(filled in after the plan audit and code review)
+Plan audit, Codex `gpt-6.3-astra` (high, default tier), on `cc95823ba2`: CHANGES REQUESTED, 0 P0, 4 P1, 5 P2, 1 P3; all
+taken (Decisions above).
+
+Code review round 1, same reviewer, on `a2ffa69117`: CHANGES REQUESTED, 0 P0, 5 P1, 6 P2, 2 P3. All taken:
+
+- P1: the drain took the task handles out of the tracker, so a dropped lane task detached them. The tracker now keeps
+  an abort handle per task and a live count until each task ends (a guard in the task); the drain closes the tracker
+  (nothing registers after it), waits for the count to reach 0, and aborts every handle left when it is dropped. Test:
+  a drain aborted while a task is pending leaves no task running; a drain returns once the last task ended.
+- P1: renewal settlement and slot callbacks did not share a lock. A slot's state change and its publication, the
+  renewal's takeover marks (4409, first pong) and the whole settlement (taken rechecked, source copied from the old
+  slot's current one, swap, the fresh slot's state and round trip published) now run under the slot state lock.
+- P1: new dials during the D7a transition. Every dial and redial (new slot, fallback, learner, renewal, wake redial,
+  board reopen) is admitted under P2-A's lifecycle lock only while the node is neither failed closed nor stopping.
+  Test: after `close_admission` (P2-A's first step) and before the driver stops, fallback, learning, redial and a
+  relay change start nothing; the same fallback on an admitting node starts one uplink.
+- P1: a failed save changed the held config. The change is staged: config.json is written first, then the held config
+  and the learned relays change. Test: a save into a read-only home fails with nothing changed, the same change
+  retried saves and starts the uplink.
+- P1: `state.lock` was awaited under the mesh writer. It is now tried without waiting; while another holder has it,
+  every guard is released and the change retried every 50 ms until it succeeds, the node fails closed or stops. Test:
+  with `state.lock` held, the fail-closed transition completes and the pending change ends with its refusal.
+- P2: `reload_relays` reads config.json under the relay-change lock; install refuses an identity that differs from the
+  daemon's; a learner promoting a slot during a renewal keeps its source through the swap; `relay add|rm` refuses an
+  answer that is not a JSON object (Go's `Client.Next`); the renewal tests prove the `watch.snapshot` stream with a
+  barrier frame (distinct LAN advice) and every earlier frame naming the relay `up`, and check the reader parsed every
+  frame; the live tests wait for the producers they assert on (`ups`, `daemon.json`, the renewal log, the first pong
+  before the competing uplink); the wake test runs two relays and checks both after the last normal tick; manual
+  clock waits are bounded.
+- P3: `download_origin` uses Go's `ParseIP` and loopback rules (`[::ffff:127.0.0.1]` is loopback, a zone is not an
+  address); the devlog's trailing blank line is gone.
+
+Not taken as a separate test: a deterministic interleaving of a renewal's settlement with a callback (no hook exists in
+`goat2-pen-net`'s uplink to pause one); the serialization is structural (one lock) and both renewal paths run live.
 
 ## Open Gaps
 
 (filled in at Done)
-

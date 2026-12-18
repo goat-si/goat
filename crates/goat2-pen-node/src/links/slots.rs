@@ -1,15 +1,19 @@
-//! The link driver: one uplink slot per relay, each its own \`goat2-pen-net\` [\`Uplink\`] feeding one shared session
+//! The link driver: one uplink slot per relay, each its own `goat2-pen-net` [`Uplink`] feeding one shared session
 //! queue, its state reported to P2-A's relay board under the board generation of the current slot list.
 //!
-//! A slot's callbacks set the slot's own state first (Go's \`sl.set\`) and then, only while the slot is in the current
-//! list, report it to the board with that list's generation; a retired slot, or a renewal uplink not swapped in yet,
-//! reports nothing. Changing the list (learned, fallback on or off) reopens the board with every slot's current state
-//! under P2-A's link lifecycle lock, so a report and a reopen never interleave. Every uplink and renewal task is
-//! tracked: a stop cancels them, the lane task waits for them on shutdown, and dropping the lane task aborts them.
+//! A slot's state changes and its publication happen in one step under the slot state lock, and only a slot in the
+//! current list publishes (a retired slot, or a renewal uplink not swapped in yet, keeps its state to itself). The
+//! renewal's takeover marks and its settlement take the same lock, so a renewal settling and a socket callback never
+//! overwrite each other. Changing the list (learned, fallback on or off) reopens the board with every slot's current
+//! state under P2-A's link lifecycle lock. A new dial or redial is admitted only under that lifecycle lock and only
+//! while the node neither failed closed nor stops (P2-A marks the D7a state before it takes the lock to stop the
+//! driver). Every uplink and renewal task is tracked until it ends: a stop cancels them, the lane task waits for the
+//! last one on shutdown, dropping the lane task aborts the rest, and nothing registers once the shutdown closed the
+//! tracker.
 //!
-//! Owner: lane P2-C (links). Ports \`pen/internal/daemon/daemon.go:754-1125\` (\`uplinkSlot\`, \`startUplinks\`,
-//! \`newSlotLocked\`, \`setUplinkStateLocked\`, \`stopUplinks\`, \`onUplink\`, \`replacedBackoff\`) and \`wake.go\`'s
-//! \`redialUplinks\`.
+//! Owner: lane P2-C (links). Ports `pen/internal/daemon/daemon.go:754-1125` (`uplinkSlot`, `startUplinks`,
+//! `newSlotLocked`, `setUplinkStateLocked`, `stopUplinks`, `onUplink`, `replacedBackoff`) and `wake.go`'s
+//! `redialUplinks`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -21,8 +25,8 @@ use goat2_pen_net::uplink::{AcceptQueue, Uplink, UplinkOptions};
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::strictjson::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::sync::{Notify, watch};
+use tokio::task::AbortHandle;
 
 use super::LinkOptions;
 use super::plan::load_learned;
@@ -35,9 +39,14 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// \`tokenDigest\`.
+/// `tokenDigest`.
 pub(super) fn digest(tok: &str) -> [u8; 32] {
     Sha256::digest(tok.as_bytes()).into()
+}
+
+/// Whether the node still admits new relay work: neither failed closed (D7a) nor stopping.
+pub(super) fn admits(core: &Core) -> bool {
+    core.fail_closed().is_none() && !core.stop_signal().is_stopped()
 }
 
 #[derive(Debug, Default, Clone)]
@@ -48,11 +57,11 @@ pub(super) struct SlotState {
     pub(super) dialed: [u8; 32],
 }
 
-/// \`uplinkSlot\`.
+/// `uplinkSlot`.
 pub(super) struct Slot {
     pub(super) url: String,
     /// "" for a configured relay, else learned or fallback (changes only under the slot state lock).
-    pub(super) source: Mutex<String>,
+    source: Mutex<String>,
     pub(super) up: Arc<Uplink>,
     pub(super) cancel: Cancel,
     m: Mutex<SlotState>,
@@ -65,7 +74,7 @@ pub(super) struct Slot {
     /// The renewal uplink under way for this slot, and whether the relay replaced this socket (4409) meanwhile.
     pub(super) renewal: Mutex<Option<Arc<Slot>>>,
     pub(super) replaced_during_renewal: AtomicBool,
-    /// Set once the relay took this renewal uplink (first pong, or the old socket's 4409).
+    /// Set once the relay took this renewal uplink (first pong, or the old socket's 4409); under the slot state lock.
     pub(super) taken: watch::Sender<bool>,
     /// Set when a restart of the uplinks ended this renewal uplink before its relay took it.
     pub(super) dropped: watch::Sender<bool>,
@@ -76,8 +85,9 @@ impl Slot {
         lock(&self.m).state.clone()
     }
 
-    fn set_state(&self, s: &str) {
-        s.clone_into(&mut lock(&self.m).state);
+    pub(super) fn rtt(&self) -> (i64, i64) {
+        let m = lock(&self.m);
+        (m.rtt_ms, m.rtt_at)
     }
 
     pub(super) fn dialed(&self) -> [u8; 32] {
@@ -90,6 +100,11 @@ impl Slot {
 
     pub(super) fn source(&self) -> String {
         lock(&self.source).clone()
+    }
+
+    /// Changes the source (the caller holds the slot state lock).
+    pub(super) fn set_source(&self, s: &str) {
+        s.clone_into(&mut lock(&self.source));
     }
 
     fn board(&self) -> BoardSlot {
@@ -112,18 +127,18 @@ impl Slot {
     }
 }
 
-/// The driver's state (Go's \`upMu\` fields).
+/// The driver's state (Go's `upMu` fields).
 #[derive(Default)]
 pub(super) struct State {
-    /// The run of the current uplinks (Go's \`runCtx\` while uplinks may run); None before a start and after a stop.
+    /// The run of the current uplinks (Go's `runCtx` while uplinks may run); None before a start and after a stop.
     pub(super) run: Option<Cancel>,
-    /// The board generation of \`slots\`.
+    /// The board generation of `slots`.
     pub(super) generation: u64,
     pub(super) slots: Vec<Arc<Slot>>,
     pub(super) renewing: Vec<Arc<Slot>>,
     pub(super) fallback_on: bool,
     pub(super) learned: Vec<String>,
-    /// Renewal uplinks given up, by relay (\`renewAbandoned\`).
+    /// Renewal uplinks given up, by relay (`renewAbandoned`).
     pub(super) abandoned: HashMap<String, Instant>,
 }
 
@@ -133,11 +148,19 @@ impl State {
     }
 }
 
-/// The renewal under way (\`renewCancel\`, \`renewDone\`).
+/// The renewal under way (`renewCancel`, `renewDone`).
 #[derive(Default)]
 pub(super) struct RenewRun {
     pub(super) cancel: Option<Cancel>,
     pub(super) done: Option<watch::Receiver<bool>>,
+}
+
+/// Every task the links started: abort handles of the running ones and how many have not ended.
+#[derive(Default)]
+struct Tracker {
+    handles: Vec<AbortHandle>,
+    live: usize,
+    closed: bool,
 }
 
 /// The relay links of one node.
@@ -148,10 +171,11 @@ pub struct Links {
     id: OnceLock<Arc<PenIdentity>>,
     core: OnceLock<Weak<Core>>,
     pub(super) st: Mutex<State>,
-    /// Go's \`relaysMu\`: orders relay changes with the learners and renewals (taken before the lifecycle lock).
+    /// Go's `relaysMu`: orders relay changes with the learners and renewals (taken before the lifecycle lock).
     pub(super) relays_mu: Mutex<()>,
     pub(super) renew: Mutex<RenewRun>,
-    tasks: Mutex<Vec<JoinHandle<()>>>,
+    tasks: Mutex<Tracker>,
+    idle: Notify,
     pub(super) wakes: watch::Sender<u64>,
     pub(super) wake_ticks: watch::Sender<u64>,
     pub(super) recovery_ticks: watch::Sender<u64>,
@@ -178,7 +202,8 @@ impl Links {
             st: Mutex::new(State::default()),
             relays_mu: Mutex::new(()),
             renew: Mutex::new(RenewRun::default()),
-            tasks: Mutex::new(Vec::new()),
+            tasks: Mutex::new(Tracker::default()),
+            idle: Notify::new(),
             wakes: watch::channel(0).0,
             wake_ticks: watch::channel(0).0,
             recovery_ticks: watch::channel(0).0,
@@ -189,18 +214,23 @@ impl Links {
         })
     }
 
-    /// Binds the links to one node at install: its identity and the learned relays of its home (\`loadLearnedRelays\`).
+    /// Binds the links to one node at install: its identity (the one the daemon loaded) and the learned relays of its
+    /// home (`loadLearnedRelays`).
     pub(super) fn attach(&self, core: &Arc<Core>) -> Result<(), String> {
         let id = core
             .home()
             .load_identity()
             .map_err(|e| format!("links: {e}"))?
             .ok_or("links: no identity in this state directory")?;
+        if id.sign_pub_b64() != core.keys().sign_pub || id.noise_pub_b64() != core.keys().noise_pub
+        {
+            return Err("links: identity.json changed since the daemon loaded it".into());
+        }
         if self.id.set(Arc::new(id)).is_err() || self.core.set(Arc::downgrade(core)).is_err() {
             return Err("links: already installed on a daemon".into());
         }
         let learned = load_learned(core.home(), &core.config().relay_list(), &|m| core.log(m));
-        lock(&self.st).learned = learned;
+        self.lock().learned = learned;
         Ok(())
     }
 
@@ -227,40 +257,37 @@ impl Links {
         self.wake_ticks.subscribe()
     }
 
-    /// Counts the relay recovery checks done (\`recoveryTicks\`).
+    /// Counts the relay recovery checks done (`recoveryTicks`).
     pub fn recovery_ticks(&self) -> watch::Receiver<u64> {
         self.recovery_ticks.subscribe()
     }
 
-    /// Counts the times a current uplink came up (P2-B pushes the mesh on each, \`onUplink\`'s \`pushAll\`).
+    /// Counts the times a current uplink came up (P2-B pushes the mesh on each, `onUplink`'s `pushAll`).
     pub fn ups(&self) -> watch::Receiver<u64> {
         self.ups.subscribe()
     }
 
-    /// How many times an uplink to \`url\` authenticated (every socket, renewal ones included).
+    /// How many times an uplink to `url` authenticated (every socket, renewal ones included).
     pub fn authentications(&self, url: &str) -> u64 {
         lock(&self.auths).get(url).copied().unwrap_or(0)
     }
 
-    /// Whether a current uplink was up since the start (\`relayReachedUp\`, P2-F's LAN advice).
+    /// Whether a current uplink was up since the start (`relayReachedUp`, P2-F's LAN advice).
     pub fn relay_reached_up(&self) -> bool {
         self.reached_up.load(Ordering::SeqCst)
     }
 
-    /// When a current uplink last was up, Unix ms (\`relayLastUp\`; 0: never).
+    /// When a current uplink last was up, Unix ms (`relayLastUp`; 0: never).
     pub fn relay_last_up_ms(&self) -> i64 {
         self.last_up_ms.load(Ordering::SeqCst)
     }
 
-    /// Uplink and renewal tasks still running.
+    /// Uplink and renewal tasks that have not ended.
     pub fn running_tasks(&self) -> usize {
-        lock(&self.tasks)
-            .iter()
-            .filter(|h| !h.is_finished())
-            .count()
+        lock(&self.tasks).live
     }
 
-    /// The learned relays (\`relays-learned.json\` as held).
+    /// The learned relays (`relays-learned.json` as held).
     pub fn learned(&self) -> Vec<String> {
         self.lock().learned.clone()
     }
@@ -273,42 +300,61 @@ impl Links {
             .unwrap_or_default()
     }
 
-    pub(super) fn spawn(&self, fut: impl std::future::Future<Output = ()> + Send + 'static) {
-        let h = tokio::spawn(fut);
-        let mut t = lock(&self.tasks);
-        t.retain(|h| !h.is_finished());
-        t.push(h);
-    }
-
-    /// Waits for every tracked task (each ends once its slot or renewal is cancelled).
-    pub(super) async fn drain(&self) {
-        loop {
-            let hs = std::mem::take(&mut *lock(&self.tasks));
-            if hs.is_empty() {
-                return;
-            }
-            for h in hs {
-                let _ = h.await;
+    /// Starts a tracked task; false (nothing started) once the shutdown closed the tracker.
+    pub(super) fn spawn(
+        &self,
+        fut: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> bool {
+        struct Done(Weak<Links>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                if let Some(l) = self.0.upgrade() {
+                    lock(&l.tasks).live -= 1;
+                    l.idle.notify_waiters();
+                }
             }
         }
+        let mut t = lock(&self.tasks);
+        if t.closed {
+            return false;
+        }
+        t.live += 1;
+        let done = Done(self.me.clone());
+        let h = tokio::spawn(async move {
+            let _done = done;
+            fut.await;
+        });
+        t.handles.retain(|h| !h.is_finished());
+        t.handles.push(h.abort_handle());
+        true
     }
 
-    fn abort_all(&self) {
-        for h in lock(&self.tasks).drain(..) {
-            h.abort();
+    /// Closes the tracker and waits until every task ended (each ends once its slot or renewal is cancelled). If this
+    /// future is dropped first (P2-A ends lane tasks past its drain bound), every task still running is aborted.
+    pub(super) async fn drain(&self) {
+        struct Reap<'a>(&'a Links);
+        impl Drop for Reap<'_> {
+            fn drop(&mut self) {
+                for h in &lock(&self.0.tasks).handles {
+                    h.abort();
+                }
+            }
+        }
+        let _reap = Reap(self);
+        lock(&self.tasks).closed = true;
+        loop {
+            let idle = self.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if lock(&self.tasks).live == 0 {
+                return;
+            }
+            idle.await;
         }
     }
 
     /// The lane task: the wake and recovery loops until the stop, then every uplink task is cancelled and waited for.
-    /// Dropping it (P2-A ends lane tasks past its drain bound) aborts them all.
     pub(super) async fn serve(self: Arc<Self>, core: Arc<Core>, stop: StopSignal) {
-        struct Reap(Arc<Links>);
-        impl Drop for Reap {
-            fn drop(&mut self) {
-                self.0.abort_all();
-            }
-        }
-        let _reap = Reap(Arc::clone(&self));
         tokio::join!(
             super::wake::wake_loop(Arc::clone(&self), Arc::clone(&core), stop.clone()),
             super::recovery::recovery_loop(Arc::clone(&self), Arc::clone(&core), stop),
@@ -320,7 +366,7 @@ impl Links {
         self.drain().await;
     }
 
-    /// Cancels every slot and renewal of the current run (Go's slot cancels in \`startUplinks\` and \`stopUplinks\`).
+    /// Cancels every slot and renewal of the current run (Go's slot cancels in `startUplinks` and `stopUplinks`).
     fn retire_all_locked(&self, st: &mut State) {
         if let Some(run) = st.run.take() {
             run.cancel();
@@ -335,7 +381,7 @@ impl Links {
         }
     }
 
-    /// \`cancelRenewalsLocked\`.
+    /// `cancelRenewalsLocked`.
     pub(super) fn cancel_renewals_locked(&self, st: &mut State) {
         for s in st.renewing.drain(..) {
             s.retired.store(true, Ordering::SeqCst);
@@ -346,8 +392,12 @@ impl Links {
     }
 
     /// Publishes the current list with every slot's state (the caller holds P2-A's link lifecycle lock): a new board
-    /// generation for the slots. Nothing when the board refuses (a terminal or fail-closed halt).
+    /// generation for the slots. Nothing when the node no longer admits relay work or the board refuses (a terminal
+    /// or fail-closed halt).
     pub(super) fn reopen_locked(&self, core: &Arc<Core>, st: &mut State) {
+        if !admits(core) {
+            return;
+        }
         let slots = st.slots.iter().map(|s| s.board()).collect();
         if let Some(g) = core.relays().open(slots) {
             st.generation = g;
@@ -355,9 +405,9 @@ impl Links {
         }
     }
 
-    /// \`addSlotLocked\`.
-    pub(super) fn add_slot_locked(&self, st: &mut State, url: &str, source: &str) {
-        if let Some(sl) = self.new_slot_locked(st, url, source, None) {
+    /// `addSlotLocked` (the caller holds the lifecycle lock).
+    pub(super) fn add_slot_locked(&self, core: &Core, st: &mut State, url: &str, source: &str) {
+        if let Some(sl) = self.new_slot_locked(core, st, url, source, None) {
             st.slots.push(sl);
         }
     }
@@ -367,14 +417,20 @@ impl Links {
         (lo, self.opts.replaced_max_backoff.max(lo))
     }
 
-    /// \`newSlotLocked\`: starts one uplink to \`url\` without listing it; \`renews\` is the slot a renewal replaces.
+    /// `newSlotLocked`: starts one uplink to `url` without listing it; `renews` is the slot a renewal replaces. The
+    /// caller holds the lifecycle lock; None while uplinks do not run, the node no longer admits relay work, or the
+    /// shutdown closed the task tracker.
     pub(super) fn new_slot_locked(
         &self,
+        core: &Core,
         st: &mut State,
         url: &str,
         source: &str,
         renews: Option<&Arc<Slot>>,
     ) -> Option<Arc<Slot>> {
+        if !admits(core) {
+            return None;
+        }
         let run = st.run.as_ref()?;
         let id = Arc::clone(self.id.get()?);
         let cancel = run.child();
@@ -441,27 +497,32 @@ impl Links {
                 dropped: watch::channel(false).0,
             }
         });
+        let up = Arc::clone(&sl.up);
+        // With a 4409 backoff set, run outlives a 4409 and returns only once the slot is cancelled.
+        let task_cancel = cancel.clone();
+        if !self.spawn(async move {
+            up.run(&task_cancel).await;
+        }) {
+            cancel.cancel();
+            return None;
+        }
         if let Some(old) = renews {
             *lock(&sl.renews) = Some(Arc::downgrade(old));
             old.replaced_during_renewal.store(false, Ordering::SeqCst);
             *lock(&old.renewal) = Some(Arc::clone(&sl));
         }
-        let up = Arc::clone(&sl.up);
-        // With a 4409 backoff set, run outlives a 4409 and returns only once the slot is cancelled.
-        self.spawn(async move {
-            up.run(&cancel).await;
-        });
         Some(sl)
     }
 
-    /// \`setUplinkState\`: the slot's own state, and the board's while the slot is current.
-    pub(super) fn report(&self, sl: &Arc<Slot>, state: &str) {
-        let Some(core) = self.core() else {
-            return;
+    /// `setUplinkStateLocked`: the slot's state, and the board's while the slot is current, in one step under the
+    /// slot state lock the caller holds.
+    pub(super) fn report_locked(&self, core: &Core, st: &State, sl: &Arc<Slot>, state: &str) {
+        let was_up = {
+            let mut m = lock(&sl.m);
+            let was = m.state == "up";
+            state.clone_into(&mut m.state);
+            was
         };
-        let was_up = sl.state() == "up";
-        sl.set_state(state);
-        let st = self.lock();
         if !st.current(sl) {
             return;
         }
@@ -474,7 +535,15 @@ impl Links {
         core.set_uplink(&sl.url, st.generation, state);
     }
 
-    /// \`writeDaemonJSON(now)\`, under the slot state lock and only while uplinks run, so no write lands after the stop
+    /// `setUplinkState`.
+    pub(super) fn report(&self, sl: &Arc<Slot>, state: &str) {
+        if let Some(core) = self.core() {
+            let st = self.lock();
+            self.report_locked(&core, &st, sl, state);
+        }
+    }
+
+    /// `writeDaemonJSON(now)`, under the slot state lock and only while uplinks run, so no write lands after the stop
     /// (P2-A removes the file once the lane drained).
     pub(super) fn write_daemon_json(&self) {
         let Some(core) = self.core() else {
@@ -500,21 +569,27 @@ impl Links {
         if up {
             *lock(&self.auths).entry(sl.url.clone()).or_default() += 1;
         }
-        if sl.retired.load(Ordering::SeqCst) {
+        let Some(core) = self.core() else {
             return;
-        }
-        if !up && lock(&sl.renewal).is_some() {
-            // Most likely the relay replacing this socket with the renewal uplink; the renewal settles the state.
-            return;
-        }
-        // onUplink
-        if up {
-            self.report(sl, "up");
-            if self.lock().current(sl) {
-                self.ups.send_modify(|n| *n += 1);
+        };
+        {
+            let st = self.lock();
+            if sl.retired.load(Ordering::SeqCst) {
+                return;
             }
-        } else if sl.state() == "up" {
-            self.report(sl, "connecting");
+            if !up && lock(&sl.renewal).is_some() {
+                // Most likely the relay replacing this socket with the renewal uplink; the renewal settles the state.
+                return;
+            }
+            // onUplink
+            if up {
+                self.report_locked(&core, &st, sl, "up");
+                if st.current(sl) {
+                    self.ups.send_modify(|n| *n += 1);
+                }
+            } else if sl.state() == "up" {
+                self.report_locked(&core, &st, sl, "connecting");
+            }
         }
         self.write_daemon_json();
     }
@@ -527,16 +602,14 @@ impl Links {
             i64::try_from(rtt.as_millis()).unwrap_or(i64::MAX),
             core.now_ms(),
         );
+        let st = self.lock();
         {
             let mut m = lock(&sl.m);
             m.rtt_ms = ms.max(1);
             m.rtt_at = at;
         }
-        {
-            let st = self.lock();
-            if st.current(sl) {
-                core.set_rtt(&sl.url, st.generation, ms, at);
-            }
+        if st.current(sl) {
+            core.set_rtt(&sl.url, st.generation, ms, at);
         }
         if lock(&sl.renews).is_some() {
             // The relay answers a ping only after the authentication answer sent before it.
@@ -579,24 +652,28 @@ impl Links {
     }
 
     fn on_replaced(&self, sl: &Arc<Slot>, retry_in: Duration) {
-        if sl.retired.load(Ordering::SeqCst) {
-            return;
-        }
-        if let Some(fresh) = lock(&sl.renewal).clone() {
-            sl.replaced_during_renewal.store(true, Ordering::SeqCst);
-            fresh.mark_taken();
-            return;
-        }
         let Some(core) = self.core() else {
             return;
         };
+        {
+            // Under the slot state lock: a renewal settles either before this (no renewal left) or after it (taken).
+            let _st = self.lock();
+            if sl.retired.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(fresh) = lock(&sl.renewal).clone() {
+                sl.replaced_during_renewal.store(true, Ordering::SeqCst);
+                fresh.mark_taken();
+                return;
+            }
+        }
         if self.take_abandoned_renewal(&sl.url) {
             core.log(&format!(
                 "{}: the relay took a renewal uplink this node had given up; dialing again at once",
                 sl.url
             ));
             self.report(sl, "connecting");
-            sl.up.redial();
+            self.redial(&core, |s| Arc::ptr_eq(s, sl));
             return;
         }
         core.log(&format!(
@@ -608,14 +685,21 @@ impl Links {
         self.write_daemon_json();
     }
 
-    /// \`redialUplinks\`: every current uplink drops its socket and dials at once (nothing while the board is halted).
-    pub(super) fn redial_uplinks(&self, core: &Core) {
-        if !core.relays().halted().is_empty() {
+    /// Redials the current slots `which` selects, under the lifecycle lock and only while the node admits relay
+    /// work and the board is open.
+    pub(super) fn redial(&self, core: &Core, which: impl Fn(&Arc<Slot>) -> bool) {
+        let _links = core.links_lock();
+        if !admits(core) || !core.relays().halted().is_empty() {
             return;
         }
-        for s in self.lock().slots.iter() {
+        for s in self.lock().slots.iter().filter(|s| which(s)) {
             s.up.redial();
         }
+    }
+
+    /// `redialUplinks`: every current uplink drops its socket and dials at once.
+    pub(super) fn redial_uplinks(&self, core: &Core) {
+        self.redial(core, |_| true);
     }
 }
 
@@ -634,7 +718,7 @@ fn callback<A: 'static>(
 }
 
 impl LinkDriver for Links {
-    /// \`startUplinks\` with the gate open: the plan's configured slots (the board already lists them as connecting),
+    /// `startUplinks` with the gate open: the plan's configured slots (the board already lists them as connecting),
     /// the learned ones, and the fallback ones while fallback is on. Runs under P2-A's link lifecycle lock.
     fn start(&self, core: &Arc<Core>, plan: &BoardPlan) {
         let mut st = self.lock();
@@ -647,14 +731,14 @@ impl LinkDriver for Links {
             self.opts.fallback_relays.as_deref(),
         );
         for u in &plan.configured {
-            self.add_slot_locked(&mut st, u, "");
+            self.add_slot_locked(core, &mut st, u, "");
         }
         for u in &p.learned {
-            self.add_slot_locked(&mut st, u, SOURCE_LEARNED);
+            self.add_slot_locked(core, &mut st, u, SOURCE_LEARNED);
         }
         if st.fallback_on {
             for u in &p.fallback {
-                self.add_slot_locked(&mut st, u, SOURCE_FALLBACK);
+                self.add_slot_locked(core, &mut st, u, SOURCE_FALLBACK);
             }
         }
         if st.slots.len() != plan.configured.len() {
@@ -662,7 +746,7 @@ impl LinkDriver for Links {
         }
     }
 
-    /// \`stopUplinks\`: every slot and renewal ends and fallback turns off; the board's halt is already set.
+    /// `stopUplinks`: every slot and renewal ends and fallback turns off; the board's halt is already set.
     fn stop(&self, _core: &Arc<Core>, _why: &str) {
         let mut st = self.lock();
         self.retire_all_locked(&mut st);

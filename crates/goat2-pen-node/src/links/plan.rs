@@ -1,9 +1,9 @@
-//! The relay list rules: which relays a node uses (configured, learned, fallback), \`relays-learned.json\`, and the list
-//! checks the CLI and op \`relays\` share (\`CleanRelays\`, \`ValidRelays\`, \`DownloadRelayOf\`, \`downloadOrigin\`).
+//! The relay list rules: which relays a node uses (configured, learned, fallback), `relays-learned.json`, and the list
+//! checks the CLI and op `relays` share (`CleanRelays`, `ValidRelays`, `DownloadRelayOf`, `downloadOrigin`).
 //!
-//! Owner: lane P2-C (links). Ports \`pen/internal/daemon/relayrecovery.go:22-140\` (\`relayPlan\`, \`onList\`,
-//! \`loadLearnedRelays\`), \`shared.go\` (\`DefaultDownloadRelay\`, \`ValidRelays\`, \`CleanRelays\`, \`DownloadRelayOf\`) and
-//! \`pen/internal/cli/relaycmd.go:794-830\` (\`downloadOrigin\`, \`dnsName\`).
+//! Owner: lane P2-C (links). Ports `pen/internal/daemon/relayrecovery.go:22-140` (`relayPlan`, `onList`,
+//! `loadLearnedRelays`), `shared.go` (`DefaultDownloadRelay`, `ValidRelays`, `CleanRelays`, `DownloadRelayOf`) and
+//! `pen/internal/cli/relaycmd.go:794-830` (`downloadOrigin`, `dnsName`).
 
 use std::collections::HashSet;
 
@@ -14,10 +14,10 @@ use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
 use goat2_pen_store::config::Config;
 
-/// \`learnedRelaysName\`.
+/// `learnedRelaysName`.
 pub const LEARNED_RELAYS_FILE: &str = "relays-learned.json";
 
-/// \`DefaultDownloadRelay\`: where invitees fetch install.sh when config.json names no download relay.
+/// `DefaultDownloadRelay`: where invitees fetch install.sh when config.json names no download relay.
 pub const DEFAULT_DOWNLOAD_RELAY: &str = "https://goat2-pen-relay.pos090001.workers.dev";
 
 /// The relays a node uses: its configured ones, the learned ones and, when it is eligible for recovery, the list's
@@ -44,7 +44,7 @@ fn origin(u: &str) -> Option<String> {
     relay_origin(u).ok()
 }
 
-/// \`onList\`: the list's spelling of the relay \`u\` names (the same origin), or None when no entry names it.
+/// `onList`: the list's spelling of the relay `u` names (the same origin), or None when no entry names it.
 pub fn on_list<'a>(list: &'a [String], u: &str) -> Option<&'a str> {
     let o = origin(u)?;
     list.iter()
@@ -52,7 +52,7 @@ pub fn on_list<'a>(list: &'a [String], u: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-/// \`relayPlan\`: \`list\` is this build's relay list (None: recovery is off); \`stored\` the learned relays.
+/// `relayPlan`: `list` is this build's relay list (None: recovery is off); `stored` the learned relays.
 pub fn relay_plan(configured: &[String], stored: &[String], list: Option<&[String]>) -> RelayPlan {
     let mut p = RelayPlan {
         configured: configured.to_vec(),
@@ -92,7 +92,7 @@ pub fn relay_plan(configured: &[String], stored: &[String], list: Option<&[Strin
     p
 }
 
-/// \`learnedRelaysFile\`.
+/// `learnedRelaysFile`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LearnedFile {
     pub relays: Vec<String>,
@@ -108,8 +108,8 @@ impl LearnedFile {
     }
 }
 
-/// \`loadLearnedRelays\`: the learned relays of \`relays-learned.json\` when they were learned under \`configured\` (the
-/// last [\`MAX_TOKEN_RELAYS\`] kept); a file that cannot be read, or one learned under another list, counts as none, with
+/// `loadLearnedRelays`: the learned relays of `relays-learned.json` when they were learned under `configured` (the
+/// last [`MAX_TOKEN_RELAYS`] kept); a file that cannot be read, or one learned under another list, counts as none, with
 /// Go's log line.
 pub fn load_learned(home: &Home, configured: &[String], log: &dyn Fn(&str)) -> Vec<String> {
     let v = match home.read_json(LEARNED_RELAYS_FILE) {
@@ -148,7 +148,7 @@ pub fn load_learned(home: &Home, configured: &[String], log: &dyn Fn(&str)) -> V
     relays
 }
 
-/// Writes \`relays-learned.json\` (0600).
+/// Writes `relays-learned.json` (0600).
 pub fn save_learned(home: &Home, relays: &[String], configured: &[String]) -> Result<(), String> {
     let f = LearnedFile {
         relays: relays.to_vec(),
@@ -158,7 +158,7 @@ pub fn save_learned(home: &Home, relays: &[String], configured: &[String]) -> Re
         .map_err(|e| e.to_string())
 }
 
-/// \`CleanRelays\`: trims spaces and trailing slashes as \`relay add\` does.
+/// `CleanRelays`: trims spaces and trailing slashes as `relay add` does.
 pub fn clean_relays(relays: &[String]) -> Vec<String> {
     relays
         .iter()
@@ -166,12 +166,12 @@ pub fn clean_relays(relays: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// \`ValidRelays\`: the invite token rules, since invites carry the list.
+/// `ValidRelays`: the invite token rules, since invites carry the list.
 pub fn valid_relays(relays: &[String]) -> Result<(), String> {
     valid_relay_list(relays).map_err(|e| e.to_string())
 }
 
-/// \`DownloadRelayOf\`: the configured download relay, else the release Worker; a Dev node has none.
+/// `DownloadRelayOf`: the configured download relay, else the release Worker; a Dev node has none.
 pub fn download_relay_of(cfg: &Config, channel: ChannelTag) -> String {
     if !cfg.download_relay.is_empty() {
         return cfg.download_relay.clone();
@@ -182,7 +182,7 @@ pub fn download_relay_of(cfg: &Config, channel: ChannelTag) -> String {
     }
 }
 
-/// \`dnsName\`: a host of letters, digits, dots and hyphens only (no shell syntax), at most 253 bytes.
+/// `dnsName`: a host of letters, digits, dots and hyphens only (no shell syntax), at most 253 bytes.
 fn dns_name(h: &[u8]) -> bool {
     !h.is_empty()
         && h.len() <= 253
@@ -190,7 +190,7 @@ fn dns_name(h: &[u8]) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'-')
 }
 
-/// \`downloadOrigin\`: an https origin (http only for a loopback host) with no user, path, query or fragment.
+/// `downloadOrigin`: an https origin (http only for a loopback host) with no user, path, query or fragment.
 pub fn download_origin(u: &str) -> Result<(), String> {
     let bad = || {
         format!(
@@ -210,13 +210,16 @@ pub fn download_origin(u: &str) -> Result<(), String> {
         return Err(bad());
     }
     let host = p.hostname();
-    let ip = std::str::from_utf8(host)
-        .ok()
-        .and_then(|h| h.parse::<std::net::IpAddr>().ok());
-    if ip.is_none() && !dns_name(host) {
+    // net.ParseIP: an address without a zone
+    let ip = match gourl::parse_addr(host) {
+        Ok(gourl::GoAddr::V4(_)) => true,
+        Ok(gourl::GoAddr::V6 { zone, .. }) => zone.is_empty(),
+        Err(_) => false,
+    };
+    if !ip && !dns_name(host) {
         return Err(bad());
     }
-    let loopback = host.eq_ignore_ascii_case(b"localhost") || ip.is_some_and(|i| i.is_loopback());
+    let loopback = host.eq_ignore_ascii_case(b"localhost") || gourl::is_loopback_ip(host);
     let scheme = p.scheme.as_slice();
     if scheme != b"https" && (scheme != b"http" || !loopback) {
         return Err(bad());
@@ -328,6 +331,7 @@ mod tests {
             "http://127.0.0.1:9",
             "http://localhost",
             "http://[::1]:1",
+            "http://[::ffff:127.0.0.1]:2",
         ] {
             assert!(download_origin(ok).is_ok(), "{ok}");
         }
@@ -340,6 +344,7 @@ mod tests {
             "ftp://d.example",
             "https://d_x.example",
             "d.example",
+            "http://[fe80::1%25en0]",
             "https://",
         ] {
             assert_eq!(

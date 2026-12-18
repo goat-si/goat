@@ -1,8 +1,8 @@
-//! \`relay add|rm <url>\`: with no daemon, the list is edited under the state lock (an edit that changes nothing writes
-//! nothing, and removing the last relay sets \`relaysOff\` so \`up --default-relays\` keeps it); with a Rust daemon the
-//! new list goes to op \`relays\` and the running node switches to it.
+//! `relay add|rm <url>`: with no daemon, the list is edited under the state lock (an edit that changes nothing writes
+//! nothing, and removing the last relay sets `relaysOff` so `up --default-relays` keeps it); with a Rust daemon the
+//! new list goes to op `relays` and the running node switches to it.
 //!
-//! Owner: lane P2-C (links). Ports \`pen/internal/cli/relaycmd.go:58-157\` (\`runRelayEdit\`).
+//! Owner: lane P2-C (links). Ports `pen/internal/cli/relaycmd.go:58-157` (`runRelayEdit`).
 
 use goat2_pen_node::links::valid_relays;
 use goat2_pen_store::config::Config;
@@ -78,6 +78,13 @@ pub(super) fn run(verb: &str, args: &[String], io: &mut Io<'_>) -> i32 {
                 match conn.next(None) {
                     Ok(line) => {
                         if let Some(e) = answer_error(&line) {
+                            return io.fail(e);
+                        }
+                        // Go's Client.Next decodes the answer into a Status: anything else is an error
+                        if let Err(e) = serde_json::from_slice::<
+                            serde_json::Map<String, serde_json::Value>,
+                        >(&line)
+                        {
                             return io.fail(e);
                         }
                     }

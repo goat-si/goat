@@ -1,9 +1,9 @@
-//! P2-C live tests: \`Daemon::install(&LinksLane)\` against Go \`relay serve --plain\` built from this checkout. The
+//! P2-C live tests: `Daemon::install(&LinksLane)` against Go `relay serve --plain` built from this checkout. The
 //! uplink comes up and is listed; the zero-relay gate holds and releases it; a second uplink with the node's identity
-//! makes the relay end the node's uplink 4409 and the node takes it back; op \`relays\` adds, removes and refuses relays;
-//! a wake jump on an injected clock redials, a normal tick and a 10 s step do not; renewal moves the uplink to a new
-//! socket without leaving \`up\`, or in band on a relay that checks entitlements; stop and the D7a fail-closed state end
-//! every uplink task.
+//! makes the relay end the node's uplink 4409 and the node takes it back; op `relays` adds, removes and refuses relays;
+//! a wake jump on an injected clock redials every uplink, a normal tick and a 10 s step do not; renewal moves the
+//! uplink to a new socket without leaving `up`, or in band on a relay that checks entitlements; stop and the D7a
+//! fail-closed state end every uplink task.
 #![cfg(unix)]
 
 #[path = "p2c_support.rs"]
@@ -43,10 +43,14 @@ async fn the_uplink_comes_up_is_listed_and_ends_with_the_daemon() {
         "{snap}"
     );
     assert_eq!(links.authentications(&relay.url()), 1);
-    assert!(*links.ups().borrow() >= 1);
     assert!(links.relay_reached_up());
-    let dj = std::fs::read_to_string(s.home.path("daemon.json")).unwrap();
-    assert!(dj.contains("\"uplink\": \"up\""), "{dj}");
+    // the up announcement and daemon.json follow the board
+    count(&mut links.ups(), 1).await;
+    until("daemon.json up", || {
+        std::fs::read_to_string(s.home.path("daemon.json"))
+            .is_ok_and(|j| j.contains("\"uplink\": \"up\""))
+    })
+    .await;
     // a round trip is recorded once the relay answers a ping
     until("rtt", || d.core.relays().states(&[])[0].rtt_ms > 0).await;
     let core = Arc::clone(&d.core);
@@ -128,7 +132,15 @@ async fn another_uplink_with_this_identity_replaces_the_node_4409_and_the_node_t
     o.replaced_max_backoff = Duration::from_secs(2);
     let l = lane(o);
     let d = start(options(&s, false, &logs), &[&l]).await;
-    until("uplink up", || d.core.relays().uplink_state() == "up").await;
+    // the relay has authenticated the node's uplink once it answered its first ping
+    until("rtt", || {
+        d.core
+            .relays()
+            .states(&[])
+            .first()
+            .is_some_and(|r| r.rtt_ms > 0)
+    })
+    .await;
     let stray = Uplink::new(
         &relay.url(),
         Arc::new(s.identity()),
@@ -210,19 +222,28 @@ async fn op_relays_adds_removes_and_refuses_relays_and_the_uplinks_follow() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wall_clock_jump_over_ten_seconds_redials_every_uplink_once() {
-    let relay = GoRelay::spawn(&[]);
-    let s = scratch(&[relay.url()]);
+    let (r1, r2) = (GoRelay::spawn(&[]), GoRelay::spawn(&[]));
+    let s = scratch(&[r1.url(), r2.url()]);
     let logs = Logs::default();
     let clock = ManualClock::new();
     let l = lane(link_options(Some(Arc::clone(&clock) as SharedClock)));
     let links = Arc::clone(l.links());
     let d = start(options(&s, false, &logs), &[&l]).await;
-    until("uplink up", || links.authentications(&relay.url()) == 1).await;
+    let auths = || {
+        (
+            links.authentications(&r1.url()),
+            links.authentications(&r2.url()),
+        )
+    };
+    until("both up", || {
+        auths() == (1, 1) && d.core.relays().states(&[]).iter().all(|r| r.uplink == "up")
+    })
+    .await;
     let mut ticks = links.wake_ticks();
     let tick = |wall: u64| {
         let clock = Arc::clone(&clock);
         async move {
-            clock.wait_for_sleepers(1).await;
+            sleepers(&clock, 1).await;
             clock.advance_wall(Duration::from_secs(wall));
             clock.advance(Duration::from_secs(5));
         }
@@ -233,19 +254,56 @@ async fn a_wall_clock_jump_over_ten_seconds_redials_every_uplink_once() {
     tick(10).await;
     count(&mut ticks, 2).await;
     assert_eq!(*links.wakes().borrow(), 0);
-    assert_eq!(links.authentications(&relay.url()), 1);
+    assert_eq!(auths(), (1, 1));
     // a minute asleep: one wake, every uplink dials again
     tick(60).await;
     count(&mut ticks, 3).await;
     assert_eq!(*links.wakes().borrow(), 1);
     assert!(logs.has("woke after about 1m0s asleep; redialing the relays"));
-    until("redialed", || links.authentications(&relay.url()) == 2).await;
-    until("up again", || d.core.relays().uplink_state() == "up").await;
-    // the next normal tick is no wake
+    until("both redialed", || auths() == (2, 2)).await;
+    until("up again", || {
+        d.core.relays().states(&[]).iter().all(|r| r.uplink == "up")
+    })
+    .await;
+    // the next normal tick is no wake and no redial
     tick(0).await;
     count(&mut ticks, 4).await;
     assert_eq!(*links.wakes().borrow(), 1);
+    assert_eq!(auths(), (2, 2));
     d.stop().await;
+}
+
+/// Renews to `t2` and proves through `watch.snapshot` that every frame published meanwhile listed the relay `up`: a
+/// later frame with distinct LAN advice is the barrier after which no frame of the renewal can still arrive.
+async fn renew_and_watch(
+    d: &Running,
+    s: &Scratch,
+    links: &goat2_pen_node::links::Links,
+    relay: &str,
+    check: impl Fn() -> bool,
+) {
+    let (frames, reader) = watch_relays(&s.sock()).await;
+    until("first frame", || !frames.lock().unwrap().is_empty()).await;
+    links.renew_uplinks();
+    until("renewed", check).await;
+    d.core.set_lan_advice("barrier");
+    until("barrier frame", || {
+        frames.lock().unwrap().iter().any(|f| f.0 == "barrier")
+    })
+    .await;
+    let seen = frames.lock().unwrap().clone();
+    for (advice, rs) in &seen {
+        assert!(
+            rs.iter().any(|(u, up)| u == relay && up == "up")
+                && rs.iter().all(|(_, up)| up == "up"),
+            "a frame left up during the renewal: {advice:?} {rs:?}"
+        );
+    }
+    reader.abort();
+    assert!(
+        reader.await.is_err_and(|e| e.is_cancelled()),
+        "the reader parsed every frame until aborted"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -267,26 +325,20 @@ async fn a_renewal_the_relay_refuses_in_band_moves_the_uplink_to_a_new_socket_wi
     until("uplink up", || d.core.relays().uplink_state() == "up").await;
     assert!(links.uplinks_renewed_to(&t1));
     until("rtt", || d.core.relays().states(&[])[0].rtt_ms > 0).await;
-    let (frames, watcher) = watch_relays(&s.sock()).await;
-    until("first frame", || !frames.lock().unwrap().is_empty()).await;
     // an earlier expiry: the relay refuses it in band ("entitlement not later") but takes it on a new upgrade
     *token.0.lock().unwrap() = t2.clone();
-    links.renew_uplinks();
-    until("renewed", || links.uplinks_renewed_to(&t2)).await;
-    assert!(logs.has("in-band entitlement renewal failed (relay refused the renewed entitlement: entitlement not later); renewing the uplink socket"));
-    assert!(logs.has("uplink renewed with the refreshed entitlement"));
+    renew_and_watch(&d, &s, &links, &relay.url(), || {
+        links.uplinks_renewed_to(&t2) && logs.has("uplink renewed with the refreshed entitlement")
+    })
+    .await;
+    assert!(logs.has(
+        "in-band entitlement renewal failed (relay refused the renewed entitlement: entitlement not later); renewing the uplink socket"
+    ));
     assert_eq!(links.authentications(&relay.url()), 2, "one fresh socket");
     // a renewal with nothing new to present changes nothing
     links.renew_uplinks();
     until("renewal settled", || links.running_tasks() == 1).await;
     assert_eq!(links.authentications(&relay.url()), 2);
-    for f in frames.lock().unwrap().iter() {
-        assert!(
-            f.iter().all(|(_, up)| up == "up"),
-            "the relay list left up during the renewal: {f:?}"
-        );
-    }
-    watcher.abort();
     d.stop().await;
 }
 
@@ -310,9 +362,11 @@ async fn a_relay_that_checks_entitlements_takes_the_renewal_in_band_on_the_live_
     until("rtt", || d.core.relays().states(&[])[0].rtt_ms > 0).await;
     let later = signer.token(&node, 1200);
     *token.0.lock().unwrap() = later.clone();
-    links.renew_uplinks();
-    until("renewed in band", || links.uplinks_renewed_to(&later)).await;
-    assert!(logs.has("uplink renewed in band with the refreshed entitlement"));
+    renew_and_watch(&d, &s, &links, &relay.url(), || {
+        links.uplinks_renewed_to(&later)
+            && logs.has("uplink renewed in band with the refreshed entitlement")
+    })
+    .await;
     assert_eq!(links.authentications(&relay.url()), 1, "no new socket");
     d.stop().await;
 }
@@ -335,6 +389,7 @@ async fn the_fail_closed_state_ends_every_uplink_task_while_the_daemon_runs() {
     // a relay change is refused once failed closed (the server refuses the op; the links refuse it too)
     let err = links
         .set_relays(&d.core, &[relay.url(), dead_url()])
+        .await
         .unwrap_err();
     assert!(err.starts_with("this node failed closed: "), "{err}");
     assert_eq!(
