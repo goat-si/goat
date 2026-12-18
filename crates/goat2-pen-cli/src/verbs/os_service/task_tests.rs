@@ -230,7 +230,13 @@ fn the_turn_waits_for_its_holder_names_it_and_gives_up_after_3m10s() {
 
 #[test]
 fn the_turn_applies_only_to_the_default_folder_on_the_three_systems() {
-    let (_d, home) = scratch_home();
+    let user = tempfile::tempdir().unwrap();
+    let node = goat2_pen_store::dirs::default_dir_in(
+        goat2_pen_proto::wire::ChannelTag::Release,
+        user.path(),
+    );
+    let home =
+        goat2_pen_store::Home::open_dir(goat2_pen_proto::wire::ChannelTag::Release, &node).unwrap();
     for (os, applies) in [
         (Os::Windows, true),
         (Os::Linux, true),
@@ -238,13 +244,21 @@ fn the_turn_applies_only_to_the_default_folder_on_the_three_systems() {
         (Os::Other, false),
     ] {
         assert_eq!(
-            task_turn_applies(&Fake::new(os, "/u".into()), &home),
+            task_turn_applies(&Fake::new(os, user.path().into()), &home),
             applies
         );
     }
-    let f = windows();
-    f.set_env("GOAT2_PEN_HOME", "/tmp/x");
-    assert!(!task_turn_applies(&f, &home));
+    // a variable that names the default folder does not take the turn away (review r2 finding 1)
+    let f = windows_at(user.path());
+    f.set_env("GOAT2_PEN_HOME", &node.display().to_string());
+    assert!(task_turn_applies(&f, &home));
+    // any other folder (a scratch home) has no turn
+    let (_d, scratch) = scratch_home();
+    assert!(!task_turn_applies(&windows_at(user.path()), &scratch));
+}
+
+fn windows_at(user: &std::path::Path) -> Fake {
+    Fake::new(Os::Windows, user.into())
 }
 
 #[test]

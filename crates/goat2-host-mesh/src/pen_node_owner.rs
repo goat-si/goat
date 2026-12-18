@@ -196,14 +196,28 @@ pub async fn installed_service(
 }
 
 /// Whether this process has not tried to roll back the service at `key` yet (and now has).
-fn first_rollback(key: &Path) -> bool {
-    static TRIED: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<PathBuf>>> =
-        std::sync::OnceLock::new();
+/// Rollback attempts of this process: the service definition, and the failure its one try ended with (None: it went
+/// through, or is under way).
+fn rollbacks() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, Option<String>>>
+{
+    static TRIED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<PathBuf, Option<String>>>,
+    > = std::sync::OnceLock::new();
     TRIED
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .insert(key.to_path_buf())
+}
+
+/// None when this process has not tried to roll back the service at `key` yet (and now has); otherwise the failure the
+/// try ended with, if any.
+fn first_rollback(key: &Path) -> Option<Option<String>> {
+    let mut tried = rollbacks();
+    if let Some(failed) = tried.get(key) {
+        return Some(failed.clone());
+    }
+    tried.insert(key.to_path_buf(), None);
+    None
 }
 
 /// Row 6 with a Rust service: nothing answers, and the goat2-pen-rust service installed for this node starts it.
@@ -222,19 +236,20 @@ pub async fn back_to_go(
     let InstalledService::Rust(rust) = installed else {
         return;
     };
-    let key = rust
-        .file
-        .as_ref()
-        .map_or_else(|| cx.pen_home.to_path_buf(), |(f, _)| f.path.clone());
-    if !first_rollback(&key) {
-        return;
-    }
+    // the task note runs nothing, so it is said every time (a later yield cleared it)
     let Some((file, home)) = rust.file else {
         (cx.report)(Some(
             "the Windows logon task of this node starts goat2-pen-rust; run goat2-pen up to point it back at goat2-pen".into(),
         ));
         return;
     };
+    // a try that failed before is said again, never repeated (review r2 finding 2)
+    if let Some(failed) = first_rollback(&file.path) {
+        if failed.is_some() {
+            (cx.report)(failed);
+        }
+        return;
+    }
     let ready = ProbeReady {
         probe,
         timeout: cx.probe_timeout,
@@ -244,9 +259,13 @@ pub async fn back_to_go(
         Ok(done) => {
             tracing::info!(target: "goat2_host::pen_supervisor", ?done, "pointed the goat2-pen-rust service back at goat2-pen")
         }
-        Err(e) => (cx.report)(Some(format!(
-            "the {} service of this node starts goat2-pen-rust; pointing it back at goat2-pen failed: {e}",
-            file.name
-        ))),
+        Err(e) => {
+            let why = format!(
+                "the {} service of this node starts goat2-pen-rust; pointing it back at goat2-pen failed: {e}",
+                file.name
+            );
+            rollbacks().insert(file.path.clone(), Some(why.clone()));
+            (cx.report)(Some(why));
+        }
     }
 }

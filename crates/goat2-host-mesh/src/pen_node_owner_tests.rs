@@ -448,3 +448,57 @@ async fn no_rollback_under_a_stop_marker_and_one_try_per_service() {
         "a second rollback of the same service ran"
     );
 }
+
+/// Service commands that all fail (a launchd that refuses everything).
+struct Refusing(Mutex<usize>);
+
+impl ServiceCommands for Refusing {
+    fn run<'a>(
+        &'a self,
+        _program: &'a str,
+        _args: Vec<OsString>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        *self.0.lock().unwrap() += 1;
+        Box::pin(async { Err("launchd refused".to_owned()) })
+    }
+}
+
+/// A rollback that failed is said again whenever it is asked for (a later yield clears diagnostics) and never tried
+/// again (review r2 finding 2).
+#[tokio::test]
+async fn a_failed_rollback_is_reported_again_and_not_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen");
+    std::fs::write(&bundled, "go").unwrap();
+    let installed = || {
+        InstalledService::Rust(RustService {
+            file: Some((
+                ServiceFile {
+                    manager: Manager::Launchd,
+                    path: dir.path().join("si.goat.goat2.pen.plist"),
+                    name: "si.goat.goat2.pen",
+                },
+                dir.path().into(),
+            )),
+        })
+    };
+    let reports = Mutex::new(Vec::new());
+    let report = |r: Option<String>| reports.lock().unwrap().push(r);
+    let c = Refusing(Mutex::new(0));
+    let cx = context(PenImpl::Go, dir.path(), &bundled, &report, &c);
+    back_to_go(&cx, &Probe, installed()).await;
+    let ran = *c.0.lock().unwrap();
+    assert!(ran > 0);
+    back_to_go(&cx, &Probe, installed()).await;
+    assert_eq!(*c.0.lock().unwrap(), ran, "the failed rollback ran again");
+    let got = reports.lock().unwrap().clone();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], got[1]);
+    assert!(
+        got[0]
+            .as_deref()
+            .unwrap()
+            .contains("pointing it back at goat2-pen failed")
+    );
+}

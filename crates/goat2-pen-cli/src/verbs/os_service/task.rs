@@ -37,11 +37,14 @@ pub(super) const RESTART_FIRST: Duration = Duration::from_secs(2);
 pub(super) const RESTART_MAX: Duration = Duration::from_secs(60);
 
 /// `taskTurnApplies`: only the default state folder can install a service.
+/// The folder itself decides, as for [super::installed] (Go looks at `GOAT2_PEN_HOME` being set): a variable that names
+/// the default folder still takes the turn its service's up, down and leave share (review r2 finding 1).
 pub(in crate::verbs) fn task_turn_applies(sys: &dyn Sys, home: &Home) -> bool {
-    let scratch = sys
-        .env(&goat2_pen_store::dirs::env_name(home.channel(), "HOME"))
-        .is_some_and(|h| !h.is_empty());
-    !scratch && matches!(sys.os(), Os::Windows | Os::Linux | Os::Darwin)
+    let default = sys
+        .user_home()
+        .map(|u| goat2_pen_store::dirs::default_dir_in(home.channel(), &u));
+    matches!(sys.os(), Os::Windows | Os::Linux | Os::Darwin)
+        && default.is_some_and(|d| goat2_pen_store::dirs::same_path(home.dir(), &d))
 }
 
 /// The task turn while held; the holder record goes when it is released.
