@@ -4,7 +4,7 @@ import Foundation
 /// so neither Pairing, Threads, Inbox, Bots, Thread Detail, nor Library can ever bypass incomplete
 /// or failed Keychain cutover migration.
 public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable {
-    public let underlying: any GoatCoreClientProtocol
+    private let underlying: any GoatCoreClientProtocol
     public let cutoverGate: BootstrapCutoverGate
 
     public init(underlying: any GoatCoreClientProtocol, cutoverGate: BootstrapCutoverGate) {

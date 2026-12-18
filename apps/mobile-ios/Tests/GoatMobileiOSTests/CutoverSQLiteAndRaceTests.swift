@@ -294,12 +294,12 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
         let accessGroup = GoatAppIdentity.productionCutover.keychainAccessGroup
         let gate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
 
-        // Case 1: Valid v1 monolith-only catalog (embedded credentials, NO pre-sharded keys!) migrates cleanly
+        // Case 1: Valid v1 monolith-only catalog (exact Effect decodeConnectionCatalogStorage shape, NO pre-sharded keys!)
         let monoBackend = InMemoryKeychainBackend()
         monoBackend.seedLegacy(
             service: "app:no-auth",
             logicalKey: LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1,
-            value: "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[{\"connectionId\":\"c1\",\"token\":\"embedded\"}],\"remoteDpopTokens\":[]}",
+            value: "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[{\"connectionId\":\"c1\",\"credential\":{\"_tag\":\"BearerConnectionCredential\",\"token\":\"synthetic\"}}],\"remoteDpopTokens\":[]}",
             accessGroup: accessGroup
         )
         let monoBootstrap = GoatAppBootstrap(
@@ -315,13 +315,19 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
         }
         XCTAssertTrue(monoReport.migratedKeys.contains(LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1))
 
-        // Case 2: Invalid standalone monolith schemaVersion (2, false, 1.5, {}) MUST ALL fail!
-        for invalidDoc in [
+        // Case 2: Invalid standalone monolith documents (bad schemaVersion OR malformed array elements) MUST ALL fail with zero writes!
+        let malformedCatalogDocs = [
             "{\"schemaVersion\":2,\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[]}",
             "{\"schemaVersion\":false,\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[]}",
             "{\"schemaVersion\":1.5,\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[]}",
             "{}",
-        ] {
+            "{\"schemaVersion\":1,\"targets\":[null],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[42],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[false],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[{\"connectionId\":\"c1\",\"token\":\"missing-credential-wrapper\"}],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[{}]}",
+        ]
+        for invalidDoc in malformedCatalogDocs {
             let badMonoBackend = InMemoryKeychainBackend()
             badMonoBackend.seedLegacy(
                 service: "app:no-auth",
@@ -338,35 +344,42 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
             )
             let badState = await badMonoBootstrap.awaitCutoverMigration(waitForUnlock: false)
             guard case .failed = badState else {
-                return XCTFail("Expected .failed for invalid monolith \(invalidDoc), got \(badState)")
+                return XCTFail("Expected .failed for invalid standalone monolith \(invalidDoc), got \(badState)")
             }
+            XCTAssertTrue(badMonoBackend.recordedWrites.isEmpty)
         }
 
-        // Case 3: Malformed v2 envelopes (credentialIds:false, future 99, inner {}, inner v2, bad lastSeen) MUST fail!
+        // Case 3: Malformed v2 envelopes (bad schemaVersion, bad fields, OR malformed inner document elements) MUST fail with zero writes!
         struct FixedMetaProvider: LocalCatalogMetadataProvider {
             let json: String
             func readCatalogMetadataEnvelopeJSON() throws -> String? { json }
         }
         let validInner = "{\\\"schemaVersion\\\":1,\\\"targets\\\":[],\\\"profiles\\\":[],\\\"credentials\\\":[],\\\"remoteDpopTokens\\\":[]}"
-        let badEnvelopes = [
+        var badEnvelopes = [
             "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"\(validInner)\",\"credentialIds\":false,\"remoteDpopEnvironmentIds\":[],\"lastSeenByEnvironmentId\":{}}",
             "{\"schemaVersion\":99,\"metadataDocumentRaw\":\"\(validInner)\",\"credentialIds\":[],\"remoteDpopEnvironmentIds\":[],\"lastSeenByEnvironmentId\":{}}",
-            "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"{}\",\"credentialIds\":[],\"remoteDpopEnvironmentIds\":[],\"lastSeenByEnvironmentId\":{}}",
-            "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"{\\\"schemaVersion\\\":2,\\\"targets\\\":[],\\\"profiles\\\":[],\\\"credentials\\\":[],\\\"remoteDpopTokens\\\":[]}\",\"credentialIds\":[],\"remoteDpopEnvironmentIds\":[],\"lastSeenByEnvironmentId\":{}}",
             "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"\(validInner)\",\"credentialIds\":[],\"remoteDpopEnvironmentIds\":[],\"lastSeenByEnvironmentId\":\"bad\"}",
         ]
+        for invalidDoc in malformedCatalogDocs {
+            let escaped = invalidDoc.replacingOccurrences(of: "\"", with: "\\\"")
+            badEnvelopes.append(
+                "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"\(escaped)\",\"credentialIds\":[],\"remoteDpopEnvironmentIds\":[],\"lastSeenByEnvironmentId\":{}}"
+            )
+        }
         for badEnv in badEnvelopes {
+            let envBackend = InMemoryKeychainBackend()
             let envBootstrap = GoatAppBootstrap(
                 identity: .productionCutover,
                 protectedDataGate: gate,
                 taskRunner: NoOpBackgroundTaskRunner(),
-                keychainBackend: InMemoryKeychainBackend(),
+                keychainBackend: envBackend,
                 localCatalogMetadataProvider: FixedMetaProvider(json: badEnv)
             )
             let envState = await envBootstrap.awaitCutoverMigration(waitForUnlock: false)
             guard case .failed = envState else {
                 return XCTFail("Expected .failed for bad envelope \(badEnv), got \(envState)")
             }
+            XCTAssertTrue(envBackend.recordedWrites.isEmpty)
         }
 
         // Case 4: Shared BootstrapCutoverGate blocks Workspace, Pairing, Library & Threads client calls on failure!
