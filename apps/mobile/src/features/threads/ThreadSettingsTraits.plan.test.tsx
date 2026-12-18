@@ -242,4 +242,3 @@ it("offers Build and Plan in the options menu, with Plan mode on, only for the s
   expect(state.select).toHaveBeenCalledWith("plan");
   await act(() => view.root.unmount());
 });
-

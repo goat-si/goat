@@ -176,4 +176,3 @@ it("leaves only the options the slider and Speed do not drive for the options me
   expect(extras.map((descriptor) => descriptor.id)).toEqual(["contextWindow"]);
   expect(extraOptionsSummary(extras, null, null)).toBe("1M");
 });
-

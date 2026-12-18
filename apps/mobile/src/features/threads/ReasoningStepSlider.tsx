@@ -109,7 +109,7 @@ export function ReasoningStepSlider(props: {
     index === 0 && count > 1 ? "text-left" : index === count - 1 && count > 1 ? "text-right" : "text-center";
 
   return (
-    <View className="gap-1.5">
+    <View className="gap-0.5">
       <GestureDetector gesture={gesture}>
         <View
           collapsable={false}
@@ -130,43 +130,48 @@ export function ReasoningStepSlider(props: {
             if (nativeEvent.actionName === "increment") commit(Math.min(count - 1, props.index + 1));
             if (nativeEvent.actionName === "decrement") commit(Math.max(0, props.index - 1));
           }}
-          onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
-          className={cn(
-            "h-[34px] w-full justify-center overflow-hidden rounded-full border border-border bg-subtle-strong",
-            props.disabled && count > 0 && "opacity-60",
-          )}
+          // 5pt above and below the 34pt groove make the touch target 44pt tall.
+          className="w-full py-[5px]"
         >
-          {width > 0 ? (
-            <>
-              {quiet ? null : (
+          <View
+            onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+            className={cn(
+              "h-[34px] w-full justify-center overflow-hidden rounded-full border border-border bg-subtle-strong",
+              props.disabled && count > 0 && "opacity-60",
+            )}
+          >
+            {width > 0 ? (
+              <>
+                {quiet ? null : (
+                  <View
+                    className="absolute inset-y-0 left-0 rounded-full bg-primary"
+                    style={{ width: THUMB_SIZE + THUMB_INSET + stopOffset(shown) }}
+                  />
+                )}
+                {props.steps.map((step, index) => (
+                  <View
+                    key={step.id}
+                    className={cn(
+                      "absolute size-1 rounded-full",
+                      !quiet && index < shown
+                        ? "bg-primary-foreground opacity-60"
+                        : "bg-foreground-tertiary opacity-70",
+                    )}
+                    style={{ left: stopCenter(index) - 3 }}
+                  />
+                ))}
                 <View
-                  className="absolute inset-y-0 left-0 rounded-full bg-primary"
-                  style={{ width: THUMB_SIZE + THUMB_INSET + stopOffset(shown) }}
+                  className="absolute rounded-full border border-black/10 bg-white shadow-md"
+                  style={{
+                    left: THUMB_INSET - 1 + stopOffset(shown),
+                    width: THUMB_SIZE,
+                    height: THUMB_SIZE,
+                    opacity: quiet ? 0.4 : 1,
+                  }}
                 />
-              )}
-              {props.steps.map((step, index) => (
-                <View
-                  key={step.id}
-                  className={cn(
-                    "absolute size-1 rounded-full",
-                    !quiet && index < shown
-                      ? "bg-primary-foreground opacity-60"
-                      : "bg-foreground-tertiary opacity-70",
-                  )}
-                  style={{ left: stopCenter(index) - 3 }}
-                />
-              ))}
-              <View
-                className="absolute rounded-full border border-black/10 bg-white shadow-md"
-                style={{
-                  left: THUMB_INSET - 1 + stopOffset(shown),
-                  width: THUMB_SIZE,
-                  height: THUMB_SIZE,
-                  opacity: quiet ? 0.4 : 1,
-                }}
-              />
-            </>
-          ) : null}
+              </>
+            ) : null}
+          </View>
         </View>
       </GestureDetector>
       {props.showLabels !== false && width > 0 && count > 0 ? (
@@ -192,4 +197,3 @@ export function ReasoningStepSlider(props: {
     </View>
   );
 }
-

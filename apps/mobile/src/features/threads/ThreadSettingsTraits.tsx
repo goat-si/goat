@@ -90,4 +90,3 @@ export function ThreadSettingsTraits(props: { readonly onOpenModelPicker: () => 
     </View>
   );
 }
-

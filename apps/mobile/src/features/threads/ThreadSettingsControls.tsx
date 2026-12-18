@@ -312,7 +312,7 @@ export function OptionsCorner(props: { readonly controls: ThreadSettingsControls
   const options = optionActions(controls, handlers);
   const runtime = runtimeActions(controls, handlers);
   const actions: MenuAction[] = [
-    ...(options.length > 0 ? [{ id: "options", title: "", displayInline: true, subactions: options }] : []),
+    ...options,
     ...(runtime.length > 0
       ? [{ id: "runtime", title: "Runtime", subtitle: controls.runtimeLabel, subactions: runtime }]
       : controls.session.runtimeMode !== null
@@ -367,7 +367,7 @@ export function EffortSliderRow(props: {
           disabled={persistence.disabled}
           hitSlop={5}
           className={cn(
-            "size-[34px] items-center justify-center rounded-full border border-border",
+            "mt-[5px] size-[34px] items-center justify-center rounded-full border border-border",
             persistence.enabled ? "bg-primary" : "bg-subtle-strong active:bg-subtle",
             persistence.disabled && "opacity-50",
           )}
@@ -470,4 +470,3 @@ export function ThreadSettingsFooter(props: { readonly controls: ThreadSettingsC
     </View>
   );
 }
-

@@ -26,8 +26,8 @@ vi.mock("react-native", async () => {
 vi.mock("@legendapp/list/react-native", async () => {
   const { createElement } = await import("react");
   return {
-    LegendList: (props: { data: ModelOption[]; renderItem: (info: { item: ModelOption }) => ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode }) =>
-      createElement("div", { "data-list": true }, props.data.length === 0 ? props.ListEmptyComponent : props.data.map((item) => createElement("div", { key: item.key }, props.renderItem({ item }))), props.ListFooterComponent),
+    LegendList: (props: { data: ModelOption[]; renderItem: (info: { item: ModelOption }) => ReactNode; ListHeaderComponent?: ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode }) =>
+      createElement("div", { "data-list": true }, props.ListHeaderComponent, props.data.length === 0 ? props.ListEmptyComponent : props.data.map((item) => createElement("div", { key: item.key }, props.renderItem({ item }))), props.ListFooterComponent),
   };
 });
 vi.mock("react-native-keyboard-controller", () => ({
@@ -170,4 +170,24 @@ it("gives the thumb zone to the keyboard while searching and names an empty resu
     await act(() => view.root.unmount());
   }
 });
-
+it("keeps a bot's inherited model choice at the top and names sub-provider routes", async () => {
+  const select = vi.fn();
+  const routed = model("codex", "Codex", "gpt-6.1-terra-or", "GPT-6.1 Terra", { subtitle: "OpenRouter" });
+  const value = fakeSession({
+    inheritedModelChoice: { label: "Same as GOAT Bot", selected: true, select },
+    providerGroups: [{ providerKey: "codex", providerLabel: "Codex", models: [astra, routed] }],
+    isApplied: () => false,
+  });
+  const view = await render(value);
+  try {
+    const radios = [...view.container.querySelectorAll<HTMLButtonElement>("[role=radio]")];
+    expect(radios[0]?.getAttribute("aria-label")).toBe("Same as GOAT Bot");
+    expect(radios[0]?.getAttribute("aria-checked")).toBe("true");
+    await act(() => radios[0]?.click());
+    expect(select).toHaveBeenCalledOnce();
+    expect(view.onClose).not.toHaveBeenCalled();
+    expect(radios[2]?.textContent).toContain("OpenRouter");
+  } finally {
+    await act(() => view.root.unmount());
+  }
+});

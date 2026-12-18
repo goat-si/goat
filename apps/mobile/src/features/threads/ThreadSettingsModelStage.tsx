@@ -174,21 +174,31 @@ function PickerModelRow(props: {
         {props.showProviderIcon ? (
           <ProviderIcon iconUrl={option.providerIconUrl} provider={option.providerDriver} size={15} />
         ) : null}
-        <Text
-          numberOfLines={1}
-          ellipsizeMode="middle"
-          className={cn(
-            "min-w-0 shrink text-[15px] text-foreground",
-            selected ? "font-goat-semibold" : "font-goat-medium",
-            inert && "text-foreground-muted",
-          )}
-        >
-          {option.label}
-        </Text>
-        {option.isDefault ? <Text className="text-xs text-foreground-tertiary">Default</Text> : null}
-        {option.isLegacy ? <Text className="text-xs text-foreground-tertiary">Legacy</Text> : null}
-        {option.isHidden ? <Text className="text-xs text-foreground-tertiary">Hidden</Text> : null}
-        {option.isUnavailable ? <Text className="text-xs text-foreground-muted">Unavailable</Text> : null}
+        <View className="min-w-0 shrink py-1">
+          <View className="min-w-0 flex-row items-center gap-2">
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="middle"
+              className={cn(
+                "min-w-0 shrink text-[15px] text-foreground",
+                selected ? "font-goat-semibold" : "font-goat-medium",
+                inert && "text-foreground-muted",
+              )}
+            >
+              {option.label}
+            </Text>
+            {option.isDefault ? <Text className="text-xs text-foreground-tertiary">Default</Text> : null}
+            {option.isLegacy ? <Text className="text-xs text-foreground-tertiary">Legacy</Text> : null}
+            {option.isHidden ? <Text className="text-xs text-foreground-tertiary">Hidden</Text> : null}
+            {option.isUnavailable ? <Text className="text-xs text-foreground-muted">Unavailable</Text> : null}
+          </View>
+          {option.subtitle ? (
+            // The sub-provider route (e.g. two OpenCode routes to the same model) tells same-named rows apart.
+            <Text numberOfLines={1} className="text-xs text-foreground-muted">
+              {option.subtitle}
+            </Text>
+          ) : null}
+        </View>
       </Pressable>
       {session.manageHidden && option.canHide ? (
         <Pressable
@@ -223,6 +233,31 @@ function PickerModelRow(props: {
         />
       </Pressable>
     </View>
+  );
+}
+
+/** A bot's "Same as GOAT Bot" style choice: follows another model instead of pinning one. */
+function InheritedModelRow(props: { readonly session: ThreadSettingsSessionValue }) {
+  const choice = props.session.inheritedModelChoice;
+  if (!choice) return null;
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ checked: choice.selected }}
+      accessibilityLabel={choice.label}
+      onPress={choice.select}
+      className={cn(
+        "mb-1 min-h-11 justify-center rounded-xl px-3 active:opacity-70",
+        choice.selected && "bg-thread-selected",
+      )}
+    >
+      <Text
+        numberOfLines={1}
+        className={cn("text-[15px] text-foreground", choice.selected ? "font-goat-semibold" : "font-goat-medium")}
+      >
+        {choice.label}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -361,6 +396,7 @@ export function ThreadSettingsModelStage(props: {
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
             showsVerticalScrollIndicator={false}
+            ListHeaderComponent={searching ? undefined : <InheritedModelRow session={session} />}
             ListEmptyComponent={
               <View className="items-center px-8 py-10">
                 <Text className="text-center text-sm text-foreground-muted">{emptyText}</Text>
@@ -399,4 +435,3 @@ export function ThreadSettingsModelStage(props: {
     </View>
   );
 }
-

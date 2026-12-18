@@ -4,6 +4,7 @@ import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { useReduceMotionEnabled } from "../../lib/appState";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { ThreadSettingsModelStage } from "./ThreadSettingsModelStage";
 import { ThreadSettingsTraits } from "./ThreadSettingsTraits";
@@ -28,7 +29,10 @@ export function ThreadSettingsStages(props: { readonly onClose: () => void }) {
   const session = useThreadSettingsSession();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const reducedMotion = useReducedMotion();
+  // Reanimated reads the setting once; the app-state hook follows it while the sheet is open.
+  const reanimatedReducedMotion = useReducedMotion();
+  const reduceMotionEnabled = useReduceMotionEnabled();
+  const reducedMotion = reanimatedReducedMotion || reduceMotionEnabled;
   const [stage, setStage] = useState<ThreadSettingsStage>("effort");
   const [contentHeight, setContentHeight] = useState(lastPopoverHeight);
   const isPad = Platform.OS === "ios" && Platform.isPad;
@@ -85,4 +89,3 @@ export function ThreadSettingsStages(props: { readonly onClose: () => void }) {
     </>
   );
 }
-

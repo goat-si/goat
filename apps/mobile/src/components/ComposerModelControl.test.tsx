@@ -120,4 +120,3 @@ it("shows only the effort word at Standard speed without Persistent", async () =
     await act(() => view.root.unmount());
   }
 });
-

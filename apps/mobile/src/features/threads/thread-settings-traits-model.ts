@@ -193,4 +193,3 @@ export function extraOptionsSummary(
     .slice(0, 2)
     .join(" · ");
 }
-
