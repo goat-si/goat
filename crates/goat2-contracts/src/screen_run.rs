@@ -203,9 +203,9 @@ mod lineage_id {
     }
 }
 
-/// Lower one or more runtime ceilings. All present values must be positive and at most the ceiling.
-/// `cellWallMs` is the exception: it may also raise the 30 s default, up to
-/// [`SCREEN_CELL_WALL_MAX_MS`].
+// The doc line below is listed to every agent (prompt budget); `cellWallMs` alone may rise above
+// its 30 s default, to [`SCREEN_CELL_WALL_MAX_MS`] (#6352).
+/// Lower runtime ceilings (cellWallMs may rise to 120000). Values must be positive and at most the ceiling.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenRunLimitsInput {
