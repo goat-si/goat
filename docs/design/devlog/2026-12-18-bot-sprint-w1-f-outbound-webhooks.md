@@ -123,8 +123,9 @@ Lane W1-F decisions, made from the brief and the code above:
     author, sender, creation source or kind, so an agent or a person cannot spoof one; data:
     thread, input id, phase `progress` / `terminal`). They come from the same live log batches
     as the run events, so no host-core or goat2-host line changed. Every kind is OFF unless an
-    enabled subscription lists it: the bus keeps a per-kind mask and turns other kinds away
-    before anything is built or queued (it is zeroed once shutdown starts, which also closes the
+    enabled subscription lists it: the bus keeps a per-kind mask and refuses other kinds at
+    publish, before anything is persisted or queued (events of a batch are still built while any
+    subscription is enabled; the mask is zeroed once shutdown starts, which also closes the
     round-2 P2). A subscription may ask for `payload: "safe_generic"`: its deliveries carry an
     allow-list of ids, kinds and states (`GENERIC_KEYS` in `outbound_webhooks/thread_events.rs`)
     and no titles, summaries, reasons, PR watch text, board text or routine names. The mode lives
@@ -198,6 +199,30 @@ All on code head `75a4d79f6` (base `origin/goat2` `8c390143a`), Linux x86_64 lan
   host-core-inner-fields 50 / 50, goat2-host-src-lines 14 336 / 14 339.
 - Timing: the outbound tests of gateway, host-core and scheduler, 50 runs each at load 5.6 -> 0 failures.
 
+
+### v3 on `6814b8a6c` (general thread events and `safe_generic`; fast-forward over `54b7fa222`)
+
+- Red -> green: the feature tests first ran against stubs (no thread events; generic body equal to
+  the full body): `cargo test -p goat2-host-gateway` -> 115 passed, 3 failed on behaviour
+  (`general_thread_events_come_from_live_lines`, `safe_generic_payloads_carry_ids_and_states_only`,
+  `safe_generic_subscribers_receive_generic_metadata_only`). With the implementation -> all passed.
+- `cargo clippy -p goat2-host-gateway -p goat2-host-ports -p goat2-host-core -p goat2-host-scheduler -p goat2-host-ws -p goat2-host --all-targets -- -D warnings` -> clean.
+- `cargo test -p goat2-host-gateway -p goat2-host-ports -p goat2-host-core -p goat2-host-scheduler --no-fail-fast`
+  -> gateway 122 passed; host-ports 393 + 1; host-core 652 passed, 1 ignored; scheduler 71; 0 failed.
+- `cargo test -p goat2-host-ws --test route_wire_classification` -> 4 passed.
+- `cargo test -p goat2-host --no-fail-fast` -> 1953 passed, 13 failed, 12 ignored: the same 13
+  environmental failures as above (12 sandbox tests pass 4 + 5 + 6 with `goat2-sandbox-exec` built
+  and `PATH=/usr/bin:/bin`; 1 `service_cli` test needs a systemd user manager).
+- Ratchets: host-core-src-lines 91 481 / 91 495, host-core-inner-fields 50 / 50, goat2-host-src-lines
+  14 336 / 14 339 (unchanged from v2: no production line changed in host-core or goat2-host; only
+  `crates/goat2-host-core/src/core/outbound_webhooks_tests.rs`).
+- `cargo fmt --check`, `check-discipline` (0 findings), `git diff --check`, `check-layers` -> clean;
+  no new production `unwrap` / `expect`.
+- Timing: outbound tests of gateway, host-core and scheduler, 50 runs each at load 7.4 -> 0 failures.
+- C-gate (Astra 6.3, high, default tier) on `54b7fa222..`: round 1 BLOCK, 1 P1 (payload mode not
+  committed with its subscription), fixed in `6814b8a6c` with the P2/P3 items; round 2 PASS
+  (0 P0/P1), follow-ups in Open Gaps item 6.
+
 ## Open Gaps
 
 1. No UI for subscriptions yet (`apps/web` was out of scope for this lane); the HTTP API is the
@@ -213,3 +238,8 @@ All on code head `75a4d79f6` (base `origin/goat2` `8c390143a`), Linux x86_64 lan
    a subscription change that lands after shutdown can turn the bus active again (check the stop
    flag in `refresh_active`); `server.rs` starts the worker before later fallible start steps;
    `unreachable_target_is_a_retryable_value_free_error` binds and drops a port (small reuse race).
+6. v3 review round 2 follow-ups (fix forward): a subscription created by a pre-v3 build has no
+   mode row and now reads as `safe_generic`, but retries it queued before v3 keep their full
+   bodies until they finish (only databases from unreleased builds; backfill pre-v3 rows as
+   `full` or re-project their queued bodies); `enqueue_event_bodies` takes two byte slices of the
+   same type (wrap them in a typed pair).
