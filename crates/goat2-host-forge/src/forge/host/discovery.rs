@@ -104,8 +104,25 @@ impl ForgeHost {
         self.discovery_invalidated.receiver_count()
     }
 
-    /// Read local branch identity without contacting a forge.
+    /// Read local branch identity without contacting a forge. The answer read under an unchanged
+    /// fingerprint of the repository's refs (revision_probe.rs) is reused without running git.
     pub async fn discovery_revision(&self, cwd: &Path) -> Option<(String, Option<String>)> {
+        // Taken before git runs: a ref that moves while git reads is seen by the next fingerprint.
+        let folder = cwd.to_path_buf();
+        let fingerprint =
+            goat2_engine_api::fs_gate::probe(cwd, move || revision_probe::fingerprint(&folder))
+                .await
+                .ok()
+                .flatten();
+        if let Some(fingerprint) = &fingerprint
+            && let Some(revision) = self
+                .revision_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(cwd, fingerprint)
+        {
+            return Some(revision);
+        }
         let head = self
             .git
             .stdout(
@@ -115,7 +132,7 @@ impl ForgeHost {
             )
             .await
             .ok()?;
-        let upstream = self
+        let upstream = match self
             .git
             .stdout(
                 "read discovery upstream",
@@ -123,11 +140,21 @@ impl ForgeHost {
                 &["rev-parse", "--verify", "@{upstream}"],
             )
             .await
-            .ok();
-        Some((
-            head.trim().to_owned(),
-            upstream.map(|value| value.trim().to_owned()),
-        ))
+        {
+            Ok(value) => Ok(Some(value.trim().to_owned())),
+            // git answered that there is no upstream: an answer worth keeping.
+            Err(error) if error.reason == GitFailureReason::NonZeroExit => Ok(None),
+            // A timeout or a failed start says nothing about the upstream: never kept.
+            Err(_) => Err(()),
+        };
+        let revision = (head.trim().to_owned(), upstream.clone().unwrap_or(None));
+        if let (Some(fingerprint), Ok(_)) = (fingerprint, upstream) {
+            self.revision_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .put(cwd, fingerprint, revision.clone());
+        }
+        Some(revision)
     }
 
     /// Bounded TTL-cached, single-flight wrapper around `self.pr_driver.find_open_prs(cwd, branch)`.
