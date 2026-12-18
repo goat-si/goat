@@ -34,6 +34,7 @@ pub mod control_extended;
 mod describe;
 pub mod device_dispatch;
 pub mod events;
+pub mod exec_approval_gate;
 // The argument types of these host-backed files live in goat2-host-ports; their handlers (and
 // `host_status`) stay in goat2-host (PART_HOT Wave 2 W2-mcp).
 use goat2_host_ports::mcp::{docs, environment};

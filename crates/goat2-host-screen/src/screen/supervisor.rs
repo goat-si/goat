@@ -844,6 +844,8 @@ pub struct Supervisor {
     threads: Arc<Mutex<HashMap<String, Arc<Thread>>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
+    concurrency_gate: goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate,
+    single_screen_exclusion: bool,
     idle_ready: Arc<Notify>,
     path: PathBuf,
     idle: Duration,

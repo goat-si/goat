@@ -1135,3 +1135,31 @@ async fn screen_cursor_multi_run_collision_returns_honest_enabled_and_restores_o
         b_ceiling.frame
     );
 }
+
+#[tokio::test]
+async fn single_screen_exclusion_serializes_screen_lane_while_non_screen_caps_at_4() {
+    use goat2_host_kit::exec_concurrency::{ConcurrencyError, ExecutionLane};
+
+    let s = Supervisor::new(path()).with_single_screen_exclusion(true);
+    let gate = s.concurrency_gate();
+
+    // Non-screen lane allows 4 parallel permits and rejects the 5th.
+    let n1 = gate.try_acquire(ExecutionLane::NonScreen).unwrap();
+    let n2 = gate.try_acquire(ExecutionLane::NonScreen).unwrap();
+    let n3 = gate.try_acquire(ExecutionLane::NonScreen).unwrap();
+    let n4 = gate.try_acquire(ExecutionLane::NonScreen).unwrap();
+    assert!(matches!(
+        gate.try_acquire(ExecutionLane::NonScreen),
+        Err(ConcurrencyError::NonScreenCapacityFull { cap: 4 })
+    ));
+
+    // Screen lane enforces strict single-screen exclusion without starving on non-screen permits.
+    let s1 = gate.try_acquire(ExecutionLane::Screen).unwrap();
+    assert!(matches!(
+        gate.try_acquire(ExecutionLane::Screen),
+        Err(ConcurrencyError::ScreenBusy)
+    ));
+    drop((n1, n2, n3, n4, s1));
+    assert_eq!(gate.active_non_screen(), 0);
+    assert_eq!(gate.active_screen(), 0);
+}

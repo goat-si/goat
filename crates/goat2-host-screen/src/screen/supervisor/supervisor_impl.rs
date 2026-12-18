@@ -176,10 +176,24 @@ impl Supervisor {
             threads: Arc::new(Mutex::new(HashMap::new())),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
+            concurrency_gate: goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate::new(),
+            single_screen_exclusion: false,
             idle_ready: Arc::new(Notify::new()),
             path,
             idle,
         }
+    }
+
+    /// Enable strict single-screen exclusion (`CellMode::Screen` serialized to 1 active cell at a
+    /// time while non-screen `CellMode::Code` cells continue up to parallel cap 4).
+    pub fn with_single_screen_exclusion(mut self, enabled: bool) -> Self {
+        self.single_screen_exclusion = enabled;
+        self
+    }
+
+    /// Shared execution concurrency gate backing non-screen parallelism and single-screen exclusion.
+    pub fn concurrency_gate(&self) -> &goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate {
+        &self.concurrency_gate
     }
 
     pub fn admit(&self, thread_id: &str) -> Result<Ticket, SupervisorError> {
@@ -379,6 +393,25 @@ impl Supervisor {
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
+        // When single-screen exclusion is enabled, serialize `CellMode::Screen` cells through
+        // `ExecutionLane::Screen` (cap 1) so non-screen `CellMode::Code` cells remain parallel up to cap 4.
+        let _screen_exclusion_permit =
+            if self.single_screen_exclusion && mode == super::super::goat_port::CellMode::Screen {
+                let permit = self
+                    .concurrency_gate
+                    .acquire_cancellable(
+                        goat2_host_kit::exec_concurrency::ExecutionLane::Screen,
+                        &mut ticket.cancel,
+                    )
+                    .await
+                    .map_err(|_| cancel_error())?;
+                if self.is_emergency_stopped() {
+                    return Err(SupervisorError::EmergencyStopped);
+                }
+                Some(permit)
+            } else {
+                None
+            };
         let (permit, waited) = match &mut ticket.slot {
             Slot::Ready(permit) => (permit.take().expect("ticket used once"), false),
             Slot::Waiting(acquire) => {
