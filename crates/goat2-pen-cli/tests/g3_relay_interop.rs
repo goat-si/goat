@@ -4,6 +4,7 @@
 #![cfg(unix)]
 
 mod g2_support;
+mod p3e_support;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -11,8 +12,11 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use g2_support::*;
+use goat2_pen_proto::wire;
+use p3e_support::{CODE_OVER_CAP, RawWs, WsFrame, connect_uplink, identity_for};
 use serde_json::{Value, json};
 
 fn line_reader(r: impl Read + Send + 'static) -> mpsc::Receiver<String> {
@@ -64,6 +68,12 @@ impl RelayProc {
             );
         let mut child = cmd.spawn().expect("spawn relay serve");
         let stdout = child.stdout.take().unwrap();
+        // Wrap child immediately in RelayProc so any startup panic still kills and reaps it.
+        let mut proc = RelayProc {
+            child: Some(child),
+            dir,
+            url: String::new(),
+        };
         let lines = line_reader(stdout);
         let line = lines
             .recv_timeout(WAIT)
@@ -73,31 +83,43 @@ impl RelayProc {
             .and_then(|s| s.split_whitespace().next())
             .unwrap_or_else(|| panic!("unexpected relay line: {line:?}"))
             .to_owned();
-        RelayProc {
-            child: Some(child),
-            dir,
-            url: format!("http://{addr}"),
-        }
+        proc.url = format!("http://{addr}");
+        proc
     }
 
     fn sigterm_and_wait(&mut self) -> std::process::ExitStatus {
         let mut child = self.child.take().expect("relay already stopped");
-        // Safety: child.id() is our own live child process spawned above.
+        let pid = child.id() as libc::pid_t;
+        // Safety: pid is our own live child process spawned above and not yet reaped.
         unsafe {
-            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+            libc::kill(pid, libc::SIGTERM);
         }
         let log_path = self.dir.path().join("relay.log");
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        let waiter = std::thread::spawn(move || {
             let _ = tx.send(child.wait());
         });
         match rx.recv_timeout(WAIT) {
-            Ok(Ok(status)) => status,
-            Ok(Err(err)) => panic!("wait for relay child failed: {err}"),
-            Err(_) => panic!(
-                "relay did not exit cleanly after SIGTERM; log:\n{}",
-                std::fs::read_to_string(&log_path).unwrap_or_default()
-            ),
+            Ok(Ok(status)) => {
+                let _ = waiter.join();
+                status
+            }
+            Ok(Err(err)) => {
+                let _ = waiter.join();
+                panic!("wait for relay child failed: {err}")
+            }
+            Err(_) => {
+                // Force-kill and reap before panicking so no orphan relay survives a timeout.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+                let _ = waiter.join();
+                panic!(
+                    "relay did not exit cleanly after SIGTERM; log:\n{}",
+                    std::fs::read_to_string(&log_path).unwrap_or_default()
+                );
+            }
         }
     }
 }
@@ -236,7 +258,7 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
         rust(),
         &[
             "--metered-cap-mib",
-            "10",
+            "1",
             "--meter-state",
             meter_path.to_str().unwrap(),
             "--admin-listen",
@@ -247,10 +269,10 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
             "str-secret",
         ],
     );
-    let pub_addr = relay.url.trim_start_matches("http://");
+    let pub_addr = relay.url.trim_start_matches("http://").to_owned();
 
     // Public and admin /healthz match Go's exact body.
-    let (st, body) = http_get(pub_addr, "/healthz", None);
+    let (st, body) = http_get(&pub_addr, "/healthz", None);
     assert_eq!(st, 200);
     assert_eq!(body, goat2_pen_relay::contract::HEALTHZ_BODY);
 
@@ -259,7 +281,7 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
     assert_eq!(body, goat2_pen_relay::contract::HEALTHZ_BODY);
 
     // Public listener disables admin routes when --admin-listen is active.
-    let (st, _) = http_get(pub_addr, "/owner-slot?accountId=acct1", Some("adm-secret"));
+    let (st, _) = http_get(&pub_addr, "/owner-slot?accountId=acct1", Some("adm-secret"));
     assert_eq!(st, 404);
 
     // Admin listener serves /entitlement/observe with exact JSON keys and enforces bearer auth.
@@ -271,26 +293,130 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
     assert_eq!(v["admittedUplinks"], 0);
     assert_eq!(v["refusedClients"], 0);
 
-    // Graceful SIGTERM drains cleanly (exit 0) and writes a valid v2 meter state file.
+    // Drive 700 KiB of real metered traffic through Rust relay before SIGTERM so meter-state is non-empty!
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let metered_node = identity_for(99_001);
+    let node_id = metered_node.node_id();
+    rt.block_on(async {
+        let mut up = connect_uplink(&pub_addr, &metered_node).await.unwrap();
+        let mut cli = RawWs::connect(&pub_addr, &format!("/v1/client/{node_id}"))
+            .await
+            .unwrap();
+        cli.send_binary(&[0x55, 1, 2, 3]).await.unwrap();
+        let open_raw = match up.next_frame().await.unwrap() {
+            WsFrame::Binary(b) => b,
+            other => panic!("expected FRAME_OPEN, got {other:?}"),
+        };
+        let open = wire::MuxFrame::decode(&open_raw).unwrap();
+        assert_eq!(open.frame_type, wire::FRAME_OPEN);
+        let _ = up.next_frame().await.unwrap();
+        let chunk = vec![0x42u8; 700 * 1024];
+        up.send_binary(&wire::MuxFrame::data(open.sid, chunk.clone()).encode())
+            .await
+            .unwrap();
+        let got = match cli.next_frame().await.unwrap() {
+            WsFrame::Binary(b) => b,
+            other => panic!("expected 700 KiB payload, got {other:?}"),
+        };
+        assert_eq!(got.len(), chunk.len());
+        let _ = cli.send_close(1000).await;
+        let _ = up.send_close(1000).await;
+    });
+
+    // Graceful SIGTERM drains cleanly (exit 0) and writes a non-empty v2 meter state file.
     let status = relay.sigterm_and_wait();
     assert!(status.success(), "SIGTERM exit status: {status:?}");
     let saved = std::fs::read_to_string(&meter_path).unwrap();
     assert!(saved.starts_with("{\"v\":2,\"accounts\":["), "{saved:?}");
+    let parsed: Value = serde_json::from_str(&saved).unwrap();
+    let accounts = parsed["accounts"].as_array().expect("accounts array");
+    assert!(
+        !accounts.is_empty(),
+        "saved meter state must persist metered usage, got {saved}"
+    );
+    let persisted_bytes: u64 = accounts.iter().filter_map(|a| a["used"].as_u64()).sum();
+    assert!(
+        persisted_bytes >= 700 * 1024,
+        "expected >= 700 KiB persisted in meter state, got {persisted_bytes} ({saved})"
+    );
 
-    // Verify Go's `goat2-pen relay serve` loads the Rust-written meter state file without error.
+    // Start Go `goat2-pen relay serve` loading Rust's meter-state file with the same 1 MiB cap, and verify Go
+    // enforces the RESTORED remaining allowance (~348 KiB) by closing a 500 KiB transfer with 4430!
     let mut go_relay = RelayProc::start(
         go(),
         &[
             "--metered-cap-mib",
-            "10",
+            "1",
             "--meter-state",
             meter_path.to_str().unwrap(),
         ],
     );
-    let go_pub = go_relay.url.trim_start_matches("http://");
-    let (st, body) = http_get(go_pub, "/healthz", None);
+    let go_pub = go_relay.url.trim_start_matches("http://").to_owned();
+    let (st, body) = http_get(&go_pub, "/healthz", None);
     assert_eq!(st, 200);
     assert_eq!(body, goat2_pen_relay::contract::HEALTHZ_BODY);
+
+    rt.block_on(async {
+        let mut up = connect_uplink(&go_pub, &metered_node).await.unwrap();
+        let mut cli = RawWs::connect(&go_pub, &format!("/v1/client/{node_id}"))
+            .await
+            .unwrap();
+        cli.send_binary(&[0x55, 4, 5, 6]).await.unwrap();
+        let open_raw = match up.next_frame().await.unwrap() {
+            WsFrame::Binary(b) => b,
+            other => panic!("expected FRAME_OPEN on Go relay, got {other:?}"),
+        };
+        let open = wire::MuxFrame::decode(&open_raw).unwrap();
+        let _ = up.next_frame().await.unwrap();
+        // Send 500 KiB: below 1 MiB alone, but exceeds 1 MiB when added to the 700 KiB restored from Rust!
+        let extra = vec![0x43u8; 500 * 1024];
+        up.send_binary(&wire::MuxFrame::data(open.sid, extra).encode())
+            .await
+            .unwrap();
+        let close_code = tokio::time::timeout(WAIT, async {
+            loop {
+                match cli.next_frame().await {
+                    Ok(WsFrame::Close(code)) => return code,
+                    Ok(_) => continue,
+                    Err(_) => return None,
+                }
+            }
+        })
+        .await
+        .expect("Go relay must enforce restored cap within timeout");
+        assert_eq!(
+            close_code,
+            Some(CODE_OVER_CAP),
+            "Go relay must trip 4430 using Rust's restored 700 KiB meter state"
+        );
+        let _ = up.send_close(1000).await;
+    });
+
     let status = go_relay.sigterm_and_wait();
     assert!(status.success(), "Go SIGTERM exit status: {status:?}");
+
+    // Immediate SIGTERM right after `listening on` (P2 #6): signal handlers registered before ready line must
+    // still exit 0 and flush the meter state cleanly.
+    let immediate_meter = dir.path().join("immediate-meter.json");
+    let mut imm_relay = RelayProc::start(
+        rust(),
+        &[
+            "--metered-cap-mib",
+            "1",
+            "--meter-state",
+            immediate_meter.to_str().unwrap(),
+        ],
+    );
+    let status = imm_relay.sigterm_and_wait();
+    assert!(
+        status.success(),
+        "immediate SIGTERM after ready line must exit 0: {status:?}"
+    );
+    assert!(
+        immediate_meter.exists(),
+        "immediate SIGTERM must still persist meter-state file"
+    );
 }

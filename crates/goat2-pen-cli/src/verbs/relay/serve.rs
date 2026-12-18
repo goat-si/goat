@@ -21,7 +21,6 @@ use goat2_pen_relay::accounting::{DEFAULT_CONTROL_BURST, DEFAULT_CONTROL_RATE, M
 use goat2_pen_relay::budget::{DEFAULT_MAX_QUEUED, DEFAULT_MAX_QUEUED_PER_SOURCE};
 use goat2_pen_relay::contract::{ACTIVE_MAX, PENDING_MAX};
 use goat2_pen_relay::policy::Token;
-use goat2_pen_relay::serve::LogSink;
 use goat2_pen_relay::serve::flags::{
     loopback_host, parse_quota_flags, parse_traffic_nodes, parse_trust_proxy_cidrs,
     parse_ws_ticket_allowed_origins, split_host_port, valid_room_id, validate_admin_config,
@@ -31,6 +30,7 @@ use goat2_pen_relay::serve::push_env::Getenv;
 use goat2_pen_relay::serve::server::{
     EntitlementOptions, RelayFactory, ServeOptions, TlsMode, serve,
 };
+use goat2_pen_relay::serve::{LogSink, TrafficWriter};
 use goat2_pen_relay::transport::{
     DEFAULT_MAX_PER_IP, DEFAULT_MAX_SOCKETS, DEFAULT_MAX_UNAUTH_PER_NODE,
 };
@@ -53,8 +53,10 @@ pub(super) struct ServeEnv<'a> {
     pub core: &'a dyn RelayFactory,
     /// Ends the relay (Go's `signal.NotifyContext(os.Interrupt, syscall.SIGTERM)`); made inside the runtime.
     pub shutdown: Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>,
-    /// The traffic log (stderr).
+    /// The operator log (stderr).
     pub log: LogSink,
+    /// Optional fallible JSONL writer for traffic summaries (stderr under `relay serve`).
+    pub traffic_writer: Option<TrafficWriter>,
     /// The push settings' environment; the process's when `None`.
     pub getenv: Option<Getenv>,
 }
@@ -62,36 +64,56 @@ pub(super) struct ServeEnv<'a> {
 pub(super) fn run(args: &[String], io: &mut Io<'_>) -> i32 {
     let env = ServeEnv {
         core: relay_core(),
-        shutdown: Box::new(|| Box::pin(stop_signals())),
+        shutdown: Box::new(stop_signals),
         log: Arc::new(|line: &str| {
             let mut e = std::io::stderr().lock();
             let _ = writeln!(e, "{line}");
         }),
+        traffic_writer: Some(Arc::new(|bytes: &[u8]| {
+            let mut e = std::io::stderr().lock();
+            e.write_all(bytes)
+        })),
         getenv: None,
     };
     run_with(args, io, env)
 }
 
-/// SIGINT or SIGTERM (Ctrl-C off unix).
-async fn stop_signals() {
+/// Registers SIGINT and SIGTERM listeners synchronously before returning the future so signals arriving
+/// immediately after the `listening on` announcement are never missed.
+fn stop_signals() -> Pin<Box<dyn Future<Output = ()> + Send>> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut term = match signal(SignalKind::terminate()) {
-            Ok(s) => s,
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
-                return;
+        let sigint = signal(SignalKind::interrupt()).ok();
+        let sigterm = signal(SignalKind::terminate()).ok();
+        Box::pin(async move {
+            match (sigint, sigterm) {
+                (Some(mut int), Some(mut term)) => {
+                    tokio::select! {
+                        _ = int.recv() => {}
+                        _ = term.recv() => {}
+                    }
+                }
+                (None, Some(mut term)) => {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = term.recv() => {}
+                    }
+                }
+                (Some(mut int), None) => {
+                    let _ = int.recv().await;
+                }
+                (None, None) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
             }
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-        }
+        })
     }
     #[cfg(not(unix))]
     {
-        let _ = tokio::signal::ctrl_c().await;
+        Box::pin(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
     }
 }
 
@@ -104,6 +126,7 @@ pub(super) fn run_with(args: &[String], io: &mut Io<'_>, env: ServeEnv<'_>) -> i
     };
     let core = env.core;
     opts.traffic_log = Some(env.log);
+    opts.traffic_writer = env.traffic_writer;
     opts.getenv = env.getenv;
     let mode = opts.mode();
     let rt = match tokio::runtime::Builder::new_multi_thread()

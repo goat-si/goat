@@ -248,9 +248,22 @@ impl Room {
         }
     }
 
-    /// External sibling-room over-cap kick (called outside any other room's lock).
-    pub(crate) fn over_cap(self: &Arc<Self>) {
+    /// External sibling-room over-cap kick (called outside any other room's lock). Verifies under `rm.mu` that
+    /// the room is still billed to `expected` so a concurrent uplink replacement/rebind cannot evict a different
+    /// billing account's metered sessions.
+    pub(crate) fn over_cap_for_account(
+        self: &Arc<Self>,
+        expected: &Arc<crate::accounting::Account>,
+    ) {
         let mut st = self.lock();
+        if !st
+            .billing
+            .acct
+            .as_ref()
+            .is_some_and(|cur| Arc::ptr_eq(cur, expected))
+        {
+            return;
+        }
         self.over_cap_locked(&mut st);
         st.reap_dead_streams();
     }

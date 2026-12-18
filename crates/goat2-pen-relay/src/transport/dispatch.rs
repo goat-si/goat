@@ -331,17 +331,19 @@ impl Core {
         );
         let (room, closing, competing_owner) = self.join(&k);
         room.join(Arc::clone(&k), Arc::clone(&out));
-        let evicted = self.publish_room(&k, &room);
+        let (evicted, pending_kick) = self.publish_room(&k, &room);
         self.hooks().on_socket_start(&k.node_id, k.role, k.control);
         if closing {
             k.abort.abort();
         }
-        let recheck = self.env.policy.recheck_joined(
-            &k.node_id,
-            k.initial_ent.as_deref(),
-            &k.jwt,
-            competing_owner,
-        );
+        let recheck = pending_kick.or_else(|| {
+            self.env.policy.recheck_joined(
+                &k.node_id,
+                k.initial_ent.as_deref(),
+                &k.jwt,
+                competing_owner,
+            )
+        });
         let handle = if let Some(code) = recheck {
             room.close_joined(k.id, code);
             false
@@ -373,12 +375,32 @@ impl Core {
         self.hooks().on_socket_done(&k.node_id, k.role);
     }
 
-    /// `Close`: stop revocation streams, refuse new sockets, mark open sessions going-away, abort every socket and
-    /// account room, wait up to `WriteTimeout` for handlers when logging traffic, then flush and stop the traffic log.
+    /// `Close`: idempotent and cancellation-safe. Starts the shutdown task once and makes every concurrent or
+    /// subsequent caller wait until drain and traffic-log flush finish; cancelling one caller's future cannot
+    /// abandon shutdown for others.
     pub(super) async fn close(self: Arc<Self>) {
-        if self.close_started.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        let mut rx = {
+            let mut guard = self.close_wait.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.as_ref() {
+                existing.clone()
+            } else {
+                let (tx, rx) = watch::channel(false);
+                *guard = Some(rx.clone());
+                let core = Arc::clone(&self);
+                tokio::spawn(async move {
+                    core.run_close().await;
+                    let _ = tx.send(true);
+                });
+                rx
+            }
+        };
+        let _ = rx.wait_for(|&done| done).await;
+    }
+
+    /// Runs the single shutdown sequence: stop revocation streams, refuse new sockets, mark open sessions
+    /// going-away, abort every socket and account room, wait up to `WriteTimeout` for handlers when logging
+    /// traffic, then flush and stop the traffic log.
+    async fn run_close(self: Arc<Self>) {
         self.env.policy.close();
         let all: Vec<Arc<Sock>> = {
             let mut st = self.lock();

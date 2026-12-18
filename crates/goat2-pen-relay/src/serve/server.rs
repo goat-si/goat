@@ -20,7 +20,6 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
-use super::LogSink;
 use super::acme::{AutocertManager, prepare_cache};
 use super::conn::{ConnSettings, DEFAULT_READ_TIMEOUT, Listener, WRITE_TIMEOUT, serve_conn};
 use super::files::go_errno_text;
@@ -30,6 +29,7 @@ use super::mempressure::CgroupMemoryPressure;
 use super::meter::{MeterKeeper, MeterState};
 use super::push_env::{Getenv, push_from_env};
 use super::tls::static_server_config;
+use super::{LogSink, TrafficWriter};
 use crate::extensions::push::service::PushService;
 use crate::hooks::Hooks;
 use crate::service::{MemoryPressure, RelayService};
@@ -93,6 +93,9 @@ pub struct ServeOptions {
     pub read_timeout: Duration,
     /// Where operator lines go (stderr under `relay serve`).
     pub traffic_log: Option<LogSink>,
+    /// Optional fallible JSONL writer for traffic summaries (takes precedence over `traffic_log` for traffic records
+    /// so write errors propagate to `linesDropped` and summary retries).
+    pub traffic_writer: Option<TrafficWriter>,
     /// `--meter-state`.
     pub meter_state: Option<PathBuf>,
     /// How often the meter state is saved when it changed; zero means a minute.
@@ -122,6 +125,7 @@ impl ServeOptions {
             config: Config::default(),
             read_timeout: Duration::ZERO,
             traffic_log: None,
+            traffic_writer: None,
             meter_state: None,
             meter_save_every: Duration::ZERO,
             entitlement: None,
@@ -156,6 +160,8 @@ pub struct RelayParts {
     pub push: Option<Arc<PushService>>,
     /// `TrafficLog`.
     pub traffic_log: Option<LogSink>,
+    /// Optional fallible JSONL writer for traffic summaries.
+    pub traffic_writer: Option<TrafficWriter>,
     /// The cgroup check the core asks before each upgrade (Go's `memoryTight`).
     pub memory: Arc<dyn MemoryPressure>,
 }
@@ -360,6 +366,7 @@ where
         entitlements,
         push,
         traffic_log: log.clone(),
+        traffic_writer: opts.traffic_writer.clone(),
         memory,
     })?;
     let keeper = Arc::new(MeterKeeper::start(

@@ -62,6 +62,14 @@ pub fn spawn_go_relay(bin: &Path, extra_args: &[String], admin_addr: Option<Stri
         .stderr(Stdio::null());
     let mut child = cmd.spawn().expect("spawn go relay serve");
     let stdout = child.stdout.take().unwrap();
+    // Wrap child in FullRelay immediately so any panic before listening-line receipt kills and reaps it.
+    let mut guard = FullRelay {
+        pub_addr: String::new(),
+        admin_addr,
+        _child: Some(child),
+        _stop: None,
+        _task: None,
+    };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut r = BufReader::new(stdout);
@@ -71,18 +79,12 @@ pub fn spawn_go_relay(bin: &Path, extra_args: &[String], admin_addr: Option<Stri
         }
     });
     let line = rx.recv_timeout(WAIT).expect("go relay listening line");
-    let pub_addr = line
+    guard.pub_addr = line
         .strip_prefix("goat2-pen relay listening on ")
         .and_then(|s| s.split_whitespace().next())
         .unwrap_or_else(|| panic!("unexpected go relay line: {line:?}"))
         .to_owned();
-    FullRelay {
-        pub_addr,
-        admin_addr,
-        _child: Some(child),
-        _stop: None,
-        _task: None,
-    }
+    guard
 }
 
 pub async fn spawn_rust_relay(mut opts: ServeOptions) -> FullRelay {

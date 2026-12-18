@@ -684,6 +684,7 @@ fn p3int_valid_command_line_starts_real_relay_and_shuts_down_cleanly() {
         core: relay_core(),
         shutdown: Box::new(|| Box::pin(async {})),
         log: Arc::new(|_| {}),
+        traffic_writer: None,
         getenv: Some(Arc::new(|_| String::new())),
     };
     let code = run_with(&args(&["--plain", "--listen", "127.0.0.1:0"]), &mut io, env);

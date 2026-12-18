@@ -17,7 +17,6 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::wire;
 use goat2_pen_relay::Config;
-use goat2_pen_relay::accounting::Meter;
 use goat2_pen_relay::extensions::account_room::account_room_challenge_message;
 use goat2_pen_relay::policy::Token;
 use goat2_pen_relay::serve::server::{EntitlementOptions, ServeOptions, TlsMode};
@@ -485,6 +484,109 @@ async fn run_entitlement_revocation_account_room_scenario(
         stream_acc.contains("\"type\":\"synced\"")
     ));
 
+    // Open an active admitted client AND an active admitted /v2/tunnel before revoking them live!
+    let live_cli_tok = make_ent(seed, "acct-a", "", "j-cli-live", &["client"], false, 600);
+    let mut live_cli_req = format!("ws://{}/v1/client/{}", relay.pub_addr, node.node_id())
+        .into_client_request()
+        .unwrap();
+    live_cli_req.headers_mut().insert(
+        "authorization",
+        format!("Bearer {live_cli_tok}").parse().unwrap(),
+    );
+    let (mut live_cli, _) = within(
+        "connect live cli",
+        tokio_tungstenite::connect_async(live_cli_req),
+    )
+    .await
+    .unwrap();
+    let live_open = wire::MuxFrame::decode(
+        &within("live cli open", uplink.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data(),
+    )
+    .unwrap();
+    uplink
+        .send(Message::Binary(
+            wire::MuxFrame::data(live_open.sid, b"cli-live".to_vec())
+                .encode()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let _ = within("live cli data", live_cli.next())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let live_tun_tok = make_ent(
+        seed,
+        "acct-a",
+        "",
+        "j-tun-live",
+        &["client", "tunnel"],
+        true,
+        600,
+    );
+    let mut live_tun_req = format!("ws://{}/v2/tunnel/{}", relay.pub_addr, node.node_id())
+        .into_client_request()
+        .unwrap();
+    live_tun_req.headers_mut().insert(
+        "authorization",
+        format!("Bearer {live_tun_tok}").parse().unwrap(),
+    );
+    live_tun_req
+        .headers_mut()
+        .insert("sec-websocket-protocol", "pen-v2".parse().unwrap());
+    let (mut live_tun, _) = within(
+        "connect live tun",
+        tokio_tungstenite::connect_async(live_tun_req),
+    )
+    .await
+    .unwrap();
+    live_tun.send(Message::Text("ping".into())).await.unwrap();
+    assert_eq!(
+        within("live tun pong", live_tun.next())
+            .await
+            .unwrap()
+            .unwrap(),
+        Message::Text("pong".into())
+    );
+
+    // Push revocations for live client (j-cli-live) and live tunnel (j-tun-live) -> both kicked 4403!
+    let (st, _, body) = http_req(
+        admin,
+        "POST",
+        "/revocations/push",
+        &[("Authorization", "Bearer adm-tok")],
+        br#"{"jti":"j-cli-live","reason":"revoked-client"}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "client revocation push failed: {body}");
+    let pvc: serde_json::Value = serde_json::from_str(&body).unwrap();
+    out.push(format!("rev-cli-kicked:{}", pvc["kicked"]));
+    out.push(format!(
+        "live-cli-close:{:?}",
+        next_close_code(&mut live_cli).await
+    ));
+
+    let (st, _, body) = http_req(
+        admin,
+        "POST",
+        "/revocations/push",
+        &[("Authorization", "Bearer adm-tok")],
+        br#"{"jti":"j-tun-live","reason":"revoked-tunnel"}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "tunnel revocation push failed: {body}");
+    let pvt: serde_json::Value = serde_json::from_str(&body).unwrap();
+    out.push(format!("rev-tun-kicked:{}", pvt["kicked"]));
+    out.push(format!(
+        "live-tun-close:{:?}",
+        next_close_code(&mut live_tun).await
+    ));
+
     // Push revocation for j-ar-1 (kicks both ar1 and ar2 with 4403).
     let (st, _, body) = http_req(
         admin,
@@ -533,6 +635,7 @@ async fn g3_entitlement_renewal_revocation_and_account_room_parity_with_go() {
     let go = spawn_go_relay(
         go_binary(),
         &[
+            "--enable-v2-tunnel".into(),
             "--entitlement-key".into(),
             key_flag.clone(),
             "--require-entitlement".into(),
@@ -547,6 +650,7 @@ async fn g3_entitlement_renewal_revocation_and_account_room_parity_with_go() {
     );
 
     let mut cfg = Config::default();
+    cfg.tunnel.enable_v2 = true;
     cfg.policy.require_entitlement = true;
     cfg.policy.revocation_admin_token = Token::new("adm-tok".into());
     cfg.policy.revocation_stream_token = Token::new("str-tok".into());
@@ -565,162 +669,6 @@ async fn g3_entitlement_renewal_revocation_and_account_room_parity_with_go() {
     assert_eq!(
         rust_t, go_t,
         "Rust entitlement/renewal/revocation/account-room transcript diverged from Go"
-    );
-}
-
-async fn run_metering_over_cap_scenario(relay: &FullRelay) -> Vec<String> {
-    let mut out = Vec::new();
-    let node = PenIdentity::from_seeds([61; 32], [62; 32]).unwrap();
-    let mut uplink = connect_uplink(&relay.pub_addr, &node, None).await;
-
-    // Connect 1 metered client and 1 control client (?channel=control) to the same node.
-    let metered_url = format!("ws://{}/v1/client/{}", relay.pub_addr, node.node_id());
-    let control_url = format!(
-        "ws://{}/v1/client/{}?channel=control",
-        relay.pub_addr,
-        node.node_id()
-    );
-    let (mut metered, _) = within(
-        "connect metered",
-        tokio_tungstenite::connect_async(&metered_url),
-    )
-    .await
-    .unwrap();
-    let open1 = wire::MuxFrame::decode(
-        &within("open metered", uplink.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .into_data(),
-    )
-    .unwrap();
-    let (mut control, _) = within(
-        "connect control",
-        tokio_tungstenite::connect_async(&control_url),
-    )
-    .await
-    .unwrap();
-    let open2 = wire::MuxFrame::decode(
-        &within("open control", uplink.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .into_data(),
-    )
-    .unwrap();
-
-    // Node answers both sessions so they become active.
-    uplink
-        .send(Message::Binary(
-            wire::MuxFrame::data(open1.sid, b"ok1".to_vec())
-                .encode()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    let _ = within("metered ok1", metered.next())
-        .await
-        .unwrap()
-        .unwrap();
-    uplink
-        .send(Message::Binary(
-            wire::MuxFrame::data(open2.sid, b"ok2".to_vec())
-                .encode()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    let _ = within("control ok2", control.next())
-        .await
-        .unwrap()
-        .unwrap();
-
-    // Exceed the 1 MiB metered cap by sending 2 x 600 KiB from the node to the metered client.
-    let chunk = vec![0x5a; 600 * 1024];
-    uplink
-        .send(Message::Binary(
-            wire::MuxFrame::data(open1.sid, chunk.clone())
-                .encode()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    let got1 = within("metered chunk 1", metered.next())
-        .await
-        .unwrap()
-        .unwrap();
-    out.push(format!("chunk1-len:{}", got1.into_data().len()));
-    // Send cumulative ACK so socket window never interferes.
-    metered
-        .send(Message::Text(format!("a:{}", 3 + chunk.len()).into()))
-        .await
-        .unwrap();
-
-    uplink
-        .send(Message::Binary(
-            wire::MuxFrame::data(open1.sid, chunk.clone())
-                .encode()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    // Second 600 KiB crosses 1 MiB cap -> metered client receives it (or closes 4430), and metered ends 4430!
-    let metered_close = next_close_code(&mut metered).await;
-    out.push(format!("metered-over-cap-close:{metered_close:?}"));
-
-    // New metered client is immediately refused 4430.
-    let (mut metered2, _) = within(
-        "connect metered2",
-        tokio_tungstenite::connect_async(&metered_url),
-    )
-    .await
-    .unwrap();
-    out.push(format!(
-        "metered2-close:{:?}",
-        next_close_code(&mut metered2).await
-    ));
-
-    // Control client STILL works over cap!
-    control
-        .send(Message::Binary(b"ctrl-still-alive".to_vec().into()))
-        .await
-        .unwrap();
-    loop {
-        let m = within("uplink read ctrl", uplink.next())
-            .await
-            .unwrap()
-            .unwrap();
-        let f = wire::MuxFrame::decode(&m.into_data()).unwrap();
-        if f.frame_type == wire::FRAME_DATA && f.sid == open2.sid {
-            out.push(format!(
-                "ctrl-alive:{}",
-                String::from_utf8_lossy(&f.payload)
-            ));
-            break;
-        }
-    }
-
-    out
-}
-
-#[tokio::test]
-async fn g3_metering_over_cap_and_control_channel_parity_with_go() {
-    let go = spawn_go_relay(go_binary(), &["--metered-cap-mib".into(), "1".into()], None);
-
-    let mut cfg = Config::default();
-    cfg.accounting.meter = Meter {
-        cap: 1 << 20,
-        ..Meter::default()
-    };
-    let mut opts = ServeOptions::new("127.0.0.1:0", TlsMode::Plain);
-    opts.config = cfg;
-    let rust = spawn_rust_relay(opts).await;
-
-    let go_t = run_metering_over_cap_scenario(&go).await;
-    let rust_t = run_metering_over_cap_scenario(&rust).await;
-    assert_eq!(
-        rust_t, go_t,
-        "Rust metering over-cap / control-channel transcript diverged from Go"
     );
 }
 

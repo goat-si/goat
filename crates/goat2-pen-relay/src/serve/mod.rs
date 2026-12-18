@@ -42,3 +42,7 @@ pub struct ServeConfig {
 /// Where the relay writes its operator lines (Go's `trafficLog`, stderr under `relay serve`, so the service
 /// journal). Each call is one whole line without its newline; the sink adds it.
 pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Fallible byte sink for JSONL traffic records so write errors propagate to [`crate::accounting::Traffic`]
+/// (`linesDropped` accounting and summary retry).
+pub type TrafficWriter = Arc<dyn Fn(&[u8]) -> std::io::Result<()> + Send + Sync>;

@@ -5,19 +5,21 @@
 //! `accounting`), and P3-D (`serve`, `extensions`).
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::net::TcpListener as StdTcpListener;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
 use futures_util::future::BoxFuture;
+use goat2_pen_proto::wire;
 use hyper::body::Incoming;
 use hyper::{Request, Response};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use super::listen::{CapAdmission, CapListener};
-use super::wiring::{CoreMeterState, LogSinkWriter, match_view};
+use super::wiring::{CoreMeterState, FnTrafficWriter, LogSinkWriter, match_view};
 use crate::accounting::meter::{
     Account, MeterBook, RoomBilling, RoomId, Usage, strip_billing_prefix,
 };
@@ -41,7 +43,7 @@ use crate::policy::jwt::JwtVerifier;
 use crate::policy::sockets::{EntitlementMatch, SocketMatch};
 use crate::policy::verifier::EntitlementVerifier;
 use crate::room::{Room, RoomEnv, RoomHost, Sock, SockId};
-use crate::serve::LogSink;
+use crate::serve::{LogSink, TrafficWriter};
 use crate::service::{Body, MemoryPressure, Peer, RelayService};
 use crate::transport::TransportConfig;
 
@@ -66,6 +68,8 @@ pub struct Wiring {
     pub push: Option<Arc<PushService>>,
     /// Traffic JSONL log sink (`TrafficLog`).
     pub traffic_log: Option<LogSink>,
+    /// Fallible byte writer for JSONL traffic records (takes precedence over `traffic_log` when both are set).
+    pub traffic_writer: Option<TrafficWriter>,
 }
 
 impl Default for Wiring {
@@ -80,6 +84,7 @@ impl Default for Wiring {
             account_of: None,
             push: None,
             traffic_log: None,
+            traffic_writer: None,
         }
     }
 }
@@ -138,8 +143,9 @@ pub(crate) struct Core {
     pub(super) account_rooms: Arc<AccountRooms>,
     pub(super) observe: Arc<EntitlementCounters>,
     traffic_sink: Mutex<Option<LogSink>>,
+    traffic_writer: Mutex<Option<TrafficWriter>>,
     traffic_started: AtomicBool,
-    pub(super) close_started: AtomicBool,
+    pub(super) close_wait: Mutex<Option<watch::Receiver<bool>>>,
     pub(super) handlers: AtomicUsize,
     pub(super) handlers_done: Notify,
     state: Mutex<ServerState>,
@@ -189,7 +195,7 @@ impl Relay {
             0,
         ));
         let traffic = Traffic::new(Arc::clone(&clock));
-        let traffic_enabled = wiring.traffic_log.is_some();
+        let traffic_enabled = wiring.traffic_writer.is_some() || wiring.traffic_log.is_some();
         let env = Arc::new(RoomEnv {
             limits: config.limits.resolved(),
             caps: config.room,
@@ -218,8 +224,9 @@ impl Relay {
             account_rooms: Arc::new(AccountRooms::new()),
             observe: Arc::new(EntitlementCounters::default()),
             traffic_sink: Mutex::new(wiring.traffic_log),
+            traffic_writer: Mutex::new(wiring.traffic_writer),
             traffic_started: AtomicBool::new(false),
-            close_started: AtomicBool::new(false),
+            close_wait: Mutex::new(None),
             handlers: AtomicUsize::new(0),
             handlers_done: Notify::new(),
             state: Mutex::new(ServerState::default()),
@@ -472,12 +479,21 @@ impl Core {
         if !self.env.traffic_enabled || self.traffic_started.swap(true, Ordering::AcqRel) {
             return;
         }
-        let Some(sink) = self
+        let writer: Box<dyn Write + Send> = if let Some(w) = self
+            .traffic_writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            Box::new(FnTrafficWriter::new(w))
+        } else if let Some(sink) = self
             .traffic_sink
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
-        else {
+        {
+            Box::new(LogSinkWriter::new(sink))
+        } else {
             return;
         };
         let observe: Option<ObserveSource> = self.env.policy.entitlements().map(|_| {
@@ -491,9 +507,7 @@ impl Core {
             };
             core.collect_all_live_bytes()
         });
-        self.env
-            .traffic
-            .start(Box::new(LogSinkWriter::new(sink)), observe, Some(collect));
+        self.env.traffic.start(writer, observe, Some(collect));
     }
 
     pub(super) fn collect_all_live_bytes(&self) -> Vec<LiveBytes> {
@@ -521,16 +535,19 @@ impl Core {
                 .collect()
         };
         for rm in rooms {
-            rm.over_cap();
+            rm.over_cap_for_account(acct);
         }
     }
 
     /// `kickSockets`: snapshot matching sockets under `s.mu`, then end clients/tunnels before uplinks.
+    /// Sockets already registered in `st.socks` whose room has not yet been published receive an atomic
+    /// `pending_kick` stamp under `s.mu`, which `publish_room` consumes before admission.
     pub(crate) fn kick_matching_sockets(&self, code: u16, matches: &SocketMatch<'_>) -> usize {
-        let (clients, uplinks) = {
+        let (clients, uplinks, pending_kicked) = {
             let st = self.lock();
             let mut clients = Vec::new();
             let mut uplinks = Vec::new();
+            let mut pending_kicked = 0usize;
             for entry in st.socks.values() {
                 let uplink = entry.sock.role == Role::Node;
                 if !match_view(
@@ -550,11 +567,18 @@ impl Core {
                     } else {
                         clients.push(target);
                     }
+                } else if entry
+                    .sock
+                    .pending_kick
+                    .compare_exchange(0, code, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    pending_kicked += 1;
                 }
             }
-            (clients, uplinks)
+            (clients, uplinks, pending_kicked)
         };
-        let mut kicked = 0;
+        let mut kicked = pending_kicked;
         for (id, rm) in clients.into_iter().chain(uplinks) {
             if rm.kick_socket(id, code) {
                 kicked += 1;
@@ -564,11 +588,13 @@ impl Core {
     }
 
     /// `kickEntitlements`: snapshot matching sockets, re-check under room lock, then kick account rooms.
+    /// Unpublished sockets in `st.socks` receive a `pending_kick` (`4403`) atomically under `s.mu`.
     pub(crate) fn kick_matching_entitlements(&self, matches: &EntitlementMatch<'_>) -> usize {
-        let (clients, uplinks) = {
+        let (clients, uplinks, pending_kicked) = {
             let st = self.lock();
             let mut clients = Vec::new();
             let mut uplinks = Vec::new();
+            let mut pending_kicked = 0usize;
             for entry in st.socks.values() {
                 if !entry.ent.as_deref().is_some_and(matches) {
                     continue;
@@ -580,11 +606,23 @@ impl Core {
                     } else {
                         clients.push(target);
                     }
+                } else if entry
+                    .sock
+                    .pending_kick
+                    .compare_exchange(
+                        0,
+                        wire::close_code::RELAY_AUTH,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    )
+                    .is_ok()
+                {
+                    pending_kicked += 1;
                 }
             }
-            (clients, uplinks)
+            (clients, uplinks, pending_kicked)
         };
-        let mut kicked = 0;
+        let mut kicked = pending_kicked;
         for (id, rm) in clients.into_iter().chain(uplinks) {
             if rm.kick_entitlement(id, matches) {
                 kicked += 1;
@@ -660,11 +698,14 @@ impl Core {
         (room, closing, competing)
     }
 
-    /// Makes `room` the socket's, under the server lock, and reports whether a newer uplink evicted it meanwhile.
-    pub(super) fn publish_room(&self, k: &Arc<Sock>, room: &Arc<Room>) -> bool {
+    /// Makes `room` the socket's under the server lock, and atomically reports whether a newer uplink evicted it
+    /// or a live revocation/kick matched it before publication.
+    pub(super) fn publish_room(&self, k: &Arc<Sock>, room: &Arc<Room>) -> (bool, Option<u16>) {
         let _st = self.lock();
         let _ = k.room.set(Arc::clone(room));
-        k.evicted.load(Ordering::SeqCst)
+        let evicted = k.evicted.load(Ordering::SeqCst);
+        let kick = k.pending_kick.swap(0, Ordering::SeqCst);
+        (evicted, (kick != 0).then_some(kick))
     }
 
     /// Counts a socket against the caps before it is accepted (`reserve`).
@@ -839,95 +880,5 @@ fn unreserve_locked(st: &mut ServerState, k: &Sock) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::accounting::Meter;
-    use crate::budget::OutQueue;
-    use crate::policy::Token;
-
-    struct Sink;
-
-    impl crate::budget::WsWriter for Sink {
-        fn write(
-            &mut self,
-            _text: bool,
-            _data: Box<[u8]>,
-        ) -> crate::budget::WriteFuture<'_, std::io::Result<()>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn close(&mut self, _code: u16) -> crate::budget::WriteFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    #[tokio::test]
-    async fn an_eviction_while_the_uplink_joins_its_room_is_not_lost() {
-        let config = Config {
-            transport: TransportConfig {
-                max_unauth_per_node: 1,
-                ..TransportConfig::default()
-            },
-            ..Config::default()
-        };
-        let relay = Relay::new(config, Wiring::default()).unwrap();
-        let core = &relay.core;
-        let node = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let (first, none, _h1) = core
-            .reserve(
-                node,
-                "192.0.2.1",
-                Role::Node,
-                false,
-                true,
-                SocketJwt::default(),
-                None,
-            )
-            .unwrap();
-        assert!(none.is_none());
-        let (room, _, _) = core.join(&first);
-        let (_second, victim, _h2) = core
-            .reserve(
-                node,
-                "192.0.2.1",
-                Role::Node,
-                false,
-                true,
-                SocketJwt::default(),
-                None,
-            )
-            .unwrap();
-        let victim = victim.expect("the oldest unauthenticated uplink is the victim");
-        assert_eq!(victim.id, first.id);
-        core.evict(&victim);
-        let out = OutQueue::start(
-            Box::new(Sink),
-            Arc::clone(&first.abort),
-            std::time::Duration::from_secs(10),
-            None,
-            None,
-        );
-        room.join(Arc::clone(&first), out);
-        assert!(
-            core.publish_room(&first, &room),
-            "the eviction is seen once the room is published"
-        );
-    }
-
-    #[test]
-    fn all_phase3_lane_settings_are_accepted_by_relay_new() {
-        let mut c = Config::default();
-        c.tunnel.enable_v2 = true;
-        c.policy.revocation_admin_token = Token::new("adm".into());
-        c.policy.revocation_stream_token = Token::new("str".into());
-        c.policy.trust_proxy_cidrs = vec!["10.0.0.0/8".parse().unwrap()];
-        c.accounting.meter = Meter {
-            cap: 1 << 20,
-            ..Meter::default()
-        };
-        c.accounting.quota.sessions_per_sec = 5.0;
-        let relay = Relay::new(c, Wiring::default()).unwrap();
-        assert_eq!(relay.rooms(), 0);
-        assert_eq!(relay.sockets(), 0);
-    }
-}
+#[path = "server_tests.rs"]
+mod tests;

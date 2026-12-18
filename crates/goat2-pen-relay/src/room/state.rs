@@ -217,7 +217,7 @@ impl Member {
 /// A room's state, under its lock.
 pub struct RoomState {
     pub(super) members: HashMap<SockId, Member>,
-    pub(super) uplink: Option<SockId>,
+    pub(crate) uplink: Option<SockId>,
     /// Open client sessions by session id, pending and active (plain clients and logical tunnel streams).
     pub(super) clients: HashMap<u32, SockId>,
     /// The pending ones (`pendingClients`), at most the pending cap, so pending eviction never scans active ones.
@@ -230,7 +230,7 @@ pub struct RoomState {
     /// The last session id handed out.
     pub(super) sid: u32,
     pub(super) order: u64,
-    pub(super) billing: RoomBilling,
+    pub(crate) billing: RoomBilling,
     pub(super) pending_over_cap: Option<Arc<Account>>,
     /// Retired logical tunnel streams queued for removal right before releasing the room lock.
     pub(super) dead_streams: Vec<SockId>,
@@ -437,14 +437,15 @@ impl Room {
     }
 
     /// Runs `f` under the room's lock after `d`, unless the timer is stopped first (Go's `time.AfterFunc`).
-    pub(super) fn after(
+    pub(crate) fn after(
         self: &Arc<Self>,
         d: Duration,
         f: impl FnOnce(&Arc<Room>, &mut RoomState) + Send + 'static,
     ) -> JoinHandle<()> {
+        let deadline = tokio::time::Instant::now() + d;
         let room = Arc::downgrade(self);
         tokio::spawn(async move {
-            tokio::time::sleep(d).await;
+            tokio::time::sleep_until(deadline).await;
             if let Some(rm) = room.upgrade() {
                 let over = {
                     let mut st = rm.lock();

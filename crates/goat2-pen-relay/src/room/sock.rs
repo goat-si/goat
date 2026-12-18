@@ -1,7 +1,7 @@
 //! One accepted socket as the server and its room see it (the server-side fields of Go's `sock`,
 //! `relayserver.go:1312-1395`). The fields Go guards with the room's lock live in the room ([`super::state::Member`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::state::Room;
@@ -39,6 +39,9 @@ pub struct Sock {
     /// Counted as an unauthenticated uplink, and taken out of that count by a newer one (server lock).
     pub(crate) unauth_counted: AtomicBool,
     pub(crate) evicted: AtomicBool,
+    /// Close code stamped under the server lock if a live revocation/kick matches this socket after `Core::join`
+    /// registered it in `st.socks` but before `Core::publish_room` published its room (`0` = none).
+    pub(crate) pending_kick: AtomicU16,
 }
 
 impl Sock {
@@ -70,6 +73,7 @@ impl Sock {
             authed: AtomicBool::new(false),
             unauth_counted: AtomicBool::new(false),
             evicted: AtomicBool::new(false),
+            pending_kick: AtomicU16::new(0),
         }
     }
 

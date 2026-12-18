@@ -26,9 +26,9 @@ use crate::policy::entitlement::{
 use crate::policy::proxy::client_source_key;
 use crate::policy::sockets::{EntitlementMatch, SocketKicks, SocketMatch, SocketView};
 use crate::policy::verifier::{EntitlementVerifier, KeyLookup};
-use crate::serve::LogSink;
 use crate::serve::meter::MeterState;
 use crate::serve::server::{BuiltRelay, RelayFactory, RelayParts};
+use crate::serve::{LogSink, TrafficWriter};
 use crate::service::Peer;
 
 /// Concrete [`RelayFactory`] building a full [`Relay`] backed by P3-A (`Room`/`Transport`/`Budget`),
@@ -57,6 +57,7 @@ impl RelayFactory for CoreRelayFactory {
                 entitlements,
                 push: parts.push,
                 traffic_log: parts.traffic_log,
+                traffic_writer: parts.traffic_writer,
                 ..Wiring::default()
             },
         )?;
@@ -97,6 +98,29 @@ impl MeterState for CoreMeterState {
 
     fn write(&self, out: &mut dyn Write) -> io::Result<()> {
         self.meter.write_meter(out)
+    }
+}
+
+/// Adapts a fallible [`TrafficWriter`] directly into an [`io::Write`] for [`crate::accounting::Traffic::start`],
+/// propagating real I/O errors so `linesDropped` and summary retries behave as in Go.
+pub(crate) struct FnTrafficWriter {
+    writer: TrafficWriter,
+}
+
+impl FnTrafficWriter {
+    pub(crate) fn new(writer: TrafficWriter) -> Self {
+        FnTrafficWriter { writer }
+    }
+}
+
+impl Write for FnTrafficWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        (self.writer)(data)?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
