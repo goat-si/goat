@@ -233,6 +233,7 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     refusal,
     selected,
     environmentId,
+    selection,
     homeSourceId,
     homeSource,
     homeEnvironments: home.environments,
@@ -252,6 +253,9 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     incomplete,
     active,
     loadingHome: home.prefsLoading === true,
+    // Before a Home is chosen (or while a route waits on its Hub), any candidate machine still
+    // dialing means the roster is waiting on a connection, not on a computer that did not answer.
+    machinesConnecting: home.environments.some((entry) => !entry.refused && entry.connecting === true),
     selectingHome: !selected && home.environments.some((entry) =>
       !entry.refused && entry.homeTarget?.settingsLoaded === false),
   };
@@ -272,6 +276,7 @@ export function useMobileBotRoster(options?: {
     refusal,
     selected,
     environmentId,
+    selection,
     homeSourceId,
     homeSource,
     homeEnvironments,
@@ -290,6 +295,7 @@ export function useMobileBotRoster(options?: {
     incomplete,
     active,
     loadingHome,
+    machinesConnecting,
     selectingHome,
   } = useMobileBotProfiles();
   const registry = useContext(RegistryContext);
@@ -376,12 +382,15 @@ export function useMobileBotRoster(options?: {
   // A previous Hub's answer may be entirely filtered out on cutover. Never
   // schedule work for the new owner on the strength of those unrelated rows.
   const automaticRetry = staleResult || (incomplete && !matchedMain) ? null : retry;
-  // A failed read gets a short series of automatic retries per active Home and query (the query is keyed
-  // by owner and revision); an incomplete answer gets one immediate recheck. Every mounted reader of the
-  // query shares one count. While a retry is still ahead the roster reads as loading: a slow or dropped
-  // first read must not flash a failure the next attempt is about to replace.
+  // A failed read gets a short series of automatic retries per query (keyed by owner and revision) and
+  // Home selection; an incomplete answer gets one immediate recheck. Every mounted reader shares one
+  // count, reset when the app leaves the foreground, the computer disconnects or a read settles. A Home
+  // session replaced while none of those happen keeps a spent count: its failure stays, with Try again.
+  // While a retry is still ahead the roster reads as loading: a slow or dropped first read must not
+  // flash a failure the next attempt is about to replace.
   const retryLedger = list ? automaticRetries(list) : NO_RETRIES;
-  const retriesUsed = useAtomValue(retryLedger);
+  const spent = useAtomValue(retryLedger);
+  const retriesUsed = spent?.selection === selection ? spent.used : 0;
   const retryBudget = incomplete ? 1 : AUTOMATIC_RETRY_DELAYS_MS.length;
   const retryAhead = active && connected && !settled && automaticRetry !== null && retriesUsed < retryBudget;
   const loadingBots = profiles.isPending || retryAhead;
@@ -413,12 +422,12 @@ export function useMobileBotRoster(options?: {
   // oxlint-disable-next-line goat/react-effect-budget -- Retry an incomplete or failed read within its budget per active Home and revision. Cancel on background, unmount or refusal.
   useEffect(() => {
     if (!active || !connected || settled) {
-      if (registry.get(retryLedger) !== 0) registry.set(retryLedger, 0);
+      if (registry.get(retryLedger) !== null) registry.set(retryLedger, null);
       return;
     }
     if (!automaticRetry || retriesUsed >= retryBudget) return;
     const run = () => {
-      registry.set(retryLedger, retriesUsed + 1);
+      registry.set(retryLedger, { selection, used: retriesUsed + 1 });
       // Another mounted reader can have started this same query earlier in this
       // commit. Refresh replaces the in-flight request, so check the atom now.
       if (list && registry.get(list).waiting) return;
@@ -427,7 +436,7 @@ export function useMobileBotRoster(options?: {
     if (incomplete) return run();
     const timer = setTimeout(run, AUTOMATIC_RETRY_DELAYS_MS[retriesUsed]);
     return () => clearTimeout(timer);
-  }, [active, connected, rosterSession, automaticRetry, settled, incomplete, registry, list, retryLedger, retriesUsed, retryBudget]);
+  }, [active, connected, rosterSession, automaticRetry, settled, incomplete, registry, list, retryLedger, retriesUsed, retryBudget, selection]);
   // oxlint-disable-next-line goat/react-effect-budget -- Keep the environment's send queue to the members the roster lists as active.
   useEffect(() => {
     if (environmentId !== null && supportsMembers && bots !== undefined)
@@ -476,6 +485,8 @@ export function useMobileBotRoster(options?: {
     canRetryBots: retry !== null,
     /** A bot list read is under way or an automatic retry is still ahead: a waiting roster is loading, not failed. */
     loadingBots,
+    /** A candidate Home machine is still connecting (the selected one, or any before one is chosen). */
+    machinesConnecting,
     /** Every bot the list holds, hidden and deleted included; null before it has answered. */
     listedBots: bots ?? null,
     /** Reads the bot list again; null while a read is under way or none has answered yet. */
@@ -488,9 +499,10 @@ export function useMobileBotRoster(options?: {
 const noSubscription = () => () => {};
 // Two automatic retries after a failed read (three attempts in all), the second one later.
 const AUTOMATIC_RETRY_DELAYS_MS = [2_000, 4_000] as const;
-// Automatic retries already spent on one bot list query since it last answered.
-const automaticRetries = Atom.family((_list: object) => Atom.make(0));
-const NO_RETRIES = Atom.make(0);
+// Automatic retries already spent on one bot list query, for one Home selection, since it last answered.
+type SpentRetries = { readonly selection: string; readonly used: number } | null;
+const automaticRetries = Atom.family((_list: object) => Atom.make<SpentRetries>(null));
+const NO_RETRIES = Atom.make<SpentRetries>(null);
 const NO_IDS: readonly EnvironmentId[] = [];
 const noPreview = () => null;
 const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];

@@ -1042,6 +1042,48 @@ it.each(["timeout", "unreachable"])("keeps a %s first read loading through its r
   }
 });
 
+it("reports a candidate Home machine that is still connecting before any Home is chosen", async () => {
+  state.capabilities = { goatBotProfiles: true };
+  state.connected = false;
+  state.connecting = true;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Probe />));
+  expect(value.machinesConnecting).toBe(true);
+  state.connecting = false;
+  await act(async () => root?.render(<Probe />));
+  expect(value.machinesConnecting).toBe(false);
+});
+
+it("gives a new Home selection on the same query a fresh retry budget, shared by its readers", async () => {
+  vi.useFakeTimers();
+  try {
+    state.capabilities = { goatBotProfiles: true };
+    state.failed = true;
+    state.cause = { reason: "delivery_failed", rosterProblem: "timeout" };
+    let other!: ReturnType<typeof useMobileBotRoster>;
+    function Pair() {
+      other = useMobileBotRoster();
+      return <Probe />;
+    }
+    root = createRoot(document.createElement("div"));
+    const draw = () => act(async () => root?.render(<Pair />));
+    await draw();
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    // Two readers, one budget: two retries in all, then both show the failure.
+    expect(state.refresh).toHaveBeenCalledTimes(2);
+    expect(value.error).toBe("Bots did not answer in time.");
+    expect(other.error).toBe("Bots did not answer in time.");
+    state.botRef = { environmentId: "env", threadId: "another-home" };
+    await draw();
+    expect(value.error).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(state.refresh).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("fails a refused roster read at once, without automatic retries", async () => {
   vi.useFakeTimers();
   try {

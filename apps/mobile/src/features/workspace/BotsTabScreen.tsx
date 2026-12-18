@@ -419,13 +419,13 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
     ? demo.onlineMachineCount
     : fleetMachines.filter((machine) => machine.status === "online").length;
   const homeOffline = roster.environmentId !== null && roster.connected === false;
-  // The selected Home reconnecting, or with no Home chosen yet any machine still connecting.
+  // The selected Home reconnecting, or with no Home chosen yet any machine in view still connecting.
   const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
   // A read under way or its automatic retry is loading, never "did not answer"; a connection being made
-  // gets one full connection attempt before the empty screen gives up.
+  // (by any candidate Home machine, in view or not) gets one full attempt before the empty screen gives up.
   const timedOut = useRosterDeadline(
     onScreen && !demoEnabled && hasAnyMachine && !populated && (roster.waitingForRoster || roster.restoring || roster.membersUnknown),
-    { reading: roster.loadingBots, connecting: !!syncing || roster.connecting },
+    { reading: roster.loadingBots, connecting: !!syncing || roster.connecting || roster.machinesConnecting },
   );
   const failure = roster.refusedBy ? goatBotRefusedText(roster.refusedBy) : roster.error ?? (timedOut ? gt("Bots did not answer in time.") : null);
   const listFailed = !!failure;

@@ -13,7 +13,9 @@ export const ROSTER_CONNECTING_DEADLINE_MS = 45_000;
 /**
  * Bound an empty screen even if owner discovery never completes. A bot list read, or its automatic
  * retry, that is still ahead pauses the deadline: the roster bounds those itself and reports their
- * failure. A connection being made only lengthens it, since a supervisor may keep reconnecting.
+ * failure. A connection being made only lengthens it, since a supervisor may keep reconnecting, and
+ * however often connecting starts and stops, nothing but a read outlasts one full connection attempt
+ * from the moment the screen began waiting.
  */
 export function useRosterDeadline(
   waiting: boolean,
@@ -29,7 +31,14 @@ export function useRosterDeadline(
     const timer = setTimeout(() => setExpired(true), deadlineMs);
     return () => clearTimeout(timer);
   }, [counting, deadlineMs]);
-  return counting && expired;
+  const [overall, setOverall] = useState(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- One bound for the whole empty wait, kept across connecting changes.
+  useEffect(() => {
+    if (!waiting) { setOverall(false); return; }
+    const timer = setTimeout(() => setOverall(true), ROSTER_CONNECTING_DEADLINE_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  return counting && (expired || overall);
 }
 
 /** A single deadline owned by the visible waiting state. Never delays data or user actions. */
