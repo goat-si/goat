@@ -16,8 +16,7 @@ use sha2::{Digest, Sha256};
 use super::spill_path::{PinnedCacheRoot, encode_hex_lower, normalize_expected_sha256};
 use super::spill_progress::{
     DEFAULT_PROGRESS_MIN_BYTES, DEFAULT_PROGRESS_MIN_INTERVAL_MS, MediaProgressCallback,
-    MediaProgressUpdate, MonotonicProgressClock, ProgressClock, ProgressDispatcher,
-    ProgressThrottler,
+    MonotonicProgressClock, ProgressClock, ProgressDispatcher, ProgressThrottler, QueuedProgress,
 };
 use super::spill_types::{
     MEDIA_SPILL_MAX_CHUNK_BYTES, MediaSpillError, MediaSpillState, validate_transfer_id,
@@ -85,7 +84,7 @@ impl SourceInner {
     fn read_next_chunk(
         &mut self,
         requested_max: u32,
-    ) -> Result<(MediaSpillReadChunk, Option<MediaProgressUpdate>), MediaSpillError> {
+    ) -> Result<(MediaSpillReadChunk, Option<QueuedProgress>), MediaSpillError> {
         match self.state {
             MediaSpillState::Active => {}
             MediaSpillState::Canceled => return Err(MediaSpillError::Canceled),
@@ -186,7 +185,7 @@ impl SourceInner {
         ))
     }
 
-    fn cancel(&mut self) -> (bool, Option<MediaProgressUpdate>) {
+    fn cancel(&mut self) -> (bool, Option<QueuedProgress>) {
         if self.state != MediaSpillState::Active {
             return (false, None);
         }

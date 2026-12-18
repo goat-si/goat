@@ -161,6 +161,10 @@ fn security_gate_validates_web_urls_and_restricts_images_to_web() {
         "ftp://example.com",
         "ftp%3A//example.com",
         "f%74p://example.com",
+        "tel:123",
+        "ftp:42",
+        "tel%3A123",
+        "ftp%3A42",
     ] {
         assert_eq!(
             ffi_classify_markdown_link(bad_web.to_owned()),
@@ -203,6 +207,10 @@ fn security_gate_validates_web_urls_and_restricts_images_to_web() {
             network: false,
             ..
         }
+    ));
+    assert!(matches!(
+        ffi_classify_markdown_link("main.rs%3A42".to_owned()),
+        FfiMarkdownLinkTarget::File { .. } | FfiMarkdownLinkTarget::Relative { .. }
     ));
     assert_eq!(
         ffi_classify_markdown_image_src("mailto:team@goat.si".to_owned()),
@@ -484,6 +492,19 @@ fn latex_math_ranges_handle_inline_display_single_backslash_escapes_and_utf16() 
     assert_eq!(text.math_ranges.len(), 2, "got {:?}", text.math_ranges);
     assert_eq!(text.math_ranges[0].tex, "u+v");
     assert_eq!(text.math_ranges[1].tex, "p+q");
+
+    // Adjacent entities (`&copy;&copy;&amp;`) must keep exact escape alignment.
+    let adj_esc = parse_markdown("&copy;&copy;&amp; \\$x\\$".to_owned()).expect("adj esc");
+    let FfiMarkdownNodeKind::Paragraph { text } = &adj_esc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert!(text.math_ranges.is_empty(), "got {:?}", text.math_ranges);
+    let adj_math = parse_markdown("&copy;&copy;&amp; \\(u+v\\)".to_owned()).expect("adj math");
+    let FfiMarkdownNodeKind::Paragraph { text } = &adj_math.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 1, "got {:?}", text.math_ranges);
+    assert_eq!(text.math_ranges[0].tex, "u+v");
 
     // Currency tokens before legitimate math must never absorb the subsequent formula.
     let mixed = parse_markdown("$5 and $10 plus $x+y$".to_owned()).expect("parse currency+math");

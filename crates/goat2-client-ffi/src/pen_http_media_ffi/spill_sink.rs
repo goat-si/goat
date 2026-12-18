@@ -24,8 +24,7 @@ use super::spill_path::{
 };
 use super::spill_progress::{
     DEFAULT_PROGRESS_MIN_BYTES, DEFAULT_PROGRESS_MIN_INTERVAL_MS, MediaProgressCallback,
-    MediaProgressUpdate, MonotonicProgressClock, ProgressClock, ProgressDispatcher,
-    ProgressThrottler,
+    MonotonicProgressClock, ProgressClock, ProgressDispatcher, ProgressThrottler, QueuedProgress,
 };
 use super::spill_types::{
     DEFAULT_MEDIA_SPILL_MAX_BYTES, HARD_MEDIA_SPILL_MAX_BYTES, MAX_MEDIA_SPILL_THRESHOLD_BYTES,
@@ -120,10 +119,7 @@ impl SinkInner {
         Ok(())
     }
 
-    fn write_chunk(
-        &mut self,
-        chunk: &[u8],
-    ) -> Result<Option<MediaProgressUpdate>, MediaSpillError> {
+    fn write_chunk(&mut self, chunk: &[u8]) -> Result<Option<QueuedProgress>, MediaSpillError> {
         match self.state {
             MediaSpillState::Active => {}
             MediaSpillState::Canceled => return Err(MediaSpillError::Canceled),
@@ -182,7 +178,7 @@ impl SinkInner {
     fn finalize(
         &mut self,
         post_rename_hook: Option<&mut dyn FnMut() -> Result<(), MediaSpillError>>,
-    ) -> Result<(MediaSpillReceipt, Option<MediaProgressUpdate>), MediaSpillError> {
+    ) -> Result<(MediaSpillReceipt, Option<QueuedProgress>), MediaSpillError> {
         match self.state {
             MediaSpillState::Active => {}
             MediaSpillState::Canceled => return Err(MediaSpillError::Canceled),
@@ -324,7 +320,7 @@ impl SinkInner {
         self.root.publish_transactionally(&spec, post_rename_hook)
     }
 
-    fn cancel(&mut self) -> (bool, Option<MediaProgressUpdate>) {
+    fn cancel(&mut self) -> (bool, Option<QueuedProgress>) {
         if self.state != MediaSpillState::Active {
             return (false, None);
         }

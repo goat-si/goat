@@ -8,7 +8,7 @@
 //! backslash-escape provenance so escaped dollars (`\$x\$`, `&amp; \$x\$`) are never misclassified
 //! as math while ordinary single-backslash LaTeX delimiters (`\(x\)`, `\[x\]`) are recognized.
 
-use goat2_client_markdown::{RichText, RunKind};
+use goat2_client_markdown::{RichText, RunKind, decode_html_entity};
 
 use super::types::{FfiMarkdownMathRange, FfiMarkdownSpan};
 
@@ -63,88 +63,10 @@ pub(crate) fn extract_math_ranges_counted(
     (out, ops)
 }
 
-/// Checks if `src[si..]` begins with a CommonMark HTML entity (`&name;`, `&#123;`, `&#x1f;`) that
-/// was decoded into fewer bytes in `slice[di..]`, returning `(src_len, display_len)`.
-fn match_decoded_entity(src: &str, si: usize, slice: &str, di: usize) -> Option<(usize, usize)> {
-    let sb = src.as_bytes();
-    if sb.get(si) != Some(&b'&') {
-        return None;
-    }
-    let tail = &sb[si + 1..];
-    let limit = tail.len().min(33);
-    let semi_rel = tail[..limit].iter().position(|&b| b == b';')?;
-    if semi_rel == 0 {
-        return None;
-    }
-    let body = &tail[..semi_rel];
-    let valid_entity = if body[0] == b'#' {
-        if body.len() >= 3 && matches!(body[1], b'x' | b'X') {
-            body[2..].iter().all(u8::is_ascii_hexdigit)
-        } else {
-            body.len() >= 2 && body[1..].iter().all(u8::is_ascii_digit)
-        }
-    } else {
-        body.iter().all(u8::is_ascii_alphanumeric)
-    };
-    if !valid_entity {
-        return None;
-    }
-    let entity_src_len = semi_rel + 2;
-    let src_after = si + entity_src_len;
-    // An HTML5 entity decodes to 1 or 2 Unicode scalar values in `slice[di..]`.
-    let disp_tail = slice.get(di..)?;
-    let mut chars = disp_tail.char_indices();
-    let mut candidate_ends = [0usize; 2];
-    let mut count = 0usize;
-    for (_, ch) in chars.by_ref().take(2) {
-        let prev = if count == 0 {
-            0
-        } else {
-            candidate_ends[count - 1]
-        };
-        candidate_ends[count] = prev + ch.len_utf8();
-        count += 1;
-    }
-    if count == 0 {
-        return None;
-    }
-    // Compare the suffix after the entity in `src` against both the decoded offset and the
-    // literal (undecoded) offset so `&amp;amp;` is recognized as decoded `&` + literal `amp;`
-    // while unknown `&notanentity;` stays literal.
-    let expected_next = match sb.get(src_after) {
-        Some(&b'\\') if sb.get(src_after + 1).is_some_and(u8::is_ascii_punctuation) => {
-            sb.get(src_after + 1).map(|&b| b as char)
-        }
-        _ => src.get(src_after..).and_then(|s| s.chars().next()),
-    };
-    let literal_prefix_matches = slice.get(di..di + entity_src_len) == src.get(si..src_after);
-    let literal_suffix_matches = literal_prefix_matches
-        && slice
-            .get(di + entity_src_len..)
-            .and_then(|s| s.chars().next())
-            == expected_next;
-    for &disp_len in &candidate_ends[..count] {
-        let next_disp = slice.get(di + disp_len..).and_then(|s| s.chars().next());
-        if next_disp == expected_next {
-            // If literal prefix & suffix match too (e.g. `&notanentity;x` where `x` is identical),
-            // check one more character of context before preferring decoded over literal.
-            if literal_suffix_matches
-                && !matches!(&sb[si..src_after], b"&amp;" | b"&lt;" | b"&gt;" | b"&quot;")
-            {
-                return None;
-            }
-            return Some((entity_src_len, disp_len));
-        }
-    }
-    if literal_prefix_matches {
-        return None;
-    }
-    Some((entity_src_len, candidate_ends[0]))
-}
-
 /// Per-byte escape annotation aligned to `slice` (true when byte `i` was preceded by an unescaped
-/// `\` in the original Markdown source, e.g. `\$`, `\(`, `\)`, `\[`, `\]`), preserving alignment
-/// across HTML entities (`&amp;`, `&#38;`, `&copy;`) and multi-byte Unicode scalars in O(N) time.
+/// `\` in the original Markdown source, e.g. `\$`, `\(`, `\)`, `\[`, `\]`), preserving exact
+/// lockstep alignment across HTML entities (`&amp;`, `&copy;&copy;&amp;`, `&#38;`, `&#x26;`),
+/// CRLF normalization, and multi-byte Unicode scalars in O(N) time.
 fn compute_escaped_mask(slice: &str, src_slice: Option<&str>) -> Vec<bool> {
     let mut escaped = vec![false; slice.len()];
     let Some(src) = src_slice else {
@@ -169,11 +91,18 @@ fn compute_escaped_mask(slice: &str, src_slice: Option<&str>) -> Vec<bool> {
                 continue;
             }
         }
+        if sb[si] == b'\r' && sb.get(si + 1) == Some(&b'\n') && db[di] == b'\n' {
+            si += 2;
+            di += 1;
+            continue;
+        }
         if sb[si] == b'&'
-            && let Some((src_len, disp_len)) = match_decoded_entity(src, si, slice, di)
+            && let Some(src_tail) = src.get(si..)
+            && let Some((decoded, src_len)) = decode_html_entity(src_tail)
+            && slice.get(di..).is_some_and(|d| d.starts_with(&decoded))
         {
             si += src_len;
-            di += disp_len;
+            di += decoded.len();
             continue;
         }
         // Always advance by full UTF-8 scalar values so `si` and `di` remain on char boundaries

@@ -200,9 +200,19 @@ mod unix_impl {
             Ok(())
         }
 
-        /// Acquires an exclusive advisory `flock` on this owner-only directory so concurrent
-        /// publications and rollbacks in the same cache root serialize cleanly.
+        /// Acquires an exclusive advisory `flock` on this directory inode so concurrent
+        /// publications targeting the same destination directory serialize across cache roots.
         pub fn lock_exclusive(&self) -> Result<DirLockGuard, MediaSpillError> {
+            self.lock_dir(flags::LOCK_EX, "lock destination directory exclusively")
+        }
+
+        /// Acquires a shared advisory `flock` on this directory inode so readers block until any
+        /// in-flight publication finishes post-rename verification or rollback.
+        pub fn lock_shared(&self) -> Result<DirLockGuard, MediaSpillError> {
+            self.lock_dir(flags::LOCK_SH, "lock destination directory shared")
+        }
+
+        fn lock_dir(&self, op: c_int, what: &str) -> Result<DirLockGuard, MediaSpillError> {
             let dot = to_cstring(std::ffi::OsStr::new("."))?;
             let open_flags = flags::O_RDONLY
                 | flags::O_DIRECTORY
@@ -218,7 +228,7 @@ mod unix_impl {
             let lock_fd = unsafe { OwnedFd::from_raw_fd(raw) };
             loop {
                 // SAFETY: `lock_fd` is a valid open directory fd (not O_PATH).
-                let rc = unsafe { flock(lock_fd.as_raw_fd(), flags::LOCK_EX) };
+                let rc = unsafe { flock(lock_fd.as_raw_fd(), op) };
                 if rc == 0 {
                     return Ok(DirLockGuard { fd: lock_fd });
                 }
@@ -227,18 +237,20 @@ mod unix_impl {
                     continue;
                 }
                 return Err(MediaSpillError::Io {
-                    reason: format!("lock staging directory: {}", err.kind()),
+                    reason: format!("{what}: {}", err.kind()),
                 });
             }
         }
 
         /// Atomically creates a hardlink in `dest_dir / new_name` referring to `self / old_name`.
-        pub fn link_at(
+        /// Returns `Ok(true)` if created, `Ok(false)` if `new_name` already exists (`EEXIST`), or
+        /// `Err` on any other kernel error.
+        pub fn link_at_exclusive(
             &self,
             old_name: &str,
             dest_dir: &DirFd,
             new_name: &str,
-        ) -> Result<(), MediaSpillError> {
+        ) -> Result<bool, MediaSpillError> {
             let cold = to_cstring(std::ffi::OsStr::new(old_name))?;
             let cnew = to_cstring(std::ffi::OsStr::new(new_name))?;
             // SAFETY: both directory fds are valid and both strings are NUL-terminated.
@@ -252,9 +264,13 @@ mod unix_impl {
                 )
             };
             if rc < 0 {
-                return Err(map_open_err(io::Error::last_os_error(), "backup linkat"));
+                let err = io::Error::last_os_error();
+                if err.kind() == ErrorKind::AlreadyExists {
+                    return Ok(false);
+                }
+                return Err(map_open_err(err, "backup linkat"));
             }
-            Ok(())
+            Ok(true)
         }
 
         pub fn create_exclusive_rw_file_at(
@@ -383,14 +399,20 @@ mod unix_impl {
             Ok(())
         }
 
-        pub fn unlink_if_identity_matches(&self, name: &str, expected: FileIdentity) {
-            if self.open_verified_entry(name, expected).is_err() {
-                return;
-            }
+        /// Unlinks `name` directly inside this owned staging directory (used strictly to clean up
+        /// freshly created unique staging entries when post-creation verification fails).
+        pub fn unlink_entry(&self, name: &str) {
             if let Ok(cname) = to_cstring(std::ffi::OsStr::new(name)) {
                 // SAFETY: `self.fd` is a valid open directory fd and `cname` is NUL-terminated.
                 let _ = unsafe { unlinkat(self.fd.as_raw_fd(), cname.as_ptr(), 0) };
             }
+        }
+
+        pub fn unlink_if_identity_matches(&self, name: &str, expected: FileIdentity) {
+            if self.open_verified_entry(name, expected).is_err() {
+                return;
+            }
+            self.unlink_entry(name);
         }
     }
 

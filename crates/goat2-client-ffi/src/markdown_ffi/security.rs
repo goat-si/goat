@@ -137,11 +137,15 @@ fn has_unsupported_decoded_scheme(candidate: &str) -> bool {
     if is_dangerous_scheme(scheme) || is_allowed_scheme(scheme) {
         return false;
     }
-    // Preserve Windows drive paths (`C:\foo`, `C:/foo`) and file positions (`main.rs:42`).
+    // Preserve Windows drive paths (`C:\foo`, `C:/foo`) and actual file positions (`main.rs:42`),
+    // while still blocking encoded numeric schemes such as `tel%3A123` and `ftp%3A42`.
     if scheme.len() == 1 && (rest.starts_with('/') || rest.starts_with('\\')) {
         return false;
     }
-    if !rest.starts_with("//") && is_position_only_rest(rest) {
+    if !rest.starts_with("//")
+        && is_position_only_rest(rest)
+        && matches!(classify_link(&probe), LinkTarget::File { .. })
+    {
         return false;
     }
     true

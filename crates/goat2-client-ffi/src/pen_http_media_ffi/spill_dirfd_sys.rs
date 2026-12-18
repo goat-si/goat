@@ -31,6 +31,7 @@ pub(super) mod flags {
     pub const O_DIRECTORY: c_int = 0x0010_0000;
     pub const O_CLOEXEC: c_int = 0x0100_0000;
     pub const O_SEARCH: c_int = 0x4000_0000 | O_DIRECTORY;
+    pub const LOCK_SH: c_int = 1;
     pub const LOCK_EX: c_int = 2;
     pub const LOCK_UN: c_int = 8;
     pub const ELOOP: c_int = 62;
@@ -48,6 +49,7 @@ pub(super) mod flags {
     pub const O_NONBLOCK: c_int = 0o4000;
     pub const O_CLOEXEC: c_int = 0o2_000_000;
     pub const O_PATH: c_int = 0o10_000_000;
+    pub const LOCK_SH: c_int = 1;
     pub const LOCK_EX: c_int = 2;
     pub const LOCK_UN: c_int = 8;
     pub const ELOOP: c_int = 40;
@@ -103,6 +105,7 @@ mod tests {
         assert_eq!(flags::O_CLOEXEC, libc::O_CLOEXEC);
         #[cfg(any(target_os = "linux", target_os = "android"))]
         assert_eq!(flags::O_PATH, libc::O_PATH);
+        assert_eq!(flags::LOCK_SH, libc::LOCK_SH);
         assert_eq!(flags::LOCK_EX, libc::LOCK_EX);
         assert_eq!(flags::LOCK_UN, libc::LOCK_UN);
         assert_eq!(flags::ELOOP, libc::ELOOP);

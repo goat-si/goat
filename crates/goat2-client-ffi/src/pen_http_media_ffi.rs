@@ -36,6 +36,8 @@ mod http_tests;
 mod spill_security_tests;
 #[cfg(test)]
 mod spill_tests;
+#[cfg(test)]
+mod spill_tx_tests;
 
 pub use records::{
     PenHttpCompletion, PenHttpFailure, PenHttpFailureKind, PenHttpMediaConfig,

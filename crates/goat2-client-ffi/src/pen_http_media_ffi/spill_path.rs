@@ -49,6 +49,11 @@ impl PinnedCacheRoot {
     /// Pins `root_dir` by walking every component from `/` with `O_DIRECTORY | O_NOFOLLOW`, then
     /// creates/opens and validates the exact owner-only `0o700` `.spill-stage` directory.
     pub(super) fn pin(root_dir: &str) -> Result<Self, MediaSpillError> {
+        #[cfg(not(unix))]
+        {
+            let _ = root_dir;
+            DirFd::open_fs_root()?;
+        }
         let (root_components, pinned_root_path) = parse_and_validate_root_path(root_dir)?;
         let root_fd = walk_and_pin_root(&root_components)?;
         let staging_fd = root_fd.mkdir_and_open_dir_at(STAGING_DIR_NAME)?;
@@ -176,22 +181,25 @@ impl PinnedCacheRoot {
 
     /// Serialized transactional publication of `tmp_name` (`identity`) -> `target_parent /
     /// target_name`:
-    /// 1. Acquires an exclusive advisory `flock` on `.spill-stage` to coordinate competing writers.
+    /// 1. Acquires an exclusive advisory `flock` on `spec.target_parent` so writers addressing the
+    ///    same destination directory (even through nested cache roots) serialize and readers
+    ///    acquiring `LOCK_SH` never observe unverified publications.
     /// 2. Re-verifies staging dir (`0o700`), staged entry identity, and parent path from `/`.
     /// 3. If a pre-existing regular file occupies `target_name`, hardlinks it into `.spill-stage`
     ///    as a backup via `linkat` before `renameat` so it is preserved across verification.
     /// 4. Executes `renameat`, runs optional `post_rename_hook`, reopens with `O_NOFOLLOW`,
     ///    verifies exact `0o400` seal + SHA-256 digest + receipt walk from `/`.
-    /// 5. On ANY post-rename failure (including reopen failure), atomically restores the previous
-    ///    entry via `renameat(backup -> target_name)` (or unlinks our new inode if none existed).
+    /// 5. On ANY post-rename failure, verifies `target_name` still holds `spec.identity` (never
+    ///    overwriting another publication's inode), restores `backup -> target_name`, preserves
+    ///    the backup if restore fails, and surfaces rollback errors to the caller.
     pub(super) fn publish_transactionally(
         &self,
         spec: &PublishSpec<'_>,
         post_rename_hook: Option<&mut dyn FnMut() -> Result<(), MediaSpillError>>,
     ) -> Result<(), MediaSpillError> {
-        let _lock = self.staging_fd.lock_exclusive()?;
+        let _pub_lock = spec.target_parent.lock_exclusive()?;
         self.staging_fd.verify_owner_only_dir()?;
-        let _staged_check = self
+        let _ = self
             .staging_fd
             .open_verified_entry(spec.tmp_name, spec.identity)?;
         self.verify_parent_path(spec.display_target_path, spec.target_parent)?;
@@ -250,22 +258,64 @@ impl PinnedCacheRoot {
                 }
                 Ok(())
             }
-            Err(err) => {
-                if let Some((bak_name, prev_id)) = backup {
-                    if self
-                        .staging_fd
-                        .rename_at(&bak_name, spec.target_parent, spec.target_name)
-                        .is_err()
-                    {
-                        self.staging_fd
-                            .unlink_if_identity_matches(&bak_name, prev_id);
-                    }
+            Err(primary_err) => {
+                if let Err(rollback_err) = self.rollback_publication(spec, backup.as_ref()) {
+                    return Err(MediaSpillError::Io {
+                        reason: format!(
+                            "publish verification failed ({primary_err}); rollback failed ({rollback_err})"
+                        ),
+                    });
+                }
+                Err(primary_err)
+            }
+        }
+    }
+
+    fn rollback_publication(
+        &self,
+        spec: &PublishSpec<'_>,
+        backup: Option<&(String, FileIdentity)>,
+    ) -> Result<(), MediaSpillError> {
+        match spec.target_parent.open_readonly_file_at(spec.target_name) {
+            Ok((_cur_file, _cur_len, cur_id)) if cur_id == spec.identity => {
+                if let Some((bak_name, _prev_id)) = backup {
+                    // Never unlink `bak_name` when restore fails: preserve the sole backup.
+                    self.staging_fd
+                        .rename_at(bak_name, spec.target_parent, spec.target_name)
                 } else {
                     spec.target_parent
                         .unlink_if_identity_matches(spec.target_name, spec.identity);
+                    Ok(())
                 }
-                Err(err)
             }
+            Ok(_) => Err(MediaSpillError::PathEscape {
+                reason:
+                    "destination inode replaced concurrently; skipped rollback and preserved backup"
+                        .into(),
+            }),
+            Err(MediaSpillError::NotFound { .. }) => {
+                if let Some((bak_name, prev_id)) = backup {
+                    match self.staging_fd.link_at_exclusive(
+                        bak_name,
+                        spec.target_parent,
+                        spec.target_name,
+                    )? {
+                        true => {
+                            self.staging_fd
+                                .unlink_if_identity_matches(bak_name, *prev_id);
+                            Ok(())
+                        }
+                        false => Err(MediaSpillError::PathEscape {
+                            reason:
+                                "destination populated concurrently; skipped rollback and preserved backup"
+                                    .into(),
+                        }),
+                    }
+                } else {
+                    Ok(())
+                }
+            }
+            Err(err) => Err(err),
         }
     }
 
@@ -277,17 +327,16 @@ impl PinnedCacheRoot {
     ) -> Result<String, MediaSpillError> {
         for _ in 0..8 {
             let bak_name = random_spill_name(".spill-bak-")?;
-            match target_parent.link_at(target_name, &self.staging_fd, &bak_name) {
-                Ok(()) => {
-                    let _ = self.staging_fd.open_verified_entry(&bak_name, prev_id)?;
-                    return Ok(bak_name);
+            if target_parent.link_at_exclusive(target_name, &self.staging_fd, &bak_name)? {
+                if let Err(err) = self.staging_fd.open_verified_entry(&bak_name, prev_id) {
+                    self.staging_fd.unlink_entry(&bak_name);
+                    return Err(err);
                 }
-                Err(MediaSpillError::Io { .. }) => continue,
-                Err(err) => return Err(err),
+                return Ok(bak_name);
             }
         }
         Err(MediaSpillError::Io {
-            reason: "failed to create backup hardlink".into(),
+            reason: "failed to allocate unique backup hardlink".into(),
         })
     }
 
@@ -334,10 +383,9 @@ impl PinnedCacheRoot {
             parent_fd = Some(next);
         }
 
-        let (file, len, _id) = match &parent_fd {
-            None => self.root_fd.open_readonly_file_at(file_name)?,
-            Some(cur) => cur.open_readonly_file_at(file_name)?,
-        };
+        let target_dir = parent_fd.as_ref().unwrap_or(&self.root_fd);
+        let _read_lock = target_dir.lock_shared()?;
+        let (file, len, _id) = target_dir.open_readonly_file_at(file_name)?;
         Ok((file, len))
     }
 

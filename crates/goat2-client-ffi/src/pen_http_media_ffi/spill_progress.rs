@@ -66,21 +66,28 @@ impl ProgressClock for MonotonicProgressClock {
 /// Maximum queued intermediate updates buffered while a slow foreign callback runs.
 const MAX_QUEUED_PROGRESS_UPDATES: usize = 16;
 
+/// Internal queued progress entry carrying whether this snapshot is a preserved boundary event
+/// (spill transition or terminal update) that coalescing must never overwrite.
+pub(super) struct QueuedProgress {
+    pub(super) update: MediaProgressUpdate,
+    pub(super) preserve: bool,
+}
+
 /// Reentrancy-safe bounded FIFO dispatcher separating callback delivery from transfer state locks.
 ///
 /// Updates are enqueued while the state mutex is held (establishing a total order), and drained
 /// after the state mutex is released. Only one thread owns `draining = true` at a time; normal
 /// exit clears `draining` atomically under the mutex and disarms the unwind guard. When a slow
 /// callback causes intermediate updates to accumulate past `MAX_QUEUED_PROGRESS_UPDATES`, the
-/// latest non-transition intermediate update is coalesced in place so memory remains bounded
-/// while spill-transition and terminal events are always preserved in FIFO order.
+/// newest non-preserved intermediate update is coalesced in place so memory remains bounded while
+/// spill-transition and terminal snapshots are always preserved in strict FIFO order.
 pub(super) struct ProgressDispatcher {
     callback: Option<Arc<dyn MediaProgressCallback>>,
     state: Mutex<DispatchState>,
 }
 
 struct DispatchState {
-    queue: VecDeque<MediaProgressUpdate>,
+    queue: VecDeque<QueuedProgress>,
     draining: bool,
 }
 
@@ -96,25 +103,22 @@ impl ProgressDispatcher {
     }
 
     /// Enqueues an update with bounded coalescing of intermediate updates (called under state lock).
-    pub(super) fn enqueue(&self, update: MediaProgressUpdate) {
+    pub(super) fn enqueue(&self, item: QueuedProgress) {
         if self.callback.is_none() {
             return;
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let is_terminal = update.completed || update.canceled;
-        if !is_terminal && st.queue.len() >= MAX_QUEUED_PROGRESS_UPDATES {
-            // Coalesce onto the newest queued intermediate entry without losing a spill transition
-            // or a terminal update.
+        if !item.preserve && st.queue.len() >= MAX_QUEUED_PROGRESS_UPDATES {
+            // Coalesce onto the newest non-preserved intermediate entry without ever overwriting a
+            // spill-transition snapshot or a terminal update.
             if let Some(last) = st.queue.back_mut()
-                && !last.completed
-                && !last.canceled
-                && (last.spilled_to_disk == update.spilled_to_disk || !last.spilled_to_disk)
+                && !last.preserve
             {
-                *last = update;
+                *last = item;
                 return;
             }
         }
-        st.queue.push_back(update);
+        st.queue.push_back(item);
     }
 
     /// Drains queued updates in strict FIFO order without holding any transfer state lock.
@@ -161,7 +165,7 @@ impl ProgressDispatcher {
                     }
                 }
             };
-            if std::panic::catch_unwind(AssertUnwindSafe(|| cb.on_progress(next))).is_err() {
+            if std::panic::catch_unwind(AssertUnwindSafe(|| cb.on_progress(next.update))).is_err() {
                 callback_faults.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -209,7 +213,7 @@ impl ProgressThrottler {
         &mut self,
         bytes_transferred: u64,
         spilled_to_disk: bool,
-    ) -> Option<MediaProgressUpdate> {
+    ) -> Option<QueuedProgress> {
         if !self.has_callback || self.terminal_sent {
             return None;
         }
@@ -232,13 +236,16 @@ impl ProgressThrottler {
         self.last_emit_ms = Some(now);
         self.last_emit_bytes = bytes_transferred;
         self.last_spilled = spilled_to_disk;
-        Some(MediaProgressUpdate {
-            transfer_id: self.transfer_id.clone(),
-            bytes_transferred,
-            total_bytes: self.total_bytes,
-            spilled_to_disk,
-            completed: false,
-            canceled: false,
+        Some(QueuedProgress {
+            update: MediaProgressUpdate {
+                transfer_id: self.transfer_id.clone(),
+                bytes_transferred,
+                total_bytes: self.total_bytes,
+                spilled_to_disk,
+                completed: false,
+                canceled: false,
+            },
+            preserve: spilled_transition,
         })
     }
 
@@ -248,7 +255,7 @@ impl ProgressThrottler {
         spilled_to_disk: bool,
         completed: bool,
         canceled: bool,
-    ) -> Option<MediaProgressUpdate> {
+    ) -> Option<QueuedProgress> {
         if !self.has_callback || self.terminal_sent {
             return None;
         }
@@ -256,13 +263,16 @@ impl ProgressThrottler {
         self.last_emit_ms = Some(self.clock.now_ms());
         self.last_emit_bytes = bytes_transferred;
         self.last_spilled = spilled_to_disk;
-        Some(MediaProgressUpdate {
-            transfer_id: self.transfer_id.clone(),
-            bytes_transferred,
-            total_bytes: self.total_bytes,
-            spilled_to_disk,
-            completed,
-            canceled,
+        Some(QueuedProgress {
+            update: MediaProgressUpdate {
+                transfer_id: self.transfer_id.clone(),
+                bytes_transferred,
+                total_bytes: self.total_bytes,
+                spilled_to_disk,
+                completed,
+                canceled,
+            },
+            preserve: true,
         })
     }
 }

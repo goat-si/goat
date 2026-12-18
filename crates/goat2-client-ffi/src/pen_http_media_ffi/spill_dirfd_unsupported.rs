@@ -38,12 +38,15 @@ impl DirFd {
     pub fn lock_exclusive(&self) -> Result<DirLockGuard, MediaSpillError> {
         Err(unsupported())
     }
-    pub fn link_at(
+    pub fn lock_shared(&self) -> Result<DirLockGuard, MediaSpillError> {
+        Err(unsupported())
+    }
+    pub fn link_at_exclusive(
         &self,
         _old_name: &str,
         _dest_dir: &DirFd,
         _new_name: &str,
-    ) -> Result<(), MediaSpillError> {
+    ) -> Result<bool, MediaSpillError> {
         Err(unsupported())
     }
     pub fn create_exclusive_rw_file_at(
@@ -76,6 +79,7 @@ impl DirFd {
     ) -> Result<(), MediaSpillError> {
         Err(unsupported())
     }
+    pub fn unlink_entry(&self, _name: &str) {}
     pub fn unlink_if_identity_matches(&self, _name: &str, _expected: FileIdentity) {}
 }
 
