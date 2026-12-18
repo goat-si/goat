@@ -2,51 +2,8 @@ package si.goat.mobile.cutover
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Base64
 import org.json.JSONException
 import org.json.JSONObject
-import java.nio.charset.StandardCharsets
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.security.PrivateKey
-import javax.crypto.AEADBadTagException
-import javax.crypto.Cipher
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
-
-/**
- * Lookup abstraction over `AndroidKeyStore` so production code reads hardware-backed keys while
- * unit / Robolectric tests can supply real AES-256 and RSA keys for deterministic verification.
- */
-interface KeyStoreLookup {
-    fun getSecretKey(alias: String): SecretKey?
-
-    fun getPrivateKey(alias: String): PrivateKey?
-}
-
-class AndroidKeyStoreLookup(
-    private val providerName: String = ANDROID_KEYSTORE_PROVIDER,
-) : KeyStoreLookup {
-    private fun loadKeyStore(): KeyStore =
-        KeyStore.getInstance(providerName).apply { load(null) }
-
-    override fun getSecretKey(alias: String): SecretKey? {
-        val keyStore = loadKeyStore()
-        val entry = keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry ?: return null
-        return entry.secretKey
-    }
-
-    override fun getPrivateKey(alias: String): PrivateKey? {
-        val keyStore = loadKeyStore()
-        val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: return null
-        return entry.privateKey
-    }
-
-    companion object {
-        const val ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore"
-    }
-}
 
 enum class MigrationFailureReason {
     NON_STRING_ENTRY,
@@ -62,6 +19,7 @@ data class MigrationFailure(
     val rawPrefKey: String,
     val logicalKey: String,
     val reason: MigrationFailureReason,
+    /** Sanitized diagnostic reason (never contains raw ciphertext, JSON fragments, or secrets). */
     val detail: String,
 )
 
@@ -83,19 +41,20 @@ data class MigrationReport(
  * Handles:
  * - Key names `"<service>-<logicalKey>"` (default service `"key_v1"`) and legacy unprefixed
  *   `"<logicalKey>"` (preserving hyphens inside GOAT keys such as `goat.connection-catalog.v1`).
- * - JSON envelopes `{ scheme, usesKeystoreSuffix, keystoreAlias, requireAuthentication, ct, iv, tlen }`
- *   decrypted via `AES/GCM/NoPadding` + `GCMParameterSpec(tlen, Base64.decode(iv))`.
- * - Both suffixed (`AES/GCM/NoPadding:<service>:keystoreUnauthenticated` / `:keystoreAuthenticated`)
- *   and legacy unsuffixed (`AES/GCM/NoPadding:<service>`) AndroidKeyStore aliases.
- * - Legacy `hybrid` (RSA/ECB/PKCS1Padding-wrapped AES key + AES-GCM payload) fallback.
+ * - Precedence matching `expo-secure-store` `SecureStoreModule.kt`: when both a current prefixed
+ *   entry (`key_v1-<key>`) and a legacy unprefixed entry (`<key>`) exist, the current prefixed
+ *   entry wins (never shadowed by older unprefixed data, and never silently downgraded to stale
+ *   data if the current prefixed entry fails decryption).
+ * - AES-GCM and RSA-hybrid (`esk`) decryption delegated to [LegacyExpoSecureStoreDecryptor].
  * - Idempotent completion tracking via [MIGRATION_MARKER_KEY]; legacy `SecureStore` entries are
  *   intentionally left intact for pre-mutation rollback safety (Section 1.3 & 1.4).
  */
 class LegacyExpoSecureStoreMigrator(
     private val legacyPrefs: SharedPreferences,
     private val targetStore: SecureSecretStore,
-    private val keyStore: KeyStoreLookup = AndroidKeyStoreLookup(),
+    keyStore: KeyStoreLookup = AndroidKeyStoreLookup(),
 ) {
+    private val decryptor = LegacyExpoSecureStoreDecryptor(keyStore)
 
     fun migrateIfNeeded(
         force: Boolean = false,
@@ -134,69 +93,41 @@ class LegacyExpoSecureStoreMigrator(
             )
         }
 
+        val grouped = groupByLogicalKey(entries)
         val migrated = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         val failures = mutableListOf<MigrationFailure>()
 
-        for (rawKey in entries.keys.sorted()) {
-            val rawValue = entries[rawKey]
-            val preliminaryLogicalKey = stripDefaultServicePrefix(rawKey)
+        for (logicalKey in grouped.keys.sorted()) {
+            val primary = grouped.getValue(logicalKey).first()
 
-            if (rawValue !is String) {
-                failures.add(
-                    MigrationFailure(
-                        rawPrefKey = rawKey,
-                        logicalKey = preliminaryLogicalKey,
-                        reason = MigrationFailureReason.NON_STRING_ENTRY,
-                        detail = "Expected JSON string envelope in SecureStore.",
-                    ),
-                )
+            if (!overwriteExisting && targetStore.contains(logicalKey)) {
+                skipped.add(logicalKey)
                 continue
             }
 
-            val parsed = parseEnvelope(rawKey, rawValue)
-            if (parsed is EnvelopeParseResult.Error) {
-                failures.add(parsed.failure)
-                continue
-            }
-            val envelope = (parsed as EnvelopeParseResult.Ok).envelope
+            when (primary) {
+                is RawCandidate.Invalid -> failures.add(primary.failure)
+                is RawCandidate.Valid -> {
+                    when (val decrypted = decryptor.decrypt(primary.rawPrefKey, primary.envelope)) {
+                        is SecureStoreDecryptionResult.Ok -> {
+                            if (targetStore.putString(logicalKey, decrypted.plaintext)) {
+                                migrated.add(logicalKey)
+                            } else {
+                                failures.add(
+                                    MigrationFailure(
+                                        rawPrefKey = primary.rawPrefKey,
+                                        logicalKey = logicalKey,
+                                        reason = MigrationFailureReason.PERSISTENCE_FAILED,
+                                        detail = "Target SecureSecretStore rejected write.",
+                                    ),
+                                )
+                            }
+                        }
 
-            if (!overwriteExisting && targetStore.contains(envelope.logicalKey)) {
-                skipped.add(envelope.logicalKey)
-                continue
-            }
-
-            val decrypted = when (envelope.scheme) {
-                SCHEME_AES -> decryptAesEnvelope(rawKey, envelope)
-                SCHEME_HYBRID -> decryptHybridEnvelope(rawKey, envelope)
-                else -> DecryptionResult.Error(
-                    MigrationFailure(
-                        rawPrefKey = rawKey,
-                        logicalKey = envelope.logicalKey,
-                        reason = MigrationFailureReason.UNSUPPORTED_SCHEME,
-                        detail = "Unsupported expo-secure-store scheme '${envelope.scheme}'.",
-                    ),
-                )
-            }
-
-            when (decrypted) {
-                is DecryptionResult.Ok -> {
-                    val saved = targetStore.putString(envelope.logicalKey, decrypted.plaintext)
-                    if (saved) {
-                        migrated.add(envelope.logicalKey)
-                    } else {
-                        failures.add(
-                            MigrationFailure(
-                                rawPrefKey = rawKey,
-                                logicalKey = envelope.logicalKey,
-                                reason = MigrationFailureReason.PERSISTENCE_FAILED,
-                                detail = "Target SecureSecretStore rejected write for '${envelope.logicalKey}'.",
-                            ),
-                        )
+                        is SecureStoreDecryptionResult.Error -> failures.add(decrypted.failure)
                     }
                 }
-
-                is DecryptionResult.Error -> failures.add(decrypted.failure)
             }
         }
 
@@ -226,39 +157,69 @@ class LegacyExpoSecureStoreMigrator(
         )
     }
 
-    private data class ParsedEnvelope(
-        val logicalKey: String,
-        val service: String,
-        val scheme: String,
-        val ciphertextB64: String,
-        val ivB64: String,
-        val tagLengthBits: Int,
-        val usesKeystoreSuffix: Boolean?,
-        val keystoreAlias: String?,
-        val requireAuthentication: Boolean,
-        val encryptedSymmetricKeyB64: String?,
-    )
+    private sealed interface RawCandidate {
+        val rawPrefKey: String
+        val logicalKey: String
+        val priority: Int
 
-    private sealed interface EnvelopeParseResult {
-        data class Ok(val envelope: ParsedEnvelope) : EnvelopeParseResult
-        data class Error(val failure: MigrationFailure) : EnvelopeParseResult
+        data class Valid(
+            override val rawPrefKey: String,
+            override val logicalKey: String,
+            override val priority: Int,
+            val envelope: ParsedSecureStoreEnvelope,
+        ) : RawCandidate
+
+        data class Invalid(
+            override val rawPrefKey: String,
+            override val logicalKey: String,
+            override val priority: Int,
+            val failure: MigrationFailure,
+        ) : RawCandidate
     }
 
-    private sealed interface DecryptionResult {
-        data class Ok(val plaintext: String) : DecryptionResult
-        data class Error(val failure: MigrationFailure) : DecryptionResult
+    private fun groupByLogicalKey(entries: Map<String, *>): Map<String, List<RawCandidate>> {
+        val byLogicalKey = LinkedHashMap<String, MutableList<RawCandidate>>()
+        for ((rawKey, rawValue) in entries) {
+            val candidate = parseCandidate(rawKey, rawValue)
+            byLogicalKey.getOrPut(candidate.logicalKey) { mutableListOf() }.add(candidate)
+        }
+        // Default prefixed (`key_v1-...`) first, then custom service prefixed, then legacy unprefixed.
+        byLogicalKey.values.forEach { list ->
+            list.sortWith(compareBy<RawCandidate> { it.priority }.thenBy { it.rawPrefKey })
+        }
+        return byLogicalKey
     }
 
-    private fun parseEnvelope(rawKey: String, rawJson: String): EnvelopeParseResult {
-        val json = try {
-            JSONObject(rawJson)
-        } catch (error: JSONException) {
-            return EnvelopeParseResult.Error(
-                MigrationFailure(
+    private fun parseCandidate(rawKey: String, rawValue: Any?): RawCandidate {
+        val defaultResolution = resolveServiceAndLogicalKey(rawKey, keystoreAlias = null)
+        val defaultPriority = priorityFor(defaultResolution)
+
+        if (rawValue !is String) {
+            return RawCandidate.Invalid(
+                rawPrefKey = rawKey,
+                logicalKey = defaultResolution.logicalKey,
+                priority = defaultPriority,
+                failure = MigrationFailure(
                     rawPrefKey = rawKey,
-                    logicalKey = stripDefaultServicePrefix(rawKey),
+                    logicalKey = defaultResolution.logicalKey,
+                    reason = MigrationFailureReason.NON_STRING_ENTRY,
+                    detail = "Expected JSON string envelope in SecureStore.",
+                ),
+            )
+        }
+
+        val json = try {
+            JSONObject(rawValue)
+        } catch (_: JSONException) {
+            return RawCandidate.Invalid(
+                rawPrefKey = rawKey,
+                logicalKey = defaultResolution.logicalKey,
+                priority = defaultPriority,
+                failure = MigrationFailure(
+                    rawPrefKey = rawKey,
+                    logicalKey = defaultResolution.logicalKey,
                     reason = MigrationFailureReason.MALFORMED_ENVELOPE,
-                    detail = "Malformed JSON envelope: ${error.message}",
+                    detail = "Malformed JSON envelope (JSONException).",
                 ),
             )
         }
@@ -274,17 +235,24 @@ class LegacyExpoSecureStoreMigrator(
             null
         }
         val requireAuthentication = json.optBoolean("requireAuthentication", false)
-        val encryptedKey = json.optString("ek", "").ifEmpty {
-            json.optString("key", "")
+        // expo-secure-store HybridAESEncryptor.kt writes the RSA-wrapped AES key under "esk".
+        val encryptedKey = json.optString("esk", "").ifEmpty {
+            json.optString("ek", "").ifEmpty {
+                json.optString("key", "")
+            }
         }.ifEmpty { null }
 
-        val (service, logicalKey) = resolveServiceAndLogicalKey(rawKey, keystoreAlias)
+        val resolution = resolveServiceAndLogicalKey(rawKey, keystoreAlias)
+        val priority = priorityFor(resolution)
 
         if (scheme.isEmpty() || ct.isEmpty() || iv.isEmpty()) {
-            return EnvelopeParseResult.Error(
-                MigrationFailure(
+            return RawCandidate.Invalid(
+                rawPrefKey = rawKey,
+                logicalKey = resolution.logicalKey,
+                priority = priority,
+                failure = MigrationFailure(
                     rawPrefKey = rawKey,
-                    logicalKey = logicalKey,
+                    logicalKey = resolution.logicalKey,
                     reason = MigrationFailureReason.MALFORMED_ENVELOPE,
                     detail = "Envelope missing required scheme/ct/iv fields.",
                 ),
@@ -292,20 +260,26 @@ class LegacyExpoSecureStoreMigrator(
         }
 
         if (tlen !in VALID_GCM_TAG_BITS) {
-            return EnvelopeParseResult.Error(
-                MigrationFailure(
+            return RawCandidate.Invalid(
+                rawPrefKey = rawKey,
+                logicalKey = resolution.logicalKey,
+                priority = priority,
+                failure = MigrationFailure(
                     rawPrefKey = rawKey,
-                    logicalKey = logicalKey,
+                    logicalKey = resolution.logicalKey,
                     reason = MigrationFailureReason.INVALID_CRYPTO_PARAMETERS,
-                    detail = "Invalid GCM tag length '$tlen' bits.",
+                    detail = "Invalid GCM tag length.",
                 ),
             )
         }
 
-        return EnvelopeParseResult.Ok(
-            ParsedEnvelope(
-                logicalKey = logicalKey,
-                service = service,
+        return RawCandidate.Valid(
+            rawPrefKey = rawKey,
+            logicalKey = resolution.logicalKey,
+            priority = priority,
+            envelope = ParsedSecureStoreEnvelope(
+                logicalKey = resolution.logicalKey,
+                service = resolution.service,
                 scheme = scheme,
                 ciphertextB64 = ct,
                 ivB64 = iv,
@@ -318,229 +292,11 @@ class LegacyExpoSecureStoreMigrator(
         )
     }
 
-    private fun decryptAesEnvelope(rawKey: String, envelope: ParsedEnvelope): DecryptionResult {
-        val ciphertext = decodeBase64(envelope.ciphertextB64)
-            ?: return DecryptionResult.Error(
-                MigrationFailure(
-                    rawPrefKey = rawKey,
-                    logicalKey = envelope.logicalKey,
-                    reason = MigrationFailureReason.INVALID_CRYPTO_PARAMETERS,
-                    detail = "Invalid Base64 ciphertext.",
-                ),
-            )
-        val iv = decodeBase64(envelope.ivB64)
-            ?: return DecryptionResult.Error(
-                MigrationFailure(
-                    rawPrefKey = rawKey,
-                    logicalKey = envelope.logicalKey,
-                    reason = MigrationFailureReason.INVALID_CRYPTO_PARAMETERS,
-                    detail = "Invalid Base64 IV.",
-                ),
-            )
-        if (iv.isEmpty()) {
-            return DecryptionResult.Error(
-                MigrationFailure(
-                    rawPrefKey = rawKey,
-                    logicalKey = envelope.logicalKey,
-                    reason = MigrationFailureReason.INVALID_CRYPTO_PARAMETERS,
-                    detail = "Empty AES-GCM IV.",
-                ),
-            )
-        }
-
-        val candidates = candidateAesAliases(envelope)
-        var foundAnyKey = false
-        var lastCryptoError: String? = null
-
-        for (alias in candidates) {
-            val secretKey = try {
-                keyStore.getSecretKey(alias)
-            } catch (error: GeneralSecurityException) {
-                lastCryptoError = error.message
-                null
-            } ?: continue
-
-            foundAnyKey = true
-            try {
-                val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-                cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(envelope.tagLengthBits, iv))
-                val plainBytes = cipher.doFinal(ciphertext)
-                return DecryptionResult.Ok(String(plainBytes, StandardCharsets.UTF_8))
-            } catch (error: AEADBadTagException) {
-                lastCryptoError = "AEADBadTagException for alias '$alias'"
-            } catch (error: GeneralSecurityException) {
-                lastCryptoError = "${error::class.simpleName} for alias '$alias': ${error.message}"
-            } catch (error: IllegalArgumentException) {
-                lastCryptoError = "${error::class.simpleName} for alias '$alias': ${error.message}"
-            }
-        }
-
-        return DecryptionResult.Error(
-            MigrationFailure(
-                rawPrefKey = rawKey,
-                logicalKey = envelope.logicalKey,
-                reason = if (foundAnyKey) {
-                    MigrationFailureReason.DECRYPTION_FAILED
-                } else {
-                    MigrationFailureReason.KEY_NOT_FOUND
-                },
-                detail = lastCryptoError
-                    ?: "No AndroidKeyStore AES key found for candidates: ${candidates.joinToString()}",
-            ),
-        )
+    private fun priorityFor(resolution: KeyResolution): Int = when {
+        resolution.isDefaultServicePrefix -> 0
+        resolution.isPrefixed -> 1
+        else -> 2
     }
-
-    private fun decryptHybridEnvelope(rawKey: String, envelope: ParsedEnvelope): DecryptionResult {
-        val encryptedSymKeyB64 = envelope.encryptedSymmetricKeyB64
-            ?: return DecryptionResult.Error(
-                MigrationFailure(
-                    rawPrefKey = rawKey,
-                    logicalKey = envelope.logicalKey,
-                    reason = MigrationFailureReason.MALFORMED_ENVELOPE,
-                    detail = "Hybrid envelope missing wrapped symmetric key ('ek'/'key').",
-                ),
-            )
-
-        val encryptedSymKey = decodeBase64(encryptedSymKeyB64)
-        val ciphertext = decodeBase64(envelope.ciphertextB64)
-        val iv = decodeBase64(envelope.ivB64)
-        if (encryptedSymKey == null || ciphertext == null || iv == null || iv.isEmpty()) {
-            return DecryptionResult.Error(
-                MigrationFailure(
-                    rawPrefKey = rawKey,
-                    logicalKey = envelope.logicalKey,
-                    reason = MigrationFailureReason.INVALID_CRYPTO_PARAMETERS,
-                    detail = "Invalid Base64 parameters in hybrid envelope.",
-                ),
-            )
-        }
-
-        val rsaCandidates = candidateRsaAliases(envelope)
-        var foundAnyKey = false
-        var lastError: String? = null
-
-        for (alias in rsaCandidates) {
-            val privateKey: PrivateKey = try {
-                keyStore.getPrivateKey(alias)
-            } catch (error: GeneralSecurityException) {
-                lastError = error.message
-                null
-            } ?: continue
-
-            foundAnyKey = true
-            try {
-                val rsaCipher = Cipher.getInstance(RSA_TRANSFORMATION)
-                rsaCipher.init(Cipher.DECRYPT_MODE, privateKey)
-                val rawAesKey = rsaCipher.doFinal(encryptedSymKey)
-                val aesKey = SecretKeySpec(rawAesKey, "AES")
-
-                val aesCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-                aesCipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(envelope.tagLengthBits, iv))
-                val plainBytes = aesCipher.doFinal(ciphertext)
-                return DecryptionResult.Ok(String(plainBytes, StandardCharsets.UTF_8))
-            } catch (error: GeneralSecurityException) {
-                lastError = "${error::class.simpleName} for RSA alias '$alias': ${error.message}"
-            } catch (error: IllegalArgumentException) {
-                lastError = "${error::class.simpleName} for RSA alias '$alias': ${error.message}"
-            }
-        }
-
-        return DecryptionResult.Error(
-            MigrationFailure(
-                rawPrefKey = rawKey,
-                logicalKey = envelope.logicalKey,
-                reason = if (foundAnyKey) {
-                    MigrationFailureReason.DECRYPTION_FAILED
-                } else {
-                    MigrationFailureReason.KEY_NOT_FOUND
-                },
-                detail = lastError
-                    ?: "No AndroidKeyStore RSA key found for candidates: ${rsaCandidates.joinToString()}",
-            ),
-        )
-    }
-
-    private fun candidateAesAliases(envelope: ParsedEnvelope): List<String> {
-        val candidates = LinkedHashSet<String>()
-        val authSuffix = if (envelope.requireAuthentication) {
-            KEYSTORE_AUTHENTICATED_SUFFIX
-        } else {
-            KEYSTORE_UNAUTHENTICATED_SUFFIX
-        }
-
-        // 1. Explicit keystoreAlias recorded by expo-secure-store takes precedence.
-        envelope.keystoreAlias?.let { alias ->
-            if (alias.startsWith("$AES_GCM_TRANSFORMATION:")) {
-                candidates.add(alias)
-            } else {
-                if (envelope.usesKeystoreSuffix != false) {
-                    candidates.add("$AES_GCM_TRANSFORMATION:$alias:$authSuffix")
-                }
-                candidates.add("$AES_GCM_TRANSFORMATION:$alias")
-                candidates.add(alias)
-            }
-        }
-
-        // 2. Service-derived candidates in preferred order (suffixed vs legacy unsuffixed).
-        val suffixedAuth = "$AES_GCM_TRANSFORMATION:${envelope.service}:$authSuffix"
-        val suffixedUnauth = "$AES_GCM_TRANSFORMATION:${envelope.service}:$KEYSTORE_UNAUTHENTICATED_SUFFIX"
-        val unsuffixed = "$AES_GCM_TRANSFORMATION:${envelope.service}"
-
-        if (envelope.usesKeystoreSuffix == false) {
-            candidates.add(unsuffixed)
-            candidates.add(suffixedAuth)
-            candidates.add(suffixedUnauth)
-        } else {
-            candidates.add(suffixedAuth)
-            candidates.add(suffixedUnauth)
-            candidates.add(unsuffixed)
-        }
-
-        // 3. Fallback to default service key_v1 if a custom service was inferred.
-        if (envelope.service != DEFAULT_KEYCHAIN_SERVICE) {
-            candidates.add("$AES_GCM_TRANSFORMATION:$DEFAULT_KEYCHAIN_SERVICE:$KEYSTORE_UNAUTHENTICATED_SUFFIX")
-            candidates.add("$AES_GCM_TRANSFORMATION:$DEFAULT_KEYCHAIN_SERVICE")
-        }
-
-        return candidates.toList()
-    }
-
-    private fun candidateRsaAliases(envelope: ParsedEnvelope): List<String> {
-        val candidates = LinkedHashSet<String>()
-        val authSuffix = if (envelope.requireAuthentication) {
-            KEYSTORE_AUTHENTICATED_SUFFIX
-        } else {
-            KEYSTORE_UNAUTHENTICATED_SUFFIX
-        }
-
-        envelope.keystoreAlias?.let { alias ->
-            if (alias.contains(':')) {
-                candidates.add(alias)
-            } else {
-                candidates.add("$RSA_ALIAS_PREFIX:$alias:$authSuffix")
-                candidates.add("$RSA_ALIAS_PREFIX:$alias")
-                candidates.add(alias)
-            }
-        }
-
-        if (envelope.usesKeystoreSuffix == false) {
-            candidates.add("$RSA_ALIAS_PREFIX:${envelope.service}")
-            candidates.add("$RSA_ALIAS_PREFIX:${envelope.service}:$authSuffix")
-        } else {
-            candidates.add("$RSA_ALIAS_PREFIX:${envelope.service}:$authSuffix")
-            candidates.add("$RSA_ALIAS_PREFIX:${envelope.service}:$KEYSTORE_UNAUTHENTICATED_SUFFIX")
-            candidates.add("$RSA_ALIAS_PREFIX:${envelope.service}")
-        }
-
-        return candidates.toList()
-    }
-
-    private fun decodeBase64(encoded: String): ByteArray? =
-        try {
-            Base64.decode(encoded, Base64.DEFAULT)
-        } catch (_: IllegalArgumentException) {
-            null
-        }
 
     companion object {
         const val LEGACY_PREFS_NAME = "SecureStore"
@@ -577,38 +333,45 @@ class LegacyExpoSecureStoreMigrator(
             return LegacyExpoSecureStoreMigrator(legacyPrefs, targetStore, keyStore)
         }
 
-        internal fun stripDefaultServicePrefix(rawKey: String): String {
-            val defaultPrefix = "$DEFAULT_KEYCHAIN_SERVICE-"
-            return if (rawKey.startsWith(defaultPrefix) && rawKey.length > defaultPrefix.length) {
-                rawKey.removePrefix(defaultPrefix)
-            } else {
-                rawKey
-            }
-        }
-
-        /**
-         * Resolves `(service, logicalKey)` without mis-splitting legacy unprefixed GOAT keys that
-         * contain hyphens (for example `goat.connection-catalog.v1`).
-         */
-        internal fun resolveServiceAndLogicalKey(
+        private fun resolveServiceAndLogicalKey(
             rawKey: String,
             keystoreAlias: String?,
-        ): Pair<String, String> {
+        ): KeyResolution {
             val defaultPrefix = "$DEFAULT_KEYCHAIN_SERVICE-"
             if (rawKey.startsWith(defaultPrefix) && rawKey.length > defaultPrefix.length) {
-                return DEFAULT_KEYCHAIN_SERVICE to rawKey.removePrefix(defaultPrefix)
+                return KeyResolution(
+                    service = DEFAULT_KEYCHAIN_SERVICE,
+                    logicalKey = rawKey.removePrefix(defaultPrefix),
+                    isPrefixed = true,
+                    isDefaultServicePrefix = true,
+                )
             }
 
             val aliasService = extractServiceFromAlias(keystoreAlias)
             if (aliasService != null) {
                 val customPrefix = "$aliasService-"
                 if (rawKey.startsWith(customPrefix) && rawKey.length > customPrefix.length) {
-                    return aliasService to rawKey.removePrefix(customPrefix)
+                    return KeyResolution(
+                        service = aliasService,
+                        logicalKey = rawKey.removePrefix(customPrefix),
+                        isPrefixed = true,
+                        isDefaultServicePrefix = aliasService == DEFAULT_KEYCHAIN_SERVICE,
+                    )
                 }
-                return aliasService to rawKey
+                return KeyResolution(
+                    service = aliasService,
+                    logicalKey = rawKey,
+                    isPrefixed = false,
+                    isDefaultServicePrefix = false,
+                )
             }
 
-            return DEFAULT_KEYCHAIN_SERVICE to rawKey
+            return KeyResolution(
+                service = DEFAULT_KEYCHAIN_SERVICE,
+                logicalKey = rawKey,
+                isPrefixed = false,
+                isDefaultServicePrefix = false,
+            )
         }
 
         private fun extractServiceFromAlias(keystoreAlias: String?): String? {

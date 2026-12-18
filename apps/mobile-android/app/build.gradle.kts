@@ -10,9 +10,9 @@ fun readConfigValue(propertyName: String, envName: String): String? =
     providers.gradleProperty(propertyName).orNull?.takeIf { it.isNotBlank() }
         ?: providers.environmentVariable(envName).orNull?.takeIf { it.isNotBlank() }
 
-val configuredVersionCode = readConfigValue("goatMobileVersionCode", "GOAT_MOBILE_BUILD_NUMBER")
+val explicitVersionCode = readConfigValue("goatMobileVersionCode", "GOAT_MOBILE_BUILD_NUMBER")
     ?.toIntOrNull()
-    ?: 1
+val configuredVersionCode = explicitVersionCode ?: 1
 val configuredVersionName = readConfigValue("goatMobileVersionName", "GOAT_MOBILE_VERSION")
     ?: "1.0.0-native"
 
@@ -181,3 +181,14 @@ tasks.register("testDebugUnitTest") {
         "testProductionDebugUnitTest",
     )
 }
+
+// Guard M5 production cutover releases against accidentally shipping default versionCode=1.
+tasks.matching { it.name == "assembleProductionRelease" || it.name == "bundleProductionRelease" }
+    .configureEach {
+        doFirst {
+            require(explicitVersionCode != null && explicitVersionCode > 1) {
+                "Production release builds require an explicit monotonic goatMobileVersionCode / " +
+                    "GOAT_MOBILE_BUILD_NUMBER > 1 exceeding the highest shipped RN versionCode."
+            }
+        }
+    }

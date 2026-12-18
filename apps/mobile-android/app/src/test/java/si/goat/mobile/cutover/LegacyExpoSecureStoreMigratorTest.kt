@@ -187,7 +187,8 @@ class LegacyExpoSecureStoreMigratorTest {
 
         val envelope = JSONObject().apply {
             put("scheme", "hybrid")
-            put("ek", Base64.encodeToString(wrappedKey, Base64.NO_WRAP))
+            // Authentic expo-secure-store@58.0.2 HybridAESEncryptor.kt field name: "esk".
+            put("esk", Base64.encodeToString(wrappedKey, Base64.NO_WRAP))
             put("ct", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
             put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
             put("tlen", 128)
@@ -201,6 +202,105 @@ class LegacyExpoSecureStoreMigratorTest {
 
         assertTrue(report.isCleanSuccess)
         assertEquals("hybrid-secret-payload", targetStore.getString("goat.mobile.cloud.roomKey.v1"))
+    }
+
+    @Test
+    fun prefersCurrentPrefixedKeyOverStaleLegacyUnprefixedDuplicate() {
+        val aesKey = generateAes256Key()
+        keyStore.secretKeys[LegacyExpoSecureStoreMigrator.DEFAULT_SUFFIXED_AES_ALIAS] = aesKey
+
+        // Legacy unprefixed entry sorts lexicographically before "key_v1-..." but is stale.
+        putLegacyEntry(
+            "goat.pen.machines",
+            encryptAesEnvelope(
+                plaintext = """["stale-node"]""",
+                key = aesKey,
+                usesKeystoreSuffix = false,
+                keystoreAlias = null,
+                requireAuthentication = false,
+            ),
+        )
+        putLegacyEntry(
+            "key_v1-goat.pen.machines",
+            encryptAesEnvelope(
+                plaintext = """["current-node"]""",
+                key = aesKey,
+                usesKeystoreSuffix = true,
+                keystoreAlias = LegacyExpoSecureStoreMigrator.DEFAULT_SUFFIXED_AES_ALIAS,
+                requireAuthentication = false,
+            ),
+        )
+
+        val migrator = LegacyExpoSecureStoreMigrator.create(context, targetStore, keyStore)
+        val report = migrator.migrateIfNeeded()
+
+        assertTrue(report.isCleanSuccess)
+        assertEquals(listOf("goat.pen.machines"), report.migratedKeys)
+        assertEquals("""["current-node"]""", targetStore.getString("goat.pen.machines"))
+    }
+
+    @Test
+    fun doesNotDowngradeToStaleUnprefixedDuplicateWhenCurrentPrefixedKeyIsCorrupt() {
+        val aesKey = generateAes256Key()
+        keyStore.secretKeys[LegacyExpoSecureStoreMigrator.DEFAULT_SUFFIXED_AES_ALIAS] = aesKey
+
+        putLegacyEntry(
+            "goat.pen.machines",
+            encryptAesEnvelope(
+                plaintext = """["stale-revoked-node"]""",
+                key = aesKey,
+                usesKeystoreSuffix = true,
+                keystoreAlias = null,
+                requireAuthentication = false,
+            ),
+        )
+        val corruptCurrent = JSONObject(
+            encryptAesEnvelope(
+                plaintext = """["current-node"]""",
+                key = aesKey,
+                usesKeystoreSuffix = true,
+                keystoreAlias = null,
+                requireAuthentication = false,
+            ),
+        ).apply {
+            val rawCt = Base64.decode(getString("ct"), Base64.DEFAULT)
+            rawCt[0] = (rawCt[0].toInt() xor 0xFF).toByte()
+            put("ct", Base64.encodeToString(rawCt, Base64.NO_WRAP))
+        }.toString()
+        putLegacyEntry("key_v1-goat.pen.machines", corruptCurrent)
+
+        val migrator = LegacyExpoSecureStoreMigrator.create(context, targetStore, keyStore)
+        val report = migrator.migrateIfNeeded()
+
+        assertFalse(report.markedComplete)
+        assertNull(targetStore.getString("goat.pen.machines"))
+        assertEquals(1, report.failures.size)
+        assertEquals("key_v1-goat.pen.machines", report.failures.first().rawPrefKey)
+        assertEquals(MigrationFailureReason.DECRYPTION_FAILED, report.failures.first().reason)
+    }
+
+    @Test
+    fun requireAuthenticationTrueDoesNotFallbackToUnauthenticatedKeystoreAlias() {
+        val unauthKey = generateAes256Key()
+        keyStore.secretKeys[LegacyExpoSecureStoreMigrator.DEFAULT_SUFFIXED_AES_ALIAS] = unauthKey
+
+        putLegacyEntry(
+            "key_v1-goat.auth.protected",
+            encryptAesEnvelope(
+                plaintext = "biometric-secret",
+                key = unauthKey,
+                usesKeystoreSuffix = true,
+                keystoreAlias = null,
+                requireAuthentication = true,
+            ),
+        )
+
+        val migrator = LegacyExpoSecureStoreMigrator.create(context, targetStore, keyStore)
+        val report = migrator.migrateIfNeeded()
+
+        assertFalse(report.markedComplete)
+        assertNull(targetStore.getString("goat.auth.protected"))
+        assertEquals(MigrationFailureReason.KEY_NOT_FOUND, report.failures.first().reason)
     }
 
     @Test
@@ -236,8 +336,8 @@ class LegacyExpoSecureStoreMigratorTest {
         }.toString()
         putLegacyEntry("key_v1-goat.bad.ciphertext", tamperedJson)
 
-        // 3. Corrupt JSON envelope
-        putLegacyEntry("key_v1-goat.corrupt.json", "{not valid json")
+        // 3. Corrupt JSON envelope containing sensitive token-like text that must never leak into detail
+        putLegacyEntry("key_v1-goat.corrupt.json", "{secret_value_should_not_leak")
 
         // 4. Invalid GCM tag length
         putLegacyEntry(
@@ -267,6 +367,9 @@ class LegacyExpoSecureStoreMigratorTest {
         assertEquals(
             MigrationFailureReason.MALFORMED_ENVELOPE,
             failuresByKey["goat.corrupt.json"]?.reason,
+        )
+        assertFalse(
+            failuresByKey["goat.corrupt.json"]?.detail.orEmpty().contains("secret_value_should_not_leak"),
         )
         assertEquals(
             MigrationFailureReason.INVALID_CRYPTO_PARAMETERS,

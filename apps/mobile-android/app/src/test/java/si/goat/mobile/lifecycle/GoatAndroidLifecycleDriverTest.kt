@@ -161,6 +161,48 @@ class GoatAndroidLifecycleDriverTest {
         )
     }
 
+    @Test
+    fun skipsQueuedCallbacksAfterParticipantUnregisters() {
+        val pendingTasks = ArrayDeque<Runnable>()
+        val manualExecutor = Executor { pendingTasks.addLast(it) }
+        val driver = GoatAndroidLifecycleDriver(executor = manualExecutor)
+        val owner = FakeLifecycleOwner()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        driver.attach(context, owner)
+
+        val lifecycleEvents = mutableListOf<String>()
+        val lifecycleParticipant = RecordingLifecycleParticipant(lifecycleEvents)
+        val memoryEvents = mutableListOf<String>()
+        val memoryParticipant = object : GoatMemoryTrimParticipant {
+            override fun onUiHidden() {
+                memoryEvents.add("uiHidden")
+            }
+
+            override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
+                memoryEvents.add("trim:$severity")
+            }
+        }
+
+        assertTrue(driver.registerLifecycleParticipant(lifecycleParticipant))
+        assertTrue(driver.registerMemoryParticipant(memoryParticipant))
+
+        owner.handleEvent(Lifecycle.Event.ON_START)
+        driver.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        driver.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+
+        // Unregister BEFORE queued tasks drain: stale queued tasks MUST be skipped.
+        assertTrue(driver.unregisterLifecycleParticipant(lifecycleParticipant))
+        assertTrue(driver.unregisterMemoryParticipant(memoryParticipant))
+
+        while (pendingTasks.isNotEmpty()) {
+            pendingTasks.removeFirst().run()
+        }
+
+        assertTrue(lifecycleEvents.isEmpty())
+        assertTrue(memoryEvents.isEmpty())
+        driver.detach()
+    }
+
     private class FakeLifecycleOwner : LifecycleOwner {
         private val registry = LifecycleRegistry(this)
         override val lifecycle: Lifecycle get() = registry

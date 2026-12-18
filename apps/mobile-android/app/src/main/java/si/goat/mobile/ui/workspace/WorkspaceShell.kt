@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.workspace
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -78,6 +79,10 @@ fun GoatWorkspaceApp(
     var activeOverlay by rememberSaveable { mutableStateOf(ActiveOverlay.NONE) }
     var selectedThreadId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeLibrarySection by rememberSaveable { mutableStateOf<LibrarySectionId?>(null) }
+
+    BackHandler(enabled = activeOverlay != ActiveOverlay.NONE) {
+        activeOverlay = ActiveOverlay.NONE
+    }
 
     BoxWithConstraints(
         modifier = modifier

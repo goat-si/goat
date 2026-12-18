@@ -36,7 +36,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,7 +60,8 @@ fun PairingScreen(
 ) {
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
-    var linkInput by rememberSaveable { mutableStateOf("") }
+    // Kept in memory only (never rememberSaveable) so pairing links/codes never serialize to Bundles.
+    var linkInput by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf<String?>(null) }
 
     Column(

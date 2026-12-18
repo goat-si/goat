@@ -73,8 +73,9 @@ interface GoatMemoryTrimParticipant {
  * Bridges Android `ProcessLifecycleOwner` and `ComponentCallbacks2` to Rust `ConversationCache`
  * SQLite WAL quiescence, `trimMemory()`, and WebView UI-cache eviction.
  *
- * All participant callbacks run sequentially on a single daemon executor off the main thread, with
- * exception isolation so one misbehaving participant cannot stall SQLite WAL quiescence.
+ * All participant callbacks (including registration catch-up) run sequentially on a single daemon
+ * executor off the main thread and outside the internal monitor lock, skipping any participant
+ * unregistered before its queued task runs.
  */
 class GoatAndroidLifecycleDriver(
     private val executor: Executor = Executors.newSingleThreadExecutor { runnable ->
@@ -130,25 +131,31 @@ class GoatAndroidLifecycleDriver(
     }
 
     /**
-     * Registers [participant] and catches it up to [currentState] immediately under lock so a
-     * cache registered in [ProcessAppState.BACKGROUND] never leaves handles open.
+     * Registers [participant] and schedules an executor catch-up transition to [currentState]
+     * outside [lock], ensuring no blocking SQLite/IO runs on the caller thread or under monitor lock.
      */
-    fun registerLifecycleParticipant(participant: GoatLifecycleParticipant): Boolean =
-        synchronized(lock) {
-            if (lifecycleParticipants.any { it === participant }) return@synchronized false
-            val caughtUp = when (state) {
-                ProcessAppState.ACTIVE -> true
-                ProcessAppState.INACTIVE -> guarded("catchUp.willResignActive") {
-                    participant.willResignActive()
-                }
-                ProcessAppState.BACKGROUND -> guarded("catchUp.didEnterBackground") {
-                    participant.didEnterBackground()
+    fun registerLifecycleParticipant(participant: GoatLifecycleParticipant): Boolean {
+        val catchUpState = synchronized(lock) {
+            if (lifecycleParticipants.any { it === participant }) return false
+            lifecycleParticipants.add(participant)
+            state
+        }
+        when (catchUpState) {
+            ProcessAppState.ACTIVE -> Unit
+            ProcessAppState.INACTIVE -> executor.execute {
+                if (isLifecycleParticipantRegistered(participant)) {
+                    guarded("catchUp.willResignActive") { participant.willResignActive() }
                 }
             }
-            if (!caughtUp) return@synchronized false
-            lifecycleParticipants.add(participant)
-            true
+
+            ProcessAppState.BACKGROUND -> executor.execute {
+                if (isLifecycleParticipantRegistered(participant)) {
+                    guarded("catchUp.didEnterBackground") { participant.didEnterBackground() }
+                }
+            }
         }
+        return true
+    }
 
     fun unregisterLifecycleParticipant(participant: GoatLifecycleParticipant): Boolean =
         synchronized(lock) { lifecycleParticipants.removeAll { it === participant } }
@@ -204,7 +211,9 @@ class GoatAndroidLifecycleDriver(
         if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             executor.execute {
                 snapshot.forEach { participant ->
-                    guarded("onUiHidden") { participant.onUiHidden() }
+                    if (isMemoryParticipantRegistered(participant)) {
+                        guarded("onUiHidden") { participant.onUiHidden() }
+                    }
                 }
             }
             return
@@ -213,7 +222,9 @@ class GoatAndroidLifecycleDriver(
         val severity = classifyMemoryPressure(level) ?: return
         executor.execute {
             snapshot.forEach { participant ->
-                guarded("onTrimMemory($level)") { participant.onTrimMemory(level, severity) }
+                if (isMemoryParticipantRegistered(participant)) {
+                    guarded("onTrimMemory($level)") { participant.onTrimMemory(level, severity) }
+                }
             }
         }
     }
@@ -224,17 +235,25 @@ class GoatAndroidLifecycleDriver(
         if (snapshot.isEmpty()) return
         executor.execute {
             snapshot.forEach { participant ->
-                guarded("onLowMemory") {
-                    participant.onTrimMemory(
-                        ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
-                        MemoryPressureLevel.CRITICAL,
-                    )
+                if (isMemoryParticipantRegistered(participant)) {
+                    guarded("onLowMemory") {
+                        participant.onTrimMemory(
+                            ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+                            MemoryPressureLevel.CRITICAL,
+                        )
+                    }
                 }
             }
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+    private fun isLifecycleParticipantRegistered(participant: GoatLifecycleParticipant): Boolean =
+        synchronized(lock) { lifecycleParticipants.any { it === participant } }
+
+    private fun isMemoryParticipantRegistered(participant: GoatMemoryTrimParticipant): Boolean =
+        synchronized(lock) { memoryParticipants.any { it === participant } }
 
     private fun dispatchLifecycle(
         what: String,
@@ -248,7 +267,9 @@ class GoatAndroidLifecycleDriver(
         if (snapshot.isEmpty()) return
         executor.execute {
             snapshot.forEach { participant ->
-                guarded(what) { invoke(participant) }
+                if (isLifecycleParticipantRegistered(participant)) {
+                    guarded(what) { invoke(participant) }
+                }
             }
         }
     }
