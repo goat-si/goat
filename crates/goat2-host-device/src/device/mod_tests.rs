@@ -1472,10 +1472,11 @@ fn physical_ios_unconfirmed_lock_state_and_busy_are_retryable_with_hints() {
     assert!(!locked.retryable, "a real lock waits for the person");
 }
 
-/// #6351: an upstream failure keeps the device side's own reason (sanitized) in the message the
-/// agent and the person read, instead of a bare "Device operation failed".
+/// #6351: an upstream failure keeps the device side's error code and what it means in the message
+/// the agent and the person read, instead of a bare "Device operation failed", and never the
+/// device's own text.
 #[test]
-fn physical_ios_upstream_error_keeps_the_sanitized_device_reason() {
+fn physical_ios_upstream_error_names_the_device_side_cause() {
     use crate::physical_ios::PhysicalIosError;
     let raw = "transport_error: iOS wire transport error: device socket io failed \
                (socket /var/run/usbmuxd, device 00008140-001A2B3C4D5E6F7A, token=Zm9vYmFyMTIzNDU2Nzg5MGFiY2Rl)";
@@ -1487,8 +1488,10 @@ fn physical_ios_upstream_error_keeps_the_sanitized_device_reason() {
     );
     assert_eq!(mapped.reason, "upstream_error");
     assert!(
-        mapped.message.contains("device socket io failed"),
-        "the sidecar's reason reaches the agent: {}",
+        mapped.message.contains(
+            "Device operation failed: transport_error: The connection to the device failed."
+        ),
+        "the sidecar's cause reaches the agent: {}",
         mapped.message
     );
     assert!(
@@ -1496,7 +1499,12 @@ fn physical_ios_upstream_error_keeps_the_sanitized_device_reason() {
         "{}",
         mapped.message
     );
-    for secret in ["/var/run/usbmuxd", "00008140-001A2B3C4D5E6F7A", "Zm9vYmFy"] {
+    for secret in [
+        "/var/run/usbmuxd",
+        "00008140-001A2B3C4D5E6F7A",
+        "Zm9vYmFy",
+        "device socket io failed",
+    ] {
         assert!(
             !mapped.message.contains(secret),
             "{secret} must not leak: {}",

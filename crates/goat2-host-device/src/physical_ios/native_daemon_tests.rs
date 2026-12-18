@@ -2363,8 +2363,8 @@ async fn phone_relay_operator_capture_and_hid_leave_the_agent_curtain_up() {
 /// #6351: a screenshot GOAT cannot release names its cause, never `control_disabled` (which tells
 /// the person to switch on control that is already on). The device withholding pixels, as a flag
 /// or as an error envelope, and a GOAT privacy hold are `privacy_curtain_active` (retryable);
-/// shutdown is `sidecar_unavailable`. A failed observation keeps the device side's reason in its
-/// sanitized detail.
+/// shutdown is `sidecar_unavailable`. A failed observation keeps the device side's error code
+/// and cause in its public detail.
 #[tokio::test]
 async fn withheld_screenshots_name_their_cause_instead_of_control_disabled() {
     let fake = FakeDaemon::start().await;
@@ -2402,7 +2402,7 @@ async fn withheld_screenshots_name_their_cause_instead_of_control_disabled() {
     drop(hold);
     assert_eq!(backend.screenshot_png(NATIVE_UDID).await.unwrap(), FAKE_PNG);
 
-    // 4. A failed observation keeps the device side's reason, sanitized.
+    // 4. A failed observation keeps the device side's code and cause (the receipt's reason).
     fake.fail_method(
         "observe",
         Some((
@@ -2416,7 +2416,10 @@ async fn withheld_screenshots_name_their_cause_instead_of_control_disabled() {
         .unwrap_err();
     assert_eq!(err.code(), "upstream_error", "{err:?}");
     let detail = err.public_detail().unwrap_or_default();
-    assert!(detail.contains("device socket io failed"), "{detail}");
+    assert_eq!(
+        detail, "transport_error: The connection to the device failed.",
+        "{err:?}"
+    );
     fake.fail_method("observe", None);
 
     // 5. Shutdown.

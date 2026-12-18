@@ -45,23 +45,23 @@
 - #6351, `not_observed` dropped after review. An agent observes through `screen.phone()`, which runs on a separate
   adapter sharing the daemon, so this backend cannot know whether an observation succeeded. A `not_observed` that
   fires after a successful observe would mislead just as `control_disabled` did.
-- #6351, upstream detail: `PhysicalIosError::public_detail` returns the sidecar's message for `upstream_error` only,
-  sanitized with an allowlist. A word stays only as plain text (ASCII letters, at most six digits, `_ - . '`, at most 48
-  characters, not an address, device identifier or long mixed token). Anything else becomes `<path>`, `<address>`,
-  `<device>` or `<redacted>`. The value after a secret key (`token=`, `password:`), or after an authorization
-  scheme (`Authorization: Bearer <credential>`), is always replaced. Output is capped at 160 characters. The observe
-  receipt now carries the device side's `detail.reason` into `upstream_error` (it kept only the code). The device
-  error message becomes "Device operation failed: <detail>", and the local HTTP error body gains an additive `detail`
-  field. `public_message` is unchanged. Wiring this touched files next to the two named in the brief:
-  `device/service_physical_ios.rs`, `device/agent.rs`, `physical_ios/{stream_proxy.rs,native_backend_map.rs,
+- #6351, upstream detail (after two review rounds that found leaks in word-level sanitizing):
+  `PhysicalIosError::public_detail` never repeats device text. For `upstream_error` it returns the message's leading
+  error code, when that is a plain lowercase identifier (`transport_error`), and a fixed sentence from a static table
+  of recognized diagnostics: Developer Mode off, not paired, locked, disk image, connection failed, tunnel, usbmuxd,
+  timeout, unsupported. Only the first 4 KiB of the message is read. Example: "Device operation failed:
+  transport_error: The connection to the device failed." The observe receipt now carries `detail.reason` into
+  `upstream_error` (it kept only the code), so the diagnostics see the device's words. The local HTTP error body gains an
+  additive `detail` field. `public_message` is unchanged. Wiring this touched files next to the two named in the
+  brief: `device/service_physical_ios.rs`, `device/agent.rs`, `physical_ios/{stream_proxy.rs,native_backend_map.rs,
   native_backend_uds.rs,native_backend_media.rs}`.
 - Scanner: a borrowed typed peek replaces the brief's byte pre-gate. A byte gate cannot skip JSON validation without
   changing `malformed_lines_skipped` (pinned by `usage_ledger/tests.rs`), and it would need a fallback for a `type`
   written with a `\u` escape. Only JSON objects are peeked. Each is checked as UTF-8, then serde reads only `type`
   (Codex also `payload.type`, Claude also the session id) and skips the rest. The peek never changes parser state. A
   Claude line whose session id differs from the parser's takes the full parse, so the parser applies the change
-  exactly as before, and only when the full parse accepts the line. A shape the peek does not expect (non-string
-  `type`, duplicate key) takes the full parse. Other providers are unchanged. No new dependency (`memchr` was not
+  exactly as before, and only when the full parse accepts the line. Any line the peek cannot read (a non-string
+  `type`, a duplicate key, a `payload` that is not an object, invalid JSON) takes the full parse, which decides. Other providers are unchanged. No new dependency (`memchr` was not
   added).
 - Known difference (malformed count only, events and parser state unchanged): a skipped line that only the full parse
   rejects is no longer counted in `malformed_lines_skipped`. Examples are a number out of `f64` range or a lone

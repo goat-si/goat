@@ -652,7 +652,7 @@ pub(in crate::providers::usage_ledger) fn extract_file_identity(
 enum LinePeek {
     /// Valid JSON that can neither add an event nor change the parser state.
     Skip,
-    /// Not valid JSON (counted in `malformed_lines_skipped`, as the full parse would).
+    /// Not UTF-8, which the full parse rejects too (counted in `malformed_lines_skipped`).
     Malformed,
     /// Needs the full `Value` parse and the provider parser.
     Parse,
@@ -664,7 +664,7 @@ enum LinePeek {
 #[derive(Deserialize)]
 struct CodexLinePeek<'a> {
     #[serde(rename = "type", borrow, default)]
-    record_type: Option<Cow<'a, str>>,
+    record_type: Cow<'a, str>,
     #[serde(borrow, default)]
     payload: Option<CodexPayloadPeek<'a>>,
 }
@@ -672,21 +672,19 @@ struct CodexLinePeek<'a> {
 #[derive(Deserialize)]
 struct CodexPayloadPeek<'a> {
     #[serde(rename = "type", borrow, default)]
-    payload_type: Option<Cow<'a, str>>,
+    payload_type: Cow<'a, str>,
 }
 
 impl CodexLinePeek<'_> {
     /// The record types `parse_codex_line` acts on; any other line returns `None` there without
     /// touching the parser state.
     fn is_relevant(&self) -> bool {
-        match self.record_type.as_deref() {
-            Some("session_meta" | "turn_context" | "token_usage_record" | "token_count") => true,
-            Some("event_msg") => {
-                self.payload
-                    .as_ref()
-                    .and_then(|payload| payload.payload_type.as_deref())
-                    == Some("token_count")
-            }
+        match self.record_type.as_ref() {
+            "session_meta" | "turn_context" | "token_usage_record" | "token_count" => true,
+            "event_msg" => self
+                .payload
+                .as_ref()
+                .is_some_and(|payload| payload.payload_type == "token_count"),
             _ => false,
         }
     }
@@ -697,7 +695,7 @@ impl CodexLinePeek<'_> {
 #[derive(Deserialize)]
 struct ClaudeLinePeek<'a> {
     #[serde(rename = "type", borrow, default)]
-    record_type: Option<Cow<'a, str>>,
+    record_type: Cow<'a, str>,
     #[serde(rename = "sessionId", default)]
     session_id_camel: SessionIdField,
     #[serde(rename = "session_id", default)]
@@ -759,29 +757,23 @@ fn peek_line(provider: UsageProvider, line: &[u8], parser: &FileParserState) -> 
         UsageProvider::Codex => match serde_json::from_str::<CodexLinePeek<'_>>(line) {
             Ok(peek) if peek.is_relevant() => LinePeek::Parse,
             Ok(_) => LinePeek::Skip,
-            Err(err) => peek_error(&err),
+            // Any shape the peek does not expect (a non-string `type`, a duplicate key, a
+            // non-object `payload`, invalid JSON) takes the full parse, which decides.
+            Err(_) => LinePeek::Parse,
         },
         UsageProvider::Claude => match serde_json::from_str::<ClaudeLinePeek<'_>>(line) {
-            Ok(peek) if peek.record_type.as_deref() == Some("assistant") => LinePeek::Parse,
+            Ok(peek) if peek.record_type == "assistant" => LinePeek::Parse,
             Ok(peek) => match peek.session_id() {
                 Some(session_id) if parser.session_id.as_deref() != Some(session_id.as_str()) => {
                     LinePeek::Parse
                 }
                 _ => LinePeek::Skip,
             },
-            Err(err) => peek_error(&err),
+            // Any shape the peek does not expect (a non-string `type`, a duplicate key, a
+            // non-object `payload`, invalid JSON) takes the full parse, which decides.
+            Err(_) => LinePeek::Parse,
         },
         _ => LinePeek::Parse,
-    }
-}
-
-/// A syntax error or a line cut short is malformed JSON. A shape the peek does not expect (a
-/// non-object line, a non-string `type`, a duplicate key) takes the full parse, which decides.
-fn peek_error(err: &serde_json::Error) -> LinePeek {
-    if err.is_syntax() || err.is_eof() {
-        LinePeek::Malformed
-    } else {
-        LinePeek::Parse
     }
 }
 

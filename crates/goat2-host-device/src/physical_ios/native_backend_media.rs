@@ -327,6 +327,7 @@ impl NativeRustIosBackend {
                             PhysicalIosError::DeviceLocked
                         }
                         Some("lock_state_unknown") => PhysicalIosError::LockStateUnknown,
+                        Some("privacy_curtain_active") => PhysicalIosError::PrivacyCurtainActive,
                         _ => PhysicalIosError::UpstreamError("observation not confirmed".into()),
                     });
                 }
@@ -465,9 +466,11 @@ impl NativeRustIosBackend {
             )
             .await?;
         if receipt.get("verdict").and_then(Value::as_str) != Some("confirmed") {
-            return Err(PhysicalIosError::UpstreamError(
-                "observation not confirmed".into(),
-            ));
+            // An older daemon without `screenshot`: a curtain refusal is still the curtain (#6351).
+            return Err(match receipt.get("errorCode").and_then(Value::as_str) {
+                Some("privacy_curtain_active") => PhysicalIosError::PrivacyCurtainActive,
+                _ => PhysicalIosError::UpstreamError("observation not confirmed".into()),
+            });
         }
         let mut detail = receipt.get("detail").cloned().unwrap_or(Value::Null);
         let b64 = detail

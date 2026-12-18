@@ -286,191 +286,103 @@ impl PhysicalIosError {
         }
     }
 
-    /// The device side's own reason for an upstream failure, sanitized for people and agents:
-    /// control characters removed, paths, device identifiers, addresses and secret-looking values
-    /// replaced, at most [`UPSTREAM_DETAIL_MAX_CHARS`] characters. `None` for every other error.
+    /// What a person or agent may read about an upstream failure: the device side's error code and a
+    /// fixed sentence for a diagnostic it recognizes (for example Developer Mode off), never the
+    /// device's own text, which can carry paths, names, addresses or credentials. `None` for every
+    /// other error and for an upstream message with neither.
     pub fn public_detail(&self) -> Option<String> {
         match self {
-            Self::UpstreamError(raw) => sanitize_upstream_detail(raw),
+            Self::UpstreamError(raw) => upstream_public_detail(raw),
             _ => None,
         }
     }
 }
 
-/// Longest sanitized upstream detail, in characters (an ellipsis marks a cut).
-pub const UPSTREAM_DETAIL_MAX_CHARS: usize = 160;
-/// Longest word kept as written.
-const DETAIL_WORD_MAX_CHARS: usize = 48;
-/// Most digits a kept word may hold (error numbers, versions); more reads as an identifier.
-const DETAIL_WORD_MAX_DIGITS: usize = 6;
+/// How much of an upstream message [`PhysicalIosError::public_detail`] reads (a daemon answer may
+/// be megabytes); the rest is ignored.
+const UPSTREAM_DETAIL_SCAN_BYTES: usize = 4096;
+/// Longest error code taken from an upstream message.
+const UPSTREAM_CODE_MAX_CHARS: usize = 64;
 
-/// Keys naming a secret: the value after `<key>=`, `<key>:` or `<key>: ` is replaced.
-const SECRET_KEYS: [&str; 10] = [
-    "token",
-    "secret",
-    "password",
-    "passwd",
-    "pwd",
-    "bearer",
-    "authorization",
-    "apikey",
-    "api_key",
-    "cookie",
+/// Diagnostics recognized in an upstream message (lowercase needles), each with the fixed public
+/// sentence that replaces it. The first matching row wins. Nothing from the message itself is
+/// ever repeated: only these sentences and the message's leading error code.
+const UPSTREAM_DIAGNOSTICS: &[(&[&str], &str)] = &[
+    (
+        &[
+            "developer mode",
+            "kamdmobileimagemounterdiskimagerestricted",
+        ],
+        "Developer Mode is off on the device. Turn it on in Settings > Privacy & Security > Developer Mode, restart the device and confirm.",
+    ),
+    (
+        &["not paired", "pairing", "untrusted", "trust this computer"],
+        "The device is not paired with this computer. Connect it by USB, unlock it and approve Trust.",
+    ),
+    (
+        &["passcode", "device is locked"],
+        "The device is locked. Unlock it, then retry.",
+    ),
+    (
+        &["image mounter", "disk image"],
+        "The developer disk image could not be mounted on the device.",
+    ),
+    // Before the rows below: a transport failure often names the socket path or tunnel it used.
+    (
+        &[
+            "socket",
+            "transport",
+            "connection reset",
+            "connection refused",
+            "broken pipe",
+            "disconnected",
+        ],
+        "The connection to the device failed.",
+    ),
+    (
+        &["tunnel"],
+        "The secure tunnel to the device could not be opened.",
+    ),
+    (&["usbmuxd"], "usbmuxd is not reachable on this computer."),
+    (
+        &["timed out", "timeout"],
+        "The device did not answer in time.",
+    ),
+    (
+        &["not supported", "unsupported"],
+        "The device's iOS version does not support this operation.",
+    ),
 ];
-/// Authorization schemes: kept, and the credential after them replaced.
-const AUTH_SCHEMES: [&str; 3] = ["bearer", "basic", "digest"];
 
-/// Sanitizes one upstream error message (see [`PhysicalIosError::public_detail`]) with an allowlist:
-/// a word stays as written only when it is plain text (ASCII letters, at most six digits, `_ - . '`,
-/// at most 48 characters, not an address, device identifier or token). Anything else becomes
-/// `<path>`, `<address>`, `<device>` or `<redacted>`, and the value after a secret key or an
-/// authorization scheme is always replaced. `None` when nothing readable is left.
-pub(crate) fn sanitize_upstream_detail(raw: &str) -> Option<String> {
-    let mut words: Vec<String> = Vec::new();
-    let mut redact_next = false;
-    for word in raw
-        .split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|w| !w.is_empty())
-    {
-        let bare = bare_lower(word);
-        if redact_next {
-            // `Authorization: Bearer <credential>`: the scheme stays, the credential goes.
-            if AUTH_SCHEMES.contains(&bare.as_str()) {
-                words.push(sanitize_detail_word(word));
-                continue;
-            }
-            redact_next = false;
-            words.push("<redacted>".to_owned());
-            continue;
-        }
-        if (SECRET_KEYS.contains(&bare.as_str()) && word.ends_with(':'))
-            || AUTH_SCHEMES.contains(&bare.as_str())
-        {
-            words.push(sanitize_detail_word(word));
-            redact_next = true;
-            continue;
-        }
-        words.push(sanitize_detail_word(word));
+/// The public detail of one upstream message (see [`PhysicalIosError::public_detail`]): its
+/// leading error code when that is a plain identifier (`transport_error` in
+/// `transport_error: ...`), and the fixed sentence of the first diagnostic it mentions. Only the
+/// first [`UPSTREAM_DETAIL_SCAN_BYTES`] are read. `None` when neither is found.
+pub(crate) fn upstream_public_detail(raw: &str) -> Option<String> {
+    let mut end = raw.len().min(UPSTREAM_DETAIL_SCAN_BYTES);
+    while !raw.is_char_boundary(end) {
+        end -= 1;
     }
-    let joined = words.join(" ");
-    if joined.is_empty() {
-        return None;
-    }
-    if joined.chars().count() <= UPSTREAM_DETAIL_MAX_CHARS {
-        return Some(joined);
-    }
-    let mut cut: String = joined.chars().take(UPSTREAM_DETAIL_MAX_CHARS - 1).collect();
-    cut.push('…');
-    Some(cut)
-}
-
-/// `word` lowercased without the punctuation around it.
-fn bare_lower(word: &str) -> String {
-    word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .to_ascii_lowercase()
-}
-
-/// One word with its surrounding punctuation kept and its core sanitized.
-fn sanitize_detail_word(word: &str) -> String {
-    let is_wrap = |c: char| {
-        matches!(
-            c,
-            '"' | '\''
-                | '('
-                | ')'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | ','
-                | ';'
-                | '<'
-                | '>'
-                | '.'
-                | ':'
-                | '!'
-                | '?'
-        )
-    };
-    let core = word.trim_matches(is_wrap);
-    if core.is_empty() {
-        return word.to_owned();
-    }
-    let start = word.len() - word.trim_start_matches(is_wrap).len();
-    let end = start + core.len();
-    format!("{}{}{}", &word[..start], sanitize_core(core), &word[end..])
-}
-
-fn sanitize_core(core: &str) -> String {
-    if looks_like_address(core) {
-        return "<address>".to_owned();
-    }
-    // `key=value` or `key:value`: the key as a word; the value replaced after a secret key,
-    // sanitized otherwise.
-    if let Some(at) = core.find(['=', ':'])
-        && at > 0
-    {
-        let (key, value) = (&core[..at], &core[at + 1..]);
-        let value = if value.is_empty() {
-            String::new()
-        } else if SECRET_KEYS.iter().any(|k| bare_lower(key).ends_with(k)) {
-            "<redacted>".to_owned()
-        } else {
-            sanitize_core(value)
-        };
-        return format!("{}{}{value}", sanitize_core(key), &core[at..=at]);
-    }
-    if is_plain_word(core) {
-        return core.to_owned();
-    }
-    if core.contains(['/', '\\']) {
-        "<path>"
-    } else if looks_like_device_id(core) {
-        "<device>"
-    } else {
-        "<redacted>"
-    }
-    .to_owned()
-}
-
-/// Plain text a person or agent can read without learning anything identifying.
-fn is_plain_word(word: &str) -> bool {
-    word.chars().count() <= DETAIL_WORD_MAX_CHARS
-        && word
+    let scanned = &raw[..end];
+    let head = scanned.split(':').next().unwrap_or("").trim();
+    let code = (!head.is_empty()
+        && head.len() <= UPSTREAM_CODE_MAX_CHARS
+        && head.starts_with(|c: char| c.is_ascii_lowercase())
+        && head
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '\''))
-        && word.chars().filter(char::is_ascii_digit).count() <= DETAIL_WORD_MAX_DIGITS
-        && !looks_like_device_id(word)
-        && !looks_like_secret(word)
-}
-
-/// A UDID, ECID or UUID: hex digits and dashes with at least 16 hex digits.
-fn looks_like_device_id(word: &str) -> bool {
-    word.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
-        && word.chars().filter(char::is_ascii_hexdigit).count() >= 16
-}
-
-/// An IPv4 address (optionally with a port) or an IPv6 address (optionally bracketed).
-fn looks_like_address(word: &str) -> bool {
-    let host = match word.rsplit_once(':') {
-        Some((host, port)) if !host.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => {
-            host
-        }
-        _ => word,
-    };
-    if host.parse::<std::net::Ipv4Addr>().is_ok() {
-        return true;
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+    .then_some(head);
+    let lower = scanned.to_ascii_lowercase();
+    let sentence = UPSTREAM_DIAGNOSTICS
+        .iter()
+        .find(|(needles, _)| needles.iter().any(|needle| lower.contains(needle)))
+        .map(|(_, sentence)| *sentence);
+    match (code, sentence) {
+        (Some(code), Some(sentence)) => Some(format!("{code}: {sentence}")),
+        (Some(code), None) => Some(code.to_owned()),
+        (None, Some(sentence)) => Some(sentence.to_owned()),
+        (None, None) => None,
     }
-    let bracketed = word.trim_start_matches('[');
-    let v6 = bracketed.split(']').next().unwrap_or(bracketed);
-    v6.contains(':') && v6.parse::<std::net::Ipv6Addr>().is_ok()
-}
-
-/// A long word that mixes letters and digits (keys, tickets, cookies).
-fn looks_like_secret(word: &str) -> bool {
-    word.len() >= 20
-        && word.chars().any(|c| c.is_ascii_digit())
-        && word.chars().any(|c| c.is_ascii_alphabetic())
 }
 impl std::fmt::Display for PhysicalIosError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

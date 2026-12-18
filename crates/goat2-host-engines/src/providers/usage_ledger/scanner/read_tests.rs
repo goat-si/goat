@@ -137,9 +137,10 @@ fn codex_lines_the_parser_ignores_skip_the_full_parse_with_identical_events() {
     assert_eq!(cursor.parser.last_codex_totals, parser.last_codex_totals);
     assert_eq!(stats.malformed_lines_skipped, malformed);
     assert_eq!(stats.malformed_lines_skipped, 1);
-    // session_meta, turn_context, five token_count lines (one with an escaped type) and the
-    // non-object line; none of the 40 tool outputs or 20 agent messages.
-    assert_eq!(parses, 8, "full parses");
+    // session_meta, turn_context, five token_count lines (one with an escaped type), the
+    // non-object line and the broken line (the full parse decides it is malformed); none of the
+    // 40 tool outputs or 20 agent messages.
+    assert_eq!(parses, 9, "full parses");
 }
 
 fn claude_usage(id: &str, input: u64) -> String {
@@ -200,6 +201,29 @@ fn claude_lines_the_parser_ignores_skip_the_full_parse_and_session_ids_apply_as_
     assert_eq!(stats.malformed_lines_skipped, malformed);
     assert_eq!(stats.malformed_lines_skipped, 2);
     // The three assistant lines, the three lines that change the session id (to claude-s-1, to
-    // the rejected one, to claude-s-2) and the array; none of the 30 tool results.
-    assert_eq!(parses, 7, "full parses");
+    // the rejected one, to claude-s-2), the array and the broken line; none of the 30 tool results.
+    assert_eq!(parses, 8, "full parses");
+}
+
+/// A record the peek cannot read (a `payload` that is an array) takes the full parse, which still
+/// takes the session id from the top level.
+#[test]
+fn codex_record_with_an_unexpected_payload_shape_takes_the_full_parse() {
+    let rollout = [
+        r#"{"timestamp":"2026-12-01T10:00:00.000Z","type":"session_meta","id":"sess-array","payload":["x","y"]}"#.to_owned(),
+        format!(
+            r#"{{"timestamp":"2026-12-01T10:00:05.000Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{}}}}}}}"#,
+            codex_usage(500, 50)
+        ),
+    ]
+    .join("\n")
+        + "\n";
+    let (cursor, stats, parses) = scan(UsageProvider::Codex, &rollout);
+    let (events, parser, _) = reference(UsageProvider::Codex, &rollout);
+    assert_eq!(cursor.events, events);
+    assert_eq!(cursor.parser.session_id.as_deref(), Some("sess-array"));
+    assert_eq!(cursor.parser.session_id, parser.session_id);
+    assert_eq!(cursor.events[0].session_id, "sess-array");
+    assert_eq!(stats.malformed_lines_skipped, 0);
+    assert_eq!(parses, 2);
 }
