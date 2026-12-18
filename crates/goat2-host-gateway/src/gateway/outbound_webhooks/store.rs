@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::OutboundEventKind;
+use super::{OutboundEventKind, PayloadMode};
 use crate::gateway::store::{
     GatewayStoreError, harden_gateway_sqlite_files, maintain_gateway_sqlite_locked,
     open_hardened_gateway_sqlite, tighten_sqlite_files_best_effort,
@@ -253,13 +253,25 @@ impl OutboundWebhookStore {
         })
     }
 
-    /// Stores the URL and secret in the secret store, then the row; removes the secret again when
-    /// the row cannot be written. Refuses past [MAX_SUBSCRIPTIONS].
+    /// [Self::create_subscription_with_payload] with [PayloadMode::Full].
     pub fn create_subscription(
         &self,
         record: &SubscriptionRecord,
         url: &str,
         secret: &WebhookSecret,
+    ) -> Result<(), GatewayStoreError> {
+        self.create_subscription_with_payload(record, url, secret, PayloadMode::Full)
+    }
+
+    /// Stores the URL and secret in the secret store, then the row and its payload mode in one
+    /// transaction (a subscription never exists without its mode); removes the secret again when
+    /// they cannot be written. Refuses past [MAX_SUBSCRIPTIONS].
+    pub fn create_subscription_with_payload(
+        &self,
+        record: &SubscriptionRecord,
+        url: &str,
+        secret: &WebhookSecret,
+        payload: PayloadMode,
     ) -> Result<(), GatewayStoreError> {
         let created_at_ms = sql_timestamp(record.created_at_ms)?;
         let updated_at_ms = sql_timestamp(record.updated_at_ms)?;
@@ -307,6 +319,13 @@ impl OutboundWebhookStore {
                     updated_at_ms,
                 ],
             )
+            .and_then(|_| {
+                tx.execute(
+                    "INSERT INTO outbound_webhook_payload_modes (subscription_id, mode)
+                     VALUES (?1, ?2)",
+                    params![record.id, payload.as_str()],
+                )
+            })
             .is_err()
         {
             let _ = self.secrets.remove(&secret_ref);

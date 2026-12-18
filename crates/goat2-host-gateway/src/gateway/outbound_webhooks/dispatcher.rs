@@ -415,36 +415,23 @@ impl OutboundWebhookDispatcher {
             WebhookSecret::new(secret_bytes).map_err(|_| OutboundWebhookError::InvalidSecret)?;
         let _admin = self.admin.lock().unwrap_or_else(|p| p.into_inner());
         let now = self.now();
-        let generic = input.payload == PayloadMode::SafeGeneric;
-        let mut record = SubscriptionRecord {
+        let record = SubscriptionRecord {
             id: format!("owh_{}", uuid::Uuid::new_v4().simple()),
             name,
             url_display: url.origin().ascii_serialization(),
             events,
-            // A safe_generic subscription stays disabled until its mode is stored, so no event
-            // can fan out to it with the full payload in between.
-            enabled: input.enabled && !generic,
+            enabled: input.enabled,
             created_at_ms: now,
             updated_at_ms: now,
         };
-        self.store
-            .create_subscription(&record, url.as_str(), &secret)?;
-        if generic {
-            let stored = self
-                .store
-                .set_payload_mode(&record.id, PayloadMode::SafeGeneric)
-                .and_then(|_| {
-                    if input.enabled {
-                        self.store.set_subscription_enabled(&record.id, true, now)?;
-                    }
-                    Ok(())
-                });
-            if let Err(error) = stored {
-                let _ = self.store.delete_subscription(&record.id);
-                return Err(error.into());
-            }
-            record.enabled = input.enabled;
-        }
+        // The row and its payload mode commit together: no event can fan out to a
+        // safe_generic subscription with the full payload, even after a crash.
+        self.store.create_subscription_with_payload(
+            &record,
+            url.as_str(),
+            &secret,
+            input.payload,
+        )?;
         self.refresh_active()?;
         Ok(CreatedSubscription {
             subscription: self.view(record)?,
@@ -663,8 +650,12 @@ impl OutboundWebhookDispatcher {
     /// running attempts are aborted, and both tasks are awaited (each bounded by
     /// [SHUTDOWN_BUDGET], then aborted). Idempotent.
     pub async fn shutdown(&self) {
-        self.bus.set_active(false);
-        self.stop.send_replace(true);
+        {
+            // Under the admin lock, so a subscription change cannot turn the bus back on after.
+            let _admin = self.admin.lock().unwrap_or_else(|p| p.into_inner());
+            self.stop.send_replace(true);
+            self.bus.set_active(false);
+        }
         let tasks: Vec<_> = self
             .tasks
             .lock()

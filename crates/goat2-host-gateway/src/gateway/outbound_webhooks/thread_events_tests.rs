@@ -414,3 +414,32 @@ async fn thread_events_are_off_unless_subscribed() {
     d.set_enabled(&sub.id, false).unwrap();
     assert!(!d.bus().is_active());
 }
+
+#[test]
+fn only_host_relayed_pr_watch_inputs_are_pr_updates() {
+    let id = ThreadId::new("thr_1");
+    let spoofs = [
+        json!({"createdBy": "agent"}),
+        json!({"senderThreadId": "thr_other"}),
+        json!({"creationSource": "mcp"}),
+        json!({"kind": "merge_back"}),
+    ];
+    for extra in spoofs {
+        let mut input = accepted(
+            "in_spoof",
+            json!({"kind": "system"}),
+            "pr-watch:terminal:wake_9",
+            PRIVATE[3],
+        );
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let events = thread_events_for_line(&id, &card(), &line(1, input), T0, &no_redact);
+        assert!(events.is_empty(), "{extra}: {events:?}");
+    }
+    // An unknown phase is reported generically.
+    let input = accepted("in_x", json!({"kind": "system"}), "pr-watch:other:1", "x");
+    let events = thread_events_for_line(&id, &card(), &line(1, input), T0, &no_redact);
+    assert_eq!(events[0].data["phase"], "update");
+}

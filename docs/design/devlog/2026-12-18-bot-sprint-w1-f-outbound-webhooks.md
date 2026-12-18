@@ -116,6 +116,27 @@ Lane W1-F decisions, made from the brief and the code above:
     `Wire::NoStore` in `crates/goat2-host-ws/tests/route_wire_classification.rs` and every API
     response carries `Cache-Control: no-store`.
 
+18. **General thread events and `safe_generic`** (owner and GOAT2GOAT requirement for PR #6369,
+    2026-12-18). New kinds `thread.completed` / `thread.failed` (a run finished with that
+    outcome), `thread.needs_input` (any opened request except a usage limit) and `pr.updated` (a
+    host-relayed System input whose `client_request_id` starts with `pr-watch:` and that has no
+    author, sender, creation source or kind, so an agent or a person cannot spoof one; data:
+    thread, input id, phase `progress` / `terminal`). They come from the same live log batches
+    as the run events, so no host-core or goat2-host line changed. Every kind is OFF unless an
+    enabled subscription lists it: the bus keeps a per-kind mask and turns other kinds away
+    before anything is built or queued (it is zeroed once shutdown starts, which also closes the
+    round-2 P2). A subscription may ask for `payload: "safe_generic"`: its deliveries carry an
+    allow-list of ids, kinds and states (`GENERIC_KEYS` in `outbound_webhooks/thread_events.rs`)
+    and no titles, summaries, reasons, PR watch text, board text or routine names. The mode lives
+    in `outbound_webhook_payload_modes`, written in the same SQLite transaction as the
+    subscription row (v3 review P1: a disabled row committed before its mode could, after a crash
+    and a later re-enable, have read as full), never changed afterwards and cascade-deleted with
+    it. A missing mode reads as `safe_generic` and an unreadable one fails the fan-out, so
+    missing or corrupt data never widens a payload. Envelopes now name their payload (`"payload": "full"` or
+    `"safe_generic"`). Red -> green: the new tests first ran against stubs (no thread events,
+    generic body equal to the full body) and failed on behaviour (3 failures), then passed.
+
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

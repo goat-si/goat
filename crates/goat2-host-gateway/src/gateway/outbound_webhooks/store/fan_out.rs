@@ -1,6 +1,8 @@
 //! Event fan-out with per-subscription payload modes (B-07 v3). A subscription's
-//! [PayloadMode] lives in `outbound_webhook_payload_modes` (absent means [PayloadMode::Full]),
-//! deleted with its subscription.
+//! [PayloadMode] lives in `outbound_webhook_payload_modes`, written in the same transaction as
+//! the subscription (see [OutboundWebhookStore::create_subscription_with_payload]), never
+//! changed afterwards, and deleted with it. A missing mode reads as safe_generic and an
+//! unreadable one fails the fan-out: neither falls back to the full payload.
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -23,31 +25,8 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), GatewayStoreError> {
 }
 
 impl OutboundWebhookStore {
-    /// Sets a subscription's payload mode; false when no such subscription exists.
-    pub fn set_payload_mode(&self, id: &str, mode: PayloadMode) -> Result<bool, GatewayStoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let exists: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM outbound_webhook_subscriptions WHERE id = ?1)",
-                params![id],
-                |row| row.get(0),
-            )
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-        if !exists {
-            return Ok(false);
-        }
-        conn.execute(
-            "INSERT INTO outbound_webhook_payload_modes (subscription_id, mode) VALUES (?1, ?2)
-             ON CONFLICT(subscription_id) DO UPDATE SET mode = excluded.mode",
-            params![id, mode.as_str()],
-        )
-        .map_err(|_| GatewayStoreError::Sqlite)?;
-        drop(conn);
-        tighten_sqlite_files_best_effort(&self.path);
-        Ok(true)
-    }
-
-    /// A subscription's payload mode ([PayloadMode::Full] when none was set).
+    /// A subscription's payload mode. A subscription without a mode row (never written by this
+    /// store) reads as [PayloadMode::SafeGeneric]: missing data never widens a payload.
     pub fn payload_mode(&self, id: &str) -> Result<PayloadMode, GatewayStoreError> {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mode: Option<String> = conn
@@ -59,14 +38,15 @@ impl OutboundWebhookStore {
             .optional()
             .map_err(|_| GatewayStoreError::Sqlite)?;
         match mode {
-            None => Ok(PayloadMode::Full),
+            None => Ok(PayloadMode::SafeGeneric),
             Some(mode) => PayloadMode::parse(&mode)
                 .ok_or(GatewayStoreError::CorruptData("invalid payload mode")),
         }
     }
 
-    /// Fans an event out with one body for every subscriber (see [Self::enqueue_event_bodies]).
-    pub fn enqueue_event(
+    /// Test fan-out with one body for every subscriber (see [Self::enqueue_event_bodies]).
+    #[cfg(test)]
+    pub(crate) fn enqueue_event(
         &self,
         event_id: &str,
         kind: OutboundEventKind,
@@ -126,9 +106,10 @@ impl OutboundWebhookStore {
             if !decode_events(&events_json)?.contains(&kind) {
                 continue;
             }
-            // An unreadable mode never falls back to the full payload.
+            // A missing mode fails closed to the generic payload; an unreadable one fails the
+            // fan-out. Neither ever falls back to the full payload.
             let mode = match mode {
-                None => PayloadMode::Full,
+                None => PayloadMode::SafeGeneric,
                 Some(mode) => PayloadMode::parse(&mode)
                     .ok_or(GatewayStoreError::CorruptData("invalid payload mode"))?,
             };

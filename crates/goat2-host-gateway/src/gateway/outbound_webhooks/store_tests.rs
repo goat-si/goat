@@ -922,3 +922,141 @@ fn release_claim_returns_an_in_flight_delivery_without_counting_an_attempt() {
     assert!(!fixture.store.release_claim(&claimed[0].id, 900).unwrap());
     assert!(!fixture.store.release_claim("odl_missing", 900).unwrap());
 }
+
+#[test]
+fn a_payload_mode_commits_with_its_subscription_and_survives_reopen() {
+    let fixture = Fixture::new();
+    let record = subscription(
+        "owh_generic",
+        1,
+        vec![OutboundEventKind::ThreadNeedsInput],
+        false,
+    );
+    fixture
+        .store
+        .create_subscription_with_payload(
+            &record,
+            "https://example.com/hook",
+            &test_secret(),
+            PayloadMode::SafeGeneric,
+        )
+        .unwrap();
+    // Re-enabled after a restart, it still gets the generic body only.
+    let fixture = fixture.reopen();
+    assert_eq!(
+        fixture.store.payload_mode(&record.id).unwrap(),
+        PayloadMode::SafeGeneric
+    );
+    assert!(
+        fixture
+            .store
+            .set_subscription_enabled(&record.id, true, 2)
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .enqueue_event_bodies(
+                "evt",
+                OutboundEventKind::ThreadNeedsInput,
+                b"FULL",
+                b"GEN",
+                3
+            )
+            .unwrap(),
+        1
+    );
+    let deliveries = fixture.store.deliveries_for(&record.id, 10).unwrap();
+    assert_eq!(deliveries[0].body, b"GEN");
+    // Deleting the subscription deletes its mode.
+    assert!(fixture.store.delete_subscription(&record.id).unwrap());
+    let conn = fixture.store.conn.lock().unwrap();
+    let modes: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM outbound_webhook_payload_modes",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(modes, 0);
+}
+
+#[test]
+fn a_missing_or_unreadable_mode_never_widens_the_payload() {
+    let fixture = Fixture::new();
+    let missing = subscription(
+        "owh_missing",
+        1,
+        vec![OutboundEventKind::ThreadCompleted],
+        true,
+    );
+    create_subscription(&fixture.store, &missing);
+    fixture
+        .store
+        .conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM outbound_webhook_payload_modes", [])
+        .unwrap();
+    assert_eq!(
+        fixture.store.payload_mode(&missing.id).unwrap(),
+        PayloadMode::SafeGeneric
+    );
+    fixture
+        .store
+        .enqueue_event_bodies(
+            "evt-1",
+            OutboundEventKind::ThreadCompleted,
+            b"FULL",
+            b"GEN",
+            2,
+        )
+        .unwrap();
+    assert_eq!(
+        fixture.store.deliveries_for(&missing.id, 10).unwrap()[0].body,
+        b"GEN"
+    );
+
+    let corrupt = subscription(
+        "owh_corrupt",
+        2,
+        vec![OutboundEventKind::ThreadCompleted],
+        true,
+    );
+    create_subscription(&fixture.store, &corrupt);
+    fixture
+        .store
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE outbound_webhook_payload_modes SET mode = 'everything' WHERE subscription_id = ?1",
+            params![corrupt.id],
+        )
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .enqueue_event_bodies(
+                "evt-2",
+                OutboundEventKind::ThreadCompleted,
+                b"FULL",
+                b"GEN",
+                3
+            )
+            .unwrap_err(),
+        GatewayStoreError::CorruptData("invalid payload mode")
+    );
+    // The refused event queued nothing for anyone.
+    assert_eq!(
+        fixture.store.deliveries_for(&missing.id, 10).unwrap().len(),
+        1
+    );
+    assert!(
+        fixture
+            .store
+            .deliveries_for(&corrupt.id, 10)
+            .unwrap()
+            .is_empty()
+    );
+}
