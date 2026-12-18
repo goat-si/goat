@@ -27,6 +27,7 @@ pub use errors::{
     ClientError, ConflictError, DeviceLimitError, HTTPError, Sentinel, VouchError,
     parse_conflict_error,
 };
+pub use godec::unmarshal_string_fields;
 pub use http::BODY_LIMIT;
 pub use types::{
     Account, AccountIdentity, DeleteAccountResponse, EarlyAccessStatus, EntitlementRefreshResult,

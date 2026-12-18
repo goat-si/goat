@@ -200,6 +200,38 @@ async fn a_saved_login_is_forgotten_at_the_service_then_removed() {
     assert_eq!(v["by"], id.sign_pub_b64().as_str());
 }
 
+/// login.json is read with Go's json.Unmarshal rules (cli/login.go:56-60, 555): mixed-case member names still name the
+/// fields (Go's logout exits 0), and a member of another type fails with Go's type error and keeps the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_json_is_read_with_go_rules() {
+    let (_d, home) = scratch();
+    home.ensure_identity().unwrap();
+    let (url, seen) = forget_service();
+    let saved =
+        format!(r#"{{"LoginURL":"{url}","SUB":"s","Email":"a@b","meshid":"m1","extra":true}}"#);
+    std::fs::write(home.path(LOGIN_FILE), saved).unwrap();
+    let (code, out, err) = logout(&home, Duration::from_millis(100)).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("signed out of a@b; this node stays in mesh m1 "),
+        "{out}"
+    );
+    let (line, _) = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(line.starts_with("POST /v1/mesh/forget "), "{line}");
+    assert!(!home.path(LOGIN_FILE).exists());
+
+    std::fs::write(home.path(LOGIN_FILE), br#"{"loginUrl":5}"#).unwrap();
+    let (code, _, err) = logout(&home, Duration::from_millis(10)).await;
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            1,
+            "pen: state: login.json: json: cannot unmarshal number into Go struct field loginState.loginUrl of type string\n"
+        )
+    );
+    assert!(home.path(LOGIN_FILE).exists());
+}
+
 #[tokio::test]
 async fn a_saved_login_without_an_identity_fails_as_go() {
     let (_d, home) = scratch();

@@ -10,7 +10,7 @@
 use std::io::{self, Write};
 use std::time::{Duration, Instant, SystemTime};
 
-use goat2_pen_node::account::client::{Client, Ctx};
+use goat2_pen_node::account::client::{Client, Ctx, unmarshal_string_fields};
 use goat2_pen_node::account::{request_sign_out, sign_out_pending};
 use goat2_pen_store::Home;
 use serde_json::json;
@@ -57,32 +57,23 @@ struct Saved {
     mesh_id: String,
 }
 
-/// `st.ReadJSON(loginFile, &ls)`: none when the file does not exist.
+/// `st.ReadJSON(loginFile, &ls)` (cli/login.go:56-60, 555; state.go:232-244): none when the file does not exist; Go's
+/// `json.Unmarshal` rules (member names matched by case folding, the last one winning, unknown members ignored) and its
+/// type errors, behind `state: login.json: `.
 fn read_login(home: &Home) -> Result<Option<Saved>, String> {
     let Some(b) = home.read_bytes(LOGIN_FILE).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    let v: serde_json::Value =
-        serde_json::from_slice(&b).map_err(|e| format!("state: {LOGIN_FILE}: {e}"))?;
-    let field = |k: &str| -> Result<String, String> {
-        match v.get(k) {
-            None | Some(serde_json::Value::Null) => Ok(String::new()),
-            Some(serde_json::Value::String(s)) => Ok(s.clone()),
-            Some(_) => Err(format!(
-                "state: {LOGIN_FILE}: json: cannot unmarshal into Go struct field loginState.{k} of type string"
-            )),
-        }
-    };
-    if !v.is_object() && !v.is_null() {
-        return Err(format!(
-            "state: {LOGIN_FILE}: json: cannot unmarshal into Go value of type cli.loginState"
-        ));
-    }
-    let _ = field("sub")?;
+    let names = ["loginUrl", "sub", "email", "meshId"];
+    let mut v = unmarshal_string_fields(&b, "cli.loginState", &names)
+        .map_err(|e| format!("state: {LOGIN_FILE}: {e}"))?
+        .into_iter();
+    let mut next = || v.next().unwrap_or_default();
+    let (login_url, _sub, email, mesh_id) = (next(), next(), next(), next());
     Ok(Some(Saved {
-        login_url: field("loginUrl")?,
-        email: field("email")?,
-        mesh_id: field("meshId")?,
+        login_url,
+        email,
+        mesh_id,
     }))
 }
 

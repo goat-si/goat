@@ -306,6 +306,40 @@ pub(crate) fn unmarshal<T: GoJson>(body: &[u8]) -> (T, Result<(), String>) {
     (out, r)
 }
 
+/// `json.Unmarshal(body, &v)` for a Go struct `go_type` (`cli.loginState`) whose fields are all strings, with the JSON
+/// names `names`: the values in `names` order (empty when absent or `null`), member names matched exactly or else by
+/// case folding (the last matching member wins), unknown members ignored. Errors read as Go's: a member of another type
+/// (`json: cannot unmarshal number into Go struct field loginState.loginUrl of type string`), a top-level value that is
+/// not an object or `null` (`... into Go value of type cli.loginState`), and a syntax error in the reader's own words.
+pub fn unmarshal_string_fields(
+    body: &[u8],
+    go_type: &'static str,
+    names: &[&'static str],
+) -> Result<Vec<String>, String> {
+    let v = strictjson::parse(body).map_err(|e| e.to_string())?;
+    let mut d = Dec::new(go_type.rsplit('.').next().unwrap_or_default());
+    let mut out = vec![String::new(); names.len()];
+    match &v {
+        Value::Null => {}
+        Value::Object(_) => {
+            let f = Dec::fields(&v, names);
+            for (name, dst) in names.iter().zip(out.iter_mut()) {
+                d.string(&f, name, dst);
+            }
+        }
+        v => {
+            d.err = Some(format!(
+                "json: cannot unmarshal {} into Go value of type {go_type}",
+                kind(v)
+            ));
+        }
+    }
+    match d.err {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +385,31 @@ mod tests {
         assert!(r.is_ok() && s.a.is_empty());
         assert!(unmarshal::<S>(b"{").1.is_err());
         assert!(unmarshal::<S>(b"[]").1.is_err());
+    }
+
+    /// The string-struct entry `logout` reads login.json with: case folding, last member wins, null and unknown
+    /// members ignored, Go's type errors.
+    #[test]
+    fn string_fields_as_go() {
+        let names = ["loginUrl", "sub", "meshId"];
+        let got = unmarshal_string_fields(
+            br#"{"LOGINURL":"https://a","loginurl":"https://b","Sub":"s","meshId":null,"other":1}"#,
+            "cli.loginState",
+            &names,
+        );
+        assert_eq!(got.unwrap(), ["https://b", "s", ""]);
+        assert_eq!(
+            unmarshal_string_fields(b"null", "cli.loginState", &names).unwrap(),
+            ["", "", ""]
+        );
+        assert_eq!(
+            unmarshal_string_fields(br#"{"LoginUrl":5}"#, "cli.loginState", &names).unwrap_err(),
+            "json: cannot unmarshal number into Go struct field loginState.loginUrl of type string"
+        );
+        assert_eq!(
+            unmarshal_string_fields(b"[]", "cli.loginState", &names).unwrap_err(),
+            "json: cannot unmarshal array into Go value of type cli.loginState"
+        );
+        assert!(unmarshal_string_fields(b"{", "cli.loginState", &names).is_err());
     }
 }
