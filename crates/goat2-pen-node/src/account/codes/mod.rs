@@ -4,6 +4,9 @@
 //!
 //! Owner: lane P2-G (account), part `codes`.
 
+#[allow(dead_code)] // Bound-book transitions await the membership lock/commit integration.
+mod book;
+
 use std::sync::Arc;
 
 use super::Account;
