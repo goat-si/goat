@@ -55,6 +55,33 @@ describe("unixSocketAncestors (Workstream 1g Desktop)", () => {
     );
   });
 
+  it("permits root-owned macOS /tmp and /var system symlinks while rejecting user-owned or other symlinks", () => {
+    const mk = (overrides: Partial<AncestorStatLike> = {}): AncestorStatLike => ({
+      isDirectory: () => true,
+      isSymbolicLink: () => false,
+      uid: 0,
+      mode: 0o40755,
+      ...overrides,
+    });
+    assert.doesNotThrow(() =>
+      verifyUnixSocketAncestorChain("/tmp/g2pk-1000", {
+        uid: 1000,
+        platform: "darwin",
+        lstat: (p) => (p === "/tmp" ? mk({ isDirectory: () => false, isSymbolicLink: () => true, uid: 0 }) : mk({ uid: 1000, mode: 0o40700 })),
+        stat: () => mk({ uid: 0, mode: 0o41777 }),
+      }),
+    );
+    assert.throws(
+      () =>
+        verifyUnixSocketAncestorChain("/tmp/g2pk-1000", {
+          uid: 1000,
+          platform: "linux",
+          lstat: (p) => (p === "/tmp" ? mk({ isDirectory: () => false, isSymbolicLink: () => true, uid: 0 }) : mk({ uid: 1000, mode: 0o40700 })),
+        }),
+      /symlink/i,
+    );
+  });
+
   it("uses TMPDIR fallback when runtimeDir exceeds sun_path limit", () => {
     const longDir = "/home/ubuntu/" + "a".repeat(95);
     const resolved = resolvePasskeySocketPath({

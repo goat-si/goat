@@ -896,6 +896,9 @@ export function createExternalLauncher(deps: ExternalLauncherDeps = {}): Desktop
       let target = expandedPath;
       // v1 externalLauncher.ts:560-573: macOS .app targets must resolve to an existing absolute bundle directory
       // (case-insensitive on APFS/HFS+, trailing slashes stripped).
+      if (input.userGesture === false) {
+        throw new Error("Local file open requires a user gesture.");
+      }
       if (platform === "darwin" && target.replace(/\/+$/, "").toLowerCase().endsWith(".app")) {
         target = await resolveVerifiedMacAppBundle(target, fs);
       } else {

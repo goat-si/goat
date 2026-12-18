@@ -138,6 +138,19 @@ pub(crate) fn prepare_unix_daemon_endpoint_with_env(
     xdg_runtime_dir: Option<&Path>,
     tmpdir: Option<&Path>,
 ) -> std::io::Result<String> {
+    let (endpoint, _lock) =
+        prepare_unix_daemon_endpoint_with_env_locked(state_dir, xdg_runtime_dir, tmpdir)?;
+    Ok(endpoint)
+}
+
+/// Prepares the private Unix daemon socket path and returns any acquired fallback-directory
+/// `flock` handle so the caller holds the lock across daemon spawn and socket binding.
+#[cfg(unix)]
+pub(super) fn prepare_unix_daemon_endpoint_with_env_locked(
+    state_dir: &Path,
+    xdg_runtime_dir: Option<&Path>,
+    tmpdir: Option<&Path>,
+) -> std::io::Result<(String, Option<std::fs::File>)> {
     use super::unix_socket_guard::{
         acquire_private_dir_flock_bounded, create_and_verify_private_dir, verify_ancestor_chain,
         verify_existing_private_dir,
@@ -148,7 +161,7 @@ pub(crate) fn prepare_unix_daemon_endpoint_with_env(
 
     verify_private_dir(state_dir)?;
     let primary = state_dir.join(DAEMON_SOCKET_FILE);
-    let mut _dir_lock: Option<std::fs::File> = None;
+    let mut dir_lock: Option<std::fs::File> = None;
     let sock_path = if primary.as_os_str().as_bytes().len() < UNIX_SUN_PATH_LIMIT {
         primary
     } else {
@@ -186,13 +199,13 @@ pub(crate) fn prepare_unix_daemon_endpoint_with_env(
                     Some((candidate, lock))
                 });
             if let Some((candidate, lock)) = tmpdir_candidate {
-                _dir_lock = Some(lock);
+                dir_lock = Some(lock);
                 candidate
             } else {
                 // 3) /tmp/goat2-cua-<uid> (0700 + flock).
                 let fallback_dir = PathBuf::from(format!("/tmp/goat2-cua-{uid}"));
                 create_and_verify_private_dir(&fallback_dir)?;
-                _dir_lock = Some(acquire_private_dir_flock_bounded(&fallback_dir)?);
+                dir_lock = Some(acquire_private_dir_flock_bounded(&fallback_dir)?);
                 let candidate = fallback_dir.join(format!("s-{hash}.sock"));
                 if candidate.as_os_str().as_bytes().len() >= UNIX_SUN_PATH_LIMIT {
                     return Err(std::io::Error::new(
@@ -221,22 +234,21 @@ pub(crate) fn prepare_unix_daemon_endpoint_with_env(
             ));
         }
     }
-    sock_path.into_os_string().into_string().map_err(|_| {
+    let endpoint = sock_path.into_os_string().into_string().map_err(|_| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "embedded daemon socket path is not valid UTF-8",
         )
-    })
+    })?;
+    Ok((endpoint, dir_lock))
 }
 
-/// Computes and prepares the private embedded daemon IPC endpoint for `state_dir`.
-///
-/// - Unix: `<state_dir>/cua-driver.sock` inside a verified `0700` user-owned non-symlink directory
-///   (falling back to `$XDG_RUNTIME_DIR`, `$TMPDIR/goat2-cua-<uid>/`, or `/tmp/goat2-cua-<uid>/`
-///   when `sun_path >= 104`, `WL-208`, and removing any stale socket file only if it is actually a
-///   Unix socket).
-/// - Windows: unique named pipe `\\.\pipe\cua-driver-host-<pid>-<nonce>`.
-pub(super) fn prepare_daemon_endpoint(state_dir: &Path) -> std::io::Result<String> {
+/// Computes and prepares the private embedded daemon IPC endpoint for `state_dir`, returning any
+/// held fallback-directory `flock` handle so the caller keeps it locked across daemon spawn and
+/// socket binding.
+pub(super) fn prepare_daemon_endpoint_locked(
+    state_dir: &Path,
+) -> std::io::Result<(String, Option<std::fs::File>)> {
     #[cfg(unix)]
     {
         let xdg_rt = std::env::var_os("XDG_RUNTIME_DIR")
@@ -245,16 +257,23 @@ pub(super) fn prepare_daemon_endpoint(state_dir: &Path) -> std::io::Result<Strin
         let tmpdir = std::env::var_os("TMPDIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        prepare_unix_daemon_endpoint_with_env(state_dir, xdg_rt.as_deref(), tmpdir.as_deref())
+        prepare_unix_daemon_endpoint_with_env_locked(
+            state_dir,
+            xdg_rt.as_deref(),
+            tmpdir.as_deref(),
+        )
     }
     #[cfg(windows)]
     {
         std::fs::create_dir_all(state_dir)?;
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        Ok(format!(
-            r"\\.\pipe\cua-driver-host-{}-{}",
-            std::process::id(),
-            &nonce[..8]
+        Ok((
+            format!(
+                r"\\.\pipe\cua-driver-host-{}-{}",
+                std::process::id(),
+                &nonce[..8]
+            ),
+            None,
         ))
     }
     #[cfg(not(any(unix, windows)))]
@@ -265,6 +284,11 @@ pub(super) fn prepare_daemon_endpoint(state_dir: &Path) -> std::io::Result<Strin
             "embedded daemon transport is not supported on this platform",
         ))
     }
+}
+
+#[allow(dead_code)]
+pub(super) fn prepare_daemon_endpoint(state_dir: &Path) -> std::io::Result<String> {
+    prepare_daemon_endpoint_locked(state_dir).map(|(endpoint, _lock)| endpoint)
 }
 
 #[derive(Debug)]

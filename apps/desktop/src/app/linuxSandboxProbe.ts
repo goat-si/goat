@@ -29,7 +29,7 @@ export type LinuxSandboxProbeVerdict =
       readonly allowed: false;
       readonly useNoSandbox: false;
       readonly reason: "sandbox_unavailable";
-      readonly message: string;
+      readonly diagnostic: string;
     };
 
 export function isValidSetuidChromeSandbox(stat: LinuxChromeSandboxStat): boolean {
@@ -65,7 +65,7 @@ export function evaluateLinuxSandboxProbe(input: LinuxSandboxProbeInput): LinuxS
     allowed: false,
     useNoSandbox: false,
     reason: "sandbox_unavailable",
-    message:
+    diagnostic:
       "GOAT 2 refused to start without a Chromium sandbox: chrome-sandbox is not root-owned mode 4755 and unprivileged user namespaces are unavailable. Enable user namespaces or configure chrome-sandbox (or explicitly set GOAT2_ALLOW_UNSAFE_NO_SANDBOX=1 to override).",
   };
 }

@@ -4,6 +4,7 @@
 // - apps/desktop/src/app/DesktopClerk.ts:138-145,270-290 (open-url, second-instance, open-file)
 import { resolve } from "node:path";
 import { isSameOriginRendererNavigation } from "../window/rendererNavigation.ts";
+import { ownCustomSchemeOf } from "./oauthCallbackGate.ts";
 
 export const GOAT_THREAD_LINK_PROTOCOL = "goat-thread";
 export const GOAT_THREAD_LINK_PREFIX = `${GOAT_THREAD_LINK_PROTOCOL}://v1/`;
@@ -150,19 +151,6 @@ export function parseThreadLinkUrl(rawUrl: string): string | null {
   return threadId;
 }
 
-function ownOAuthSchemeOf(applicationUrl: string): OAuthCallbackScheme | null {
-  try {
-    const app = new URL(applicationUrl);
-    if (app.protocol === "http:" || app.protocol === "https:" || app.protocol === "file:") return null;
-    const scheme = app.protocol.slice(0, -1).toLowerCase();
-    return (DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme)
-      ? (scheme as OAuthCallbackScheme)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 export function parseOAuthCallbackDeepLink(
   rawUrl: string,
   expectedScheme?: OAuthCallbackScheme | null,
@@ -233,7 +221,7 @@ export function buildOAuthCallbackAppUrl(
   applicationUrl: string,
 ): string | null {
   try {
-    const ownScheme = ownOAuthSchemeOf(applicationUrl);
+    const ownScheme = ownCustomSchemeOf(applicationUrl);
     if (ownScheme !== null && link.scheme !== ownScheme) {
       return null;
     }
@@ -335,7 +323,7 @@ export function classifyIncomingDeepLink(
   if (appThread !== null) {
     return { kind: "thread", threadId: appThread.threadId, ...(appThread.machineId !== null ? { machineId: appThread.machineId } : {}), url: rawUrl };
   }
-  const ownScheme = ownOAuthSchemeOf(applicationUrl);
+  const ownScheme = ownCustomSchemeOf(applicationUrl);
   const oauthCallback = parseOAuthCallbackDeepLink(rawUrl, ownScheme);
   if (oauthCallback !== null) {
     return oauthCallback;

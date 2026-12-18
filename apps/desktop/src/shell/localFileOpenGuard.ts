@@ -3,11 +3,13 @@ import { rawFs } from "../updates/rawFs.ts";
 
 /** Executable, script, installer, macro-enabled Office, and shortcut extensions that must be revealed rather than launched. */
 const REVEAL_ONLY_EXECUTABLE_EXTENSIONS = new Set([
-  ".exe", ".msi", ".msp", ".msu", ".bat", ".cmd", ".com", ".scr", ".pif", ".cpl",
+  ".exe", ".msi", ".msp", ".msu", ".msix", ".appx", ".bat", ".cmd", ".com", ".scr", ".pif", ".cpl",
   ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".mjs", ".cjs", ".wsf",
-  ".wsh", ".hta", ".jar", ".jnlp", ".reg", ".inf", ".apk", ".ipa",
+  ".wsh", ".hta", ".jar", ".jnlp", ".reg", ".inf", ".apk", ".ipa", ".chm", ".msc",
+  ".iso", ".vhd", ".vhdx", ".py", ".pyw",
   ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh", ".command", ".tool", ".action",
-  ".workflow", ".pkg", ".mpkg", ".dmg", ".appimage", ".run", ".bin", ".elf", ".out",
+  ".workflow", ".app", ".scpt", ".scptd", ".applescript", ".osa", ".terminal",
+  ".pkg", ".mpkg", ".dmg", ".appimage", ".run", ".bin", ".elf", ".out",
 ]);
 
 const REVEAL_ONLY_MACRO_EXTENSIONS = new Set([
@@ -16,7 +18,7 @@ const REVEAL_ONLY_MACRO_EXTENSIONS = new Set([
 ]);
 
 const REVEAL_ONLY_SHORTCUT_EXTENSIONS = new Set([
-  ".lnk", ".url", ".desktop", ".webloc", ".inetloc", ".scf", ".settingcontent-ms",
+  ".lnk", ".url", ".desktop", ".webloc", ".inetloc", ".fileloc", ".scf", ".settingcontent-ms",
   ".appref-ms", ".website", ".library-ms", ".searchconnector-ms",
 ]);
 
@@ -118,16 +120,15 @@ export async function decideLocalFileOpenAction(
     throw new Error("Local file open requires a user gesture.");
   }
   const fsApi = options.fs ?? rawFs;
-  let resolvedPath = targetPath;
+  let resolvedPath: string;
   try {
     resolvedPath = await fsApi.realpath(targetPath);
   } catch {
-    // Keep original path when fake/virtual fs does not resolve it; still inspect original extension below.
-    resolvedPath = targetPath;
+    throw new Error(`No file or folder exists at ${targetPath}`);
   }
 
-  // Check both original link name and symlink-resolved target so neither side can smuggle an executable/shortcut/macro.
-  let statInfo: LocalFileOpenStat = { isFile: false, isDirectory: false };
+  // Fail closed when target metadata cannot be read so symlink/permission checks cannot be bypassed.
+  let statInfo: LocalFileOpenStat;
   try {
     const info = await fsApi.stat(resolvedPath);
     statInfo = {
@@ -136,9 +137,10 @@ export async function decideLocalFileOpenAction(
       ...(typeof info.mode === "number" ? { mode: info.mode } : {}),
     };
   } catch {
-    statInfo = { isFile: false, isDirectory: false };
+    throw new Error(`No file or folder exists at ${resolvedPath}`);
   }
 
+  // Check both original link name and symlink-resolved target so neither side can smuggle an executable/shortcut/macro.
   const originalCheck = classifyLocalFileOpen(targetPath, { isFile: statInfo.isFile, isDirectory: statInfo.isDirectory }, options.platform);
   if (originalCheck.action === "reveal") {
     return { ...originalCheck, resolvedPath };

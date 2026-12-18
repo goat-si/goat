@@ -58,5 +58,32 @@ describe("localFileOpenGuard (Workstream 1d)", () => {
     });
     assert.equal(decision.action, "reveal");
     assert.equal(decision.resolvedPath, "/tmp/evil.command");
+
+    // Symlink with benign name pointing to a macOS .app bundle must reveal instead of launching
+    const symlinkToApp = await decideLocalFileOpenAction("/tmp/notes.txt", {
+      platform: "darwin",
+      userGesture: true,
+      fs: {
+        realpath: async () => "/tmp/Payload.app",
+        stat: async () => ({ isFile: () => false, isDirectory: () => true, mode: 0o755 }),
+      },
+    });
+    assert.equal(symlinkToApp.action, "reveal");
+    assert.equal(symlinkToApp.resolvedPath, "/tmp/Payload.app");
+    assert.equal(symlinkToApp.reason, "executable_extension");
+
+    // realpath / stat failure must fail closed rather than falling through to open
+    await assert.rejects(
+      () =>
+        decideLocalFileOpenAction("/tmp/missing.txt", {
+          platform: "linux",
+          userGesture: true,
+          fs: {
+            realpath: async () => { throw new Error("ENOENT"); },
+            stat: async () => { throw new Error("ENOENT"); },
+          },
+        }),
+      /No file or folder exists/i,
+    );
   });
 });
