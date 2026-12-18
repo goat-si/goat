@@ -80,7 +80,7 @@ impl Core {
     /// The check before the first uplink and every [`super::Options::signout_every`]: with the account lane's gate the
     /// request is the account lane's to honour (it signs out); without it a request fails the node closed.
     pub(crate) async fn honour_signout_request(self: &Arc<Self>) {
-        if let Some(gate) = self.ports().accounts {
+        if let Some(gate) = self.account_gate() {
             gate.honour_sign_out().await;
             return;
         }

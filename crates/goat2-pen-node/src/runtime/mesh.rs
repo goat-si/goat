@@ -100,7 +100,7 @@ impl Core {
         let value = change(&mut cand).map_err(CommitError::Rejected)?;
         cand.set.self_key.clone_from(&self.keys().sign_pub);
         cand.set.invalidate();
-        let judged = if self.settings().honour_accounts {
+        let judged = if self.honours_accounts() {
             Ok(())
         } else {
             check_view(&cand.set.compute_view())
@@ -178,7 +178,7 @@ impl Core {
                 msg
             })
         };
-        let honour = self.settings().honour_accounts;
+        let honour = self.honours_accounts();
         let res = m.save_file(
             self.home(),
             MESH_FILE,

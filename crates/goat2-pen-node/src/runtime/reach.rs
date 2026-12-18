@@ -73,10 +73,10 @@ impl Core {
         !s.zero_relay_anonymous || self.meant_to_be_reached()
     }
 
-    /// The decision of one uplink start: the account gate's when the account lane installed one, else the
-    /// signed-out policy ([`Core::allow_relay_uplinks`]).
+    /// The decision of one uplink start: the account gate's on a node that honours account state
+    /// ([`Core::account_gate`]), else the signed-out policy ([`Core::allow_relay_uplinks`]).
     pub fn relay_start_decision(&self) -> RelayStartDecision {
-        match self.ports().accounts {
+        match self.account_gate() {
             Some(gate) => gate.relay_start(self),
             None if self.allow_relay_uplinks() => RelayStartDecision::Open,
             None => RelayStartDecision::Anonymous,
@@ -117,7 +117,7 @@ impl Core {
             match self.relay_start_decision() {
                 RelayStartDecision::Open => {}
                 RelayStartDecision::Anonymous => {
-                    if ports.accounts.is_some() {
+                    if self.account_gate().is_some() {
                         // Go keeps a halt already set (a sign-out, a deletion): `if d.halted == ""`
                         self.relays().hold_if_open(halt::ANONYMOUS);
                     } else {
@@ -208,7 +208,7 @@ impl Core {
 
 /// `reachLoop`: rechecks the gate on every poke and every `every`.
 pub(crate) async fn reach_loop(core: Arc<Core>, every: Duration, mut stop: StopSignal) {
-    if core.ports().accounts.is_some() && !core.settings().zero_relay_anonymous {
+    if core.honours_accounts() && !core.settings().zero_relay_anonymous {
         // Go's reach loop runs only for a gated node (`reach.go:94-97`); the account lane reconciles on its own changes
         return;
     }
@@ -223,7 +223,7 @@ pub(crate) async fn reach_loop(core: Arc<Core>, every: Duration, mut stop: StopS
         let halted = core.relays().halted();
         let settled =
             halted == halt::STOPPED || halted == halt::LEFT || halted == halt::FAIL_CLOSED;
-        if let Some(gate) = core.ports().accounts {
+        if let Some(gate) = core.account_gate() {
             if settled {
                 continue;
             }

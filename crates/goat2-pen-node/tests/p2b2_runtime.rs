@@ -274,3 +274,92 @@ fn the_relay_reached_latch_clears() {
     b.clear_reached();
     assert!(!b.reached_up() && b.last_up().is_none());
 }
+
+/// Review round 1 (P1): the runtime lifts D7a only with the flag AND the gate. A gate on a node that keeps D7a is not
+/// consulted: a pending sign-out fails the node closed and a lock record is refused.
+#[tokio::test]
+async fn a_gate_without_the_flag_keeps_d7a() {
+    let s = scratch(&[]);
+    let gate = Arc::new(Gate::default());
+    gate.set(RelayStartDecision::Open);
+    let lane = Attach {
+        gate: Some(Arc::clone(&gate)),
+        links: Arc::default(),
+    };
+    let mut o = s.options();
+    o.signout_every = Duration::from_millis(20);
+    let d = start(&s, o, &[&lane]).await;
+    assert!(!d.core.honours_accounts());
+    let id = &s.id;
+    let lock = |m: &mut goat2_pen_store::mesh_file::MeshFile| {
+        let f = RecordFields {
+            on: true,
+            ..RecordFields::default()
+        };
+        m.set
+            .append(id, TYPE_LOCK, 1_700_000_000_002, &f)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    assert!(matches!(
+        d.core.commit_mesh(lock),
+        Err(goat2_pen_node::runtime::CommitError::Refused(_))
+    ));
+    assert!(
+        d.core.fail_closed().is_some(),
+        "the D7a transition failed it closed"
+    );
+    let s2 = scratch(&[]);
+    let gate2 = Arc::new(Gate::default());
+    let lane2 = Attach {
+        gate: Some(Arc::clone(&gate2)),
+        links: Arc::default(),
+    };
+    let mut o = s2.options();
+    o.signout_every = Duration::from_millis(20);
+    let d2 = start(&s2, o, &[&lane2]).await;
+    std::fs::write(s2.path("signout.pending"), b"1\n").unwrap();
+    until(|| d2.core.fail_closed().is_some()).await;
+    assert_eq!(
+        gate2.sign_outs.load(Ordering::SeqCst),
+        0,
+        "the gate was not asked"
+    );
+    for d in [d, d2] {
+        d.core.stop(StopReason::Stopped);
+        tokio::time::timeout(WAIT, d.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// Review round 1 (P1): the flag without the gate (an embedder that commits before installing the account lane, or
+/// never installs it) keeps the D7a commit check.
+#[tokio::test]
+async fn the_flag_without_a_gate_keeps_the_commit_check() {
+    let s = scratch(&[]);
+    let mut o = s.options();
+    o.honour_accounts = true;
+    let d = Daemon::new(o).unwrap();
+    assert!(!d.core().honours_accounts());
+    let id = &s.id;
+    let refused = d
+        .core()
+        .commit_mesh(|m: &mut goat2_pen_store::mesh_file::MeshFile| {
+            let f = RecordFields {
+                on: true,
+                ..RecordFields::default()
+            };
+            m.set
+                .append(id, TYPE_LOCK, 1_700_000_000_002, &f)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    assert!(matches!(
+        refused,
+        Err(goat2_pen_node::runtime::CommitError::Refused(_))
+    ));
+    assert!(!d.core().view().explicit_lock);
+}

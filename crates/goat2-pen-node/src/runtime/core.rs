@@ -259,6 +259,22 @@ impl Core {
         self.ports.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// The account lane's gate, only on a node that honours account state ([`Options::honour_accounts`]) and only
+    /// once the gate is installed: both are needed before the runtime lifts D7a (the commit check, the sign-out
+    /// fail-closed) or follows the gate's uplink decisions. A gate on a node without the flag (an embedder that keeps
+    /// D7a) and the flag without a gate (before the account lane is installed) both keep P2-A's rules.
+    pub fn account_gate(&self) -> Option<std::sync::Arc<dyn super::ports::AccountGate>> {
+        if !self.settings.honour_accounts {
+            return None;
+        }
+        self.ports().accounts
+    }
+
+    /// Whether D7a is lifted on this node now ([`Core::account_gate`] is present).
+    pub fn honours_accounts(&self) -> bool {
+        self.account_gate().is_some()
+    }
+
     /// The features `status` advertises: only what lanes installed (D9), in the order of Go's list
     /// (`statusFeatures`, `boundinvite.go:20-28`) whatever order the lanes installed them in; a feature Go does not
     /// list keeps its place after Go's.
