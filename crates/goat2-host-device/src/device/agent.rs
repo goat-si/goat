@@ -78,23 +78,26 @@ pub fn cleanup_legacy_agent_device_artifacts(data_dir: &Path) {
 pub fn physical_ios_recovery_hint(code: &str) -> Option<&'static str> {
     Some(match code {
         "sensor_conflict_9022" => {
-            "Another live view holds the iPhone's media sensor (CoreDevice 9022): call stop-all-streams for this device, then retry once."
+            "Another live view holds the iOS device's media sensor (CoreDevice 9022): call stop-all-streams for this device, then retry once."
         }
         "device_locked" => {
-            "The iPhone is locked: ask the person to unlock it, call wait-auth, then observe again before acting."
+            "The iOS device is locked: ask the person to unlock it, call wait-auth, then observe again before acting."
         }
         "lock_state_unknown" => {
-            "The iPhone's lock state could not be confirmed: retry in a moment; ask the person to unlock only when device_locked is reported."
+            "The iOS device's lock state could not be confirmed: retry in a moment; ask the person to unlock only when device_locked is reported."
         }
-        "device_busy" => "Another capture of this iPhone is in progress: retry shortly.",
+        "device_busy" => "Another capture of this iOS device is in progress: retry shortly.",
         "privacy_curtain_active" => {
-            "The privacy curtain is holding the iPhone's screen back (a secret fill or a pause in progress, or no confirmed observation yet): call observe, then retry; if observe fails, its error names the cause; if the person paused the device, wait until they resume it."
+            "The privacy curtain is holding the iOS device's screen back (a secret fill or a pause in progress, or no confirmed observation yet): call observe, then retry; if observe fails, its error names the cause; if the person paused the device, wait until they resume it."
+        }
+        "developer_mode_disabled" => {
+            "Enable Developer Mode on the iOS device: Settings -> Privacy & Security -> Developer Mode, restart the device and confirm, then retry."
         }
         "stale_screen" => {
             "The screen changed since your observation: call observe again and act on the new observation id."
         }
         "control_disabled" => {
-            "Control is off for this iPhone (read-only): stop device actions and ask the person to allow control in the Device panel."
+            "Control is off for this iOS device (read-only): stop device actions and ask the person to allow control in the Device panel."
         }
         "device_paused" => {
             "The person paused this device: stop device actions and wait until they resume it from the Device panel."

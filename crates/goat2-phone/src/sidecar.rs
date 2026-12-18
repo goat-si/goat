@@ -260,6 +260,7 @@ impl SidecarInstanceKey {
 struct PeerState {
     identity: Option<UdsPeerIdentity>,
     hevc_support: HashMap<String, bool>,
+    developer_mode: HashMap<String, bool>,
 }
 
 /// Supervised UDS NDJSON RPC transport to the standalone `agent-iphone` sidecar binary.
@@ -502,6 +503,9 @@ impl SidecarTransport {
         {
             cmd.arg("--dex-path").arg(dex);
         }
+        if let Some(adb_addr) = crate::adb_addr::resolve_adb_server_addr() {
+            cmd.arg("--adb-addr").arg(adb_addr);
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -515,13 +519,19 @@ impl SidecarTransport {
                 .into_phone_error()
         })?;
 
-        let stderr_drain = child
+        let mut stderr_drain = child
             .stderr
             .take()
             .map(|stderr| spawn_stderr_drain(stderr, self.stderr_ring.clone()));
 
         // Wait for the sidecar to emit its readiness line or bind its UDS socket.
-        let ready = wait_for_sidecar_ready(&mut child, &socket_path).await;
+        let ready = wait_for_sidecar_ready(
+            &mut child,
+            &socket_path,
+            &mut stderr_drain,
+            &self.stderr_ring,
+        )
+        .await;
         if let Err(err) = ready {
             graceful_shutdown_child(&mut child).await;
             if let Some(drain) = stderr_drain {
@@ -569,6 +579,7 @@ impl SidecarTransport {
                     .is_some_and(|prev| prev != peer_id)
                 {
                     peer.hevc_support.clear();
+                    peer.developer_mode.clear();
                     self.daemon_generation.fetch_add(1, Ordering::SeqCst);
                 }
                 Ok((resp, peer_id))
@@ -706,6 +717,10 @@ impl SidecarTransport {
         self.peer_state().hevc_support.get(device_id).copied()
     }
 
+    pub(crate) fn cached_developer_mode(&self, device_id: &str) -> Option<bool> {
+        self.peer_state().developer_mode.get(device_id).copied()
+    }
+
     async fn device_list(
         &self,
         label: &str,
@@ -715,15 +730,18 @@ impl SidecarTransport {
             .call_with_fallback_peer(label, json!({}), fallback, json!({}))
             .await;
         let mut peer = self.peer_state();
-        let (val, identity) = result.inspect_err(|_| peer.hevc_support.clear())?;
+        let (val, identity) = result.inspect_err(|_| {
+            peer.hevc_support.clear();
+            peer.developer_mode.clear();
+        })?;
         if peer.identity != Some(identity) {
             return Err(PhoneError::Transport(
                 "sidecar changed during discovery".into(),
             ));
         }
         // Replace the entire snapshot, including on malformed or empty replies.
-        let support = &mut peer.hevc_support;
-        support.clear();
+        peer.hevc_support.clear();
+        peer.developer_mode.clear();
         let (rows, label) = match val.get("devices") {
             Some(devices) => (devices, "devices field".to_owned()),
             None if val.is_array() => (&val, format!("{label} response")),
@@ -731,14 +749,18 @@ impl SidecarTransport {
         };
         let devices: Vec<DeviceDescriptor> = serde_json::from_value(rows.clone())
             .map_err(|e| PhoneError::Transport(format!("invalid {label}: {e}")))?;
-        // Keep optional stream evidence outside the shared descriptor wire format.
+        // Keep optional stream and Developer Mode evidence outside the shared descriptor wire format.
         for (device, row) in devices.iter().zip(rows.as_array().into_iter().flatten()) {
             if let Some(value) = row
                 .get("supportsHevcStream")
                 .or_else(|| row.get("supports_hevc_stream"))
                 .and_then(Value::as_bool)
             {
-                support.insert(device.device_id.clone(), value);
+                peer.hevc_support.insert(device.device_id.clone(), value);
+            }
+            if let Some(dev_mode) = crate::ios_diagnostics::parse_developer_mode_value(row) {
+                peer.developer_mode
+                    .insert(device.device_id.clone(), dev_mode);
             }
         }
         Ok(devices)
