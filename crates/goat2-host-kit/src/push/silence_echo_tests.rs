@@ -1,0 +1,145 @@
+//! Leaked no-reply markers (bug report 2026-12-18, bot-host-noreply-harden): a bot ended a turn
+//! with `NO_REPLY` and its agent went on writing the next prompt as its template renders it
+//! (`user`, `<USER_REQUEST>`, a GOAT watchdog wake). None of it may reach the person.
+
+use super::*;
+
+/// The payload of the bug report, as the bot chat showed it.
+const LEAKED: &str = "NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH] Your worker for \"fix ci\" (thr_1) stopped at 2026-12-18T01:02:03Z without reporting a result. Treat that work as failed: read its log, then retry it or tell the person.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-18T10:02:03+09:00.\n</ADDITIONAL_METADATA>";
+
+#[test]
+fn leaked_no_reply_with_echoed_watchdog_prompt_is_silent_as_a_whole() {
+    assert!(is_no_reply_placeholder(LEAKED));
+    assert!(is_silent_reply(LEAKED));
+    for variant in [
+        "NO_REPLY\n<USER_REQUEST>\nhi\n</USER_REQUEST>",
+        "NO_REPLY\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>",
+        "NO_REPLY\n[GOAT watchdog: SILENT_DEATH] Your worker ...",
+        "  NO_REPLY  \n\nuser:\n<USER_REQUEST>\n",
+        "[SILENT]\nuser\n<USER_REQUEST>\n",
+        "\u{60}NO_REPLY\u{60}\nuser\n<USER_REQUEST>\n",
+        "No response.\nmodel\n<user_query>\n",
+        "NO_REPLY\nuser",
+    ] {
+        assert!(is_no_reply_placeholder(variant), "{variant:?}");
+    }
+}
+
+#[test]
+fn wrapped_standalone_markers_are_placeholders() {
+    for wrapped in [
+        "\u{60}NO_REPLY\u{60}",
+        "\u{60}\u{60}\u{60}\nNO_REPLY\n\u{60}\u{60}\u{60}",
+        "\u{60}\u{60}\u{60}text\nNO_REPLY\n\u{60}\u{60}\u{60}",
+        "\"NO_REPLY\"",
+        "'NO_REPLY'",
+        "\u{201c}NO_REPLY\u{201d}",
+        "NO_REPLY!",
+        "NO_REPLY.",
+        " \n NO_REPLY \n ",
+        "\u{60}[SILENT]\u{60}",
+        "[SILENT].",
+        "**[SILENT]**",
+        "\"[SILENT]\"",
+        "\u{60}NO_REPORT\u{60}",
+        "nothing_to_do.",
+    ] {
+        assert!(is_no_reply_placeholder(wrapped), "{wrapped:?}");
+    }
+}
+
+#[test]
+fn answers_around_markers_stay_answers() {
+    for answer in [
+        "NO_REPLY\nActually, here is the answer: the build passed.",
+        "NO_REPLY: actually here is the answer",
+        "Use \u{60}NO_REPLY\u{60} when there is nothing to say.",
+        "The user asked for a summary. Here it is.",
+        "user\nnames are case-sensitive",
+        "NO_REPLY\nusername is jun",
+        "NO_REPLY\nThe <USER_REQUEST> tag is Antigravity's.",
+        "[silent]",
+        "(NO_REPORT)",
+        "No.",
+    ] {
+        assert!(!is_no_reply_placeholder(answer), "{answer:?}");
+    }
+    // The routine grammar keeps quoted markers as text.
+    assert!(!is_silent_reply("\u{60}NO_REPLY\u{60}"));
+    assert!(!is_silent_reply("NO_REPLY\nActually, three checks failed."));
+}
+
+#[test]
+fn stream_hold_drops_a_marker_followed_by_a_leaked_echo() {
+    let mut hold = BotNoReplyStreamHold::new();
+    for chunk in [
+        "NO_RE",
+        "PLY",
+        "\nus",
+        "er\n<USER_",
+        "REQUEST>\n[GOAT watchdog: SILENT_DEATH] Your worker for ",
+        &"x".repeat(400),
+        "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>",
+    ] {
+        assert_eq!(hold.push(chunk), StreamHoldAction::Holding, "{chunk:?}");
+    }
+    assert_eq!(hold.finish(), None);
+
+    // The whole leaked payload in one chunk.
+    let mut one = BotNoReplyStreamHold::new();
+    assert_eq!(one.push(LEAKED), StreamHoldAction::Holding);
+    assert_eq!(one.finish(), None);
+
+    for (chunks, expected) in [
+        (vec!["NO_REPLY\n<USER_RE", "QUEST>\nhi"], None),
+        (vec!["NO_REPLY\n[GO", "AT watchdog: STALLED] x"], None),
+        (vec!["\u{60}NO_REPLY\u{60}"], None),
+    ] {
+        let mut hold = BotNoReplyStreamHold::new();
+        for chunk in chunks {
+            assert_eq!(hold.push(chunk), StreamHoldAction::Holding, "{chunk:?}");
+        }
+        assert_eq!(hold.finish(), expected);
+    }
+}
+
+#[test]
+fn stream_hold_releases_a_marker_line_followed_by_a_real_answer_without_loss() {
+    let mut hold = BotNoReplyStreamHold::new();
+    assert_eq!(hold.push("NO_REPLY\nuser"), StreamHoldAction::Holding);
+    assert_eq!(
+        hold.push("name is jun"),
+        StreamHoldAction::Emit("NO_REPLY\nusername is jun".into())
+    );
+    assert_eq!(hold.finish(), Some(String::new()));
+
+    let mut answer = BotNoReplyStreamHold::new();
+    assert_eq!(answer.push("NO_REPLY\n\n"), StreamHoldAction::Holding);
+    assert_eq!(
+        answer.push("Here"),
+        StreamHoldAction::Emit("NO_REPLY\n\nHere".into())
+    );
+}
+
+#[test]
+fn prefix_check_holds_marker_then_echo_prefixes_only() {
+    for (input, expected) in [
+        ("NO_REPLY\n", true),
+        ("NO_REPLY\nu", true),
+        ("NO_REPLY\nuser", true),
+        ("NO_REPLY\nuser\n", true),
+        ("NO_REPLY\n<", true),
+        ("NO_REPLY\n</USER_REQ", true),
+        ("NO_REPLY\n[GOAT", true),
+        (LEAKED, true),
+        ("NO_REPLY\nHi", false),
+        ("NO_REPLY\nusers", false),
+        ("NO_REPLY\n<div>", false),
+    ] {
+        assert_eq!(
+            could_be_no_reply_placeholder_prefix(input),
+            expected,
+            "{input:?}"
+        );
+    }
+}

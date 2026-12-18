@@ -6,7 +6,7 @@
 //! and live/static secrets never leave this module.
 
 use goat2_contracts::{LogEvent, LogLine, RunOutcome, ThreadId, TurnItemBody};
-use goat2_host_kit::push::silence::is_no_reply_placeholder;
+use goat2_host_kit::push::silence::{is_no_reply_placeholder, strip_leaked_turn_echo};
 use goat2_host_ports::bot::watchdog::{Notice, WatchdogAlert};
 use goat2_secret_redaction::redact_text;
 
@@ -160,7 +160,8 @@ pub fn build_silent_recap_from_lines(
                     push_bounded_step(&mut recent_steps, format!("edited {count} file(s)"));
                 }
                 TurnItemBody::AssistantMessage { text, .. } => {
-                    let trimmed = text.trim();
+                    // A turn echo the agent leaked after its text is never part of a recap.
+                    let trimmed = strip_leaked_turn_echo(text.trim()).trim();
                     if !trimmed.is_empty() && !is_no_reply_placeholder(trimmed) {
                         let clean = double_redact(trimmed, MAX_SNIPPET_CHARS);
                         if !clean.is_empty() {

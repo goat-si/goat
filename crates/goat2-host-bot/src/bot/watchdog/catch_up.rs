@@ -164,7 +164,10 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
         return Some(false);
     }
     // Each run that ended without the person stopping it: did its own result reach the bot?
-    let judged: Vec<(work_ledger::RunWatch, bool, u64, bool)> = fresh
+    // And, when it did not, did it say it goes on waiting (until when: [note_waiting]'s rule)?
+    let stall = stall_ms(host);
+    type Judged = (work_ledger::RunWatch, bool, u64, bool, Option<i64>);
+    let judged: Vec<Judged> = fresh
         .iter()
         .filter(|(e, _)| !e.by_person && Some(&e.run_id) != active.as_ref())
         .map(|(e, until_ms)| {
@@ -174,8 +177,15 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 start_exact: e.start_exact,
                 until_ms: *until_ms,
             };
-            let (reported, scanned) = report_seen(host, &parent, card, Some(&watch), 0);
-            (watch, reported, scanned, e.usage_limited)
+            let seen = report_seen(host, &parent, card, Some(&watch), 0);
+            let waiting_until = seen.waiting_report_at_ms.map(|at| at + stall);
+            (
+                watch,
+                seen.reported,
+                seen.scanned,
+                e.usage_limited,
+                waiting_until,
+            )
         })
         .collect();
     let idle = card.active_run_id.is_none();
@@ -210,8 +220,9 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 }
             }
         }
-        for (watch, reported, scanned, usage_limited) in judged {
+        for (watch, reported, scanned, usage_limited, waiting_until) in judged {
             let latest = Some(&watch.run_id) == latest_id.as_ref();
+            let run_id = watch.run_id.clone();
             if latest && idle && waiting_limit {
                 // Worker failed on a usage limit and is still waiting for reset: hold its lane
                 // in `WorkState::Running` (`WaitingReset`) instead of settling as ended.
@@ -231,6 +242,9 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 }
             } else if !reported && !usage_limited {
                 l.record_ended(&bot, &card.title, &card.id, watch, now_ms, scanned);
+            }
+            if !reported && let Some(until) = waiting_until {
+                l.waiting(&card.id, Some(&run_id), until);
             }
         }
     });

@@ -129,6 +129,17 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     let cfg = l.config;
     let mut out = Vec::new();
     let mut silent_remote: Vec<u64> = Vec::new();
+    // A run that ended to wait on purpose is superseded once its worker has a later entry (it
+    // went on: a run of it is live, or a later run ended and is watched in its place).
+    let newest_seq: std::collections::HashMap<ThreadId, u64> =
+        l.entries.iter().fold(Default::default(), |mut m, e| {
+            if let Some(t) = &e.thread_id {
+                let s = m.entry(t.clone()).or_insert(e.seq);
+                *s = (*s).max(e.seq);
+            }
+            m
+        });
+    let mut superseded: Vec<u64> = Vec::new();
     for e in &mut l.entries {
         match e.state {
             // No card here to show progress, asks or a run end: only the peer's reports do.
@@ -195,9 +206,20 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                 }
             }
             WorkState::Ended => {
+                let waited = e.waiting_until_ms;
+                if waited.is_some()
+                    && e.thread_id
+                        .as_ref()
+                        .and_then(|t| newest_seq.get(t))
+                        .is_some_and(|newest| *newest > e.seq)
+                {
+                    superseded.push(e.seq);
+                    continue;
+                }
                 let due = e
                     .ended_at_ms
-                    .is_some_and(|at| now_ms - at >= cfg.silent_grace_ms);
+                    .is_some_and(|at| now_ms - at >= cfg.silent_grace_ms)
+                    && waited.is_none_or(|until| now_ms >= until);
                 if due && !e.silent_alerted {
                     e.silent_alerted = true;
                     if let Some(thread_id) = &e.thread_id {
@@ -213,8 +235,9 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
             WorkState::Queued => {}
         }
     }
-    l.entries
-        .retain(|e| !(e.state == WorkState::Ended && e.silent_alerted));
+    l.entries.retain(|e| {
+        !(e.state == WorkState::Ended && (e.silent_alerted || superseded.contains(&e.seq)))
+    });
     for seq in silent_remote {
         let Some(i) = l.entries.iter().position(|e| e.seq == seq) else {
             continue;

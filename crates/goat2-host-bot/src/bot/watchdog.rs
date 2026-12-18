@@ -48,6 +48,7 @@ mod catch_up;
 mod dismiss;
 mod reports;
 mod rows;
+mod waiting;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use catch_up::FAIL_LOG_READS;
@@ -57,10 +58,11 @@ pub use catch_up::{RunEnd, fill_starts};
 pub use dismiss::{dismissed_workers, work_dismissed};
 pub(crate) use reports::is_child_report_of;
 pub use reports::is_final_report;
-use reports::{rfc3339_ms, run_of};
+use reports::{is_waiting_report, rfc3339_ms, run_of};
 use rows::has_open_usage_limit;
 pub(crate) use rows::publish_rows;
 pub use rows::work_rows;
+use waiting::{ReportSeen, note_waiting, stall_ms};
 
 // --- On the host -----------------------------------------------------------------------------
 
@@ -94,18 +96,25 @@ const REPORT_PAGE: usize = 200;
 /// launcher's log, written at or after its run started. The log is read newest first, back to
 /// the run's start and never below `checked` (lines an earlier call already searched); with no
 /// start time known every line of the worker is searched. Returns whether it was seen and the
-/// newest launcher seq searched.
+/// newest launcher seq searched, and the newest `progress` / `needs_input` report of the run
+/// among the lines searched.
 fn report_seen(
     host: &Host,
     parent: &ThreadId,
     card: &ThreadCard,
     run: Option<&work_ledger::RunWatch>,
     checked: u64,
-) -> (bool, u64) {
+) -> ReportSeen {
     let registered = card.parent.is_some();
     let since = run.and_then(|r| r.started_at_ms);
+    let mut waiting_report_at_ms: Option<i64> = None;
+    let seen = |reported: bool, scanned: u64, waiting: Option<i64>| ReportSeen {
+        reported,
+        scanned,
+        waiting_report_at_ms: waiting,
+    };
     let Some(newest) = host.store().last_seq(parent) else {
-        return (false, checked);
+        return seen(false, checked, None);
     };
     let mut before = newest + 1;
     loop {
@@ -113,18 +122,18 @@ fn report_seen(
             Ok(page) => page,
             Err(err) => {
                 tracing::warn!(target: "goat2_host_core::bot::watchdog", %parent, %err, "launcher log unreadable; worker report not seen");
-                return (false, checked);
+                return seen(false, checked, None);
             }
         };
         let Some(first) = lines.first() else {
-            return (false, newest);
+            return seen(false, newest, waiting_report_at_ms);
         };
         before = first.seq;
         for line in lines.iter().rev() {
             if line.seq <= checked
                 || since.is_some_and(|s| rfc3339_ms(&line.at).is_some_and(|at| at < s))
             {
-                return (false, newest);
+                return seen(false, newest, waiting_report_at_ms);
             }
             let at = rfc3339_ms(&line.at);
             let found = match &line.event {
@@ -132,17 +141,24 @@ fn report_seen(
                     r.child_thread_id == card.id && is_child_report_of(r, run, at)
                 }
                 LogEvent::InputAccepted(a) if !registered => {
-                    matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id)
-                        && is_final_report(a, run, at)
+                    let from_worker = matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id);
+                    if from_worker
+                        && waiting_report_at_ms.is_none()
+                        && is_waiting_report(a, run, at)
+                    {
+                        // Newest first: the first one met is the newest.
+                        waiting_report_at_ms = at;
+                    }
+                    from_worker && is_final_report(a, run, at)
                 }
                 _ => false,
             };
             if found {
-                return (true, newest);
+                return seen(true, newest, waiting_report_at_ms);
             }
         }
         if !older {
-            return (false, newest);
+            return seen(false, newest, waiting_report_at_ms);
         }
     }
 }
@@ -345,14 +361,20 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                     .map(|e| (e.run.clone(), e.report_checked_seq))
                     .unwrap_or_default()
             });
-            let (reported, scanned) = report_seen(host, &parent, card, run.as_ref(), checked);
+            let seen = report_seen(host, &parent, card, run.as_ref(), checked);
             work_ledger::with(host, |l| {
-                l.set_report_checked(thread, scanned);
-                if let Some(p) = l.ended(thread, reported, now_ms) {
+                l.set_report_checked(thread, seen.scanned);
+                if let Some(p) = l.ended(thread, seen.reported, now_ms) {
                     enqueue_promotion(l, p, now_ms);
                     queued = true;
                 }
             });
+            if !seen.reported {
+                // Judged at the run end too: a worker whose children finish within a tick
+                // goes on before the next tick looks.
+                let run_id = run.as_ref().map(|r| r.run_id.as_str());
+                note_waiting(host, thread, run_id, seen.waiting_report_at_ms, now_ms);
+            }
         }
     }
     if structural || queued {
@@ -490,8 +512,18 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         let Some((_, parent)) = worker_bot(host, &card) else {
             continue;
         };
-        let (reported, scanned) = report_seen(host, &parent, &card, run.as_ref(), checked);
-        work_ledger::with(host, |l| l.settle_ended(seq, reported, scanned));
+        let seen = report_seen(host, &parent, &card, run.as_ref(), checked);
+        work_ledger::with(host, |l| l.settle_ended(seq, seen.reported, seen.scanned));
+        if !seen.reported {
+            let run_id = run.as_ref().map(|r| r.run_id.as_str());
+            if note_waiting(host, &thread, run_id, seen.waiting_report_at_ms, now_ms) {
+                host.bot_services()
+                    .work
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .dirty = true;
+            }
+        }
     }
     release_unstarted(host, now_ms);
     let alerts = work_ledger::with(host, |l| {

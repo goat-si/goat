@@ -19,6 +19,7 @@ use goat2_host_bot::bot::work_ledger::{
 };
 
 mod dismissed;
+mod reactive_wait;
 
 const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
@@ -1448,6 +1449,9 @@ async fn a_launched_worker_needs_a_final_report_of_this_run_on_its_launcher() {
 
     // Progress and needs_input are not results; a final report of an earlier run is not this
     // run's: completed without a result of its own = silent death.
+    // Progress and needs_input only defer the alert for the stall window after them
+    // (work_ledger_tests/reactive_wait.rs): the tick comes after that window, whichever of the
+    // real clock (the reports' times) and the fake T0 is later.
     let (bot_thread, quiet) = launched(&host, "Quiet");
     child_report(&host, &bot_thread, &quiet.id, Completed, None).await;
     tick_ms().await;
@@ -1459,7 +1463,8 @@ async fn a_launched_worker_needs_a_final_report_of_this_run_on_its_launcher() {
     child_report(&host, &bot_thread, &quiet.id, Completed, Some("run-older")).await;
     watchdog::observe(&host, &ended(&card, LatestRunOutcome::Completed), T0 + MIN);
     assert_eq!(state(&quiet.id), Some(WorkState::Ended));
-    let alerts = watchdog::tick(&host, T0 + 3 * MIN);
+    let past_the_wait = T0.max(chrono::Utc::now().timestamp_millis()) + 30 * MIN;
+    let alerts = watchdog::tick(&host, past_the_wait);
     assert!(
         matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &quiet.id),
         "{alerts:?}"

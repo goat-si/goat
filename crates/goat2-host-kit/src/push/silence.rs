@@ -4,7 +4,15 @@
 //! - `is_silent_reply(text)` matches ONLY raw trimmed whole replies:
 //!   - exact (ASCII case-insensitive): `nothing_to_do`, `[NOTHING_TO_DO]`, `NO_REPORT`, `NO_REPLY`
 //!   - prefix `[SILENT]` followed by EOF or whitespace (marker plus optional reason is silent)
+//!   - an exact marker alone on the first line, followed only by a leaked turn echo
+//!     ([starts_with_turn_echo]): the model kept writing the next prompt after its marker
 //!   - markers quoted inside code blocks or embedded in ordinary prose are never matched.
+//! - `is_no_reply_placeholder(text)` (bot replies) is wider: a marker or placeholder phrase may be
+//!   wrapped in backticks, a code fence, quotes, emphasis or closing punctuation, and a marker line
+//!   followed by a leaked turn echo is silent as a whole.
+//! - `strip_leaked_turn_echo(text)` cuts a leaked turn echo (a role line such as `user` followed
+//!   by a prompt-template tag such as `<USER_REQUEST>`, or such a tag opening a line) off the
+//!   end of a real answer.
 //! - `parse_triage_decision(text)` (for `ImportantUpdates` policy) detects standalone
 //!   `<decision>NOTIFY</decision>` or `<decision>DONT_NOTIFY</decision>` outside fenced/inline
 //!   code blocks, only when it is the entire reply or a standalone final non-empty line.
@@ -28,6 +36,16 @@ pub enum TriageDecision {
 
 /// Whether `text` is a silent marker reply (whole-reply match on trimmed raw text).
 pub fn is_silent_reply(text: &str) -> bool {
+    if is_silent_marker_text(text) {
+        return true;
+    }
+    // An exact marker line, then the next prompt the model echoed: nothing of it is a reply.
+    first_line_and_rest(text)
+        .is_some_and(|(first, rest)| is_silent_marker_text(first) && starts_with_turn_echo(rest))
+}
+
+/// [is_silent_reply] without the leaked-echo rule.
+fn is_silent_marker_text(text: &str) -> bool {
     let trimmed = text.trim();
     if EXACT_SILENT_MARKERS
         .iter()
@@ -38,6 +56,128 @@ pub fn is_silent_reply(text: &str) -> bool {
     trimmed
         .strip_prefix(SILENT_PREFIX)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+/// The first non-empty line of `text` (trimmed) and everything after it, when a line break
+/// follows that line.
+fn first_line_and_rest(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    let (first, rest) = text.split_once('\n')?;
+    Some((first.trim(), rest))
+}
+
+/// Role lines a model writes when it goes on with the transcript after its own turn (Gemini-style
+/// `user` / `model`, chat-style `assistant` / `system`), alone on a line, an optional colon after.
+const TURN_ECHO_ROLES: [&str; 6] = ["user", "assistant", "system", "model", "human", "developer"];
+
+/// Tags provider prompt templates wrap a turn in (Antigravity's `<USER_REQUEST>` and
+/// `<ADDITIONAL_METADATA>`, and the common harness tags of other agents), matched case-insensitive.
+const TURN_ECHO_TAGS: [&str; 12] = [
+    "user_request",
+    "additional_metadata",
+    "user_query",
+    "user_input",
+    "user_message",
+    "user_instructions",
+    "system-reminder",
+    "system_reminder",
+    "environment_context",
+    "remote_reports",
+    "conversation_summary",
+    "user_prompt",
+];
+
+/// The opening of a system message GOAT wakes a bot with (`[GOAT watchdog: ...]`,
+/// `[GOAT work queue]`, `[GOAT runtime note: ...]`).
+const GOAT_WAKE_PREFIX: &str = "[GOAT ";
+
+fn is_turn_echo_role_line(line: &str) -> bool {
+    let line = line.trim();
+    let line = line.strip_suffix(':').unwrap_or(line).trim_end();
+    TURN_ECHO_ROLES
+        .iter()
+        .any(|role| line.eq_ignore_ascii_case(role))
+}
+
+/// Whether `line` opens (or closes) one of [TURN_ECHO_TAGS]: `<USER_REQUEST>`, `</USER_REQUEST>`,
+/// `<user_query id="1">`.
+fn is_turn_echo_tag_line(line: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix('<') else {
+        return false;
+    };
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let end = rest
+        .find(|c: char| c == '>' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    if end == rest.len() {
+        return false;
+    }
+    let name = &rest[..end];
+    TURN_ECHO_TAGS
+        .iter()
+        .any(|tag| name.eq_ignore_ascii_case(tag))
+}
+
+fn is_goat_wake_line(line: &str) -> bool {
+    line.trim_start().starts_with(GOAT_WAKE_PREFIX)
+}
+
+/// Whether `rest` (what follows a no-reply marker line) starts with a leaked turn echo: its first
+/// non-empty line is a role line, a prompt-template tag or a GOAT system wake. Loose on purpose:
+/// after a marker that says "no reply", none of these is an answer to anyone.
+pub fn starts_with_turn_echo(rest: &str) -> bool {
+    rest.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| {
+            is_turn_echo_role_line(line) || is_turn_echo_tag_line(line) || is_goat_wake_line(line)
+        })
+}
+
+/// Byte offset of the line where a leaked turn echo starts in `text`, outside fenced code: a role
+/// line ([TURN_ECHO_ROLES]) whose next non-empty line is a prompt-template tag or a GOAT system
+/// wake, or a prompt-template tag opening a line. Strict, so a real answer that only mentions a
+/// role or a tag keeps every word: the line must be the template's own shape.
+pub fn leaked_turn_echo_start(text: &str) -> Option<usize> {
+    let mut in_fence: Option<&str> = None;
+    let mut offset = 0;
+    let mut role_line_at: Option<usize> = None;
+    for line in text.split_inclusive('\n') {
+        let at = offset;
+        offset += line.len();
+        let trimmed = line.trim();
+        if let Some(fence) = in_fence {
+            if trimmed.starts_with(fence) {
+                in_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = Some(&trimmed[..3]);
+            role_line_at = None;
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_turn_echo_tag_line(trimmed) && !trimmed.trim_start_matches('<').starts_with('/') {
+            return Some(role_line_at.unwrap_or(at));
+        }
+        if role_line_at.is_some() && is_goat_wake_line(trimmed) {
+            return role_line_at;
+        }
+        role_line_at = is_turn_echo_role_line(trimmed).then_some(at);
+    }
+    None
+}
+
+/// `text` without a leaked turn echo ([leaked_turn_echo_start]) and the blank space before it.
+/// An answer the model wrote before the echo is kept whole; text with no echo is unchanged.
+pub fn strip_leaked_turn_echo(text: &str) -> &str {
+    match leaked_turn_echo_start(text) {
+        Some(at) => text[..at].trim_end(),
+        None => text,
+    }
 }
 
 /// Whole replies a model writes when it means to say nothing at all (Codex models told to "end
@@ -60,16 +200,66 @@ const NO_REPLY_WRAPPING: &[char] = &[
     '(', ')', '[', ']', '<', '>', '*', '_', '"', '\'', '.', '!', '…', '-', '—', '–', '。',
 ];
 
+/// What may wrap a silent marker in a bot reply ([is_no_reply_placeholder]): backticks, quotes and
+/// emphasis on both sides, closing punctuation after it. Brackets stay (`[SILENT]` keeps its own).
+const MARKER_WRAPPING: &[char] = &['`', '"', '\'', '*', '“', '”', '‘', '’'];
+const MARKER_CLOSING: &[char] = &['.', '!', '。', '…'];
+
+/// `text` with a code fence (``` or ~~~, with or without a language) or backticks, quotes and
+/// emphasis around it, and closing punctuation after it, taken off.
+fn unwrap_marker(text: &str) -> &str {
+    let mut inner = text.trim();
+    for fence in ["```", "~~~"] {
+        if let Some(body) = inner.strip_prefix(fence)
+            && let Some(body) = body.trim_end().strip_suffix(fence)
+        {
+            // The opening line may name a language (```text); the body is on the lines after it.
+            inner = match body.split_once('\n') {
+                Some((lang, rest)) if !lang.trim().contains(char::is_whitespace) => rest,
+                _ => body,
+            };
+            break;
+        }
+    }
+    inner
+        .trim_matches(|c: char| c.is_whitespace() || MARKER_WRAPPING.contains(&c))
+        .trim_end_matches(|c: char| c.is_whitespace() || MARKER_CLOSING.contains(&c))
+        .trim_matches(|c: char| c.is_whitespace() || MARKER_WRAPPING.contains(&c))
+}
+
 /// Whether a bot's whole final message says nothing for the person: a silent marker
 /// ([is_silent_reply]) or a placeholder such as "No response." or "(no reply)". Such a message is
 /// never sent as the bot's reply. Only the whole reply matches: "No response from the server yet."
 /// is an answer. The bot chat applies the same rule (`@goat2/client` `isBotNoReplyPlaceholder`).
+///
+/// A marker may be wrapped (``NO_REPLY``, a fenced `NO_REPLY`, `"[SILENT]"`, `NO_REPLY.`), and a
+/// message whose first line is such a marker followed by a leaked turn echo
+/// ([starts_with_turn_echo]: `user` then `<USER_REQUEST>...`, or a `[GOAT watchdog: ...]` wake) is
+/// silent as a whole: the model ended its turn and then wrote out the next prompt.
 pub fn is_no_reply_placeholder(text: &str) -> bool {
+    if is_whole_placeholder(text) {
+        return true;
+    }
+    if first_line_and_rest(text)
+        .is_some_and(|(first, rest)| is_whole_placeholder(first) && starts_with_turn_echo(rest))
+    {
+        return true;
+    }
+    let stripped = strip_leaked_turn_echo(text);
+    stripped.len() != text.len() && is_whole_placeholder(stripped)
+}
+
+/// [is_no_reply_placeholder] without the leaked-echo rules.
+fn is_whole_placeholder(text: &str) -> bool {
     if is_silent_reply(text) {
         return true;
     }
+    let unwrapped = unwrap_marker(text);
+    if !unwrapped.is_empty() && is_silent_marker_text(unwrapped) {
+        return true;
+    }
     let core = text
-        .trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c))
+        .trim_matches(|c: char| c.is_whitespace() || c == '`' || NO_REPLY_WRAPPING.contains(&c))
         .replace(['_', '-'], " ")
         .to_lowercase();
     let core = core.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -205,10 +395,68 @@ pub fn could_be_no_reply_placeholder_prefix(buf: &str) -> bool {
     if is_no_reply_placeholder(buf) {
         return true;
     }
+    if could_be_marker_then_echo_prefix(buf) {
+        return true;
+    }
     if buf.len() > BOT_NO_REPLY_HOLD_MAX_BYTES {
         return false;
     }
     could_be_silent_prefix(buf) || could_be_no_reply_phrase_prefix(buf)
+}
+
+/// The first line after a complete marker line in a streamed reply, and whether a line break
+/// already ends it. None when the buffer does not start with a complete marker line.
+fn echo_line_after_marker(buf: &str) -> Option<(&str, bool)> {
+    let (first, rest) = first_line_and_rest(buf)?;
+    if !is_whole_placeholder(first) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    Some(match rest.split_once('\n') {
+        Some((line, _)) => (line.trim(), true),
+        None => (rest, false),
+    })
+}
+
+/// Whether a streamed reply is a marker line followed by a leaked turn echo that is already sure
+/// ([starts_with_turn_echo]): a whole role line, or a tag or GOAT wake opening the line. All the
+/// rest of such a reply is held and dropped.
+fn is_confirmed_marker_then_echo(buf: &str) -> bool {
+    echo_line_after_marker(buf).is_some_and(|(line, complete)| {
+        (complete && is_turn_echo_role_line(line))
+            || is_turn_echo_tag_line(line)
+            || is_goat_wake_line(line)
+    })
+}
+
+/// Whether a streamed reply that starts with a complete marker line may still turn into a leaked
+/// turn echo once more text arrives (`NO_REPLY\nus`, `NO_REPLY\n<USER_RE`, `NO_REPLY\n[GO`). The
+/// unfinished line is bounded by [BOT_NO_REPLY_HOLD_MAX_BYTES].
+fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
+    let Some((line, complete)) = echo_line_after_marker(buf) else {
+        return false;
+    };
+    if line.is_empty() || is_confirmed_marker_then_echo(buf) {
+        return true;
+    }
+    if complete || line.len() > BOT_NO_REPLY_HOLD_MAX_BYTES {
+        return false;
+    }
+    let role = line.strip_suffix(':').unwrap_or(line);
+    let starts_role = TURN_ECHO_ROLES.iter().any(|r| {
+        r.len() >= role.len()
+            && r.get(..role.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(role))
+    });
+    let starts_tag = line.strip_prefix('<').is_some_and(|rest| {
+        let name = rest.strip_prefix('/').unwrap_or(rest);
+        TURN_ECHO_TAGS.iter().any(|t| {
+            t.len() >= name.len()
+                && t.get(..name.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(name))
+        })
+    });
+    starts_role || starts_tag || GOAT_WAKE_PREFIX.starts_with(line)
 }
 
 /// Holds the opening prefix of a streamed bot reply while it still matches any no-reply
@@ -238,7 +486,8 @@ impl BotNoReplyStreamHold {
             return StreamHoldAction::Holding;
         }
         self.buffer.push_str(chunk);
-        if starts_with_confirmed_silent(&self.buffer) {
+        if starts_with_confirmed_silent(&self.buffer) || is_confirmed_marker_then_echo(&self.buffer)
+        {
             self.confirmed_silent = true;
             self.buffer.clear();
             return StreamHoldAction::Holding;
@@ -393,6 +642,10 @@ mod tests {
             "[SILENT]",
             "nothing_to_do",
             "(응답 없음)",
+            // A marker alone in backticks or a code fence is no answer either (bug report
+            // 2026-12-18: wrapped markers reached the bot chat).
+            "```\nNO_REPLY\n```",
+            "`NO_REPLY`",
         ] {
             assert!(is_no_reply_placeholder(placeholder), "{placeholder:?}");
         }
@@ -402,7 +655,7 @@ mod tests {
             "No.",
             "None.",
             "I sent no reply because the thread was closed.",
-            "```\nNO_REPLY\n```",
+            "```\nNO_REPLY\nand more\n```",
         ] {
             assert!(!is_no_reply_placeholder(answer), "{answer:?}");
         }
@@ -474,8 +727,9 @@ mod tests {
             ("NO_REPLY actually", false),
             ("No response. More", false),
             ("No response from the staging server yet.", false),
-            ("```\nNO_REPLY\n```", false),
-            ("`NO_REPLY`", false),
+            // Wrapped markers are whole placeholders since 2026-12-18 (bot-host-noreply-harden).
+            ("```\nNO_REPLY\n```", true),
+            ("`NO_REPLY`", true),
             ("Status: [SILENT]", false),
             ("[SILENT]ly done", false),
             ("[silent]", false),
@@ -528,3 +782,11 @@ mod tests {
         assert_eq!(long_silent.finish(), None);
     }
 }
+
+#[cfg(test)]
+#[path = "silence_echo_tests.rs"]
+mod echo_tests;
+
+#[cfg(test)]
+#[path = "silence_strip_tests.rs"]
+mod strip_tests;
