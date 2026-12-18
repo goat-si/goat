@@ -50,7 +50,7 @@ export function resolveActiveCursorModel(
   threadId: string,
   runId: string | null | undefined,
 ): string | null {
-  if (!client || !threadId) return null;
+  if (!client || !threadId || typeof client.getSnapshot !== "function") return null;
   const state = client.getSnapshot().state;
   const lines: ReadonlyArray<LogLine> = state.threads?.[threadId]?.lines ?? [];
 
@@ -118,7 +118,7 @@ export function useAgentCursorModelLabel(
   runId: string | null | undefined,
 ): string | null {
   return useSyncExternalStore(
-    client ? client.subscribe : noopSubscribe,
+    client && typeof client.subscribe === "function" ? client.subscribe : noopSubscribe,
     () => resolveActiveCursorModel(client, threadId, runId),
     () => null,
   );
