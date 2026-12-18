@@ -18,6 +18,11 @@ const SETTINGS_SEARCH_TERMS = {
     "relay",
   ],
   SettingsEnvironments: [
+    "paired hosts",
+    "direct host",
+    "hosts",
+    "devices",
+    "fleet",
     "machines",
     "default machine",
     "environments",

@@ -35,6 +35,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useEnvironments } from "../../state/environments";
+import { useFleetMachineCounts } from "../../state/use-fleet-machine-counts";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   isGoat2PenTarget,
@@ -138,13 +139,14 @@ interface SettingsListSection {
 function LocalSettingsRouteScreen(props: { readonly visibility: SettingsSurfaceVisibility }) {
   const gt = useGT();
   const { savedConnectionsById } = useSavedRemoteConnections();
+  const { fleetTotal } = useFleetMachineCounts();
   return (
     <SettingsList
       visibility={props.visibility}
       connections={[
         ...(props.visibility.showGoat2AccountRow ? [goat2AccountRow(gt)] : []),
         ...(props.visibility.showHubDevicesRow ? [hubDevicesRow(gt)] : []),
-        machinesRow(gt, Object.keys(savedConnectionsById).length),
+        machinesRow(gt, Object.keys(savedConnectionsById).length, fleetTotal),
         ...(props.visibility.showNotificationsRow ? [notificationsRow(gt("Notifications"))] : []),
         ...(props.visibility.showGoatConnectComingSoonRow ? [goatConnectComingSoonRow(gt)] : []),
       ]}
@@ -194,13 +196,23 @@ function goatConnectComingSoonRow(gt: ReturnType<typeof useGT>): SettingsListRow
   };
 }
 
-/** Paired machines, named as GOAT 2 names them everywhere else; "None" before the first pairing. */
-function machinesRow(gt: ReturnType<typeof useGT>, count: number): SettingsListRow {
+/** Direct paired hosts, with relayed fleet total when the Hub exposes additional machines; "None" before pairing. */
+function machinesRow(
+  gt: ReturnType<typeof useGT>,
+  pairedCount: number,
+  fleetCount: number,
+): SettingsListRow {
+  const value =
+    pairedCount === 0
+      ? gt("None")
+      : fleetCount > pairedCount
+        ? gt("{paired} · {fleet} in fleet", { paired: pairedCount, fleet: fleetCount })
+        : `${pairedCount}`;
   return {
     id: "SettingsEnvironments",
     icon: "desktopcomputer",
-    label: gt("Machines"),
-    value: count > 0 ? `${count}` : gt("None"),
+    label: gt("Paired hosts"),
+    value,
     valuePosition: "trailing",
     target: "SettingsEnvironments",
   };

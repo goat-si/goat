@@ -6,6 +6,8 @@ import { Platform, Text as NativeText } from "react-native";
 
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 
+export { THREAD_LIST_ROW_VIEWABILITY_CONFIG } from "./thread-list-row-visibility";
+
 /**
  * Whether the list pane is shown, for the iPad sidebar: it stays on screen while its route loses
  * focus to an open thread, and stays mounted when hidden. Undefined elsewhere, where focus decides.

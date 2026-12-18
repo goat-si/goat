@@ -428,7 +428,7 @@ describe("LibraryTabScreen live production data", () => {
     const filesTab = host.querySelector(
       '[data-testid="library-segment-files"]',
     ) as HTMLButtonElement;
-    expect(filesTab.getAttribute("role")).toBe("button");
+    expect(filesTab.getAttribute("role")).toBe("tab");
     expect(filesTab.getAttribute("aria-label")).toBe("Files");
     act(() => {
       filesTab.click();

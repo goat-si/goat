@@ -2,7 +2,7 @@ import { encodeRemoteMachineThreadId, type ProjectCardPager, type ProjectPageSta
 import { ThreadId, type EnvironmentId } from "@goat2/contracts";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { THREAD_LIST_V2_LAUNCH_PAGE } from "./threadListV2LaunchFold";
+import { THREAD_LIST_V2_LAUNCH_PAGE, type ThreadListV2LaunchMarker } from "./threadListV2LaunchFold";
 
 export interface LaunchPageSource {
   readonly id: EnvironmentId;
@@ -15,6 +15,9 @@ export interface LaunchPageTarget {
   readonly pager: ProjectCardPager;
   readonly threadId: string;
   readonly nodeId: string | undefined;
+  readonly before: string | null;
+  readonly loading: boolean;
+  readonly failed: boolean;
 }
 
 /** The launch pages of every source, by launcher row key: the count the host holds back and where to read more. */
@@ -30,7 +33,14 @@ export function launchPagesByRowKey(sources: readonly LaunchPageSource[]): {
       if (threadId === undefined || page.remaining <= 0) continue;
       const rowKey = scopedThreadKey(id, ThreadId.make(page.nodeId ? encodeRemoteMachineThreadId(page.nodeId, threadId) : threadId));
       unsent.set(rowKey, page.remaining);
-      targets.set(rowKey, { pager, threadId, nodeId: page.nodeId });
+      targets.set(rowKey, {
+        pager,
+        threadId,
+        nodeId: page.nodeId,
+        before: page.before,
+        loading: page.loading,
+        failed: page.failed,
+      });
     }
   }
   return { unsent, targets };
@@ -46,4 +56,22 @@ export function launchHeldSources(sources: readonly LaunchPageSource[], nodeId: 
 /** Opening a group lists a page: read more from the host while fewer than a page are here. */
 export function opensWithLaunchRead(loaded: number | undefined): boolean {
   return (loaded ?? 0) < THREAD_LIST_V2_LAUNCH_PAGE;
+}
+
+/** Already-expanded groups (saved preference or deep-linked route) that still hold fewer than one page locally. */
+export function expandedGroupsNeedingInitialRead(
+  markers: readonly ThreadListV2LaunchMarker[] | undefined,
+  targets: ReadonlyMap<string, LaunchPageTarget>,
+): ReadonlyArray<{ readonly rowKey: string; readonly target: LaunchPageTarget }> {
+  if (!markers || markers.length === 0 || targets.size === 0) return [];
+  const pending: Array<{ readonly rowKey: string; readonly target: LaunchPageTarget }> = [];
+  for (const { entry } of markers) {
+    if (entry.kind !== "launch-group" || !entry.expanded || !opensWithLaunchRead(entry.loaded)) {
+      continue;
+    }
+    const target = targets.get(entry.parentKey);
+    if (target === undefined || target.loading || target.failed) continue;
+    pending.push({ rowKey: entry.parentKey, target });
+  }
+  return pending;
 }

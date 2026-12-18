@@ -2,7 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { ProjectCardPager } from "@goat2/client";
 import type { EnvironmentId } from "@goat2/contracts";
 
-import { launchHeldSources, launchPagesByRowKey, opensWithLaunchRead } from "./launchPages";
+import {
+  expandedGroupsNeedingInitialRead,
+  launchHeldSources,
+  launchPagesByRowKey,
+  opensWithLaunchRead,
+} from "./launchPages";
 
 describe("launchPagesByRowKey", () => {
   it("keys each launch page by the launcher's row, remote machines included, and skips finished ones", () => {
@@ -39,5 +44,33 @@ describe("launchPagesByRowKey", () => {
     expect(opensWithLaunchRead(10)).toBe(true);
     expect(opensWithLaunchRead(undefined)).toBe(true);
     expect(opensWithLaunchRead(25)).toBe(false);
+  });
+
+  it("selects only expanded groups with fewer than 25 loaded rows and non-loading/non-failed launch pages", () => {
+    const pager = new ProjectCardPager(async () => ({ cards: [], pages: [] }), () => undefined);
+    const id = "home" as EnvironmentId;
+    const { targets } = launchPagesByRowKey([
+      {
+        id,
+        pager,
+        launches: [
+          { projectId: null, parentThreadId: "saved-open", totalCount: 100, remaining: 90, before: "c1", loading: false, failed: false, sort: "settled" },
+          { projectId: null, parentThreadId: "collapsed", totalCount: 100, remaining: 90, before: "c2", loading: false, failed: false, sort: "settled" },
+          { projectId: null, parentThreadId: "already-full", totalCount: 100, remaining: 75, before: "c3", loading: false, failed: false, sort: "settled" },
+          { projectId: null, parentThreadId: "busy", totalCount: 100, remaining: 90, before: "c4", loading: true, failed: false, sort: "settled" },
+          { projectId: null, parentThreadId: "errored", totalCount: 100, remaining: 90, before: "c5", loading: false, failed: true, sort: "settled" },
+        ],
+      },
+    ]);
+    const markers = [
+      { afterIndex: 0, entry: { kind: "launch-group" as const, parentKey: "home:saved-open", depth: 0, label: "100 threads", states: [], expanded: true, loaded: 10 } },
+      { afterIndex: 1, entry: { kind: "launch-group" as const, parentKey: "home:collapsed", depth: 0, label: "100 threads", states: [], expanded: false, loaded: 10 } },
+      { afterIndex: 2, entry: { kind: "launch-group" as const, parentKey: "home:already-full", depth: 0, label: "100 threads", states: [], expanded: true, loaded: 25 } },
+      { afterIndex: 3, entry: { kind: "launch-group" as const, parentKey: "home:busy", depth: 0, label: "100 threads", states: [], expanded: true, loaded: 10 } },
+      { afterIndex: 4, entry: { kind: "launch-group" as const, parentKey: "home:errored", depth: 0, label: "100 threads", states: [], expanded: true, loaded: 10 } },
+    ];
+    expect(expandedGroupsNeedingInitialRead(markers, targets).map((entry) => entry.rowKey)).toEqual([
+      "home:saved-open",
+    ]);
   });
 });

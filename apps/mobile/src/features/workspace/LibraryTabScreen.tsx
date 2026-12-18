@@ -375,7 +375,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
 
       {/* Files | Memory Segmented Control */}
       <View
-        accessibilityRole={Platform.OS === "ios" ? "tabbar" : "tablist"}
+        accessibilityRole="tablist"
         className="mx-4 mb-3 flex-row rounded-xl bg-grouped-card p-1"
       >
         {(
@@ -390,7 +390,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
             <Pressable
               key={key}
               testID={`library-segment-${key}`}
-              accessibilityRole={Platform.OS === "ios" ? "button" : "tab"}
+              accessibilityRole="tab"
               accessibilityLabel={label}
               accessibilityState={{ selected: active }}
               onPress={() => setLocalSegment(key)}

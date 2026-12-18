@@ -1,13 +1,18 @@
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
 import { projectCardPagerFor } from "@goat2/client-runtime/goat2/projectPages";
 import { ProjectId, type EnvironmentId } from "@goat2/contracts";
-import { useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { machineTransportId, parseRemoteMachineKey } from "../../lib/fleetMachineKey";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { PROJECT_THREAD_PAGE_COUNT, THREAD_LIST_V2_SETTLED_INITIAL_COUNT as PREVIEW } from "./threadListV2";
 import { THREAD_LIST_V2_LAUNCH_PAGE } from "./threadListV2LaunchFold";
-import { launchHeldSources, launchPagesByRowKey, opensWithLaunchRead } from "./launchPages";
+import {
+  expandedGroupsNeedingInitialRead,
+  launchHeldSources,
+  launchPagesByRowKey,
+  opensWithLaunchRead,
+} from "./launchPages";
 import { useThreadListV2 } from "./useThreadListV2";
 
 type Input = Omit<Parameters<typeof useThreadListV2>[0], "settledLimit" | "pageProjectThreads"> & {
@@ -94,6 +99,31 @@ export function usePagedThreadList(input: Input) {
   });
   const { layout, olderSettledShelf: legacy } = list;
   const project = layout.projectWindow;
+  const autoReadGroups = useRef(new Set<string>());
+  const pendingInitialGroups = useMemo(
+    () =>
+      input.visible
+        ? expandedGroupsNeedingInitialRead(layout.launchMarkers, launchPages.targets)
+        : [],
+    [input.visible, layout.launchMarkers, launchPages.targets],
+  );
+  // oxlint-disable-next-line goat/react-effect-budget -- fills the initial 25-row page window once per expansion for launch groups already expanded via saved preferences or deep-linked route
+  useEffect(() => {
+    const expandedKeys = new Set(
+      (layout.launchMarkers ?? []).flatMap(({ entry }) =>
+        entry.kind === "launch-group" && entry.expanded ? [entry.parentKey] : [],
+      ),
+    );
+    for (const key of autoReadGroups.current) {
+      if (!expandedKeys.has(key)) autoReadGroups.current.delete(key);
+    }
+    for (const { rowKey, target } of pendingInitialGroups) {
+      if (autoReadGroups.current.has(rowKey)) continue;
+      autoReadGroups.current.add(rowKey);
+      void target.pager.nextChildren(target.threadId, target.nodeId);
+    }
+  }, [layout.launchMarkers, pendingInitialGroups]);
+
   // "More" lists loaded threads first, and asks the host for the next page once those run short.
   const showMoreLaunched = (parentKey: string) => {
     list.launchGroups.showAll(parentKey);
@@ -107,7 +137,11 @@ export function usePagedThreadList(input: Input) {
   // Opening a group lists its first page: when the host holds back threads and fewer than a page are here, read more.
   const toggleLaunched = (parentKey: string, isExpanded: boolean) => {
     list.launchGroups.toggle(parentKey, isExpanded);
-    if (isExpanded) return;
+    if (isExpanded) {
+      autoReadGroups.current.delete(parentKey);
+      return;
+    }
+    autoReadGroups.current.add(parentKey);
     const target = launchPages.targets.get(parentKey);
     const group = layout.launchMarkers?.find(({ entry }) => entry.kind === "launch-group" && entry.parentKey === parentKey)?.entry;
     if (target !== undefined && group?.kind === "launch-group" && opensWithLaunchRead(group.loaded)) {

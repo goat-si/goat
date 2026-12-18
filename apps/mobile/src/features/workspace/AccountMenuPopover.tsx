@@ -9,6 +9,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useWorkspaceState } from "../../state/workspace";
+import { useFleetMachineCountsForEnvironments } from "../../state/use-fleet-machine-counts";
 import { useFleetUiState } from "../fleet/fleetModel";
 import { openMobileMediaStudio } from "../media-gen/events";
 import { useMobilePreviewDemoState, setMobilePreviewDemoState } from "../showcase/mobilePreviewDemo";
@@ -140,13 +141,15 @@ function OpenAccountMenuPopover(props: {
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceState();
   const fleetUi = useFleetUiState();
+  const fleetCounts = useFleetMachineCountsForEnvironments(workspace.environments, {
+    visible: !props.demo.enabled,
+  });
   const [pickingMediaMachine, setPickingMediaMachine] = useState(false);
   const { onClose, demo } = props;
 
-  const machineCount = demo.enabled ? demo.machineCount : workspace.environments.length;
-  const onlineCount = demo.enabled
-    ? demo.onlineMachineCount
-    : workspace.environments.filter((env) => env.connectionState === "connected").length;
+  const pairedCount = demo.enabled ? demo.machineCount : fleetCounts.pairedTotal;
+  const pairedOnlineCount = demo.enabled ? demo.onlineMachineCount : fleetCounts.pairedOnline;
+  const hasRelayedFleet = !demo.enabled && fleetCounts.fleetTotal > pairedCount;
   const selectedMediaEnvironment = demo.enabled
     ? null
     : fleetUi.selectedEnvironmentId !== null
@@ -158,13 +161,18 @@ function OpenAccountMenuPopover(props: {
   const hasMediaMachines = !demo.enabled && workspace.environments.length > 0;
   const displayName = demo.enabled ? demo.accountName : gt("GOAT");
   const machineStatus =
-    machineCount === 0
-      ? gt("No machines paired")
-      : gt("{online} of {total} machines online", {
-          online: onlineCount,
-          total: machineCount,
-        });
-  const demoSubtitle = `${demo.accountEmail} · ${machineCount} machines`;
+    pairedCount === 0 && (demo.enabled || fleetCounts.fleetTotal === 0)
+      ? gt("No hosts paired")
+      : hasRelayedFleet
+        ? gt("{online} of {total} fleet machines online", {
+            online: fleetCounts.fleetOnline,
+            total: fleetCounts.fleetTotal,
+          })
+        : gt("{total, plural, one {{online} of # paired host online} other {{online} of # paired hosts online}}", {
+            online: pairedOnlineCount,
+            total: pairedCount,
+          });
+  const demoSubtitle = `${demo.accountEmail} · ${pairedCount} machines`;
   const prBadge = demo.enabled ? demo.openPrCount : (props.openPrCount ?? 0);
   const initial = displayName.trim().charAt(0).toUpperCase() || "G";
 
@@ -289,8 +297,8 @@ function OpenAccountMenuPopover(props: {
                     />
                     <AccountMenuRow
                       icon="desktopcomputer"
-                      label={gt("Machines & Pairing")}
-                      badge={machineCount > 0 ? machineCount : null}
+                      label={gt("Paired hosts")}
+                      badge={pairedCount > 0 ? pairedCount : null}
                       onPress={() =>
                         runAction(() => openSettings(navigation, "SettingsEnvironments"))
                       }
