@@ -504,7 +504,11 @@ pub fn home_files(n: &Node) -> Vec<String> {
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|f| !f.ends_with(".lock") && f != "daemon.json")
+        // daemon.json and the temporary file of its atomic rewrite (`.daemon.json.tmp<n>`) follow the running daemon's
+        // uplink state on their own schedule
+        .filter(|f| {
+            !f.ends_with(".lock") && f != "daemon.json" && !f.starts_with(".daemon.json.tmp")
+        })
         .collect();
     f.sort();
     f
