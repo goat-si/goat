@@ -33,7 +33,7 @@ export interface ZoomControlHandle {
 }
 
 /** Resets Electron webContents zoom to 1.0 before viewport resize/emulation and returns a restorer. */
-export function normalizeZoomForResize(zoom: ZoomControlHandle | undefined): () => void {
+function normalizeZoomForResize(zoom: ZoomControlHandle | undefined): () => void {
   if (!zoom) return () => undefined;
   let previous = 1;
   try {
@@ -61,11 +61,7 @@ export async function runEmulationPlan(
 ): Promise<EmulationRun> {
   const hasViewportResize = steps.some((step) => step.method === "Emulation.setDeviceMetricsOverride");
   if (hasViewportResize && zoom) {
-    try {
-      if (zoom.getZoomFactor() !== 1) zoom.setZoomFactor(1);
-    } catch {
-      // Ignore zoom read/write errors on detached guests.
-    }
+    normalizeZoomForResize(zoom);
   }
   for (const step of steps) {
     if (dialogOpen()) return "dialog_open";

@@ -6,7 +6,7 @@ export interface OffMainThreadWaitClient {
  * Builds an in-page async expression that waits for `document.readyState !== "loading"` using
  * `DOMContentLoaded` (no main-thread polling loop).
  */
-export function buildDomReadyInPageExpression(timeoutMs: number): string {
+function buildDomReadyInPageExpression(timeoutMs: number): string {
   const safeTimeout = Math.max(10, Math.min(30_000, Math.floor(timeoutMs)));
   return `new Promise((resolve) => {
     if (typeof document !== "undefined" && document.readyState !== "loading") {
@@ -35,7 +35,7 @@ export function buildDomReadyInPageExpression(timeoutMs: number): string {
  * Builds an in-page MutationObserver + rAF wait expression for URL / load-state / selector checks
  * so WebView wait commands execute off the Electron main thread.
  */
-export function buildOffMainThreadWaitExpression(input: {
+function buildOffMainThreadWaitExpression(input: {
   readonly kind: "dom_ready" | "url_includes" | "selector";
   readonly target?: string;
   readonly timeoutMs: number;
@@ -105,7 +105,7 @@ export async function waitForDomReadyOffMainThread(
     const contextId = world?.executionContextId;
     if (typeof contextId !== "number") return "unsupported";
     const reply = (await client.send("Runtime.evaluate", {
-      expression: buildDomReadyInPageExpression(timeoutMs),
+      expression: buildOffMainThreadWaitExpression({ kind: "dom_ready", timeoutMs }),
       contextId,
       awaitPromise: true,
       returnByValue: true,
