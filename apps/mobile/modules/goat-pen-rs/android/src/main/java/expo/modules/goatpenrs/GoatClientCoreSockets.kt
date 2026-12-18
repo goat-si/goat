@@ -44,15 +44,22 @@ class GoatClientCoreSockets(
       onActivity = { activity -> onActivity(socketId, activity) },
       onError = { error -> onError(socketId, error) },
     )
-    bridge.start()
+    try {
+      bridge.start()
+    } catch (error: Throwable) {
+      engine.close()
+      throw error
+    }
     val attached = Attached(engine, bridge)
     if (sockets.putIfAbsent(socketId, attached) != null) {
       bridge.close()
+      engine.close()
       return false
     }
     if (!ingress.register(socketId, this)) {
       sockets.remove(socketId, attached)
       bridge.close()
+      engine.close()
       return false
     }
     return true
@@ -83,6 +90,16 @@ class GoatClientCoreSockets(
   /** Detaches every socket (module teardown). */
   fun detachAll() {
     for (socketId in sockets.keys.toList()) detach(socketId)
+  }
+
+  fun trimMemory() {
+    for ((id, attached) in sockets.entries) {
+      try {
+        attached.engine.trimMemory()
+      } catch (error: Exception) {
+        onError(id, error)
+      }
+    }
   }
 
   // NativeFrameSink (the socket's reader thread)

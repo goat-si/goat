@@ -5,6 +5,8 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import org.json.JSONObject
 import org.json.JSONArray
 
@@ -79,8 +81,17 @@ internal object GoatComposerClipboard {
 }
 
 class GoatComposerEditorModule : Module() {
+  private val memoryCallbacks = object : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) {
+      if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) GoatChipIcons.trimMemory()
+    }
+    override fun onLowMemory() = GoatChipIcons.trimMemory()
+    override fun onConfigurationChanged(configuration: Configuration) = Unit
+  }
   override fun definition() = ModuleDefinition {
     Name("GoatComposerEditor")
+    OnCreate { appContext.applicationContext.registerComponentCallbacks(memoryCallbacks) }
+    OnDestroy { appContext.applicationContext.unregisterComponentCallbacks(memoryCallbacks) }
 
     AsyncFunction("writeContextClipboard") { text: String, fragment: String ->
       GoatComposerClipboard.write(requireNotNull(appContext.reactContext), text, fragment)
