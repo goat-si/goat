@@ -13,7 +13,7 @@ use crate::rpc_ffi::FfiRpcInboundEvent;
 use crate::thread_session_ffi::DEFAULT_STREAM_COALESCE_MS;
 
 use super::convert::{meta_to_activity_input, meta_to_shell_card, meta_to_thread_summary};
-use super::pipeline::{ActiveMarkdownSlot, MegazordInner};
+use super::pipeline::{ActiveMarkdownSlot, BufferedVisibleMeta, MegazordInner};
 use super::types::{FfiNativeChangeBatch, FfiNativeClientError, FfiNativeIngestOutcome};
 
 impl MegazordInner {
@@ -58,16 +58,9 @@ impl MegazordInner {
         let parsed = parse_pipeline_frame(&raw_json);
         let decision = {
             let mut guard = self.lock_runtime()?;
-            let dec = guard
+            guard
                 .runtime
-                .process_parsed_frame(environment_id, parsed, now_ms);
-            if let Some(ref vd) = dec.visible_delta {
-                guard.active_item_ids.insert(
-                    (vd.environment_id.clone(), vd.thread_id.clone()),
-                    vd.item_id.clone(),
-                );
-            }
-            dec
+                .process_parsed_frame(environment_id, parsed, now_ms)
         };
 
         if decision.suppressed_offscreen {
@@ -79,9 +72,13 @@ impl MegazordInner {
             let _ = self.composer_outbox.ack_delivered(req_id.clone(), now_ms);
         }
 
-        // Step 6b: Synchronize Workspace thread summary + Priority Inbox + dirty shell card.
+        // Step 6b: Synchronize Workspace thread summary (preserving existing user metadata) +
+        // Priority Inbox + dirty shell card.
         if let Some(ref meta) = decision.thread_meta {
-            let _ = self.workspace.upsert_thread(meta_to_thread_summary(meta));
+            let _ = self.workspace.upsert_thread_preserving_metadata(
+                meta_to_thread_summary(meta),
+                meta.title_explicit,
+            );
             let _ = self
                 .thread_session
                 .upsert_activity_item(meta_to_activity_input(meta), now_ms);
@@ -115,30 +112,7 @@ impl MegazordInner {
         // Step 6c & 7: Single unified flow for active visible thread:
         // Engine -> OPT-7 ThreadSessionCoalescer -> VisibleThreadDelta + StreamingMarkdownSession.
         if let Some(ref vd) = decision.visible_delta {
-            let _ = self.thread_session.open_thread_session(
-                vd.environment_id.clone(),
-                vd.thread_id.clone(),
-                now_ms,
-            );
-            if let Ok(coalesce) = self.thread_session.enqueue_session_delta(
-                vd.environment_id.clone(),
-                vd.thread_id.clone(),
-                vd.text.clone(),
-                now_ms,
-            ) && let Some(packet) = coalesce.flushed
-            {
-                let merged = packet.deltas.concat();
-                self.emit_visible_chunk(
-                    &packet.environment_id,
-                    &packet.thread_id,
-                    &vd.item_id,
-                    vd.offset_utf16,
-                    merged,
-                    vd.is_final,
-                )?;
-            } else if vd.is_final {
-                self.flush_coalesced_internal(now_ms.saturating_add(DEFAULT_STREAM_COALESCE_MS))?;
-            }
+            self.route_visible_delta(vd, now_ms)?;
         }
 
         // Step 8: Persist active visible thread checkpoint into conversations.sqlite when Active.
@@ -174,6 +148,104 @@ impl MegazordInner {
             suppressed_offscreen: decision.suppressed_offscreen,
             wake_queued,
         })
+    }
+
+    fn route_visible_delta(
+        &self,
+        vd: &goat2_client_core::pipeline::types::VisibleDeltaEmit,
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
+        let key = (vd.environment_id.clone(), vd.thread_id.clone());
+
+        // If a different item_id is currently buffered for this visible thread, flush the previous
+        // item first so multi-item text and UTF-16 offsets never mix.
+        let needs_item_switch_flush = {
+            let guard = self.lock_runtime()?;
+            guard
+                .buffered_visible_meta
+                .get(&key)
+                .is_some_and(|meta| meta.item_id != vd.item_id)
+        };
+        if needs_item_switch_flush {
+            self.flush_coalesced_internal(now_ms.saturating_add(DEFAULT_STREAM_COALESCE_MS))?;
+        }
+
+        // Ensure the visible thread session is open; evict offscreen sessions if external callers
+        // filled the 128-session cap so visible tokens are never silently dropped.
+        if self
+            .thread_session
+            .open_thread_session(vd.environment_id.clone(), vd.thread_id.clone(), now_ms)
+            .is_err()
+        {
+            let _ = self.thread_session.evict_sessions_on_memory_warning(true);
+            let _ = self.thread_session.open_thread_session(
+                vd.environment_id.clone(),
+                vd.thread_id.clone(),
+                now_ms,
+            );
+        }
+
+        // Handle empty terminal `is_final: true` frame cleanly without dropping completion signal.
+        if vd.text.is_empty() {
+            if vd.is_final {
+                let flushed = self
+                    .flush_coalesced_internal(now_ms.saturating_add(DEFAULT_STREAM_COALESCE_MS))?;
+                if flushed == 0 {
+                    self.emit_visible_chunk(
+                        &vd.environment_id,
+                        &vd.thread_id,
+                        &vd.item_id,
+                        vd.offset_utf16,
+                        String::new(),
+                        true,
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+
+        // Record the FIRST buffered chunk's exact `offset_utf16` and `item_id`.
+        {
+            let mut guard = self.lock_runtime()?;
+            let entry = guard
+                .buffered_visible_meta
+                .entry(key.clone())
+                .or_insert_with(|| BufferedVisibleMeta {
+                    item_id: vd.item_id.clone(),
+                    first_offset_utf16: vd.offset_utf16,
+                    is_final: vd.is_final,
+                });
+            entry.is_final |= vd.is_final;
+        }
+
+        if let Ok(coalesce) = self.thread_session.enqueue_session_delta(
+            vd.environment_id.clone(),
+            vd.thread_id.clone(),
+            vd.text.clone(),
+            now_ms,
+        ) && let Some(packet) = coalesce.flushed
+        {
+            let meta = {
+                let mut guard = self.lock_runtime()?;
+                guard.buffered_visible_meta.remove(&key)
+            };
+            let (item_id, first_offset, is_final) = match meta {
+                Some(m) => (m.item_id, m.first_offset_utf16, m.is_final || vd.is_final),
+                None => (vd.item_id.clone(), vd.offset_utf16, vd.is_final),
+            };
+            let merged = packet.deltas.concat();
+            self.emit_visible_chunk(
+                &packet.environment_id,
+                &packet.thread_id,
+                &item_id,
+                first_offset,
+                merged,
+                is_final,
+            )?;
+        } else if vd.is_final {
+            self.flush_coalesced_internal(now_ms.saturating_add(DEFAULT_STREAM_COALESCE_MS))?;
+        }
+        Ok(())
     }
 
     fn handle_rpc_ingress(
@@ -270,33 +342,39 @@ impl MegazordInner {
         text: String,
         is_final: bool,
     ) -> Result<(), FfiNativeClientError> {
-        if text.is_empty() {
+        if text.is_empty() && !is_final {
             return Ok(());
         }
+        // Step 7: Advance active StreamingMarkdownSession atomically (zero revision TOCTOU race).
         let md_session = {
             let mut md = self
                 .active_markdown
                 .lock()
                 .map_err(|_| FfiNativeClientError::Poisoned)?;
-            let needs_init = !md.as_ref().is_some_and(|slot| {
-                slot.environment_id == environment_id && slot.thread_id == thread_id
+            let same_slot = md.as_ref().is_some_and(|slot| {
+                slot.environment_id == environment_id
+                    && slot.thread_id == thread_id
+                    && slot
+                        .item_id
+                        .as_deref()
+                        .is_none_or(|existing| existing == item_id)
             });
-            if needs_init {
+            if !same_slot {
                 *md = Some(ActiveMarkdownSlot {
                     environment_id: environment_id.to_owned(),
                     thread_id: thread_id.to_owned(),
+                    item_id: Some(item_id.to_owned()),
                     session: StreamingMarkdownSession::new(),
                 });
+            } else if let Some(slot) = md.as_mut()
+                && slot.item_id.is_none()
+            {
+                slot.item_id = Some(item_id.to_owned());
             }
             md.as_ref().map(|slot| Arc::clone(&slot.session))
         };
-        if let Some(session) = md_session
-            && let Ok(rev) = session.revision()
-        {
-            let _ = session.append_delta(rev, text.clone());
-            if is_final && let Ok(next_rev) = session.revision() {
-                let _ = session.finish(next_rev);
-            }
+        if let Some(session) = md_session {
+            let _ = session.append_and_maybe_finish(&text, is_final);
         }
 
         let mut guard = self.lock_runtime()?;
@@ -325,29 +403,26 @@ impl MegazordInner {
 
         let mut emitted = 0u64;
         for pkt in packets {
-            let (is_visible, item_id, is_final) = {
-                let guard = self.lock_runtime()?;
+            let key = (pkt.environment_id.clone(), pkt.thread_id.clone());
+            let (is_visible, meta) = {
+                let mut guard = self.lock_runtime()?;
                 let vis = guard
                     .runtime
                     .is_thread_visible(&pkt.environment_id, &pkt.thread_id);
-                let item_id = guard
-                    .active_item_ids
-                    .get(&(pkt.environment_id.clone(), pkt.thread_id.clone()))
-                    .cloned()
-                    .unwrap_or_else(|| "item-stream".to_owned());
-                let is_final = guard
-                    .runtime
-                    .thread_meta(&pkt.environment_id, &pkt.thread_id)
-                    .is_some_and(|m| m.is_final);
-                (vis, item_id, is_final)
+                let meta = guard.buffered_visible_meta.remove(&key);
+                (vis, meta)
             };
             if is_visible {
+                let (item_id, first_offset, is_final) = match meta {
+                    Some(m) => (m.item_id, m.first_offset_utf16, m.is_final),
+                    None => ("item-stream".to_owned(), 0, false),
+                };
                 let merged = pkt.deltas.concat();
                 self.emit_visible_chunk(
                     &pkt.environment_id,
                     &pkt.thread_id,
                     &item_id,
-                    0,
+                    first_offset,
                     merged,
                     is_final,
                 )?;

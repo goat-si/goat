@@ -32,8 +32,9 @@ use crate::pen_transport_ffi::PenTransportManager;
 use crate::rpc_ffi::{FfiRpcAttachOutcome, HostRpcClientHandle};
 use crate::supervisor_ffi::SupervisorHandle;
 use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
-use crate::workspace_ffi::{FfiThreadSessionKey, WorkspaceHandle};
+use crate::workspace_ffi::WorkspaceHandle;
 
+use super::convert::{surface_to_thread_key_core, surface_to_thread_key_ffi};
 use super::metrics::AtomicBoundaryMetrics;
 use super::types::{
     FfiNativeClientConfig, FfiNativeClientError, FfiNativeWakeSignal, NativeClientWakeListener,
@@ -45,6 +46,13 @@ pub(crate) struct PendingWake {
     generation: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BufferedVisibleMeta {
+    pub(crate) item_id: String,
+    pub(crate) first_offset_utf16: u64,
+    pub(crate) is_final: bool,
+}
+
 pub(crate) struct RuntimeState {
     pub(crate) runtime: NativeClientRuntime,
     next_listener_id: u64,
@@ -53,7 +61,7 @@ pub(crate) struct RuntimeState {
     pub(crate) wake_generation: u64,
     pub(crate) dirty_shell_cards: BTreeMap<(String, String), FfiShellCard>,
     pub(crate) known_shell_cards: BTreeMap<(String, String), (bool, bool)>,
-    pub(crate) active_item_ids: BTreeMap<(String, String), String>,
+    pub(crate) buffered_visible_meta: BTreeMap<(String, String), BufferedVisibleMeta>,
 }
 
 impl RuntimeState {
@@ -66,7 +74,7 @@ impl RuntimeState {
             wake_generation: 0,
             dirty_shell_cards: BTreeMap::new(),
             known_shell_cards: BTreeMap::new(),
-            active_item_ids: BTreeMap::new(),
+            buffered_visible_meta: BTreeMap::new(),
         }
     }
 
@@ -98,10 +106,15 @@ impl RuntimeState {
 pub(crate) struct ActiveMarkdownSlot {
     pub(crate) environment_id: String,
     pub(crate) thread_id: String,
+    pub(crate) item_id: Option<String>,
     pub(crate) session: Arc<StreamingMarkdownSession>,
 }
 
 pub(crate) struct MegazordInner {
+    /// Level 1 lock serializing dual-SQLite lifecycle transitions (`will_resign_active`,
+    /// `quiesce_and_close`, `background_time_expiring`, `resume_writes`, `shutdown`). Never
+    /// acquired by `ingest_raw_frame_internal` or held across foreign callbacks.
+    pub(crate) lifecycle: Mutex<()>,
     pub(crate) pen: Arc<PenTransportManager>,
     pub(crate) supervisor: Arc<SupervisorHandle>,
     pub(crate) rpc: Arc<HostRpcClientHandle>,
@@ -129,6 +142,21 @@ pub(crate) struct MegazordInner {
     pub(crate) metrics: AtomicBoundaryMetrics,
     pub(crate) listener_failures: AtomicU64,
     pub(crate) cache_writes_enabled: AtomicBool,
+}
+
+impl Drop for MegazordInner {
+    fn drop(&mut self) {
+        // Extract any remaining foreign listener before dropping unlocked inside `catch_unwind`
+        // so a panicking foreign destructor can never unwind across Rust drop paths.
+        let listener = self
+            .runtime
+            .get_mut()
+            .ok()
+            .and_then(|state| state.listener.take().map(|(_, cb)| cb));
+        if let Some(cb) = listener {
+            let _ = catch_unwind(AssertUnwindSafe(move || drop(cb)));
+        }
+    }
 }
 
 impl MegazordInner {
@@ -162,6 +190,7 @@ impl MegazordInner {
         })?;
 
         Ok(Arc::new(Self {
+            lifecycle: Mutex::new(()),
             pen,
             supervisor: SupervisorHandle::new(),
             rpc: HostRpcClientHandle::new(),
@@ -290,35 +319,28 @@ impl MegazordInner {
         surface: FfiClientSurface,
         now_ms: u64,
     ) -> Result<(), FfiNativeClientError> {
+        let prev_key = {
+            let guard = self.lock_runtime()?;
+            surface_to_thread_key_core(guard.runtime.active_surface())
+        };
+        let active_key = surface_to_thread_key_ffi(&surface);
+
+        // When leaving a previously visible thread, close its coalescer session and clear buffered
+        // metadata so stale deltas can never mix on revisit or exhaust the 128-session cap.
+        if let Some((prev_env, prev_thr)) = prev_key
+            && active_key
+                .as_ref()
+                .is_none_or(|k| k.environment_id != prev_env || k.thread_id != prev_thr)
+        {
+            let _ = self
+                .thread_session
+                .close_thread_session(prev_env.clone(), prev_thr.clone());
+            let mut guard = self.lock_runtime()?;
+            guard.buffered_visible_meta.remove(&(prev_env, prev_thr));
+        }
+
         let _ = self.supervisor.set_client_surface(surface.clone(), now_ms);
         let _ = self.thread_session.set_active_surface(surface.clone());
-
-        let active_key = match &surface {
-            FfiClientSurface::Thread {
-                environment_id,
-                thread_id,
-            }
-            | FfiClientSurface::Review {
-                environment_id,
-                thread_id,
-            }
-            | FfiClientSurface::Terminal {
-                environment_id,
-                thread_id,
-                ..
-            } => Some(FfiThreadSessionKey {
-                environment_id: environment_id.clone(),
-                thread_id: thread_id.clone(),
-            }),
-            FfiClientSurface::Bot {
-                environment_id,
-                bot_id,
-            } => Some(FfiThreadSessionKey {
-                environment_id: environment_id.clone(),
-                thread_id: bot_id.clone(),
-            }),
-            FfiClientSurface::Workspace | FfiClientSurface::Background => None,
-        };
         let _ = self.workspace.set_active_thread(active_key.clone());
         let _ = self
             .workspace
@@ -342,6 +364,7 @@ impl MegazordInner {
                     *md = Some(ActiveMarkdownSlot {
                         environment_id: key.environment_id,
                         thread_id: key.thread_id,
+                        item_id: None,
                         session: StreamingMarkdownSession::new(),
                     });
                 }
@@ -455,13 +478,18 @@ impl MegazordInner {
             reason,
             now_ms,
         );
-        if attachment_epoch > 0 {
-            let _ = self.rpc.on_socket_closed(
+        if attachment_epoch > 0
+            && let Ok(report) = self.rpc.on_socket_closed(
                 environment_id.to_owned(),
                 socket_id.to_owned(),
                 attachment_epoch,
                 close_code,
-            );
+            )
+            && !report.was_active
+        {
+            // Already torn down on this epoch (e.g. closed synchronously by command pump);
+            // skip duplicate SocketStateChanged notification.
+            return Ok(());
         }
         let wake = {
             let mut guard = self.lock_runtime()?;

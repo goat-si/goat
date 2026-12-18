@@ -2,11 +2,12 @@
 //!
 //! Coordinates BOTH `ConversationCache` (`conversations.sqlite`) and `CacheShellHandle`
 //! (`shell-store.sqlite`) together with `SupervisorHandle`, `WorkspaceHandle`, `ThreadSessionHandle`,
-//! `ClientCoreEngine`, and active `StreamingMarkdownSession` under a strict non-nested lock order.
+//! `ClientCoreEngine`, and active `StreamingMarkdownSession` under the serialized Level 1
+//! `MegazordInner.lifecycle` lock so concurrent quiesce/resume calls can never split the two pools.
 
 use std::sync::atomic::Ordering;
 
-use crate::cache::{CacheLifecycleOutcome, CacheQuiesceReport};
+use crate::cache::{CacheLifecycleOutcome, CachePhase, CacheQuiesceOutcome, CacheQuiesceReport};
 use crate::supervisor_ffi::FfiSupervisorLifecyclePhase;
 use crate::thread_session_ffi::FfiClientSurface;
 
@@ -20,7 +21,10 @@ impl MegazordInner {
         &self,
         now_ms: u64,
     ) -> Result<FfiNativeLifecycleReport, FfiNativeClientError> {
-        // Disable speculative/optional background pipeline SQLite writes immediately.
+        let _life = self
+            .lifecycle
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)?;
         self.cache_writes_enabled.store(false, Ordering::SeqCst);
 
         let _ = self
@@ -42,12 +46,35 @@ impl MegazordInner {
         deadline_ms: u64,
         now_ms: u64,
     ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
+        let _life = self
+            .lifecycle
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)?;
+        self.run_dual_quiesce(deadline_ms, now_ms)
+    }
+
+    pub(crate) fn background_time_expiring_internal(
+        &self,
+        now_ms: u64,
+    ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
+        let _life = self
+            .lifecycle
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)?;
+        // Immediate deadline-0 forced quiesce across BOTH pools even if called before
+        // `did_enter_background` finished (never returns false-positive `safe_to_suspend`).
+        self.run_dual_quiesce(0, now_ms)
+    }
+
+    fn run_dual_quiesce(
+        &self,
+        deadline_ms: u64,
+        now_ms: u64,
+    ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
         // Gate off ALL pipeline SQLite persistence BEFORE closing either connection pool so a
         // concurrent socket ingress frame can never lazily reopen a WAL connection during drain.
         self.cache_writes_enabled.store(false, Ordering::SeqCst);
 
-        // Flush any dirty in-memory shell cards ONLY if not already closed/backgrounded? No: once
-        // entering background, prioritize closing every file descriptor cleanly for 0xdead10cc.
         let _ = self.supervisor.on_background_quiesce(now_ms);
         let _ = self.workspace.set_foreground(false);
         let _ = self
@@ -55,37 +82,22 @@ impl MegazordInner {
             .set_active_surface(FfiClientSurface::Background);
         self.set_runtime_foreground(false)?;
 
-        let conversations = if deadline_ms == 0 {
-            let _ = self.conversation_cache.did_enter_background();
-            self.conversation_cache.background_time_expiring()
-        } else {
-            self.conversation_cache.did_enter_background()
-        };
-
+        let conversations = self.conversation_cache.quiesce_with_deadline(deadline_ms);
         let shell_gen = self.shell_cache.generation();
         let shell_store = self.shell_cache.quiesce_and_close(shell_gen, deadline_ms);
 
-        Ok(build_quiesce_report(conversations, shell_store))
-    }
-
-    pub(crate) fn background_time_expiring_internal(
-        &self,
-        now_ms: u64,
-    ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
-        self.cache_writes_enabled.store(false, Ordering::SeqCst);
-        let _ = self.supervisor.on_background_quiesce(now_ms);
-        self.set_runtime_foreground(false)?;
-
-        let conversations = self.conversation_cache.background_time_expiring();
-        let shell_store = self.shell_cache.background_time_expiring();
-
-        Ok(build_quiesce_report(conversations, shell_store))
+        Ok(self.build_quiesce_report(conversations, shell_store))
     }
 
     pub(crate) fn resume_writes_internal(
         &self,
         now_ms: u64,
     ) -> Result<FfiNativeLifecycleReport, FfiNativeClientError> {
+        let _life = self
+            .lifecycle
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)?;
+
         let mut conv = self.conversation_cache.will_enter_foreground();
         if conv.outcome == CacheLifecycleOutcome::NoChange {
             conv = self.conversation_cache.did_become_active();
@@ -156,37 +168,63 @@ impl MegazordInner {
         &self,
         now_ms: u64,
     ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
+        let _life = self
+            .lifecycle
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)?;
         self.cache_writes_enabled.store(false, Ordering::SeqCst);
         self.pen.shutdown();
         let _ = self.supervisor.on_background_quiesce(now_ms);
+        let _ = self.workspace.set_foreground(false);
+        let _ = self
+            .thread_session
+            .set_active_surface(FfiClientSurface::Background);
         self.set_runtime_foreground(false)?;
 
         let conversations = self.conversation_cache.shutdown();
         let shell_store = self.shell_cache.shutdown();
-        Ok(build_quiesce_report(conversations, shell_store))
+        Ok(self.build_quiesce_report(conversations, shell_store))
     }
-}
 
-fn build_quiesce_report(
-    conversations: CacheQuiesceReport,
-    shell_store: CacheQuiesceReport,
-) -> FfiNativeQuiesceReport {
-    let total_open_connections_after = conversations
-        .open_connections_after
-        .saturating_add(shell_store.open_connections_after);
-    let total_active_transactions_after = conversations
-        .active_transactions_after
-        .saturating_add(shell_store.active_transactions_after);
-    let safe_to_suspend = total_open_connections_after == 0
-        && total_active_transactions_after == 0
-        && conversations.close_failures == 0
-        && shell_store.close_failures == 0;
+    fn build_quiesce_report(
+        &self,
+        conversations: CacheQuiesceReport,
+        shell_store: CacheQuiesceReport,
+    ) -> FfiNativeQuiesceReport {
+        let live_conv_open = self.conversation_cache.open_connection_count();
+        let live_shell_open = self.shell_cache.open_connection_count();
+        let total_open_connections_after = conversations
+            .open_connections_after
+            .max(live_conv_open)
+            .saturating_add(shell_store.open_connections_after.max(live_shell_open));
+        let total_active_transactions_after = conversations
+            .active_transactions_after
+            .saturating_add(shell_store.active_transactions_after);
 
-    FfiNativeQuiesceReport {
-        conversations,
-        shell_store,
-        total_open_connections_after,
-        total_active_transactions_after,
-        safe_to_suspend,
+        let conv_quiescent = matches!(
+            conversations.phase,
+            CachePhase::Quiescent | CachePhase::Closed
+        ) && !conversations.resumed_during_drain
+            && conversations.outcome != CacheQuiesceOutcome::Stale
+            && conversations.close_failures == 0;
+        let shell_quiescent = matches!(
+            shell_store.phase,
+            CachePhase::Quiescent | CachePhase::Closed
+        ) && !shell_store.resumed_during_drain
+            && shell_store.outcome != CacheQuiesceOutcome::Stale
+            && shell_store.close_failures == 0;
+
+        let safe_to_suspend = total_open_connections_after == 0
+            && total_active_transactions_after == 0
+            && conv_quiescent
+            && shell_quiescent;
+
+        FfiNativeQuiesceReport {
+            conversations,
+            shell_store,
+            total_open_connections_after,
+            total_active_transactions_after,
+            safe_to_suspend,
+        }
     }
 }

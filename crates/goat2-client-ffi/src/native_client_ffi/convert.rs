@@ -4,9 +4,9 @@ use goat2_client_core::pipeline::PipelineThreadMeta;
 
 use crate::cache_shell_ffi::FfiShellCard;
 use crate::thread_session_ffi::{
-    FfiActivityItemInput, FfiActivityItemKey, FfiActivityItemKind, FfiActivityTab,
+    FfiActivityItemInput, FfiActivityItemKey, FfiActivityItemKind, FfiActivityTab, FfiClientSurface,
 };
-use crate::workspace_ffi::{FfiThreadStatus, FfiThreadSummary};
+use crate::workspace_ffi::{FfiThreadSessionKey, FfiThreadStatus, FfiThreadSummary};
 
 pub(crate) fn meta_to_thread_summary(meta: &PipelineThreadMeta) -> FfiThreadSummary {
     let ts = i64::try_from(meta.last_activity_ms).unwrap_or(i64::MAX);
@@ -104,5 +104,60 @@ pub(crate) fn meta_to_shell_card(meta: &PipelineThreadMeta) -> FfiShellCard {
             "totalUtf16Len": meta.total_utf16_len,
         })
         .to_string(),
+    }
+}
+
+pub(crate) fn surface_to_thread_key_ffi(surface: &FfiClientSurface) -> Option<FfiThreadSessionKey> {
+    match surface {
+        FfiClientSurface::Thread {
+            environment_id,
+            thread_id,
+        }
+        | FfiClientSurface::Review {
+            environment_id,
+            thread_id,
+        }
+        | FfiClientSurface::Terminal {
+            environment_id,
+            thread_id,
+            ..
+        } => Some(FfiThreadSessionKey {
+            environment_id: environment_id.clone(),
+            thread_id: thread_id.clone(),
+        }),
+        FfiClientSurface::Bot {
+            environment_id,
+            bot_id,
+        } => Some(FfiThreadSessionKey {
+            environment_id: environment_id.clone(),
+            thread_id: bot_id.clone(),
+        }),
+        FfiClientSurface::Workspace | FfiClientSurface::Background => None,
+    }
+}
+
+pub(crate) fn surface_to_thread_key_core(
+    surface: &goat2_client_core::ClientSurface,
+) -> Option<(String, String)> {
+    match surface {
+        goat2_client_core::ClientSurface::Thread {
+            environment_id,
+            thread_id,
+        }
+        | goat2_client_core::ClientSurface::Review {
+            environment_id,
+            thread_id,
+        }
+        | goat2_client_core::ClientSurface::Terminal {
+            environment_id,
+            thread_id,
+            ..
+        } => Some((environment_id.clone(), thread_id.clone())),
+        goat2_client_core::ClientSurface::Bot {
+            environment_id,
+            bot_id,
+        } => Some((environment_id.clone(), bot_id.clone())),
+        goat2_client_core::ClientSurface::Workspace
+        | goat2_client_core::ClientSurface::Background => None,
     }
 }

@@ -210,7 +210,6 @@ impl ConversationCache {
             }
         }
     }
-
     pub(crate) fn commit(
         &self,
         generation: u64,
@@ -223,6 +222,26 @@ impl ConversationCache {
             generation: receipt.generation,
             tx_micros: receipt.tx_micros,
         })
+    }
+
+    /// Crate-internal coordinated quiesce with explicit bounded deadline (`M1-INT` dual-SQLite
+    /// `0xdead10cc` fanout). Marks the driver backgrounded under lock, then closes connections
+    /// within `deadline_ms.min(MAX_DRAIN_BUDGET_MS)` without holding the facade mutex.
+    pub(crate) fn quiesce_with_deadline(&self, deadline_ms: u64) -> CacheQuiesceReport {
+        let clamped = deadline_ms.min(MAX_DRAIN_BUDGET_MS);
+        let (cache, generation) = {
+            let mut state = lock(&self.state);
+            if state.closed {
+                return CacheQuiesceReport::untouched(
+                    CacheQuiesceOutcome::NothingOpen,
+                    state.driver.generation,
+                    CachePhase::Closed,
+                );
+            }
+            state.driver.background();
+            (state.cache.clone(), state.driver.generation)
+        };
+        self.quiesce(cache, generation, clamped)
     }
 }
 

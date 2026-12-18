@@ -11,6 +11,7 @@ pub struct PipelineThreadMeta {
     pub environment_id: String,
     pub thread_id: String,
     pub title: String,
+    pub title_explicit: bool,
     pub preview: String,
     pub is_running: bool,
     pub needs_you: bool,

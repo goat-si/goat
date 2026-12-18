@@ -226,6 +226,7 @@ impl NativeClientHandle {
         raw_json: String,
         now_ms: u64,
     ) -> Result<FfiNativeIngestOutcome, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
         guard_ffi(|| {
             self.inner.ingest_raw_frame_internal(
                 &environment_id,
@@ -246,6 +247,7 @@ impl NativeClientHandle {
         frames: Vec<String>,
         now_ms: u64,
     ) -> Result<u64, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
         guard_ffi(|| {
             let mut processed = 0u64;
             for raw_json in frames {

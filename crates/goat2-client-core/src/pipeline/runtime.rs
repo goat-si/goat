@@ -160,6 +160,7 @@ impl NativeClientRuntime {
             } => {
                 let is_visible = self.is_thread_visible(environment_id, &thread_id);
                 let key = (environment_id.to_owned(), thread_id.clone());
+                let explicit_title = title.as_ref().is_some_and(|t| !t.is_empty());
                 let entry = self
                     .threads
                     .entry(key)
@@ -168,6 +169,7 @@ impl NativeClientRuntime {
                             environment_id: environment_id.to_owned(),
                             thread_id: thread_id.clone(),
                             title: title.clone().unwrap_or_else(|| thread_id.clone()),
+                            title_explicit: explicit_title,
                             preview: String::new(),
                             is_running: true,
                             needs_you: false,
@@ -184,6 +186,7 @@ impl NativeClientRuntime {
                     && !t.is_empty()
                 {
                     entry.meta.title = t;
+                    entry.meta.title_explicit = true;
                 }
                 if let Some(flag) = needs_you {
                     entry.meta.needs_you = flag;
@@ -250,6 +253,7 @@ impl NativeClientRuntime {
             } => {
                 let is_visible = self.is_thread_visible(environment_id, &thread_id);
                 let key = (environment_id.to_owned(), thread_id.clone());
+                let explicit_title = title.as_ref().is_some_and(|t| !t.is_empty());
                 let entry = self
                     .threads
                     .entry(key)
@@ -258,6 +262,7 @@ impl NativeClientRuntime {
                             environment_id: environment_id.to_owned(),
                             thread_id: thread_id.clone(),
                             title: title.clone().unwrap_or_else(|| thread_id.clone()),
+                            title_explicit: explicit_title,
                             preview: String::new(),
                             is_running,
                             needs_you,
@@ -271,6 +276,7 @@ impl NativeClientRuntime {
                     && !t.is_empty()
                 {
                     entry.meta.title = t;
+                    entry.meta.title_explicit = true;
                 }
                 if let Some(p) = preview {
                     entry.meta.preview = truncate_utf8(&p, MAX_PREVIEW_BYTES);

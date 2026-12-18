@@ -91,4 +91,24 @@ fn adjacent_visible_deltas_merge_for_same_item_until_final() {
         &batch.changes[0],
         PipelineChange::VisibleThreadDelta { text, is_final: true, .. } if text == "hello"
     ));
+
+    // Non-contiguous offset_utf16 must NOT be merged.
+    rt.push_visible_delta(
+        "env".into(),
+        "t1".into(),
+        "i2".into(),
+        0,
+        "abc".into(),
+        false,
+    );
+    rt.push_visible_delta(
+        "env".into(),
+        "t1".into(),
+        "i2".into(),
+        10,
+        "xyz".into(),
+        true,
+    );
+    let batch2 = rt.drain_changes(0);
+    assert_eq!(batch2.changes.len(), 2);
 }

@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use crate::changes::CHANGE_OVERHEAD_BYTES;
 use crate::contracts::DEFAULT_DRAIN_BATCH_BYTES;
+use crate::cursor::utf16_len;
 
 use super::types::{PipelineChange, PipelineChangeBatch};
 
@@ -83,24 +84,25 @@ impl PipelineChangeQueue {
                 environment_id,
                 thread_id,
                 item_id,
+                offset_utf16,
                 text,
                 is_final,
                 revision,
-                ..
             } => {
                 if let Some(PipelineChange::VisibleThreadDelta {
                     environment_id: prev_env,
                     thread_id: prev_thr,
                     item_id: prev_item,
+                    offset_utf16: prev_offset,
                     text: prev_text,
                     is_final: prev_final,
                     revision: prev_rev,
-                    ..
                 }) = self.changes.back_mut()
                     && prev_env == environment_id
                     && prev_thr == thread_id
                     && prev_item == item_id
                     && !*prev_final
+                    && prev_offset.saturating_add(utf16_len(prev_text)) == *offset_utf16
                     && prev_text.len().saturating_add(text.len()) <= MAX_COALESCED_DELTA_BYTES
                 {
                     prev_text.push_str(text);
