@@ -669,7 +669,10 @@ async fn file_upload_opens_and_fstats_fd_before_send_and_rejects_non_regular_fil
         assert!(n > 0, "upload request ended before full body");
         raw.extend_from_slice(&buf[..n]);
     }
-    assert_eq!(&raw[head_end..head_end + original.len()], original.as_slice());
+    assert_eq!(
+        &raw[head_end..head_end + original.len()],
+        original.as_slice()
+    );
 
     host.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok")
         .await
@@ -695,7 +698,8 @@ async fn file_upload_opens_and_fstats_fd_before_send_and_rejects_non_regular_fil
         timeout_ms: 5_000,
     };
     assert!(matches!(
-        pool.upload(&target(), None, &dir_upload, &Cancel::new()).await,
+        pool.upload(&target(), None, &dir_upload, &Cancel::new())
+            .await,
         Err(PoolError::Invalid(_))
     ));
     let missing_upload = Upload {
@@ -706,7 +710,8 @@ async fn file_upload_opens_and_fstats_fd_before_send_and_rejects_non_regular_fil
         timeout_ms: 5_000,
     };
     assert!(matches!(
-        pool.upload(&target(), None, &missing_upload, &Cancel::new()).await,
+        pool.upload(&target(), None, &missing_upload, &Cancel::new())
+            .await,
         Err(PoolError::Io(_))
     ));
 }

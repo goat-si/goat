@@ -43,13 +43,13 @@ mod upload_progress;
 
 use conn::{Guard, Lease, PoolSweeper, Session, build_request, hand_locked, keep_after};
 pub use conn::{PooledBody, PooledResponse};
-pub use upload_progress::{
-    UPLOAD_PROGRESS_MAX_DELTA_BYTES, UPLOAD_PROGRESS_MIN_DELTA_BYTES,
-    UPLOAD_PROGRESS_MIN_INTERVAL, UploadProgressCallback, UploadProgressTracker,
-};
 pub use http_tunnel::{
     FetchResult, FetchToSink, Upload, UploadBody, UploadResult, encode_response_headers,
     etag_sidecar_path, normalize_timeout_ms, parse_headers_json, validate_http_path,
+};
+pub use upload_progress::{
+    UPLOAD_PROGRESS_MAX_DELTA_BYTES, UPLOAD_PROGRESS_MIN_DELTA_BYTES, UPLOAD_PROGRESS_MIN_INTERVAL,
+    UploadProgressCallback, UploadProgressTracker,
 };
 
 pub const POOL_MAX_LIVE: usize = 2;
