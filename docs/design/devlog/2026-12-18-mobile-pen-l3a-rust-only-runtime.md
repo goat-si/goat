@@ -228,3 +228,10 @@ answer (`PenRelayStartup.swift`, `GoatPenStartupPackage.kt`), their Swift/JVM te
   first, each once by origin; `penPairingServices.test.ts` relay-only and five-dial merge cases fail on the previous
   code, Swift covers relay-only, another key and malformed snapshots. P3 taken: the goat-pen-rs README no longer
   describes optional linking or a Go fallback.
+- 2026-12-18 verification of that P1 fix at 981792e010 (narrow, the one fix commit; the two-round limit is kept for the
+  review itself): PASS, 0 P0 / 0 P1. Confirmed one token/node/key snapshot on both platforms, reported-first
+  origin-deduped relays on all five dials, and the relay allowlist enforced by the Rust store and the pairing dial.
+
+Final gates at 981792e010: mobile typecheck 0, oxlint 0, `check:ratchets` 0 (mobile 26/26), `check:i18n` 0 problems,
+`check:parity` 0 findings, discipline 0, `git diff --check` clean, goat-native-controls Swift tests pass, mobile
+Vitest 1208/1208 files (12073 passed, 1 skipped), `generate-bindings.sh --check` pass (Swift 6 smoke).
