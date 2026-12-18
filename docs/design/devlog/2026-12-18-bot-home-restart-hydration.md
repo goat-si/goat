@@ -36,7 +36,8 @@ the configured ones.
 | Web routing | `cardSelectors.ts` `botSessionThreadIdOf`, `botIdOfSessionThread` | send and open lookups keep the card fallback | yes |
 | Web client platform | `apps/web/src/host/client/platform.ts` | `resolveTarget` uses the routing lookup | yes |
 | Notifications | `apps/web/src/notifications/openThreadPatch.ts`, `ThreadNotifications.tsx` | open uses routing; on-screen uses rows | yes |
-| Bot Home UI | `apps/web/src/app/Workspace.tsx`, `bot-home/BotSidebar.tsx` | empty rows: roster skeleton, "Loading bots" | no |
+| Bot selection | `apps/web/src/bot-home/poolMainBot.ts` `usePoolSelection`, `Workspace.tsx` | a selected bot not arrived yet is waited for | yes |
+| Bot Home UI | `apps/web/src/bot-home/BotSidebar.tsx`, `app/workspaceParts.tsx` | empty rows: roster skeleton, "Loading bots" | no |
 | Desktop tray | `apps/web/src/desktop/trayMenuFeed.ts` | already waits for `cardsSettled` | no |
 
 ## Decisions
@@ -45,6 +46,13 @@ the configured ones.
   in localStorage, the open gap recorded in `2026-12-17-rail-settings-and-pinned-tiles.md`; left for the owner.
 - A session card without a profile still makes a row once the answer is complete (`cardsCaughtUp`), as before:
   existing routing, palette and notification paths depend on it. Routing lookups use it at any time.
+- Review round 1 (Codex gpt-6.3-astra, high) P1: the host sends one `bot_changed` per bot, main first, so with only
+  main's profile in, a selected member fell back to main and main's chat mounted (and was marked read on leave). Until
+  the local roster is complete, `usePoolSelection` waits for the selected bot instead; `threadsOnScreen` does the same,
+  and client presence is told again when the local profiles or the caught-up state change.
+- Not changed (review P2): a few display-row lookups that open a clicked thread as its bot (Workspace routines and
+  Inbox `onOpenThread`, Usage) open it in Threads during the recovery window. A recovery failure leaves the roster in
+  its loading state (`cards_answer.rs` ignores the error there), as `list_bots` and every command refuse then.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -57,3 +65,7 @@ the configured ones.
   (no loading state: stand-in rows were drawn), passes after.
 - `pnpm exec vitest run --project unit src/host/cardSelectors.test.ts`: the two new no-stand-in tests failed before
   the fix and pass after.
+- Round 2: the main-first test in `BotHomeRestartHydration.test.tsx` failed before the selection change (main's chat
+  column mounted) and passes after; the `threadsOnScreen` waiting test in `src/notifications.test.ts` likewise.
+- `cargo test -p goat2-host-ws --lib cards_created_during_wait_operational`: 1 passed (bots before
+  `cards_caught_up` while recovery runs; Rust unchanged).

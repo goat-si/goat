@@ -30,6 +30,8 @@ class RecoveringHost implements Transport {
   private readonly listeners = new Set<(frame: HostFrame) => void>();
   private readonly stop: () => void;
   readonly inner: FakeHost;
+  /** Every frame the client sent. */
+  readonly sent: Array<Parameters<Transport["send"]>[0]> = [];
 
   constructor(inner: FakeHost) {
     this.inner = inner;
@@ -43,10 +45,20 @@ class RecoveringHost implements Transport {
   }
 
   get state() { return this.inner.state; }
-  send(frame: Parameters<Transport["send"]>[0]) { this.inner.send(frame); }
+  send(frame: Parameters<Transport["send"]>[0]) { this.sent.push(frame); this.inner.send(frame); }
   onFrame(cb: (frame: HostFrame) => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
   onState(cb: Parameters<Transport["onState"]>[0]) { return this.inner.onState(cb); }
   close() { this.stop(); this.inner.close(); }
+
+  /** Sends the held bot profiles that `only` accepts (all by default); the rest, and the caught-up marker, wait. */
+  release(only: (frame: HostFrame) => boolean) {
+    const kept: HostFrame[] = [];
+    for (const frame of this.held.splice(0)) {
+      if (frame.type !== "cards_caught_up" && only(frame)) for (const listener of [...this.listeners]) listener(frame);
+      else kept.push(frame);
+    }
+    this.held.push(...kept);
+  }
 
   recover() {
     this.recovered = true;
@@ -111,5 +123,24 @@ describe("Bot Home while a restarted host recovers", () => {
     expect(row.textContent).toContain("Code Critic");
     expect(container.querySelector('[data-bot-roster-state="loading"]')).toBeNull();
     expect(container.querySelector("[data-bot-sidebar]")!.textContent).not.toContain("Reviewer");
+  });
+
+  it("waits for the selected bot when main's profile arrives first, never opening main's chat in between", async () => {
+    const { container, host, client } = await mountRestartedHost();
+    await waitFor(() => client.getSnapshot().state.cards["t-reviewer"], "the bot session cards");
+    await flush(50);
+    // The host sends main first (registry.rs sorts it first), one frame per bot.
+    await act(async () => { host.release((frame) => frame.type === "bot_changed" && frame.bot.botId === "main"); });
+    await flush(50);
+    expect(Object.keys(client.getSnapshot().state.bots)).toEqual(["main"]);
+    expect(container.querySelector("[data-bot-chat-column]")).toBeNull();
+    expect(container.querySelector('[data-bot-row="reviewer"], [data-tile="reviewer"]')).toBeNull();
+
+    await act(async () => { host.recover(); });
+    await waitFor(() => container.querySelector('[data-bot-row="reviewer"], [data-tile="reviewer"]'), "the configured roster");
+    await waitFor(() => container.querySelector("[data-bot-chat-column]"), "the selected bot's chat");
+    expect(container.textContent).toContain("Code Critic");
+    // Main's chat never mounted, so nothing marked it read on open or on leave.
+    expect(host.sent.filter((frame) => frame.type === "mark_read" && frame.threadId === "t-main")).toEqual([]);
   });
 });

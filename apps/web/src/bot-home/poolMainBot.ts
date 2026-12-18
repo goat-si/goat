@@ -312,12 +312,16 @@ export function usePoolSelection(
   botId: string | null | undefined,
   poolMain: PoolSnapshot,
   setUi: (patch: { botId: string }) => void,
+  /** The rows are a complete roster (a verified Hub roster, or the local roster after cards_caught_up). */
+  settled = true,
 ) {
   const main = rows.find((r) => r.role === "main") ?? null;
   // Keep the selected origin across a cutover, even when its physical id now belongs to another bot.
   const [selection, setSelection] = useState<{ id: string; logical: string; cluster: string } | null>(null);
   const retained = selection && selection.id === botId && selection.cluster === main?.expectedPoolOwner?.clusterId ? selection : null;
-  const selectedBot = rows.find((r) => retained ? r.logicalId === retained.logical : r.botId === botId) ?? main;
+  // A restarted host sends its bots one by one, main first: until the roster is complete, a selected bot that has not
+  // arrived yet is waited for. Falling back to main would open (and mark read) main's chat for a moment.
+  const selectedBot = rows.find((r) => retained ? r.logicalId === retained.logical : r.botId === botId) ?? (settled || !botId ? main : null);
   const selectedId = selectedBot?.botId;
   const selectedOrigin = selectedBot?.logicalId;
   const cluster = selectedBot?.expectedPoolOwner?.clusterId;

@@ -29,7 +29,10 @@ export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "b
   }
   if (ui.mode !== "bots") return [];
   const rows = poolMain ? poolMainRows(state.cards, poolMain) : botRows(state);
-  const bot = rows.find((r) => r.botId === ui.botId) ?? rows.find((r) => r.role === "main");
+  // As the workspace selects (usePoolSelection): before the local roster is complete, a selected bot not here yet is
+  // waited for instead of falling back to main.
+  const waiting = !poolMain && !state.cardsCaughtUp && Boolean(ui.botId);
+  const bot = rows.find((r) => r.botId === ui.botId) ?? (waiting ? undefined : rows.find((r) => r.role === "main"));
   const ids: string[] = [];
   const key = bot && botThreadKey(bot);
   if (key) ids.push(key);
@@ -135,7 +138,19 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
     const stopPresence = startClientPresence({
       client,
       ui,
-      subscribeRoster: poolMainReaderFor(client).subscribe,
+      subscribeRoster: (onChange) => {
+        const stopPool = poolMainReaderFor(client).subscribe(onChange);
+        // Standalone, the bot on screen follows the local profiles and the roster answer (botRows): after a host
+        // restart they arrive after the cards, so presence is told again when they change.
+        let seen = client.getSnapshot().state;
+        const stopLocal = client.subscribe(() => {
+          const next = client.getSnapshot().state;
+          if (next.bots === seen.bots && next.cardsCaughtUp === seen.cardsCaughtUp) return;
+          seen = next;
+          onChange();
+        });
+        return () => { stopLocal(); stopPool(); };
+      },
       openThreadIds: (uiState, state) => threadsOnScreen(uiState, state, poolMain()),
       isDesktop: () => Boolean(window.goat2Desktop),
       bannersDeliverable: () =>
