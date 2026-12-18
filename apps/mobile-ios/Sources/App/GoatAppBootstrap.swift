@@ -10,6 +10,15 @@ public enum CutoverMigrationState: Sendable, Equatable {
     case incomplete(KeychainCutoverReport)
     case failed(String)
 
+    public var allowsClientStartup: Bool {
+        switch self {
+        case .noLegacyData, .completed:
+            return true
+        case .pending, .running, .incomplete, .failed:
+            return false
+        }
+    }
+
     public init(from state: KeychainCutoverMigrationState) {
         switch state {
         case .idle:
@@ -36,43 +45,52 @@ public enum CutoverMigrationState: Sendable, Equatable {
     }
 }
 
-private actor BootstrapCutoverGate {
-    private let migrator: LegacyExpoSecureStoreMigrator
+/// Shared, serialized startup & retry cutover gate owned by `GoatAppBootstrap` and consumed by
+/// `GoatAppRootView` and `WorkspaceViewModel` so startup never bypasses cutover or forks state.
+public actor BootstrapCutoverGate {
+    public nonisolated let migrator: LegacyExpoSecureStoreMigrator
     private var state: CutoverMigrationState = .pending
+    private var uiState: KeychainCutoverMigrationState = .idle
 
-    init(migrator: LegacyExpoSecureStoreMigrator) {
+    public init(migrator: LegacyExpoSecureStoreMigrator) {
         self.migrator = migrator
     }
 
-    func currentState() -> CutoverMigrationState {
+    public func currentState() -> CutoverMigrationState {
         state
     }
 
-    func awaitMigration(waitForUnlock: Bool) async -> CutoverMigrationState {
+    public func currentUIState() -> KeychainCutoverMigrationState {
+        uiState
+    }
+
+    public func awaitMigration(waitForUnlock: Bool) async -> (bootstrapState: CutoverMigrationState, uiState: KeychainCutoverMigrationState) {
         switch state {
         case .noLegacyData, .completed:
-            return state
+            return (state, uiState)
         case .pending, .running, .incomplete, .failed:
             state = .running
+            uiState = .migrating
             let outcome = await migrator.runMigration(waitForUnlock: waitForUnlock)
             let mapped = CutoverMigrationState(from: outcome)
             state = mapped
-            return mapped
+            uiState = outcome
+            return (mapped, outcome)
         }
     }
 }
 
 /// Runtime bootstrap container wiring `GoatAppIdentity` (including explicit `penChannel`),
 /// `ProtectedDataGate`, `LegacyExpoSecureStoreReader`, `LegacyExpoSecureStoreMigrator`,
-/// `CutoverMigrationState` startup gate, and `GoatSuspensionDriver`.
+/// shared `BootstrapCutoverGate`, and `GoatSuspensionDriver`.
 public final class GoatAppBootstrap: Sendable {
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate
     public let legacySecureStoreReader: LegacyExpoSecureStoreReader
     public let legacySecureStoreMigrator: LegacyExpoSecureStoreMigrator
+    public let cutoverGate: BootstrapCutoverGate
     public let suspensionCoordinator: SerialSuspensionCoordinator
     public let suspensionDriver: GoatSuspensionDriver
-    private let cutoverGate: BootstrapCutoverGate
 
     public init(
         identity: GoatAppIdentity = .current(),
@@ -113,7 +131,7 @@ public final class GoatAppBootstrap: Sendable {
     /// Startup gate awaiting serialized legacy Keychain cutover migration before initializing native clients.
     @discardableResult
     public func awaitCutoverMigration(waitForUnlock: Bool = true) async -> CutoverMigrationState {
-        await cutoverGate.awaitMigration(waitForUnlock: waitForUnlock)
+        await cutoverGate.awaitMigration(waitForUnlock: waitForUnlock).bootstrapState
     }
 
     /// Registers a SQLite / native file-holding participant (e.g. Rust `ConversationCache`) for `0xdead10cc` quiesce.

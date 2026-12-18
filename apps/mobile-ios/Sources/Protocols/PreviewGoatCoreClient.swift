@@ -272,7 +272,10 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
 
     public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
         try checkForcedError()
-        lock.withLock {
+        try lock.withLock {
+            guard snapshot.inboxItems.contains(where: { $0.id == decisionID }) else {
+                throw GoatCoreError.rpcFailure(message: "Decision \(decisionID) is no longer pending.")
+            }
             let remaining = snapshot.inboxItems.filter { $0.id != decisionID }
             snapshot = copySnapshot(inboxItems: remaining)
             markInlineApprovalResolved(decisionID: decisionID, label: action == .approve ? "Approved" : "Denied")
@@ -285,7 +288,10 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         guard !trimmed.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
         }
-        lock.withLock {
+        try lock.withLock {
+            guard snapshot.inboxItems.contains(where: { $0.id == decisionID }) else {
+                throw GoatCoreError.rpcFailure(message: "Decision \(decisionID) is no longer pending.")
+            }
             let remaining = snapshot.inboxItems.filter { $0.id != decisionID }
             snapshot = copySnapshot(inboxItems: remaining)
             markInlineAskAnswered(decisionID: decisionID, answer: trimmed)

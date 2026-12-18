@@ -112,7 +112,7 @@ final class PairingAndCutoverTests: XCTestCase {
 
         // Seed authoritative local catalog metadata WITHOUT any legacy goat.connection-catalog.v1 Keychain blob!
         let localMetadata = InMemoryCatalogMetadataProvider(
-            json: "{\"schemaVersion\":2,\"credentialIds\":[\"conn:1\"],\"remoteDpopEnvironmentIds\":[\"env/1\"]}"
+            json: "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"{}\",\"credentialIds\":[\"conn:1\"],\"remoteDpopEnvironmentIds\":[\"env/1\"]}"
         )
 
         // Account-approved machine uses goat.mobile.cloud.noiseKey.v1 as phoneKeyRef!

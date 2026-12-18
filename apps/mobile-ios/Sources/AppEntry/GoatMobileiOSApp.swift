@@ -14,7 +14,7 @@ struct GoatMobileiOSApp: App {
                 client: UnconfiguredGoatCoreClient(),
                 identity: appDelegate.bootstrap.identity,
                 protectedDataGate: appDelegate.bootstrap.protectedDataGate,
-                migrator: appDelegate.bootstrap.legacySecureStoreMigrator
+                cutoverGate: appDelegate.bootstrap.cutoverGate
             )
             #else
             GoatAppRootView(

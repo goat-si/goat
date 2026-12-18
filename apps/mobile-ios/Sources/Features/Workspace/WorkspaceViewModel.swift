@@ -23,8 +23,12 @@ public final class WorkspaceViewModel {
     public let client: any GoatCoreClientProtocol
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate?
-    public let migrator: LegacyExpoSecureStoreMigrator?
+    public let cutoverGate: BootstrapCutoverGate?
     public let biometricAuthorizer: any BiometricApprovalAuthorizer
+
+    public var migrator: LegacyExpoSecureStoreMigrator? {
+        cutoverGate?.migrator
+    }
 
     public var selectedTab: WorkspaceTab = .threads
     public var selectedThreadID: String?
@@ -43,13 +47,14 @@ public final class WorkspaceViewModel {
         client: any GoatCoreClientProtocol,
         identity: GoatAppIdentity = .current(),
         protectedDataGate: ProtectedDataGate? = nil,
+        cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         biometricAuthorizer: (any BiometricApprovalAuthorizer)? = nil
     ) {
         self.client = client
         self.identity = identity
         self.protectedDataGate = protectedDataGate
-        self.migrator = migrator
+        self.cutoverGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         #if canImport(LocalAuthentication)
         self.biometricAuthorizer = biometricAuthorizer ?? LocalAuthenticationBiometricAuthorizer()
         #else
@@ -106,10 +111,23 @@ public final class WorkspaceViewModel {
             if let protectedDataGate {
                 try await protectedDataGate.waitUntilAvailable()
             }
-            if let migrator, case .idle = cutoverState {
-                let result = await migrator.runMigration(waitForUnlock: false)
-                if requestGen == workspaceGeneration {
-                    cutoverState = result
+            if let cutoverGate {
+                let (bootstrapState, uiState) = await cutoverGate.awaitMigration(waitForUnlock: false)
+                guard requestGen == workspaceGeneration else { return }
+                cutoverState = uiState
+                // Block client startup whenever cutover migration is incomplete or failed.
+                guard bootstrapState.allowsClientStartup else {
+                    switch uiState {
+                    case .waitingForDeviceUnlock:
+                        loadState = .failed("Unlock your iPhone to complete Keychain cutover migration.")
+                    case .postponed(let report):
+                        loadState = .failed(report.summaryText)
+                    case .failed(let message):
+                        loadState = .failed(message)
+                    default:
+                        loadState = .failed("Keychain cutover migration must complete before connecting.")
+                    }
+                    return
                 }
             }
             let next = try await client.loadWorkspaceSnapshot()
@@ -127,9 +145,15 @@ public final class WorkspaceViewModel {
     }
 
     public func retryCutoverMigration() async {
-        guard let migrator else { return }
+        guard let cutoverGate else { return }
         cutoverState = .migrating
-        cutoverState = await migrator.runMigration(waitForUnlock: true)
+        let (bootstrapState, uiState) = await cutoverGate.awaitMigration(waitForUnlock: true)
+        cutoverState = uiState
+        if bootstrapState.allowsClientStartup {
+            await refresh()
+        } else if case .failed(let message) = uiState {
+            loadState = .failed(message)
+        }
     }
 
     public func selectMachine(id: String) async {
@@ -197,9 +221,15 @@ public final class WorkspaceViewModel {
                 connectionBannerMessage = reason
                 return
             }
-            // Revalidate decision identity after suspension before dispatching resolution.
-            guard snapshot?.inboxItems.first(where: { $0.id == id }) == item else {
-                connectionBannerMessage = "Decision \(id) changed before approval completed."
+            // Revalidate against live snapshot after biometric prompt before dispatching resolution.
+            do {
+                let liveSnapshot = try await client.loadWorkspaceSnapshot()
+                guard liveSnapshot.inboxItems.first(where: { $0.id == id }) == item else {
+                    connectionBannerMessage = "Decision \(id) changed or was already resolved before approval completed."
+                    return
+                }
+            } catch {
+                connectionBannerMessage = error.localizedDescription
                 return
             }
         }

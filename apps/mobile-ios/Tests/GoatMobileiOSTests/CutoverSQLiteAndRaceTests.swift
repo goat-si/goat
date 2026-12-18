@@ -245,4 +245,142 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
         let detail = try? await client.loadThreadDetail(threadID: "thr-keychain", machineID: "mac-studio")
         XCTAssertEqual(detail?.messages.first?.inlineApproval?.resolutionLabel, "Denied")
     }
+
+    @MainActor
+    func testThreadDetailAndWorkspaceBiometricRevalidationPreserveConcurrentDenial() async {
+        // 1. ThreadDetailViewModel concurrent denial during Face ID prompt
+        let client1 = PreviewGoatCoreClient()
+        let authorizer1 = PausableBiometricAuthorizer()
+        let detailVM = ThreadDetailViewModel(
+            threadID: "thr-keychain",
+            machineID: "mac-studio",
+            client: client1,
+            biometricAuthorizer: authorizer1
+        )
+        await detailVM.load()
+
+        let detailApprove = Task { @MainActor in
+            await detailVM.resolveInlineApproval(decisionID: "dec-1", action: .approve)
+        }
+        await authorizer1.waitUntilPromptShown()
+        try? await client1.resolveDecision(decisionID: "dec-1", action: .deny)
+        authorizer1.finish(with: .authorized)
+        await detailApprove.value
+
+        let afterDetail = try? await client1.loadThreadDetail(threadID: "thr-keychain", machineID: "mac-studio")
+        XCTAssertEqual(afterDetail?.messages.first?.inlineApproval?.resolutionLabel, "Denied")
+
+        // 2. WorkspaceViewModel concurrent denial during Face ID prompt
+        let client2 = PreviewGoatCoreClient()
+        let authorizer2 = PausableBiometricAuthorizer()
+        let workspaceVM = WorkspaceViewModel(client: client2, identity: .preview, biometricAuthorizer: authorizer2)
+        await workspaceVM.refresh()
+
+        let wsApprove = Task { @MainActor in
+            await workspaceVM.resolveDecision(id: "dec-1", action: .approve)
+        }
+        await authorizer2.waitUntilPromptShown()
+        try? await client2.resolveDecision(decisionID: "dec-1", action: .deny)
+        authorizer2.finish(with: .authorized)
+        await wsApprove.value
+
+        let afterWS = try? await client2.loadThreadDetail(threadID: "thr-keychain", machineID: "mac-studio")
+        XCTAssertEqual(afterWS?.messages.first?.inlineApproval?.resolutionLabel, "Denied")
+    }
+
+    @MainActor
+    func testMonolithCatalogMigratesMalformedAndFutureV2FailAndSharedBootstrapGateBlocksWorkspaceLoad() async {
+        let accessGroup = GoatAppIdentity.productionCutover.keychainAccessGroup
+        let gate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+
+        // Case 1: Valid monolith-only catalog (embedded credentials, NO pre-sharded keys!) migrates cleanly
+        let monoBackend = InMemoryKeychainBackend()
+        monoBackend.seedLegacy(
+            service: "app:no-auth",
+            logicalKey: LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1,
+            value: "{\"schemaVersion\":2,\"credentials\":[{\"connectionId\":\"c1\",\"token\":\"embedded\"}]}",
+            accessGroup: accessGroup
+        )
+        let monoBootstrap = GoatAppBootstrap(
+            identity: .productionCutover,
+            protectedDataGate: gate,
+            taskRunner: NoOpBackgroundTaskRunner(),
+            keychainBackend: monoBackend,
+            localCatalogMetadataProvider: SQLiteHotShellCatalogMetadataProvider(databasePath: "/nonexistent/db")
+        )
+        let monoState = await monoBootstrap.awaitCutoverMigration(waitForUnlock: false)
+        guard case .completed(let monoReport) = monoState else {
+            return XCTFail("Expected monolith-only catalog to migrate cleanly, got \(monoState)")
+        }
+        XCTAssertTrue(monoReport.migratedKeys.contains(LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1))
+
+        // Case 2: Malformed v2 credentialIds:false MUST fail (never .noLegacyData!)
+        struct FixedMetaProvider: LocalCatalogMetadataProvider {
+            let json: String
+            func readCatalogMetadataEnvelopeJSON() throws -> String? { json }
+        }
+        let badCredsBootstrap = GoatAppBootstrap(
+            identity: .productionCutover,
+            protectedDataGate: gate,
+            taskRunner: NoOpBackgroundTaskRunner(),
+            keychainBackend: InMemoryKeychainBackend(),
+            localCatalogMetadataProvider: FixedMetaProvider(
+                json: "{\"schemaVersion\":2,\"metadataDocumentRaw\":\"{}\",\"credentialIds\":false,\"remoteDpopEnvironmentIds\":[]}"
+            )
+        )
+        let badCredsState = await badCredsBootstrap.awaitCutoverMigration(waitForUnlock: false)
+        guard case .failed = badCredsState else {
+            return XCTFail("Expected .failed for credentialIds:false, got \(badCredsState)")
+        }
+
+        // Case 3: Future schemaVersion:99 MUST fail (never .completed!)
+        let futureBootstrap = GoatAppBootstrap(
+            identity: .productionCutover,
+            protectedDataGate: gate,
+            taskRunner: NoOpBackgroundTaskRunner(),
+            keychainBackend: InMemoryKeychainBackend(),
+            localCatalogMetadataProvider: FixedMetaProvider(
+                json: "{\"schemaVersion\":99,\"metadataDocumentRaw\":\"{}\",\"credentialIds\":[],\"remoteDpopEnvironmentIds\":[]}"
+            )
+        )
+        let futureState = await futureBootstrap.awaitCutoverMigration(waitForUnlock: false)
+        guard case .failed = futureState else {
+            return XCTFail("Expected .failed for schemaVersion:99, got \(futureState)")
+        }
+
+        // Case 4: Shared BootstrapCutoverGate blocks WorkspaceViewModel client load on failed cutover!
+        let missingPartBackend = InMemoryKeychainBackend()
+        missingPartBackend.seedLegacy(
+            service: "app:no-auth",
+            logicalKey: LegacyExpoSecureStoreKeys.cloudMetaV1,
+            value: "{\"v\":2,\"slot\":0,\"parts\":2}",
+            accessGroup: accessGroup
+        )
+        let failedBootstrap = GoatAppBootstrap(
+            identity: .productionCutover,
+            protectedDataGate: gate,
+            taskRunner: NoOpBackgroundTaskRunner(),
+            keychainBackend: missingPartBackend,
+            localCatalogMetadataProvider: SQLiteHotShellCatalogMetadataProvider(databasePath: "/nonexistent/db")
+        )
+        let ws = WorkspaceViewModel(
+            client: PreviewGoatCoreClient(),
+            identity: .productionCutover,
+            protectedDataGate: gate,
+            cutoverGate: failedBootstrap.cutoverGate
+        )
+        await ws.refresh()
+
+        // Bootstrap state MUST reflect .failed AND Workspace MUST stay blocked (snapshot == nil)!
+        let sharedState = await failedBootstrap.currentCutoverMigrationState()
+        guard case .failed = sharedState else {
+            return XCTFail("Expected shared bootstrap cutover state to be .failed, got \(sharedState)")
+        }
+        XCTAssertNil(ws.snapshot)
+        if case .failed = ws.loadState {
+            // Expected blocked load
+        } else {
+            XCTFail("Expected WorkspaceViewModel to block client load after cutover failure, got \(ws.loadState)")
+        }
+    }
 }

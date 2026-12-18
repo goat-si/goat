@@ -410,11 +410,17 @@ public final class ThreadDetailViewModel {
                 sendErrorMessage = reason
                 return
             }
-            // Revalidate decision identity after biometric prompt before dispatching.
-            guard let current = messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
-                  current == matchingApproval,
-                  current.resolutionLabel == nil else {
-                sendErrorMessage = "Approval \(decisionID) changed before authorization completed."
+            // Revalidate against live thread detail after biometric prompt before dispatching.
+            do {
+                let liveDetail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
+                guard let current = liveDetail.messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
+                      current == matchingApproval,
+                      current.resolutionLabel == nil else {
+                    sendErrorMessage = "Approval \(decisionID) changed or was already resolved before authorization completed."
+                    return
+                }
+            } catch {
+                sendErrorMessage = error.localizedDescription
                 return
             }
         }

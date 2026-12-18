@@ -28,7 +28,7 @@ public struct WorkspaceShellView: View {
                 viewModel: PairingViewModel(
                     client: viewModel.client,
                     identity: viewModel.identity,
-                    migrator: viewModel.migrator,
+                    cutoverGate: viewModel.cutoverGate,
                     initialCutoverState: viewModel.cutoverState
                 ),
                 onPaired: {

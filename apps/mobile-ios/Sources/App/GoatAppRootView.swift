@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Root SwiftUI container connecting `GoatAppIdentity`, `ProtectedDataGate`, `LegacyExpoSecureStoreMigrator`,
+/// Root SwiftUI container connecting `GoatAppIdentity`, `ProtectedDataGate`, shared `BootstrapCutoverGate`,
 /// `GoatCoreClientProtocol`, and `WorkspaceShellView`.
 public struct GoatAppRootView: View {
     @Environment(\.colorScheme) private var systemColorScheme
@@ -10,14 +10,16 @@ public struct GoatAppRootView: View {
         client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient(),
         identity: GoatAppIdentity = .current(),
         protectedDataGate: ProtectedDataGate? = nil,
+        cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil
     ) {
+        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         _workspaceViewModel = State(
             initialValue: WorkspaceViewModel(
                 client: client,
                 identity: identity,
                 protectedDataGate: protectedDataGate,
-                migrator: migrator
+                cutoverGate: resolvedGate
             )
         )
     }

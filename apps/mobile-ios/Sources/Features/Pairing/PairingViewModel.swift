@@ -6,7 +6,11 @@ import Observation
 public final class PairingViewModel {
     public let client: any GoatCoreClientProtocol
     public let identity: GoatAppIdentity
-    public let migrator: LegacyExpoSecureStoreMigrator?
+    public let cutoverGate: BootstrapCutoverGate?
+
+    public var migrator: LegacyExpoSecureStoreMigrator? {
+        cutoverGate?.migrator
+    }
 
     public var selectedInputTab: PairingInputTab = .qrScan
     public var qrPayloadText: String = ""
@@ -20,12 +24,13 @@ public final class PairingViewModel {
     public init(
         client: any GoatCoreClientProtocol,
         identity: GoatAppIdentity = .current(),
+        cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         initialCutoverState: KeychainCutoverMigrationState = .idle
     ) {
         self.client = client
         self.identity = identity
-        self.migrator = migrator
+        self.cutoverGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         self.cutoverState = initialCutoverState
     }
 
@@ -92,13 +97,13 @@ public final class PairingViewModel {
     }
 
     public func runCutoverMigration(waitForUnlock: Bool = false) async {
-        guard let migrator else { return }
-        if !waitForUnlock && !migrator.isProtectedDataAvailableNow {
+        guard let cutoverGate else { return }
+        if !waitForUnlock && !cutoverGate.migrator.isProtectedDataAvailableNow {
             cutoverState = .waitingForDeviceUnlock
             return
         }
         cutoverState = .migrating
-        cutoverState = await migrator.runMigration(waitForUnlock: waitForUnlock)
+        cutoverState = await cutoverGate.awaitMigration(waitForUnlock: waitForUnlock).uiState
     }
 
     public func retryCutoverMigration() async {

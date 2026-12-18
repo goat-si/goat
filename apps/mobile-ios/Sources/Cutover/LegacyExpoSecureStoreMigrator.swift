@@ -505,24 +505,32 @@ public actor LegacyExpoSecureStoreMigrator {
         var extraKeys = shardedSecretKeysProvider?() ?? []
 
         // 1. Authoritative local catalog metadata envelope in `goat-hot-shell.db`.
-        // When present, it is authoritative — never merge stale legacy `goat.connection-catalog.v1` removals!
+        // When present, it is authoritative — validate strictly and never merge stale monolith removals.
         do {
             if let envelopeRaw = try localCatalogMetadataProvider.readCatalogMetadataEnvelopeJSON() {
                 guard let data = envelopeRaw.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let version = obj["schemaVersion"] as? Int,
+                      let version = Self.exactInt(obj["schemaVersion"]),
                       version == 2 else {
-                    return .failure("Local connection catalog metadata envelope is undecodable or unsupported.")
+                    return .failure("Local connection catalog metadata envelope has unsupported or damaged schemaVersion.")
                 }
-                if let credIDs = obj["credentialIds"] as? [String] {
-                    for connID in credIDs where !connID.isEmpty {
-                        extraKeys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
-                    }
+                guard let metadataDocRaw = obj["metadataDocumentRaw"] as? String,
+                      let docData = metadataDocRaw.data(using: .utf8),
+                      let docObj = try? JSONSerialization.jsonObject(with: docData) as? [String: Any] else {
+                    return .failure("Local connection catalog metadataDocumentRaw is missing or invalid JSON.")
                 }
-                if let dpopIDs = obj["remoteDpopEnvironmentIds"] as? [String] {
-                    for envID in dpopIDs where !envID.isEmpty {
-                        extraKeys.append(LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: envID))
-                    }
+                if let innerVersion = Self.exactInt(docObj["schemaVersion"]), innerVersion > 2 {
+                    return .failure("Local connection catalog document requires a newer client (schemaVersion \(innerVersion)).")
+                }
+                guard let credIDs = Self.exactStringArray(obj["credentialIds"]),
+                      let dpopIDs = Self.exactStringArray(obj["remoteDpopEnvironmentIds"]) else {
+                    return .failure("Local connection catalog metadata credentialIds/remoteDpopEnvironmentIds are malformed.")
+                }
+                for connID in credIDs where !connID.isEmpty {
+                    extraKeys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
+                }
+                for envID in dpopIDs where !envID.isEmpty {
+                    extraKeys.append(LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: envID))
                 }
                 return .authoritativeEnvelope(extraKeys)
             }
@@ -531,6 +539,8 @@ public actor LegacyExpoSecureStoreMigrator {
         }
 
         // 2. Fallback to legacy monolith blob ONLY when local v2 envelope is absent.
+        // Monolith `goat.connection-catalog.v1` holds embedded credentials/DPoP tokens directly
+        // (pre-sharded `goat.secret.cred.*` keys do not exist yet), so migrate the monolith blob itself.
         let catalogRaw: String?
         do {
             catalogRaw = try reader.readStringIfProtectedDataAvailable(
@@ -543,28 +553,36 @@ public actor LegacyExpoSecureStoreMigrator {
             return .failure("Could not inspect legacy connection catalog: \(error.localizedDescription)")
         }
 
-        if let catalogRaw,
-           let data = catalogRaw.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let creds = obj["credentials"] as? [[String: Any]] {
-                for entry in creds {
-                    if let connID = entry["connectionId"] as? String, !connID.isEmpty {
-                        extraKeys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
-                    }
-                }
+        if let catalogRaw {
+            guard let data = catalogRaw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return .failure("Legacy connection catalog blob is damaged JSON.")
             }
-            if let credIDs = obj["credentialIds"] as? [String] {
-                for connID in credIDs where !connID.isEmpty {
-                    extraKeys.append(LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: connID))
-                }
-            }
-            if let dpopIDs = obj["remoteDpopEnvironmentIds"] as? [String] {
-                for envID in dpopIDs where !envID.isEmpty {
-                    extraKeys.append(LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: envID))
-                }
+            if let version = Self.exactInt(obj["schemaVersion"]), version > 2 {
+                return .failure("Legacy connection catalog requires a newer client (schemaVersion \(version)).")
             }
             return .legacyMonolithFallback(extraKeys, includeMonolith: true)
         }
         return .legacyMonolithFallback(extraKeys, includeMonolith: false)
+    }
+
+    private static func exactInt(_ value: Any?) -> Int? {
+        guard let num = value as? NSNumber else { return nil }
+        // Reject JSON booleans (`CFBooleanGetTypeID()`), which bridge to NSNumber in Foundation!
+        if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+        let d = num.doubleValue
+        guard d.isFinite, floor(d) == d else { return nil }
+        return num.intValue
+    }
+
+    private static func exactStringArray(_ value: Any?) -> [String]? {
+        guard let rawArray = value as? [Any] else { return nil }
+        var out: [String] = []
+        out.reserveCapacity(rawArray.count)
+        for element in rawArray {
+            guard let str = element as? String else { return nil }
+            out.append(str)
+        }
+        return out
     }
 }
