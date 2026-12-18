@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ModelSelection, RequestSecretInput, RuntimeMode, SecretPlaintext, SecretRequestKindKnown,
-    SecretScope, ThreadId, ThreadKind,
+    ModelSelection, RequestSecretInput, RunId, RuntimeMode, SecretPlaintext,
+    SecretRequestKindKnown, SecretScope, ThreadId, ThreadKind,
 };
 
 use crate::HostMcp as _;
@@ -55,9 +55,20 @@ fn test_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         },
     )
     .expect("create thread");
-    let thread_id = card.thread_id;
-    let caller = Caller::for_thread(thread_id.clone());
-    (dir, host, thread_id, caller)
+    let run_id = RunId::new("run_saved_login_guard_1");
+    host.runtime_update(&card.id, |rt| {
+        rt.kind = Some(ThreadKind::User);
+        rt.active_run = Some(run_id.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+    });
+    let caller = Caller {
+        process_generation: 1,
+        thread_id: card.id.clone(),
+        run_id,
+        kind: ThreadKind::User,
+    };
+    (dir, host, card.id, caller)
 }
 
 #[tokio::test]
@@ -95,10 +106,10 @@ async fn handoff_create_blocks_raw_login_when_vault_matches_until_fill_login_or_
         )
         .await;
     match blocked {
-        SurfaceResult::Error(err) => {
-            assert_eq!(err.code, ErrorCode::InvalidRequest);
-            assert_eq!(err.reason, SAVED_LOGIN_HANDOFF_BLOCKED_CODE);
-            assert!(err.message.contains("fillLogin"));
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            assert_eq!(error.reason, SAVED_LOGIN_HANDOFF_BLOCKED_CODE);
+            assert!(error.message.contains("fillLogin"));
         }
         other => panic!("expected saved-login guard error, got {other:?}"),
     }
