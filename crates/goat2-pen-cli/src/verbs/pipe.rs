@@ -186,23 +186,57 @@ impl Drop for Watch {
     }
 }
 
-/// Whether `line` decodes as a watch line (an object with `"t":"view"`) and carries no `error`.
-fn watch_line(line: &[u8]) -> bool {
-    let Ok(serde_json::Value::Object(v)) = serde_json::from_slice::<serde_json::Value>(line) else {
-        return false;
-    };
-    v.get("error").is_none_or(|e| e.as_str() == Some(""))
-        && v.get("t").and_then(|t| t.as_str()) == Some("view")
+/// A NameRef of a watch line (`pen/internal/daemon/control.go:157-169`), decoded with Go's types.
+#[derive(serde::Deserialize)]
+#[expect(
+    dead_code,
+    reason = "decoded only so a line with the wrong types is refused, as Go's json.Unmarshal refuses it"
+)]
+struct WatchRef {
+    #[serde(rename = "nodeId")]
+    node_id: Option<String>,
+    name: Option<String>,
 }
 
-fn revoked_in(line: &[u8], ids: &[&str]) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_slice(line).ok()?;
-    v.get("revoked")?
-        .as_array()?
-        .iter()
-        .filter_map(|r| r.get("nodeId").and_then(|n| n.as_str()))
-        .find(|id| ids.contains(id))
-        .map(str::to_owned)
+/// A watch line (`WatchLine`), decoded with Go's types; unknown members are ignored and null leaves a zero value.
+#[derive(serde::Deserialize)]
+#[expect(
+    dead_code,
+    reason = "decoded only so a line with the wrong types is refused, as Go's json.Unmarshal refuses it"
+)]
+struct WatchLineIn {
+    t: Option<String>,
+    at: Option<i64>,
+    members: Option<Vec<WatchRef>>,
+    revoked: Option<Vec<WatchRef>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ErrorLine {
+    error: Option<String>,
+}
+
+/// Go's `Next` into a `WatchLine`: the revoked node ids, or none for an `{"error"}` line or a line that does not decode.
+pub(super) fn watch_revoked_ids(line: &[u8]) -> Option<Vec<String>> {
+    if let Ok(ErrorLine { error: Some(e) }) = serde_json::from_slice(line)
+        && !e.is_empty()
+    {
+        return None;
+    }
+    let w: WatchLineIn = serde_json::from_slice(line).ok()?;
+    Some(
+        w.revoked
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| r.node_id)
+            .collect(),
+    )
+}
+
+fn revoked_in(ids: &[String], watched: &[&str]) -> Option<String> {
+    ids.iter()
+        .find(|id| watched.contains(&id.as_str()))
+        .cloned()
 }
 
 /// `watchRevoked`: follows the daemon's view and sends the first of `m` and this node to be revoked. With no daemon
@@ -227,18 +261,18 @@ pub(super) fn watch_revoked(home: &Home, me: &str, m: &Member) -> Result<Watch, 
         .and_then(|()| c.line(256 << 20, Some(Instant::now() + Duration::from_secs(2))))
         .map_err(|_| ERR_WATCH_DROPPED.to_owned())?;
     // Go's Next: an {"error"} line or a line that is not a watch line is a dropped watch, never a served one
-    if !watch_line(&first) {
+    let Some(first) = watch_revoked_ids(&first) else {
         return Err(ERR_WATCH_DROPPED.into());
-    }
+    };
     if let Some(who) = revoked_in(&first, &[&ids[0], &ids[1]]) {
         return Err(format!("{}; nothing was opened", revoked_who(m, who == me)));
     }
     let sock = c.stream.try_clone().map_err(|e| e.to_string())?;
     std::thread::spawn(move || {
         while let Ok(l) = c.line(256 << 20, None) {
-            if !watch_line(&l) {
+            let Some(l) = watch_revoked_ids(&l) else {
                 return;
-            }
+            };
             if let Some(who) = revoked_in(&l, &[&ids[0], &ids[1]]) {
                 let _ = tx.send(who);
                 return;

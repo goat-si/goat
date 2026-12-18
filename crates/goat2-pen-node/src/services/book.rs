@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_pen_proto::control::holder::{CLIENTS_SERVICE, HolderClient};
-use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use super::holder::HolderQueue;
@@ -23,7 +22,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Ends one delivery (closes its local connection and its session).
-pub(crate) type Abort = Arc<watch::Sender<bool>>;
+pub(crate) type Abort = Arc<super::gate::Gate<()>>;
 
 /// A replaced registration and the deliveries its end handed over.
 pub(crate) type Replaced = (Arc<Reg>, Vec<Abort>);

@@ -372,3 +372,73 @@ pub fn link_pair() -> (Arc<dyn Link>, BoxConn) {
     let (a, b) = goat2_pen_net::conn::pipe();
     (a as Arc<dyn Link>, b)
 }
+
+/// A session link whose next `recv`, once armed and woken, stops inside its poll (a synchronous wait) before it reads
+/// the underlying link, and whose `close` completes only on a later poll: the reviewer's repro of a transition that
+/// returns while a splice poll is already running and the transport has not closed yet.
+pub struct PausingLink {
+    pub inner: Arc<dyn Link>,
+    pub wake: tokio::sync::Notify,
+    paused: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+/// The test's handles: told when the poll paused, and the release.
+pub struct Pause {
+    pub paused: std::sync::mpsc::Receiver<()>,
+    pub release: std::sync::mpsc::Sender<()>,
+}
+
+impl PausingLink {
+    pub fn new(inner: Arc<dyn Link>) -> (Arc<PausingLink>, Pause) {
+        let (ptx, paused) = std::sync::mpsc::channel();
+        let (release, rrx) = std::sync::mpsc::channel();
+        let l = Arc::new(PausingLink {
+            inner,
+            wake: tokio::sync::Notify::new(),
+            paused: std::sync::Mutex::new(Some(ptx)),
+            release: std::sync::Mutex::new(rrx),
+        });
+        (l, Pause { paused, release })
+    }
+}
+
+impl Link for PausingLink {
+    fn send<'a>(
+        &'a self,
+        p: &'a [u8],
+    ) -> futures_util::future::BoxFuture<'a, Result<(), goat2_pen_net::conn::LinkError>> {
+        self.inner.send(p)
+    }
+
+    fn recv(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<u8>, goat2_pen_net::conn::LinkError>> {
+        Box::pin(async move {
+            let armed = self.paused.lock().unwrap().take();
+            if let Some(tx) = armed {
+                self.wake.notified().await;
+                // resumed: stop inside this poll until the test released it, then read in the same poll
+                let _ = tx.send(());
+                let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+            }
+            self.inner.recv().await
+        })
+    }
+
+    fn close(&self, code: u16) -> futures_util::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            self.inner.close(code).await;
+        })
+    }
+}
+
+/// Waits (bounded, on a blocking thread) until the paused poll reports.
+pub async fn paused(p: Pause) -> std::sync::mpsc::Sender<()> {
+    let Pause { paused, release } = p;
+    tokio::task::spawn_blocking(move || paused.recv_timeout(WAIT).unwrap())
+        .await
+        .unwrap();
+    release
+}

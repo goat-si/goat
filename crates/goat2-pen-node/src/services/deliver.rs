@@ -28,10 +28,10 @@ use goat2_pen_proto::wire::close_code;
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
-use tokio::sync::watch;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::book::{Abort, Book, Reg};
+use super::gate::{Gate, Gated, GatedLink, close_link_now};
 use super::lane::Services;
 use crate::runtime::Core;
 
@@ -115,9 +115,9 @@ impl Services {
             link.close(close_code::OFFLINE).await;
             return;
         };
-        let (tx, mut aborted) = watch::channel(false);
+        let gate: Abort = Gate::new();
         let (mut tcp, commit) = match self
-            .deliver_to(core, &reg, remote_noise, Arc::new(tx), &mut aborted)
+            .deliver_to(core, &reg, remote_noise, Arc::clone(&gate))
             .await
         {
             Ok(d) => d,
@@ -128,16 +128,34 @@ impl Services {
             }
         };
         drop(slot);
-        // The registration's end wins over the splice at every poll: nothing reaches a retired program.
+        // The registration's end closes the session inside the end itself, and every write to the program and send
+        // to the member passes the gate: nothing reaches a retired program, even inside a poll begun before.
+        let (rt, closing) = (tokio::runtime::Handle::current(), Arc::clone(&link));
+        gate.on_close(Box::new(move || {
+            close_link_now(closing, close_code::OFFLINE, &rt)
+        }));
         let result = {
             let (r, w) = tcp.split();
+            let to_member = GatedLink {
+                inner: &*link,
+                gate: &*gate,
+            };
+            let to_program = Gated {
+                inner: w,
+                gate: &*gate,
+            };
             tokio::select! {
                 biased;
-                _ = aborted.wait_for(|a| *a) => None,
-                res = splice(&*link, r, w, true) => Some(res),
+                () = gate.closed() => None,
+                res = splice(&to_member, r, to_program, true) => Some(res),
             }
         };
         drop(commit);
+        let result = if gate.reason().is_some() {
+            None
+        } else {
+            result
+        };
         match result {
             // the registration ended: its deliveries close
             None => link.close(close_code::OFFLINE).await,
@@ -151,14 +169,13 @@ impl Services {
     }
 
     /// `deliverTo` for a member: the connection committed to `reg` after line 3, and its commit (dropping it
-    /// uncommits). `abort` is what the registration's end sends; `aborted` watches it.
+    /// uncommits). `gate` is what the registration's end closes; line 3 passes it.
     pub(crate) async fn deliver_to<'a>(
         &'a self,
         core: &Core,
         reg: &Arc<Reg>,
         remote_noise: &str,
-        abort: Abort,
-        aborted: &mut watch::Receiver<bool>,
+        gate: Abort,
     ) -> Result<(TcpStream, Committed<'a>), DeliveryError> {
         let addr = SocketAddr::from(([127, 0, 0, 1], reg.port));
         let mut c = match timeout(self.limits.delivery_dial, TcpStream::connect(addr)).await {
@@ -197,7 +214,7 @@ impl Services {
                 "the registration ended during the delivery",
             )
         };
-        let Some(key) = self.book.commit(reg, abort) else {
+        let Some(key) = self.book.commit(reg, Arc::clone(&gate)) else {
             return Err(ended());
         };
         let commit = Committed {
@@ -211,16 +228,20 @@ impl Services {
             &format!("{proto}-svc/1 pen"),
             &[&nd, &ng, j.as_bytes()],
         );
-        // line 3 names the caller: never once the registration ended
-        if *aborted.borrow() {
-            return Err(ended());
-        }
+        // line 3 names the caller: never once the registration ended (the gated write refuses it then)
         let line3 = service_identity_line(j.as_bytes(), &b);
+        let mut to_program = Gated {
+            inner: &mut c,
+            gate: &*gate,
+        };
         let written = tokio::select! {
             biased;
-            _ = aborted.wait_for(|a| *a) => return Err(ended()),
-            r = timeout_at(deadline, c.write_all(&line3)) => r,
+            () = gate.closed() => return Err(ended()),
+            r = timeout_at(deadline, to_program.write_all(&line3)) => r,
         };
+        if gate.reason().is_some() {
+            return Err(ended());
+        }
         io_cause(written)?;
         Ok((c, commit))
     }

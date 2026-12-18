@@ -446,3 +446,45 @@ async fn the_fail_closed_state_cancels_a_dial_in_progress() {
     );
     until(|| d.core.dial_slots().available_permits() == 512).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoke_inside_a_running_splice_poll_delivers_nothing() {
+    let mut n = node(&["wss://relay.example"], None, |_| {}).await;
+    let mut c = Client::verified(&n.s).await;
+    c.send(&n.dial_line("service.dial", "")).await;
+    let (_req, answer) = tokio::time::timeout(WAIT, n.opens.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (ours, remote) = goat2_pen_net::conn::pipe();
+    let (link, pause) = PausingLink::new(ours);
+    let _ = answer.send(Ok(Opened {
+        link: Arc::clone(&link) as Arc<dyn goat2_pen_net::conn::Link>,
+        used: "wss://relay.example".into(),
+        winner: "wss://relay.example".into(),
+    }));
+    assert_eq!(c.json().await["t"], "ready");
+    link.wake.notify_one();
+    let release = paused(pause).await;
+    // the splice's poll is running and stopped before its read; the revoke returns meanwhile
+    n.s.revoke(&n.d.core, &n.peer);
+    remote
+        .send(&[goat2_pen_net::splice::TYPE_DATA, 42])
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(
+        read_all(&mut c.r).await.is_empty(),
+        "no byte the member sent after the revoke reaches the program"
+    );
+    let code = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Err(e) = remote.recv().await {
+                break e.code();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(code, close_code::NOT_ADMITTED);
+}

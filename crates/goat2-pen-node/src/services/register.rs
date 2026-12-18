@@ -31,7 +31,7 @@ pub const SERVICE_NAME_RULE: &str =
 /// Closes deliveries a registration's end handed over.
 pub(crate) fn abort_all(doomed: Vec<Abort>) {
     for a in doomed {
-        a.send_replace(true);
+        a.close(());
     }
 }
 

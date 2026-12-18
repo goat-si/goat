@@ -20,6 +20,7 @@
 mod book;
 pub mod deliver;
 pub mod dial;
+mod gate;
 mod holder;
 pub mod lane;
 pub mod opener;

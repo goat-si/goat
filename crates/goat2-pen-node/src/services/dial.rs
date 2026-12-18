@@ -26,8 +26,8 @@ use goat2_pen_proto::tokens::invite::relay_origin;
 use goat2_pen_proto::tokens::service::{decode_key32, valid_service_name};
 use goat2_pen_proto::wire::close_code;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
-use tokio::sync::watch;
 
+use super::gate::{Gate, Gated, GatedLink, close_link_now};
 use super::lane::Services;
 use super::opener::{OpenRequest, Target, dial_error, direct_urls, path_line};
 use super::register::SERVICE_NAME_RULE;
@@ -107,7 +107,7 @@ async fn frame_pump(
     early: Vec<u8>,
     mut reader: ConnReader,
     mut out: DuplexStream,
-    abort: Arc<watch::Sender<Option<End>>>,
+    gate: Arc<Gate<End>>,
 ) {
     let mut src = std::io::Cursor::new(early).chain(reader.inner());
     let mut buf = vec![0u8; 32 << 10];
@@ -140,13 +140,7 @@ async fn frame_pump(
             }
         }
     }
-    abort.send_if_modified(|e| {
-        let first = e.is_none();
-        if first {
-            *e = Some(End::Program);
-        }
-        first
-    });
+    gate.close(End::Program);
     std::future::pending::<()>().await;
 }
 
@@ -224,12 +218,11 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
     } = conn.into_parts();
     // The stream is admitted before the dial, so a revoke, the fail-closed state or shutdown cancels a dial in
     // progress too, and a session opened after one is closed at once.
-    let (abort, mut aborted) = watch::channel(None::<End>);
-    let abort = Arc::new(abort);
+    let gate: Arc<Gate<End>> = Gate::new();
     let link_slot: Arc<Mutex<Option<Arc<dyn Link>>>> = Arc::new(Mutex::new(None));
     let (noise, me) = (m.noise_pub.clone(), core.keys().sign_pub.clone());
     let (on_close, closing, rt) = (
-        Arc::clone(&abort),
+        Arc::clone(&gate),
         Arc::clone(&link_slot),
         tokio::runtime::Handle::current(),
     );
@@ -239,10 +232,11 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
         }),
         close: Box::new(move |why| {
             let code = gate_code(&why);
-            on_close.send_replace(Some(End::Gate(why)));
-            // Go closes the session (4401) before it aborts the stream
+            // nothing more reaches the program or the member once this returns, and the session is told to close
+            // (4401) before the transition that called this returns, as Go closes it before the abort
+            on_close.close(End::Gate(why));
             if let Some(l) = closing.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                rt.spawn(async move { l.close(code).await });
+                close_link_now(l, code, &rt);
             }
         }),
     });
@@ -278,7 +272,7 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
     let mut stop = core.stop_signal();
     let opened = tokio::select! {
         biased;
-        _ = aborted.wait_for(Option::is_some) => None,
+        () = gate.closed() => None,
         _ = stop.stopped() => return,
         // the program left while the dial ran (or sent more than the node keeps): nobody takes the stream
         () = watch_early(&mut reader, &mut early) => return,
@@ -287,8 +281,7 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
     let opened = match opened {
         Some(Ok(o)) => o,
         None => {
-            let end = aborted.borrow().clone();
-            if let Some(End::Gate(why)) = end {
+            if let Some(End::Gate(why)) = gate.reason() {
                 let _ = writer.write(&refused(&core, &m, &why)).await;
             }
             return;
@@ -304,8 +297,7 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
     };
     let link = Arc::clone(&opened.link);
     *link_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&link));
-    let end = aborted.borrow().clone();
-    if let Some(End::Gate(why)) = end {
+    if let Some(End::Gate(why)) = gate.reason() {
         // the gate closed while the session opened, before it could take the link
         link.close(gate_code(&why)).await;
         let _ = writer.write(&refused(&core, &m, &why)).await;
@@ -325,18 +317,30 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
         early,
         reader,
         frames,
-        Arc::clone(&abort),
+        Arc::clone(&gate),
     )));
-    // An abort wins over the splice at every poll: nothing the member sends after it reaches the program.
-    let ended = tokio::select! {
-        biased;
-        _ = aborted.wait_for(Option::is_some) => None,
-        _ = stop.stopped() => None,
-        r = splice(&*link, ReadOnly(from_program), writer.inner(), true) => Some(r),
+    // Every write to the program and every send to the member passes the gate, so nothing crosses once it closed,
+    // even inside a poll of the splice that began before.
+    let ended = {
+        let to_member = GatedLink {
+            inner: &*link,
+            gate: &gate,
+        };
+        let to_program = Gated {
+            inner: writer.inner(),
+            gate: &*gate,
+        };
+        tokio::select! {
+            biased;
+            () = gate.closed() => None,
+            _ = stop.stopped() => None,
+            r = splice(&to_member, ReadOnly(from_program), to_program, true) => Some(r),
+        }
     };
-    if ended.is_none() {
-        let end = aborted.borrow().clone();
-        let code = match end {
+    let gated = gate.reason();
+    if ended.is_none() || gated.is_some() {
+        gate.close(End::Program);
+        let code = match gate.reason() {
             Some(End::Gate(why)) => gate_code(&why),
             _ => close_code::OFFLINE,
         };

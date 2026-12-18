@@ -106,10 +106,10 @@ as a decimal integer with Go's `invalid value ... for flag -port: parse error` t
 
 On `goat/7162d7a6`, base `ac4529f02a` (Linux, lidge):
 
-- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 12 (P2-E: holder queue cap and order,
-  path lines, direct candidates, registration ids), `tests/p2e_register.rs` 9, `tests/p2e_deliver.rs` 6,
-  `tests/p2e_dial.rs` 12, P2-A's `switch.rs` 5, `lanes.rs` 6, `failclosed.rs` 7 unchanged; CLI lib 22 (P2-E: service 6,
-  pipe 5, forward 4), `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3 unchanged; 88 tests in all. The P2-E
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 13 (P2-E: gate, holder queue cap and order,
+  path lines, direct candidates, registration ids), `tests/p2e_register.rs` 9, `tests/p2e_deliver.rs` 7,
+  `tests/p2e_dial.rs` 13, P2-A's `switch.rs` 5, `lanes.rs` 6, `failclosed.rs` 7 unchanged; CLI lib 23 (P2-E: service 7,
+  pipe 5, forward 4), `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3 unchanged; 92 tests in all. The P2-E
   suites ran 30 more times under `RUST_TEST_THREADS=4` (node and CLI) with 0 failures.
 - What the P2-E tests prove, all through `Daemon::install(&ServicesLane)` on scratch homes: an unverified
   `service.register` or `service.dial` gets `impl_unverified` and leaves no registration and no open; the exact
@@ -180,9 +180,30 @@ All taken:
   the shutdown gives EOF.
 - P2, taken: `service register` dies with the daemon's `{"error"}` text (Go's `Next`; test with a failed-closed
   daemon); the end grace with every op answered is a release (exit 0, Go checks it first); `forward` reaps finished
-  connection tasks; the holder's client-key check reads the view under the book's lock right before the swap (full
-  serialization against the mesh writer needs P2-A's hub and is P2-H's admission concern, Open Gap 2); `pipe` exits
+  connection tasks; the holder's client-key check reads the view right before the swap (round 2 then moved it under P2-A's hub lock);
+  `pipe` exits
   255 silently, closing the session, when its ready line cannot be written.
+
+Code review round 2, same reviewer, on `80db9a7b11`: CHANGES REQUESTED, 0 P0, 2 P1, 2 P2, 1 P3; it confirmed every
+round-1 fix with its original probes. All taken:
+
+- P1 (dial and delivery): a `biased` select cannot interrupt a splice poll that is already running, and the session's
+  close was only scheduled, so a transition that returned while a splice poll was paused before its read could still
+  pass bytes. Each stream now has one `Gate` (`services/gate.rs`): its close is synchronous and final, the writer to the
+  program (`Gated`) holds the gate's read lock through each single write poll and refuses once it is closed (so a
+  close waits for a write in progress and none follows it), the link to the member (`GatedLink`) refuses sends, and
+  the close tells the session to close inside the transition (`close_link_now`: at once when the link closes
+  synchronously, else spawned), as Go's `sec.Close` runs before the abort. Line 3 of a delivery is written through the
+  same gate. Tests, the reviewer's repro as a regression: a link whose `recv`, once woken, waits inside its poll before
+  reading and whose `close` completes only on a later poll; while it waits, a revoke (dial) or a newer registration
+  (delivery) returns, the member then sends DATA, the poll is released: the program reads nothing and the dial's
+  session closes 4401. Both tests fail on `80db9a7b11` (3 of 3 runs for the dial) and pass now.
+- P2: the watch line is now decoded with Go's `WatchLine` types (`t`, `at` as int64, `members` / `revoked` lists of
+  `{nodeId, name}` strings, null allowed, unknown members ignored), so a `revoked` object, a numeric `nodeId` or a
+  fractional `at` is a dropped watch, as Go's `json.Unmarshal` refuses them (test). The holder's client-key check now
+  reads the view under P2-A's hub lock and keeps it through the swap (lock order hub, then book), so no view admitting
+  one of the keys as a member is published between the check and the swap.
+- P3: the stdout regression test no longer flushes before it reads.
 
 To keep every production file under 850 lines, the CLI tests' fixture moved to `verbs/forward.rs` and two `pipe` tests to
 `verbs/service.rs` (`split_flags` and `ClosingStdout` became `pub(super)` for them).

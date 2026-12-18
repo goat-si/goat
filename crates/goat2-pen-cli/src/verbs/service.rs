@@ -716,7 +716,6 @@ mod tests {
         tokio::io::AsyncWriteExt::write_all(&mut w, b"abc")
             .await
             .unwrap();
-        tokio::io::AsyncWriteExt::flush(&mut w).await.unwrap();
         let reader = tokio::task::spawn_blocking(move || {
             let mut theirs = theirs;
             theirs.set_read_timeout(Some(WAIT)).unwrap();
@@ -743,5 +742,37 @@ mod tests {
                 .is_empty(),
             "the FIN closes it"
         );
+    }
+
+    #[test]
+    fn watch_lines_decode_with_go_types() {
+        let ids = |l: &str| pipe::watch_revoked_ids(l.as_bytes());
+        assert_eq!(
+            ids(
+                r#"{"t":"view","at":1,"members":[],"revoked":[{"nodeId":"a","name":"x"}],"extra":true}"#
+            ),
+            Some(vec!["a".to_owned()])
+        );
+        assert_eq!(
+            ids(r#"{"t":"view","at":1,"members":null,"revoked":null}"#),
+            Some(vec![])
+        );
+        assert_eq!(
+            ids(r#"{"error":"this node failed closed: x"}"#),
+            None,
+            "Go's Next turns it into an error"
+        );
+        assert_eq!(
+            ids(r#"{"t":"view","revoked":{"nodeId":"a"}}"#),
+            None,
+            "revoked must be a list"
+        );
+        assert_eq!(
+            ids(r#"{"t":"view","revoked":[{"nodeId":7}]}"#),
+            None,
+            "a nodeId is a string"
+        );
+        assert_eq!(ids(r#"{"t":"view","at":1.5}"#), None, "at is an int64");
+        assert_eq!(ids("[1]"), None);
     }
 }

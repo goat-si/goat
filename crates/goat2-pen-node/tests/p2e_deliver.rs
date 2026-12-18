@@ -230,3 +230,37 @@ async fn the_fail_closed_state_closes_live_deliveries() {
         "nothing reaches the program after the transition"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replacement_inside_a_running_splice_poll_delivers_nothing() {
+    let s = scratch(&[]);
+    let peer = s.add_peer(21, "node-b", None);
+    let lane = ServicesLane::default();
+    let d = start(s.options(|_| {}), &[&lane]).await;
+    let program = Program::bind().await;
+    let (_holder, _) = register(&s, "echo", program.port).await;
+    let (ours, remote) = goat2_pen_net::conn::pipe();
+    let (link, pause) = PausingLink::new(ours);
+    let (svc, core, noise, l) = (
+        lane.services(),
+        Arc::clone(&d.core),
+        peer.noise_pub_b64(),
+        Arc::clone(&link),
+    );
+    tokio::spawn(async move { svc.serve_stream(&core, "echo", &noise, l).await });
+    let (mut c, nd, ng) = program.answer(&KEY_BYTES, "echo").await;
+    Program::identity(&mut c, &nd, &ng).await;
+    link.wake.notify_one();
+    let release = paused(pause).await;
+    let (_newer, j) = register(&s, "echo", program.port).await;
+    assert_eq!(j["t"], "registered");
+    remote
+        .send(&[goat2_pen_net::splice::TYPE_DATA, 42])
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(
+        read_all(&mut c).await.is_empty(),
+        "no byte reaches the retired program"
+    );
+}

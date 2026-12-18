@@ -12,6 +12,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use goat2_pen_proto::mesh::view::View;
+
 use goat2_pen_proto::control::holder::{
     CLIENTS_SERVICE, CancelledWas, HolderClient, HolderContext, HolderOp, INVITE_BUDGET, ParsedOp,
     REFUSED_CLIENT_MEMBER, REFUSED_CLIENT_REVOKED, REFUSED_CLIENT_SELF, REFUSED_GEN_NOT_APPLIED,
@@ -54,11 +56,13 @@ pub(crate) fn handle(
             generation,
             clients,
         } => {
+            // The view is read under the hub's lock, which every publication of a view takes, and held through the
+            // swap (Go reads it under d.mu, which the member sweep also holds), so no view admitting one of these keys
+            // as a member is published between the check and the swap. Lock order: hub, then the book.
+            let hub = core.hub.lock();
+            let view = Arc::clone(&hub.last_view);
             let applied = svc.book.with(reg, |current, rs| {
-                // The view is read right before the swap, under the book's lock (Go reads it under d.mu, which the
-                // member sweep also holds; a client admission that must exclude a member admitted in between is
-                // lane P2-H's, against the same book).
-                if let Some(reason) = not_client_key(core, &clients) {
+                if let Some(reason) = not_client_key(core, &view, &clients) {
                     return Err(Some(reason));
                 }
                 if !current {
@@ -76,6 +80,7 @@ pub(crate) fn handle(
                 rs.clients_by_id = clients.iter().map(|c| (c.id.clone(), c.clone())).collect();
                 Ok(e)
             });
+            drop(hub);
             match applied {
                 Ok(e) => {
                     e.fill(clients_line(generation));
@@ -139,8 +144,7 @@ pub(crate) fn handle(
 }
 
 /// `notClientKeyLocked`: why a listed key cannot be a client: this node's key, a member's, or a revoked member's.
-fn not_client_key(core: &Core, list: &[HolderClient]) -> Option<&'static str> {
-    let v = core.view();
+fn not_client_key(core: &Core, v: &View, list: &[HolderClient]) -> Option<&'static str> {
     let keys = core.keys();
     for c in list {
         if c.noise_pub == keys.noise_pub {
