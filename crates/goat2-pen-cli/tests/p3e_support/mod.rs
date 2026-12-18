@@ -419,9 +419,15 @@ pub async fn connect_uplink(addr: &str, id: &PenIdentity) -> io::Result<RawWs> {
         .map_err(|e| io::Error::other(format!("challenge answer: {e}")))?;
     ws.send_binary(&answer).await?;
     ws.send_text("ping").await?;
-    match ws.next_frame().await? {
-        WsFrame::Text(ref t) if t == "pong" => Ok(ws),
-        other => Err(io::Error::other(format!("expected pong, got {other:?}"))),
+    // A racing client may open a session immediately after auth and deliver a binary mux frame before `pong`.
+    loop {
+        match ws.next_frame().await? {
+            WsFrame::Text(ref t) if t == "pong" => return Ok(ws),
+            WsFrame::Binary(_) => continue,
+            other => {
+                return Err(io::Error::other(format!("expected pong, got {other:?}")));
+            }
+        }
     }
 }
 
