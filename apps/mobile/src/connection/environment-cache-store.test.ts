@@ -1374,14 +1374,14 @@ describe("mobile cache write containment", () => {
 
   describe("thread rows ordered through database completion", () => {
     const at = (snapshotSequence: number) => ({ ...THREAD_SNAPSHOT, snapshotSequence });
-    function gatedFirstWrite(gate: "saveCache" | "removeCache") {
+    function gatedFirstWrite(gate: "saveCache" | "removeCache", heldCall = 1) {
       const memory = makeDatabase();
       const held = Promise.withResolvers<void>();
       const sent = Promise.withResolvers<void>();
-      let first = true;
+      let calls = 0;
       const hold = <A, E>(effect: Effect.Effect<A, E>) => {
-        if (!first) return effect;
-        first = false;
+        calls += 1;
+        if (calls !== heldCall) return effect;
         // The native side took the call but has not run it yet.
         return Effect.promise(() => {
           sent.resolve();
@@ -1417,6 +1417,30 @@ describe("mobile cache write containment", () => {
         }),
       );
     }
+
+    it.effect("a removal interrupted while it waits for an earlier write still removes the row", () =>
+      Effect.gen(function* () {
+        // The second write is held; the first stores the thread that is then removed.
+        const { database, held, sent } = gatedFirstWrite("saveCache", 2);
+        const other = ThreadId.make("other-thread");
+        const store = yield* make().pipe(Effect.provideService(MobileDatabase.MobileDatabase, database));
+        const otherSnapshot = {
+          ...THREAD_SNAPSHOT,
+          projection: { ...THREAD_SNAPSHOT.projection, thread: { ...THREAD_SNAPSHOT.projection.thread, id: other } },
+        };
+        yield* store.saveThread(ENVIRONMENT_ID, otherSnapshot);
+        expect(Option.isSome(yield* store.loadThread(ENVIRONMENT_ID, other))).toBe(true);
+        const holding = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, at(1)));
+        yield* Effect.promise(() => sent.promise);
+        const removal = yield* Effect.forkChild(store.removeThread(ENVIRONMENT_ID, other));
+        for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        const interrupted = yield* Effect.forkChild(Fiber.interrupt(removal));
+        held.resolve();
+        yield* Fiber.join(holding);
+        yield* Fiber.join(interrupted);
+        expect(yield* store.loadThread(ENVIRONMENT_ID, other)).toEqual(Option.none());
+      }),
+    );
 
     it.effect("an oversized save's delete never lands after a newer save", () =>
       Effect.gen(function* () {

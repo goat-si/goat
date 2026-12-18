@@ -559,9 +559,10 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       invalidateThreadWrites(environmentId, threadId);
       pinnedKeysByEnv.get(environmentId)?.delete(scopedKey);
       needsYouKeysByEnv.get(environmentId)?.delete(scopedKey);
-      return threadRowLock
-        .withPermit(database.removeCache(environmentId, "thread", threadId))
-        .pipe(Effect.mapError(mapDatabaseError("remove-thread")));
+      // Once accepted, a removal finishes even if its caller is interrupted while it waits.
+      return Effect.uninterruptible(
+        threadRowLock.withPermit(database.removeCache(environmentId, "thread", threadId)),
+      ).pipe(Effect.mapError(mapDatabaseError("remove-thread")));
     }),
     loadServerConfig: Effect.fn("MobileEnvironmentCache.loadServerConfig")((environmentId) =>
       loadDecodedCache({
@@ -636,7 +637,9 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       shellRowsByEnv.delete(environmentId);
       return Effect.promise(() => projectFaviconDatabaseCache.clearEnvironment(environmentId)).pipe(
         // A barrier for thread writes of this environment already in the database's hands.
-        Effect.andThen(threadRowLock.withPermit(database.clearEnvironmentCache(environmentId))),
+        Effect.andThen(
+          Effect.uninterruptible(threadRowLock.withPermit(database.clearEnvironmentCache(environmentId))),
+        ),
         Effect.mapError(mapDatabaseError("clear-environment")),
       );
     }),

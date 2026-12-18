@@ -95,6 +95,13 @@
   dependency-graph test found the cycle).
 - Each fix has a test that fails on `7540fc281e` with an assertion and passes now.
 
+## Fix verification of round 2 on `98806d5f9d`: 0 P0 / 0 P1, approved
+
+- All five round-2 repros fixed (the reviewer reran them against the real store SQL on node:sqlite).
+- P2 fixed forward: a removal or clear interrupted while it waited for the lock was dropped (the
+  runtime can end a thread scope right after a deletion). Both are now uninterruptible through the
+  lock and the database call; the test fails on `98806d5f9d` and passes now.
+
 ## Verification (observed on this branch)
 
 - Fail-first: with the base production files swapped back, the new and changed tests fail with assertion errors (for
@@ -102,10 +109,10 @@
   kept, `journal_size_limit -1`, a 4 MiB record encoded, two writes where the newer should win). Tests of new functions
   (`makeCacheWriteSlicer`, `trimSync`, `planHotShellEviction`, `makeCacheStorageMaintenance`) fail there only because the
   function is missing.
-- `pnpm exec vp test run` in `packages/client-runtime`: 420 files, 5,088 tests passed.
-- `pnpm test` in `apps/mobile`: 1,220 files, 12,180 passed, 1 skipped (before the module split); after the split the 27 touched
-  test files: 253 passed.
-- `pnpm run typecheck` in `apps/mobile` and `packages/client-runtime`: exit 0. `pnpm lint:oxlint`: exit 0. `pnpm check:ratchets`: exit 0.
+- `pnpm exec vp test run` in `packages/client-runtime` on `98806d5f9d`: 420 files, 5,089 tests passed.
+- `pnpm test` in `apps/mobile` on `98806d5f9d`: 1,220 files, 12,200 passed, 1 skipped. The last commit changes
+  only `environment-cache-store.ts` and its test file (30 passed).
+- `pnpm run typecheck` in `apps/mobile` and `packages/client-runtime`: exit 0 on the final head. `pnpm lint:oxlint`: exit 0. `pnpm check:ratchets`: exit 0.
   `node scripts/check-discipline.ts origin/goat2`: 0 findings. `git diff --check`: clean.
 - Device SQLite: expo-sqlite 58.0.13 bundles SQLite 3.53.3 (`octet_length` needs 3.43); the test runtime uses 3.54.0.
 
