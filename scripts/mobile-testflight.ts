@@ -57,8 +57,6 @@ import {
 
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
-const GOAT_PEN_BUILD_IOS_COMMAND =
-  "PEN_CHANNEL=release apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh ios";
 export interface Options {
   readonly variant: Exclude<MobileAppVariant, "development">;
   readonly buildNumber: string;
@@ -306,45 +304,6 @@ export function formatNoCredentialsFallbackNotice(input: {
     `Upload of ${input.appName} build ${input.buildNumber} succeeded. To automate external distribution, configure an App Store Connect API key in ~/.appstoreconnect/goat2.env (see docs/operations/mobile-testflight-goat2.md) or run:`,
     `  node scripts/mobile-testflight.ts --distribute-only --variant ${input.variant} --build-number ${input.buildNumber} --short-version ${input.shortVersion}${groupFlag}`,
   ].join("\n");
-}
-
-/** Enforces PEN_CHANNEL=release for TestFlight builds (production and preview). */
-export function resolvePenChannel(environment: NodeJS.ProcessEnv): "release" {
-  const raw = environment.PEN_CHANNEL?.trim();
-  if (raw && raw !== "release") {
-    throw new Error(
-      `PEN_CHANNEL must be "release" for TestFlight builds (got "${raw}"). Build GoatPen.xcframework with: ${GOAT_PEN_BUILD_IOS_COMMAND}`,
-    );
-  }
-  return "release";
-}
-
-/** Verifies that the vendored GoatPen.xcframework exists and was built for the release channel before running expo prebuild. */
-export function assertGoatPenXcframework(
-  mobileRoot: string,
-  exists: (filePath: string) => boolean = NodeFS.existsSync,
-  readText: (filePath: string) => string = (filePath) => NodeFS.readFileSync(filePath, "utf8"),
-): string {
-  const vendorDir = NodePath.join(mobileRoot, "modules/goat-pen/ios/Vendor");
-  const xcframeworkPath = NodePath.join(vendorDir, "GoatPen.xcframework");
-  if (!exists(xcframeworkPath)) {
-    throw new Error(
-      `Missing GoatPen.xcframework at ${xcframeworkPath}. Build it first with: ${GOAT_PEN_BUILD_IOS_COMMAND}`,
-    );
-  }
-  const channelPath = NodePath.join(vendorDir, "GoatPen.channel");
-  if (!exists(channelPath)) {
-    throw new Error(
-      `Missing GoatPen.channel marker at ${channelPath}; cannot verify GoatPen.xcframework was built for release. Rebuild it with: ${GOAT_PEN_BUILD_IOS_COMMAND}`,
-    );
-  }
-  const channel = readText(channelPath).trim();
-  if (channel !== "release") {
-    throw new Error(
-      `GoatPen.xcframework was built for channel "${channel || "unknown"}" (expected "release"). Rebuild it with: ${GOAT_PEN_BUILD_IOS_COMMAND}`,
-    );
-  }
-  return xcframeworkPath;
 }
 
 function escapeXml(value: string): string {
@@ -735,15 +694,6 @@ async function main(): Promise<void> {
     return;
   }
 
-  let penChannel: "release";
-  try {
-    penChannel = resolvePenChannel(repoEnv);
-    if (!options.dryRun) {
-      assertGoatPenXcframework(MOBILE_ROOT);
-    }
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
-  }
   if (NodeProcess.platform !== "darwin") fail("iOS builds need macOS with Xcode.");
   const teamId = repoEnv.GOAT_IOS_TEAM_ID?.trim() || DEFAULT_IOS_TEAM_ID;
   const signed = options.mode !== "simulator";
@@ -760,7 +710,6 @@ async function main(): Promise<void> {
     APP_VARIANT: options.variant,
     GOAT_MOBILE_REQUIRE_CLIENT_CORE: "1",
     GOAT_MOBILE_BUILD_NUMBER: options.buildNumber,
-    PEN_CHANNEL: penChannel,
     EXPO_NO_GIT_STATUS: "1",
   };
   const output = NodePath.join(

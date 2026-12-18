@@ -23,7 +23,6 @@ async function launch(options: {
     lanDiscoveryStatus: vi.fn(async () => ({})),
     networkPathSummary: vi.fn(async () => null),
     localTailnet: vi.fn(async () => false),
-    goNativeEntries: vi.fn(() => []),
   };
   const rust = {
     addListener(name: string, listener: (data: unknown) => void) {

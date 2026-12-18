@@ -18,7 +18,8 @@ fn hex(b: &[u8]) -> String {
 
 #[test]
 fn canonical_messages_and_signatures_match_go() {
-    // Go oracle (pen/mobile.PushRegisterMessage and an Ed25519 signature by the vector 05 phone identity).
+    // Go oracle (relayserver push_http.go PushRegisterMessage, the bytes the deleted Go phone client signed too, and an
+    // Ed25519 signature by the vector 05 phone identity).
     let reg = push_register_message(
         "dev-1",
         "acct_1",

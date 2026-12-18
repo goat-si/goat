@@ -52,15 +52,6 @@ vi.mock("expo", () => ({
   requireOptionalNativeModule: (name: string) => name === "GoatConversationCache" ? cache : null,
 }));
 
-vi.mock("@goat/mobile-pen-native", () => ({
-  openSocket: vi.fn(async () => "sock"),
-  cancelOpen: vi.fn(async () => {}),
-  sendText: vi.fn(async () => {}),
-  closeSocket: vi.fn(async () => {}),
-  onSocketMessage: vi.fn(() => ({ remove() {} })),
-  onSocketClose: vi.fn(() => ({ remove() {} })),
-  allowedRelays: vi.fn(async () => ["wss://relay.example"]),
-}));
 vi.mock("expo-crypto", () => ({
   randomUUID: () => "uuid-1",
   getRandomBytes: (size: number) => new Uint8Array(size),

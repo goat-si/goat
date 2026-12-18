@@ -10,31 +10,7 @@ import {
 } from "../lib/penServicesSwitch";
 
 // L2-C-wire: the sleep calls go through the services switch's sleep group, on GoatPenRs.Sleep only since mobile Pen
-// L3-A (GoatPen is never called: `goCalls` stays empty). The switch is the real one over an in-memory store.
-
-type Fn = (...args: never[]) => unknown;
-const goCalls: string[] = [];
-const go: Record<string, Fn> = {};
-for (const name of [
-  "createSleepIngress", "restoreSleepIngress", "restoreSleepIngressState", "sleepIngressAckVersion",
-  "exportSleepIngressState", "setSleepIngressLeaseDuration", "releaseSleepIngressLease", "addSleepIngressTrustedSender",
-  "setSleepIngressRequireAuth", "enqueueSleepIngressEnvelope", "openSleepIngressEnvelope", "drainSleepIngress",
-  "pullSleepIngressFromRelay", "ackSleepIngressRelay", "postSealedSleepEnvelope", "sealSleepEnvelope",
-  "sealSleepEnvelopeSigned", "stopSleepIngress",
-]) {
-  go[name] = (...args: unknown[]) => {
-    goCalls.push(name);
-    if (name === "createSleepIngress") return Promise.resolve({ handleId: "go-" + goCalls.length, publicKey: "gp", privateKey: "gk" });
-    if (name.startsWith("restore")) return Promise.resolve({ handleId: "go-" + goCalls.length, publicKey: "gp" });
-    if (name === "sleepIngressAckVersion") return Promise.resolve(2);
-    if (name === "drainSleepIngress") return Promise.resolve({ items: [], rejectedCount: 0, lastError: "" });
-    if (name === "pullSleepIngressFromRelay") return Promise.resolve({ items: [], rejectedIds: [], rejectedCount: 0, lastError: "", nextCursor: "", hasMore: false, ackedCount: 0, ackError: "" });
-    if (name === "postSealedSleepEnvelope") return Promise.resolve({ envelopeId: "", statusCode: 204, queuedAtMs: 1 });
-    void args;
-    return Promise.resolve("go");
-  };
-}
-vi.mock("@goat/mobile-pen-native", () => go);
+// L3-A. The switch is the real one over an in-memory store.
 
 interface Deferred<T> { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void }
 function deferred<T>(): Deferred<T> {
@@ -166,7 +142,6 @@ async function rejection(p: Promise<unknown>): Promise<{ code?: string; reason?:
 
 describe("penSleepIngress routing", () => {
   beforeEach(() => {
-    goCalls.length = 0;
     rust = new FakeRustSleep();
     rustClass = null;
     sleepApi.resetPenSleepIngressForTests();
@@ -182,7 +157,6 @@ describe("penSleepIngress routing", () => {
     await sleepApi.restoreSleepIngressState("state");
     await everyCall(created.handleId);
     expect(rust!.names()).toContain("pinSender");
-    expect(goCalls).toEqual([]);
     expect(h.kv.getStringSync(PEN_SERVICES_STORAGE_KEY)).toBeNull();
   });
 
@@ -196,7 +170,6 @@ describe("penSleepIngress routing", () => {
     })();
     expect(pulled.items[0]).toMatchObject({ id: "e1", envelopeDigest: "d", handleId: "rs-1" });
     await everyCall(created.handleId);
-    expect(goCalls).toEqual([]);
     const names = rust!.names();
     for (const name of ["create", "pinSender", "setRequireAuth", "setLeaseDuration", "enqueue", "open", "drain", "settleDrain", "pull", "ack", "releaseLease", "exportState", "post", "seal", "sealSigned", "stop"]) {
       expect(names).toContain(name);
@@ -225,7 +198,6 @@ describe("penSleepIngress routing", () => {
       expect(await rejection(sleepApi.openSleepIngressEnvelope("rs-9", "env"))).toMatchObject({ reason: "unknown-handle" });
     }
     expect(rust!.calls).toEqual([]);
-    expect(goCalls).toEqual([]);
   });
 
   it("rolls back a drain whose result went stale and delivers it after the next foreground", async () => {
@@ -243,7 +215,6 @@ describe("penSleepIngress routing", () => {
     expect(rust!.calls.filter(([n]) => n === "settleDrain").map(([, a]) => a[2])).toEqual([false]);
     // The rolled-back item is delivered by the next drain, in the background too (a new Rust activation).
     expect((await sleepApi.drainSleepIngress(handleId)).items).toEqual(["a"]);
-    expect(goCalls).toEqual([]);
     expect(penServicesCounters().sleep.stale).toBe(1);
   });
 
@@ -277,7 +248,6 @@ describe("penSleepIngress routing", () => {
     expect(await rejection(sleepApi.exportSleepIngressState("rs-2"))).toMatchObject({
       code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "unknown-handle",
     });
-    expect(goCalls).toEqual([]);
   });
 
   it("retires a handle whose pin or requireAuth(false) went stale, but keeps one after a stale requireAuth(true)", async () => {
@@ -317,7 +287,6 @@ describe("penSleepIngress routing", () => {
     const created = await sleepApi.createSleepIngress();
     expect(created.handleId).toBe("rs-3");
     expect(penServicesCounters().sleep.fatal).toBe(1);
-    expect(goCalls).toEqual([]);
   });
 
   it("an unknown native rejection counts as fatal; a refusal does not", async () => {
@@ -366,7 +335,6 @@ describe("penSleepIngress routing", () => {
     expect(handle.handleId.startsWith("rs-")).toBe(true);
     expect(await sleepApi.openSleepIngressEnvelope(handle.handleId, "env")).toBe("payload");
     await sleepApi.stopSleepIngress(handle.handleId);
-    expect(goCalls).toEqual([]);
   });
 
   it("stops an id this runtime did not record (a JS reload left it in native) on Rust", async () => {
@@ -521,6 +489,5 @@ describe("penSleepIngress routing", () => {
     await sleepApi.stopSleepIngress(handleId);
     await sleepApi.stopSleepIngress(handleId);
     expect(await rejection(sleepApi.openSleepIngressEnvelope(handleId, "env"))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "stopped" });
-    expect(goCalls).toEqual([]);
   });
 });

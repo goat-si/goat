@@ -222,7 +222,6 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/session/session.go",
             "pen/internal/phoneoracle/responder.go",
             "pen/internal/interoptest/main.go",
-            "pen/mobile/failback.go",
             "pen/conformance-vectors/01-noise-handshake.json",
             # goat2-pen-proto src/pen/wire.rs (re-exported by goat2-mobile-transport) embeds the relay lists.
             "pen/internal/relays/release.txt",

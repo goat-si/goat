@@ -1,4 +1,4 @@
-//! The account phone admission (Go `pen/mobile/account_auth.go` `RequestAccountPhoneAdmit`): a state machine of
+//! The account phone admission (Go `pen/internal/phoneoracle/admit.go` `RequestAccountPhoneAdmit`): a state machine of
 //! its own on a kind `0x04` session.
 //!
 //! 1. Dial [`PenSession::Account`] (`{"v":1,"stream":"account-phone","name":<label>}`).

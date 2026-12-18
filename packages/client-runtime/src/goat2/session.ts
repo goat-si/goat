@@ -157,8 +157,8 @@ const isOverCapSocketFailure = (
   return false;
 };
 
-// Pen's 4401 (the native bridge's ERR_PEN_REFUSED at dial, apps/mobile/modules/goat-pen) has two causes the phone cannot
-// tell apart: the machine no longer lists this phone (removed or replaced there: pair again), or GOAT on it has no Pen
+// Pen's 4401 (the native bridge's ERR_PEN_REFUSED at dial, apps/mobile/modules/goat-pen-rs) has two causes the phone
+// cannot tell apart: the machine no longer lists this phone (removed or replaced there: pair again), or GOAT on it has no Pen
 // registration right now (quit, crashed, updating or restarting its Pen run; Pen closes and refuses listed phones with
 // 4401 until GOAT registers again, pen/internal/daemon/clients_test.go). GOAT 1 #3584: say both, keep rechecking slowly
 // (the second cause ends on its own), and never park the phone in a state only re-pairing would leave.
@@ -186,7 +186,7 @@ const isRefusedSocketFailure = (
 // GOAT 1 #3472/#3473 (P1-01.5): a Pen node of contract v1.8 tells a phone that asks that GOAT there no longer lists it
 // (its registration's applied list does not name the phone). The native bridge keeps ERR_PEN_REFUSED as the code, so a
 // JS bundle older than the bridge reads it as any 4401, and names ERR_PEN_UNLISTED right after it
-// (apps/mobile/modules/goat-pen/go/refused.go). Only that answer is definite: the phone treats it as GOAT 1's refusal
+// (crates/goat2-client-ffi/src/pen_pairing_ffi_errors.rs). Only that answer is definite: the phone treats it as GOAT 1's refusal
 // (useKeptPerComputer hides what it kept from the machine until it connects again). A plain 4401 stays the recheck
 // above, and a node older than v1.8 never sends the marker.
 const PEN_UNLISTED_PREFIX = `${PEN_REFUSED_ERROR_CODE}: ERR_PEN_UNLISTED:`;
@@ -200,7 +200,7 @@ const isUnlistedSocketFailure = (socket: Goat2PenSocketLike): boolean => {
 
 // Pen contract v1.15: a node with no goat2 registration right now (GOAT there quit, crashed, is updating or restarting)
 // says so to a phone that asks; the native bridge names ERR_PEN_UNREGISTERED after ERR_PEN_REFUSED
-// (apps/mobile/modules/goat-pen/go/refused.go). That answer is passing by definition: the phone shows GOAT restarting
+// (crates/goat2-client-ffi/src/pen_pairing_ffi_errors.rs). That answer is passing by definition: the phone shows GOAT restarting
 // and rechecks soon, and never offers to pair again.
 const PEN_UNREGISTERED_PREFIX = `${PEN_REFUSED_ERROR_CODE}: ERR_PEN_UNREGISTERED:`;
 const PEN_UNREGISTERED_RECHECK_MS = 5_000;

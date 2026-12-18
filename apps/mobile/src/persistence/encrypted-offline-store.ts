@@ -1,7 +1,7 @@
 /**
  * Durable storage for one host's offline outbox (Part 9 P9-2).
  *
- * The native outbox (`pen/mobile/offline_outbox.go`) exports its whole state sealed with AES-256-GCM
+ * The native outbox (goat2-mobile-transport `svc/outbox.rs`) exports its whole state sealed with AES-256-GCM
  * under a 32-byte data key. This store keeps the sealed state in a file and the data key in the
  * Keychain, so neither alone reveals anything. A tombstone file (plain JSON, no secrets) records a
  * revocation or key loss.

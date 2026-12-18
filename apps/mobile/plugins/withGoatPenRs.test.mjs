@@ -175,31 +175,16 @@ describe("client core distribution gates", () => {
   });
 });
 
-describe("link flag for native startup (L1-E)", () => {
-  const { setInfoPlistLinked, setManifestLinked, INFO_PLIST_LINKED_KEY, MANIFEST_LINKED_KEY } = withGoatPenRs;
-  const manifest = () => ({
-    manifest: { $: { "xmlns:android": "http://schemas.android.com/apk/res/android" }, application: [{ $: { "android:name": ".MainApplication" } }] },
-  });
-  const metaData = (m) => m.manifest.application[0]["meta-data"].map((item) => item.$);
-
-  it.each([true, false])("writes the same decision into Info.plist and the Android manifest (linked=%s)", (linked) => {
-    expect(setInfoPlistLinked({ CFBundleName: "GOAT" }, linked)).toEqual({ CFBundleName: "GOAT", [INFO_PLIST_LINKED_KEY]: linked });
-    expect(metaData(setManifestLinked(manifest(), linked))).toEqual([
-      { "android:name": MANIFEST_LINKED_KEY, "android:value": String(linked) },
-    ]);
-  });
-
-  it("replaces an earlier prebuild's value instead of adding a second entry", () => {
-    const m = setManifestLinked(setManifestLinked(manifest(), true), false);
-    expect(metaData(m)).toEqual([{ "android:name": MANIFEST_LINKED_KEY, "android:value": "false" }]);
-  });
-
-  it("registers the Info.plist and manifest mods and decides only when a mod runs", () => {
+describe("no native link flag (mobile Pen L3-B)", () => {
+  // Only the Go module's startup hooks read GoatPenRsLinked / si.goat.pen.rs_linked, and they are deleted with it.
+  it("registers no Info.plist or manifest mod and decides only when a mod runs", () => {
     const { exp } = getConfig(MOBILE_ROOT, { skipSDKVersionRequirement: true });
     const asked = [];
     const config = withGoatPenRs({ ...exp, mods: null }, { decideLink: (platform) => { asked.push(platform); return decision(true)(platform); } });
-    expect(typeof config.mods.ios.infoPlist).toBe("function");
-    expect(typeof config.mods.android.manifest).toBe("function");
+    expect(config.mods.ios.infoPlist).toBeUndefined();
+    expect(config.mods.android.manifest).toBeUndefined();
+    expect(typeof config.mods.ios.podfile).toBe("function");
+    expect(typeof config.mods.android.settingsGradle).toBe("function");
     expect(asked).toEqual([]);
   });
 });

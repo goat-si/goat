@@ -18,7 +18,6 @@ sha=$(git rev-parse --short=11 HEAD)
 export JAVA_HOME=${JAVA_HOME:-$HOME/opt/jdk-17}
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
 export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.1.12297006}
-export PATH="$HOME/go/bin:$PATH"
 export GRADLE_USER_HOME=${GRADLE_USER_HOME:-$HOME/.gradle}
 out=$HOME/.cache/goat2/android-out/$sha
 # shellcheck source-path=SCRIPTDIR source=lib/android-outputs.sh
@@ -28,7 +27,6 @@ cleanup() {
   ( cd "$root/apps/mobile/android" 2>/dev/null && ./gradlew --stop >/dev/null 2>&1 ) || true
   rm -rf "$root/apps/mobile/android/build" "$root/apps/mobile/android/app/build" \
          "$root/apps/mobile/android/.gradle" "$root/apps/mobile/android/.cxx" "$root/apps/mobile/android/app/.cxx"
-  rm -f "$root/apps/mobile/modules/goat-pen/android/libs/goatpen.aar" "$root/apps/mobile/modules/goat-pen/android/libs/goatpen-sources.jar"
   rm -rf "$root/apps/mobile/modules/goat-pen-rs/android/src/main/jniLibs" "$root/apps/mobile/modules/goat-pen-rs/android/goat2_client_ffi.stamp.json"
   rm -rf "$root/apps/mobile/modules/goat-pen-rs/android/bindings" "$root/target/goat-pen-rs/apk-check"
   find "$root/node_modules" "$root/apps/mobile/node_modules" -type d \( -path '*/android/build' -o -path '*/android/.cxx' -o -path '*/android/.gradle' \) -prune -exec rm -rf {} + 2>/dev/null || true
@@ -44,7 +42,6 @@ cleanup() {
 trap cleanup EXIT
 cd "$root"
 pnpm install --frozen-lockfile >/dev/null
-apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh android
 # Every build links goat-pen-rs (mobile Pen L3-A: the app runs Pen on Rust only); distribution builds need every ABI.
 pen_rs=apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh
 pen_rs_mode=$(node apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs mode)

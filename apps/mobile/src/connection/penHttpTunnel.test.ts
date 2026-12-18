@@ -39,11 +39,6 @@ vi.mock("expo-crypto", async () => {
   };
 });
 
-// Mobile Pen L3-A: Pen HTTP, media and speech run on Rust only. Importing the Go module fails the test.
-vi.mock("@goat/mobile-pen-native", () => {
-  throw new Error("the Go Pen module was loaded");
-});
-
 vi.mock("./penRelays", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./penRelays")>()),
   loadPenRelays: mocks.allowedRelays,
