@@ -25,7 +25,7 @@ export function WorkspaceTabBody(props: {
               trailing={null}
             />
           ) : null}
-          <TransitionRows />
+          <TransitionRows insetTop={props.tab === "settings"} />
         </>
       }
     >

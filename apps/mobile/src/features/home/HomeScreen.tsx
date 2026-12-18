@@ -1,4 +1,3 @@
-import { HeaderHeightContext } from "@react-navigation/elements";
 import { TransitionRows } from "../../components/ui/TransitionRows";
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
 import { ThreadsTerminalsView, useThreadsTabTerminals } from "../workspace/ThreadsTerminalsView";
@@ -121,6 +120,7 @@ import { useFabScroll } from "./FabScrollContext";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
+import { useNativeHeaderHeightContext } from "../../native/headerHeightBridge";
 import { useNativeHeaderTopInsetConsumed } from "../../native/NativeHeaderTopInset";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { DecisionInboxRow } from "../decisions/DecisionInboxRow";
@@ -289,7 +289,7 @@ function HomeThreadList(props: HomeScreenProps) {
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
-  const headerHeight = use(HeaderHeightContext);
+  const headerHeight = useNativeHeaderHeightContext();
   const { fabClearance } = useAndroidControlSizing();
   const screenMetrics = useNativeLayoutMetrics();
   const contentSideInsets = usesNativeWorkspaceColumns

@@ -368,11 +368,13 @@ describe("iOS V5 native-header top-inset 103-route contract gate", () => {
 
     const homeScreen = readSource("features/home/HomeScreen.tsx");
     expect(homeScreen).not.toContain("NATIVE_LIQUID_GLASS_SUPPORTED");
-    expect(homeScreen).toContain("HeaderHeightContext");
+    expect(homeScreen).toContain("useNativeHeaderHeightContext");
     expect(homeScreen).toContain("useNativeHeaderTopInsetConsumed");
     expect(homeScreen).toContain('Platform.OS === "ios" && !tabHeaderAbove && !topInsetConsumed');
     const workspaceRoot = readSource("features/workspace/WorkspaceRootScreen.tsx");
     expect(workspaceRoot).toContain("<NativeHeaderTopInsetConsumedContext value={sidebarPicker}>");
+    const workspaceTabBody = readSource("features/workspace/WorkspaceTabBody.tsx");
+    expect(workspaceTabBody).toContain('<TransitionRows insetTop={props.tab === "settings"} />');
 
     // Terminal (every return wrapped actively), Legal WebView, PullRequest fallbacks, pageScreen TransitionRows, RenderErrorBoundary
     const terminal = readSource("features/terminal/ThreadTerminalRouteScreen.tsx");
@@ -409,7 +411,7 @@ describe("iOS V5 native-header top-inset 103-route contract gate", () => {
     expect(columnContent).toContain("<TransitionRows insetTop />");
 
     const errorBoundary = readSource("components/RenderErrorBoundary.tsx");
-    expect(errorBoundary).toContain("NativeScrollView");
-    expect(errorBoundary).toContain('contentInsetAdjustmentBehavior="automatic"');
+    expect(errorBoundary).toContain("<NativeHeaderTopInset");
+    expect(errorBoundary).toContain('contentInsetAdjustmentBehavior="never"');
   });
 });

@@ -1,10 +1,9 @@
 import { createContext, use, type ReactNode } from "react";
 import * as ReactNative from "react-native";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import * as SafeArea from "react-native-safe-area-context";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeHeaderHeightProvider, useNativeHeaderHeightContext } from "./headerHeightBridge";
 import { NativeColumnLayoutMetricsContext } from "./native-column-layout-metrics-context";
+import { NativeSafeAreaInsetsProvider, useNativeSafeAreaInsets } from "./safeAreaBridge";
 
 export const NativeHeaderTopInsetConsumedContext = createContext(false);
 
@@ -47,7 +46,7 @@ export function NativeHeaderTopInset(props: {
   readonly testID?: string;
   readonly children: ReactNode;
 }) {
-  const insets = useSafeAreaInsets();
+  const insets = useNativeSafeAreaInsets();
   const headerHeight = useNativeHeaderHeightContext();
   const columnMetrics = use(NativeColumnLayoutMetricsContext);
   const alreadyConsumed = use(NativeHeaderTopInsetConsumedContext);
@@ -60,7 +59,7 @@ export function NativeHeaderTopInset(props: {
     alreadyConsumed,
     columnSafeAreaTop: columnMetrics?.safeArea.top,
     headerHeight,
-    safeAreaTop: insets?.top ?? 0,
+    safeAreaTop: insets.top,
   });
 
   const resolvedClassName =
@@ -76,36 +75,26 @@ export function NativeHeaderTopInset(props: {
     active && columnMetrics
       ? { ...columnMetrics, safeArea: { ...columnMetrics.safeArea, top: 0 } }
       : columnMetrics;
-  const nextInsets =
-    active
-      ? {
-          top: 0,
-          right: insets?.right ?? 0,
-          bottom: insets?.bottom ?? 0,
-          left: insets?.left ?? 0,
-        }
-      : insets;
-
-  const inner: ReactNode = (
-    <NativeHeaderTopInsetConsumedContext value={nextConsumed}>
-      <NativeHeaderHeightProvider value={nextHeaderHeight}>
-        <NativeColumnLayoutMetricsContext value={nextColumnMetrics}>
-          {props.children}
-        </NativeColumnLayoutMetricsContext>
-      </NativeHeaderHeightProvider>
-    </NativeHeaderTopInsetConsumedContext>
-  );
-
-  const SafeAreaInsetsCtx =
-    "SafeAreaInsetsContext" in SafeArea ? SafeArea.SafeAreaInsetsContext : undefined;
+  const nextInsets = active
+    ? {
+        top: 0,
+        right: insets.right,
+        bottom: insets.bottom,
+        left: insets.left,
+      }
+    : insets;
 
   return (
     <View testID={props.testID} className={resolvedClassName} style={resolvedStyle}>
-      {SafeAreaInsetsCtx ? (
-        <SafeAreaInsetsCtx value={nextInsets}>{inner}</SafeAreaInsetsCtx>
-      ) : (
-        inner
-      )}
+      <NativeSafeAreaInsetsProvider value={nextInsets}>
+        <NativeHeaderTopInsetConsumedContext value={nextConsumed}>
+          <NativeHeaderHeightProvider value={nextHeaderHeight}>
+            <NativeColumnLayoutMetricsContext value={nextColumnMetrics}>
+              {props.children}
+            </NativeColumnLayoutMetricsContext>
+          </NativeHeaderHeightProvider>
+        </NativeHeaderTopInsetConsumedContext>
+      </NativeSafeAreaInsetsProvider>
     </View>
   );
 }

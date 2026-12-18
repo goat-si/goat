@@ -25,6 +25,20 @@ vi.mock("./headerHeightBridge", async () => ({
   }) => <MockHeaderHeightContext value={value}>{children}</MockHeaderHeightContext>,
 }));
 
+vi.mock("./safeAreaBridge", async () => {
+  const SafeArea = await import("react-native-safe-area-context");
+  return {
+    useNativeSafeAreaInsets: () => SafeArea.useSafeAreaInsets(),
+    NativeSafeAreaInsetsProvider: ({
+      value,
+      children,
+    }: {
+      value: { top: number; right: number; bottom: number; left: number };
+      children: ReactNode;
+    }) => <SafeArea.SafeAreaInsetsContext value={value}>{children}</SafeArea.SafeAreaInsetsContext>,
+  };
+});
+
 const mocks = vi.hoisted(() => ({
   os: "ios" as "ios" | "android",
   insets: { top: 59, right: 0, bottom: 34, left: 0 },
