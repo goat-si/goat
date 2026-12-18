@@ -372,17 +372,8 @@ impl Host {
             store.as_ref(),
             &cell_journals,
         );
-        {
-            // Optional journal upkeep (expired-lineage sweep, one-time VACUUM of an older file,
-            // reclaim), after fence and receipt reconciliation and off the startup path.
-            let journals = cell_journals.clone();
-            if let Err(error) = std::thread::Builder::new()
-                .name("cell-journal-upkeep".into())
-                .spawn(move || journals.background_upkeep())
-            {
-                tracing::warn!(%error, "code cell journal upkeep not started");
-            }
-        }
+        // Optional journal upkeep after fence and receipt reconciliation, off the startup path.
+        cell_journals.spawn_background_upkeep();
         let site_notes = match crate::screen::site_notes::SiteNotesStore::open(
             &opts.data_dir.join("site_notes.sqlite"),
         ) {

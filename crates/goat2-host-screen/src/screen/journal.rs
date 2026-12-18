@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::CodeCellCompletedStep;
@@ -389,6 +389,21 @@ impl CellJournalStore {
         Ok(store)
     }
 
+    /// Spawns a background thread to run [Self::background_upkeep] off the startup path.
+    pub fn spawn_background_upkeep(self: &Arc<Self>) {
+        let journals = Arc::clone(self);
+        if let Err(error) = std::thread::Builder::new()
+            .name("cell-journal-upkeep".into())
+            .spawn(move || journals.background_upkeep())
+        {
+            tracing::warn!(%error, "code cell journal upkeep not started");
+        }
+    }
+
+    fn lock_conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// One-time storage upkeep the host runs on a background thread once startup reconciliation is
     /// done; nothing here is needed for correctness.
     ///
@@ -403,7 +418,7 @@ impl CellJournalStore {
     /// holding the journal while it waits.
     pub fn background_upkeep(&self) {
         loop {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             let deleted = Self::without_busy_wait(&conn, |conn| {
                 Self::delete_expired_locked(conn, now_epoch_ms(), None, UPKEEP_SWEEP_BATCH)
             });
@@ -411,7 +426,7 @@ impl CellJournalStore {
                 break;
             }
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         Self::without_busy_wait(&conn, |conn| {
             match goat2_thread_store::sqlite_space::convert_to_incremental(
                 conn,
