@@ -83,14 +83,53 @@ function isAscii(text: string): boolean {
   return true;
 }
 
+/** Unwraps one pair of inline backticks (`NO_REPLY`) or one whole fenced code block (```\nNO_REPLY\n```). */
+function unwrapWholeCodeMarker(trimmed: string): string {
+  if (trimmed.length >= 6 && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
+    const ch = trimmed.charAt(0);
+    let openLen = 0;
+    while (openLen < trimmed.length && trimmed.charAt(openLen) === ch) openLen += 1;
+    const nl = trimmed.indexOf("\n", openLen);
+    if (nl < 0) return trimmed;
+    const info = trimmed.slice(openLen, nl).trim();
+    if (info.length > 0 && /[\s`]/.test(info)) return trimmed;
+    // Find the FIRST matching closing fence; anything non-empty after it means this is NOT a whole-message fence.
+    let pos = nl + 1;
+    const len = trimmed.length;
+    while (pos < len) {
+      let lineEnd = trimmed.indexOf("\n", pos);
+      if (lineEnd < 0) lineEnd = len;
+      const contentEnd = lineEnd > pos && trimmed.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+      const lineTrimmed = trimmed.slice(pos, contentEnd).trim();
+      let closeLen = 0;
+      while (closeLen < lineTrimmed.length && lineTrimmed.charAt(closeLen) === ch) closeLen += 1;
+      if (closeLen >= openLen && closeLen === lineTrimmed.length) {
+        const trailing = lineEnd < len ? trimmed.slice(lineEnd + 1).trim() : "";
+        if (trailing.length > 0) return trimmed;
+        return trimmed.slice(nl + 1, pos).trim();
+      }
+      pos = lineEnd + 1;
+    }
+    return trimmed;
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("`") && trimmed.endsWith("`") && !trimmed.startsWith("``")) {
+    const inner = trimmed.slice(1, -1);
+    if (!inner.includes("`") && !inner.includes("\n")) return inner.trim();
+  }
+  return trimmed;
+}
+
 /**
  * Whether a bot's whole message says nothing for the person: a silent marker (`NO_REPLY`, `[SILENT]`,
- * `nothing_to_do`) or a placeholder such as "No response." or "(no reply)" that a model told to end its turn silently
- * writes instead of nothing. On a bot thread such a message is never a bubble. Only the whole reply matches ("No
- * response from the server yet." is an answer). Host twin: goat2-host-kit `push::silence::is_no_reply_placeholder`.
+ * `nothing_to_do`, inline `` `NO_REPLY` ``, or fenced ```` ```\nNO_REPLY\n``` ````) or a placeholder such as
+ * "No response." or "(no reply)" that a model told to end its turn silently writes instead of nothing.
+ * On a bot thread such a message is never a bubble. Only the whole reply matches ("No response from the server yet."
+ * is an answer). Host twin: goat2-host-kit `push::silence::is_no_reply_placeholder`.
  */
 export function isBotNoReplyPlaceholder(text: string): boolean {
-  const trimmed = text.trim();
+  const rawTrimmed = text.trim();
+  if (rawTrimmed.length === 0) return false;
+  const trimmed = unwrapWholeCodeMarker(rawTrimmed);
   if (trimmed.length === 0) return false;
   if (trimmed.length <= SILENT_EXACT_MAX_LENGTH && isAscii(trimmed) && SILENT_EXACT.has(trimmed.toLowerCase())) {
     return true;
@@ -133,15 +172,59 @@ function couldBeNoReplyPhrasePrefix(text: string): boolean {
   return NO_REPLY_PHRASE_LIST.some((phrase) => phrase.startsWith(normalized));
 }
 
+function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("`") && !trimmed.startsWith("~")) return false;
+  // Inline single-backtick prefix: "`", "`NO", "`NO_REPLY", "`NO_REPLY`"
+  if (trimmed.startsWith("`") && !trimmed.startsWith("``")) {
+    const rest = trimmed.slice(1);
+    const closeIdx = rest.indexOf("`");
+    if (closeIdx >= 0) {
+      if (rest.slice(closeIdx + 1).trim().length > 0) return false;
+      return isBotNoReplyPlaceholder(rest.slice(0, closeIdx));
+    }
+    if (rest.includes("\n")) return false;
+    return couldBeSilentPrefix(rest) || couldBeNoReplyPhrasePrefix(rest);
+  }
+  // Fenced code block prefix: "``", "```", "```text\nNO_REP", "```\nNO_REPLY\n``"
+  const ch = trimmed.charAt(0);
+  let openLen = 0;
+  while (openLen < trimmed.length && trimmed.charAt(openLen) === ch) openLen += 1;
+  if (openLen < 3) return openLen === trimmed.length;
+  const nl = trimmed.indexOf("\n", openLen);
+  if (nl < 0) {
+    const info = trimmed.slice(openLen).trim();
+    return info.length === 0 || (!/[\s`]/.test(info) && info.length <= 16);
+  }
+  const info = trimmed.slice(openLen, nl).trim();
+  if (info.length > 0 && /[\s`]/.test(info)) return false;
+  const body = trimmed.slice(nl + 1);
+  const bodyTrimmed = body.trimStart();
+  if (bodyTrimmed.length === 0) return true;
+  const innerNl = bodyTrimmed.indexOf("\n");
+  if (innerNl < 0) {
+    return couldBeSilentPrefix(bodyTrimmed) || couldBeNoReplyPhrasePrefix(bodyTrimmed);
+  }
+  const firstLine = bodyTrimmed.slice(0, innerNl);
+  if (!isBotNoReplyPlaceholder(firstLine)) return false;
+  const after = bodyTrimmed.slice(innerNl + 1).trim();
+  if (after.length === 0) return true;
+  for (let i = 0; i < after.length; i++) {
+    if (after.charAt(i) !== ch) return false;
+  }
+  return true;
+}
+
 /**
  * Whether a streaming bot reply prefix could still end up as a whole-reply no-reply placeholder (`NO_REPLY`,
- * `No response.`, `[SILENT] ...`, etc.). Held until the stream diverges or completes so the placeholder never
- * flashes in chat. Host twin: goat2-host-kit `push::silence::could_be_no_reply_placeholder_prefix`.
+ * `` `NO_REPLY` ``, ```` ```\nNO_REPLY\n``` ````, `No response.`, `[SILENT] ...`, etc.). Held until the stream
+ * diverges or completes so the placeholder never flashes in chat.
+ * Host twin: goat2-host-kit `push::silence::could_be_no_reply_placeholder_prefix`.
  */
 export function couldBeBotNoReplyPlaceholderPrefix(text: string): boolean {
   if (isBotNoReplyPlaceholder(text)) return true;
   if (utf8ByteLength(text, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
-  return couldBeSilentPrefix(text) || couldBeNoReplyPhrasePrefix(text);
+  return couldBeSilentPrefix(text) || couldBeNoReplyPhrasePrefix(text) || couldBeCodeWrappedNoReplyPrefix(text);
 }
 
 /**

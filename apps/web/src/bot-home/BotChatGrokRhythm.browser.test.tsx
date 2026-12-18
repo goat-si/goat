@@ -301,3 +301,106 @@ it("paints every row with its speaker gap and bubble group: nothing restyles a r
   for (const row of rows.filter((r) => r.dataset.messageRole === "assistant")) expect(row.dataset.botGroup).toBe("single");
   expect(records.map((r) => `${r.attributeName} on ${(r.target as HTMLElement).dataset.timelineRowId ?? "?"}`)).toEqual([]);
 });
+
+it("keeps Copy, Reply, and time accessible below full-width bubbles (folded and expanded, tables/code/visuals) and in narrow panes without clipping", async () => {
+  const longTableAnswer = [
+    "두 코디네이터와 조율을 마쳤고, Wave 1을 여러 기기에 분산 배치해 전부 가동했습니다.",
+    "",
+    "### 코디네이터 조율 결과 (충돌 0건)",
+    ...Array.from({ length: 12 }, (_, i) => `- 항목 ${i + 1}: 릴리즈 게이트와 디자인 시스템을 모두 검증했습니다.`),
+    "",
+    "| Lane | Host | Status | Notes |",
+    "| --- | --- | --- | --- |",
+    "| Bot-UI-CleanChat | macbook-pro | running | Clean chat feed and action bar |",
+    "| Wave-5E | mac-studio | green | Composer polish |",
+  ].join("\n");
+  const codeAnswer = "Here is the verification command:\n\n```bash\npnpm --filter @goat2/web exec vitest run src/bot-home/BotChatGrokRhythm.browser.test.tsx\n```";
+  const visualAnswer = "Chart summary:\n\n```live-html\n<div>metric card</div>\n```";
+  const lines: Line[] = [
+    user(1, "1", "Share the full wave status"),
+    started(2, "r-1", ["in-1"]),
+    answer(3, "r-1", "m-table", longTableAnswer),
+    answer(4, "r-1", "m-code", codeAnswer),
+    answer(5, "r-1", "m-visual", visualAnswer),
+    finished(6, "r-1"),
+  ];
+  const host = await mountBotChat(lines, "dark");
+  await vi.waitFor(() => expect(botBubble(host, "m-visual")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await frames(4);
+
+  const checkFullWidthActions = (id: string, chatWidth: string) => {
+    const row = host.querySelector<HTMLElement>(`[data-timeline-row-kind="message"][data-message-id="${id}"]`)!;
+    const lane = row.closest<HTMLElement>(".chat-content-lane")!;
+    const bubble = row.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    const actions = row.querySelector<HTMLElement>('[data-bot-slot="actions"]')!;
+    const copyBtn = actions.querySelector<HTMLButtonElement>("button[data-bot-copy]")!;
+    const replyBtn = actions.querySelector<HTMLButtonElement>("button[data-bot-reply]")!;
+    const timeEl = actions.querySelector<HTMLElement>("[data-bot-time]")!;
+    const laneBox = box(lane);
+    const bubbleBox = box(bubble);
+    const actionsBox = box(actions);
+    const copyBox = box(copyBtn);
+    const replyBox = box(replyBtn);
+    const timeBox = box(timeEl);
+
+    expect(Number(getComputedStyle(actions).opacity), `${id} (${chatWidth}) opacity`).toBe(1);
+    expect(getComputedStyle(actions).pointerEvents, `${id} (${chatWidth}) pointerEvents`).toBe("auto");
+    expect(actionsBox.top, `${id} (${chatWidth}) sits below bubble`).toBeGreaterThanOrEqual(bubbleBox.bottom - 1);
+    expect(copyBox.left, `${id} (${chatWidth}) copy left in lane`).toBeGreaterThanOrEqual(laneBox.left - 1);
+    expect(timeBox.right, `${id} (${chatWidth}) time right in lane`).toBeLessThanOrEqual(laneBox.right + 1);
+    expect(copyBox.width, `${id} (${chatWidth}) copy width`).toBeGreaterThanOrEqual(24);
+    expect(replyBox.width, `${id} (${chatWidth}) reply width`).toBeGreaterThanOrEqual(24);
+
+    // Hit-test both buttons via elementFromPoint after scrolling into view.
+    actions.scrollIntoView({ block: "center" });
+    const freshCopy = box(copyBtn);
+    const freshReply = box(replyBtn);
+    const copyHit = document.elementFromPoint(freshCopy.left + freshCopy.width / 2, freshCopy.top + freshCopy.height / 2);
+    const replyHit = document.elementFromPoint(freshReply.left + freshReply.width / 2, freshReply.top + freshReply.height / 2);
+    expect(actions.contains(copyHit), `${id} (${chatWidth}) copy hit-test`).toBe(true);
+    expect(actions.contains(replyHit), `${id} (${chatWidth}) reply hit-test`).toBe(true);
+  };
+
+  for (const widthMode of ["default", "wide", "full"] as const) {
+    if (widthMode === "default") document.documentElement.removeAttribute("data-chat-width");
+    else document.documentElement.setAttribute("data-chat-width", widthMode);
+    await frames(3);
+    checkFullWidthActions("m-table", widthMode);
+    checkFullWidthActions("m-code", widthMode);
+    checkFullWidthActions("m-visual", widthMode);
+  }
+  document.documentElement.removeAttribute("data-chat-width");
+  await frames(3);
+
+  // Expand the folded table bubble ("Show more" -> "Show less") and verify actions stay accessible below the expanded bubble.
+  const foldToggle = host.querySelector<HTMLButtonElement>('[data-message-id="m-table"] button[data-bot-fold-toggle]')!;
+  expect(foldToggle.getAttribute("aria-expanded")).toBe("false");
+  act(() => foldToggle.click());
+  await frames(4);
+  expect(host.querySelector<HTMLButtonElement>('[data-message-id="m-table"] button[data-bot-fold-toggle]')?.getAttribute("aria-expanded")).toBe("true");
+  checkFullWidthActions("m-table", "expanded");
+
+  // Narrow 320px docked pane inside a 1000px viewport: container query moves even short-bubble actions below the bubble.
+  const card = makeBotCard("t-bot-narrow", { status: "idle" } as never);
+  const { transport, client } = connectedClient(card);
+  const narrow = mountWithHost(
+    client,
+    createElement("div", { style: { width: "320px", height: "560px", display: "flex" } }, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn(), onOpenWork: vi.fn() })),
+  );
+  cleanup.push(narrow.unmount);
+  const narrowSubId = threadSubId(transport);
+  act(() => {
+    transport.emit({ type: "thread_event", subId: narrowSubId, threadId: "t-bot-narrow", line: { v: 1, seq: 1, at: at(1), type: "item.completed", runId: "r-n", engineLocator: null, item: makeItem("t-bot-narrow", "r-n", "m-narrow", at(1), { type: "assistant_message", messageId: "m-narrow", text: "A normal prose message in a narrow 320px split pane with no table or code block.", streaming: false }) } as never });
+    transport.emit({ type: "thread_caught_up", subId: narrowSubId, threadId: "t-bot-narrow", cursor: { epoch: "e1", seq: 1 } });
+  });
+  await vi.waitFor(() => expect(narrow.host.querySelector('[data-message-id="m-narrow"] [data-bot-slot="actions"]')).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await frames(4);
+  const narrowRow = narrow.host.querySelector<HTMLElement>('[data-message-id="m-narrow"]')!;
+  const narrowLane = narrowRow.closest<HTMLElement>(".chat-content-lane")!;
+  const narrowBubble = narrowRow.querySelector<HTMLElement>("[data-thread-find-text]")!;
+  const narrowActions = narrowRow.querySelector<HTMLElement>('[data-bot-slot="actions"]')!;
+  expect(Number(getComputedStyle(narrowActions).opacity)).toBe(1);
+  expect(box(narrowActions).top).toBeGreaterThanOrEqual(box(narrowBubble).bottom - 1);
+  expect(box(narrowActions).right).toBeLessThanOrEqual(box(narrowLane).right + 1);
+  expect(narrowLane.scrollWidth).toBeLessThanOrEqual(narrowLane.clientWidth + 1);
+});
