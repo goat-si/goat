@@ -67,6 +67,7 @@ impl ScratchBook {
     }
 
     /// What a burn does to a waiter: calls the hook of `id`.
+    #[cfg(unix)]
     pub(crate) fn fire_burned(&self, id: &str) {
         let h = self.lock().hooks.get(id).cloned();
         if let Some(h) = h {
