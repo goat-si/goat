@@ -14,8 +14,8 @@ use goat2_contracts::{
 use goat2_host_gateway::gateway::outbound_webhooks::test_support::Receiver;
 use goat2_host_gateway::gateway::outbound_webhooks::{
     CreateSubscription, DispatcherConfig, EVENT_HEADER, NetGuard, OUTBOUND_WEBHOOKS_DB,
-    OutboundWebhookDispatcher, OutboundWebhookStore, SIGNATURE_HEADER, TIMESTAMP_HEADER,
-    dispatcher::system_clock, verify_signature,
+    OutboundWebhookDispatcher, OutboundWebhookStore, PayloadMode, SIGNATURE_HEADER,
+    TIMESTAMP_HEADER, dispatcher::system_clock, verify_signature,
 };
 use goat2_host_ports::board::{BoardEffects, PostOutcome};
 use serde_json::{Value, json};
@@ -118,7 +118,7 @@ async fn live_publish_path_and_board_hub_reach_the_subscriber() {
             .install(second, second_rx, values)
             .is_err()
     );
-    dispatcher
+    let hook = dispatcher
         .create_subscription(CreateSubscription {
             name: None,
             url: receiver.url("/hook"),
@@ -129,6 +129,20 @@ async fn live_publish_path_and_board_hub_reach_the_subscriber() {
             ],
             secret: Some(SECRET.into()),
             enabled: true,
+            payload: Default::default(),
+        })
+        .unwrap()
+        .subscription
+        .id;
+    // A second receiver asks for general thread events with the safe_generic payload only.
+    dispatcher
+        .create_subscription(CreateSubscription {
+            name: None,
+            url: receiver.url("/generic"),
+            events: vec!["thread.needs_input".into(), "thread.completed".into()],
+            secret: Some(SECRET.into()),
+            enabled: true,
+            payload: PayloadMode::SafeGeneric,
         })
         .unwrap();
     assert!(host.outbound_webhooks().bus().unwrap().is_active());
@@ -189,7 +203,22 @@ async fn live_publish_path_and_board_hub_reach_the_subscriber() {
         &board_post(BoardEventKind::Blocked, false),
     );
 
-    let seen = receiver.wait_for(3, WAIT).await;
+    let seen = receiver.wait_for(5, WAIT).await;
+    let (generic, seen): (Vec<_>, Vec<_>) = seen.into_iter().partition(|r| r.path == "/generic");
+    let mut generic_kinds: Vec<_> = generic
+        .iter()
+        .map(|r| r.header(EVENT_HEADER).unwrap_or_default().to_owned())
+        .collect();
+    generic_kinds.sort();
+    assert_eq!(generic_kinds, ["thread.completed", "thread.needs_input"]);
+    for req in &generic {
+        let text = String::from_utf8(req.body.clone()).unwrap();
+        assert!(!text.contains("deploy to prod"), "{text}");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["payload"], "safe_generic");
+        assert_eq!(body["data"]["threadId"], id.as_str());
+        assert!(body["data"].get("title").is_none() && body["data"].get("summary").is_none());
+    }
     let mut kinds: Vec<_> = seen
         .iter()
         .map(|r| r.header(EVENT_HEADER).unwrap_or_default().to_owned())
@@ -228,8 +257,7 @@ async fn live_publish_path_and_board_hub_reach_the_subscriber() {
         }
     }
     // The replayed and the routine board post were never queued: three deliveries in all.
-    let subscription = &dispatcher.list_subscriptions().unwrap()[0].id;
-    assert_eq!(dispatcher.deliveries(subscription, 10).unwrap().len(), 3);
+    assert_eq!(dispatcher.deliveries(&hook, 10).unwrap().len(), 3);
     // Host shutdown stops the worker: the bus turns publishers away afterwards.
     host.shutdown().await;
     assert!(!host.outbound_webhooks().bus().unwrap().is_active());

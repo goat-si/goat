@@ -102,6 +102,22 @@ fn board_event(kind: BoardEventKind, urgent: bool, text: &str) -> BoardEvent {
     }
 }
 
+/// The run and approval events of a batch (the general thread events are tested in
+/// thread_events_tests.rs).
+fn run_events(events: Vec<OutboundEvent>) -> Vec<OutboundEvent> {
+    events
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.kind,
+                OutboundEventKind::RunCompleted
+                    | OutboundEventKind::RunFailed
+                    | OutboundEventKind::ApprovalRequested
+            )
+        })
+        .collect()
+}
+
 // ---- payloads -------------------------------------------------------------------------------
 
 #[test]
@@ -114,7 +130,13 @@ fn run_and_approval_lines_map_to_their_kinds_only() {
         line(4, opened("req_a", "approval", "run rm -rf build")),
         line(5, opened("req_q", "question", "which branch?")),
     ];
-    let events = events_for_log_lines(&id, &card("user"), &lines, T0, &no_redact);
+    let events = run_events(events_for_log_lines(
+        &id,
+        &card("user"),
+        &lines,
+        T0,
+        &no_redact,
+    ));
     let kinds: Vec<_> = events.iter().map(|e| e.kind).collect();
     assert_eq!(
         kinds,
@@ -133,7 +155,13 @@ fn run_and_approval_lines_map_to_their_kinds_only() {
     assert_eq!(events[2].data["requestId"], "req_a");
     assert_eq!(events[2].data["summary"], "run rm -rf build");
     // Same fact, same id; different facts, different ids.
-    let again = events_for_log_lines(&id, &card("user"), &lines, T0 + 5, &no_redact);
+    let again = run_events(events_for_log_lines(
+        &id,
+        &card("user"),
+        &lines,
+        T0 + 5,
+        &no_redact,
+    ));
     assert_eq!(events[0].id, again[0].id);
     assert_ne!(events[0].id, events[1].id);
     assert!(events[0].id.starts_with("evt_") && events[0].id.len() == 36);
@@ -151,7 +179,13 @@ fn payload_text_is_redacted_and_clamped() {
         ),
         line(2, opened("req_1", "approval", &long)),
     ];
-    let events = events_for_log_lines(&id, &card("user"), &lines, T0, &redact);
+    let events = run_events(events_for_log_lines(
+        &id,
+        &card("user"),
+        &lines,
+        T0,
+        &redact,
+    ));
     let reason = events[0].data["reason"].as_str().unwrap();
     assert!(!reason.contains("hunter2"), "{reason}");
     assert!(reason.contains("[redacted]"));
@@ -361,6 +395,7 @@ impl Harness {
                 events: events.iter().map(|e| (*e).to_owned()).collect(),
                 secret: Some(SECRET.into()),
                 enabled: true,
+                payload: Default::default(),
             })
             .unwrap()
             .subscription
@@ -387,7 +422,8 @@ fn completed_event(run: &str) -> OutboundEvent {
         T0,
         &no_redact,
     )
-    .pop()
+    .into_iter()
+    .find(|e| e.kind == OutboundEventKind::RunCompleted)
     .unwrap()
 }
 
@@ -596,6 +632,7 @@ async fn strict_guard_refuses_private_targets_at_create_and_at_delivery() {
                 events: vec!["run.completed".into()],
                 secret: Some(SECRET.into()),
                 enabled: true,
+                payload: Default::default(),
             })
             .unwrap_err();
         assert!(
@@ -749,6 +786,7 @@ async fn bus_events_reach_subscribers_through_the_worker() {
             events: vec!["board.alert".into()],
             secret: Some(SECRET.into()),
             enabled: true,
+            payload: Default::default(),
         })
         .unwrap();
     assert!(dispatcher.bus().is_active());
@@ -759,8 +797,8 @@ async fn bus_events_reach_subscribers_through_the_worker() {
         &no_redact,
     )
     .unwrap();
-    // Not subscribed: never delivered.
-    assert!(dispatcher.bus().publish(completed_event("run_x")));
+    // Not subscribed: the bus turns it away, so it is never queued or delivered.
+    assert!(!dispatcher.bus().publish(completed_event("run_x")));
     assert!(dispatcher.bus().publish(alert.clone()));
     let seen = receiver.wait_for(1, Duration::from_secs(10)).await;
     assert_eq!(seen.len(), 1);
@@ -788,6 +826,7 @@ async fn subscription_api_never_returns_secrets_or_url_paths() {
             ],
             secret: None,
             enabled: true,
+            payload: Default::default(),
         })
         .unwrap();
     let generated = created.secret.clone().unwrap();
@@ -822,6 +861,7 @@ async fn subscription_api_never_returns_secrets_or_url_paths() {
         events: vec![],
         secret: Some("input-secret-value-123".into()),
         enabled: true,
+        payload: Default::default(),
     };
     let debug = format!("{input:?}");
     assert!(
@@ -837,7 +877,8 @@ async fn subscription_api_never_returns_secrets_or_url_paths() {
         T0,
         &no_redact,
     )
-    .pop()
+    .into_iter()
+    .find(|e| e.kind == OutboundEventKind::RunFailed)
     .unwrap();
     h.dispatcher.ingest(&failed).unwrap();
     h.dispatcher.run_due().await;
@@ -871,6 +912,7 @@ async fn subscription_validation_and_lifecycle() {
         events: events.into_iter().map(str::to_owned).collect(),
         secret: secret.map(str::to_owned),
         enabled: true,
+        payload: Default::default(),
     };
     let err = |input| h.dispatcher.create_subscription(input).unwrap_err().code();
     assert_eq!(err(make(vec![], Some(SECRET), None)), "no_events");
@@ -990,6 +1032,7 @@ async fn shutdown_persists_accepted_events_and_stops_the_worker() {
             events: vec!["run.completed".into()],
             secret: Some(SECRET.into()),
             enabled: true,
+            payload: Default::default(),
         })
         .unwrap()
         .subscription

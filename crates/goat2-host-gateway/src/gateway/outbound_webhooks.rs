@@ -16,7 +16,7 @@
 //! only the URL's origin, errors are value-free codes, and `Debug` output redacts secret material.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 use goat2_contracts::{
     BoardEvent, BoardEventKind, BoardPrincipal, LogEvent, LogLine, RequestKind, RequestOpened,
@@ -34,6 +34,7 @@ mod http;
 pub mod net_guard;
 mod slot;
 pub mod store;
+mod thread_events;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -51,6 +52,7 @@ pub use store::{
     AttemptOutcome, AttemptRecord, DeliveryRecord, DeliveryStatus, NextStep, OutboundWebhookStore,
     SubscriptionRecord, SubscriptionSecrets,
 };
+pub use thread_events::{PR_WATCH_INPUT_PREFIX, thread_events_for_line};
 
 /// Header carrying the event type (for example `run.completed`).
 pub const EVENT_HEADER: &str = "x-goat-event";
@@ -109,16 +111,32 @@ pub enum OutboundEventKind {
     /// A board post escalated: an emergency, a blocked report or an urgent post.
     #[serde(rename = "board.alert")]
     BoardAlert,
+    /// A thread's turn finished with outcome `completed`.
+    #[serde(rename = "thread.completed")]
+    ThreadCompleted,
+    /// A thread needs a person: any open request except a usage limit.
+    #[serde(rename = "thread.needs_input")]
+    ThreadNeedsInput,
+    /// A thread's turn finished with outcome `failed`.
+    #[serde(rename = "thread.failed")]
+    ThreadFailed,
+    /// A pull request watch relayed an update into a thread.
+    #[serde(rename = "pr.updated")]
+    PrUpdated,
 }
 
 impl OutboundEventKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::RunCompleted,
         Self::RunFailed,
         Self::ApprovalRequested,
         Self::RoutineFired,
         Self::BoardAlert,
+        Self::ThreadCompleted,
+        Self::ThreadNeedsInput,
+        Self::ThreadFailed,
+        Self::PrUpdated,
     ];
 
     /// The wire name.
@@ -129,12 +147,47 @@ impl OutboundEventKind {
             Self::ApprovalRequested => "approval.requested",
             Self::RoutineFired => "routine.fired",
             Self::BoardAlert => "board.alert",
+            Self::ThreadCompleted => "thread.completed",
+            Self::ThreadNeedsInput => "thread.needs_input",
+            Self::ThreadFailed => "thread.failed",
+            Self::PrUpdated => "pr.updated",
         }
+    }
+
+    /// This kind's bit in an [OutboundEventBus] subscription mask.
+    pub const fn bit(self) -> u16 {
+        1 << (self as u16)
     }
 
     /// Parses a wire name.
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+}
+
+/// What a subscription's payloads carry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PayloadMode {
+    /// Every field, free text redacted and clamped.
+    #[default]
+    Full,
+    /// Generic event metadata only: ids, kinds and states; no titles, summaries, reasons or text.
+    SafeGeneric,
+}
+
+impl PayloadMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::SafeGeneric => "safe_generic",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Full, Self::SafeGeneric]
+            .into_iter()
+            .find(|mode| mode.as_str() == value)
     }
 }
 
@@ -176,13 +229,27 @@ impl OutboundEvent {
         }
     }
 
-    /// The JSON body posted to subscribers.
+    /// The JSON body posted to [PayloadMode::Full] subscribers.
     pub fn body(&self) -> Vec<u8> {
+        self.envelope(PayloadMode::Full, &self.data)
+    }
+
+    /// The JSON body posted to [PayloadMode::SafeGeneric] subscribers: see
+    /// [thread_events::generic_data].
+    pub fn generic_body(&self) -> Vec<u8> {
+        self.envelope(
+            PayloadMode::SafeGeneric,
+            &thread_events::generic_data(&self.data),
+        )
+    }
+
+    fn envelope(&self, payload: PayloadMode, data: &Value) -> Vec<u8> {
         let envelope = json!({
             "id": self.id,
             "type": self.kind.as_str(),
             "createdAtMs": self.occurred_at_ms,
-            "data": self.data,
+            "payload": payload.as_str(),
+            "data": data,
         });
         serde_json::to_vec(&envelope).unwrap_or_default()
     }
@@ -288,9 +355,9 @@ pub fn events_for_log_lines(
     occurred_at_ms: u64,
     redact: &dyn Fn(&str) -> String,
 ) -> Vec<OutboundEvent> {
-    lines
-        .iter()
-        .filter_map(|line| match &line.event {
+    let mut events = Vec::new();
+    for line in lines {
+        events.extend(match &line.event {
             LogEvent::RunFinished(done) => {
                 run_finished_event(thread_id, card, done, occurred_at_ms, redact)
             }
@@ -298,8 +365,16 @@ pub fn events_for_log_lines(
                 approval_requested_event(thread_id, card, opened, occurred_at_ms, redact)
             }
             _ => None,
-        })
-        .collect()
+        });
+        events.extend(thread_events_for_line(
+            thread_id,
+            card,
+            line,
+            occurred_at_ms,
+            redact,
+        ));
+    }
+    events
 }
 
 /// The facts of one routine firing that reached its thread.
@@ -386,7 +461,8 @@ pub fn board_alert_event(
 #[derive(Clone)]
 pub struct OutboundEventBus {
     tx: mpsc::Sender<OutboundEvent>,
-    active: Arc<AtomicBool>,
+    /// [OutboundEventKind::bit]s of the kinds an enabled subscription lists.
+    subscribed: Arc<AtomicU16>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -406,7 +482,7 @@ impl OutboundEventBus {
         (
             Self {
                 tx,
-                active: Arc::new(AtomicBool::new(false)),
+                subscribed: Arc::new(AtomicU16::new(0)),
                 dropped: Arc::new(AtomicU64::new(0)),
             },
             rx,
@@ -415,16 +491,27 @@ impl OutboundEventBus {
 
     /// Whether any enabled subscription exists.
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire)
+        self.subscribed.load(Ordering::Acquire) != 0
     }
 
+    /// Whether an enabled subscription lists `kind` (kinds are off unless subscribed).
+    pub fn wants(&self, kind: OutboundEventKind) -> bool {
+        self.subscribed.load(Ordering::Acquire) & kind.bit() != 0
+    }
+
+    /// Every kind on (true) or off (false).
     pub(crate) fn set_active(&self, active: bool) {
-        self.active.store(active, Ordering::Release);
+        self.set_subscribed(if active { u16::MAX } else { 0 });
     }
 
-    /// Hands an event to the dispatcher; false when the bus is inactive, full or closed.
+    pub(crate) fn set_subscribed(&self, mask: u16) {
+        self.subscribed.store(mask, Ordering::Release);
+    }
+
+    /// Hands an event to the dispatcher; false when no enabled subscription lists its kind, or
+    /// the bus is full or closed.
     pub fn publish(&self, event: OutboundEvent) -> bool {
-        if !self.is_active() {
+        if !self.wants(event.kind) {
             return false;
         }
         match self.tx.try_send(event) {

@@ -235,3 +235,50 @@ async fn production_policy_refuses_private_targets_through_the_api() {
     assert_eq!(status, 200);
     assert_eq!(listed["subscriptions"], json!([]));
 }
+
+#[tokio::test]
+async fn the_api_takes_and_shows_the_payload_mode() {
+    use reqwest::Method;
+    let receiver = Receiver::start().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (dispatcher, _rx) = OutboundWebhookDispatcher::new(
+        store_in(dir.path()),
+        NetGuard::isolated_test_loopback(),
+        system_clock(),
+        DispatcherConfig::default(),
+    )
+    .unwrap();
+    let api = serve(dispatcher).await;
+    let path = "/api/gateway/outbound-webhooks";
+    let body = |payload: Value| json!({"url": receiver.url("/t"), "events": ["thread.needs_input", "pr.updated"], "payload": payload});
+    let (status, created) = api
+        .call(Method::POST, path, Some(body(json!("safe_generic"))), true)
+        .await;
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["subscription"]["payload"], "safe_generic");
+    assert_eq!(
+        created["subscription"]["events"],
+        json!(["thread.needs_input", "pr.updated"])
+    );
+    let (status, listed) = api.call(Method::GET, path, None, true).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed["subscriptions"][0]["payload"], "safe_generic");
+    // Without the field the payload is full; an unknown mode is refused.
+    let (status, created) = api
+        .call(
+            Method::POST,
+            path,
+            Some(json!({"url": receiver.url("/f"), "events": ["thread.completed"]})),
+            true,
+        )
+        .await;
+    assert_eq!(status, 201);
+    assert_eq!(created["subscription"]["payload"], "full");
+    let (status, refused) = api
+        .call(Method::POST, path, Some(body(json!("everything"))), true)
+        .await;
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (400, Some("invalid_body"))
+    );
+}

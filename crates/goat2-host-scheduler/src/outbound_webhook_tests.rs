@@ -66,6 +66,7 @@ async fn routine_firing_publishes_routine_fired_then_run_completed() {
             events: vec!["routine.fired".into(), "run.completed".into()],
             secret: Some("scheduler-test-secret-0123".into()),
             enabled: true,
+            payload: Default::default(),
         })
         .unwrap();
 

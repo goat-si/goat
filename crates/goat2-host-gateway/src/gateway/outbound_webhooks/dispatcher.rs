@@ -20,8 +20,8 @@ use super::store::{
 use super::{
     ATTEMPT_HEADER, BACKOFF_BASE_MS, BUS_CAPACITY, DELIVERY_HEADER, EVENT_HEADER, EVENT_ID_HEADER,
     MAX_ATTEMPTS, MAX_SECRET_BYTES, MIN_SECRET_BYTES, OutboundEvent, OutboundEventBus,
-    OutboundEventKind, RETRY_AFTER_CAP_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER, USER_AGENT,
-    is_retryable_status, retry_delay_ms, sign_payload,
+    OutboundEventKind, PayloadMode, RETRY_AFTER_CAP_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER,
+    USER_AGENT, is_retryable_status, retry_delay_ms, sign_payload,
 };
 use crate::gateway::store::GatewayStoreError;
 use crate::gateway::webhooks::WebhookSecret;
@@ -127,6 +127,9 @@ pub struct CreateSubscription {
     pub secret: Option<String>,
     #[serde(default = "enabled_default")]
     pub enabled: bool,
+    /// What its payloads carry; `full` unless the caller asks for `safe_generic`.
+    #[serde(default)]
+    pub payload: PayloadMode,
 }
 
 fn enabled_default() -> bool {
@@ -153,6 +156,7 @@ pub struct SubscriptionView {
     pub url: String,
     pub events: Vec<OutboundEventKind>,
     pub enabled: bool,
+    pub payload: PayloadMode,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -165,6 +169,7 @@ impl From<SubscriptionRecord> for SubscriptionView {
             url: r.url_display,
             events: r.events,
             enabled: r.enabled,
+            payload: PayloadMode::Full,
             created_at_ms: r.created_at_ms,
             updated_at_ms: r.updated_at_ms,
         }
@@ -339,10 +344,31 @@ impl OutboundWebhookDispatcher {
         (self.clock)()
     }
 
+    /// Recomputes which kinds the bus lets through: those an enabled subscription lists, none
+    /// once shutdown started.
     fn refresh_active(&self) -> Result<(), OutboundWebhookError> {
-        let enabled = self.store.count_enabled_subscriptions()?;
-        self.bus.set_active(enabled > 0);
+        let mut mask = 0u16;
+        for subscription in self.store.list_subscriptions()? {
+            if subscription.enabled {
+                mask = subscription
+                    .events
+                    .iter()
+                    .fold(mask, |m, kind| m | kind.bit());
+            }
+        }
+        if *self.stop.borrow() {
+            mask = 0;
+        }
+        self.bus.set_subscribed(mask);
         Ok(())
+    }
+
+    fn view(&self, record: SubscriptionRecord) -> Result<SubscriptionView, OutboundWebhookError> {
+        let payload = self.store.payload_mode(&record.id)?;
+        Ok(SubscriptionView {
+            payload,
+            ..record.into()
+        })
     }
 
     /// Validates and stores a subscription. The URL is checked for syntax and policy here; its
@@ -389,31 +415,49 @@ impl OutboundWebhookDispatcher {
             WebhookSecret::new(secret_bytes).map_err(|_| OutboundWebhookError::InvalidSecret)?;
         let _admin = self.admin.lock().unwrap_or_else(|p| p.into_inner());
         let now = self.now();
-        let record = SubscriptionRecord {
+        let generic = input.payload == PayloadMode::SafeGeneric;
+        let mut record = SubscriptionRecord {
             id: format!("owh_{}", uuid::Uuid::new_v4().simple()),
             name,
             url_display: url.origin().ascii_serialization(),
             events,
-            enabled: input.enabled,
+            // A safe_generic subscription stays disabled until its mode is stored, so no event
+            // can fan out to it with the full payload in between.
+            enabled: input.enabled && !generic,
             created_at_ms: now,
             updated_at_ms: now,
         };
         self.store
             .create_subscription(&record, url.as_str(), &secret)?;
+        if generic {
+            let stored = self
+                .store
+                .set_payload_mode(&record.id, PayloadMode::SafeGeneric)
+                .and_then(|_| {
+                    if input.enabled {
+                        self.store.set_subscription_enabled(&record.id, true, now)?;
+                    }
+                    Ok(())
+                });
+            if let Err(error) = stored {
+                let _ = self.store.delete_subscription(&record.id);
+                return Err(error.into());
+            }
+            record.enabled = input.enabled;
+        }
         self.refresh_active()?;
         Ok(CreatedSubscription {
-            subscription: record.into(),
+            subscription: self.view(record)?,
             secret: generated,
         })
     }
 
     pub fn list_subscriptions(&self) -> Result<Vec<SubscriptionView>, OutboundWebhookError> {
-        Ok(self
-            .store
+        self.store
             .list_subscriptions()?
             .into_iter()
-            .map(Into::into)
-            .collect())
+            .map(|record| self.view(record))
+            .collect()
     }
 
     pub fn set_enabled(
@@ -433,10 +477,11 @@ impl OutboundWebhookDispatcher {
             // Deliveries queued while it was paused are due again.
             self.wake.notify_one();
         }
-        self.store
+        let record = self
+            .store
             .get_subscription(id)?
-            .map(Into::into)
-            .ok_or(OutboundWebhookError::NotFound)
+            .ok_or(OutboundWebhookError::NotFound)?;
+        self.view(record)
     }
 
     pub fn delete_subscription(&self, id: &str) -> Result<(), OutboundWebhookError> {
@@ -494,9 +539,13 @@ impl OutboundWebhookDispatcher {
 
     /// Persists an event as one delivery per matching enabled subscription and wakes the worker.
     pub fn ingest(&self, event: &OutboundEvent) -> Result<usize, OutboundWebhookError> {
-        let inserted =
-            self.store
-                .enqueue_event(&event.id, event.kind, &event.body(), self.now())?;
+        let inserted = self.store.enqueue_event_bodies(
+            &event.id,
+            event.kind,
+            &event.body(),
+            &event.generic_body(),
+            self.now(),
+        )?;
         if inserted > 0 {
             self.wake.notify_one();
         }

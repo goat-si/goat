@@ -21,6 +21,8 @@ use crate::gateway::store::{
 use crate::gateway::webhooks::WebhookSecret;
 use crate::secrets::store::SecretStore;
 
+mod fan_out;
+
 /// Deliveries waiting or in flight before new events are refused.
 pub const MAX_QUEUED_DELIVERIES: i64 = 10_000;
 /// Finished deliveries kept (oldest pruned first) in addition to the age bound.
@@ -242,6 +244,7 @@ impl OutboundWebhookStore {
                 ON outbound_webhook_deliveries(subscription_id, created_at_ms);",
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
+        fan_out::init_schema(&conn)?;
         harden_gateway_sqlite_files(&path)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -452,81 +455,6 @@ impl OutboundWebhookStore {
             .map_err(|_| GatewayStoreError::Sqlite)?;
         usize::try_from(count)
             .map_err(|_| GatewayStoreError::CorruptData("subscription count overflow"))
-    }
-
-    /// Fans an event out: one pending delivery (due at `now_ms`) per enabled subscription whose
-    /// events include `kind`; a (subscription, event id) pair is inserted at most once. Returns
-    /// how many were inserted. Refuses an event whose fan-out would take the pending and in-flight
-    /// rows past [MAX_QUEUED_DELIVERIES].
-    pub fn enqueue_event(
-        &self,
-        event_id: &str,
-        kind: OutboundEventKind,
-        body: &[u8],
-        now_ms: u64,
-    ) -> Result<usize, GatewayStoreError> {
-        let now = sql_timestamp(now_ms)?;
-        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-        let queued: i64 = tx
-            .query_row(
-                "SELECT count(*) FROM outbound_webhook_deliveries WHERE status IN ('pending', 'in_flight')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-        let subscriptions = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT id, events_json FROM outbound_webhook_subscriptions WHERE enabled = 1",
-                )
-                .map_err(|_| GatewayStoreError::Sqlite)?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|_| GatewayStoreError::Sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|_| GatewayStoreError::Sqlite)?
-        };
-        let mut matching = Vec::new();
-        for (subscription_id, events_json) in subscriptions {
-            if decode_events(&events_json)?.contains(&kind) {
-                matching.push(subscription_id);
-            }
-        }
-        let incoming = i64::try_from(matching.len())
-            .map_err(|_| GatewayStoreError::CorruptData("subscription count overflow"))?;
-        if incoming > 0 && queued.saturating_add(incoming) > MAX_QUEUED_DELIVERIES {
-            return Err(GatewayStoreError::CorruptData(
-                "outbound webhook queue capacity reached",
-            ));
-        }
-        let mut inserted = 0usize;
-        for subscription_id in matching {
-            inserted += tx
-                .execute(
-                    "INSERT OR IGNORE INTO outbound_webhook_deliveries (
-                        id, subscription_id, event_id, event_kind, body, status, attempts,
-                        next_attempt_at_ms, created_at_ms, updated_at_ms
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 0, ?6, ?6, ?6)",
-                    params![
-                        format!("odl_{}", uuid::Uuid::new_v4().simple()),
-                        subscription_id,
-                        event_id,
-                        kind.as_str(),
-                        body,
-                        now,
-                    ],
-                )
-                .map_err(|_| GatewayStoreError::Sqlite)?;
-        }
-        tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
-        drop(conn);
-        tighten_sqlite_files_best_effort(&self.path);
-        Ok(inserted)
     }
 
     /// Atomically moves up to `limit` due pending deliveries to in flight, earliest first.
