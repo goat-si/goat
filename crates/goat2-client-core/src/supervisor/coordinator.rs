@@ -1,7 +1,7 @@
 //! Top-level deterministic coordinator uniting [`HostCatalog`], [`ConnectionGovernor`],
 //! [`RouteRaceEngine`], and [`EventDrainQueue`].
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
 
@@ -73,25 +73,17 @@ impl ConnectionSupervisor {
         inputs: Vec<CatalogHostInput>,
     ) -> Result<CatalogDiff, SupervisorError> {
         let diff = self.catalog.apply_snapshot(inputs)?;
-        let mut effects = GovernorEffects::default();
         for id in &diff.removed {
-            for socket_id in self.router.clear_host(id) {
-                effects.commands.push(SupervisorCommand::CloseSocket {
-                    environment_id: id.clone(),
-                    socket_id,
-                    reason: SocketEvictionReason::HostRemoved,
-                });
-            }
-            self.governor.remove_host(id, &mut effects);
+            self.teardown_removed_host(id);
             self.events.push(SupervisorEvent::CatalogHostRemoved {
                 environment_id: id.clone(),
             });
         }
         for host in diff.added.iter().chain(diff.updated.iter()) {
+            self.reconcile_catalog_host(host);
             self.events
                 .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
         }
-        self.absorb_effects(effects);
         Ok(diff)
     }
 
@@ -101,6 +93,7 @@ impl ConnectionSupervisor {
     ) -> Result<Option<CatalogHostEntry>, SupervisorError> {
         let changed = self.catalog.upsert_host(input)?;
         if let Some(host) = &changed {
+            self.reconcile_catalog_host(host);
             self.events
                 .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
         }
@@ -111,19 +104,10 @@ impl ConnectionSupervisor {
         if !self.catalog.remove_host(environment_id) {
             return false;
         }
-        let mut effects = GovernorEffects::default();
-        for socket_id in self.router.clear_host(environment_id) {
-            effects.commands.push(SupervisorCommand::CloseSocket {
-                environment_id: environment_id.to_owned(),
-                socket_id,
-                reason: SocketEvictionReason::HostRemoved,
-            });
-        }
-        self.governor.remove_host(environment_id, &mut effects);
+        self.teardown_removed_host(environment_id);
         self.events.push(SupervisorEvent::CatalogHostRemoved {
             environment_id: environment_id.to_owned(),
         });
-        self.absorb_effects(effects);
         true
     }
 
@@ -137,6 +121,7 @@ impl ConnectionSupervisor {
             self.catalog
                 .update_direct_addresses(environment_id, addresses, route_preference)?;
         if let Some(host) = &changed {
+            self.reconcile_catalog_host(host);
             self.events
                 .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
         }
@@ -175,6 +160,7 @@ impl ConnectionSupervisor {
     ) -> Result<Vec<CatalogHostEntry>, SupervisorError> {
         let updated = self.catalog.import_direct_hints_json(raw_json)?;
         for host in &updated {
+            self.reconcile_catalog_host(host);
             self.events
                 .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
         }
@@ -212,6 +198,9 @@ impl ConnectionSupervisor {
         let to_resume = self
             .governor
             .set_lifecycle_phase(phase, now_ms, &mut effects);
+        if self.governor.is_background_restricted() {
+            self.cancel_pending_dials_for_background(&mut effects);
+        }
         self.absorb_effects(effects);
         for env_id in to_resume {
             let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
@@ -226,24 +215,37 @@ impl ConnectionSupervisor {
 
     pub fn set_client_surface(&mut self, surface: ClientSurface, now_ms: u64) {
         let mut effects = GovernorEffects::default();
-        self.governor
+        let to_resume = self
+            .governor
             .set_client_surface(surface, now_ms, &mut effects);
+        if self.governor.is_background_restricted() {
+            self.cancel_pending_dials_for_background(&mut effects);
+        }
         self.absorb_effects(effects);
+        for env_id in to_resume {
+            let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
+        }
     }
 
     pub fn set_network_connectivity(&mut self, connectivity: NetworkConnectivity, now_ms: u64) {
-        let eligible = self.governor.set_connectivity(connectivity, now_ms);
+        let mut effects = GovernorEffects::default();
+        let eligible = self
+            .governor
+            .set_connectivity(connectivity, now_ms, &mut effects);
         if connectivity == NetworkConnectivity::Online {
             self.router.reset_cooldowns_on_network_change();
         }
+        self.absorb_effects(effects);
         for env_id in eligible {
             let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
         }
     }
 
     pub fn on_network_path_changed(&mut self, now_ms: u64) {
+        let mut effects = GovernorEffects::default();
         self.router.reset_cooldowns_on_network_change();
-        let eligible = self.governor.on_network_path_changed(now_ms);
+        let eligible = self.governor.on_network_path_changed(now_ms, &mut effects);
+        self.absorb_effects(effects);
         for env_id in eligible {
             let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
         }
@@ -307,5 +309,29 @@ impl ConnectionSupervisor {
             circuit_opens: self.governor.circuit_opens,
             overflow_resyncs: self.events.overflow_resyncs(),
         }
+    }
+
+    /// Deduplicated teardown when a host is removed from the catalog (single close per socket).
+    fn teardown_removed_host(&mut self, environment_id: &str) {
+        let mut effects = GovernorEffects::default();
+        self.governor.remove_host(environment_id, &mut effects);
+        let already_closing: BTreeSet<String> = effects
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                SupervisorCommand::CloseSocket { socket_id, .. } => Some(socket_id.clone()),
+                _ => None,
+            })
+            .collect();
+        for socket_id in self.router.clear_host(environment_id) {
+            if !already_closing.contains(&socket_id) {
+                effects.commands.push(SupervisorCommand::CloseSocket {
+                    environment_id: environment_id.to_owned(),
+                    socket_id,
+                    reason: SocketEvictionReason::HostRemoved,
+                });
+            }
+        }
+        self.absorb_effects(effects);
     }
 }

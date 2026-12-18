@@ -1,15 +1,10 @@
-//! 1-hop mobile socket slot topology (`Home` + ephemeral `Direct` <= `MAX_ACTIVE_MOBILE_SOCKETS`)
-//! and deterministic idle/switch-grace/background/settle timers.
+//! 1-hop mobile socket slot topology (`Home` + ephemeral `Direct` <= `MAX_ACTIVE_MOBILE_SOCKETS`,
+//! plus at most 1 global extra racer <= `MAX_RACING_MOBILE_SOCKETS`).
 
 use crate::contracts::AppLifecyclePhase;
 
 use super::events::{SocketEvictionReason, SocketRole};
-use super::types::{
-    DIRECT_SOCKET_BACKGROUND_CLOSE_MS, DIRECT_SOCKET_SWITCH_GRACE_MS, MOBILE_RESUME_SETTLE_MS,
-    RouteKind,
-};
-
-const NATIVE_BACKGROUND_MARK_TOLERANCE_MS: u64 = 1_000;
+use super::types::RouteKind;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveSlot {
@@ -17,13 +12,14 @@ pub(crate) struct ActiveSlot {
     pub(crate) environment_id: String,
     pub(crate) socket_id: String,
     pub(crate) route_kind: RouteKind,
+    pub(crate) connected: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct DirectCloseTimer {
-    deadline_ms: u64,
-    reason: SocketEvictionReason,
-    settle_pending: bool,
+pub(crate) struct DirectCloseTimer {
+    pub(crate) deadline_ms: u64,
+    pub(crate) reason: SocketEvictionReason,
+    pub(crate) settle_pending: bool,
 }
 
 /// Eviction descriptor returned to [`super::governor::ConnectionGovernor`] for state & event updates.
@@ -31,17 +27,21 @@ struct DirectCloseTimer {
 pub(crate) struct EvictedSlot {
     pub(crate) slot: ActiveSlot,
     pub(crate) reason: SocketEvictionReason,
+    /// True when only the global extra racer was evicted (host's primary slot stays intact).
+    pub(crate) racer_only: bool,
 }
 
-/// Enforces `active_mobile_sockets <= max_active_sockets` (1 Home + max 1 Direct) and Direct timers.
+/// Enforces `home + direct <= max_active_sockets` and global `racer <= MAX_RACING_MOBILE_SOCKETS` (1)
+/// from dial time through connection, idle, switch-grace, and background settlement.
 #[derive(Debug)]
 pub(crate) struct SlotGovernor {
     max_active_sockets: u32,
-    home_host_id: Option<String>,
-    focused_host_id: Option<String>,
-    home_slot: Option<ActiveSlot>,
-    direct_slot: Option<ActiveSlot>,
-    direct_timer: Option<DirectCloseTimer>,
+    pub(crate) home_host_id: Option<String>,
+    pub(crate) focused_host_id: Option<String>,
+    pub(crate) home_slot: Option<ActiveSlot>,
+    pub(crate) direct_slot: Option<ActiveSlot>,
+    pub(crate) racer_slot: Option<ActiveSlot>,
+    pub(crate) direct_timer: Option<DirectCloseTimer>,
 }
 
 impl SlotGovernor {
@@ -52,12 +52,20 @@ impl SlotGovernor {
             focused_host_id: None,
             home_slot: None,
             direct_slot: None,
+            racer_slot: None,
             direct_timer: None,
         }
     }
 
+    pub(crate) fn max_active_sockets(&self) -> u32 {
+        self.max_active_sockets
+    }
+
+    /// Total reserved + connected + racing sockets currently held by the governor.
     pub(crate) fn active_count(&self) -> u32 {
-        u32::from(self.home_slot.is_some()) + u32::from(self.direct_slot.is_some())
+        u32::from(self.home_slot.is_some())
+            + u32::from(self.direct_slot.is_some())
+            + u32::from(self.racer_slot.is_some())
     }
 
     pub(crate) fn home_host_id(&self) -> Option<&str> {
@@ -66,6 +74,16 @@ impl SlotGovernor {
 
     pub(crate) fn focused_host_id(&self) -> Option<&str> {
         self.focused_host_id.as_deref()
+    }
+
+    pub(crate) fn holds_slot(&self, environment_id: &str) -> bool {
+        self.home_slot
+            .as_ref()
+            .is_some_and(|s| s.environment_id == environment_id)
+            || self
+                .direct_slot
+                .as_ref()
+                .is_some_and(|s| s.environment_id == environment_id)
     }
 
     pub(crate) fn resolve_role(&self, environment_id: &str) -> SocketRole {
@@ -86,193 +104,236 @@ impl SlotGovernor {
         }
     }
 
-    pub(crate) fn set_home_host(&mut self, environment_id: Option<String>) -> Option<EvictedSlot> {
+    pub(crate) fn set_home_host(&mut self, environment_id: Option<String>) -> Vec<EvictedSlot> {
         self.home_host_id = environment_id.clone();
+        let mut evicted = Vec::new();
         if let (Some(home_id), Some(direct)) = (&environment_id, &self.direct_slot)
             && &direct.environment_id == home_id
         {
-            return self.evict(SocketRole::Direct, SocketEvictionReason::Replaced);
+            self.evict_slot(
+                SocketRole::Direct,
+                SocketEvictionReason::Replaced,
+                &mut evicted,
+            );
         }
-        None
+        evicted
     }
 
-    pub(crate) fn focus_host(
-        &mut self,
-        environment_id: Option<String>,
-        lifecycle: AppLifecyclePhase,
-        is_bg: bool,
-        now_ms: u64,
-    ) {
-        if self.focused_host_id == environment_id {
-            if let (Some(id), Some(direct)) = (&environment_id, &self.direct_slot)
-                && &direct.environment_id == id
-            {
-                self.arm_direct_timer(lifecycle, now_ms);
-            }
-            return;
-        }
-        self.focused_host_id = environment_id.clone();
-        if let Some(direct) = &self.direct_slot {
-            if environment_id.as_deref() == Some(direct.environment_id.as_str()) {
-                self.arm_direct_timer(lifecycle, now_ms);
-            } else if !is_bg {
-                self.direct_timer = Some(DirectCloseTimer {
-                    deadline_ms: now_ms.saturating_add(DIRECT_SOCKET_SWITCH_GRACE_MS),
-                    reason: SocketEvictionReason::SwitchGrace,
-                    settle_pending: false,
-                });
-            }
-        }
-    }
-
-    pub(crate) fn prepare_for_dial(
+    /// Reserve primary slot (and optional single global racer) BEFORE emitting dial commands.
+    pub(crate) fn reserve_for_dial(
         &mut self,
         environment_id: &str,
+        primary_socket_id: &str,
+        primary_route_kind: RouteKind,
+        racer: Option<(&str, RouteKind)>,
+        is_upgrade_beside_active: bool,
     ) -> (SocketRole, Vec<EvictedSlot>) {
         let role = self.resolve_role(environment_id);
         let mut evicted = Vec::new();
+
+        if is_upgrade_beside_active && self.holds_slot(environment_id) {
+            self.replace_racer(
+                Some(make_slot(
+                    role,
+                    environment_id,
+                    primary_socket_id,
+                    primary_route_kind,
+                    false,
+                )),
+                SocketEvictionReason::Replaced,
+                &mut evicted,
+            );
+            return (role, evicted);
+        }
+
+        let primary = make_slot(
+            role,
+            environment_id,
+            primary_socket_id,
+            primary_route_kind,
+            false,
+        );
         match role {
             SocketRole::Home => {
-                if let Some(direct) = &self.direct_slot
-                    && direct.environment_id == environment_id
-                    && let Some(ev) = self.evict(SocketRole::Direct, SocketEvictionReason::Replaced)
+                if self
+                    .direct_slot
+                    .as_ref()
+                    .is_some_and(|d| d.environment_id == environment_id)
                 {
-                    evicted.push(ev);
+                    self.evict_slot(
+                        SocketRole::Direct,
+                        SocketEvictionReason::Replaced,
+                        &mut evicted,
+                    );
                 }
-                if let Some(home) = &self.home_slot
-                    && home.environment_id != environment_id
-                    && let Some(ev) = self.evict(SocketRole::Home, SocketEvictionReason::Replaced)
+                if self
+                    .home_slot
+                    .as_ref()
+                    .is_some_and(|h| h.environment_id != environment_id)
                 {
-                    evicted.push(ev);
+                    self.evict_slot(
+                        SocketRole::Home,
+                        SocketEvictionReason::Replaced,
+                        &mut evicted,
+                    );
                 }
+                if self.home_host_id.is_none() {
+                    self.home_host_id = Some(environment_id.to_owned());
+                }
+                self.home_slot = Some(primary);
             }
             SocketRole::Direct => {
-                if let Some(direct) = &self.direct_slot
-                    && direct.environment_id != environment_id
-                    && let Some(ev) = self.evict(SocketRole::Direct, SocketEvictionReason::Replaced)
+                if self
+                    .direct_slot
+                    .as_ref()
+                    .is_some_and(|d| d.environment_id != environment_id)
                 {
-                    evicted.push(ev);
+                    self.evict_slot(
+                        SocketRole::Direct,
+                        SocketEvictionReason::Replaced,
+                        &mut evicted,
+                    );
                 }
+                self.direct_timer = None;
+                self.direct_slot = Some(primary);
             }
         }
+
+        if let Some((racer_id, racer_kind)) = racer {
+            self.replace_racer(
+                Some(make_slot(role, environment_id, racer_id, racer_kind, false)),
+                SocketEvictionReason::Replaced,
+                &mut evicted,
+            );
+        } else if self
+            .racer_slot
+            .as_ref()
+            .is_some_and(|r| r.environment_id == environment_id)
+        {
+            self.replace_racer(None, SocketEvictionReason::Replaced, &mut evicted);
+        }
+
         (role, evicted)
     }
 
-    pub(crate) fn occupy(
+    /// Confirm that `socket_id` authenticated and now owns its host's active slot.
+    pub(crate) fn confirm_connected(
         &mut self,
         environment_id: &str,
         socket_id: &str,
         route_kind: RouteKind,
         lifecycle: AppLifecyclePhase,
         now_ms: u64,
-    ) -> Option<EvictedSlot> {
+    ) -> Vec<EvictedSlot> {
+        let mut evicted = Vec::new();
+        if self
+            .racer_slot
+            .as_ref()
+            .is_some_and(|r| r.environment_id == environment_id)
+        {
+            self.racer_slot = None;
+        }
         let role = self.resolve_role(environment_id);
-        let slot = ActiveSlot {
-            role,
-            environment_id: environment_id.to_owned(),
-            socket_id: socket_id.to_owned(),
-            route_kind,
-        };
+        let slot = make_slot(role, environment_id, socket_id, route_kind, true);
         match role {
             SocketRole::Home => {
-                let evicted = if self
+                if self
                     .home_slot
                     .as_ref()
-                    .is_some_and(|prev| prev.environment_id != environment_id)
+                    .is_some_and(|h| h.environment_id != environment_id)
                 {
-                    self.evict(SocketRole::Home, SocketEvictionReason::Replaced)
-                } else {
-                    None
-                };
+                    self.evict_slot(
+                        SocketRole::Home,
+                        SocketEvictionReason::Replaced,
+                        &mut evicted,
+                    );
+                }
                 if self.home_host_id.is_none() {
                     self.home_host_id = Some(environment_id.to_owned());
                 }
                 self.home_slot = Some(slot);
-                evicted
             }
             SocketRole::Direct => {
-                let evicted = if self
+                if self
                     .direct_slot
                     .as_ref()
-                    .is_some_and(|prev| prev.environment_id != environment_id)
+                    .is_some_and(|d| d.environment_id != environment_id)
                 {
-                    self.evict(SocketRole::Direct, SocketEvictionReason::Replaced)
-                } else {
-                    None
-                };
+                    self.evict_slot(
+                        SocketRole::Direct,
+                        SocketEvictionReason::Replaced,
+                        &mut evicted,
+                    );
+                }
                 self.direct_slot = Some(slot);
                 self.arm_direct_timer(lifecycle, now_ms);
-                evicted
             }
         }
+        evicted
     }
 
-    pub(crate) fn touch_direct_idle(
-        &mut self,
-        environment_id: &str,
-        socket_id: &str,
-        lifecycle: AppLifecyclePhase,
-        is_bg: bool,
-        now_ms: u64,
-    ) {
-        if let Some(direct) = &self.direct_slot
-            && direct.environment_id == environment_id
-            && direct.socket_id == socket_id
-            && !is_bg
-            && self
-                .direct_timer
-                .is_some_and(|t| t.reason == SocketEvictionReason::Idle)
+    /// Release a single terminated socket; promotes a surviving racer for the same host into the slot.
+    pub(crate) fn release_socket(&mut self, environment_id: &str, socket_id: &str) {
+        if self
+            .racer_slot
+            .as_ref()
+            .is_some_and(|r| r.environment_id == environment_id && r.socket_id == socket_id)
         {
-            self.arm_direct_timer(lifecycle, now_ms);
-        }
-    }
-
-    pub(crate) fn on_lifecycle_change(&mut self, phase: AppLifecyclePhase, now_ms: u64) {
-        if self.direct_slot.is_none() {
+            self.racer_slot = None;
             return;
         }
-        match phase {
-            AppLifecyclePhase::Background => {
-                self.direct_timer = Some(DirectCloseTimer {
-                    deadline_ms: now_ms.saturating_add(DIRECT_SOCKET_BACKGROUND_CLOSE_MS),
-                    reason: SocketEvictionReason::Background,
-                    settle_pending: false,
-                });
-            }
-            AppLifecyclePhase::Foregrounding | AppLifecyclePhase::Active => {
-                self.arm_direct_timer(phase, now_ms);
-            }
-            AppLifecyclePhase::Resigning => {}
-        }
-    }
-
-    pub(crate) fn on_background_quiesce(
-        &mut self,
-        lifecycle: AppLifecyclePhase,
-        now_ms: u64,
-    ) -> Option<EvictedSlot> {
-        if lifecycle == AppLifecyclePhase::Background
-            && let Some(timer) = self.direct_timer
-            && timer.reason == SocketEvictionReason::Background
-            && now_ms.saturating_add(NATIVE_BACKGROUND_MARK_TOLERANCE_MS) >= timer.deadline_ms
+        if self
+            .home_slot
+            .as_ref()
+            .is_some_and(|h| h.environment_id == environment_id && h.socket_id == socket_id)
         {
-            return self.evict(SocketRole::Direct, SocketEvictionReason::Background);
+            self.home_slot = None;
+            if self
+                .racer_slot
+                .as_ref()
+                .is_some_and(|r| r.environment_id == environment_id && r.role == SocketRole::Home)
+            {
+                self.home_slot = self.racer_slot.take();
+            }
+            return;
         }
-        None
+        if self
+            .direct_slot
+            .as_ref()
+            .is_some_and(|d| d.environment_id == environment_id && d.socket_id == socket_id)
+        {
+            self.direct_slot = None;
+            self.direct_timer = None;
+            if self
+                .racer_slot
+                .as_ref()
+                .is_some_and(|r| r.environment_id == environment_id && r.role == SocketRole::Direct)
+            {
+                self.direct_slot = self.racer_slot.take();
+            }
+        }
     }
 
-    pub(crate) fn tick_direct_timer(&mut self, now_ms: u64) -> Option<EvictedSlot> {
-        let mut timer = self.direct_timer?;
-        if now_ms < timer.deadline_ms {
-            return None;
+    /// Clear every pending (unconnected) slot or racer when entering background restrictions.
+    pub(crate) fn clear_pending_dials(&mut self) -> Vec<ActiveSlot> {
+        let mut cancelled = Vec::new();
+        if self.racer_slot.as_ref().is_some_and(|r| !r.connected)
+            && let Some(r) = self.racer_slot.take()
+        {
+            cancelled.push(r);
         }
-        if timer.reason == SocketEvictionReason::Background && !timer.settle_pending {
-            timer.settle_pending = true;
-            timer.deadline_ms = now_ms.saturating_add(MOBILE_RESUME_SETTLE_MS);
-            self.direct_timer = Some(timer);
-            return None;
+        if self.home_slot.as_ref().is_some_and(|h| !h.connected)
+            && let Some(h) = self.home_slot.take()
+        {
+            cancelled.push(h);
         }
-        self.evict(SocketRole::Direct, timer.reason)
+        if self.direct_slot.as_ref().is_some_and(|d| !d.connected)
+            && let Some(d) = self.direct_slot.take()
+        {
+            self.direct_timer = None;
+            cancelled.push(d);
+        }
+        cancelled
     }
 
     pub(crate) fn clear_host(&mut self, environment_id: &str) {
@@ -291,6 +352,13 @@ impl SlotGovernor {
             self.direct_slot = None;
             self.direct_timer = None;
         }
+        if self
+            .racer_slot
+            .as_ref()
+            .is_some_and(|s| s.environment_id == environment_id)
+        {
+            self.racer_slot = None;
+        }
     }
 
     pub(crate) fn remove_host(&mut self, environment_id: &str) -> Vec<EvictedSlot> {
@@ -299,17 +367,30 @@ impl SlotGovernor {
             .home_slot
             .as_ref()
             .is_some_and(|s| s.environment_id == environment_id)
-            && let Some(ev) = self.evict(SocketRole::Home, SocketEvictionReason::HostRemoved)
         {
-            evicted.push(ev);
+            self.evict_slot(
+                SocketRole::Home,
+                SocketEvictionReason::HostRemoved,
+                &mut evicted,
+            );
         }
         if self
             .direct_slot
             .as_ref()
             .is_some_and(|s| s.environment_id == environment_id)
-            && let Some(ev) = self.evict(SocketRole::Direct, SocketEvictionReason::HostRemoved)
         {
-            evicted.push(ev);
+            self.evict_slot(
+                SocketRole::Direct,
+                SocketEvictionReason::HostRemoved,
+                &mut evicted,
+            );
+        }
+        if self
+            .racer_slot
+            .as_ref()
+            .is_some_and(|s| s.environment_id == environment_id)
+        {
+            self.replace_racer(None, SocketEvictionReason::HostRemoved, &mut evicted);
         }
         if self.home_host_id.as_deref() == Some(environment_id) {
             self.home_host_id = None;
@@ -320,44 +401,65 @@ impl SlotGovernor {
         evicted
     }
 
-    fn arm_direct_timer(&mut self, lifecycle: AppLifecyclePhase, now_ms: u64) {
-        let Some(direct) = &self.direct_slot else {
-            self.direct_timer = None;
-            return;
-        };
-        if lifecycle == AppLifecyclePhase::Background {
-            self.direct_timer = Some(DirectCloseTimer {
-                deadline_ms: now_ms.saturating_add(DIRECT_SOCKET_BACKGROUND_CLOSE_MS),
-                reason: SocketEvictionReason::Background,
-                settle_pending: false,
+    fn replace_racer(
+        &mut self,
+        next: Option<ActiveSlot>,
+        reason: SocketEvictionReason,
+        out: &mut Vec<EvictedSlot>,
+    ) {
+        if let Some(old) = self.racer_slot.take() {
+            out.push(EvictedSlot {
+                slot: old,
+                reason,
+                racer_only: true,
             });
-            return;
         }
-        if let Some(focused) = &self.focused_host_id
-            && focused != &direct.environment_id
-        {
-            self.direct_timer = Some(DirectCloseTimer {
-                deadline_ms: now_ms.saturating_add(DIRECT_SOCKET_SWITCH_GRACE_MS),
-                reason: SocketEvictionReason::SwitchGrace,
-                settle_pending: false,
-            });
-            return;
-        }
-        self.direct_timer = Some(DirectCloseTimer {
-            deadline_ms: now_ms.saturating_add(direct.route_kind.direct_idle_close_ms()),
-            reason: SocketEvictionReason::Idle,
-            settle_pending: false,
-        });
+        self.racer_slot = next;
     }
 
-    fn evict(&mut self, role: SocketRole, reason: SocketEvictionReason) -> Option<EvictedSlot> {
+    pub(crate) fn evict_slot(
+        &mut self,
+        role: SocketRole,
+        reason: SocketEvictionReason,
+        out: &mut Vec<EvictedSlot>,
+    ) {
         let slot = match role {
             SocketRole::Home => self.home_slot.take(),
             SocketRole::Direct => {
                 self.direct_timer = None;
                 self.direct_slot.take()
             }
-        }?;
-        Some(EvictedSlot { slot, reason })
+        };
+        let Some(slot) = slot else {
+            return;
+        };
+        if self
+            .racer_slot
+            .as_ref()
+            .is_some_and(|r| r.environment_id == slot.environment_id && r.role == role)
+        {
+            self.replace_racer(None, reason, out);
+        }
+        out.push(EvictedSlot {
+            slot,
+            reason,
+            racer_only: false,
+        });
+    }
+}
+
+fn make_slot(
+    role: SocketRole,
+    environment_id: &str,
+    socket_id: &str,
+    route_kind: RouteKind,
+    connected: bool,
+) -> ActiveSlot {
+    ActiveSlot {
+        role,
+        environment_id: environment_id.to_owned(),
+        socket_id: socket_id.to_owned(),
+        route_kind,
+        connected,
     }
 }

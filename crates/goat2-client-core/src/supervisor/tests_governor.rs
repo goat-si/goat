@@ -350,21 +350,34 @@ fn socket_cap_eviction_direct_timers_and_background_settle() {
         } if environment_id == "peer-b"
     )));
 
-    // Reconnect peer-b and verify background close 30s + 3s resume settle confirmation.
+    // Reconnect peer-b and verify relay 60s idle expiry with strictly monotonic timestamps.
     sup.focus_host(Some("peer-b".into()), 20_000);
     let b2 = sup.request_connect("peer-b", vec![], 20_000).expect("b2");
     sup.on_socket_connected("peer-b", &b2[0], Some(30), 20_100);
     let _ = sup.take_commands();
 
-    // Idle timer for relay is 60s; verify it does not fire early.
     sup.tick(20_100 + DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS - 1);
     assert_eq!(sup.active_socket_count(), 2);
+    sup.tick(20_100 + DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS);
+    assert_eq!(sup.active_socket_count(), 1);
+    assert!(sup.take_commands().iter().any(|cmd| matches!(
+        cmd,
+        SupervisorCommand::CloseSocket {
+            environment_id,
+            reason: SocketEvictionReason::Idle,
+            ..
+        } if environment_id == "peer-b"
+    )));
 
-    // Entering background starts 30s deadline; first tick arms 3s settle window, second evicts.
-    sup.set_lifecycle_phase(AppLifecyclePhase::Background, 30_000);
-    sup.tick(30_000 + DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    // Reconnect peer-b and verify background close 30s + 3s resume settle confirmation.
+    let b3 = sup.request_connect("peer-b", vec![], 90_000).expect("b3");
+    sup.on_socket_connected("peer-b", &b3[0], Some(30), 90_100);
+    let _ = sup.take_commands();
+
+    sup.set_lifecycle_phase(AppLifecyclePhase::Background, 100_000);
+    sup.tick(100_000 + DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
     assert_eq!(sup.active_socket_count(), 2); // still confirming settle window
-    sup.tick(30_000 + DIRECT_SOCKET_BACKGROUND_CLOSE_MS + MOBILE_RESUME_SETTLE_MS);
+    sup.tick(100_000 + DIRECT_SOCKET_BACKGROUND_CLOSE_MS + MOBILE_RESUME_SETTLE_MS);
     assert_eq!(sup.active_socket_count(), 1);
 }
 

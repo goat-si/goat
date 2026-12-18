@@ -1,15 +1,18 @@
-//! Transport, parallel route racing, fast failover, and 1:1 `socket_id` fencing methods
-//! on [`ConnectionSupervisor`].
+//! Transport, parallel route racing, fast failover, catalog reconciliation, and 1:1 `socket_id`
+//! fencing methods on [`ConnectionSupervisor`].
+
+use std::collections::BTreeSet;
 
 use super::coordinator::ConnectionSupervisor;
 use super::events::{
-    NetworkConnectivity, RouteCandidate, SocketEventDisposition, SocketEvictionReason,
-    SupervisorCommand, SupervisorEvent,
+    RouteCandidate, SocketEventDisposition, SocketEvictionReason, SupervisorCommand,
+    SupervisorEvent,
 };
-use super::governor::GovernorEffects;
+use super::governor::{DialReservation, GovernorEffects};
 use super::route_race::{PlannedRaceLeg, RaceWinOutcome};
 use super::types::{
-    CatalogHostEntry, MachineConnectionKind, RouteKind, RoutePreference, SupervisorError,
+    CatalogHostEntry, MachineConnectionKind, PEN_OVER_CAP_CLOSE_CODE, RouteKind, RoutePreference,
+    SupervisorError,
 };
 
 impl ConnectionSupervisor {
@@ -20,7 +23,7 @@ impl ConnectionSupervisor {
         candidates: Vec<RouteCandidate>,
         now_ms: u64,
     ) -> Result<Vec<String>, SupervisorError> {
-        let Some(host) = self.catalog.get(environment_id) else {
+        let Some(host) = self.catalog.get(environment_id).cloned() else {
             return Err(SupervisorError::MachineNotFound {
                 environment_id: environment_id.to_owned(),
             });
@@ -31,10 +34,11 @@ impl ConnectionSupervisor {
                 reason: "host is disabled".into(),
             });
         }
-        let resolved = if candidates.is_empty() {
-            candidates_from_catalog(host)
-        } else {
+        let is_explicit = !candidates.is_empty();
+        let resolved = if is_explicit {
             candidates
+        } else {
+            candidates_from_catalog(&host)
         };
         if resolved.is_empty() {
             return Err(SupervisorError::InvalidInput {
@@ -42,8 +46,15 @@ impl ConnectionSupervisor {
                 reason: "no route candidates available".into(),
             });
         }
-        self.router
-            .register_candidates(environment_id, resolved.clone());
+
+        // Preserve existing failover route pool when probing a subset while already connected.
+        let has_active = self.router.active_socket_id(environment_id).is_some();
+        self.router.register_candidates(
+            environment_id,
+            resolved.clone(),
+            !has_active,
+            !is_explicit,
+        );
 
         let mut effects = GovernorEffects::default();
         let can_dial = self
@@ -106,6 +117,29 @@ impl ConnectionSupervisor {
         measured_rtt_ms: Option<u64>,
         now_ms: u64,
     ) -> SocketEventDisposition {
+        let host_enabled = self
+            .catalog
+            .get(environment_id)
+            .is_some_and(|host| host.enabled);
+        // Reject promotion if the host was disabled, revoked, or placed under 4430/circuit cooldown.
+        if !host_enabled || !self.governor.is_dial_permitted(environment_id, now_ms) {
+            if self
+                .router
+                .on_socket_terminated(environment_id, socket_id, now_ms)
+                .is_some()
+            {
+                self.governor.release_socket(environment_id, socket_id);
+                self.commands.push_back(SupervisorCommand::CloseSocket {
+                    environment_id: environment_id.to_owned(),
+                    socket_id: socket_id.to_owned(),
+                    reason: SocketEvictionReason::Replaced,
+                });
+                return SocketEventDisposition::Applied;
+            }
+            self.stale_socket_events_dropped = self.stale_socket_events_dropped.saturating_add(1);
+            return SocketEventDisposition::StaleDropped;
+        }
+
         match self.router.resolve_socket_connected(
             environment_id,
             socket_id,
@@ -118,6 +152,8 @@ impl ConnectionSupervisor {
                 SocketEventDisposition::StaleDropped
             }
             RaceWinOutcome::KeptIncumbent { rejected_socket_id } => {
+                self.governor
+                    .release_socket(environment_id, &rejected_socket_id);
                 self.commands.push_back(SupervisorCommand::CloseSocket {
                     environment_id: environment_id.to_owned(),
                     socket_id: rejected_socket_id,
@@ -130,6 +166,7 @@ impl ConnectionSupervisor {
                 loser_socket_ids,
             } => {
                 for loser in loser_socket_ids {
+                    self.governor.release_socket(environment_id, &loser);
                     self.commands.push_back(SupervisorCommand::CloseSocket {
                         environment_id: environment_id.to_owned(),
                         socket_id: loser,
@@ -190,14 +227,42 @@ impl ConnectionSupervisor {
             return SocketEventDisposition::StaleDropped;
         };
 
-        if !was_active
-            && (self.router.active_socket_id(environment_id).is_some()
-                || self.router.has_racing_sockets(environment_id))
-        {
-            return SocketEventDisposition::Applied;
+        // Always record a 4430 over-cap floor BEFORE any early return for a racing leg.
+        if close_code == Some(PEN_OVER_CAP_CLOSE_CODE) {
+            self.governor.record_over_cap(environment_id, now_ms);
+            if was_active {
+                // Cancel any pending upgrade/resume racers so they cannot bypass the 4430 floor.
+                for extra in self.router.clear_racing_sockets(environment_id) {
+                    self.governor.release_socket(environment_id, &extra);
+                    self.commands.push_back(SupervisorCommand::CloseSocket {
+                        environment_id: environment_id.to_owned(),
+                        socket_id: extra,
+                        reason: SocketEvictionReason::Replaced,
+                    });
+                }
+            }
         }
 
-        if was_active && self.governor.can_fast_failover(environment_id, close_code) {
+        if !was_active {
+            self.governor.release_socket(environment_id, socket_id);
+            if self.router.active_socket_id(environment_id).is_some()
+                || self.router.has_racing_sockets(environment_id)
+            {
+                return SocketEventDisposition::Applied;
+            }
+        }
+
+        let host_enabled = self
+            .catalog
+            .get(environment_id)
+            .is_some_and(|host| host.enabled);
+
+        if was_active
+            && host_enabled
+            && self
+                .governor
+                .can_fast_failover(environment_id, close_code, now_ms)
+        {
             let pref = self
                 .catalog
                 .get(environment_id)
@@ -211,9 +276,18 @@ impl ConnectionSupervisor {
                 self.governor
                     .record_fast_failover_drop(environment_id, now_ms);
                 self.failovers_triggered = self.failovers_triggered.saturating_add(1);
-                self.emit_dial_legs(environment_id, vec![leg], now_ms);
+                self.emit_dial_legs(environment_id, vec![leg], false, now_ms);
                 return SocketEventDisposition::Applied;
             }
+        }
+
+        // Entering Backoff / CircuitOpen / Suspended clears any remaining racing sockets too.
+        for extra in self.router.clear_racing_sockets(environment_id) {
+            self.commands.push_back(SupervisorCommand::CloseSocket {
+                environment_id: environment_id.to_owned(),
+                socket_id: extra,
+                reason: SocketEvictionReason::Replaced,
+            });
         }
 
         let mut effects = GovernorEffects::default();
@@ -239,28 +313,80 @@ impl ConnectionSupervisor {
         }
     }
 
+    /// Reconcile a catalog change against active router candidates and governor demand.
+    pub(crate) fn reconcile_catalog_host(&mut self, host: &CatalogHostEntry) {
+        if !host.enabled {
+            let mut effects = GovernorEffects::default();
+            for socket_id in self.router.clear_sockets(&host.environment_id) {
+                effects.commands.push(SupervisorCommand::CloseSocket {
+                    environment_id: host.environment_id.clone(),
+                    socket_id,
+                    reason: SocketEvictionReason::Replaced,
+                });
+            }
+            self.governor
+                .on_disconnect_requested(&host.environment_id, &mut effects);
+            self.absorb_effects(effects);
+            return;
+        }
+        self.router
+            .sync_catalog_candidates(&host.environment_id, candidates_from_catalog(host));
+    }
+
+    /// Cancel queued delayed dials and invalidate pending router racers when entering background.
+    pub(crate) fn cancel_pending_dials_for_background(&mut self, effects: &mut GovernorEffects) {
+        let host_ids: Vec<String> = self
+            .catalog
+            .entries()
+            .into_iter()
+            .map(|h| h.environment_id)
+            .collect();
+        for env_id in host_ids {
+            let _ = self.router.clear_racing_sockets(&env_id);
+        }
+        // Drop any un-dispatched DialSocket commands sitting in the outbound queue,
+        // and omit phantom CloseSocket commands for dials that were never dispatched.
+        let mut dropped_queued_dials = BTreeSet::new();
+        self.commands.retain(|cmd| match cmd {
+            SupervisorCommand::DialSocket { socket_id, .. } => {
+                dropped_queued_dials.insert(socket_id.clone());
+                false
+            }
+            _ => true,
+        });
+        effects.commands.retain(|cmd| {
+            !matches!(
+                cmd,
+                SupervisorCommand::CloseSocket { socket_id, .. }
+                    if dropped_queued_dials.contains(socket_id)
+            )
+        });
+    }
+
     pub(crate) fn launch_race_for_host(
         &mut self,
         environment_id: &str,
         candidates: Vec<RouteCandidate>,
         now_ms: u64,
     ) -> Result<Vec<String>, SupervisorError> {
-        let Some(host) = self.catalog.get(environment_id) else {
+        let Some(host) = self.catalog.get(environment_id).cloned() else {
             return Err(SupervisorError::MachineNotFound {
                 environment_id: environment_id.to_owned(),
             });
         };
-        if self.governor.is_background_restricted()
-            || self.governor.connectivity() == NetworkConnectivity::Offline
-            || self.governor.is_revoked(environment_id)
-        {
+        if !host.enabled || !self.governor.is_dial_permitted(environment_id, now_ms) {
             return Ok(Vec::new());
         }
-        let pref = host.route_preference;
-        let (legs, replaced_racers) =
-            self.router
-                .plan_race(environment_id, candidates, pref, now_ms);
+        let is_upgrade = self.router.active_socket_id(environment_id).is_some();
+        let (legs, replaced_racers) = self.router.plan_race(
+            environment_id,
+            candidates,
+            host.route_preference,
+            now_ms,
+            true,
+        );
         for old_racer in replaced_racers {
+            self.governor.release_socket(environment_id, &old_racer);
             self.commands.push_back(SupervisorCommand::CloseSocket {
                 environment_id: environment_id.to_owned(),
                 socket_id: old_racer,
@@ -271,26 +397,36 @@ impl ConnectionSupervisor {
             return Ok(Vec::new());
         }
         let ids: Vec<String> = legs.iter().map(|l| l.socket_id.clone()).collect();
-        self.emit_dial_legs(environment_id, legs, now_ms);
+        self.emit_dial_legs(environment_id, legs, is_upgrade, now_ms);
         Ok(ids)
     }
 
-    fn emit_dial_legs(&mut self, environment_id: &str, legs: Vec<PlannedRaceLeg>, now_ms: u64) {
+    fn emit_dial_legs(
+        &mut self,
+        environment_id: &str,
+        legs: Vec<PlannedRaceLeg>,
+        is_upgrade_beside_active: bool,
+        now_ms: u64,
+    ) {
         let Some(first) = legs.first() else {
             return;
         };
+        let racer_meta = legs
+            .get(1)
+            .map(|leg| (leg.socket_id.as_str(), leg.candidate.route_kind));
+
         let mut effects = GovernorEffects::default();
-        let role = if self.router.active_socket_id(environment_id).is_some() {
-            self.governor.resolve_role(environment_id)
-        } else {
-            self.governor.enter_connecting(
+        let role = self.governor.reserve_and_enter_connecting(
+            DialReservation {
                 environment_id,
-                &first.socket_id,
-                first.candidate.route_kind,
+                primary_socket_id: &first.socket_id,
+                primary_route_kind: first.candidate.route_kind,
+                racer: racer_meta,
+                is_upgrade_beside_active,
                 now_ms,
-                &mut effects,
-            )
-        };
+            },
+            &mut effects,
+        );
         self.absorb_effects(effects);
 
         for leg in legs {
@@ -308,6 +444,7 @@ impl ConnectionSupervisor {
     }
 
     pub(crate) fn absorb_effects(&mut self, effects: GovernorEffects) {
+        let mut emitted_closes: BTreeSet<String> = BTreeSet::new();
         for cmd in effects.commands {
             if let SupervisorCommand::CloseSocket {
                 ref environment_id,
@@ -318,19 +455,35 @@ impl ConnectionSupervisor {
                 let _ = self
                     .router
                     .on_socket_terminated(environment_id, socket_id, 0);
+                // Drop any un-dispatched DialSocket for the evicted socket.
+                self.commands.retain(|queued| {
+                    !matches!(
+                        queued,
+                        SupervisorCommand::DialSocket {
+                            socket_id: queued_id,
+                            ..
+                        } if queued_id == socket_id
+                    )
+                });
+                if !emitted_closes.insert(socket_id.clone()) {
+                    continue;
+                }
                 if matches!(
                     reason,
                     SocketEvictionReason::Replaced
                         | SocketEvictionReason::Idle
                         | SocketEvictionReason::SwitchGrace
                         | SocketEvictionReason::Background
-                ) {
+                ) && !self.governor.slots.holds_slot(environment_id)
+                {
                     for extra in self.router.clear_sockets(environment_id) {
-                        self.commands.push_back(SupervisorCommand::CloseSocket {
-                            environment_id: environment_id.clone(),
-                            socket_id: extra,
-                            reason,
-                        });
+                        if emitted_closes.insert(extra.clone()) {
+                            self.commands.push_back(SupervisorCommand::CloseSocket {
+                                environment_id: environment_id.clone(),
+                                socket_id: extra,
+                                reason,
+                            });
+                        }
                     }
                 }
             }
@@ -342,7 +495,7 @@ impl ConnectionSupervisor {
     }
 }
 
-fn candidates_from_catalog(host: &CatalogHostEntry) -> Vec<RouteCandidate> {
+pub(crate) fn candidates_from_catalog(host: &CatalogHostEntry) -> Vec<RouteCandidate> {
     let mut out = Vec::new();
     for hint in &host.direct_addresses {
         out.push(RouteCandidate {

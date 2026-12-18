@@ -1,6 +1,7 @@
 //! Normalized host & machine catalog with atomic snapshot diffing and direct-hint persistence.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +15,17 @@ use super::types::{
 pub const DIRECT_HINTS_SCHEMA_VERSION: u32 = 1;
 
 /// Maximum serialized JSON payload accepted by [`HostCatalog::import_direct_hints_json`].
-pub const MAX_DIRECT_HINTS_JSON_BYTES: usize = 256 * 1024;
+/// Sized so a full 256-host x 16-IPv6-hint catalog export always round-trips cleanly.
+pub const MAX_DIRECT_HINTS_JSON_BYTES: usize = 1024 * 1024;
+
+/// Maximum UTF-8 byte length of a normalized `environment_id` or `display_name`.
+pub const MAX_HOST_IDENT_BYTES: usize = 128;
+
+/// Maximum UTF-8 byte length of `server_version`.
+pub const MAX_SERVER_VERSION_BYTES: usize = 64;
+
+/// Maximum RFC 1123 hostname / IP address length in bytes.
+pub const MAX_DIRECT_ADDRESS_BYTES: usize = 253;
 
 /// Input payload for upserting or reconciling a catalog host entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,9 +251,7 @@ impl HostCatalog {
         server_version: Option<String>,
         last_seen_ms: Option<u64>,
     ) -> Result<Option<CatalogHostEntry>, SupervisorError> {
-        let clean_version = server_version
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
+        let clean_version = normalize_server_version(server_version)?;
         let Some(existing) = self.hosts.get(environment_id) else {
             return Err(SupervisorError::MachineNotFound {
                 environment_id: environment_id.to_owned(),
@@ -288,15 +297,24 @@ impl HostCatalog {
                 })
                 .collect(),
         };
-        serde_json::to_string(&payload).map_err(|err| SupervisorError::InvalidInput {
-            field: "direct_hints".into(),
-            reason: format!("failed to serialize direct hints: {err}"),
-        })
+        let encoded =
+            serde_json::to_string(&payload).map_err(|_| SupervisorError::InvalidInput {
+                field: "direct_hints".into(),
+                reason: "failed to serialize direct hints payload".into(),
+            })?;
+        if encoded.len() > MAX_DIRECT_HINTS_JSON_BYTES {
+            return Err(SupervisorError::InvalidInput {
+                field: "direct_hints".into(),
+                reason: format!("serialized payload exceeds {MAX_DIRECT_HINTS_JSON_BYTES} bytes"),
+            });
+        }
+        Ok(encoded)
     }
 
-    /// Import persisted direct address hints into existing catalog entries.
+    /// Atomically validate and import persisted direct address hints into existing catalog entries.
     ///
-    /// Unknown hosts in the persisted payload are safely ignored. Returns the updated host entries.
+    /// Two-phase commit: every host record in the payload is validated before any state is mutated.
+    /// Unknown hosts in the persisted payload are validated and then ignored without modifying state.
     pub fn import_direct_hints_json(
         &mut self,
         raw_json: &str,
@@ -307,10 +325,11 @@ impl HostCatalog {
                 reason: format!("exceeds {MAX_DIRECT_HINTS_JSON_BYTES} byte limit"),
             });
         }
+        // Do not echo raw serde error details (which can repeat untrusted input values).
         let payload: DirectHintsPersistencePayload =
-            serde_json::from_str(raw_json).map_err(|err| SupervisorError::InvalidInput {
+            serde_json::from_str(raw_json).map_err(|_| SupervisorError::InvalidInput {
                 field: "direct_hints_json".into(),
-                reason: format!("malformed JSON: {err}"),
+                reason: "malformed direct hints JSON payload".into(),
             })?;
         if payload.schema_version != DIRECT_HINTS_SCHEMA_VERSION {
             return Err(SupervisorError::InvalidInput {
@@ -328,18 +347,45 @@ impl HostCatalog {
             });
         }
 
-        let mut changed = Vec::new();
+        // Phase 1: validate every record before mutating a single catalog entry.
+        let mut staged: BTreeMap<String, (RoutePreference, Vec<DirectAddressHint>)> =
+            BTreeMap::new();
         for item in payload.hosts {
-            let env_id = item.environment_id.trim();
-            if env_id.is_empty() || !self.hosts.contains_key(env_id) {
-                continue;
+            let env_id = item.environment_id.trim().to_owned();
+            if env_id.is_empty() || env_id.len() > MAX_HOST_IDENT_BYTES {
+                return Err(SupervisorError::InvalidInput {
+                    field: "environment_id".into(),
+                    reason: format!("must be 1..={MAX_HOST_IDENT_BYTES} bytes"),
+                });
             }
-            if let Some(updated) = self.update_direct_addresses(
-                env_id,
-                item.direct_addresses,
-                Some(item.route_preference),
-            )? {
-                changed.push(updated);
+            let clean_addresses = normalize_direct_addresses(item.direct_addresses)?;
+            if self.hosts.contains_key(&env_id) {
+                staged.insert(env_id, (item.route_preference, clean_addresses));
+            }
+        }
+
+        // Phase 2: commit only entries that actually changed, bumping revision once atomically.
+        let mut to_apply = Vec::new();
+        for (env_id, (pref, addrs)) in staged {
+            if let Some(existing) = self.hosts.get(&env_id)
+                && (existing.direct_addresses != addrs || existing.route_preference != pref)
+            {
+                to_apply.push((env_id, pref, addrs));
+            }
+        }
+        if to_apply.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        self.revision = self.revision.saturating_add(1);
+        let rev = self.revision;
+        let mut changed = Vec::with_capacity(to_apply.len());
+        for (env_id, pref, addrs) in to_apply {
+            if let Some(entry) = self.hosts.get_mut(&env_id) {
+                entry.route_preference = pref;
+                entry.direct_addresses = addrs;
+                entry.revision = rev;
+                changed.push(entry.clone());
             }
         }
         Ok(changed)
@@ -351,24 +397,21 @@ fn normalize_host_input(
     revision: u64,
 ) -> Result<CatalogHostEntry, SupervisorError> {
     let environment_id = input.environment_id.trim().to_owned();
-    if environment_id.is_empty() {
+    if environment_id.is_empty() || environment_id.len() > MAX_HOST_IDENT_BYTES {
         return Err(SupervisorError::InvalidInput {
             field: "environment_id".into(),
-            reason: "must not be empty".into(),
+            reason: format!("must be 1..={MAX_HOST_IDENT_BYTES} bytes"),
         });
     }
     let display_name = input.display_name.trim().to_owned();
-    if display_name.is_empty() {
+    if display_name.is_empty() || display_name.len() > MAX_HOST_IDENT_BYTES {
         return Err(SupervisorError::InvalidInput {
             field: "display_name".into(),
-            reason: "must not be empty".into(),
+            reason: format!("must be 1..={MAX_HOST_IDENT_BYTES} bytes"),
         });
     }
     let direct_addresses = normalize_direct_addresses(input.direct_addresses)?;
-    let server_version = input
-        .server_version
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
+    let server_version = normalize_server_version(input.server_version)?;
 
     Ok(CatalogHostEntry {
         environment_id,
@@ -387,6 +430,23 @@ fn normalize_host_input(
     })
 }
 
+fn normalize_server_version(version: Option<String>) -> Result<Option<String>, SupervisorError> {
+    let Some(raw) = version else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_SERVER_VERSION_BYTES {
+        return Err(SupervisorError::InvalidInput {
+            field: "server_version".into(),
+            reason: format!("exceeds {MAX_SERVER_VERSION_BYTES} byte limit"),
+        });
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 fn normalize_direct_addresses(
     hints: Vec<DirectAddressHint>,
 ) -> Result<Vec<DirectAddressHint>, SupervisorError> {
@@ -399,24 +459,10 @@ fn normalize_direct_addresses(
     let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(hints.len());
     for hint in hints {
-        let addr = hint.address.trim().to_owned();
-        if addr.is_empty() || hint.port == 0 {
+        if hint.port == 0 {
             return Err(SupervisorError::InvalidInput {
                 field: "direct_addresses".into(),
-                reason: "address must be non-empty and port must be > 0".into(),
-            });
-        }
-        // Reject credential/query/fragment tokens so direct hints remain strictly non-secret.
-        if addr.contains('@')
-            || addr.contains('?')
-            || addr.contains('#')
-            || addr.contains('/')
-            || addr.chars().any(char::is_whitespace)
-        {
-            return Err(SupervisorError::InvalidInput {
-                field: "direct_addresses".into(),
-                reason: "direct address must be a bare host or IP without path, query, or userinfo"
-                    .into(),
+                reason: "port must be > 0".into(),
             });
         }
         if !hint.route_kind.is_direct() {
@@ -425,6 +471,7 @@ fn normalize_direct_addresses(
                 reason: "direct address hint must use a direct route kind (loopback, direct_lan, or tailscale)".into(),
             });
         }
+        let addr = normalize_direct_host_or_ip(&hint.address)?;
         let key = (hint.route_kind, addr.clone(), hint.port);
         if seen.insert(key) {
             out.push(DirectAddressHint {
@@ -443,6 +490,55 @@ fn normalize_direct_addresses(
             .then_with(|| a.port.cmp(&b.port))
     });
     Ok(out)
+}
+
+/// Strict allowlist validator accepting only a bare IPv4/IPv6 literal or RFC 1123 hostname.
+fn normalize_direct_host_or_ip(raw: &str) -> Result<String, SupervisorError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_DIRECT_ADDRESS_BYTES {
+        return Err(SupervisorError::InvalidInput {
+            field: "direct_addresses".into(),
+            reason: format!("address must be 1..={MAX_DIRECT_ADDRESS_BYTES} bytes"),
+        });
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    if is_valid_rfc1123_hostname(trimmed) {
+        return Ok(trimmed.to_ascii_lowercase());
+    }
+    Err(SupervisorError::InvalidInput {
+        field: "direct_addresses".into(),
+        reason: "direct address must be a valid IP address or RFC 1123 hostname".into(),
+    })
+}
+
+fn is_valid_rfc1123_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > MAX_DIRECT_ADDRESS_BYTES || host.ends_with('.') {
+        return false;
+    }
+    let mut has_alpha = false;
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        if bytes.first() == Some(&b'-') || bytes.last() == Some(&b'-') {
+            return false;
+        }
+        for &b in bytes {
+            if b.is_ascii_alphabetic() {
+                has_alpha = true;
+            } else if !(b.is_ascii_digit() || b == b'-') {
+                return false;
+            }
+        }
+    }
+    has_alpha
 }
 
 fn host_fields_equal(a: &CatalogHostEntry, b: &CatalogHostEntry) -> bool {

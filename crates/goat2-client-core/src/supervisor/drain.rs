@@ -9,6 +9,11 @@ use super::types::{
     CatalogHostEntry, MAX_QUEUED_SUPERVISOR_EVENTS, SUPERVISOR_EVENT_OVERHEAD_BYTES,
 };
 
+/// Conservative per-hint serialized framing overhead (JSON/UniFFI record metadata + timestamps).
+const DIRECT_HINT_SERIALIZED_OVERHEAD_BYTES: usize = 96;
+/// Conservative fixed framing overhead for a `CatalogHostEntry` record.
+const CATALOG_HOST_SERIALIZED_OVERHEAD_BYTES: usize = 256;
+
 #[derive(Debug)]
 struct QueuedEvent {
     revision: u64,
@@ -75,7 +80,6 @@ impl EventDrainQueue {
         let rev = self.revision;
 
         if self.pending_full_resync {
-            // Queue is already collapsed awaiting resync; account for dropped event without growing RAM.
             self.overflow_dropped = self.overflow_dropped.saturating_add(1);
             return rev;
         }
@@ -125,7 +129,7 @@ impl EventDrainQueue {
         }
 
         let mut events = Vec::new();
-        let mut used = 0u64;
+        let mut used = SUPERVISOR_EVENT_OVERHEAD_BYTES;
         let mut last_rev = from_revision;
 
         while let Some(front) = self.pending.front() {
@@ -154,7 +158,7 @@ impl EventDrainQueue {
     }
 }
 
-/// Deterministic byte cost estimate for pull-drain budget enforcement.
+/// Conservative deterministic byte cost estimate for pull-drain budget enforcement.
 pub fn event_byte_cost(event: &SupervisorEvent) -> u64 {
     let payload: usize = match event {
         SupervisorEvent::CatalogHostUpserted { host } => catalog_entry_bytes(host),
@@ -163,7 +167,10 @@ pub fn event_byte_cost(event: &SupervisorEvent) -> u64 {
             environment_id,
             state,
             ..
-        } => environment_id.len().saturating_add(state_bytes(state)),
+        } => environment_id
+            .len()
+            .saturating_add(state_bytes(state))
+            .saturating_add(64),
         SupervisorEvent::RouteWinnerSelected {
             environment_id,
             socket_id,
@@ -172,15 +179,19 @@ pub fn event_byte_cost(event: &SupervisorEvent) -> u64 {
         } => environment_id
             .len()
             .saturating_add(socket_id.len())
-            .saturating_add(route_id.len()),
+            .saturating_add(route_id.len())
+            .saturating_add(48),
         SupervisorEvent::SocketEvicted {
             environment_id,
             socket_id,
             ..
-        } => environment_id.len().saturating_add(socket_id.len()),
+        } => environment_id
+            .len()
+            .saturating_add(socket_id.len())
+            .saturating_add(32),
         SupervisorEvent::SubscriptionsFrozen { .. }
         | SupervisorEvent::SubscriptionsUnfrozen
-        | SupervisorEvent::FullResyncRequired { .. } => 0,
+        | SupervisorEvent::FullResyncRequired { .. } => 32,
     };
     SUPERVISOR_EVENT_OVERHEAD_BYTES.saturating_add(payload as u64)
 }
@@ -189,10 +200,14 @@ fn catalog_entry_bytes(host: &CatalogHostEntry) -> usize {
     let hints: usize = host
         .direct_addresses
         .iter()
-        .map(|h| h.address.len().saturating_add(16))
+        .map(|h| {
+            h.address
+                .len()
+                .saturating_add(DIRECT_HINT_SERIALIZED_OVERHEAD_BYTES)
+        })
         .sum();
-    host.environment_id
-        .len()
+    CATALOG_HOST_SERIALIZED_OVERHEAD_BYTES
+        .saturating_add(host.environment_id.len())
         .saturating_add(host.display_name.len())
         .saturating_add(host.server_version.as_ref().map_or(0, String::len))
         .saturating_add(hints)
@@ -200,14 +215,17 @@ fn catalog_entry_bytes(host: &CatalogHostEntry) -> usize {
 
 fn state_bytes(state: &GovernorHostState) -> usize {
     match state {
-        GovernorHostState::Disconnected | GovernorHostState::Suspended { .. } => 0,
-        GovernorHostState::Connecting { socket_id, .. } => socket_id.len(),
+        GovernorHostState::Disconnected | GovernorHostState::Suspended { .. } => 32,
+        GovernorHostState::Connecting { socket_id, .. } => socket_id.len().saturating_add(48),
         GovernorHostState::Connected {
             socket_id,
             route_id,
             ..
-        } => socket_id.len().saturating_add(route_id.len()),
-        GovernorHostState::Backoff { last_error, .. } => last_error.len(),
-        GovernorHostState::CircuitOpen { reason, .. } => reason.len(),
+        } => socket_id
+            .len()
+            .saturating_add(route_id.len())
+            .saturating_add(64),
+        GovernorHostState::Backoff { last_error, .. } => last_error.len().saturating_add(48),
+        GovernorHostState::CircuitOpen { reason, .. } => reason.len().saturating_add(64),
     }
 }

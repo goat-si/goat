@@ -14,6 +14,7 @@ pub mod drain;
 pub mod events;
 pub mod governor;
 mod governor_lifecycle;
+mod governor_slot_timers;
 mod governor_slots;
 pub mod route_race;
 pub mod types;
@@ -22,6 +23,8 @@ pub mod types;
 mod tests_catalog;
 #[cfg(test)]
 mod tests_governor;
+#[cfg(test)]
+mod tests_regressions;
 
 pub use backoff::{BackoffController, DeterministicRng};
 pub use catalog::{

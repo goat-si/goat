@@ -163,8 +163,8 @@ fn drain_queue_batches_by_byte_budget_and_collapses_overflow_into_full_resync() 
     assert_eq!(queue.revision(), 5);
     assert_eq!(queue.pending_count(), 5);
 
-    // Small budget (150 bytes) fits 2 events (each ~70 bytes), leaving has_more = true.
-    let batch1 = queue.drain(150);
+    // Small budget (210 bytes: 64 batch framing + 2 * ~70 bytes) fits 2 events, leaving has_more = true.
+    let batch1 = queue.drain(210);
     assert_eq!(batch1.from_revision, 0);
     assert_eq!(batch1.events.len(), 2);
     assert!(batch1.has_more);

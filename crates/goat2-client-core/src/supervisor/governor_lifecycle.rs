@@ -1,10 +1,11 @@
-//! OPT-4 lifecycle & quiet keepalive, OPT-8 hidden-tab subscription freeze, and deterministic timer ticking.
+//! OPT-4 lifecycle & quiet keepalive, OPT-8 hidden-tab subscription freeze, unified eligibility
+//! reconciliation, and deterministic timer ticking.
 
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
 
 use super::events::{
-    GovernorHostState, NetworkConnectivity, SubscriptionFreezeReason, SupervisorCommand,
-    SupervisorEvent,
+    GovernorHostState, NetworkConnectivity, SocketEvictionReason, SubscriptionFreezeReason,
+    SupervisorCommand, SupervisorEvent,
 };
 use super::governor::{ConnectionGovernor, GovernorEffects};
 use super::types::{ConnectionStatus, QUIET_RESUME_MS};
@@ -24,65 +25,43 @@ impl ConnectionGovernor {
         }
         self.slots.on_lifecycle_change(phase, now_ms);
 
-        let mut hosts_to_resume = Vec::new();
-        let env_ids: Vec<String> = self.hosts.keys().cloned().collect();
         match phase {
             AppLifecyclePhase::Background | AppLifecyclePhase::Resigning => {
+                self.enter_background_restriction(now_ms, effects);
+                Vec::new()
+            }
+            AppLifecyclePhase::Foregrounding | AppLifecyclePhase::Active => {
+                // Probe live sockets that have been silent past QUIET_RESUME_MS.
+                let env_ids: Vec<String> = self.hosts.keys().cloned().collect();
                 for env_id in env_ids {
                     if let Some(entry) = self.hosts.get_mut(&env_id)
                         && !entry.revoked
-                        && entry.desired
-                        && matches!(
-                            entry.state,
-                            GovernorHostState::Backoff { .. }
-                                | GovernorHostState::CircuitOpen { .. }
-                                | GovernorHostState::Disconnected
-                        )
                     {
-                        entry.state = GovernorHostState::Suspended {
-                            resume_desired: true,
-                            suspended_at_ms: now_ms,
-                        };
-                        effects.events.push(SupervisorEvent::HostStateChanged {
-                            environment_id: env_id,
-                            state: entry.state.clone(),
-                            status: ConnectionStatus::Suspended,
-                        });
-                    }
-                }
-            }
-            AppLifecyclePhase::Foregrounding | AppLifecyclePhase::Active => {
-                for env_id in env_ids {
-                    let Some(entry) = self.hosts.get_mut(&env_id) else {
-                        continue;
-                    };
-                    if entry.revoked {
-                        continue;
-                    }
-                    match &entry.state {
-                        GovernorHostState::Suspended {
-                            resume_desired: true,
-                            ..
-                        } => {
-                            entry.backoff.reset_on_network_change();
-                            hosts_to_resume.push(env_id);
-                        }
-                        GovernorHostState::Connected {
+                        if let GovernorHostState::Connected {
                             socket_id,
                             last_activity_at_ms,
                             ..
-                        } if now_ms.saturating_sub(*last_activity_at_ms) >= QUIET_RESUME_MS => {
+                        } = &entry.state
+                            && now_ms.saturating_sub(*last_activity_at_ms) >= QUIET_RESUME_MS
+                        {
                             effects.commands.push(SupervisorCommand::ProbeSocket {
                                 environment_id: env_id,
                                 socket_id: socket_id.clone(),
                             });
+                        } else if matches!(
+                            entry.state,
+                            GovernorHostState::Suspended {
+                                resume_desired: true,
+                                ..
+                            }
+                        ) {
+                            entry.backoff.reset_on_network_change();
                         }
-                        _ => {}
                     }
                 }
+                self.reconcile_eligible_hosts(now_ms, effects)
             }
         }
-        hosts_to_resume
     }
 
     pub(crate) fn set_tab_visible(&mut self, visible: bool, effects: &mut GovernorEffects) {
@@ -95,7 +74,8 @@ impl ConnectionGovernor {
         surface: ClientSurface,
         now_ms: u64,
         effects: &mut GovernorEffects,
-    ) {
+    ) -> Vec<String> {
+        let was_bg = self.is_background_restricted();
         let focused = match &surface {
             ClientSurface::Thread { environment_id, .. }
             | ClientSurface::Bot { environment_id, .. }
@@ -108,57 +88,167 @@ impl ConnectionGovernor {
         if focused.is_some() {
             self.focus_host(focused, now_ms);
         }
+        let now_bg = self.is_background_restricted();
+        if !was_bg && now_bg {
+            self.enter_background_restriction(now_ms, effects);
+            return Vec::new();
+        }
+        if was_bg && !now_bg {
+            return self.reconcile_eligible_hosts(now_ms, effects);
+        }
+        Vec::new()
     }
 
     pub(crate) fn set_connectivity(
         &mut self,
         connectivity: NetworkConnectivity,
         now_ms: u64,
+        effects: &mut GovernorEffects,
     ) -> Vec<String> {
         let prev = self.connectivity;
         self.connectivity = connectivity;
-        if prev == NetworkConnectivity::Offline && connectivity == NetworkConnectivity::Online {
-            return self.on_network_path_changed(now_ms);
+        if prev != NetworkConnectivity::Online && connectivity == NetworkConnectivity::Online {
+            return self.on_network_path_changed(now_ms, effects);
         }
         Vec::new()
     }
 
-    pub(crate) fn on_network_path_changed(&mut self, now_ms: u64) -> Vec<String> {
-        let is_bg = self.is_background_restricted();
-        let is_offline = self.connectivity == NetworkConnectivity::Offline;
-        let mut eligible = Vec::new();
-        for (env_id, entry) in &mut self.hosts {
+    pub(crate) fn on_network_path_changed(
+        &mut self,
+        now_ms: u64,
+        effects: &mut GovernorEffects,
+    ) -> Vec<String> {
+        for entry in self.hosts.values_mut() {
             entry.backoff.reset_on_network_change();
-            if !entry.revoked
-                && entry.desired
-                && !is_bg
-                && !is_offline
-                && entry.backoff.over_cap_until_ms(now_ms).is_none()
-                && matches!(
-                    entry.state,
-                    GovernorHostState::Backoff { .. }
-                        | GovernorHostState::CircuitOpen { .. }
-                        | GovernorHostState::Suspended {
-                            resume_desired: true,
-                            ..
-                        }
-                )
-            {
+            if !entry.revoked && entry.backoff.over_cap_until_ms(now_ms).is_none() {
                 entry.consecutive_failures = 0;
-                eligible.push(env_id.clone());
+                entry.circuit_open_until_ms = None;
             }
         }
-        eligible
+        self.reconcile_eligible_hosts(now_ms, effects)
     }
 
     pub(crate) fn on_background_quiesce(&mut self, now_ms: u64, effects: &mut GovernorEffects) {
-        if let Some(evicted) = self.slots.on_background_quiesce(self.lifecycle, now_ms) {
+        for evicted in self.slots.on_background_quiesce(self.lifecycle, now_ms) {
             self.apply_eviction(evicted, effects);
         }
     }
 
+    /// Cancel pending unconnected dials and suspend desired hosts when background restrictions begin.
+    fn enter_background_restriction(&mut self, now_ms: u64, effects: &mut GovernorEffects) {
+        for cancelled in self.slots.clear_pending_dials() {
+            effects.commands.push(SupervisorCommand::CloseSocket {
+                environment_id: cancelled.environment_id,
+                socket_id: cancelled.socket_id,
+                reason: SocketEvictionReason::Background,
+            });
+        }
+        let env_ids: Vec<String> = self.hosts.keys().cloned().collect();
+        for env_id in env_ids {
+            if let Some(entry) = self.hosts.get_mut(&env_id)
+                && !entry.revoked
+                && entry.desired
+                && !matches!(
+                    entry.state,
+                    GovernorHostState::Connected { .. } | GovernorHostState::Suspended { .. }
+                )
+            {
+                entry.state = GovernorHostState::Suspended {
+                    resume_desired: true,
+                    suspended_at_ms: now_ms,
+                };
+                effects.events.push(SupervisorEvent::HostStateChanged {
+                    environment_id: env_id,
+                    state: entry.state.clone(),
+                    status: ConnectionStatus::Suspended,
+                });
+            }
+        }
+    }
+
+    /// Unified eligibility reconciliation run whenever lifecycle, surface, or connectivity lifts
+    /// restrictions. Restores preserved 4430/circuit deadlines without dialing early, and caps
+    /// resumed hosts to the available socket budget (`home` first, then `focused`).
+    pub(crate) fn reconcile_eligible_hosts(
+        &mut self,
+        now_ms: u64,
+        effects: &mut GovernorEffects,
+    ) -> Vec<String> {
+        if self.is_background_restricted() || self.connectivity == NetworkConnectivity::Offline {
+            return Vec::new();
+        }
+        let mut ready = Vec::new();
+        let env_ids: Vec<String> = self.hosts.keys().cloned().collect();
+        for env_id in env_ids {
+            let Some(entry) = self.hosts.get_mut(&env_id) else {
+                continue;
+            };
+            if entry.revoked || !entry.desired {
+                continue;
+            }
+            if matches!(
+                entry.state,
+                GovernorHostState::Connected { .. } | GovernorHostState::Connecting { .. }
+            ) {
+                continue;
+            }
+            if let Some(until) = entry.circuit_open_until_ms
+                && until > now_ms
+            {
+                let next = GovernorHostState::CircuitOpen {
+                    opened_at_ms: now_ms,
+                    cooldown_until_ms: until,
+                    consecutive_failures: entry.consecutive_failures,
+                    reason: entry.last_error.clone(),
+                };
+                if entry.state != next {
+                    entry.state = next.clone();
+                    effects.events.push(SupervisorEvent::HostStateChanged {
+                        environment_id: env_id,
+                        state: next,
+                        status: ConnectionStatus::Reconnecting,
+                    });
+                }
+                continue;
+            }
+            if let Some(until) = entry.backoff.over_cap_until_ms(now_ms) {
+                let next = GovernorHostState::Backoff {
+                    attempt: entry.backoff.attempt(),
+                    retry_at_ms: until,
+                    last_error: "ERR_PEN_OVER_CAP".into(),
+                };
+                if entry.state != next {
+                    entry.state = next.clone();
+                    effects.events.push(SupervisorEvent::HostStateChanged {
+                        environment_id: env_id,
+                        state: next,
+                        status: ConnectionStatus::Reconnecting,
+                    });
+                }
+                continue;
+            }
+            ready.push(env_id);
+        }
+
+        // Prioritize Home, then Focused, then remaining desired hosts, bounded by free capacity.
+        let home = self.slots.home_host_id().map(str::to_owned);
+        let focused = self.slots.focused_host_id().map(str::to_owned);
+        ready.sort_by_key(|id| {
+            if home.as_deref() == Some(id.as_str()) {
+                0u8
+            } else if focused.as_deref() == Some(id.as_str()) {
+                1u8
+            } else {
+                2u8
+            }
+        });
+        let cap = self.slots.max_active_sockets() as usize;
+        ready.truncate(cap);
+        ready
+    }
+
     pub(crate) fn tick(&mut self, now_ms: u64, effects: &mut GovernorEffects) -> Vec<String> {
-        if let Some(evicted) = self.slots.tick_direct_timer(now_ms) {
+        for evicted in self.slots.tick_direct_timer(now_ms) {
             self.apply_eviction(evicted, effects);
         }
 
@@ -212,7 +302,10 @@ impl ConnectionGovernor {
                             state: entry.state.clone(),
                             status: ConnectionStatus::Suspended,
                         });
-                    } else if entry.desired && !is_offline {
+                    } else if entry.desired
+                        && !is_offline
+                        && entry.backoff.over_cap_until_ms(now_ms).is_none()
+                    {
                         due_redials.push(env_id);
                     }
                 }
@@ -222,7 +315,11 @@ impl ConnectionGovernor {
                     if is_bg {
                         self.background_redials_suppressed =
                             self.background_redials_suppressed.saturating_add(1);
-                    } else if entry.desired && !is_offline {
+                    } else if entry.desired
+                        && !is_offline
+                        && entry.backoff.over_cap_until_ms(now_ms).is_none()
+                    {
+                        entry.circuit_open_until_ms = None;
                         due_redials.push(env_id);
                     }
                 }

@@ -3,11 +3,17 @@
 //! Locking contract:
 //! - Two locks (`state`, `listener`), never held simultaneously, and NEVER held while invoking
 //!   [`SupervisorChangeListener::on_changes_available`].
-//! - Wake discipline: `wake_armed` starts `true`. When a state mutation queues >= 1 event and
-//!   `wake_armed` is `true`, the handle takes one wake signal (`wake_armed = false`), drops `state`,
-//!   then invokes `on_changes_available` inside `catch_unwind`. Subsequent mutations emit zero
-//!   additional wakes until `drain_events` drains the cycle (`!has_more`), or until a failed/absent
-//!   listener re-arms the wake.
+//! - Wake discipline: `active_wake: Option<(subscription_id, wake_cycle)>` binds each outstanding
+//!   wake to the subscriber and drain cycle that owns it.
+//!   - A mutation queues >= 1 event; if a subscriber exists and `active_wake` is `None`, it claims
+//!     `(sub_id, next_cycle)`, releases all locks, and invokes `on_changes_available` inside
+//!     `catch_unwind`.
+//!   - Subsequent mutations while `active_wake.is_some()` emit zero extra wakes.
+//!   - `drain_events` clears `active_wake` once `!batch.has_more`.
+//!   - `unsubscribe` clears `active_wake` for that subscriber so a replacement subscriber immediately
+//!     receives any pending events.
+//!   - A failed or panicking callback re-arms ONLY if `active_wake == Some((sub_id, cycle))`, so
+//!     reentrant drains that already advanced to a newer cycle are never duplicated.
 //! - Zero panics across FFI boundary; zero `unwrap()` in production code.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -40,20 +46,41 @@ pub trait SupervisorChangeListener: Send + Sync {
 
 struct HandleState {
     supervisor: ConnectionSupervisor,
-    wake_armed: bool,
+    next_wake_cycle: u64,
+    active_wake: Option<(u64, u64)>,
 }
 
 impl HandleState {
-    fn take_wake(&mut self) -> Option<FfiSupervisorChangeSignal> {
+    fn claim_wake(&mut self, subscription_id: u64) -> Option<(u64, FfiSupervisorChangeSignal)> {
         let pending = self.supervisor.pending_events();
-        if pending == 0 || !self.wake_armed {
+        if pending == 0 || self.active_wake.is_some() {
             return None;
         }
-        self.wake_armed = false;
-        Some(FfiSupervisorChangeSignal {
-            revision: self.supervisor.event_revision(),
-            pending_events: pending,
-        })
+        self.next_wake_cycle = self.next_wake_cycle.saturating_add(1);
+        let cycle = self.next_wake_cycle;
+        self.active_wake = Some((subscription_id, cycle));
+        Some((
+            cycle,
+            FfiSupervisorChangeSignal {
+                revision: self.supervisor.event_revision(),
+                pending_events: pending,
+            },
+        ))
+    }
+
+    fn release_wake_if_matching(&mut self, subscription_id: u64, cycle: u64) {
+        if self.active_wake == Some((subscription_id, cycle)) {
+            self.active_wake = None;
+        }
+    }
+
+    fn release_wake_for_subscriber(&mut self, subscription_id: u64) {
+        if self
+            .active_wake
+            .is_some_and(|(sub_id, _)| sub_id == subscription_id)
+        {
+            self.active_wake = None;
+        }
     }
 }
 
@@ -104,37 +131,41 @@ impl SupervisorHandle {
         f: impl FnOnce(&mut ConnectionSupervisor) -> Result<R, FfiSupervisorError>,
     ) -> Result<R, FfiSupervisorError> {
         guard_ffi_call(|| {
-            let (out, wake) = {
+            let out = {
                 let mut guard = lock_state(&self.state)?;
-                let out = f(&mut guard.supervisor)?;
-                let wake = guard.take_wake();
-                (out, wake)
+                f(&mut guard.supervisor)?
             };
-            if let Some(signal) = wake {
-                self.deliver_wake(signal)?;
-            }
+            self.maybe_deliver_wake()?;
             Ok(out)
         })
     }
 
-    fn deliver_wake(&self, signal: FfiSupervisorChangeSignal) -> Result<(), FfiSupervisorError> {
-        let listener = lock_listener(&self.listener)
+    /// Snapshot the current listener, claim a wake cycle under `state`, drop all locks, and
+    /// deliver the wake. Re-arms ONLY the exact `(sub_id, cycle)` if delivery fails or panics.
+    fn maybe_deliver_wake(&self) -> Result<(), FfiSupervisorError> {
+        let Some((sub_id, cb)) = lock_listener(&self.listener)
             .active
             .as_ref()
-            .map(|(_, l)| Arc::clone(l));
-        let delivered = listener.is_some_and(|cb| {
-            let ok = matches!(
-                catch_unwind(AssertUnwindSafe(|| cb.on_changes_available(signal))),
-                Ok(Ok(()))
-            );
-            if !ok {
-                self.listener_failures.fetch_add(1, Ordering::Relaxed);
-            }
-            ok
-            // `cb` drops here, completely unlocked.
-        });
-        if !delivered {
-            lock_state(&self.state)?.wake_armed = true;
+            .map(|(id, l)| (*id, Arc::clone(l)))
+        else {
+            return Ok(());
+        };
+        let claimed = {
+            let mut guard = lock_state(&self.state)?;
+            guard.claim_wake(sub_id)
+        };
+        let Some((cycle, signal)) = claimed else {
+            return Ok(());
+        };
+        let ok = matches!(
+            catch_unwind(AssertUnwindSafe(|| cb.on_changes_available(signal))),
+            Ok(Ok(()))
+        );
+        // Drop `cb` outside all locks before possibly re-acquiring `state`.
+        drop(cb);
+        if !ok {
+            self.listener_failures.fetch_add(1, Ordering::Relaxed);
+            lock_state(&self.state)?.release_wake_if_matching(sub_id, cycle);
         }
         Ok(())
     }
@@ -148,7 +179,8 @@ impl SupervisorHandle {
         Arc::new(Self {
             state: Mutex::new(HandleState {
                 supervisor: ConnectionSupervisor::with_default_config(),
-                wake_armed: true,
+                next_wake_cycle: 0,
+                active_wake: None,
             }),
             listener: Mutex::new(ListenerSlot::default()),
             listener_failures: AtomicU64::new(0),
@@ -164,7 +196,8 @@ impl SupervisorHandle {
             Ok(Arc::new(Self {
                 state: Mutex::new(HandleState {
                     supervisor,
-                    wake_armed: true,
+                    next_wake_cycle: 0,
+                    active_wake: None,
                 }),
                 listener: Mutex::new(ListenerSlot::default()),
                 listener_failures: AtomicU64::new(0),
@@ -188,18 +221,12 @@ impl SupervisorHandle {
                 slot.active = Some((id, listener));
                 id
             };
-            let wake = {
-                let mut guard = lock_state(&self.state)?;
-                guard.take_wake()
-            };
-            if let Some(signal) = wake {
-                self.deliver_wake(signal)?;
-            }
+            self.maybe_deliver_wake()?;
             Ok(id)
         })
     }
 
-    /// Unsubscribe the active wake listener by subscription id.
+    /// Unsubscribe the active wake listener by subscription id and release its pending wake ownership.
     pub fn unsubscribe(&self, subscription_id: u64) -> Result<bool, FfiSupervisorError> {
         guard_ffi_call(|| {
             let removed = {
@@ -214,8 +241,13 @@ impl SupervisorHandle {
                     None
                 }
             };
-            // Drop any foreign listener outside the lock.
-            Ok(removed.is_some())
+            // Drop any foreign listener outside locks, then transfer wake responsibility.
+            let was_present = removed.is_some();
+            drop(removed);
+            if was_present {
+                lock_state(&self.state)?.release_wake_for_subscriber(subscription_id);
+            }
+            Ok(was_present)
         })
     }
 
@@ -235,7 +267,7 @@ impl SupervisorHandle {
             let mut guard = lock_state(&self.state)?;
             let batch = guard.supervisor.drain_events(budget);
             if !batch.has_more {
-                guard.wake_armed = true;
+                guard.active_wake = None;
             }
             Ok(batch.into())
         })

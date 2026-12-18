@@ -6,11 +6,13 @@ use crate::contracts::{AppLifecyclePhase, ClientSurface};
 
 use super::backoff::{BackoffController, DeterministicRng};
 use super::events::{
-    GovernorHostState, NetworkConnectivity, SocketRole, SubscriptionFreezeReason,
-    SupervisorCommand, SupervisorEvent,
+    GovernorHostState, NetworkConnectivity, SocketEvictionReason, SocketRole,
+    SubscriptionFreezeReason, SupervisorCommand, SupervisorEvent,
 };
 use super::governor_slots::{EvictedSlot, SlotGovernor};
 use super::types::{ConnectionStatus, PEN_OVER_CAP_CLOSE_CODE, RouteKind, SupervisorConfig};
+
+const MAX_DIAGNOSTIC_REASON_BYTES: usize = 96;
 
 #[derive(Debug, Default)]
 pub(crate) struct HostGovernorEntry {
@@ -18,8 +20,20 @@ pub(crate) struct HostGovernorEntry {
     pub(crate) desired: bool,
     pub(crate) revoked: bool,
     pub(crate) consecutive_failures: u32,
+    pub(crate) circuit_open_until_ms: Option<u64>,
+    pub(crate) last_error: String,
     pub(crate) backoff: BackoffController,
     pub(crate) last_keepalive_sent_at_ms: Option<u64>,
+}
+
+/// Parameters for reserving active/racer slots before emitting dial commands.
+pub(crate) struct DialReservation<'a> {
+    pub(crate) environment_id: &'a str,
+    pub(crate) primary_socket_id: &'a str,
+    pub(crate) primary_route_kind: RouteKind,
+    pub(crate) racer: Option<(&'a str, RouteKind)>,
+    pub(crate) is_upgrade_beside_active: bool,
+    pub(crate) now_ms: u64,
 }
 
 /// Output effects collected from a single governor transition.
@@ -122,8 +136,28 @@ impl ConnectionGovernor {
         self.slots.focused_host_id()
     }
 
-    pub(crate) fn resolve_role(&self, environment_id: &str) -> SocketRole {
-        self.slots.resolve_role(environment_id)
+    /// Centralized dial & promotion eligibility gate enforcing OPT-4, offline, revocation,
+    /// 4430 over-cap floor, and circuit-breaker deadlines across every path.
+    pub(crate) fn is_dial_permitted(&self, environment_id: &str, now_ms: u64) -> bool {
+        if self.is_background_restricted() || self.connectivity == NetworkConnectivity::Offline {
+            return false;
+        }
+        let Some(entry) = self.hosts.get(environment_id) else {
+            return true;
+        };
+        if entry.revoked {
+            return false;
+        }
+        if entry.backoff.over_cap_until_ms(now_ms).is_some() {
+            return false;
+        }
+        if entry
+            .circuit_open_until_ms
+            .is_some_and(|until| until > now_ms)
+        {
+            return false;
+        }
+        true
     }
 
     pub(crate) fn set_home_host(
@@ -131,7 +165,7 @@ impl ConnectionGovernor {
         environment_id: Option<String>,
         effects: &mut GovernorEffects,
     ) {
-        if let Some(evicted) = self.slots.set_home_host(environment_id) {
+        for evicted in self.slots.set_home_host(environment_id) {
             self.apply_eviction(evicted, effects);
         }
     }
@@ -140,6 +174,15 @@ impl ConnectionGovernor {
         let is_bg = self.is_background_restricted();
         self.slots
             .focus_host(environment_id, self.lifecycle, is_bg, now_ms);
+    }
+
+    pub(crate) fn record_over_cap(&mut self, environment_id: &str, now_ms: u64) -> u64 {
+        let entry = self.hosts.entry(environment_id.to_owned()).or_default();
+        entry.backoff.record_over_cap(now_ms, None)
+    }
+
+    pub(crate) fn release_socket(&mut self, environment_id: &str, socket_id: &str) {
+        self.slots.release_socket(environment_id, socket_id);
     }
 
     pub(crate) fn mark_connect_desired(
@@ -155,52 +198,89 @@ impl ConnectionGovernor {
             return false;
         }
         entry.desired = true;
+
         if is_bg {
             self.background_redials_suppressed =
                 self.background_redials_suppressed.saturating_add(1);
-            let suspended = GovernorHostState::Suspended {
-                resume_desired: true,
-                suspended_at_ms: now_ms,
-            };
-            if entry.state != suspended {
-                entry.state = suspended.clone();
+            // Preserve an active live socket rather than overwriting Connected with Suspended.
+            if !matches!(entry.state, GovernorHostState::Connected { .. }) {
+                let suspended = GovernorHostState::Suspended {
+                    resume_desired: true,
+                    suspended_at_ms: now_ms,
+                };
+                if entry.state != suspended {
+                    entry.state = suspended.clone();
+                    effects.events.push(SupervisorEvent::HostStateChanged {
+                        environment_id: environment_id.to_owned(),
+                        state: suspended,
+                        status: ConnectionStatus::Suspended,
+                    });
+                }
+            }
+            return false;
+        }
+
+        if is_offline {
+            return false;
+        }
+
+        // Enforce active 4430 over-cap or circuit cooldown even on explicit connect requests.
+        if let Some(until) = entry.circuit_open_until_ms
+            && until > now_ms
+        {
+            return false;
+        }
+        if let Some(until) = entry.backoff.over_cap_until_ms(now_ms) {
+            if !matches!(entry.state, GovernorHostState::Backoff { .. }) {
+                let backoff = GovernorHostState::Backoff {
+                    attempt: entry.backoff.attempt(),
+                    retry_at_ms: until,
+                    last_error: "over_cap_backoff".into(),
+                };
+                entry.state = backoff.clone();
                 effects.events.push(SupervisorEvent::HostStateChanged {
                     environment_id: environment_id.to_owned(),
-                    state: suspended,
-                    status: ConnectionStatus::Suspended,
+                    state: backoff,
+                    status: ConnectionStatus::Reconnecting,
                 });
             }
             return false;
         }
-        !is_offline
+
+        true
     }
 
-    pub(crate) fn enter_connecting(
+    pub(crate) fn reserve_and_enter_connecting(
         &mut self,
-        environment_id: &str,
-        socket_id: &str,
-        route_kind: RouteKind,
-        now_ms: u64,
+        req: DialReservation<'_>,
         effects: &mut GovernorEffects,
     ) -> SocketRole {
-        let (role, evicted) = self.slots.prepare_for_dial(environment_id);
+        let (role, evicted) = self.slots.reserve_for_dial(
+            req.environment_id,
+            req.primary_socket_id,
+            req.primary_route_kind,
+            req.racer,
+            req.is_upgrade_beside_active,
+        );
         for ev in evicted {
             self.apply_eviction(ev, effects);
         }
-        let entry = self.hosts.entry(environment_id.to_owned()).or_default();
-        let attempt = entry.backoff.attempt().saturating_add(1);
-        let next_state = GovernorHostState::Connecting {
-            attempt,
-            socket_id: socket_id.to_owned(),
-            route_kind,
-            started_at_ms: now_ms,
-        };
-        entry.state = next_state.clone();
-        effects.events.push(SupervisorEvent::HostStateChanged {
-            environment_id: environment_id.to_owned(),
-            state: next_state,
-            status: ConnectionStatus::Connecting,
-        });
+        if !req.is_upgrade_beside_active {
+            let entry = self.hosts.entry(req.environment_id.to_owned()).or_default();
+            let attempt = entry.backoff.attempt().saturating_add(1);
+            let next_state = GovernorHostState::Connecting {
+                attempt,
+                socket_id: req.primary_socket_id.to_owned(),
+                route_kind: req.primary_route_kind,
+                started_at_ms: req.now_ms,
+            };
+            entry.state = next_state.clone();
+            effects.events.push(SupervisorEvent::HostStateChanged {
+                environment_id: req.environment_id.to_owned(),
+                state: next_state,
+                status: ConnectionStatus::Connecting,
+            });
+        }
         role
     }
 
@@ -213,17 +293,18 @@ impl ConnectionGovernor {
         now_ms: u64,
         effects: &mut GovernorEffects,
     ) {
-        if let Some(evicted) = self.slots.occupy(
+        for ev in self.slots.confirm_connected(
             environment_id,
             socket_id,
             route_kind,
             self.lifecycle,
             now_ms,
         ) {
-            self.apply_eviction(evicted, effects);
+            self.apply_eviction(ev, effects);
         }
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
         entry.consecutive_failures = 0;
+        entry.circuit_open_until_ms = None;
         entry.backoff.on_connected(now_ms);
         entry.last_keepalive_sent_at_ms = None;
         let next_state = GovernorHostState::Connected {
@@ -266,6 +347,7 @@ impl ConnectionGovernor {
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
         entry.desired = false;
         entry.consecutive_failures = 0;
+        entry.circuit_open_until_ms = None;
         if !matches!(entry.state, GovernorHostState::Disconnected) {
             entry.state = GovernorHostState::Disconnected;
             let status = entry.state.to_connection_status(entry.revoked);
@@ -282,6 +364,7 @@ impl ConnectionGovernor {
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
         entry.desired = false;
         entry.revoked = true;
+        entry.circuit_open_until_ms = None;
         entry.state = GovernorHostState::Disconnected;
         effects.events.push(SupervisorEvent::HostStateChanged {
             environment_id: environment_id.to_owned(),
@@ -297,18 +380,21 @@ impl ConnectionGovernor {
         self.hosts.remove(environment_id);
     }
 
-    pub(crate) fn can_fast_failover(&self, environment_id: &str, close_code: Option<u16>) -> bool {
-        if self.is_background_restricted()
-            || self.connectivity == NetworkConnectivity::Offline
-            || close_code == Some(PEN_OVER_CAP_CLOSE_CODE)
+    pub(crate) fn can_fast_failover(
+        &self,
+        environment_id: &str,
+        close_code: Option<u16>,
+        now_ms: u64,
+    ) -> bool {
+        if close_code == Some(PEN_OVER_CAP_CLOSE_CODE)
+            || !self.is_dial_permitted(environment_id, now_ms)
         {
             return false;
         }
         let Some(entry) = self.hosts.get(environment_id) else {
             return false;
         };
-        !entry.revoked
-            && entry.desired
+        entry.desired
             && entry.consecutive_failures.saturating_add(1) < self.config.circuit_failure_threshold
     }
 
@@ -332,12 +418,14 @@ impl ConnectionGovernor {
         let threshold = self.config.circuit_failure_threshold;
         let circuit_cooldown = self.config.circuit_cooldown_ms;
         let sample = self.rng.next_unit_f64();
+        let safe_reason = sanitize_diagnostic_reason(&reason, close_code);
 
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
         entry.backoff.on_disconnected(now_ms);
         if close_code == Some(PEN_OVER_CAP_CLOSE_CODE) {
             entry.backoff.record_over_cap(now_ms, None);
         }
+        entry.last_error = safe_reason.clone();
 
         if entry.revoked || !entry.desired {
             entry.state = GovernorHostState::Disconnected;
@@ -369,11 +457,17 @@ impl ConnectionGovernor {
         entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
         if entry.consecutive_failures >= threshold {
             self.circuit_opens = self.circuit_opens.saturating_add(1);
+            let until = now_ms.saturating_add(circuit_cooldown);
+            let until = entry
+                .backoff
+                .over_cap_until_ms(now_ms)
+                .map_or(until, |cap| cap.max(until));
+            entry.circuit_open_until_ms = Some(until);
             let next_state = GovernorHostState::CircuitOpen {
                 opened_at_ms: now_ms,
-                cooldown_until_ms: now_ms.saturating_add(circuit_cooldown),
+                cooldown_until_ms: until,
                 consecutive_failures: entry.consecutive_failures,
-                reason,
+                reason: safe_reason,
             };
             entry.state = next_state.clone();
             effects.events.push(SupervisorEvent::HostStateChanged {
@@ -388,7 +482,7 @@ impl ConnectionGovernor {
         let next_state = GovernorHostState::Backoff {
             attempt: entry.backoff.attempt(),
             retry_at_ms: now_ms.saturating_add(delay_ms),
-            last_error: reason,
+            last_error: safe_reason,
         };
         entry.state = next_state.clone();
         effects.events.push(SupervisorEvent::HostStateChanged {
@@ -399,7 +493,11 @@ impl ConnectionGovernor {
     }
 
     pub(crate) fn apply_eviction(&mut self, evicted: EvictedSlot, effects: &mut GovernorEffects) {
-        let EvictedSlot { slot, reason } = evicted;
+        let EvictedSlot {
+            slot,
+            reason,
+            racer_only,
+        } = evicted;
         effects.events.push(SupervisorEvent::SocketEvicted {
             environment_id: slot.environment_id.clone(),
             socket_id: slot.socket_id.clone(),
@@ -411,7 +509,15 @@ impl ConnectionGovernor {
             socket_id: slot.socket_id,
             reason,
         });
+        if racer_only {
+            return;
+        }
         if let Some(entry) = self.hosts.get_mut(&slot.environment_id) {
+            // Only Background eviction preserves resume demand; replaced/idle/switch-grace
+            // evictees must NOT resurrect on resume and displace active peers.
+            if !matches!(reason, SocketEvictionReason::Background) {
+                entry.desired = false;
+            }
             entry.state = GovernorHostState::Disconnected;
             let status = entry.state.to_connection_status(entry.revoked);
             effects.events.push(SupervisorEvent::HostStateChanged {
@@ -420,5 +526,22 @@ impl ConnectionGovernor {
                 status,
             });
         }
+    }
+}
+
+fn sanitize_diagnostic_reason(raw: &str, close_code: Option<u16>) -> String {
+    if close_code == Some(PEN_OVER_CAP_CLOSE_CODE) {
+        return "ERR_PEN_OVER_CAP".into();
+    }
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+        .take(MAX_DIAGNOSTIC_REASON_BYTES)
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        "transport_closed".into()
+    } else {
+        trimmed.to_owned()
     }
 }

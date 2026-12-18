@@ -251,3 +251,61 @@ fn supervisor_handle_end_to_end_lifecycle_route_race_fencing_and_overflow() {
         [FfiSupervisorEvent::FullResyncRequired { .. }]
     ));
 }
+
+#[test]
+fn p1_6_unsubscribe_transfers_pending_wake_and_reentrant_error_does_not_duplicate() {
+    // 1. Listener A gets wake, unsubscribes BEFORE draining -> Listener B immediately receives wake.
+    let handle = SupervisorHandle::new();
+    let listener_a = Arc::new(RecordingListener::default());
+    let sub_a = handle
+        .subscribe(Arc::clone(&listener_a) as Arc<dyn SupervisorChangeListener>)
+        .expect("sub A");
+    handle.upsert_host(sample_host("h1")).expect("h1");
+    handle.upsert_host(sample_host("h2")).expect("h2");
+    assert_eq!(listener_a.signals.lock().expect("lock").len(), 1);
+
+    assert!(handle.unsubscribe(sub_a).expect("unsub A"));
+    let listener_b = Arc::new(RecordingListener::default());
+    let _sub_b = handle
+        .subscribe(Arc::clone(&listener_b) as Arc<dyn SupervisorChangeListener>)
+        .expect("sub B");
+    assert_eq!(listener_b.signals.lock().expect("lock").len(), 1);
+    assert_eq!(handle.drain_events(0).expect("drain").events.len(), 2);
+
+    // 2. Reentrant callback drains rev 1, queues rev 2 (waking cycle 2), then returns Err for cycle 1.
+    // Queuing rev 3 must NOT produce a third wake while cycle 2 is still undrained!
+    struct ReentrantListener {
+        handle: Arc<SupervisorHandle>,
+        revisions: Mutex<Vec<u64>>,
+    }
+    impl SupervisorChangeListener for ReentrantListener {
+        fn on_changes_available(
+            &self,
+            signal: FfiSupervisorChangeSignal,
+        ) -> Result<(), FfiSupervisorListenerError> {
+            let mut revs = self.revisions.lock().expect("lock");
+            let first = revs.is_empty();
+            revs.push(signal.revision);
+            drop(revs);
+            if first {
+                let _ = self.handle.drain_events(0);
+                let _ = self.handle.upsert_host(sample_host("rev-2"));
+                return Err(FfiSupervisorListenerError::Failed {
+                    reason: "outer failed after reentrant drain".into(),
+                });
+            }
+            Ok(())
+        }
+    }
+
+    let h2 = SupervisorHandle::new();
+    let reentrant = Arc::new(ReentrantListener {
+        handle: Arc::clone(&h2),
+        revisions: Mutex::new(Vec::new()),
+    });
+    h2.subscribe(Arc::clone(&reentrant) as Arc<dyn SupervisorChangeListener>)
+        .expect("sub reentrant");
+    h2.upsert_host(sample_host("rev-1")).expect("rev-1");
+    h2.upsert_host(sample_host("rev-3")).expect("rev-3");
+    assert_eq!(*reentrant.revisions.lock().expect("lock"), vec![1, 2]);
+}

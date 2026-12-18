@@ -72,7 +72,10 @@ struct HostRouteState {
     sticky: Option<StickyWinner>,
     cooldowns: BTreeMap<String, u64>,
     refused_routes: BTreeSet<String>,
-    last_candidates: Vec<RouteCandidate>,
+    /// Persistent route pool (merged across connect & catalog sync) preserved for fast failover.
+    route_pool: BTreeMap<String, RouteCandidate>,
+    /// Whether the route pool currently reflects catalog-derived candidates only.
+    catalog_derived: bool,
 }
 
 /// Parallel direct vs Pen relay route racing engine with sticky winner hysteresis and `socket_id` fencing.
@@ -135,9 +138,50 @@ impl RouteRaceEngine {
             .and_then(|host| host.sticky.as_ref())
     }
 
-    pub fn register_candidates(&mut self, environment_id: &str, candidates: Vec<RouteCandidate>) {
+    /// Merge caller-supplied candidates into the host's route pool (preserving existing failover routes
+    /// when a direct-only upgrade probe runs while connected).
+    pub fn register_candidates(
+        &mut self,
+        environment_id: &str,
+        candidates: Vec<RouteCandidate>,
+        replace_pool: bool,
+        catalog_derived: bool,
+    ) {
         let host = self.hosts.entry(environment_id.to_owned()).or_default();
-        host.last_candidates = candidates;
+        if replace_pool {
+            host.route_pool.clear();
+            host.catalog_derived = catalog_derived;
+        }
+        for candidate in candidates {
+            host.route_pool
+                .insert(candidate.route_id.clone(), candidate);
+        }
+    }
+
+    /// Synchronize catalog-derived direct/relay routes so deleted direct IPs are purged immediately.
+    pub fn sync_catalog_candidates(
+        &mut self,
+        environment_id: &str,
+        catalog_candidates: Vec<RouteCandidate>,
+    ) {
+        let Some(host) = self.hosts.get_mut(environment_id) else {
+            return;
+        };
+        let keep_ids: BTreeSet<String> = catalog_candidates
+            .iter()
+            .map(|c| c.route_id.clone())
+            .collect();
+        // Remove obsolete catalog-derived `direct:*` / `relay:*` routes that disappeared from the catalog.
+        host.route_pool.retain(|id, _| {
+            if host.catalog_derived || id.starts_with("direct:") || id.starts_with("relay:") {
+                keep_ids.contains(id)
+            } else {
+                true
+            }
+        });
+        for c in catalog_candidates {
+            host.route_pool.insert(c.route_id.clone(), c);
+        }
     }
 
     pub fn mark_route_refused(&mut self, environment_id: &str, route_id: &str) {
@@ -152,6 +196,15 @@ impl RouteRaceEngine {
             .unwrap_or_default()
     }
 
+    pub fn clear_racing_sockets(&mut self, environment_id: &str) -> Vec<String> {
+        let Some(host) = self.hosts.get_mut(environment_id) else {
+            return Vec::new();
+        };
+        let ids: Vec<String> = host.fence.racing_sockets.keys().cloned().collect();
+        host.fence.racing_sockets.clear();
+        ids
+    }
+
     pub fn reset_cooldowns_on_network_change(&mut self) {
         for host in self.hosts.values_mut() {
             host.cooldowns.clear();
@@ -160,26 +213,46 @@ impl RouteRaceEngine {
 
     /// Build a parallel route race plan (best direct path + best relay path) and fence their socket IDs.
     ///
-    /// Returns `(planned_legs, replaced_racing_socket_ids)`.
+    /// When `probe_candidates` is non-empty while an active socket already exists, only those probe
+    /// candidates are raced (while preserving the full `route_pool` for future fast failover!).
     pub fn plan_race(
         &mut self,
         environment_id: &str,
-        candidates: Vec<RouteCandidate>,
+        probe_candidates: Vec<RouteCandidate>,
         preference: RoutePreference,
         now_ms: u64,
+        allow_extra_racer: bool,
     ) -> (Vec<PlannedRaceLeg>, Vec<String>) {
-        let (selected, replaced_racers) = {
+        let (selected, replaced_racers, has_active) = {
             let host = self.hosts.entry(environment_id.to_owned()).or_default();
-            if !candidates.is_empty() {
-                host.last_candidates = candidates;
+            let has_active = host.fence.active_socket_id.is_some();
+            if !probe_candidates.is_empty() {
+                for c in &probe_candidates {
+                    host.route_pool.insert(c.route_id.clone(), c.clone());
+                }
             }
             let replaced: Vec<String> = host.fence.racing_sockets.keys().cloned().collect();
             host.fence.racing_sockets.clear();
-            let chosen = select_parallel_legs(&host.last_candidates, host, preference, now_ms);
-            (chosen, replaced)
+
+            let pool: Vec<RouteCandidate> = if !probe_candidates.is_empty() {
+                probe_candidates
+            } else {
+                host.route_pool.values().cloned().collect()
+            };
+            let mut chosen = select_parallel_legs(&pool, host, preference, now_ms);
+            if has_active {
+                // While already connected, at most 1 upgrade/resume racer may run beside the active slot.
+                if !allow_extra_racer {
+                    chosen.clear();
+                } else {
+                    chosen.truncate(1);
+                }
+            } else if !allow_extra_racer {
+                chosen.truncate(1);
+            }
+            (chosen, replaced, has_active)
         };
 
-        let has_active = self.active_socket_id(environment_id).is_some();
         let mut planned = Vec::with_capacity(selected.len());
         let multiple = selected.len() > 1;
         for (idx, candidate) in selected.into_iter().enumerate() {
@@ -197,7 +270,7 @@ impl RouteRaceEngine {
                 socket_id,
                 candidate,
                 delay_ms,
-                is_race: has_active || multiple,
+                is_race: has_active || idx > 0,
             });
         }
         (planned, replaced_racers)
@@ -311,8 +384,8 @@ impl RouteRaceEngine {
     ) -> Option<PlannedRaceLeg> {
         let candidate = {
             let host = self.hosts.get(environment_id)?;
-            let mut eligible =
-                filter_and_sort_candidates(&host.last_candidates, host, preference, now_ms);
+            let pool: Vec<RouteCandidate> = host.route_pool.values().cloned().collect();
+            let mut eligible = filter_and_sort_candidates(&pool, host, preference, now_ms);
             if let Some(failed) = failed_route_id {
                 eligible.retain(|c| c.route_id != failed);
             }
