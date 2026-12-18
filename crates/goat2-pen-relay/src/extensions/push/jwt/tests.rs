@@ -131,10 +131,17 @@ fn p3d_read_bounded_file_uses_go_texts() {
     );
 
     let missing = dir.path().join("missing.p8");
-    assert_eq!(
-        read_bounded_file(&missing, 16).unwrap_err().to_string(),
-        format!("open {}: no such file or directory", missing.display())
+    #[cfg(unix)]
+    let want_missing = format!("open {}: no such file or directory", missing.display());
+    #[cfg(not(unix))]
+    let want_missing = format!(
+        "open {}: {}",
+        missing.display(),
+        go_io_text(&std::fs::File::open(&missing).unwrap_err())
     );
+    let missing_err = read_bounded_file(&missing, 16).unwrap_err().to_string();
+    assert_eq!(missing_err, want_missing);
+    assert!(!missing_err.contains("(os error "), "{missing_err}");
 
     #[cfg(target_os = "linux")]
     assert_eq!(

@@ -979,20 +979,21 @@ describe("composer file attachments", () => {
       const result = await pickComposerFiles({ existingCount: 0 });
 
       expect(resize).toHaveBeenCalledWith({ width: 2000, height: 1500 });
+      const expectedDataUrl = `data:image/png;base64,${oversized ? original : "YWJj"}`;
       expect(result).toEqual({
         files: [
           expect.objectContaining({
             type: "image",
             mimeType: "image/png",
             sizeBytes: oversized ? header.length : 3,
-            dataUrl: `data:image/png;base64,${oversized ? original : "YWJj"}`,
-            previewUri: oversized
-              ? `data:image/png;base64,${original}`
-              : "file:///cache/fitted.png",
+            dataUrl: expectedDataUrl,
+            // Document-picked images preview from their inline data URL so the render temp file can be deleted.
+            previewUri: expectedDataUrl,
           }),
         ],
         error: null,
       });
+      expect(mocks.delete).toHaveBeenCalledWith("file:///cache/fitted.png");
     });
 
     it("releases the owned copy when reading an image fails", async () => {

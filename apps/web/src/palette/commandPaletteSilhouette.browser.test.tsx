@@ -1,10 +1,11 @@
 import "../index.css";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { page } from "vitest/browser";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { OpenCommandPaletteDialog } from "../components/CommandPalette.tsx";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -18,6 +19,12 @@ import { V1CommandPalette } from "./V1CommandPalette.tsx";
 // The command palette keeps one silhouette: a long list, a short list and the empty state all render at the same
 // height, so typing never resizes the dialog under the cursor.
 const cleanup: Array<() => void> = [];
+
+beforeAll(async () => {
+  // Warm the deferred OpenCommandPaletteDialog chunk once so cold Vite transforms under CI load do not
+  // outlast the first test's option-list poll.
+  await OpenCommandPaletteDialog.preload();
+}, 30_000);
 
 beforeEach(() => {
   localStorage.clear();
@@ -82,8 +89,10 @@ for (const theme of ["light", "dark"] as const) {
     await page.viewport(1024, 800);
     await mountPalette(theme);
     await act(async () => openPalette());
-    await expect.poll(() => document.querySelector('[data-testid="command-palette"]')).not.toBeNull();
-    await expect.poll(() => document.querySelectorAll('[data-testid="command-palette"] [role="option"]').length).toBeGreaterThan(3);
+    await expect.poll(() => document.querySelector('[data-testid="command-palette"]'), { timeout: 10_000 }).not.toBeNull();
+    await expect
+      .poll(() => document.querySelectorAll('[data-testid="command-palette"] [role="option"]').length, { timeout: 15_000 })
+      .toBeGreaterThan(3);
     await expect.poll(paletteHeight).toBeGreaterThan(0);
     const full = paletteHeight();
 
@@ -106,5 +115,5 @@ for (const theme of ["light", "dark"] as const) {
     const textBox = message.getBoundingClientRect();
     expect(textBox.height).toBeGreaterThan(0);
     expect(Math.abs(textBox.top - panelBox.top - (panelBox.bottom - textBox.bottom))).toBeLessThanOrEqual(2);
-  });
+  }, 30_000);
 }

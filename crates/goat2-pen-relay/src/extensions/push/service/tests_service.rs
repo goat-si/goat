@@ -247,8 +247,14 @@ fn p3d_wall_clock_arithmetic_matches_go() {
     assert_eq!(unix_ms(-1), -1, "UnixMilli floors");
     assert_eq!(unix_ms(-1_000_000), -1);
     assert_eq!(unix_ms(-1_000_001), -2);
-    assert_eq!(wall_ns(UNIX_EPOCH + Duration::from_nanos(5)), 5);
-    assert_eq!(wall_ns(UNIX_EPOCH - Duration::from_nanos(5)), -5);
+    // Windows SystemTime (FILETIME) has 100 ns tick granularity, so sub-100 ns offsets truncate to 0 there.
+    assert_eq!(wall_ns(UNIX_EPOCH + Duration::from_nanos(500)), 500);
+    assert_eq!(wall_ns(UNIX_EPOCH - Duration::from_nanos(500)), -500);
+    #[cfg(not(windows))]
+    {
+        assert_eq!(wall_ns(UNIX_EPOCH + Duration::from_nanos(5)), 5);
+        assert_eq!(wall_ns(UNIX_EPOCH - Duration::from_nanos(5)), -5);
+    }
     assert_eq!(from_unix_ms(-3), -3_000_000);
 }
 

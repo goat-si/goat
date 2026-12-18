@@ -113,11 +113,10 @@ fn restrict_dir(_dir: &Path) -> io::Result<()> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn p3d_prepare_cache_reports_a_directory_it_cannot_restrict() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -144,7 +143,6 @@ mod tests {
         prepare_cache_with(&dir, |_| panic!("restricted a private directory")).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn p3d_prepare_cache_keeps_go_errno_text() {
         let e = io::Error::from_raw_os_error(1);
