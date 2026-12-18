@@ -1033,7 +1033,7 @@ async fn peer_mux_multiplexes_requests_rejects_unauthorized_and_closes_on_revoca
         serde_json::from_value(next_frame(&mut ws).await.expect("full status")).unwrap();
     let full_status = full.status.clone().expect("status");
     let hash = full.status_hash.clone().expect("a new host sends the status hash");
-    assert_eq!(hash, crate::ws::peer::peer_status_hash(&full_status));
+    assert_eq!(Some(hash.clone()), crate::ws::peer::peer_status_hash(&full_status));
     assert!(!full.status_unchanged);
     ws.send(ClientMessage::Text(
         serde_json::to_string(&ask("hash-2", Some(hash.clone()))).unwrap().into(),

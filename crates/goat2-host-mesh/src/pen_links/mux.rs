@@ -312,11 +312,18 @@ impl PenLinks {
                         )));
                     };
                     let status = if resp.status_unchanged {
-                        match self.complete_unchanged_status(
-                            pen_node_id,
-                            held_hash.as_deref(),
-                            status,
-                        ) {
+                        // Only the hash this hub sent, echoed back, vouches for the held part.
+                        let completed = (resp.status_hash.is_some()
+                            && resp.status_hash == held_hash)
+                            .then(|| {
+                                self.complete_unchanged_status(
+                                    pen_node_id,
+                                    held_hash.as_deref(),
+                                    status,
+                                )
+                            })
+                            .flatten();
+                        match completed {
                             Some(full) => full,
                             None if attempt == 0 => {
                                 held_hash = None;
@@ -324,7 +331,7 @@ impl PenLinks {
                             }
                             None => {
                                 return Err(MuxFetchOutcome::Error(PeerStatusError::Unsupported(
-                                    "remote host answered an unchanged status to a request without its hash"
+                                    "remote host answered an unchanged status it could not vouch for"
                                         .into(),
                                 )));
                             }

@@ -153,12 +153,12 @@ pub(super) async fn mux_connection(
                                     // The asker already holds this status's slow-changing part:
                                     // send only the rest.
                                     let hash = peer_status_hash(&status);
-                                    let unchanged = req.if_status_hash.as_deref() == Some(hash.as_str());
+                                    let unchanged = hash.is_some() && req.if_status_hash == hash;
                                     PeerMuxResponse {
                                         req_id: req.req_id,
                                         ok: true,
                                         status: Some(if unchanged { status.without_stable_part() } else { status }),
-                                        status_hash: Some(hash),
+                                        status_hash: hash,
                                         status_unchanged: unchanged,
                                         ..Default::default()
                                     }

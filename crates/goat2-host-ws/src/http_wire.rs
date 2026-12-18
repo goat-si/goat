@@ -137,10 +137,10 @@ async fn finish_snapshot(
     Response::from_parts(parts, Body::from(bytes))
 }
 
-/// Runs `work` in place for a body under [OFFLOAD_BYTES], else on the blocking pool. None only
-/// when the blocking task could not finish (the runtime is shutting down): the caller then
-/// leaves that optional step out (no `ETag`, or the identity body), as it does for an encoder
-/// error.
+/// Runs `work` in place for a body under [OFFLOAD_BYTES], else on the blocking pool. None when
+/// the blocking task did not finish (cancelled at runtime shutdown, or it panicked, which is
+/// logged): the caller then leaves that optional step out (no `ETag`, or the identity body), as
+/// it does for an encoder error.
 async fn off_worker<T: Send + 'static>(
     len: usize,
     work: impl FnOnce() -> T + Send + 'static,
@@ -148,7 +148,14 @@ async fn off_worker<T: Send + 'static>(
     if len < OFFLOAD_BYTES {
         return Some(work());
     }
-    tokio::task::spawn_blocking(work).await.ok()
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => Some(done),
+        Err(err) if err.is_panic() => {
+            tracing::error!(target: "goat2_host_ws::http_wire", %err, len, "snapshot hash or encode panicked");
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 /// Whether a response must leave exactly as the handler built it (see the module docs).

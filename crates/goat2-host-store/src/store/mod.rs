@@ -195,6 +195,12 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn card_status_counts(&self) -> CardStatusCounts {
         CardStatusCounts::of_cards(&self.cards())
     }
+    /// Stop the store's background workers for good (host shutdown): afterwards none of them
+    /// holds the store, so its data folder lock goes with the host's last handle. Blocking: call
+    /// it off the async runtime. False when one did not stop in time. Default: nothing to stop.
+    fn stop_background_work(&self) -> bool {
+        true
+    }
     /// Cards with `cardSeq` after the cursor; every card + a reset when the cursor is from
     /// another epoch, past the end or before a deletion.
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter;
@@ -482,7 +488,8 @@ type WriteLocks = Arc<Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>>;
 
 /// One thread's write lock, from [LaneAStore::write_lock]. Lock it through `Deref`; dropping
 /// the last handle of an id (after its guard) removes the id's map entry. Handles are only made
-/// under the map lock, so the count checked there cannot grow meanwhile.
+/// and released under the map lock, so the count checked there is exact: two last handles
+/// dropped at once see 3 and then 2, never 3 twice.
 pub(crate) struct WriteLock {
     writes: WriteLocks,
     id: ThreadId,
@@ -500,14 +507,18 @@ impl std::ops::Deref for WriteLock {
 impl Drop for WriteLock {
     fn drop(&mut self) {
         let mut map = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        // This handle's reference is taken out and released while the map lock is held.
+        let lock = std::mem::take(&mut self.lock);
         // The map's reference and this one: no other writer holds or waits for the lock.
-        if Arc::strong_count(&self.lock) == 2
+        if Arc::strong_count(&lock) == 2
             && map
                 .get(&self.id)
-                .is_some_and(|held| Arc::ptr_eq(held, &self.lock))
+                .is_some_and(|held| Arc::ptr_eq(held, &lock))
         {
             map.remove(&self.id);
         }
+        drop(lock);
+        drop(map);
     }
 }
 
@@ -581,7 +592,11 @@ impl LaneAStore {
         let store = Arc::new(store);
         // Compactions planned by appends run on the store's own worker thread, never on the
         // async worker thread that appended.
-        store.start_background_compaction();
+        if !store.start_background_compaction() {
+            tracing::warn!(
+                "the thread store's compaction worker did not start: appends compact inline"
+            );
+        }
         Ok((
             Self {
                 store,

@@ -533,3 +533,30 @@ fn lane_a_card_status_counts_equal_a_walk_over_its_cards() {
     assert_eq!(kept, CardStatusCounts::of_cards(&store.cards()));
     assert_eq!(kept.queued, 1);
 }
+
+/// Many writers of one thread finishing at once: the last of them always removes the entry
+/// (each handle is released under the map lock).
+#[test]
+fn concurrent_last_write_locks_never_leave_an_entry_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let store = Arc::new(store);
+    let id = ThreadId::new("contended");
+    for _ in 0..200 {
+        let start = Arc::new(std::sync::Barrier::new(4));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let (store, id, start) = (store.clone(), id.clone(), start.clone());
+                std::thread::spawn(move || {
+                    let handle = store.write_lock(&id);
+                    start.wait();
+                    drop(handle);
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        assert_eq!(store.write_lock_entries(), 0);
+    }
+}

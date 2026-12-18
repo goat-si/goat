@@ -79,7 +79,7 @@ struct Inner {
 }
 
 #[cfg(test)]
-type WriteGate = Arc<Mutex<Option<Arc<std::sync::Barrier>>>>;
+type WriteGate = Arc<(Mutex<bool>, std::sync::Condvar)>;
 
 enum LogSink {
     /// No record yet: the writer thread is not started.
@@ -108,8 +108,18 @@ struct LogFile {
 impl LogFile {
     fn write(&mut self, text: &str) {
         #[cfg(test)]
-        if let Some(gate) = self.hold_writes.lock().expect("stall").clone() {
-            gate.wait();
+        {
+            // Held by a test (bounded, so a test that never lets go cannot hang the writer).
+            let (held, changed) = &*self.hold_writes;
+            let mut held = held.lock().expect("stall");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while *held {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                held = changed.wait_timeout(held, left).expect("stall").0;
+            }
         }
         let Some((_, len)) = self.file.as_ref() else {
             return;
@@ -231,12 +241,15 @@ impl StallRecorder {
             && let LogSink::Unstarted(log) = std::mem::replace(&mut *sink, LogSink::Stopped)
         {
             let (tx, rx) = sync_channel(WRITE_QUEUE);
-            if std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("goat2-stall-log".into())
                 .spawn(move || write_lines(log, rx))
-                .is_ok()
             {
-                *sink = LogSink::Started(tx);
+                Ok(_) => *sink = LogSink::Started(tx),
+                Err(err) => tracing::warn!(
+                    %err,
+                    "the stall log writer did not start: stalls stay in memory only"
+                ),
             }
         }
         let LogSink::Started(tx) = &*sink else {
@@ -251,17 +264,47 @@ impl StallRecorder {
         }
     }
 
-    /// Wait (up to 5 s) until every record made so far is in the log file. Blocking: for tests,
-    /// diagnostics and shutdown, never an async runtime thread.
-    pub fn flush(&self) {
+    /// Wait until every record made so far is in the log file, up to 5 s in all. Blocking: for
+    /// tests, diagnostics and shutdown, never an async runtime thread.
+    pub fn flush(&self) -> std::io::Result<()> {
+        self.flush_within(Duration::from_secs(5))
+    }
+
+    /// [Self::flush] with its own deadline, which covers both queueing the request behind a full
+    /// queue and the writer's answer. `TimedOut` when the writer did not get there in time;
+    /// `BrokenPipe` when it has ended. A recorder that never wrote has nothing to wait for.
+    pub fn flush_within(&self, wait: Duration) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let deadline = Instant::now() + wait;
         let tx = match &*self.inner.sink.lock().expect("stall") {
             LogSink::Started(tx) => tx.clone(),
-            LogSink::Unstarted(_) | LogSink::Stopped => return,
+            LogSink::Unstarted(_) => return Ok(()),
+            LogSink::Stopped => return Err(Error::from(ErrorKind::BrokenPipe)),
         };
         let (done_tx, done) = std::sync::mpsc::channel();
-        if tx.send(WriterMsg::Flush(done_tx)).is_ok() {
-            let _ = done.recv_timeout(Duration::from_secs(5));
+        let mut msg = WriterMsg::Flush(done_tx);
+        loop {
+            match tx.try_send(msg) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => {
+                    return Err(Error::from(ErrorKind::BrokenPipe));
+                }
+                Err(TrySendError::Full(back)) => {
+                    if Instant::now() >= deadline {
+                        return Err(Error::from(ErrorKind::TimedOut));
+                    }
+                    msg = back;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
         }
+        done.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|err| match err {
+                std::sync::mpsc::RecvTimeoutError::Timeout => Error::from(ErrorKind::TimedOut),
+                std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                    Error::from(ErrorKind::BrokenPipe)
+                }
+            })
     }
 
     /// Records left out of the file because the writer thread fell [WRITE_QUEUE] lines behind
@@ -270,10 +313,12 @@ impl StallRecorder {
         self.inner.dropped.load(Ordering::Relaxed)
     }
 
-    /// Test hook: make every log write wait on `gate` first (`None` turns it off).
+    /// Test hook: while held, every log write waits (up to 10 s) first.
     #[cfg(test)]
-    fn hold_writes(&self, gate: Option<Arc<std::sync::Barrier>>) {
-        *self.inner.hold_writes.lock().expect("stall") = gate;
+    fn hold_writes(&self, hold: bool) {
+        let (held, changed) = &*self.inner.hold_writes;
+        *held.lock().expect("stall") = hold;
+        changed.notify_all();
     }
 
     /// A note without stall time (memory warnings, startup timings).
@@ -384,7 +429,7 @@ mod tests {
             rec.record("actor", 150, json!({ "n": i }));
         }
         let logs = dir.path().join("logs");
-        rec.flush();
+        rec.flush().unwrap();
         let current = fs::metadata(logs.join("stalls.ndjson")).unwrap().len();
         let older = fs::metadata(logs.join("stalls.ndjson.1")).unwrap().len();
         // Room is made before each write: neither file ever passes the cap.
@@ -402,7 +447,7 @@ mod tests {
         fs::write(logs.join("stalls.ndjson.1"), "y".repeat(5000)).unwrap();
         let rec = StallRecorder::open_capped(dir.path(), 1000).unwrap();
         rec.record("actor", 150, json!({ "n": 1 }));
-        rec.flush();
+        rec.flush().unwrap();
         let current = fs::read_to_string(logs.join("stalls.ndjson")).unwrap();
         assert!(
             current.starts_with('{') && current.len() < 1000,
@@ -419,12 +464,12 @@ mod tests {
         for i in 0..200 {
             rec.record("actor", 150, json!({ "n": i }));
         }
-        rec.flush();
+        rec.flush().unwrap();
         let len = fs::metadata(logs.join("stalls.ndjson")).unwrap().len();
         assert!(len <= 1000, "{len}");
         let stopped = len;
         rec.record("actor", 150, json!({ "n": "after" }));
-        rec.flush();
+        rec.flush().unwrap();
         assert_eq!(
             fs::metadata(logs.join("stalls.ndjson")).unwrap().len(),
             stopped
@@ -443,7 +488,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         tokio::time::sleep(Duration::from_millis(120)).await;
         ticker.abort();
-        rec.flush();
+        rec.flush().unwrap();
         let text = fs::read_to_string(rec.path()).unwrap();
         let line: Value = serde_json::from_str(text.lines().next().expect("a stall line")).unwrap();
         assert_eq!(line["kind"], "event_loop");
@@ -491,7 +536,7 @@ mod tests {
             "at most one tick after the last run: {stopped}"
         );
         ticker.abort();
-        rec.flush();
+        rec.flush().unwrap();
         assert!(!rec.path().exists() || fs::read_to_string(rec.path()).unwrap().is_empty());
     }
 
@@ -539,7 +584,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(120)).await;
         drop(guard);
         ticker.abort();
-        rec.flush();
+        rec.flush().unwrap();
         assert!(
             rec.longest_event_loop_stall_ms_since(start) >= 150,
             "{}",
@@ -572,8 +617,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rec = StallRecorder::open(dir.path()).unwrap();
         let start = Instant::now();
-        let gate = Arc::new(std::sync::Barrier::new(2));
-        rec.hold_writes(Some(gate.clone()));
+        rec.hold_writes(true);
         let (tx, rx) = std::sync::mpsc::channel();
         let caller = rec.clone();
         std::thread::spawn(move || {
@@ -582,13 +626,31 @@ mod tests {
         });
         let returned = rx.recv_timeout(Duration::from_secs(5));
         // Let the held write go either way, so a failure never hangs the test.
-        gate.wait();
-        rec.hold_writes(None);
+        rec.hold_writes(false);
         returned.expect("record returned while its log write was held");
         assert_eq!(rec.longest_event_loop_stall_ms_since(start), 420);
-        rec.flush();
+        rec.flush().unwrap();
         let text = fs::read_to_string(rec.path()).unwrap();
         assert!(text.contains("\"ms\":420"), "{text}");
+    }
+
+    /// A writer that cannot keep up never blocks a record (the line is counted as dropped) and a
+    /// flush gives up at its deadline instead of waiting on the full queue.
+    #[test]
+    fn a_stuck_writer_drops_records_and_a_flush_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        rec.hold_writes(true);
+        for n in 0..WRITE_QUEUE + 16 {
+            rec.record("actor", 150, json!({ "n": n }));
+        }
+        assert!(rec.dropped_records() >= 15, "{}", rec.dropped_records());
+        let err = rec.flush_within(Duration::from_millis(100)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        rec.hold_writes(false);
+        rec.flush().unwrap();
+        let lines = fs::read_to_string(rec.path()).unwrap().lines().count() as u64;
+        assert_eq!(lines + rec.dropped_records(), WRITE_QUEUE as u64 + 16);
     }
 
     #[test]
@@ -597,7 +659,7 @@ mod tests {
         let rec = StallRecorder::open(dir.path()).unwrap();
         rec.note("startup", json!({ "threads": 3 }));
         rec.record("actor", 180, json!({ "msg": "input" }));
-        rec.flush();
+        rec.flush().unwrap();
         let text = fs::read_to_string(rec.path()).unwrap();
         let lines: Vec<Value> = text
             .lines()
@@ -636,7 +698,7 @@ mod tests {
             || json!({"msg": "slow"}),
             || std::thread::sleep(Duration::from_millis(120)),
         );
-        rec.flush();
+        rec.flush().unwrap();
         let text = fs::read_to_string(rec.path()).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("\"slow\""));

@@ -63,7 +63,7 @@ fn the_status_hash_covers_only_the_slow_changing_part() {
         peer_status_hash(&b),
         "samples and counts are not hashed"
     );
-    assert_eq!(peer_status_hash(&a).len(), 64);
+    assert_eq!(peer_status_hash(&a).map(|h| h.len()), Some(64));
 
     let mut c = status("2026-12-18T00:00:00Z");
     c.providers[0].installed = false;

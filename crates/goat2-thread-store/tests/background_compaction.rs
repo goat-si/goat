@@ -173,16 +173,104 @@ fn a_queued_compaction_never_blocks_a_recovery_boundary() {
     reached.wait();
     testing::pause_compactions(&store, None);
     store.append(&tid("t"), full_run("r1", "i1", "go")).unwrap();
+    assert_eq!(testing::queued_compactions(&store), 1);
     // The compaction of "t" is only queued: a recovery check takes it back and succeeds.
     let boundary = store.recovery_boundary(&tid("t"));
+    let taken_back = testing::queued_compactions(&store);
+    // A recovery scan takes back the next queued compaction too, and reads the window.
+    store.append(&tid("t"), full_run("r2", "i2", "go")).unwrap();
+    let queued_again = testing::queued_compactions(&store);
+    let scan = boundary
+        .as_ref()
+        .ok()
+        .map(|lower| store.recovery_scan(&tid("t"), lower));
+    let after_scan = testing::queued_compactions(&store);
     release.wait();
     let boundary = boundary.expect("recovery boundary with only a queued compaction");
+    assert_eq!((taken_back, queued_again, after_scan), (0, 1, 0));
+    let (upper, lines) = scan
+        .unwrap()
+        .expect("recovery scan with only a queued compaction");
+    assert_eq!(lines.len() as u64, upper.seq - boundary.seq);
+    assert!(!lines.is_empty());
     assert_eq!(
-        boundary.seq,
+        upper.seq,
         store.card(&tid("t")).unwrap().unwrap().applied_seq
     );
     busy.join().unwrap().unwrap();
     store.wait_for_compactions();
+}
+
+/// Host shutdown: queued compactions are dropped, a running one is waited for, and afterwards
+/// the worker holds no reference to the store, so the data folder's lock goes with the store.
+#[test]
+fn stopping_the_worker_drops_queued_plans_and_waits_for_the_running_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_background(dir.path());
+    for name in ["busy", "queued"] {
+        store
+            .create_thread(Some(tid(name)), created(name, "/w"))
+            .unwrap();
+    }
+    let (reached, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    testing::pause_compactions(&store, Some((reached.clone(), release.clone())));
+    let busy = {
+        let store = store.clone();
+        std::thread::spawn(move || store.append(&tid("busy"), full_run("r1", "i1", "go")))
+    };
+    reached.wait();
+    testing::pause_compactions(&store, None);
+    store
+        .append(&tid("queued"), full_run("r1", "i1", "go"))
+        .unwrap();
+    let (stopped_tx, stopped) = std::sync::mpsc::channel();
+    {
+        let store = store.clone();
+        std::thread::spawn(move || {
+            let _ = stopped_tx.send(store.stop_background_compaction(Duration::from_secs(30)));
+        });
+    }
+    // The queued plan is dropped at once; the stop waits for the running compaction.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while testing::queued_compactions(&store) != 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "queued plan never dropped"
+        );
+        std::thread::yield_now();
+    }
+    let early = stopped.try_recv();
+    release.wait();
+    assert!(
+        early.is_err(),
+        "the stop returned while a compaction was still running"
+    );
+    assert!(stopped.recv_timeout(Duration::from_secs(10)).unwrap());
+    busy.join().unwrap().unwrap();
+    assert!(
+        segment_count(dir.path(), "busy") >= 1,
+        "the running one finished"
+    );
+    assert_eq!(
+        segment_count(dir.path(), "queued"),
+        0,
+        "the queued one never ran"
+    );
+    // Its thread is not left marked as compacting: a delete does not wait.
+    store.delete_thread(&tid("queued")).unwrap();
+    // Appends compact inline from now on.
+    store
+        .append(&tid("busy"), full_run("r2", "i2", "go"))
+        .unwrap();
+    assert_eq!(testing::queued_compactions(&store), 0);
+    assert!(
+        !store.start_background_compaction(),
+        "a stopped worker does not restart"
+    );
+    // The last reference goes and the folder opens again (a held lock would refuse it).
+    drop(store);
+    let (reopened, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+    assert!(reopened.card(&tid("busy")).unwrap().is_some());
 }
 
 #[test]

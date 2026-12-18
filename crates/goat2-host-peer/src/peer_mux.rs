@@ -103,8 +103,9 @@ struct StablePart<'a> {
 }
 
 /// Hex SHA-256 over the status's slow-changing part (capabilities, providers, provider routes and
-/// update state). Two statuses with equal hashes have equal such parts.
-pub fn peer_status_hash(status: &PeerHostStatus) -> String {
+/// update state). Two statuses with equal hashes have equal such parts. None if that part could
+/// not be serialized: such a status is always sent and taken in full.
+pub fn peer_status_hash(status: &PeerHostStatus) -> Option<String> {
     let part = StablePart {
         capabilities: &status.capabilities,
         providers: &status.providers,
@@ -113,9 +114,8 @@ pub fn peer_status_hash(status: &PeerHostStatus) -> String {
     };
     let mut h = Sha256::new();
     h.update(STATUS_HASH_DOMAIN);
-    // Serializing plain data into a Vec cannot fail; an error would only make the hash differ.
-    h.update(serde_json::to_vec(&part).unwrap_or_default());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    h.update(serde_json::to_vec(&part).ok()?);
+    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl PeerHostStatus {

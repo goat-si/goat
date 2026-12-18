@@ -158,11 +158,19 @@ pub(super) async fn idle_reaper(
 /// While the member is not connected there is nothing to refresh, so the loop waits on the state
 /// signal with no timer (Perf-R7). A connect fetches the status itself, so the next refresh comes
 /// one [STATUS_REFRESH_INTERVAL] after it.
+///
+/// A machine whose statuses stay quiet is refreshed less often ([STATUS_REFRESH_QUIET]) unless it
+/// is in focus; putting it in focus wakes the wait, so the next refresh comes at most
+/// [STATUS_REFRESH_INTERVAL] after the last one.
 pub(super) async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, device_id: String) {
-    let Some(mut state_rx) = links.upgrade().map(|l| l.state_tx.subscribe()) else {
+    let Some((mut state_rx, mut focus_rx)) = links
+        .upgrade()
+        .map(|l| (l.state_tx.subscribe(), l.focus_tx.subscribe()))
+    else {
         return;
     };
     let mut due = tokio::time::Instant::now();
+    let mut last_fetch: Option<tokio::time::Instant> = None;
     let mut was_connected = true;
     loop {
         state_rx.borrow_and_update();
@@ -187,10 +195,27 @@ pub(super) async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, d
                 .fetch_host_status_for_member_inner(&pen_node_id, &device_id, false)
                 .await;
             // Slower for a machine whose statuses stay quiet and that no one has in focus.
-            due = tokio::time::Instant::now() + this.status_refresh_interval_for(&pen_node_id);
+            let fetched = tokio::time::Instant::now();
+            last_fetch = Some(fetched);
+            due = fetched + this.status_refresh_interval_for(&pen_node_id);
         }
         drop(this);
-        tokio::time::sleep_until(due).await;
+        focus_rx.borrow_and_update();
+        tokio::select! {
+            () = tokio::time::sleep_until(due) => {}
+            changed = focus_rx.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                if let Some(this) = links.upgrade()
+                    && let Some(at) = last_fetch
+                    && this.focus_pen_nodes().contains(&pen_node_id)
+                {
+                    due = due.min(at + STATUS_REFRESH_INTERVAL);
+                }
+                continue;
+            }
+        }
         #[cfg(test)]
         if let Some(this) = links.upgrade() {
             this.timer_wakes.fetch_add(1, Ordering::Relaxed);

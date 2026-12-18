@@ -81,7 +81,7 @@ async fn an_unchanged_status_is_completed_only_from_the_copy_whose_hash_was_sent
         0,
         false,
     );
-    let hash = peer_status_hash(&held);
+    let hash = peer_status_hash(&held).unwrap();
     let mut fresh = quiet_status();
     fresh.collected_at = "2026-11-30T00:00:15Z".into();
     let light = fresh.clone().without_stable_part();
@@ -116,4 +116,69 @@ fn the_refresh_cadence_steps() {
         host_status::status_refresh_interval(40, true),
         STATUS_REFRESH_INTERVAL
     );
+}
+
+/// The real monitor: a quiet machine sleeps on the slow cadence, and putting it in focus wakes
+/// the wait so the refresh comes at most 15 s after the last one.
+#[tokio::test(start_paused = true)]
+async fn focus_wakes_a_monitor_sleeping_on_the_quiet_cadence() {
+    struct Counting(Arc<AtomicUsize>);
+    impl PeerTransport for Counting {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+    let opens = Arc::new(AtomicUsize::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(Counting(opens.clone())),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    {
+        let mut held = pen.members.lock().unwrap();
+        let m = held.get_mut(A).unwrap();
+        m.connected = true;
+        m.last_hello = Some(hello("device-a"));
+        m.quiet_polls = 4;
+    }
+    pen.interests
+        .lock()
+        .unwrap()
+        .set_interest(1, "device-a", MachineInterest::Visible);
+    let monitor = tokio::spawn(status_monitor(
+        Arc::downgrade(&pen),
+        A.to_owned(),
+        "device-a".to_owned(),
+    ));
+    // The first refresh runs at once; the next is 60 s out (quiet, only visible).
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let first = opens.load(Ordering::SeqCst);
+    assert!(first > 0, "the first refresh dialed");
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        first,
+        "no refresh before the quiet cadence"
+    );
+
+    pen.interests
+        .lock()
+        .unwrap()
+        .set_interest(1, "device-a", MachineInterest::Focus);
+    pen.focus_tx
+        .send_modify(|tick| *tick = tick.wrapping_add(1));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        opens.load(Ordering::SeqCst) > first,
+        "focus brought the refresh forward (21 s after the last one)"
+    );
+    monitor.abort();
+    pen.stop();
 }

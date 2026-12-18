@@ -462,6 +462,9 @@ pub struct PenLinks {
     wanted_tx: watch::Sender<BTreeMap<String, MachineInterest>>,
     /// Monotonic tick woken on any member connect/disconnect/status/binding change.
     state_tx: watch::Sender<u64>,
+    /// Ticks when a UI connection puts a machine in focus: a status monitor slowed by quiet
+    /// statuses wakes and comes back to [STATUS_REFRESH_INTERVAL] at once.
+    focus_tx: watch::Sender<u64>,
     members: Mutex<HashMap<String, Member>>,
     /// Per-Pen-node relay and direct transport telemetry state.
     relay_counters: Mutex<BTreeMap<String, PeerRelayState>>,
@@ -655,6 +658,7 @@ impl PenLinks {
             interests: Mutex::new(InterestState::default()),
             wanted_tx: watch::channel(BTreeMap::new()).0,
             state_tx: watch::channel(0u64).0,
+            focus_tx: watch::channel(0u64).0,
             members: Mutex::new(HashMap::new()),
             relay_counters: Mutex::new(BTreeMap::new()),
             direct_hints: Mutex::new(HashMap::new()),

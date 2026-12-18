@@ -63,21 +63,54 @@ impl Store {
     /// started for this store (or its thread could not be spawned: appends then keep compacting
     /// inline).
     pub fn start_background_compaction(self: &Arc<Self>) -> bool {
-        {
-            let mut state = self.compact_queue.state();
-            if state.started {
-                return false;
-            }
-            state.started = true;
+        // Held until the worker is running: no append queues a plan for a worker that never
+        // started (the spawned thread waits for this lock before it looks at the queue).
+        let mut state = self.compact_queue.state();
+        if state.started || state.stopping {
+            return false;
         }
         let queue = self.compact_queue.clone();
         let store = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("goat2-compactor".into())
             .spawn(move || run_worker(&queue, &store));
-        if spawned.is_err() {
-            self.compact_queue.state().started = false;
-            return false;
+        state.started = spawned.is_ok();
+        state.started
+    }
+
+    /// Stop the compaction worker for good (host shutdown): queued plans are dropped unrun
+    /// (nothing was written for them) and a running one is waited for, up to `wait`, so the
+    /// worker holds no reference to the store afterwards and the data folder's lock goes with the
+    /// last handle. Appends compact inline from now on. Blocking: call it off the async runtime.
+    /// False when the running compaction did not end within `wait`.
+    pub fn stop_background_compaction(&self, wait: std::time::Duration) -> bool {
+        let dropped: Vec<(Arc<Mutex<Slot>>, CompactionPlan)> = {
+            let mut state = self.compact_queue.state();
+            state.stopping = true;
+            state.order.clear();
+            state.plans.drain().map(|(_, job)| job).collect()
+        };
+        self.compact_queue.changed.notify_all();
+        for (entry, plan) in dropped {
+            let mut slot = lock(&entry);
+            slot.compacting = false;
+            if slot.last_checkpoint.is_none() {
+                slot.last_checkpoint = Some((plan.cut_seq, plan.cut));
+            }
+        }
+        let deadline = std::time::Instant::now() + wait;
+        let mut state = self.compact_queue.state();
+        while state.running.is_some() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .compact_queue
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
         }
         true
     }
@@ -166,8 +199,15 @@ fn run_worker(queue: &CompactQueue, store: &Weak<Store>) {
             store.compact(&entry, plan);
         }));
         if compacted.is_err() {
-            // Never leave the thread marked as compacting: deletes and held reads wait on it.
-            lock(&entry).compacting = false;
+            // Never leave the thread marked as compacting (deletes and held reads wait on it). The
+            // panic may have come between the segment rename and the swap: like a failed swap,
+            // the thread is poisoned until a reopen reconciles its folder.
+            let mut slot = lock(&entry);
+            slot.compacting = false;
+            if matches!(slot.health, Health::Ready) {
+                slot.health = Health::Poisoned("compaction panicked".into());
+                store.drop_writer(&mut slot);
+            }
         }
         // This may be the last strong reference: the store then drops here and stops the queue.
         drop(store);

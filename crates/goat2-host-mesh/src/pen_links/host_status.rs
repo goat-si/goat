@@ -319,7 +319,8 @@ impl PenLinks {
                     self.work_wake.notify_one();
                 }
                 let quiet = !status_busy(status)
-                    && m.last_status_hash.as_deref() == Some(hash.as_str())
+                    && hash.is_some()
+                    && m.last_status_hash == hash
                     && m.last_status.as_ref().is_some_and(|held| {
                         held.threads == status.threads && held.live_heads == status.live_heads
                     });
@@ -328,7 +329,7 @@ impl PenLinks {
                 } else {
                     0
                 };
-                m.last_status_hash = Some(hash);
+                m.last_status_hash = hash;
                 m.last_status = Some(status.clone());
                 m.last_status_at = Some(std::time::Instant::now());
                 m.version_mismatch = false;

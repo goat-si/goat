@@ -560,3 +560,32 @@ fn a_hub_holding_a_recent_version_catches_up_from_kept_deltas_alone() {
         Some(KEPT_LIVE_HEAD_DELTAS)
     );
 }
+
+#[test]
+fn a_delta_batch_applies_as_one_change_or_not_at_all() {
+    let mut t = LiveHeadTracker::new("m", 7, 64);
+    t.card_changed(&card("a", "running", "a", T0));
+    let mut hub = LiveHeadDirectory::new(4);
+    hub.apply_digest(t.digest()).unwrap();
+    let held = hub.machine("m").unwrap().clone();
+    let mut deltas = vec![
+        t.card_changed(&card("b", "running", "b", T0)).unwrap(),
+        t.card_changed(&card("c", "running", "c", T0)).unwrap(),
+    ];
+    // A broken second delta: nothing changes, not even the first one.
+    let mut broken = deltas.clone();
+    broken[1].content_hash = [0; 32];
+    assert_eq!(hub.apply_deltas(&broken), Err(LiveHeadError::HashMismatch));
+    assert_eq!(hub.machine("m").unwrap(), &held);
+    // Another machine's delta in the batch is refused the same way.
+    let mut mixed = deltas.clone();
+    mixed[1].node_id = "other".into();
+    assert_eq!(hub.apply_deltas(&mixed), Err(LiveHeadError::InvalidNode));
+    assert_eq!(hub.machine("m").unwrap(), &held);
+    // The whole batch applies; applied again, it is all held already and changes nothing.
+    assert_eq!(hub.apply_deltas(&deltas), Ok(true));
+    assert_eq!(hub.machine("m").unwrap().content_hash, t.content_hash());
+    assert_eq!(hub.apply_deltas(&deltas), Ok(false));
+    deltas.clear();
+    assert_eq!(hub.apply_deltas(&deltas), Ok(false));
+}

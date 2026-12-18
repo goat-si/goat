@@ -168,8 +168,9 @@ impl PenLinks {
         });
     }
 
-    /// Applies deltas that follow what the hub holds for `device_id`, oldest first; false when one names another
-    /// machine or does not apply (the hub then pulls the whole digest). Deltas the hub already has are skipped.
+    /// Applies deltas that follow what the hub holds for `device_id`, oldest first, as one change; false when one
+    /// names another machine or does not apply (nothing changes and the hub pulls the whole digest). Deltas the hub
+    /// already has are skipped; a batch it already held entirely counts as no pull.
     fn apply_live_head_deltas(
         &self,
         device_id: &str,
@@ -182,17 +183,10 @@ impl PenLinks {
         {
             return false;
         }
-        let applied = {
-            let mut dir = self.live_heads.directory();
-            deltas
-                .iter()
-                .try_for_each(|delta| match dir.apply_delta(delta) {
-                    Ok(()) | Err(LiveHeadError::Stale) => Ok(()),
-                    Err(e) => Err(e),
-                })
-        };
+        let applied = self.live_heads.directory().apply_deltas(deltas);
         match applied {
-            Ok(()) => {
+            Ok(false) => true,
+            Ok(true) => {
                 self.live_heads.pulls.fetch_add(1, Ordering::Relaxed);
                 self.live_heads.delta_pulls.fetch_add(1, Ordering::Relaxed);
                 self.notify_change();

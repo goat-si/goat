@@ -641,6 +641,40 @@ impl LiveHeadDirectory {
         Ok(())
     }
 
+    /// Applies one machine's deltas, oldest first, as one change: each is checked against the
+    /// result of the ones before it, and the machine changes only when all of them apply. Deltas
+    /// the hub already holds are skipped. Ok(true) when the held version moved, Ok(false) when
+    /// every delta was already held; an error (another machine's delta, a gap, a hash mismatch)
+    /// leaves the machine as it was.
+    pub fn apply_deltas(&mut self, deltas: &[LiveHeadDelta]) -> Result<bool, LiveHeadError> {
+        let Some(first) = deltas.first() else {
+            return Ok(false);
+        };
+        let node = first.node_id.clone();
+        let Some(cur) = self.machines.get(&node) else {
+            return Err(LiveHeadError::Gap);
+        };
+        let mut staged = Self {
+            machines: BTreeMap::from([(node.clone(), cur.clone())]),
+            max_machines: 1,
+        };
+        let mut advanced = false;
+        for delta in deltas {
+            if delta.node_id != node {
+                return Err(LiveHeadError::InvalidNode);
+            }
+            match staged.apply_delta(delta) {
+                Ok(()) => advanced = true,
+                Err(LiveHeadError::Stale) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if advanced && let Some(next) = staged.machines.remove(&node) {
+            self.machines.insert(node, next);
+        }
+        Ok(advanced)
+    }
+
     /// True unless the hub already holds `announced_hash` for the machine.
     pub fn needs_pull(&self, node_id: &str, announced_hash: &[u8; 32]) -> bool {
         self.machines
