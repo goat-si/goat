@@ -99,6 +99,18 @@ impl CuaAppEngine {
             .or_else(|| args.get("app"))
             .and_then(Value::as_str);
         if method != AppMethod::EndForeground
+            && goat2_contracts::is_remote_app_thread(&ctx.thread)
+            && let Some(app) = pre_target_app
+            && !crate::cua::approvals::is_excluded(app)
+            && remote_proxy_guard::is_remote_blocked_app(app)
+        {
+            return Err(not_sent(
+                "remote_admin_tool_blocked",
+                "This admin or system app cannot be controlled remotely.",
+                "Use a non-admin application or perform this step locally on the host.",
+            ));
+        }
+        if method != AppMethod::EndForeground
             && self.live_control_state.is_thread_pid_or_app_controlled(
                 &ctx.thread,
                 pre_target_pid,
@@ -164,17 +176,8 @@ impl CuaAppEngine {
             ));
         }
         if !self.is_enabled() {
-            let confirmed = Self::stop_driver_and_monitor(
-                &self.active_kill,
-                &self.capture_cancel_dirty,
-                &self.unconfirmed_stop_fenced,
-                self.stop_shutdown_timeout(),
-                inner,
-            )
-            .await;
-            if !confirmed {
-                self.mark_unconfirmed_stop_locked(inner);
-            }
+            drop(inner_guard);
+            self.stop_for_disabled().await;
             return Err(Self::disabled_error());
         }
         if self.is_emergency_stopped() {
