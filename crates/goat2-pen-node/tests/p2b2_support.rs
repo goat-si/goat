@@ -1,5 +1,5 @@
-//! Fixtures of the P2-2b membership wiring tests (included with `#[path]` by `p2b2_membership.rs` and
-//! `p2b2_review.rs`): nodes run in this process with the membership and account lanes installed the way the wiring
+//! Fixtures of the P2-2b membership wiring tests (included with `#[path]` by `p2b2_membership.rs`, `p2b2_review.rs`
+//! and `p2b2_review2.rs`): nodes run in this process with the membership and account lanes installed the way the wiring
 //! installs them (the membership handle set on the account lane before its install, then the account's admission
 //! drain and membership hooks set on the membership), and an in-memory dialer stands in for P2-D's sessions (a pipe per
 //! session, served by the other node's membership), with a tap on the joiner's join link that can act on, or hold back,
@@ -21,7 +21,7 @@ use goat2_pen_net::conn::{LinkError, pipe};
 use goat2_pen_node::account::ports::ClientHooks;
 use goat2_pen_node::account::{Account, AccountLane, AccountOptions, PushRevoker};
 use goat2_pen_node::membership::{
-    MemberDialer, Membership, MembershipLane, MembershipOptions, MeshLink,
+    MemberDialer, Membership, MembershipLane, MembershipOptions, MeshLink, RelayHooks,
 };
 use goat2_pen_node::runtime::Daemon;
 use goat2_pen_node::runtime::ports::{AccountGate, LinkDriver, RelayPlan, RelayStartDecision};
@@ -235,6 +235,8 @@ pub struct Setup {
     pub clients: Option<Arc<Clients>>,
     pub revoked: Option<Revoked>,
     pub honour: bool,
+    /// The relay knowledge the membership lane asks (config.json's relays when none).
+    pub relays: Option<Arc<dyn RelayHooks>>,
 }
 
 pub struct Node {
@@ -287,6 +289,7 @@ pub async fn node(setup: Setup) -> Node {
             .net
             .as_ref()
             .map(|n| Arc::new(PipeDialer(Arc::clone(n))) as Arc<dyn MemberDialer>),
+        relays: setup.relays.clone(),
         push_timeout: Duration::from_secs(5),
         ..MembershipOptions::default()
     });

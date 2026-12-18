@@ -16,7 +16,7 @@ use futures_util::future::BoxFuture;
 
 use super::Account;
 use super::client::{Client, Ctx};
-use crate::membership::AccountHooks;
+use crate::membership::{ACCOUNT_DELETING, AccountHooks};
 
 /// The bound on each account step of a leave (Go's 10 s contexts, `ops.go:121` and `:133`).
 pub(crate) const LEAVE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,12 +30,17 @@ impl AccountHooks for MembershipHooks {
         self.0.upgrade().is_some_and(|a| a.is_account_deleting())
     }
 
+    fn deletion_epoch(&self) -> u64 {
+        self.0.upgrade().map_or(0, |a| a.deletion_epoch())
+    }
+
     fn replace_mesh<'a>(
         &'a self,
+        since: u64,
         commit: Box<dyn FnOnce() -> Result<(), String> + 'a>,
     ) -> Result<(), String> {
         match self.0.upgrade() {
-            Some(a) => a.replace_mesh_fenced(commit),
+            Some(a) => a.replace_mesh_fenced(since, commit),
             None => commit(),
         }
     }
@@ -65,7 +70,13 @@ impl Account {
         Arc::new(MembershipHooks(Arc::downgrade(self)))
     }
 
-    /// `replaceMesh`'s account fence (`ops.go:300-332`): under `acctSave`, `commit` publishes the new mesh, then (when
+    /// `replaceMesh`'s account fence (`ops.go:300-332`): under `acctSave`, first the refusal of a replacement an
+    /// account deletion overtook ([`ACCOUNT_DELETING`], `commit` not run): a deletion runs, or one began since `since`
+    /// (the deletion count the replacement read when it started, [`Account::deletion_epoch`]).
+    /// [`Account::begin_account_deletion`] marks a deletion under `acctSave` and the deletion samples the view only
+    /// after that, so either this commit happened before that sample or it is refused here (Go's `replaceMesh` has no
+    /// such check: a code join confirmed before a deletion began, `codejoin.go:464,689-706`, still replaces the mesh
+    /// `account.go:1973` sampled). Then `commit` publishes the new mesh, then (when
     /// it succeeded) bump `acctGen`, clear the phone account admissions, clear the account room key and revoke every
     /// temporary web session (the clients lane's `revoke_all_temp_web` also closes the temporary web clients, Go's
     /// `closeTempWebClients(nil)`), and close (4401) every browser admitted by an account assertion
@@ -76,11 +87,15 @@ impl Account {
     /// (`acctSave -> meshMu`): no commit closure takes `acct_save`.
     pub(crate) fn replace_mesh_fenced(
         &self,
+        since: u64,
         commit: Box<dyn FnOnce() -> Result<(), String> + '_>,
     ) -> Result<(), String> {
         let clients = self.hooks().clients().cloned();
         {
             let _save = self.acct_save();
+            if self.is_account_deleting() || self.deletion_epoch() != since {
+                return Err(ACCOUNT_DELETING.into());
+            }
             commit()?;
             self.bump_acct_gen_locked();
             if let Some(c) = &clients {

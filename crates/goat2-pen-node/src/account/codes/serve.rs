@@ -194,6 +194,10 @@ async fn serve_code_join(
     if Instant::now() >= deadline || stop.is_stopped() {
         return refuse(&link, "expired").await;
     }
+    // The book and its sweep epoch before the deletion check: the bound invite below is refused at its publication
+    // when a deletion's sweep ran since (`create_bound`).
+    let live = seams::invite_book(acct);
+    let since = live.as_ref().map_or(0, |b| b.epoch());
     if acct.is_account_deleting() {
         return link.close(close_code::NOT_ADMITTED).await;
     }
@@ -209,10 +213,10 @@ async fn serve_code_join(
         return link.close(close_code::NOT_ADMITTED).await;
     };
     let name = sec.payload().name.clone().unwrap_or_default();
-    let made = seams::invite_book(acct).and_then(|book| {
+    let made = live.and_then(|book| {
         let sub = subject_of(&sign, sec.remote_static(), &name);
         let at = acct.core.now_ms() + INVITE_LIFE_MS;
-        create_bound(acct, book.as_ref(), sub, "", at, None).map(|inv| (book, inv))
+        create_bound(acct, book.as_ref(), sub, "", at, None, since).map(|inv| (book, inv))
     });
     let Ok((book, inv)) = made else {
         return link.close(close_code::NOT_ADMITTED).await;

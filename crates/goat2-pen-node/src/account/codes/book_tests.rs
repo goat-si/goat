@@ -21,6 +21,7 @@ fn txn(offers: &Offers, now: i64) -> Txn<'_> {
         offers,
         retired: false,
         now,
+        epoch: 0,
     }
 }
 

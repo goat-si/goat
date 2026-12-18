@@ -398,8 +398,10 @@ impl Membership {
 
     /// The `join` op: replaces a solo mesh with the one `token` invites to (`ops.go:189-232`). Refused with
     /// [`super::ACCOUNT_DELETING`] while an account deletion runs (`ops.go:191-193`), checked first and again after the
-    /// wait for account admissions and after the wait for the admission lock, so nothing is replaced once one began.
+    /// wait for account admissions and after the wait for the admission lock, and by the replacement's fence against
+    /// the deletion count read first, so nothing is replaced once one began (even when it ended meanwhile).
     pub(crate) async fn join(self: &Arc<Self>, token: &str, name: &str) -> Result<(), String> {
+        let since = self.deletion_epoch();
         self.not_deleting()?;
         let tok = InviteToken::parse(self.core.channel(), token).map_err(|e| e.to_string())?;
         let v = self.core.view();
@@ -474,14 +476,15 @@ impl Membership {
                     .into(),
             );
         }
-        self.replace(joined, Some(tok.relays.clone()), &name)
+        self.replace(joined, Some(tok.relays.clone()), &name, since)
     }
 
     /// The `adopt` op: replaces a solo mesh with the set `goat2-pen login` joined (`joined.json`). Refused with
     /// [`super::ACCOUNT_DELETING`] while an account deletion runs (`ops.go:239-241`), checked first and again after the
-    /// wait for the admission lock.
+    /// wait for the admission lock, and by the replacement's fence against the deletion count read first.
     pub(crate) async fn adopt(self: &Arc<Self>) -> Result<(), String> {
         const JOINING: &str = "this node is joining another mesh; adopt after that ends";
+        let since = self.deletion_epoch();
         self.not_deleting()?;
         if self.joining_out() {
             return Err(JOINING.into());
@@ -507,7 +510,7 @@ impl Membership {
         check(self)?;
         let _admit = self.admit.lock().await;
         check(self)?;
-        self.replace(store, None, &me.name)?;
+        self.replace(store, None, &me.name, since)?;
         let _ = self.core.home().remove(JOINED_FILE);
         let m = Arc::clone(self);
         tokio::spawn(async move {
@@ -516,37 +519,43 @@ impl Membership {
         Ok(())
     }
 
-    /// `replaceMesh` (the caller holds the admission lock): the new set takes effect only once saved; then the old
-    /// invite book is retired and offers.json removed, the account lane's fence runs, and the relays (when given) and
-    /// the name go to config.json.
+    /// `replaceMesh` (the caller holds the admission lock): inside the account lane's fence (`acctSave`, which refuses
+    /// a replacement an account deletion overtook since `since`, the deletion count the caller read when it started:
+    /// [`super::AccountHooks::replace_mesh`]) the old invite book is retired, offers.json removed and the new set
+    /// saved and published; then the new book is loaded and the relays (when given) and the name go to config.json.
     pub(crate) fn replace(
         &self,
         store: MeshFile,
         relays: Option<Vec<String>>,
         name: &str,
+        since: u64,
     ) -> Result<(), String> {
         // The old mesh's invites go before the new mesh is saved, so no restart can find them beside it. The old book
         // is fenced first (it writes nothing more, and a placeholder that holds none serves the lookups); if the
-        // invites cannot be removed nothing is replaced, and if the replacement fails they are written back.
+        // invites cannot be removed nothing is replaced, and if the replacement fails they are written back. All of it
+        // runs inside the account fence: a refused replacement never touches the book, and an account deletion (which
+        // begins under the same lock and only then sweeps the book) never sweeps the placeholder of a replacement
+        // that then writes the old invites back.
         let home = self.core.home().clone();
-        let old = self.swap_book(InviteBook::retired(&home));
-        old.retire();
-        let restore = |why: String| {
-            if let Err(e) = old.reopen(self.core.now_ms()) {
-                self.core.log(&format!(
-                    "offers.json: the old mesh's invites were not written back: {e}"
-                ));
-            }
-            self.set_book(Arc::clone(&old));
-            why
-        };
-        if let Err(e) = home.remove(OFFERS_FILE) {
-            return Err(restore(format!(
-                "{} could not be removed ({e}); the new mesh was not adopted",
-                home.path(OFFERS_FILE).display()
-            )));
-        }
+        let at = home.clone();
         let commit: Box<dyn FnOnce() -> Result<(), String> + '_> = Box::new(move || {
+            let old = self.swap_book(InviteBook::retired(&at));
+            old.retire();
+            let restore = |why: String| {
+                if let Err(e) = old.reopen(self.core.now_ms()) {
+                    self.core.log(&format!(
+                        "offers.json: the old mesh's invites were not written back: {e}"
+                    ));
+                }
+                self.set_book(Arc::clone(&old));
+                why
+            };
+            if let Err(e) = at.remove(OFFERS_FILE) {
+                return Err(restore(format!(
+                    "{} could not be removed ({e}); the new mesh was not adopted",
+                    at.path(OFFERS_FILE).display()
+                )));
+            }
             self.core
                 .replace_mesh(move |m| {
                     *m = store;
@@ -554,16 +563,13 @@ impl Membership {
                     Ok(())
                 })
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| restore(e.to_string()))
         });
         // ops.go:300-332: the account fence holds acctSave across the publication of the new mesh
-        let replaced = match self.account_hooks() {
-            Some(h) => h.replace_mesh(commit),
+        match self.account_hooks() {
+            Some(h) => h.replace_mesh(since, commit),
             None => commit(),
-        };
-        if let Err(e) = replaced {
-            return Err(restore(e));
-        }
+        }?;
         self.swap_book(InviteBook::load(&home)?);
         let changed = relays
             .as_ref()

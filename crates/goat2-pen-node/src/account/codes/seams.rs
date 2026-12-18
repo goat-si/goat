@@ -35,9 +35,15 @@ pub(crate) fn invite_book(acct: &Account) -> Result<Arc<dyn BoundBook>, String> 
 }
 
 /// `d.replaceMesh(store, nil, name)` (`ops.go:279`): `func (d *Daemon) replaceMesh(s *mesh.Store, relays []string,
-/// name string) error`; the caller holds the admission lock.
-pub(crate) fn replace_mesh(acct: &Account, store: MeshFile, name: &str) -> Result<(), String> {
+/// name string) error`; the caller holds the admission lock. `since` is the account deletion count the join read
+/// when it started ([`Account::deletion_epoch`]): refused when a deletion runs or began since.
+pub(crate) fn replace_mesh(
+    acct: &Account,
+    store: MeshFile,
+    name: &str,
+    since: u64,
+) -> Result<(), String> {
     membership_port(acct)
         .ok_or_else(not_connected)?
-        .replace_mesh(store, name)
+        .replace_mesh(store, name, since)
 }

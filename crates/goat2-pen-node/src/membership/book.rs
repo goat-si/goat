@@ -9,6 +9,13 @@
 //! nothing more. The signals and end hooks an invite's maker waits on fire in the same hold of the lock that commits the
 //! event.
 //!
+//! The book keeps a sweep epoch, raised under its lock by each sweep of an account deletion (`CancelAllLive` through
+//! the account lane's `BoundBook::sweep`, `account.go:2088`) even when it cancels nothing. A maker reads it when it
+//! starts (before its deletion check and its relay selection) and the creation is refused under the lock when it moved
+//! or a deletion runs ([`InviteBook::create`], the account lane's bound mint), so no invite decided before a sweep is
+//! published after it. Go has no epoch: `createInviteNotify` samples `isAccountDeleting` once, before
+//! `requireRelaysForInvite` and the lock (`control.go:733-760`).
+//!
 //! Secrets (`invites.go:458-493`, where Go clears a cancelled invite's secret once `commitLocked` succeeded; the store's
 //! `Invite.secret` is a plain `Vec`): every commit wipes the `next` book it was given when its write fails, and the
 //! book it replaced when it succeeds (the new book holds its own copies of the live secrets).
@@ -105,6 +112,8 @@ struct State {
     /// The end hooks of live bound invites, kept and dropped as `signals` are.
     hooks: HashMap<String, EndHook>,
     retired: bool,
+    /// The sweep epoch (see the module docs).
+    epoch: u64,
 }
 
 /// The invite book.
@@ -159,6 +168,7 @@ impl InviteBook {
                 signals: HashMap::new(),
                 hooks: HashMap::new(),
                 retired: false,
+                epoch: 0,
             }),
         })
     }
@@ -177,6 +187,7 @@ impl InviteBook {
                 signals: HashMap::new(),
                 hooks: HashMap::new(),
                 retired: true,
+                epoch: 0,
             }),
         }
     }
@@ -222,9 +233,25 @@ impl InviteBook {
         self.save(&mut st, now)
     }
 
+    /// The sweep epoch now (see the module docs): read it before deciding to make an invite and hand it to
+    /// [`InviteBook::create`].
+    pub fn epoch(&self) -> u64 {
+        self.lock().epoch
+    }
+
     /// `CreateNotify`: a plain invite valid for `ttl_ms`, saved; `sig` is attached to it. A failed write is returned
-    /// and the invite is never handed out (Go keeps it in memory, where nothing can learn its secret).
-    pub fn create(&self, ttl_ms: i64, now: i64, sig: Option<Signals>) -> Result<Invite, String> {
+    /// and the invite is never handed out (Go keeps it in memory, where nothing can learn its secret). Refused with
+    /// [`super::ACCOUNT_DELETING`], writing nothing, when the sweep epoch is no longer `since` (the maker's reading
+    /// from [`InviteBook::epoch`]) or `deleting` (the live `isAccountDeleting`, an atomic read that takes no lock)
+    /// holds under the book's lock.
+    pub fn create(
+        &self,
+        ttl_ms: i64,
+        now: i64,
+        sig: Option<Signals>,
+        since: u64,
+        deleting: impl FnOnce() -> bool,
+    ) -> Result<Invite, String> {
         let mut secret = [0u8; 32];
         fill_random(&mut secret).map_err(|e| e.to_string())?;
         let mut x = Invite {
@@ -238,6 +265,10 @@ impl InviteBook {
         if st.retired {
             wipe_invite(&mut x);
             return Err(RETIRED.into());
+        }
+        if st.epoch != since || deleting() {
+            wipe_invite(&mut x);
+            return Err(super::ACCOUNT_DELETING.into());
         }
         let mut next = st.offers.clone();
         match next.by_id.iter_mut().find(|e| e.id == x.id) {
@@ -403,6 +434,16 @@ impl Held<'_> {
     /// `retired`: the node's mesh was replaced; this book writes nothing more.
     pub(crate) fn retired(&self) -> bool {
         self.st.retired
+    }
+
+    /// The sweep epoch.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.st.epoch
+    }
+
+    /// Raises the sweep epoch: this hold is a sweep of an account deletion.
+    pub(crate) fn raise_epoch(&mut self) {
+        self.st.epoch = self.st.epoch.wrapping_add(1);
     }
 
     /// `saveLocked(now)`: commits the book as it is (expired entries settle).

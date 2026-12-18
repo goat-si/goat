@@ -103,6 +103,12 @@ pub struct Shared {
     /// `accountDeleting`: set while an account deletion runs; refuses concurrent deletes, joins, approvals and
     /// bound invites.
     pub deleting: AtomicBool,
+    /// How many account deletions began on this node, raised with [`Shared::deleting`] under [`Shared::acct_save`]
+    /// (`Account::begin_account_deletion`). A mesh replacement reads it when it starts and is refused under
+    /// `acct_save` when it moved (`Account::replace_mesh_fenced`), so no replacement that began before a deletion
+    /// commits after the deletion sampled the view, even once that deletion ended. Go has no such count: its
+    /// `replaceMesh` reads no deletion state (`ops.go:279-352`, `codejoin.go:689-706`).
+    pub deletions: AtomicU64,
     /// `acctGen` / `acctGenAtomic`: counts sign-ins, sign-outs and binding changes; bumped under [`Shared::acct_save`].
     pub acct_gen: AtomicU64,
     /// `acctSave`: serializes account_state.json / entitlement.token from snapshot to file.
@@ -177,6 +183,14 @@ impl Account {
     pub fn is_account_deleting(&self) -> bool {
         self.shared
             .deleting
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// [`Shared::deletions`] now: read it when a mesh replacement starts, before its deletion check, and hand it to
+    /// the replacement's fence.
+    pub fn deletion_epoch(&self) -> u64 {
+        self.shared
+            .deletions
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 

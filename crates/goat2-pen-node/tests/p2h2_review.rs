@@ -53,7 +53,9 @@ fn held_candidates(barrier: Arc<Barrier>) -> DirectCandidates {
 
 /// The clients lane as the services lane's hook, except that once armed, the next `account_deleting` reading is taken
 /// and then held (the op's thread blocks) until the test sends on `release`; the reading taken before the hold is
-/// answered, as an op that sampled the flag and was then paused.
+/// answered, as an op that sampled the flag and was then paused. The hold is bounded by [`WAIT`] and fails explicitly
+/// when no release came, so a regression that holds the services book while sampling (which the test's deletion then
+/// waits for) ends in a failure instead of a hang.
 struct HeldReading {
     inner: Arc<Clients>,
     armed: AtomicBool,
@@ -66,7 +68,11 @@ impl ClientEvents for HeldReading {
         let reading = self.inner.account_deleting();
         if self.armed.swap(false, Ordering::SeqCst) {
             self.entered.notify_one();
-            let _ = self.release.lock().unwrap().recv();
+            let released = self.release.lock().unwrap().recv_timeout(WAIT);
+            assert!(
+                released.is_ok(),
+                "the held reading was never released (the deletion did not run while the op was held)"
+            );
         }
         reading
     }
@@ -132,7 +138,9 @@ async fn an_invite_held_across_an_account_deletion_is_refused() {
             .send(&json!({"op": "service.invite", "id": id, "psk": encode_b64url(&psk), "expiresAt": now_ms() + 300_000}))
             .await;
         barrier.entered().await;
-        run_deletion(&h, d).await;
+        tokio::time::timeout(WAIT, run_deletion(&h, d))
+            .await
+            .expect("the deletion ran while the invite was held");
         barrier.release.notify_one();
         assert_eq!(
             holder.json().await,
@@ -209,7 +217,9 @@ async fn a_list_held_across_an_account_deletion_is_refused() {
         tokio::time::timeout(WAIT, entered.notified())
             .await
             .expect("the op read the flag");
-        run_deletion(&h, d).await;
+        tokio::time::timeout(WAIT, run_deletion(&h, d))
+            .await
+            .expect("the deletion ran while the list was held");
         release.send(()).unwrap();
         assert_eq!(
             holder.json().await,

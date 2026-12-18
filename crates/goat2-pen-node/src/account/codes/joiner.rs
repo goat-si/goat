@@ -103,6 +103,10 @@ struct Joining<'a> {
     path: &'static str,
     name: String,
     start_mesh: String,
+    /// The account deletion count read when the join started (`Account::deletion_epoch`), handed to the replacement's
+    /// fence: a deletion that began after the entry check (Go checks only there, `codejoin.go:464`) refuses the
+    /// replacement, also when the join was confirmed before it and `go` comes after it (`codejoin.go:689-706`).
+    since: u64,
 }
 
 impl Joining<'_> {
@@ -122,6 +126,7 @@ async fn join_code(
     budget: usize,
     writer: &mut ConnWriter,
 ) -> Result<(), String> {
+    let since = acct.deletion_epoch();
     if acct.is_account_deleting() {
         return Err(ERR_ACCOUNT_DELETING.into());
     }
@@ -217,6 +222,7 @@ async fn join_code(
         path: opened.path,
         name,
         start_mesh: v.mesh_id.clone(),
+        since,
     };
     let r = code_join_wait(&j, reader, budget, writer, guard).await;
     sec.close(close_code::NORMAL).await;
@@ -351,5 +357,5 @@ async fn adopt(j: &Joining<'_>) -> Result<(), String> {
         );
     }
     let _admit = j.m.admit.lock().await;
-    seams::replace_mesh(j.acct, store, &j.name)
+    seams::replace_mesh(j.acct, store, &j.name, j.since)
 }

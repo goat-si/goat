@@ -71,6 +71,9 @@ pub(crate) struct Flow {
     pub tok: TokenCopy,
     pub prov: String,
     pub login_url: String,
+    /// The account deletion count read with `join_gen` under `acct_save` (`Account::deletion_epoch`): the
+    /// replacement's fence refuses the join when a deletion began since.
+    pub deletions: u64,
 }
 
 impl Account {
@@ -241,7 +244,7 @@ impl Account {
         }
         // A fresh generation, claimed under acctSave so a concurrent sign-out or deletion orders strictly with it.
         let worker = self.joiner.run.child();
-        let join_gen = {
+        let (join_gen, deletions) = {
             let _save = self
                 .shared
                 .acct_save
@@ -251,10 +254,11 @@ impl Account {
                 worker.cancel();
                 return (res, true, Some(e));
             }
-            self.claim_account_join(
+            let join_gen = self.claim_account_join(
                 worker.clone(),
                 join_status("joining", &start_mesh, &target, &fp),
-            )
+            );
+            (join_gen, self.deletion_epoch())
         };
         let flow = Flow {
             join_gen,
@@ -263,6 +267,7 @@ impl Account {
             tok: TokenCopy(tok.clone()),
             prov: prov.to_owned(),
             login_url: login_url.to_owned(),
+            deletions,
         };
         // No registered member listed: an honest waiting state, never a solo registration (T3).
         if flow.tok.members().is_empty() {
@@ -573,7 +578,7 @@ impl Account {
         let replaced = self
             .joiner
             .seams
-            .replace_mesh(self, MeshFile::new(set), &name)
+            .replace_mesh(self, MeshFile::new(set), &name, flow.deletions)
             .map(|()| mesh_id);
         drop(admit);
         drop(end);

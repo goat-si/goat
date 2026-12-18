@@ -26,19 +26,35 @@ pub trait AccountHooks: Send + Sync {
         false
     }
 
-    /// `replaceMesh`'s account fence (`ops.go:300-332`) around `commit`, the replacement's commit of the new mesh
-    /// (which saves and publishes it): Go publishes the new store under `acctSave` and, in the same hold, bumps
+    /// How many account deletions began on this node (the account lane's `Shared::deletions`): a mesh replacement
+    /// reads it when it starts, before its deletion check, and hands it to [`AccountHooks::replace_mesh`]. The default
+    /// (no account state) answers 0 and never moves.
+    fn deletion_epoch(&self) -> u64 {
+        0
+    }
+
+    /// `replaceMesh`'s account fence (`ops.go:300-332`) around `commit`, the replacement's commit (which retires the
+    /// old invite book, removes offers.json and saves and publishes the new mesh, restoring the book when it fails):
+    /// Go publishes the new store under `acctSave` and, in the same hold, bumps
     /// `acctGen`, clears the phone account admissions, clears the account room key and revokes every temporary web
     /// session, so no room key commit or phone admission sees the new mesh with the old mesh's room key or generation.
-    /// The implementation takes `acctSave`, runs `commit`, and only when it succeeded runs those steps before it lets
+    /// The implementation takes `acctSave` and refuses with [`ACCOUNT_DELETING`], without running `commit`, while an
+    /// account deletion runs or when one began since `since` (the [`AccountHooks::deletion_epoch`] the replacement
+    /// read when it started): an account deletion marks itself running under `acctSave` and samples the view after
+    /// that, so a replacement either committed before the deletion saw the view or changes nothing. Go's
+    /// `replaceMesh` reads no deletion state (`ops.go:279-352`; its joins check only on entry, `ops.go:191`,
+    /// `codejoin.go:464`). Otherwise it runs `commit`, and only when that succeeded runs those steps before it lets
     /// go, closing in the same hold every browser admitted by an account assertion under the old mesh (Go leaves those
     /// open, `ops.go:312-323`; this port closes them, 4401); then it clears the pending book. Failures of the steps are
     /// logged, never returned (the mesh is already replaced); `commit`'s error is returned as it is. Called with no
-    /// membership lock held except the admission lock the replacement runs under. The default runs `commit` alone.
+    /// membership lock held except the admission lock the replacement runs under; `commit` takes no account lock.
+    /// The default runs `commit` alone.
     fn replace_mesh<'a>(
         &'a self,
+        since: u64,
         commit: Box<dyn FnOnce() -> Result<(), String> + 'a>,
     ) -> Result<(), String> {
+        let _ = since;
         commit()
     }
 

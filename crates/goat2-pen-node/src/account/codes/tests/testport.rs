@@ -21,6 +21,8 @@ struct State {
     offers: Offers,
     retired: bool,
     hooks: HashMap<String, EndHook>,
+    /// The sweep epoch (P2-B's `InviteBook` keeps one).
+    epoch: u64,
 }
 
 /// A bound book over `home`'s offers.json.
@@ -38,6 +40,7 @@ impl ScratchBook {
                 offers: home.load_offers().unwrap_or_default(),
                 retired: false,
                 hooks: HashMap::new(),
+                epoch: 0,
             }),
             membership: Mutex::new(Weak::new()),
         })
@@ -124,7 +127,31 @@ impl BoundBook for ScratchBook {
         clock: &dyn Fn() -> i64,
         f: &mut dyn FnMut(Txn<'_>) -> Result<Change, String>,
     ) -> Result<(), String> {
+        self.transact_locked(self.lock(), clock, f)
+    }
+
+    fn sweep(
+        &self,
+        clock: &dyn Fn() -> i64,
+        f: &mut dyn FnMut(Txn<'_>) -> Result<Change, String>,
+    ) -> Result<(), String> {
         let mut st = self.lock();
+        st.epoch = st.epoch.wrapping_add(1);
+        self.transact_locked(st, clock, f)
+    }
+
+    fn epoch(&self) -> u64 {
+        self.lock().epoch
+    }
+}
+
+impl ScratchBook {
+    fn transact_locked(
+        &self,
+        mut st: MutexGuard<'_, State>,
+        clock: &dyn Fn() -> i64,
+        f: &mut dyn FnMut(Txn<'_>) -> Result<Change, String>,
+    ) -> Result<(), String> {
         if self.following().is_some() && !st.retired {
             st.offers = self.home.load_offers().map_err(|e| e.to_string())?;
         }
@@ -133,6 +160,7 @@ impl BoundBook for ScratchBook {
             offers: &st.offers,
             retired: st.retired,
             now,
+            epoch: st.epoch,
         })?;
         match change {
             Change::Keep => Ok(()),
@@ -159,21 +187,31 @@ impl MembershipPort for TestPort {
         Arc::clone(&self.book) as Arc<dyn BoundBook>
     }
 
-    /// `replaceMesh` as P2-B's `replace` does it (`ops.go:279-352`), without relays (a code join brings none).
-    fn replace_mesh(&self, store: MeshFile, name: &str) -> Result<(), String> {
+    /// `replaceMesh` as P2-B's `replace` does it (`ops.go:279-352`), without relays (a code join brings none), inside
+    /// the account fence of the membership lane's account hooks when they are set (they refuse a replacement an
+    /// account deletion overtook since `since`).
+    fn replace_mesh(&self, store: MeshFile, name: &str, since: u64) -> Result<(), String> {
         let m = self
             .book
             .following()
             .ok_or("test port: no membership lane to replace the mesh of")?;
         let home = m.core().home().clone();
-        home.remove(OFFERS_FILE).map_err(|e| e.to_string())?;
-        m.core()
-            .replace_mesh(move |mf| {
+        let at = home.clone();
+        let core = Arc::clone(m.core());
+        let commit: Box<dyn FnOnce() -> Result<(), String> + '_> = Box::new(move || {
+            at.remove(OFFERS_FILE).map_err(|e| e.to_string())?;
+            core.replace_mesh(move |mf| {
                 *mf = store;
                 mf.adopt();
                 Ok(())
             })
-            .map_err(|e| e.to_string())?;
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        });
+        match m.account_hooks() {
+            Some(h) => h.replace_mesh(since, commit),
+            None => commit(),
+        }?;
         m.swap_book(InviteBook::load(&home)?);
         m.core().update_config(|c| c.name = name.to_owned());
         m.save_config()

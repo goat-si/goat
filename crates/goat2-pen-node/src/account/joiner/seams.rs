@@ -557,8 +557,15 @@ pub trait Seams: Send + Sync {
 
     /// `func (d *Daemon) replaceMesh(s *mesh.Store, relays []string, name string) error` (ops.go): P2-B's
     /// `Membership::replace` through part `codes`' membership port (the integrator implements it on P2-B's type).
-    fn replace_mesh(&self, acct: &Account, store: MeshFile, name: &str) -> Result<(), String> {
-        crate::account::codes::replace_mesh(acct, store, name)
+    /// `since` is the account deletion count the join read with its generation (`Account::deletion_epoch`).
+    fn replace_mesh(
+        &self,
+        acct: &Account,
+        store: MeshFile,
+        name: &str,
+        since: u64,
+    ) -> Result<(), String> {
+        crate::account::codes::replace_mesh(acct, store, name, since)
     }
 
     /// `func (d *Daemon) revokeAllServiceClientsWithIDs() (clientsRevoked, sessionsClosed int, clientIDs []string)`

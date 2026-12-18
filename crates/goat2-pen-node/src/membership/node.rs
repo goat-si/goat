@@ -165,6 +165,12 @@ impl Membership {
         self.account_hooks().is_some_and(|h| h.deleting())
     }
 
+    /// How many account deletions began on this node ([`AccountHooks::deletion_epoch`]); 0 without the account lane.
+    /// A replacement reads it first and hands it to [`Membership::replace`].
+    pub(crate) fn deletion_epoch(&self) -> u64 {
+        self.account_hooks().map_or(0, |h| h.deletion_epoch())
+    }
+
     /// [`ACCOUNT_DELETING`] while an account deletion runs (`control.go:733-735`, `ops.go:191-193`, `:239-241`).
     pub(crate) fn not_deleting(&self) -> Result<(), String> {
         if self.account_deleting() {
