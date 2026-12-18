@@ -320,6 +320,34 @@ fn single_snapshot_union_merge_pem_and_composite_credentials() {
         "token=4111111111111111",
         "post-render card scan must never re-redact rendered markers"
     );
+    let glued_two = concat!(
+        "AK",
+        "IA1234567890123456",
+        "sk",
+        "-proj-ABCDEFGHIJKLMNOP1234",
+        "11111111"
+    );
+    assert_eq!(
+        redact_text_with_replacement(glued_two, "41111111"),
+        "4111111141111111",
+        "multi-round exposed-boundary scan must preserve prior-round markers"
+    );
+    assert_eq!(
+        redact_text_with_replacement("token=abc123411111111", "41111111"),
+        "token=41111111",
+        "single-round numeric replacement stays untouched"
+    );
+    assert_eq!(
+        redact_text_with_replacement(
+            &format!(
+                "{}11111111",
+                concat!("AK", "IA1234567890123456", "AK", "IA1234567890123456")
+            ),
+            "41111111"
+        ),
+        "411111114111111111111111",
+        "prior-round numeric replacement adjacent to digits must not be re-redacted in round 1+"
+    );
 }
 
 #[test]

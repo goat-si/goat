@@ -55,7 +55,7 @@ export type RedactSpan = {
   format?: MarkerFormat;
 };
 
-export type SpanRange = { start: number; end: number };
+type SpanRange = { start: number; end: number };
 
 const PEM_RULE_IDS = new Set(["pem-private-key-block", "pem-private-key-header"]);
 
@@ -66,8 +66,11 @@ const STRUCTURAL_RULE_IDS = new Set([
   "cli-secret-flag",
   "url-userinfo",
   "secret-assignment-json-escaped-double",
+  "secret-assignment-json-escaped-unclosed",
   "secret-assignment-quoted-double",
+  "secret-assignment-unclosed-double",
   "secret-assignment-quoted-single",
+  "secret-assignment-unclosed-single",
   "secret-assignment",
   "credential-field-quoted",
   "credential-field-quoted-name-bare-value",
@@ -81,8 +84,11 @@ const SKIP_ENCODED_REDACTED_IDS = new Set(["query-secret-param", "secret-assignm
 const SKIP_EXACT_REDACTED_IDS = new Set([
   "url-userinfo",
   "secret-assignment-json-escaped-double",
+  "secret-assignment-json-escaped-unclosed",
   "secret-assignment-quoted-double",
+  "secret-assignment-unclosed-double",
   "secret-assignment-quoted-single",
+  "secret-assignment-unclosed-single",
 ]);
 
 function isPemRule(rule: TextRule): boolean {
@@ -233,13 +239,24 @@ function collectCredentialSpansInSlice(
   pemBlocks: readonly SpanRange[],
   out: RedactSpan[],
 ): void {
-  const { regex } = compiled;
+  const { rule, regex } = compiled;
+  const hasRedactGroup = rule.kind === "regex" && rule.redactGroup !== undefined;
   regex.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(slice)) !== null) {
     const span = buildCredentialSpan(slice, baseOffset, compiled, match, priority, helpers);
-    if (span && (pemBlocks.length === 0 || !pemBlockContaining(pemBlocks, span.start, span.end))) {
-      out.push(span);
+    if (span) {
+      if (hasRedactGroup) {
+        const localEnd = span.end - baseOffset;
+        if (localEnd > match.index && localEnd < regex.lastIndex) {
+          // Resume before trailing delimiter (e.g. `@` in url-userinfo) so chained URLs
+          // keep their left boundary on pass 1.
+          regex.lastIndex = localEnd;
+        }
+      }
+      if (pemBlocks.length === 0 || !pemBlockContaining(pemBlocks, span.start, span.end)) {
+        out.push(span);
+      }
     }
     if (match[0].length === 0) regex.lastIndex++;
   }
@@ -265,13 +282,25 @@ function collectBoundaryStartSpan(
 function renderSpans(
   snapshot: string,
   spans: readonly RedactSpan[],
+  priorProtected: readonly SpanRange[],
   replacement: string,
-): { text: string; markers: SpanRange[] } {
+): { text: string; newMarkers: SpanRange[]; allProtected: SpanRange[] } {
   const parts: string[] = [];
-  const markers: SpanRange[] = [];
+  const newMarkers: SpanRange[] = [];
+  const allProtected: SpanRange[] = [];
   let emitted = 0;
   let outputLength = 0;
+  let protIdx = 0;
   for (const span of spans) {
+    while (protIdx < priorProtected.length) {
+      const prot = priorProtected[protIdx];
+      if (!prot || prot.end > span.start) break;
+      allProtected.push({
+        start: outputLength + (prot.start - emitted),
+        end: outputLength + (prot.end - emitted),
+      });
+      protIdx++;
+    }
     const before = snapshot.slice(emitted, span.start);
     parts.push(before);
     outputLength += before.length;
@@ -279,11 +308,36 @@ function renderSpans(
     const marker = (span.format?.prefix ?? "") + replacement + (span.format?.suffix ?? "");
     parts.push(marker);
     outputLength += marker.length;
-    markers.push({ start: markerStart, end: outputLength });
+    const range = { start: markerStart, end: outputLength };
+    newMarkers.push(range);
+    allProtected.push(range);
     emitted = span.end;
   }
+  while (protIdx < priorProtected.length) {
+    const prot = priorProtected[protIdx];
+    if (prot) {
+      allProtected.push({
+        start: outputLength + (prot.start - emitted),
+        end: outputLength + (prot.end - emitted),
+      });
+    }
+    protIdx++;
+  }
   parts.push(snapshot.slice(emitted));
-  return { text: parts.join(""), markers };
+  return { text: parts.join(""), newMarkers, allProtected };
+}
+
+function nextProtectedStartAfter(protectedRanges: readonly SpanRange[], offset: number, textLength: number): number {
+  let lo = 0;
+  let hi = protectedRanges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const range = protectedRanges[mid];
+    if (range && range.start < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  const next = protectedRanges[lo];
+  return next ? next.start : textLength;
 }
 
 /**
@@ -352,21 +406,19 @@ export function redactSnapshot(
   // 3. Union-merge overlapping spans and render once.
   const merged = mergeSpans(candidates);
   if (merged.length === 0) return snapshot;
-  let rendered = renderSpans(snapshot, merged, helpers.replacement);
+  let rendered = renderSpans(snapshot, merged, [], helpers.replacement);
 
   // 4. A credential replacement can expose an immediately adjacent boundary (e.g. an AWS key
   // glued to a card number or prefix-bounded token). Check only the bounded gap right after each
-  // newly rendered marker using anchored O(1) rules; never re-scan rendered markers.
+  // newly rendered marker using anchored O(1) rules; preserve all prior-round protected markers
+  // so rendered replacements are never re-scanned across rounds.
   const MAX_EXPOSED_ROUNDS = 4;
   for (let round = 0; round < MAX_EXPOSED_ROUNDS; round++) {
     const exposed: RedactSpan[] = [];
-    const { text, markers } = rendered;
-    for (let idx = 0; idx < markers.length; idx++) {
-      const marker = markers[idx];
-      if (!marker) continue;
+    const { text, newMarkers, allProtected } = rendered;
+    for (const marker of newMarkers) {
       const gapStart = marker.end;
-      const nextMarker = markers[idx + 1];
-      const gapEnd = nextMarker ? nextMarker.start : text.length;
+      const gapEnd = nextProtectedStartAfter(allProtected, gapStart, text.length);
       if (gapStart >= gapEnd) continue;
       const code = text.charCodeAt(gapStart);
       const isCandidateStart =
@@ -388,7 +440,7 @@ export function redactSnapshot(
     }
     const mergedExposed = mergeSpans(exposed);
     if (mergedExposed.length === 0) break;
-    rendered = renderSpans(text, mergedExposed, helpers.replacement);
+    rendered = renderSpans(text, mergedExposed, allProtected, helpers.replacement);
   }
   return rendered.text;
 }

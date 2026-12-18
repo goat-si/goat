@@ -196,8 +196,11 @@ fn build_credential_span(
         id,
         "url-userinfo"
             | "secret-assignment-json-escaped-double"
+            | "secret-assignment-json-escaped-unclosed"
             | "secret-assignment-quoted-double"
+            | "secret-assignment-unclosed-double"
             | "secret-assignment-quoted-single"
+            | "secret-assignment-unclosed-single"
     ) && value == opts.replacement
     {
         return None;
@@ -248,15 +251,50 @@ fn collect_credential_spans_in_slice(
     pem_blocks: &[ByteRange],
     out: &mut Vec<RedactSpan>,
 ) {
-    for caps in compiled.regex.captures_iter(slice) {
+    let has_redact_group = matches!(
+        compiled.rule,
+        TextRule::Regex {
+            redact_group: Some(_),
+            ..
+        }
+    );
+    if !has_redact_group {
+        for caps in compiled.regex.captures_iter(slice) {
+            if let Some(span) =
+                build_credential_span(slice, base_offset, compiled, &caps, priority, opts)
+            {
+                if !pem_blocks.is_empty() && pem_block_containing(pem_blocks, span.start, span.end)
+                {
+                    continue;
+                }
+                out.push(span);
+            }
+        }
+        return;
+    }
+    let mut search = 0;
+    while search < slice.len() {
+        let Some(caps) = compiled.regex.captures_at(slice, search) else {
+            break;
+        };
+        let Some(whole) = caps.get(0) else {
+            break;
+        };
+        let mut next_search = whole.end();
         if let Some(span) =
             build_credential_span(slice, base_offset, compiled, &caps, priority, opts)
         {
-            if !pem_blocks.is_empty() && pem_block_containing(pem_blocks, span.start, span.end) {
-                continue;
+            let local_end = span.end - base_offset;
+            if local_end > whole.start() && local_end < next_search {
+                // Resume before trailing delimiter (e.g. `@` in url-userinfo) so chained URLs
+                // keep their left boundary on pass 1.
+                next_search = local_end;
             }
-            out.push(span);
+            if pem_blocks.is_empty() || !pem_block_containing(pem_blocks, span.start, span.end) {
+                out.push(span);
+            }
         }
+        search = next_search.max(whole.start() + 1);
     }
 }
 
@@ -292,23 +330,47 @@ pub(crate) fn write_marker(out: &mut Vec<u8>, replacement: &[u8], format: Option
 fn render_spans(
     snapshot: &[u8],
     spans: &[RedactSpan],
+    prior_protected: &[ByteRange],
     replacement: &[u8],
-) -> (Vec<u8>, Vec<ByteRange>) {
+) -> (Vec<u8>, Vec<ByteRange>, Vec<ByteRange>) {
     let mut out = Vec::with_capacity(snapshot.len());
-    let mut markers = Vec::with_capacity(spans.len());
+    let mut new_markers = Vec::with_capacity(spans.len());
+    let mut all_protected = Vec::with_capacity(prior_protected.len() + spans.len());
     let mut emitted = 0;
+    let mut prot_idx = 0;
     for span in spans {
+        while let Some(&prot) = prior_protected.get(prot_idx)
+            && prot.end <= span.start
+        {
+            let start = out.len() + (prot.start - emitted);
+            let end = out.len() + (prot.end - emitted);
+            all_protected.push(ByteRange { start, end });
+            prot_idx += 1;
+        }
         out.extend_from_slice(&snapshot[emitted..span.start]);
         let marker_start = out.len();
         write_marker(&mut out, replacement, span.format.as_ref());
-        markers.push(ByteRange {
+        let range = ByteRange {
             start: marker_start,
             end: out.len(),
-        });
+        };
+        new_markers.push(range);
+        all_protected.push(range);
         emitted = span.end;
     }
+    while let Some(&prot) = prior_protected.get(prot_idx) {
+        let start = out.len() + (prot.start - emitted);
+        let end = out.len() + (prot.end - emitted);
+        all_protected.push(ByteRange { start, end });
+        prot_idx += 1;
+    }
     out.extend_from_slice(&snapshot[emitted..]);
-    (out, markers)
+    (out, new_markers, all_protected)
+}
+
+fn next_protected_start_after(protected: &[ByteRange], offset: usize, text_len: usize) -> usize {
+    let idx = protected.partition_point(|range| range.start < offset);
+    protected.get(idx).map_or(text_len, |range| range.start)
 }
 
 /// Single-snapshot redaction engine:
@@ -421,17 +483,19 @@ pub(crate) fn redact_snapshot(
     if merged.is_empty() {
         return snapshot.to_vec();
     }
-    let (mut out, mut markers) = render_spans(snapshot, &merged, replacement);
+    let (mut out, mut new_markers, mut protected) =
+        render_spans(snapshot, &merged, &[], replacement);
 
     // 4. A credential replacement can expose an immediately adjacent boundary (e.g. an AWS key
     // glued to a card number or prefix-bounded token). Check only the bounded gap right after
-    // each newly rendered marker using anchored O(1) rules; never re-scan rendered markers.
+    // each newly rendered marker using anchored O(1) rules; preserve all prior-round protected
+    // markers so rendered replacements are never re-scanned across rounds.
     const MAX_EXPOSED_ROUNDS: usize = 4;
     for _ in 0..MAX_EXPOSED_ROUNDS {
         let mut exposed = Vec::new();
-        for (idx, marker) in markers.iter().enumerate() {
+        for marker in &new_markers {
             let gap_start = marker.end;
-            let gap_end = markers.get(idx + 1).map_or(out.len(), |next| next.start);
+            let gap_end = next_protected_start_after(&protected, gap_start, out.len());
             if gap_start >= gap_end {
                 continue;
             }
@@ -462,9 +526,11 @@ pub(crate) fn redact_snapshot(
         if merged_exposed.is_empty() {
             break;
         }
-        let (next_out, next_markers) = render_spans(&out, &merged_exposed, replacement);
+        let (next_out, next_new_markers, next_protected) =
+            render_spans(&out, &merged_exposed, &protected, replacement);
         out = next_out;
-        markers = next_markers;
+        new_markers = next_new_markers;
+        protected = next_protected;
     }
     out
 }

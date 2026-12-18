@@ -103,12 +103,12 @@
         2
       ],
       "separator": "",
-      "followedBy": "\\\\\"|\"|[\\r\\n]|$"
+      "followedBy": "\\\\\""
     },
     {
-      "id": "secret-assignment-quoted-double",
+      "id": "secret-assignment-json-escaped-unclosed",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9_-])((?:[A-Za-z_][A-Za-z0-9_-]{0,63})?(?:token|api[-_]?key|secret[-_]?key|secret|password|passwd|passphrase|credentials?|private[-_]?key|access[-_]?key|signing[-_]?key|auth[-_]?key)[ \\t]*=[ \\t]*\")(?:[^\"\\\\\\r\\n,}\\]]|\\\\[^\\r\\n])(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*",
+      "pattern": "(^|[^A-Za-z0-9_\"-])((?:[A-Za-z_][A-Za-z0-9_-]{0,63})?(?:token|api[-_]?key|secret[-_]?key|secret|password|passwd|passphrase|credentials?|private[-_]?key|access[-_]?key|signing[-_]?key|auth[-_]?key)[ \\t]*=[ \\t]*\\\\\")[^ \\t\\r\\n\"'`\\\\&;,#()\\[\\]{}<>]+",
       "flags": "i",
       "keep": [
         1,
@@ -118,16 +118,52 @@
       "followedBy": "\"|[\\r\\n]|$"
     },
     {
-      "id": "secret-assignment-quoted-single",
+      "id": "secret-assignment-quoted-double",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9_-])((?:[A-Za-z_][A-Za-z0-9_-]{0,63})?(?:token|api[-_]?key|secret[-_]?key|secret|password|passwd|passphrase|credentials?|private[-_]?key|access[-_]?key|signing[-_]?key|auth[-_]?key)[ \\t]*=[ \\t]*')[^'\\r\\n,}\\]][^'\\r\\n]*",
+      "pattern": "(^|[^A-Za-z0-9_\"-])((?:[A-Za-z_][A-Za-z0-9_-]{0,63})?(?:token|api[-_]?key|secret[-_]?key|secret|password|passwd|passphrase|credentials?|private[-_]?key|access[-_]?key|signing[-_]?key|auth[-_]?key)[ \\t]*=[ \\t]*\")(?:[^\"\\\\\\r\\n \\t,}\\]);]|\\\\[^\\r\\n]|[,}\\]][^\"\\\\\\r\\n \\t,}\\]);])(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*",
       "flags": "i",
       "keep": [
         1,
         2
       ],
       "separator": "",
-      "followedBy": "'|[\\r\\n]|$"
+      "followedBy": "\""
+    },
+    {
+      "id": "secret-assignment-unclosed-double",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_\"-])((?:[A-Za-z_][A-Za-z0-9_-]{0,63})?(?:token|api[-_]?key|secret[-_]?key|secret|password|passwd|passphrase|credentials?|private[-_]?key|access[-_]?key|signing[-_]?key|auth[-_]?key)[ \\t]*=[ \\t]*\")[^ \\t\\r\\n\"'`\\\\&;,#()\\[\\]{}<>]+",
+      "flags": "i",
+      "keep": [
+        1,
+        2
+      ],
+      "separator": "",
+      "followedBy": "[\\r\\n]|$"
+    },
+    {
+      "id": "secret-assignment-quoted-single",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_'-])((?:[A-Za-z_][A-Za-z0-9_-]{0,63})?(?:token|api[-_]?key|secret[-_]?key|secret|password|passwd|passphrase|credentials?|private[-_]?key|access[-_]?key|signing[-_]?key|auth[-_]?key)[ \\t]*=[ \\t]*')(?:[^'\\r\\n \\t,}\\]);]|[,}\\]][^'\\r\\n \\t,}\\]);])[^'\\r\\n]*",
+      "flags": "i",
+      "keep": [
+        1,
+        2
+      ],
+      "separator": "",
+      "followedBy": "'"
+    },
+    {
+      "id": "secret-assignment-unclosed-single",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_'-])((?:[A-Za-z_][A-Za-z0-9_-]{0,63})?(?:token|api[-_]?key|secret[-_]?key|secret|password|passwd|passphrase|credentials?|private[-_]?key|access[-_]?key|signing[-_]?key|auth[-_]?key)[ \\t]*=[ \\t]*')[^ \\t\\r\\n\"'`\\\\&;,#()\\[\\]{}<>]+",
+      "flags": "i",
+      "keep": [
+        1,
+        2
+      ],
+      "separator": "",
+      "followedBy": "[\\r\\n]|$"
     },
     {
       "id": "secret-assignment",
