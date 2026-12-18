@@ -123,19 +123,20 @@ function toolbar(host: HTMLElement) {
 
 describe("Diff panel toolbar silhouette", () => {
   // Outside a Git repository there is nothing to refresh either; a repository without a base branch can still refresh.
-  for (const [label, list, disabled] of [
+  const cases: ReadonlyArray<readonly [string, DiffList, ReadonlyArray<string>]> = [
     ["not a Git repository", { scope: "branch", state: "not_repository", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [] }, ["refresh", "collapse", "tests", "tree"]],
     ["branch comparison unavailable", { scope: "branch", state: "unavailable", message: "No base branch found for this repository.", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [] }, ["collapse", "tests", "tree"]],
-  ] as const) {
+  ];
+  for (const [label, list, disabled] of cases) {
     it(`keeps every slot in order, disabling the ones with nothing to act on (${label})`, () => {
-      mockState.hostList = list as DiffList;
+      mockState.hostList = list;
       const host = mountDiffPanel(`t-toolbar-${list.state}`);
       const { strip, slots, slot } = toolbar(host);
 
       expect(slots.map((el) => el.dataset.diffToolbarSlot)).toEqual(SLOTS);
       // No files to collapse, filter or list: those slots stay, disabled. View options always act.
       for (const name of SLOTS) {
-        expect(slot(name).disabled, name).toBe((disabled as ReadonlyArray<string>).includes(name));
+        expect(slot(name).disabled, name).toBe(disabled.includes(name));
       }
       // Groups (actions | layout | view options) are split by two hairline separators.
       expect(strip.querySelectorAll('[data-slot="separator"]')).toHaveLength(2);
