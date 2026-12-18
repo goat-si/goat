@@ -70,13 +70,20 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
    the hint file (Rust uses memory-only hints, `directHintCache: false`) instead of selecting Go. A latch recorded by an
    older build is honored the same way. `pendingActivation` is never set again and is cleared in every write, so a
    downgrade does not count a crash that did not happen. Key and wire shape unchanged (downgrade-readable).
-   **Durable forgets without an owner.** A launch that does not own the file (latched, storage failure, damaged record,
-   a failed claim) cannot delete from it, so every forget or clear it runs (unpair, the fenced sign-out forget, clear
-   caches) forgets the running Rust transport's memory and durably records `hintPurgePending` in the same record before
-   it reports success; when that write fails it rejects (`hintsForgotten` stays false). The next launch that claims the
-   file queues `directHintsClear()` on the serial native queue right after the claim, ahead of any dial's read, and
-   clears the flag once it succeeds (a failure keeps it for the next launch). A full clear is safe for the fenced
-   forget too: nothing writes the file between the request and that claim, because only a claiming launch writes it.
+   **Durable forgets without an owner.** A JS runtime that did not claim the file (latched, a storage failure, a
+   damaged record, a failed native claim) still makes every forget and clear durable before it reports success, with
+   two new native functions on `GoatPenRs` backed by `PenDirectHintOwnership` (goat-native-controls), which also
+   serializes the claim: `directHintsClaimed()` tells whether this process already has the Rust provider (a JS reload
+   inherits the previous runtime's live provider: the claim decision of a runtime is JS state, the provider is native
+   process state); when it does, the runtime adopts it at launch as its owner, so every forget goes through the real
+   fenced provider calls (`directHintsForget`, `directHintsForgetStoredBefore` with its cutoff, `directHintsClear`).
+   When no provider exists, `discardDirectHints()` deletes the hint file and its `.direct-addrs-*` temporary siblings
+   without loading them, under the ownership lock (so no claim can interleave) and on the hint queue; it refuses
+   (`false`) once a provider exists. The running Rust transport's memory is forgotten as well. A failed delete, a refusal
+   or a native build without these functions rejects, so `hintsForgotten` stays false. Deleting the whole file is exact
+   for the fenced sign-out forget too: an unclaimed file is written by nobody in this process, so all it holds was stored
+   before the cutoff. No flag is stored, the damaged record stays untouched, and a latched install keeps no file at all
+   after its first forget.
 6. **Facades.** Each Go branch becomes the fail-closed rejection: pairing (`routed` and `onHandle` take only Rust; the
    room backend is `rust | none`; Go identity read, Go Apple exchange, Go relays and Go slot freeing removed; a room
    subscribe checks the room's own eligibility (foreground, no reload) right before the native call, after the ticket,
@@ -117,9 +124,22 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
 
 ## Tests (failure first where behavior changes)
 
-- `src/pen-go-free.test.ts` (new invariant): no production file under `src/` has a runtime (non-`import type`) import
-  of `@goat/mobile-pen-native` or its subpaths, a `GoatPen`/`GoatPenAppleSignIn` native module lookup, or a
-  `./lazy/penNative` bridge; `startupModuleGraph.test.ts` keeps `@goat/mobile-pen-native` out of the whole app graph.
+- `src/pen-go-free.test.ts` (new invariant): no production file under `src/` or another local module has a runtime
+  (non-`import type`) import of `@goat/mobile-pen-native` or its subpaths, a `GoatPen`/`GoatPenAppleSignIn` native
+  module lookup, or a `lazy/penNative` bridge; its own cases prove each form is caught and types and comments pass.
+- `startupModuleGraph.test.ts` "production module graph without Go Pen" (iOS and Android): walks everything the app can
+  load from `index.ts` and `App.tsx`, deferred `import()` and `require()` inside functions included, plus the two
+  facades that have no app caller yet (`penSleepIngress.ts`, `penOfflineOutbox.ts`); it reaches every Pen surface
+  (socket, transport switch, pairing, HTTP/media, shell, platform, services switch) and no file of
+  `apps/mobile/modules/goat-pen/` and no `GoatPen` lookup. Mutation check: a deferred `import("@goat/mobile-pen-native")`
+  added to `penSocket.ts` fails both platforms with the chain `App.tsx -> runtime.ts -> platform.ts -> penSocket.ts ->
+  modules/goat-pen/index.ts`.
+- `penHttpTunnel.test.ts` runs on a `GoatPenRs.HttpMedia` double (JSON in, JSON out, synchronous owner calls) and a Rust
+  socket adapter for speech, with an `@goat/mobile-pen-native` mock that throws on import; the Go-only cases (a binary
+  without the media proxy or owner generations) are gone, the 206 size-mismatch restart stays.
+  `penHttpTunnel.rustSwitch.test.ts`: no stored preference serves Rust, `version() 0` rejects with
+  `ERR_PEN_RS_UNAVAILABLE`/`native-missing` and calls nothing, a stale result or route is redone on the new background
+  activation, a fault opens a new activation (no latch), a reload refuses, and cleanup touches only a running service.
 - `roaming.integration.test.ts`: the Rust-with-Go-blocked scenario becomes the default scenario with a throwing
   `@goat/mobile-pen-native` mock: cold launch, pairing identity read, reconnect, Wi-Fi to cellular, VPN move, 30 s+
   background, Try direct, HTTP fetch, speech open, sleep create, push register, with zero Go-module touches.
@@ -129,8 +149,9 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
 - Facade tests: Go branches replaced by the fail-closed assertions; speech on Rust (`sendSpeech` -> `penSendBinary`).
 - `withGoatPenRs.test.mjs`, `withAndroidSelfUpdate.test.mjs` (mobile Vitest project), `mobile-testflight.test.ts`: opt-out
   and missing artifacts fail, an older exclude is stripped, the updater's own exclusion stays.
-- Hint purge: a launch without the file records the purge and only then resolves; a refused write rejects; the next
-  claiming launch clears before publishing and keeps the flag when the clear fails; a latched launch never claims.
+- Unowned forgets: an inherited provider is adopted and used with the cutoff; with no provider the file is discarded
+  without loading and only then the call resolves; a refused or failed discard and a native build without the functions
+  reject; a latched launch never claims. Swift: `PenDirectHintOwnership.discardUnclaimed` deletes only while undecided.
 - Rooms: suspension before dispatch, a background edge during held credential reads leaves the room suspended with one
   restart at the next active edge, no immediate restart after a fatal.
 - `freezeGuard.test.ts`, `penServicesSwitch.test.ts`, `penTransportSwitch.test.ts`, the whole mobile Vitest suite.
@@ -146,11 +167,21 @@ review, 0 P0 / 0 P1.
 NOT RUN (planned): Android Gradle build and Kotlin compile (no Android SDK or JDK here); the iOS app build and the
 Release Hermes simulator run, the device pairing/thread/media/speech runs (coordinator QA on lidge and the local Mac).
 
+Results on the implementation (2026-12-18, this Mac): `pnpm --filter @goat/mobile typecheck` 0 errors; `pnpm lint:oxlint`
+exit 0; `pnpm check:ratchets` exit 0 (`mobile-file-lines-over-1000` 26/26, `file-lines-over-1000` 0/0); `pnpm check:i18n`
+0 problems; `pnpm check:parity` 0 findings; `node scripts/check-discipline.ts` 0 findings; `git diff --check` clean;
+`generate-bindings.sh --check` exit 0 (deterministic, export counts, Swift 6 smoke passed); mobile Vitest
+(`pnpm --filter @goat/mobile test`) 1208/1208 files, 12064 passed, 1 skipped (the same skip as before this lane).
+The first full run found four files still on Go doubles or on the optional link (`ThreadMediaRemount.test.tsx`,
+`keptSummaryPersistence.test.tsx`, `penSocket.activity.test.ts`, `withAndroidEdgeToEdgeTheme.test.mjs`); they now run on
+the Rust runtime (the plugin test through `withGoatPenRs`'s test-only `decideLink`, asserting the linked manifest flag).
+
 ## Off limits
 
 `crates/goat2-mobile-transport/**`, root `Cargo.toml`/`Cargo.lock`, `crates/goat2-pen-*/**`, `pen/**`,
-`.github/workflows/**`, `apps/mobile/modules/goat-pen/**`, `apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs`
-(lane X-1); no Rust crate is changed.
+`.github/workflows/**`, `apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs` (lane X-1); no Rust crate is changed.
+`apps/mobile/modules/goat-pen/**` is not deleted or unlinked here (L3-B): the only edits there are decision 9's startup
+answer (`PenRelayStartup.swift`, `GoatPenStartupPackage.kt`), their Swift/JVM tests and `native-queue.test.ts`.
 
 
 ## Review log
@@ -163,3 +194,9 @@ Release Hermes simulator run, the device pairing/thread/media/speech runs (coord
   tests, the dev-client Rust step, OTA wording and per-capability fail-closed checks, the Biometric dependency and JS
   validation, the speech send semantics documented, and the package types moved now so L3-B is deletion only. P3: plugin
   tests run in the mobile Vitest project.
+- 2026-12-18 round 2 at 188b05d457: FAIL, 0 P0 / 2 P1, both in the stored purge flag of decision 5 (an asynchronous
+  clear ran after the claim was already public to dials, and a latched install never serviced the flag; a downgrade
+  dropped it). Replaced by the native unowned discard and the adoption of an inherited provider above; no flag is
+  stored. Round 2 confirmed the startup guards and the room foreground check. Remaining P2s taken: `native-queue.test.ts`
+  startup expectations, the dev-client artifact step and its cache inputs, the OTA wording, the speech send window,
+  `hermesRuntimeSafety.test.ts` and `penSocket.racer.test.ts`. Its resolution is checked again in the code review.
