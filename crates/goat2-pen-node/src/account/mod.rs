@@ -38,3 +38,24 @@ mod node;
 pub mod ports;
 
 pub use node::{Account, AccountLane, AccountOptions, Hooks, Shared};
+
+// What the CLI's login verb calls (Go's `cli/login.go` reaches these in packages `daemon` and `login`; the login client
+// and its types are [`client`]), and what the integrator configures.
+pub use admission::{AccountOutcome, Options as AdmissionOptions};
+pub use codes::Options as CodesOptions;
+pub use goat2_pen_store::dirs::LEFT_MARKER;
+pub use goat2_pen_store::mesh_file::JOINED_FILE;
+pub use joiner::{
+    AccountDialer, AccountLoginResult, AccountMeshJoinStatus, DELETE_ACCOUNT_CONFIRM_PHRASE,
+    DeleteAccountOptions, DeleteAccountResult, DeleteAccountStep, ERR_NO_MEMBER_ONLINE,
+    ERR_NOT_APPROVED, JoinFail, LoginErr, NetAccountDialer, Options as JoinerOptions,
+    Reach as JoinReach, Seams, solo_mesh_blocker_message,
+};
+pub use local::{
+    ACCOUNT_DELETED_HOLD_FILE, ACCOUNT_SIGNED_OUT_FILE, ACCOUNT_STATE_FILE, DELETE_INTENT_FILE,
+    DeleteIntent, ENTITLEMENT_TOKEN_FILE, ERR_REMOTE_SELF_LOCKOUT_BLOCKED, LocalAccountState,
+    Options as LocalOptions, PushRevoker, RefreshHook, SIGN_OUT_EVERY, SetStateError,
+    entitlement_allows_relay, entitlement_refuses_relay, load_entitlement_token,
+    new_http_push_revoker, request_sign_out, resolve_login_url, sign_out_pending,
+    valid_push_gateway_url,
+};

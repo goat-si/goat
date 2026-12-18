@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 
 use goat2_pen_proto::strictjson::{self, Value};
 use goat2_pen_store::Home;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use super::super::Account;
 use super::super::client::AccountIdentity;
@@ -209,12 +209,6 @@ impl DeleteIntent {
     }
 }
 
-/// `zeroSecretBytes`.
-#[allow(dead_code)] // reason: API for the parts that hold queued entitlement bytes (joiner)
-pub fn zero_secret_bytes(b: &mut Vec<u8>) {
-    b.zeroize();
-}
-
 /// `ReadJSON`: `Ok(None)` when the file does not exist; a read or decode error is `state: <name>: <error>` (decode)
 /// or the I/O error.
 fn read_json<T>(
@@ -265,7 +259,6 @@ pub(crate) fn trim_bytes(b: &[u8]) -> &[u8] {
 }
 
 /// `LoadEntitlementToken`: the saved `entitlement.token` for standalone dialers; "" when missing or unreadable.
-#[allow(dead_code)] // reason: standalone dialers (goat2-pen-cli pipe) read the token with it
 pub fn load_entitlement_token(home: Option<&Home>) -> String {
     let Some(home) = home else {
         return String::new();

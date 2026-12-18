@@ -24,13 +24,11 @@ use crate::runtime::StopSignal;
 /// `signOutPushWait`: bounds the push revocation of a requested sign-out.
 pub const SIGN_OUT_PUSH_WAIT: Duration = Duration::from_secs(5);
 /// `signOutEvery`.
-#[allow(dead_code)] // reason: the integrator runs sign_out_loop with it
 pub const SIGN_OUT_EVERY: Duration = Duration::from_secs(1);
 /// `ErrRemoteSelfLockoutBlocked`.
 pub const ERR_REMOTE_SELF_LOCKOUT_BLOCKED: &str = "remote_self_lockout_blocked";
 
 /// `RequestSignOut`: records a sign-out for the daemon to honour.
-#[allow(dead_code)] // reason: the logout verb (goat2-pen-cli) writes the request with it
 pub fn request_sign_out(home: &Home) -> Result<(), String> {
     home.write_atomic(SIGNOUT_PENDING_FILE, b"1\n", 0o600)
         .map_err(|e| e.to_string())

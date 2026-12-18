@@ -103,7 +103,7 @@ impl EntitlementCell {
     }
 
     /// How many pokes so far (tests).
-    #[allow(dead_code)] // reason: read by the integrator's tests through the lane
+    #[cfg(test)]
     pub fn pokes(&self) -> u64 {
         self.pokes.load(Ordering::SeqCst)
     }

@@ -59,7 +59,6 @@ pub fn push_revoke_context(ctx: &Ctx) -> Ctx {
 }
 
 /// `validPushDeviceID`: 1 to 128 bytes of `[A-Za-z0-9_.:-]`, no "..".
-#[allow(dead_code)] // reason: API for part admission (member revoke push cleanup)
 pub fn valid_push_device_id(id: &str) -> bool {
     let b = id.as_bytes();
     !b.is_empty()
@@ -71,7 +70,6 @@ pub fn valid_push_device_id(id: &str) -> bool {
 
 /// `NewHTTPPushRevoker`: signed `DELETE /v1/push/devices/{deviceId}` calls to `base_url` (https, or http to loopback);
 /// 200, 204 and 404 succeed. Redirects are not followed. `now` is the clock (the system's when none).
-#[allow(dead_code)] // reason: the CLI builds Options::on_push_revoke with it (GOAT2_PEN_PUSH_URL)
 pub fn new_http_push_revoker(
     base_url: &str,
     id: Option<PenIdentity>,

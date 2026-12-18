@@ -41,18 +41,14 @@ use std::time::Duration;
 use goat2_pen_net::clock::Cancel;
 
 // The API the other parts of the lane and the integrator call.
-#[allow(unused_imports)]
 pub use delete::{
     DELETE_ACCOUNT_CONFIRM_PHRASE, DeleteAccountOptions, DeleteAccountResult, DeleteAccountStep,
 };
 pub use dial::{AccountDialer, NetAccountDialer};
-#[allow(unused_imports)]
 pub use login::AccountLoginResult;
 pub(crate) use meshsync::check_joined;
-#[allow(unused_imports)]
 pub use race::{ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, JoinFail, RaceHook, Reach};
 pub use seams::{LoginErr, Seams};
-#[allow(unused_imports)]
 pub use status::{AccountMeshJoinStatus, solo_mesh_blocker_message};
 
 use super::Account;

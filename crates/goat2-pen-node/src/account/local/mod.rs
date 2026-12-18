@@ -29,40 +29,22 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
-// The API the other parts and the integrator use; `account/mod.rs` (the lead's) keeps this module private until then.
-#[allow(unused_imports)]
-pub use claims::{
-    EntitlementTiming, compute_entitlement_refresh_delay, decode_entitlement_early_access,
-    decode_entitlement_timing, entitlement_allows_relay, entitlement_refuses_relay,
-};
-#[allow(unused_imports)]
+// The API the other parts use; `account/mod.rs` re-exports what the CLI and the integrator use.
+pub use claims::{entitlement_allows_relay, entitlement_refuses_relay};
 pub use entitlement::{EntitlementCell, REFRESH_LEAD, REFRESH_MAX_BACKOFF, REFRESH_MIN_BACKOFF};
-#[allow(unused_imports)]
-pub use logout::{
-    PUSH_REVOKE_TIMEOUT, PushRevoker, new_http_push_revoker, push_revoke_context,
-    valid_push_device_id,
-};
-#[allow(unused_imports)]
-pub use ops::OPS;
-#[allow(unused_imports)]
-pub use signin::{ERR_LOGIN_FLIGHT_FORGOTTEN, SetStateError, StateGuard};
-#[allow(unused_imports)]
+pub use logout::{PushRevoker, new_http_push_revoker, push_revoke_context};
+pub use signin::{ERR_LOGIN_FLIGHT_FORGOTTEN, SetStateError};
 pub(crate) use signout::reject_remote_self_lockout;
-#[allow(unused_imports)]
 pub use signout::{
-    ERR_REMOTE_SELF_LOCKOUT_BLOCKED, SIGN_OUT_EVERY, SIGN_OUT_PUSH_WAIT, request_sign_out,
-    sign_out_pending,
+    ERR_REMOTE_SELF_LOCKOUT_BLOCKED, SIGN_OUT_EVERY, request_sign_out, sign_out_pending,
 };
-#[allow(unused_imports)]
 pub use state::{
     ACCOUNT_DELETED_HOLD_FILE, ACCOUNT_SIGNED_OUT_FILE, ACCOUNT_STATE_FILE,
     DELETE_ACCOUNT_CONFIRM_PHRASE, DELETE_INTENT_FILE, DeleteIntent, ENTITLEMENT_TOKEN_FILE,
-    LocalAccountState, load_entitlement_token, zero_secret_bytes,
+    LocalAccountState, load_entitlement_token,
 };
-#[allow(unused_imports)]
-pub use status::{login_env, resolve_login_url, resolve_login_url_with, valid_push_gateway_url};
-#[allow(unused_imports)]
-pub use wallsleep::{WALL_SLEEP_SLICE, WallWait, go_duration, wait_until_wall};
+pub use status::{resolve_login_url, valid_push_gateway_url};
+pub use wallsleep::WALL_SLEEP_SLICE;
 
 use super::Account;
 use crate::runtime::{Core, Install};
