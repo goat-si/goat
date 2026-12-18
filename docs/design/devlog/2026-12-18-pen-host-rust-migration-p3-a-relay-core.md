@@ -25,9 +25,15 @@ Baseline `goat2` at `63f13bd1` (2026-12-18), after P3-0 (#6333).
 - Observed with Go 1.26.0, the toolchain `pen/go.mod` selects: `cap(own(nil, n))` for 15 sizes (0, 1, 4, 5, 7, 32, 33,
   100, 4096, 5000, 32760, 32761, 32768, 65541 and 106496 bytes) gives 0, 8, 8, 8, 8, 32, 48, 112, 4096, 5376, 32768,
   32768, 32768, 73728 and 106496. The queue's costs use these capacities, so the unit test pins them.
-- Read tokio-tungstenite 0.28 and tungstenite 0.28. Two facts shaped the reader and the writer. tungstenite reserves
-  a frame's declared length before reading it (`protocol/frame/mod.rs:190`), and it refuses to send a close frame
-  once the peer closed while it still holds its echo of the peer's close (`protocol/mod.rs:500,597-607`).
+- Read tokio-tungstenite 0.28 and tungstenite 0.28. Three facts shaped the reader and the writer. tungstenite reserves
+  a frame's declared length before reading it (`protocol/frame/mod.rs:190`). It refuses to send a close frame once
+  the peer closed while it still holds its echo of the peer's close (`protocol/mod.rs:500,597-607`). And it treats
+  some close codes Go accepts as protocol errors (1014 maps to `Bad`, `protocol/frame/coding.rs:236-257`).
+- Read coder/websocket's frame checks (`read.go:182-216,289-366,368-392,455-476`, `close.go:254-293`). On a bad
+  reserved bit, an unknown opcode, a control frame over 125 bytes or fragmented, a bad close payload, a stray
+  continuation or a new message inside a fragmented one it writes a 1002 close whose reason is the error text
+  (`write.go:382-384`). A negative length or an unmasked client frame ends the read with no close frame. A peer's
+  valid close is echoed at once, code and reason as received.
 
 ## Decisions
 
@@ -62,11 +68,15 @@ All decisions below are this lane's.
 - **Queue costs are Go's allocator's.** `budget::go_cap` holds Go 1.26's size classes and 8 KiB pages, so an item's
   cost, the per-session queue share and the budget charges are the same numbers Go computes. `alloc_size`
   (Go's estimate) stays where Go uses it (reservations, the fair-share check, the read buffer steps).
-- **Closing as coder/websocket closes.** A close sends the frame within 5 s and waits up to 5 s for the peer's, all
-  under the write timeout. When the peer closed first, the writer flushes tungstenite's echo, because coder/websocket
-  echoes a peer's close. An abort (Go's `CloseNow`) wins over a queued close that is ready at the same moment, so an
-  aborted socket never gets a close frame. A client refused when it joins (4404, 4429) is drained until its close, as
-  coder/websocket's close handshake reads.
+- **Frames and closes as coder/websocket handles them.** The frame scanner in `transport/ws_io.rs` runs
+  coder/websocket's checks in its order and with its error texts, before tungstenite sees the frame. A protocol error
+  queues the 1002 close with that reason ahead of anything queued (`OutQueue::echo_close`), as coder writes it
+  directly. A peer's close never reaches tungstenite either. The relay echoes it the same way (an empty frame for one
+  without status, the reason bytes as received, 1014 included) and ends the socket with the peer's code. Close frames
+  go out as raw frames so codes and reasons are sent as given. A close sends the frame within 5 s and waits up to 5 s
+  for the peer's, all under the write timeout. An abort (Go's `CloseNow`) wins over a queued close that is ready at
+  the same moment, so an aborted socket never gets a close frame. A client refused when it joins (4404, 4429) is
+  drained until its close, as coder/websocket's close handshake reads.
 - **Left for the lanes that own them.** The outbound queue's traffic tallies (`track`, `endSession`, item marks) belong
   to the traffic log (P3-C), as do entitlement expiry, in-band renewal, tenant checks, the meter and quotas in the room.
   Tunnel streams in the room are P3-B's. Each folder's doc names what its lane adds.
@@ -90,23 +100,30 @@ On `feat/p3-a-relay-core` over `63f13bd1`, on Linux x86_64. The PR carries the e
   `allocSize`, budget totals and shares, the read schedule for a 1 MiB limit step by step, the full-pool and over-budget
   reads, the queue's pong cap, overflow abort, close timer, reservations and write timeout, the frame scanner, source
   keys, the listener's caps, Go's `%q`, path and query decoding, the no-verifier admission, the unwired-setting
-  refusals). `tests/p3a_go_parity.rs` 11 passed. `tests/p3a_relay.rs` 13 passed. 0 failed, 0 ignored.
+  refusals). `tests/p3a_go_parity.rs` 12 passed. `tests/p3a_relay.rs` 13 passed. 0 failed, 0 ignored.
 - Go parity (`p3a_go_parity`), each the same transcript from both relays. 27 HTTP answers byte for byte (status,
   `content-type`, `cache-control`, `vary`, `nosniff`, `sec-websocket-version` and `-accept`, body), including every
   coder/websocket handshake refusal. Sessions both ways with close codes 4000 and 4097, bad answers 4403, offline 4404,
   replacement 4409 with no reused sid, pending and active caps 4429, frame types and ACKs 4402, non-UTF-8 text 1003 and
   4402, exactly 4 MiB to a silent client then 4408, 1 MiB forwarded and 1 MiB + 1 closing 1009, ping and pong, 1003,
   the first-message rule 4408, a low-order Noise ephemeral 1008, a close without status reaching the node as 1005,
-  the heavy-session fair share, the empty-frame flood, the listener caps, squatter eviction 4429, and the client
-  refusals 4403 `query auth forbidden` and 4401 `relay entitlement verifier not configured`.
+  the heavy-session fair share (bounded by 4 MiB - 16 KiB + 7 bytes, as Go's test bounds it), the empty-frame flood,
+  the listener caps, squatter eviction 4429, the client refusals 4403 `query auth forbidden` and 4401 `relay
+  entitlement verifier not configured`, and 15 malformed frames on a fresh uplink (reserved bits on a data frame and a
+  ping, unmasked, unknown data and control opcodes, a 126-byte ping, a fragmented ping, close payloads of one byte and
+  with codes 999 and 1005, closes with 1014, without status and with a reason that is not UTF-8, a stray continuation,
+  a new message inside a fragmented one).
 - Fail first. Against the P3-0 source (`git checkout 63f13bd1 -- crates/goat2-pen-relay/src`) both test targets fail
   to compile (`unresolved imports goat2_pen_relay::transport::Relay, goat2_pen_relay::transport::Wiring`, `cannot
-  find type CapListener`). Before the close-echo flush, `p3a_sessions_carry_data_both_ways_and_close_codes` failed
-  (the Rust client saw -1 where Go's saw 4000). Before the abort took priority over a ready close,
+  find type CapListener`). Before the relay echoed a peer's close, `p3a_sessions_carry_data_both_ways_and_close_codes`
+  failed (the Rust client saw -1 where Go's saw 4000). Before the frame checks, the malformed-frame scenario failed
+  (Go answered a reserved bit with 1002 `received header with unexpected rsv bits set: true:false:false`, the Rust
+  relay with 4404). Before the abort took priority over a ready close,
   `p3a_drop_uplink_close_and_online` failed in one full run (4404 where -1 was expected), and 20 repeated runs pass after.
 - Mutations, each reverted. `heavy_fair_share` that never shrinks fails
   `heavy_fair_share_clamps_at_light_session_without_underflow`. Queue costs by `allocSize` fail
-  `charges_follow_go_s_size_classes_and_return_once_written`. No echo flush fails two parity tests.
+  `charges_follow_go_s_size_classes_and_return_once_written`. Without the echo, two parity tests fail (run on the first
+  version of the echo, a flush of tungstenite's queued reply).
 - `cargo clippy --locked -p goat2-pen-relay --all-targets -- -D warnings` -> exit 0. `cargo fmt --all --check` -> exit 0.
 - `python3 scripts/check-layers.py --manifests` and `cargo metadata --format-version 1 --no-deps --locked | python3
   scripts/check-layers.py` -> `check-layers: ok, 74 crates, 0 without a layer, 0 layer violations` (both).
@@ -131,4 +148,3 @@ P3-D).
    bound it.
 4. Hooks for refused messages. `Hooks::on_read` for a message past its limit reports its first five bytes (Go has
    the whole 97 bytes or 1 MiB + 1 read). Kind and length match Go's.
-

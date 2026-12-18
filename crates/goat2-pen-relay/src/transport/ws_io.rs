@@ -1,319 +1,193 @@
-//! The byte stream under a relay WebSocket, read the way Go's relay reads it (`readLoop` and `readMessage`,
-//! `relayserver.go:1667-1697`, `outq.go:150-190`).
+//! The WebSocket after the upgrade, framed by the relay itself as coder/websocket v1.8.14 frames it for Go's relay
+//! (`read.go`, `write.go`, `close.go`, `frame.go`), with the read buffer of Go's `readMessage` (`outq.go:133-190`).
 //!
-//! [`MeteredIo`] sits between the connection and tokio-tungstenite and follows the WebSocket frames going by:
-//!
-//! - It hands the WebSocket at most one message at a time: bytes after a message's last frame wait until the relay has
-//!   handled it and asks for the next, so the next message's limit is known when it starts, as in Go (an uplink may
-//!   send only its 96-byte answer until it authenticates).
-//! - It charges each message's large reads on Go's schedule ([`ReadMeter`]); a message the large-read pool cannot hold
-//!   is refused ([`ReadFailure::OverBudget`], 4408).
-//! - A data frame that would take its message past the limit never reaches tungstenite (which would reserve the
-//!   frame's declared length): its bytes are counted here up to the limit plus one, as Go reads them, and the message
-//!   is refused with its first bytes ([`ReadFailure::OverLimit`], 4403 before authentication, else 1009).
-//! - Text frames go on as binary ones, so tungstenite does not check them for UTF-8; Go's relay does not either.
+//! - [`WsReader`] reads one message at a time into a buffer that grows on Go's schedule (4 KiB, 104 KiB, then
+//!   doubling up to the limit plus one byte), charging the large-read pool for each step before it allocates it
+//!   ([`ReadMeter`]). That buffer is the only copy, so what the pool counts is what the relay holds. A message past its
+//!   limit is read up to the limit plus one byte and handed over as such, as Go reads it.
+//! - Each frame gets coder/websocket's checks in its order and with its error texts. A protocol error writes a 1002
+//!   close with that reason; a negative length or an unmasked frame ends the read with no close frame.
+//! - Control frames are handled while reading, as coder/websocket does: a ping is answered with a pong written within
+//!   five seconds (the reader waits for it, so pongs never pile up), a close is echoed with its code and reason and
+//!   ends the connection, and a control payload must arrive within five seconds.
+//! - [`WsConn`] writes frames under one lock and keeps coder/websocket's close state: after a close frame is sent no
+//!   other frame goes out, and once a close was both sent and received the connection is closed.
 
 use std::io;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::sync::watch;
 
-use crate::budget::{Budget, ReadMeter};
+use crate::budget::{Abort, Budget, CLOSE_HANDSHAKE_WAIT, ReadMeter};
 
-/// How much the reader takes from the connection at once (Go's buffered reader, 4 KiB).
+/// A read half of the connection.
+pub type BoxRead = Box<dyn AsyncRead + Send + Unpin>;
+/// A write half of the connection.
+pub type BoxWrite = Box<dyn AsyncWrite + Send + Unpin>;
+
+pub const OP_CONTINUATION: u8 = 0;
+pub const OP_TEXT: u8 = 1;
+pub const OP_BINARY: u8 = 2;
+pub const OP_CLOSE: u8 = 8;
+pub const OP_PING: u8 = 9;
+pub const OP_PONG: u8 = 10;
+
+/// The reader's buffer (coder/websocket's buffered reader, 4 KiB).
 pub const READ_CHUNK: usize = 4 << 10;
-/// How many bytes of a refused message the hooks see (enough for an uplink frame's header).
-const HEAD_LEN: usize = 5;
-
-/// Why a message was refused before it was whole.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadFailure {
-    /// Its read buffer would pass the large-read pool or the source's part of it (`errOverBudget`).
-    OverBudget,
-    /// It is longer than its limit: `len` is the limit plus one, `head` its first bytes.
-    OverLimit {
-        text: bool,
-        head: Vec<u8>,
-        len: usize,
-    },
-    /// A WebSocket protocol error coder/websocket answers with a 1002 close carrying this reason (`writeError`).
-    Protocol(String),
-    /// A frame coder/websocket refuses by dropping the connection without a close frame (a negative length, an
-    /// unmasked client frame).
-    Abort,
-    /// The peer's close frame: its code (1005 when it carried none) and reason bytes, as coder/websocket parses it.
-    Closed { code: u16, reason: Vec<u8> },
-}
-
-/// A whole message handed to the WebSocket: whether it was sent as text, and its read charge, given back once it is
-/// handled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Completed {
-    pub text: bool,
-    pub charge: usize,
-}
-
-#[derive(Debug)]
-struct FrameRun {
-    remaining: u64,
-    /// A data frame of the current message (its payload counts).
-    data: bool,
-    fin: bool,
-    mask: Option<[u8; 4]>,
-    offset: u64,
-}
-
-#[derive(Debug)]
-struct MsgRun {
-    text: bool,
-    len: usize,
-    limit: usize,
-    head: Vec<u8>,
-    meter: ReadMeter,
-    /// Past its limit: its bytes are counted here and never handed on.
-    drain: bool,
-}
-
-/// The reader's state, shared by [`MeteredIo`] and the relay's read loop.
-#[derive(Debug)]
-pub struct ReadState {
-    budget: Budget,
-    /// The limit of the next message to start.
-    limit: usize,
-    frame: Option<FrameRun>,
-    msg: Option<MsgRun>,
-    completed: Option<Completed>,
-    failure: Option<ReadFailure>,
-}
-
-impl ReadState {
-    pub fn new(budget: Budget, limit: usize) -> Arc<Mutex<ReadState>> {
-        Arc::new(Mutex::new(ReadState {
-            budget,
-            limit,
-            frame: None,
-            msg: None,
-            completed: None,
-            failure: None,
-        }))
-    }
-
-    /// Sets the limit of the next message (Go reads each message with the limit its socket has then).
-    pub fn set_limit(&mut self, limit: usize) {
-        self.limit = limit;
-    }
-
-    /// The message the WebSocket just returned: its kind and charge.
-    pub fn take_completed(&mut self) -> Option<Completed> {
-        self.completed.take()
-    }
-
-    /// Why the read stopped, if the reader refused a message.
-    pub fn take_failure(&mut self) -> Option<ReadFailure> {
-        self.failure.take()
-    }
-
-    /// Gives back a whole message's read charge once it is handled (`countRead(-readCharge(cap(data)))`).
-    pub fn release(&self, charge: usize) {
-        self.budget.release_read(charge);
-    }
-
-    /// Follows `buf` (the bytes after what was already scanned) and reports how many of them go on to the WebSocket
-    /// and how many were consumed; the two differ only once a message is past its limit. Stops after a message's last
-    /// byte and before a frame header that is not whole yet.
-    fn scan(&mut self, buf: &mut [u8]) -> Result<(usize, usize), ReadFailure> {
-        let mut i = 0;
-        let mut pass = self.msg.as_ref().is_some_and(|m| m.drain).then_some(0);
-        loop {
-            if let Some(f) = self.frame.as_mut() {
-                let take = usize::try_from(f.remaining)
-                    .unwrap_or(usize::MAX)
-                    .min(buf.len() - i);
-                if take == 0 && f.remaining > 0 {
-                    break;
-                }
-                if f.data
-                    && let Some(m) = self.msg.as_mut()
-                {
-                    let mut j = 0;
-                    while m.head.len() < HEAD_LEN && j < take {
-                        let off = (f.offset + j as u64) as usize;
-                        m.head.push(buf[i + j] ^ f.mask.map_or(0, |k| k[off % 4]));
-                        j += 1;
-                    }
-                    if m.drain {
-                        let room = m.limit + 1 - m.len;
-                        if take >= room {
-                            m.len += room;
-                            m.meter
-                                .advance(m.len, &self.budget)
-                                .map_err(|_| ReadFailure::OverBudget)?;
-                            return Err(ReadFailure::OverLimit {
-                                text: m.text,
-                                head: m.head.clone(),
-                                len: m.len,
-                            });
-                        }
-                    }
-                    m.len += take;
-                    m.meter
-                        .advance(m.len, &self.budget)
-                        .map_err(|_| ReadFailure::OverBudget)?;
-                }
-                f.offset += take as u64;
-                f.remaining -= take as u64;
-                i += take;
-                if f.remaining == 0 {
-                    let ends = f.data && f.fin;
-                    self.frame = None;
-                    if ends && self.finish() {
-                        return Ok((i, i));
-                    }
-                }
-                continue;
-            }
-            let Some(h) = parse_header(&buf[i..]) else {
-                break;
-            };
-            // A control frame is checked whole: it is at most 125 bytes once its length is valid.
-            if h.opcode >= 8
-                && h.len <= MAX_CONTROL_PAYLOAD
-                && buf.len() - i < h.header_len + h.len as usize
-            {
-                break;
-            }
-            check_frame(&h, &buf[i..], self.msg.is_some())?;
-            let data = h.opcode <= 2;
-            if data && h.opcode != 0 {
-                if let Some(old) = self.msg.take() {
-                    self.drop_msg(old);
-                }
-                if let Some(stale) = self.completed.take() {
-                    self.budget.release_read(stale.charge);
-                }
-                self.msg = Some(MsgRun {
-                    text: h.opcode == 1,
-                    len: 0,
-                    limit: self.limit,
-                    head: Vec::with_capacity(HEAD_LEN),
-                    meter: ReadMeter::new(self.limit),
-                    drain: false,
-                });
-                if h.opcode == 1 {
-                    buf[i] = (buf[i] & 0xf0) | 2;
-                }
-            }
-            let counted = data && self.msg.is_some();
-            if counted
-                && let Some(m) = self.msg.as_mut()
-                && !m.drain
-                && (m.len as u64).saturating_add(h.len) > m.limit as u64
-            {
-                m.drain = true;
-                pass = Some(i);
-            }
-            self.frame = Some(FrameRun {
-                remaining: h.len,
-                data: counted,
-                fin: h.fin,
-                mask: h.mask,
-                offset: 0,
-            });
-            i += h.header_len;
-            if h.len == 0 {
-                self.frame = None;
-                if counted && h.fin && self.finish() {
-                    return Ok((i, i));
-                }
-            }
-        }
-        Ok((pass.unwrap_or(i), i))
-    }
-
-    /// The current message's last frame ended: it is whole unless it was past its limit.
-    fn finish(&mut self) -> bool {
-        match self.msg.take() {
-            Some(mut m) if !m.drain => {
-                self.completed = Some(Completed {
-                    text: m.text,
-                    charge: m.meter.take(),
-                });
-                true
-            }
-            Some(m) => {
-                self.msg = Some(m);
-                false
-            }
-            None => false,
-        }
-    }
-
-    fn drop_msg(&self, mut m: MsgRun) {
-        m.meter.release(&self.budget);
-    }
-}
-
-impl Drop for ReadState {
-    fn drop(&mut self) {
-        if let Some(m) = self.msg.take() {
-            self.drop_msg(m);
-        }
-        if let Some(c) = self.completed.take() {
-            self.budget.release_read(c.charge);
-        }
-    }
-}
-
-struct Header {
-    header_len: usize,
-    fin: bool,
-    rsv: [bool; 3],
-    opcode: u8,
-    len: u64,
-    mask: Option<[u8; 4]>,
-}
-
-/// A whole WebSocket frame header at the start of `b`, or None while it is incomplete (RFC 6455 section 5.2).
-fn parse_header(b: &[u8]) -> Option<Header> {
-    if b.len() < 2 {
-        return None;
-    }
-    let fin = b[0] & 0x80 != 0;
-    let opcode = b[0] & 0x0f;
-    let masked = b[1] & 0x80 != 0;
-    let len7 = b[1] & 0x7f;
-    let ext = match len7 {
-        126 => 2,
-        127 => 8,
-        _ => 0,
-    };
-    let header_len = 2 + ext + if masked { 4 } else { 0 };
-    if b.len() < header_len {
-        return None;
-    }
-    let len = match len7 {
-        126 => u64::from(u16::from_be_bytes([b[2], b[3]])),
-        127 => u64::from_be_bytes(b[2..10].try_into().ok()?),
-        n => u64::from(n),
-    };
-    let mask = masked.then(|| {
-        let at = 2 + ext;
-        [b[at], b[at + 1], b[at + 2], b[at + 3]]
-    });
-    Some(Header {
-        header_len,
-        fin,
-        rsv: [b[0] & 0x40 != 0, b[0] & 0x20 != 0, b[0] & 0x10 != 0],
-        opcode,
-        len,
-        mask,
-    })
-}
-
 /// The largest control frame payload (`maxControlPayload`).
-const MAX_CONTROL_PAYLOAD: u64 = 125;
+pub const MAX_CONTROL_PAYLOAD: u64 = 125;
+/// How long a control frame's payload, and a control frame write, may take (coder/websocket's five seconds).
+pub const CONTROL_WAIT: Duration = Duration::from_secs(5);
+
+fn closed() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, "websocket closed")
+}
+
+#[derive(Debug, Default)]
+struct CloseState {
+    sent: bool,
+    received: bool,
+}
+
+/// The write side of a relay WebSocket and its close state (coder/websocket's `writeFrame`, `writeClose`, `Close`).
+pub struct WsConn {
+    w: tokio::sync::Mutex<BoxWrite>,
+    state: Mutex<CloseState>,
+    /// Someone is closing the connection (`casClosing`).
+    closing: AtomicBool,
+    abort: Arc<Abort>,
+}
+
+impl std::fmt::Debug for WsConn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsConn").finish_non_exhaustive()
+    }
+}
+
+/// A server frame header (unmasked) for a payload of `len` bytes.
+fn frame_header(opcode: u8, len: usize) -> Vec<u8> {
+    let mut h = Vec::with_capacity(10);
+    h.push(0x80 | opcode);
+    if len < 126 {
+        h.push(len as u8);
+    } else if len <= 0xffff {
+        h.push(126);
+        h.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        h.push(127);
+        h.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+    h
+}
+
+/// A close frame's payload as coder/websocket writes it: none for 1005, else the code and the reason, or 1011 alone
+/// when the reason does not fit (`CloseError.bytes`).
+pub fn close_payload(code: u16, reason: &[u8]) -> Vec<u8> {
+    if code == 1005 {
+        return Vec::new();
+    }
+    let (code, reason) =
+        if reason.len() > MAX_CONTROL_PAYLOAD as usize - 2 || !valid_wire_close_code(code) {
+            (1011, &[][..])
+        } else {
+            (code, reason)
+        };
+    let mut p = code.to_be_bytes().to_vec();
+    p.extend_from_slice(reason);
+    p
+}
+
+impl WsConn {
+    pub fn new(w: BoxWrite, abort: Arc<Abort>) -> Arc<WsConn> {
+        Arc::new(WsConn {
+            w: tokio::sync::Mutex::new(w),
+            state: Mutex::new(CloseState::default()),
+            closing: AtomicBool::new(false),
+            abort,
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, CloseState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Marks the connection as closing and reports whether someone already was (`casClosing`).
+    fn cas_closing(&self) -> bool {
+        self.closing.swap(true, Ordering::SeqCst)
+    }
+
+    /// One whole frame (`writeFrame`). Nothing goes out once a close frame was sent or the connection is gone.
+    pub async fn write_frame(&self, opcode: u8, payload: &[u8]) -> io::Result<()> {
+        let write = async {
+            let mut w = self.w.lock().await;
+            if self.state().sent || self.abort.is_aborted() {
+                return Err(closed());
+            }
+            let mut head = frame_header(opcode, payload.len());
+            if payload.len() <= READ_CHUNK {
+                head.extend_from_slice(payload);
+                w.write_all(&head).await?;
+            } else {
+                w.write_all(&head).await?;
+                w.write_all(payload).await?;
+            }
+            w.flush().await?;
+            if opcode == OP_CLOSE {
+                let received = {
+                    let mut st = self.state();
+                    st.sent = true;
+                    st.received
+                };
+                if received && !self.cas_closing() {
+                    self.abort.abort();
+                }
+            }
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            () = self.abort.aborted() => Err(closed()),
+            r = write => r,
+        }
+    }
+
+    /// A control frame within five seconds, waiting for the write lock included (`writeControl`).
+    pub async fn write_control(&self, opcode: u8, payload: &[u8]) -> io::Result<()> {
+        tokio::time::timeout(CONTROL_WAIT, self.write_frame(opcode, payload))
+            .await
+            .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut)))
+    }
+
+    /// A close frame (`writeClose`): a connection already closed is not an error.
+    pub async fn write_close(&self, code: u16, reason: &[u8]) -> io::Result<()> {
+        match self
+            .write_control(OP_CLOSE, &close_payload(code, reason))
+            .await
+        {
+            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+            r => r,
+        }
+    }
+
+    /// `Close`: unless someone else is closing, the close frame, then up to five seconds for the reader to see the
+    /// peer's close (`reader_done`), then the connection goes.
+    pub async fn close_handshake(
+        &self,
+        code: u16,
+        reason: &[u8],
+        reader_done: &mut watch::Receiver<bool>,
+    ) {
+        if self.cas_closing() {
+            return;
+        }
+        let _ = self.write_close(code, reason).await;
+        let _ = tokio::time::timeout(CLOSE_HANDSHAKE_WAIT, reader_done.wait_for(|d| *d)).await;
+        self.abort.abort();
+    }
+}
 
 /// coder/websocket's names for close codes (its generated `StatusCode.String`).
 fn status_name(code: u16) -> String {
@@ -344,318 +218,688 @@ fn status_name(code: u16) -> String {
     }
 }
 
-/// Whether a peer may send this close code (`validWireCloseCode`).
+/// Whether a close frame may carry this code (`validWireCloseCode`).
 pub fn valid_wire_close_code(code: u16) -> bool {
     !matches!(code, 1004..=1006 | 1015)
         && ((1000..=1014).contains(&code) || (3000..=4999).contains(&code))
 }
 
-/// coder/websocket's checks of one frame, in its order (`readFrameHeader`, `readLoop`, `handleControl`, `reader`,
-/// `msgReader.read`). `frame` starts at the header and holds a control frame whole. A peer's valid close ends the
-/// read as [`ReadFailure::Closed`].
-fn check_frame(h: &Header, frame: &[u8], in_message: bool) -> Result<(), ReadFailure> {
-    if h.len > i64::MAX as u64 {
-        return Err(ReadFailure::Abort);
-    }
-    if h.rsv.iter().any(|b| *b) {
-        let [r1, r2, r3] = h.rsv;
-        return Err(ReadFailure::Protocol(format!(
-            "received header with unexpected rsv bits set: {r1}:{r2}:{r3}"
-        )));
-    }
-    let Some(mask) = h.mask else {
-        return Err(ReadFailure::Abort);
-    };
-    match h.opcode {
-        8..=10 => {
-            if h.len > MAX_CONTROL_PAYLOAD {
-                return Err(ReadFailure::Protocol(format!(
-                    "received control frame payload with invalid length: {}",
-                    h.len
-                )));
-            }
-            if !h.fin {
-                return Err(ReadFailure::Protocol(
-                    "received fragmented control frame".into(),
-                ));
-            }
-            if h.opcode != 8 {
-                return Ok(());
-            }
-            let p: Vec<u8> = frame[h.header_len..h.header_len + h.len as usize]
-                .iter()
-                .enumerate()
-                .map(|(i, b)| b ^ mask[i % 4])
-                .collect();
-            match p.len() {
-                0 => Err(ReadFailure::Closed {
-                    code: 1005,
-                    reason: Vec::new(),
-                }),
-                1 => Err(ReadFailure::Protocol(format!(
-                    "received invalid close payload: close payload {} too small, cannot even contain the 2 byte status code",
-                    super::http::go_quote_bytes(&p)
-                ))),
-                _ => {
-                    let code = u16::from_be_bytes([p[0], p[1]]);
-                    if valid_wire_close_code(code) {
-                        Err(ReadFailure::Closed {
-                            code,
-                            reason: p[2..].to_vec(),
-                        })
-                    } else {
-                        Err(ReadFailure::Protocol(format!(
-                            "received invalid close payload: invalid status code {}",
-                            status_name(code)
-                        )))
-                    }
-                }
-            }
+/// What one read of a message gave.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    /// A whole message, and the read charge it holds until it is handled.
+    Message {
+        text: bool,
+        data: Vec<u8>,
+        charge: usize,
+    },
+    /// A message past its limit: its first limit plus one bytes, and their charge.
+    OverLimit {
+        text: bool,
+        data: Vec<u8>,
+        charge: usize,
+    },
+    /// Its buffer would pass the large-read pool or the source's part of it (`errOverBudget`). Nothing stays charged.
+    OverBudget,
+    /// A protocol error; the 1002 close with its reason was written.
+    Protocol,
+    /// The peer's close, with its code (1005 when it carried none); it was echoed and the connection closed.
+    Closed(u16),
+    /// The connection failed, was aborted, or sent a frame coder/websocket drops without a close.
+    Gone,
+}
+
+/// Why reading frames stopped.
+enum End {
+    Protocol,
+    Closed(u16),
+    Gone,
+}
+
+impl From<End> for Read {
+    fn from(e: End) -> Read {
+        match e {
+            End::Protocol => Read::Protocol,
+            End::Closed(code) => Read::Closed(code),
+            End::Gone => Read::Gone,
         }
-        0 if !in_message => Err(ReadFailure::Protocol(
-            "received continuation frame without text or binary frame".into(),
-        )),
-        1 | 2 if in_message => Err(ReadFailure::Protocol(
-            "received new data message without finishing the previous message".into(),
-        )),
-        0..=2 => Ok(()),
-        op => Err(ReadFailure::Protocol(format!(
-            "received unknown opcode opcode({op})"
-        ))),
     }
 }
 
-/// The connection under a relay WebSocket, read through a [`ReadState`].
-pub struct MeteredIo<S> {
-    inner: S,
-    state: Arc<Mutex<ReadState>>,
-    pending: Vec<u8>,
+struct Header {
+    fin: bool,
+    rsv: [bool; 3],
+    opcode: u8,
+    masked: bool,
+    len: u64,
+    mask: [u8; 4],
+}
+
+/// The read side of a relay WebSocket.
+pub struct WsReader {
+    r: BoxRead,
+    buf: Box<[u8]>,
     pos: usize,
+    end: usize,
+    conn: Arc<WsConn>,
+    budget: Budget,
+    abort: Arc<Abort>,
+    /// The data frame being read: payload left, its mask and offset, and whether it ends its message.
+    left: u64,
+    mask: [u8; 4],
+    off: u64,
+    fin: bool,
 }
 
-impl<S> MeteredIo<S> {
-    pub fn new(inner: S, state: Arc<Mutex<ReadState>>) -> Self {
-        MeteredIo {
-            inner,
-            state,
-            pending: Vec::with_capacity(READ_CHUNK),
+impl WsReader {
+    pub fn new(r: BoxRead, conn: Arc<WsConn>, budget: Budget, abort: Arc<Abort>) -> WsReader {
+        WsReader {
+            r,
+            buf: vec![0; READ_CHUNK].into_boxed_slice(),
             pos: 0,
+            end: 0,
+            conn,
+            budget,
+            abort,
+            left: 0,
+            mask: [0; 4],
+            off: 0,
+            fin: true,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, ReadState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    /// Gives back a handled message's read charge (`countRead(-readCharge(cap(data)))`).
+    pub fn release(&self, charge: usize) {
+        self.budget.release_read(charge);
     }
-}
 
-impl<S: AsyncRead + Unpin> AsyncRead for MeteredIo<S> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        out: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        if out.remaining() == 0 {
-            return Poll::Ready(Ok(()));
+    async fn fill(&mut self) -> io::Result<()> {
+        if self.pos == self.end {
+            self.pos = 0;
+            self.end = 0;
         }
+        let read = self.r.read(&mut self.buf[self.end..]);
+        let n = tokio::select! {
+            biased;
+            () = self.abort.aborted() => return Err(closed()),
+            n = read => n?,
+        };
+        if n == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        self.end += n;
+        Ok(())
+    }
+
+    async fn byte(&mut self) -> io::Result<u8> {
+        if self.pos == self.end {
+            self.fill().await?;
+        }
+        self.pos += 1;
+        Ok(self.buf[self.pos - 1])
+    }
+
+    async fn read_exact(&mut self, out: &mut [u8]) -> io::Result<()> {
+        for b in out.iter_mut() {
+            *b = self.byte().await?;
+        }
+        Ok(())
+    }
+
+    /// Up to `n` buffered or newly read bytes, at least one.
+    async fn some(&mut self, n: usize) -> io::Result<&[u8]> {
+        if self.pos == self.end {
+            self.fill().await?;
+        }
+        let take = n.min(self.end - self.pos);
+        self.pos += take;
+        Ok(&self.buf[self.pos - take..self.pos])
+    }
+
+    /// `readFrameHeader`.
+    async fn header(&mut self) -> io::Result<Header> {
+        let b0 = self.byte().await?;
+        let b1 = self.byte().await?;
+        let len = match b1 & 0x7f {
+            126 => {
+                let mut e = [0u8; 2];
+                self.read_exact(&mut e).await?;
+                u64::from(u16::from_be_bytes(e))
+            }
+            127 => {
+                let mut e = [0u8; 8];
+                self.read_exact(&mut e).await?;
+                u64::from_be_bytes(e)
+            }
+            n => u64::from(n),
+        };
+        if len > i64::MAX as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "received negative payload length",
+            ));
+        }
+        let masked = b1 & 0x80 != 0;
+        let mut mask = [0u8; 4];
+        if masked {
+            self.read_exact(&mut mask).await?;
+        }
+        Ok(Header {
+            fin: b0 & 0x80 != 0,
+            rsv: [b0 & 0x40 != 0, b0 & 0x20 != 0, b0 & 0x10 != 0],
+            opcode: b0 & 0x0f,
+            masked,
+            len,
+            mask,
+        })
+    }
+
+    /// `writeError`: the 1002 close carrying `reason`.
+    async fn protocol_error(&mut self, reason: &str) -> End {
+        let _ = self.conn.write_close(1002, reason.as_bytes()).await;
+        End::Protocol
+    }
+
+    /// `readLoop`: the next data frame's header, handling control frames on the way.
+    async fn next_frame(&mut self) -> Result<Header, End> {
         loop {
-            if this.pos < this.pending.len() {
-                let end = this.pending.len().min(this.pos + out.remaining());
-                let scanned = {
-                    let state = Arc::clone(&this.state);
-                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                    let r = st.scan(&mut this.pending[this.pos..end]);
-                    if let Err(f) = &r {
-                        st.failure = Some(f.clone());
+            let h = self.header().await.map_err(|_| End::Gone)?;
+            if h.rsv.iter().any(|b| *b) {
+                let [r1, r2, r3] = h.rsv;
+                let reason =
+                    format!("received header with unexpected rsv bits set: {r1}:{r2}:{r3}");
+                return Err(self.protocol_error(&reason).await);
+            }
+            if !h.masked {
+                return Err(End::Gone);
+            }
+            match h.opcode {
+                OP_CLOSE | OP_PING | OP_PONG => self.control(&h).await?,
+                OP_CONTINUATION | OP_TEXT | OP_BINARY => return Ok(h),
+                op => {
+                    let reason = format!("received unknown opcode opcode({op})");
+                    return Err(self.protocol_error(&reason).await);
+                }
+            }
+        }
+    }
+
+    /// `handleControl`.
+    async fn control(&mut self, h: &Header) -> Result<(), End> {
+        if h.len > MAX_CONTROL_PAYLOAD {
+            let reason = format!(
+                "received control frame payload with invalid length: {}",
+                h.len
+            );
+            return Err(self.protocol_error(&reason).await);
+        }
+        if !h.fin {
+            return Err(self
+                .protocol_error("received fragmented control frame")
+                .await);
+        }
+        let mut p = vec![0u8; h.len as usize];
+        match tokio::time::timeout(CONTROL_WAIT, self.read_exact(&mut p)).await {
+            Ok(Ok(())) => {}
+            _ => return Err(End::Gone),
+        }
+        for (i, b) in p.iter_mut().enumerate() {
+            *b ^= h.mask[i % 4];
+        }
+        match h.opcode {
+            OP_PING => self
+                .conn
+                .write_control(OP_PONG, &p)
+                .await
+                .map_err(|_| End::Gone),
+            OP_PONG => Ok(()),
+            _ => Err(self.peer_close(&p).await),
+        }
+    }
+
+    /// A peer's close (`handleControl`, `parseClosePayload`): checked, echoed unless a close was sent, and the
+    /// connection closed.
+    async fn peer_close(&mut self, p: &[u8]) -> End {
+        let (code, reason) = match p.len() {
+            0 => (1005, &[][..]),
+            1 => {
+                let reason = format!(
+                    "received invalid close payload: close payload {} too small, cannot even contain the 2 byte status code",
+                    super::http::go_quote_bytes(p)
+                );
+                return self.protocol_error(&reason).await;
+            }
+            _ => {
+                let code = u16::from_be_bytes([p[0], p[1]]);
+                if !valid_wire_close_code(code) {
+                    let reason = format!(
+                        "received invalid close payload: invalid status code {}",
+                        status_name(code)
+                    );
+                    return self.protocol_error(&reason).await;
+                }
+                (code, &p[2..])
+            }
+        };
+        let sent = {
+            let mut st = self.conn.state();
+            st.received = true;
+            st.sent
+        };
+        if !sent {
+            let _ = self.conn.write_close(code, reason).await;
+        }
+        if !self.conn.cas_closing() {
+            self.abort.abort();
+        }
+        End::Closed(code)
+    }
+
+    fn start(&mut self, h: &Header) {
+        self.left = h.len;
+        self.mask = h.mask;
+        self.off = 0;
+        self.fin = h.fin;
+    }
+
+    /// Up to `n` payload bytes of the current data frame, unmasked, onto `data`.
+    async fn payload(&mut self, data: &mut Vec<u8>, n: usize) -> io::Result<()> {
+        let n = n.min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let mask = self.mask;
+        let off = self.off;
+        let got = self.some(n).await?;
+        let len = got.len();
+        data.extend(
+            got.iter()
+                .enumerate()
+                .map(|(i, b)| b ^ mask[(off as usize + i) % 4]),
+        );
+        self.left -= len as u64;
+        self.off += len as u64;
+        Ok(())
+    }
+
+    /// The next message, of at most `limit` bytes (`Conn.Reader` and `readMessage` with `io.LimitReader(rd, limit+1)`).
+    pub async fn next_message(&mut self, limit: usize) -> Read {
+        let h = match self.next_frame().await {
+            Ok(h) => h,
+            Err(e) => return e.into(),
+        };
+        if h.opcode == OP_CONTINUATION {
+            return self
+                .protocol_error("received continuation frame without text or binary frame")
+                .await
+                .into();
+        }
+        let text = h.opcode == OP_TEXT;
+        self.start(&h);
+        let mut meter = ReadMeter::new(limit);
+        let mut data = Vec::with_capacity(meter.cap());
+        let end = loop {
+            if self.left == 0 {
+                if self.fin {
+                    break None;
+                }
+                match self.next_frame().await {
+                    Ok(h) if h.opcode == OP_CONTINUATION => {
+                        self.start(&h);
+                        continue;
                     }
-                    r
+                    Ok(_) => {
+                        break Some(
+                            self.protocol_error(
+                                "received new data message without finishing the previous message",
+                            )
+                            .await
+                            .into(),
+                        );
+                    }
+                    Err(e) => break Some(e.into()),
+                }
+            }
+            let room = (meter.cap() - data.len()).min(limit + 1 - data.len());
+            if self.payload(&mut data, room).await.is_err() {
+                break Some(Read::Gone);
+            }
+            if data.len() == limit + 1 {
+                return Read::OverLimit {
+                    text,
+                    data,
+                    charge: meter.take(),
                 };
-                match scanned {
-                    Err(_) => return Poll::Ready(Err(io::Error::other("relay: message refused"))),
-                    Ok((pass, consumed)) => {
-                        out.put_slice(&this.pending[this.pos..this.pos + pass]);
-                        this.pos += consumed;
-                        if pass > 0 {
-                            return Poll::Ready(Ok(()));
-                        }
-                        if consumed > 0 {
-                            continue;
-                        }
+            }
+            if meter.advance(data.len(), &self.budget).is_err() {
+                return Read::OverBudget;
+            }
+            if meter.cap() > data.capacity() {
+                data.reserve_exact(meter.cap() - data.len());
+            }
+        };
+        match end {
+            None => Read::Message {
+                text,
+                data,
+                charge: meter.take(),
+            },
+            Some(r) => {
+                meter.release(&self.budget);
+                r
+            }
+        }
+    }
+
+    /// Reads and drops what the peer sends until its close, an error or the abort (`waitCloseHandshake`): the rest of
+    /// the frame being read, then whole frames, control frames handled on the way.
+    pub async fn drain(&mut self) {
+        loop {
+            while self.left > 0 {
+                let n = usize::try_from(self.left).unwrap_or(usize::MAX);
+                match self.some(n).await {
+                    Ok(got) => {
+                        let len = got.len() as u64;
+                        self.left -= len;
                     }
+                    Err(_) => return,
                 }
             }
-            // Need more bytes: keep any partial frame header and read after it.
-            if this.pos > 0 {
-                this.pending.drain(..this.pos);
-                this.pos = 0;
-            }
-            let have = this.pending.len();
-            this.pending.resize(have + READ_CHUNK, 0);
-            let mut rb = ReadBuf::new(&mut this.pending[have..]);
-            match Pin::new(&mut this.inner).poll_read(cx, &mut rb) {
-                Poll::Pending => {
-                    this.pending.truncate(have);
-                    return Poll::Pending;
-                }
-                Poll::Ready(Err(e)) => {
-                    this.pending.truncate(have);
-                    return Poll::Ready(Err(e));
-                }
-                Poll::Ready(Ok(())) => {
-                    let n = rb.filled().len();
-                    this.pending.truncate(have + n);
-                    if n == 0 {
-                        return Poll::Ready(Ok(()));
-                    }
-                }
+            match self.next_frame().await {
+                Ok(h) => self.start(&h),
+                Err(_) => return,
             }
         }
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for MeteredIo<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
-impl<S> MeteredIo<S> {
-    /// The shared state (tests).
-    pub fn state(&self) -> MutexGuard<'_, ReadState> {
-        self.lock()
-    }
+/// The two halves of a relay WebSocket over `io`.
+pub fn split<S>(io: S, budget: Budget, abort: Arc<Abort>) -> (Arc<WsConn>, WsReader)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (r, w) = tokio::io::split(io);
+    let conn = WsConn::new(Box::new(w), Arc::clone(&abort));
+    let reader = WsReader::new(Box::new(r), Arc::clone(&conn), budget, abort);
+    (conn, reader)
 }
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::DuplexStream;
+
     use super::*;
     use crate::budget::{BudgetConfig, Pool, Source};
     use crate::contract::{ANSWER_LEN, MESSAGE_MAX};
 
-    fn state(limit: usize) -> (Arc<Pool>, Arc<Mutex<ReadState>>) {
-        let pool = Arc::new(Pool::new(&BudgetConfig::default()));
-        let b = Budget::new(Arc::clone(&pool), Arc::new(Source::default()));
-        (pool, ReadState::new(b, limit))
+    fn budget(max_reading: usize) -> (Arc<Pool>, Budget) {
+        let pool = Arc::new(Pool::new(&BudgetConfig {
+            max_reading,
+            ..BudgetConfig::default()
+        }));
+        (
+            Arc::clone(&pool),
+            Budget::new(pool, Arc::new(Source::default())),
+        )
+    }
+
+    /// A relay socket on one end of an in-memory connection; the test speaks on the other.
+    fn pair(max_reading: usize) -> (Arc<Pool>, Arc<WsConn>, WsReader, DuplexStream, Arc<Abort>) {
+        let (ours, theirs) = tokio::io::duplex(1 << 22);
+        let (pool, b) = budget(max_reading);
+        let abort = Abort::new();
+        let (conn, reader) = split(ours, b, Arc::clone(&abort));
+        (pool, conn, reader, theirs, abort)
     }
 
     /// A masked client frame.
-    fn frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
-        let mask = [1u8, 2, 3, 4];
-        let mut out = vec![if fin { 0x80 } else { 0 } | opcode];
+    fn frame(b0: u8, payload: &[u8]) -> Vec<u8> {
+        let key = [1u8, 2, 3, 4];
+        let mut f = vec![b0];
         let n = payload.len();
         if n < 126 {
-            out.push(0x80 | n as u8);
+            f.push(0x80 | n as u8);
         } else if n <= 0xffff {
-            out.push(0x80 | 126);
-            out.extend_from_slice(&(n as u16).to_be_bytes());
+            f.push(0x80 | 126);
+            f.extend_from_slice(&(n as u16).to_be_bytes());
         } else {
-            out.push(0x80 | 127);
-            out.extend_from_slice(&(n as u64).to_be_bytes());
+            f.push(0x80 | 127);
+            f.extend_from_slice(&(n as u64).to_be_bytes());
         }
-        out.extend_from_slice(&mask);
-        out.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
-        out
+        f.extend_from_slice(&key);
+        f.extend(payload.iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
+        f
     }
 
-    fn scan_all(
-        st: &Arc<Mutex<ReadState>>,
-        bytes: &mut [u8],
-    ) -> Result<(usize, usize), ReadFailure> {
-        st.lock().unwrap().scan(bytes)
+    /// The next server frame on the test's end: opcode and payload.
+    async fn server_frame(s: &mut DuplexStream) -> (u8, Vec<u8>) {
+        let mut h = [0u8; 2];
+        s.read_exact(&mut h).await.unwrap();
+        let len = match h[1] {
+            126 => {
+                let mut e = [0u8; 2];
+                s.read_exact(&mut e).await.unwrap();
+                usize::from(u16::from_be_bytes(e))
+            }
+            127 => {
+                let mut e = [0u8; 8];
+                s.read_exact(&mut e).await.unwrap();
+                u64::from_be_bytes(e) as usize
+            }
+            n => usize::from(n),
+        };
+        let mut p = vec![0u8; len];
+        s.read_exact(&mut p).await.unwrap();
+        (h[0] & 0x0f, p)
     }
 
-    #[test]
-    fn a_message_is_handed_on_alone_and_text_goes_on_as_binary() {
-        let (_, st) = state(MESSAGE_MAX);
-        let mut bytes = frame(true, 1, b"ping");
-        let first = bytes.len();
-        bytes.extend(frame(true, 2, b"next"));
-        let (pass, consumed) = scan_all(&st, &mut bytes).unwrap();
+    #[tokio::test]
+    async fn messages_arrive_whole_across_fragments_and_pings_are_answered_on_the_way() {
+        let (pool, _conn, mut rd, mut peer, _) = pair(32 << 20);
+        let mut bytes = frame(0x01, b"pi");
+        bytes.extend(frame(0x80 | OP_PING, b"x"));
+        bytes.extend(frame(0x80, b"ng"));
+        peer.write_all(&bytes).await.unwrap();
+        let got = rd.next_message(MESSAGE_MAX).await;
         assert_eq!(
-            (pass, consumed),
-            (first, first),
-            "stops after the first message"
+            got,
+            Read::Message {
+                text: true,
+                data: b"ping".to_vec(),
+                charge: 0
+            }
         );
-        assert_eq!(bytes[0] & 0x0f, 2, "text goes on as binary");
-        let done = st.lock().unwrap().take_completed().unwrap();
-        assert!(done.text);
+        assert_eq!(server_frame(&mut peer).await, (OP_PONG, b"x".to_vec()));
+        assert_eq!(pool.reading(), 0);
     }
 
-    #[test]
-    fn a_fragmented_message_completes_on_its_last_frame_and_control_frames_pass() {
-        let (_, st) = state(MESSAGE_MAX);
-        let mut bytes = frame(false, 2, b"ab");
-        bytes.extend(frame(true, 9, b"p"));
-        bytes.extend(frame(true, 0, b"cd"));
-        let total = bytes.len();
-        assert_eq!(scan_all(&st, &mut bytes).unwrap(), (total, total));
-        assert!(st.lock().unwrap().take_completed().is_some());
+    #[tokio::test]
+    async fn the_buffer_is_charged_on_go_s_schedule_and_its_charge_goes_back() {
+        let (pool, _conn, mut rd, mut peer, _) = pair(1 << 30);
+        peer.write_all(&frame(0x82, &vec![7; 300 << 10]))
+            .await
+            .unwrap();
+        match rd.next_message(MESSAGE_MAX).await {
+            Read::Message { data, charge, .. } => {
+                assert_eq!(data.len(), 300 << 10);
+                assert!(data.iter().all(|b| *b == 7));
+                // 300 KiB sit in the 416 KiB buffer: 308 KiB past the allowance.
+                assert_eq!(charge, 308 << 10);
+                assert_eq!(pool.reading(), 308 << 10);
+                assert!(data.capacity() >= 416 << 10);
+                rd.release(charge);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(pool.reading(), 0);
     }
 
-    #[test]
-    fn a_partial_header_waits_for_its_rest() {
-        let (_, st) = state(MESSAGE_MAX);
-        let mut bytes = frame(true, 2, &[0; 200]);
-        assert_eq!(scan_all(&st, &mut bytes[..3]).unwrap(), (0, 0));
-        let total = bytes.len();
-        assert_eq!(scan_all(&st, &mut bytes).unwrap(), (total, total));
+    #[tokio::test]
+    async fn a_declared_frame_allocates_only_what_arrived_and_was_charged() {
+        // A frame declaring 1 MiB of which 200 KiB arrived holds the 208 KiB buffer Go would, charged.
+        let (pool, _conn, mut rd, mut peer, abort) = pair(1 << 30);
+        let full = frame(0x82, &vec![1; 1 << 20]);
+        peer.write_all(&full[..14 + (200 << 10)]).await.unwrap();
+        let read = tokio::spawn(async move { rd.next_message(MESSAGE_MAX).await });
+        for _ in 0..5000 {
+            if pool.reading() == 100 << 10 {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep bounded poll (5 s) of a counter with no change notification
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(
+            pool.reading(),
+            100 << 10,
+            "the 208 KiB buffer, charged past the allowance"
+        );
+        abort.abort();
+        assert_eq!(read.await.unwrap(), Read::Gone);
+        assert_eq!(pool.reading(), 0);
     }
 
-    #[test]
-    fn an_unauthenticated_uplink_s_long_message_stops_after_97_bytes() {
-        let (_, st) = state(ANSWER_LEN);
-        let mut bytes = frame(true, 2, &[7; 1000]);
-        match scan_all(&st, &mut bytes) {
-            Err(ReadFailure::OverLimit { text, head, len }) => {
+    #[tokio::test]
+    async fn an_unauthenticated_uplink_s_long_message_is_read_to_97_bytes() {
+        let (_, _conn, mut rd, mut peer, _) = pair(32 << 20);
+        peer.write_all(&frame(0x82, &[5; 1000])).await.unwrap();
+        match rd.next_message(ANSWER_LEN).await {
+            Read::OverLimit { text, data, charge } => {
                 assert!(!text);
-                assert_eq!(head, vec![7; 5]);
-                assert_eq!(len, ANSWER_LEN + 1);
+                assert_eq!(data, vec![5; ANSWER_LEN + 1]);
+                assert_eq!(charge, 0);
             }
             other => panic!("{other:?}"),
         }
     }
 
-    #[test]
-    fn a_frame_declaring_more_than_the_limit_never_reaches_the_websocket() {
-        let (_, st) = state(MESSAGE_MAX);
-        let mut bytes = frame(true, 2, b"x");
-        // Declare 4 GiB without sending it.
-        bytes[1] = 0x80 | 127;
-        let mut huge = bytes[..2].to_vec();
-        huge.extend_from_slice(&(4u64 << 30).to_be_bytes());
-        huge.extend_from_slice(&[1, 2, 3, 4]);
-        huge.extend_from_slice(&[0; 10]);
-        let (pass, consumed) = scan_all(&st, &mut huge).unwrap();
-        assert_eq!(pass, 0);
-        assert_eq!(consumed, huge.len());
+    #[tokio::test]
+    async fn a_message_past_the_pool_is_refused_with_nothing_charged() {
+        // MaxReading 8 MiB: one source holds 1 MiB, so growing from 416 KiB to 832 KiB is refused.
+        let (pool, _conn, mut rd, mut peer, _) = pair(8 << 20);
+        peer.write_all(&frame(0x82, &vec![0; 900 << 10]))
+            .await
+            .unwrap();
+        assert_eq!(rd.next_message(MESSAGE_MAX).await, Read::OverBudget);
+        assert_eq!(pool.reading(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_peer_close_is_echoed_and_ends_the_connection() {
+        let (_, _conn, mut rd, mut peer, abort) = pair(32 << 20);
+        let mut p = 4000u16.to_be_bytes().to_vec();
+        p.push(0xff);
+        peer.write_all(&frame(0x80 | OP_CLOSE, &p)).await.unwrap();
+        assert_eq!(rd.next_message(MESSAGE_MAX).await, Read::Closed(4000));
+        assert_eq!(server_frame(&mut peer).await, (OP_CLOSE, p));
+        assert!(abort.is_aborted());
+    }
+
+    #[tokio::test]
+    async fn protocol_errors_write_coder_s_1002_and_nothing_after() {
+        let cases: Vec<(Vec<u8>, &str)> = vec![
+            (
+                frame(0xc2, &[0]),
+                "received header with unexpected rsv bits set: true:false:false",
+            ),
+            (frame(0x83, &[]), "received unknown opcode opcode(3)"),
+            (
+                frame(0x89, &[0; 126]),
+                "received control frame payload with invalid length: 126",
+            ),
+            (frame(0x09, &[]), "received fragmented control frame"),
+            (
+                frame(0x80, &[0]),
+                "received continuation frame without text or binary frame",
+            ),
+            (
+                [frame(0x02, &[0]), frame(0x82, &[0])].concat(),
+                "received new data message without finishing the previous message",
+            ),
+            (
+                frame(0x88, &[3]),
+                "received invalid close payload: close payload \"\\x03\" too small, cannot even contain the 2 byte status code",
+            ),
+            (
+                frame(0x88, &999u16.to_be_bytes()),
+                "received invalid close payload: invalid status code StatusCode(999)",
+            ),
+            (
+                frame(0x88, &1005u16.to_be_bytes()),
+                "received invalid close payload: invalid status code StatusNoStatusRcvd",
+            ),
+        ];
+        for (bytes, reason) in cases {
+            let (_, conn, mut rd, mut peer, _) = pair(32 << 20);
+            peer.write_all(&bytes).await.unwrap();
+            assert_eq!(
+                rd.next_message(MESSAGE_MAX).await,
+                Read::Protocol,
+                "{reason}"
+            );
+            let mut want = 1002u16.to_be_bytes().to_vec();
+            want.extend_from_slice(reason.as_bytes());
+            assert_eq!(server_frame(&mut peer).await, (OP_CLOSE, want), "{reason}");
+            assert!(
+                conn.write_frame(OP_BINARY, b"late").await.is_err(),
+                "no frame after a close"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unmasked_frames_and_negative_lengths_end_the_read_without_a_close() {
+        for bytes in [
+            vec![0x82, 1, 0],
+            vec![0x82, 0x80 | 127, 0x80, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4],
+        ] {
+            let (_, conn, mut rd, mut peer, _) = pair(32 << 20);
+            peer.write_all(&bytes).await.unwrap();
+            assert_eq!(rd.next_message(MESSAGE_MAX).await, Read::Gone);
+            // Nothing was written: the next frame the peer sees is this one.
+            conn.write_frame(OP_TEXT, b"x").await.unwrap();
+            assert_eq!(server_frame(&mut peer).await, (OP_TEXT, b"x".to_vec()));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_close_handshake_waits_for_the_reader_then_ends() {
+        let (_, conn, mut rd, mut peer, abort) = pair(32 << 20);
+        let (done, mut done_rx) = watch::channel(false);
+        let reader = tokio::spawn(async move {
+            rd.drain().await;
+            done.send_replace(true);
+        });
+        let closer = {
+            let conn = Arc::clone(&conn);
+            tokio::spawn(async move { conn.close_handshake(4404, b"", &mut done_rx).await })
+        };
+        assert_eq!(
+            server_frame(&mut peer).await,
+            (OP_CLOSE, 4404u16.to_be_bytes().to_vec())
+        );
+        // Data the peer still sends is drained, then its close ends the handshake.
+        peer.write_all(&frame(0x82, &[1; 10])).await.unwrap();
+        peer.write_all(&frame(0x88, &4404u16.to_be_bytes()))
+            .await
+            .unwrap();
+        reader.await.unwrap();
+        closer.await.unwrap();
+        assert!(abort.is_aborted());
     }
 
     #[test]
-    fn the_read_charge_follows_the_message_and_goes_back_on_drop() {
-        let (pool, st) = state(MESSAGE_MAX);
-        let mut bytes = frame(true, 2, &vec![0; 300 << 10]);
-        let total = bytes.len();
-        assert_eq!(scan_all(&st, &mut bytes).unwrap(), (total, total));
-        assert!(pool.reading() > 0);
-        let done = st.lock().unwrap().take_completed().unwrap();
-        st.lock().unwrap().release(done.charge);
-        assert_eq!(pool.reading(), 0);
-        let mut partial = frame(true, 2, &vec![0; 300 << 10]);
-        scan_all(&st, &mut partial[..(250 << 10)]).unwrap();
-        assert!(pool.reading() > 0);
-        drop(st);
-        assert_eq!(pool.reading(), 0, "a dropped reader gives its charge back");
+    fn close_payloads_and_names_are_coder_s() {
+        assert_eq!(close_payload(1005, b""), Vec::<u8>::new());
+        assert_eq!(close_payload(4404, b""), 4404u16.to_be_bytes().to_vec());
+        assert_eq!(
+            close_payload(1002, &[b'x'; 124]),
+            1011u16.to_be_bytes().to_vec()
+        );
+        assert_eq!(status_name(1000), "StatusNormalClosure");
+        assert_eq!(status_name(1015), "StatusTLSHandshake");
+        assert_eq!(status_name(1016), "StatusCode(1016)");
+        assert!(valid_wire_close_code(1014) && valid_wire_close_code(4999));
+        assert!(
+            !valid_wire_close_code(1004)
+                && !valid_wire_close_code(2999)
+                && !valid_wire_close_code(5000)
+        );
     }
 }

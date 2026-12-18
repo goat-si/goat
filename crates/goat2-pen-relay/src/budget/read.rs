@@ -63,6 +63,11 @@ impl ReadMeter {
         std::mem::take(&mut self.charged)
     }
 
+    /// The read buffer's capacity now (Go's `cap(buf)`): the reader fills it before the next step.
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+
     fn hold(&mut self, held: usize, budget: &Budget) -> bool {
         let want = held.saturating_sub(READ_ALLOWANCE);
         if want > self.charged && !budget.try_read(want - self.charged) {

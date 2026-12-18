@@ -31,7 +31,7 @@ pub use http::{decode_path, go_quote, query_get, query_pairs};
 pub use listen::{CapConn, CapListener};
 pub use server::{Relay, Wiring};
 pub use source::{addr_source_key, source_key};
-pub use ws_io::{Completed, MeteredIo, READ_CHUNK, ReadFailure, ReadState};
+pub use ws_io::{READ_CHUNK, Read, WsConn, WsReader, close_payload, valid_wire_close_code};
 
 /// Whether a client's first binary message is a Noise handshake whose bytes 1..33 are an X25519 ephemeral the relay
 /// checks (`noiseSessionKind`, `mempressure.go:61-63`, used at `relayserver.go:1946`).

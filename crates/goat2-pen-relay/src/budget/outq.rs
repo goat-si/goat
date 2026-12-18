@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use bytes::Bytes;
 use goat2_pen_proto::wire;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -78,10 +77,9 @@ pub type WriteFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// The part of a WebSocket the queue writes to (Go's `wsWriter`). Aborting goes through the socket's [`Abort`].
 pub trait WsWriter: Send + 'static {
     /// One message; it fails when the connection does.
-    fn write(&mut self, text: bool, data: Bytes) -> WriteFuture<'_, io::Result<()>>;
-    /// The close handshake with `code` and `reason` (Go's `Conn.Close`); it ends the connection. Code 1005 with no
-    /// reason is a close frame without a status.
-    fn close(&mut self, code: u16, reason: Bytes) -> WriteFuture<'_, ()>;
+    fn write(&mut self, text: bool, data: Box<[u8]>) -> WriteFuture<'_, io::Result<()>>;
+    /// The close handshake with `code` and no reason (Go's `Conn.Close`); it ends the connection.
+    fn close(&mut self, code: u16) -> WriteFuture<'_, ()>;
 }
 
 /// Item flags (`itemText` ...).
@@ -90,11 +88,11 @@ const ITEM_PONG: u8 = 1 << 1;
 const ITEM_CHARGED: u8 = 1 << 2;
 const ITEM_SESSION: u8 = 1 << 3;
 
+/// One queued message. Kept small: Go's `itemOverhead` pays for four ring slots, which is what a ring at a quarter
+/// full holds per item.
 #[derive(Debug)]
 struct OutItem {
-    data: Bytes,
-    /// What Go's buffer for `data` takes (`cap(it.data)`).
-    cap: usize,
+    data: Box<[u8]>,
     /// The client session a DATA frame on an uplink belongs to, else 0.
     sid: u32,
     close: u16,
@@ -102,9 +100,8 @@ struct OutItem {
 }
 
 impl OutItem {
-    fn new(data: Bytes, sid: u32, flags: u8) -> Self {
+    fn new(data: Box<[u8]>, sid: u32, flags: u8) -> Self {
         OutItem {
-            cap: go_cap(data.len()),
             data,
             sid,
             close: 0,
@@ -112,25 +109,27 @@ impl OutItem {
         }
     }
 
+    fn close(code: u16) -> Self {
+        OutItem {
+            data: Box::default(),
+            sid: 0,
+            close: code,
+            flags: 0,
+        }
+    }
+
     fn is(&self, flag: u8) -> bool {
         self.flags & flag != 0
     }
 
+    /// What it costs (`cost`): Go's buffer for its data (`cap(it.data)`) and its slot.
     fn cost(&self) -> usize {
-        self.cap + ITEM_OVERHEAD
+        go_cap(self.data.len()) + ITEM_OVERHEAD
     }
 }
 
-/// A close item: its reason rides in `data` and costs nothing, as Go's close item holds no buffer.
-fn close_item(code: u16, reason: Bytes) -> OutItem {
-    OutItem {
-        data: reason,
-        cap: 0,
-        sid: 0,
-        close: code,
-        flags: 0,
-    }
-}
+/// The ring's smallest size (`minRing`).
+const MIN_RING: usize = 8;
 
 #[derive(Debug, Default)]
 struct State {
@@ -249,7 +248,7 @@ impl OutQueue {
         }
         let mut buf = Vec::with_capacity(n);
         fill(&mut buf);
-        let it = OutItem::new(Bytes::from(buf), sid, ITEM_CHARGED);
+        let it = OutItem::new(buf.into_boxed_slice(), sid, ITEM_CHARGED);
         let cost = it.cost();
         if cost > reserved {
             if !self.try_charge(cost - reserved) {
@@ -266,7 +265,7 @@ impl OutQueue {
 
     /// A binary control message (the challenge).
     pub fn binary(&self, b: &[u8]) {
-        self.push(OutItem::new(Bytes::copy_from_slice(b), 0, 0));
+        self.push(OutItem::new(b.into(), 0, 0));
     }
 
     /// A text control message; a pong past [`MAX_QUEUED_PONGS`] waiting is dropped.
@@ -275,7 +274,7 @@ impl OutQueue {
         if s == "pong" {
             flags |= ITEM_PONG;
         }
-        self.push(OutItem::new(Bytes::copy_from_slice(s.as_bytes()), 0, flags));
+        self.push(OutItem::new(s.as_bytes().into(), 0, flags));
     }
 
     fn push(&self, it: OutItem) {
@@ -367,7 +366,7 @@ impl OutQueue {
 
     /// Queues `b` on `n` bytes [`OutQueue::reserve`] set aside (`pushReserved`).
     pub fn push_reserved(&self, b: &[u8], n: usize) {
-        let it = OutItem::new(Bytes::copy_from_slice(b), 0, ITEM_CHARGED | ITEM_SESSION);
+        let it = OutItem::new(b.into(), 0, ITEM_CHARGED | ITEM_SESSION);
         {
             let mut st = self.lock();
             if st.done {
@@ -388,25 +387,7 @@ impl OutQueue {
 
     /// Queues the close; a writer still busy after the write timeout is aborted (`close`).
     pub fn close(&self, code: u16) {
-        self.push(close_item(code, Bytes::new()));
-        self.arm_close_timer();
-    }
-
-    /// The close coder/websocket writes from its reader, ahead of whatever is queued: the echo of a peer's close, or
-    /// the 1002 of a protocol error (`writeError`). What is still queued is dropped, as Go's later writes on a closing
-    /// connection fail. Nothing happens once the queue has its close.
-    pub fn echo_close(&self, code: u16, reason: &[u8]) {
-        {
-            let mut st = self.lock();
-            if st.done {
-                return;
-            }
-            self.drop_locked(&mut st);
-            let it = close_item(code, Bytes::copy_from_slice(reason));
-            st.bytes += it.cost();
-            st.ring.push_back(it);
-        }
-        self.wake.notify_one();
+        self.push(OutItem::close(code));
         self.arm_close_timer();
     }
 
@@ -474,6 +455,11 @@ impl OutQueue {
         if it.is(ITEM_PONG) {
             st.pongs -= 1;
         }
+        // The ring halves at a quarter full, so a drained queue does not keep its peak.
+        let cap = st.ring.capacity();
+        if cap > MIN_RING && st.ring.len() <= cap / 4 {
+            st.ring.shrink_to(cap / 2);
+        }
         Some(it)
     }
 
@@ -526,7 +512,7 @@ impl OutQueue {
                 let closed = tokio::select! {
                     biased;
                     () = self.abort.aborted() => true,
-                    r = tokio::time::timeout(self.timeout, ws.close(it.close, it.data)) => r.is_ok(),
+                    r = tokio::time::timeout(self.timeout, ws.close(it.close)) => r.is_ok(),
                 };
                 if !closed {
                     self.abort.abort();
@@ -574,7 +560,7 @@ mod tests {
     }
 
     impl WsWriter for Stalled {
-        fn write(&mut self, _text: bool, _data: Bytes) -> WriteFuture<'_, io::Result<()>> {
+        fn write(&mut self, _text: bool, _data: Box<[u8]>) -> WriteFuture<'_, io::Result<()>> {
             let s = self.clone();
             Box::pin(async move {
                 loop {
@@ -589,7 +575,7 @@ mod tests {
             })
         }
 
-        fn close(&mut self, _code: u16, _reason: Bytes) -> WriteFuture<'_, ()> {
+        fn close(&mut self, _code: u16) -> WriteFuture<'_, ()> {
             Box::pin(async {})
         }
     }
@@ -607,11 +593,11 @@ mod tests {
     }
 
     impl WsWriter for Fast {
-        fn write(&mut self, _text: bool, _data: Bytes) -> WriteFuture<'_, io::Result<()>> {
+        fn write(&mut self, _text: bool, _data: Box<[u8]>) -> WriteFuture<'_, io::Result<()>> {
             Box::pin(async { Ok(()) })
         }
 
-        fn close(&mut self, code: u16, _reason: Bytes) -> WriteFuture<'_, ()> {
+        fn close(&mut self, code: u16) -> WriteFuture<'_, ()> {
             self.closes.lock().unwrap().push(code);
             Box::pin(async {})
         }
@@ -628,6 +614,39 @@ mod tests {
     #[test]
     fn session_frame_cost_is_go_s() {
         assert_eq!(SESSION_FRAME_COST, 136);
+    }
+
+    #[test]
+    fn item_overhead_covers_a_ring_slot_at_a_quarter_full() {
+        // held_internal_test.go:137-142.
+        assert!(4 * std::mem::size_of::<OutItem>() <= ITEM_OVERHEAD);
+    }
+
+    #[tokio::test]
+    async fn a_drained_ring_gives_back_its_peak() {
+        let ws = Stalled::default();
+        let q = OutQueue::start(
+            Box::new(ws.clone()),
+            Abort::new(),
+            Duration::from_secs(3600),
+            None,
+            None,
+        );
+        for _ in 0..4096 {
+            q.binary(&[0]);
+        }
+        let peak = q.lock().ring.capacity();
+        assert!(peak >= 4000);
+        ws.release();
+        while !q.lock().ring.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        // One pop past a quarter full halves it, so the drained ring is far below its peak.
+        assert!(
+            q.lock().ring.capacity() < peak / 2,
+            "{} of {peak}",
+            q.lock().ring.capacity()
+        );
     }
 
     #[tokio::test]

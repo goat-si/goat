@@ -272,9 +272,12 @@ pub fn verify_client_request<B>(req: &Request<B>) -> Result<String, Box<Response
         ));
     }
     let key = keys[0].trim();
-    let valid = base64::engine::general_purpose::STANDARD
-        .decode(key)
-        .is_ok_and(|v| v.len() == 16);
+    // Go's StdEncoding accepts nonzero unused trailing bits; so does this.
+    let engine = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+    );
+    let valid = engine.decode(key).is_ok_and(|v| v.len() == 16);
     if !valid {
         let msg = format!(
             "WebSocket protocol violation: invalid Sec-WebSocket-Key {}, must be a 16 byte base64 encoded string",

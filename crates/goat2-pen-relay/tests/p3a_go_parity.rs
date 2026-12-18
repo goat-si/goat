@@ -83,6 +83,11 @@ async fn p3a_http_answers_match_go_byte_for_byte() {
                 "short key",
                 get(&t, &format!("/v1/node/{id}"), &["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: c2hvcnQ="]).await,
             );
+            // Go's base64 decoding accepts nonzero unused trailing bits: "R" where "Q" ends the RFC example key.
+            ask(
+                "key with trailing bits",
+                get(&t, &format!("/v1/node/{id}"), &["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZR=="]).await,
+            );
             ask(
                 "post",
                 raw_http(&t, &format!("POST /v1/node/{id} HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\nConnection: close\r\n{}", t.addr(), UPGRADE.join("\r\n"))).await,
@@ -547,6 +552,15 @@ async fn p3a_malformed_websocket_frames_end_the_socket_as_go_does() {
             "new message mid-message",
             [masked(0x2, &[0]), masked(0x80 | 0x2, &[0])].concat(),
         ),
+        // A ping and a close in one packet: the pong goes out before the close is echoed.
+        (
+            "ping then close",
+            [
+                masked(0x80 | 0x9, b"p"),
+                masked(0x80 | 0x8, &1000u16.to_be_bytes()),
+            ]
+            .concat(),
+        ),
     ];
     let cases = Arc::new(cases);
     let t = both(&[], Config::default(), |t| {
@@ -589,43 +603,36 @@ async fn p3a_malformed_websocket_frames_end_the_socket_as_go_does() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_an_empty_frame_flood_ends_only_its_own_session() {
-    // relayserver_test.go:700-719: the node reads nothing, so OPEN and empty DATA frames pile up toward it.
+    // relayserver_test.go:700-719: once the node stops reading, an answered session's empty DATA frames pile up toward
+    // it, and only that session ends (its fair share of the uplink's queue), never the uplink.
     let t = both(&[], Config::default(), |t| async move {
-        let n = ready(
-            &t,
-            NodeOpts {
-                no_ack: true,
-                ..NodeOpts::default()
-            },
-        )
-        .await;
-        let mut c = client(&t, &n.node_id, true).await;
+        let mut n = ready(&t, NodeOpts::default()).await;
+        let mut s = active(&t, &mut n, true).await;
+        n.pause_reading();
         let mut sent = 0u64;
-        while !c.has_ended() && sent < 2_000_000 {
-            c.send(&[]).await;
+        while !s.c.has_ended() && sent < 2_000_000 {
+            s.c.send(&[]).await;
             sent += 1;
         }
-        let end = c.ended().await;
-        // Still online: a new client gets its OPEN through.
-        let mut n = n;
+        let end = s.c.ended().await;
+        n.resume_reading();
+        let close = n.close_of(s.sid).await;
+        // Still online: the uplink answers a ping, and a new client gets its OPEN through.
+        n.wait_online().await;
         let _again = client(&t, &n.node_id, true).await;
-        let mut opens = 0;
-        loop {
-            let (typ, _, _) = n.frame().await;
-            if typ == wire::FRAME_OPEN {
-                opens += 1;
-                if opens == 2 {
-                    break;
-                }
-            }
-        }
+        let open = n.frame().await.0;
         vec![
             format!("flood {end:?}"),
-            "second OPEN reached the node".to_owned(),
+            format!("CLOSE {close}"),
+            format!("then OPEN {}", open == wire::FRAME_OPEN),
+            format!("more than one frame queued: {}", sent > 1),
         ]
     })
     .await;
     assert!(t[0].contains(&format!("code: {TIMEOUT}")));
+    assert_eq!(t[1], format!("CLOSE {TIMEOUT}"));
+    assert_eq!(t[2], "then OPEN true");
+    assert_eq!(t[3], "more than one frame queued: true");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

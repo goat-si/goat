@@ -11,7 +11,6 @@ use std::net::TcpListener as StdTcpListener;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use goat2_pen_proto::identity::valid_node_id;
 use goat2_pen_proto::wire;
@@ -27,11 +26,11 @@ use super::http::{
     switching_protocols, verify_client_request, wants_websocket,
 };
 use super::listen::CapListener;
-use super::socket::{self, SinkWriter};
+use super::socket::{self, ConnWriter};
 use super::source::source_key;
 use crate::budget::{Budget, OutQueue, Pool, Shares};
 use crate::config::Config;
-use crate::contract::{ANSWER_LEN, CODE_TRY_AGAIN_LATER, Limits, MESSAGE_MAX};
+use crate::contract::{CODE_TRY_AGAIN_LATER, Limits};
 use crate::error::Error;
 use crate::hooks::{Hooks, NoHooks, Role};
 use crate::room::{Room, RoomEnv, RoomHost, Sock, SockId};
@@ -434,25 +433,21 @@ impl Core {
             self.unreserve(&k);
             return;
         };
-        let limit = if k.role == Role::Node {
-            ANSWER_LEN
-        } else {
-            MESSAGE_MAX
-        };
-        let (ws, read_state) = socket::open(upgraded, k.budget.clone(), limit).await;
-        let (sink, stream) = ws.split();
+        let (conn, mut reader) = socket::open(upgraded, k.budget.clone(), Arc::clone(&k.abort));
         let (reader_done, reader_done_rx) = watch::channel(false);
         let hooks = Arc::clone(&self.env.hooks);
         let role = k.role;
         let out = OutQueue::start(
-            Box::new(SinkWriter::new(sink, Arc::clone(&k.abort), reader_done_rx)),
+            Box::new(ConnWriter::new(conn, reader_done_rx)),
             Arc::clone(&k.abort),
             self.env.limits.write_timeout,
             Some(k.budget.clone()),
             Some(Box::new(move || hooks.on_write_failed(role))),
         );
-        let (room, closing, evicted) = self.join(&k);
+        let (room, closing) = self.join(&k);
         room.join(Arc::clone(&k), Arc::clone(&out));
+        // Only now may an eviction reach the socket through its room, so the eviction mark is read after it joined.
+        let evicted = self.publish_room(&k, &room);
         self.hooks().on_socket_start(&k.node_id, k.role, k.control);
         if closing {
             // Close took its list of sockets before this one joined.
@@ -469,7 +464,7 @@ impl Core {
             }
             _ => room.accept_client(k.id),
         };
-        socket::read_loop(&room, &k, stream, &read_state, &out, handle).await;
+        socket::read_loop(&room, &k, &mut reader, handle).await;
         reader_done.send_replace(true);
         out.wait().await;
         room.leave(k.id);
@@ -477,8 +472,9 @@ impl Core {
         self.hooks().on_socket_done(&k.node_id, k.role);
     }
 
-    /// Registers `k` and puts it in its node's room, made if need be (`ServeHTTP` after `Accept`).
-    fn join(&self, k: &Arc<Sock>) -> (Arc<Room>, bool, bool) {
+    /// Registers `k` and counts it in its node's room, made if need be (`ServeHTTP` after `Accept`). The socket's
+    /// room is published by [`Core::publish_room`] once the room holds it.
+    fn join(&self, k: &Arc<Sock>) -> (Arc<Room>, bool) {
         let mut st = self.lock();
         st.socks.insert(k.id, Arc::clone(k));
         let closing = st.closing;
@@ -491,9 +487,16 @@ impl Core {
                 refs: 0,
             });
         entry.refs += 1;
-        let room = Arc::clone(&entry.room);
-        let _ = k.room.set(Arc::clone(&room));
-        (room, closing, k.evicted.load(Ordering::SeqCst))
+        (Arc::clone(&entry.room), closing)
+    }
+
+    /// Makes `room` the socket's, under the server lock as Go sets `k.room`, and reports whether a newer uplink
+    /// evicted it meanwhile. An eviction before this finds no room and only marks the socket; one after it reaches
+    /// the socket in its room.
+    fn publish_room(&self, k: &Arc<Sock>, room: &Arc<Room>) -> bool {
+        let _st = self.lock();
+        let _ = k.room.set(Arc::clone(room));
+        k.evicted.load(Ordering::SeqCst)
     }
 
     /// Counts a socket against the caps before it is accepted (`reserve`). An uplink past the unauthenticated cap for
@@ -616,6 +619,62 @@ mod tests {
     use super::*;
     use crate::accounting::Meter;
     use crate::policy::Token;
+
+    /// A writer that takes everything.
+    struct Sink;
+
+    impl crate::budget::WsWriter for Sink {
+        fn write(
+            &mut self,
+            _text: bool,
+            _data: Box<[u8]>,
+        ) -> crate::budget::WriteFuture<'_, std::io::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn close(&mut self, _code: u16) -> crate::budget::WriteFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn an_eviction_while_the_uplink_joins_its_room_is_not_lost() {
+        // The window Go's afterAccept hook opens (relayserver.go:746-759,805-813): a newer uplink evicts this one
+        // after it joined the server and before its room is published.
+        let config = Config {
+            transport: TransportConfig {
+                max_unauth_per_node: 1,
+                ..TransportConfig::default()
+            },
+            ..Config::default()
+        };
+        let relay = Relay::new(config, Wiring::default()).unwrap();
+        let core = &relay.core;
+        let node = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (first, none) = core
+            .reserve(node, "192.0.2.1", Role::Node, false, true)
+            .unwrap();
+        assert!(none.is_none());
+        let (room, _) = core.join(&first);
+        let (_second, victim) = core
+            .reserve(node, "192.0.2.1", Role::Node, false, true)
+            .unwrap();
+        let victim = victim.expect("the oldest unauthenticated uplink is the victim");
+        assert_eq!(victim.id, first.id);
+        core.evict(&victim);
+        let out = OutQueue::start(
+            Box::new(Sink),
+            Arc::clone(&first.abort),
+            std::time::Duration::from_secs(10),
+            None,
+            None,
+        );
+        room.join(Arc::clone(&first), out);
+        assert!(
+            core.publish_room(&first, &room),
+            "the eviction is seen once the room is published"
+        );
+    }
 
     #[test]
     fn settings_whose_lane_is_not_wired_in_are_refused() {

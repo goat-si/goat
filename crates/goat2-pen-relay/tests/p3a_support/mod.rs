@@ -189,7 +189,7 @@ impl Drop for GoRelay {
 
 pub fn start_go(flags: &[&str]) -> GoRelay {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(go_binary())
+    let child = Command::new(go_binary())
         .args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"])
         .args(flags)
         .env_clear()
@@ -198,22 +198,30 @@ pub fn start_go(flags: &[&str]) -> GoRelay {
         .stderr(Stdio::null())
         .spawn()
         .expect("start the Go relay");
-    let stdout = child.stdout.take().unwrap();
-    let mut line = String::new();
-    BufReader::new(stdout).read_line(&mut line).unwrap();
+    // The guard owns the child from here on: whatever happens next, it is killed and reaped.
+    let mut relay = GoRelay {
+        child,
+        target: Target { url: String::new() },
+        _home: home,
+    };
+    let stdout = relay.child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the Go relay did not say where it listens within 60 s");
     // "goat2-pen relay listening on 127.0.0.1:PORT (mode)"
     let addr = line
         .split_whitespace()
         .find(|w| w.starts_with("127.0.0.1:"))
         .unwrap_or_else(|| panic!("Go relay said {line:?}"))
         .to_owned();
-    GoRelay {
-        child,
-        target: Target {
-            url: format!("http://{addr}"),
-        },
-        _home: home,
-    }
+    relay.target.url = format!("http://{addr}");
+    relay
 }
 
 /// One HTTP answer as both relays must give it: status, the headers that carry meaning, and the body.
@@ -383,6 +391,8 @@ pub struct WsPeer {
     pub texts: mpsc::UnboundedReceiver<String>,
     ended: watch::Receiver<Option<Ended>>,
     pub received: Arc<AtomicU64>,
+    /// While set, the reader stops reading (Go's `noRead`): what the relay sends piles up toward this peer.
+    paused: watch::Sender<bool>,
 }
 
 fn client_config() -> WebSocketConfig {
@@ -447,10 +457,14 @@ impl WsPeer {
         let received = Arc::new(AtomicU64::new(0));
         let rx = Arc::clone(&received);
         let ack_sink = Arc::clone(&sink);
+        let (paused, mut paused_rx) = watch::channel(false);
         tokio::spawn(async move {
             let mut ack: Option<bool> = None;
             let mut acked = 0u64;
             loop {
+                if paused_rx.wait_for(|p| !*p).await.is_err() {
+                    return;
+                }
                 let next = stream.next().await;
                 if ack.is_none() {
                     ack = ack_rx.try_recv().ok();
@@ -503,10 +517,20 @@ impl WsPeer {
                 texts,
                 ended,
                 received,
+                paused,
             },
             None,
             ack_tx,
         )
+    }
+
+    /// Stops reading after the message being read.
+    pub fn pause_reading(&self) {
+        self.paused.send_replace(true);
+    }
+
+    pub fn resume_reading(&self) {
+        self.paused.send_replace(false);
     }
 
     pub async fn send(&self, b: &[u8]) {
