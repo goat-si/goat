@@ -146,10 +146,14 @@ public struct WorkspaceSearchField: View {
     @Environment(\.goatPalette) private var palette
     public let placeholder: String
     @Binding public var text: String
+    /// RN `autoFocus`: the Threads field focuses as it opens (`ThreadsTabHeader.tsx:102-106`).
+    public let autoFocus: Bool
+    @FocusState private var isFocused: Bool
 
-    public init(_ placeholder: String, text: Binding<String>) {
+    public init(_ placeholder: String, text: Binding<String>, autoFocus: Bool = false) {
         self.placeholder = placeholder
         self._text = text
+        self.autoFocus = autoFocus
     }
 
     public var body: some View {
@@ -162,13 +166,20 @@ public struct WorkspaceSearchField: View {
                 .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(palette.foreground.color)
                 .textFieldStyle(.plain)
+                .focused($isFocused)
+                // RN `returnKeyType="search"` + `onSubmitEditing={Keyboard.dismiss}` (`WorkspaceSearchField.tsx:52-55`).
+                .submitLabel(.search)
+                .onSubmit { isFocused = false }
+                .accessibilityLabel(placeholder)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
             if !text.isEmpty {
                 Button {
+                    // RN clears and keeps the keyboard (`ThreadsTabHeader.tsx:109-112`).
                     text = ""
+                    isFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 18))
@@ -194,6 +205,9 @@ public struct WorkspaceSearchField: View {
         )
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.bottom, 8)
+        .onAppear {
+            if autoFocus { isFocused = true }
+        }
     }
 }
 

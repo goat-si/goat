@@ -35,7 +35,7 @@ public struct ThreadsTabView: View {
             }
 
             if viewModel.isSearchPresented {
-                WorkspaceSearchField("Search threads", text: $viewModel.searchQuery)
+                WorkspaceSearchField("Search threads", text: $viewModel.searchQuery, autoFocus: true)
             }
 
             ThreadsFilterBarView(
