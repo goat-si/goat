@@ -18,10 +18,16 @@ use super::*;
 /// (a file this build cannot read counts as Go, its defaults). Called once by the host's start before anything reads
 /// the selection; one read before it keeps the selection it made, and the setting applies at the next start.
 pub fn init_from_settings(data_dir: &Path) {
-    let setting = goat2_host_kit::settings::SettingsStore::open(data_dir)
-        .get()
-        .pen_impl;
+    let setting = setting_in(data_dir);
     note_init(setting, goat2_mesh::pen::init_impl_selection(Some(setting)));
+}
+
+/// The Labs choice stored in `<data_dir>/settings.json`: Go when it is absent, and when the file is missing or cannot be
+/// read (its defaults).
+pub fn setting_in(data_dir: &Path) -> PenImplChoice {
+    goat2_host_kit::settings::SettingsStore::open(data_dir)
+        .get()
+        .pen_impl
 }
 
 fn note_init(

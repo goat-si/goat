@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use goat2_contracts::PenImplChoice;
 use goat2_mesh::pen::PenImpl;
 
 use super::*;
@@ -22,6 +23,23 @@ fn only_this_channel_s_goat2_pen_rust_is_rust() {
         assert_eq!(starts_rust(PenChannel::Release, program), rust, "{program}");
     }
     assert!(starts_rust(PenChannel::Dev, "/x/goat2-dev-pen-rust"));
+}
+
+/// The host reads the Labs choice from settings.json at start; anything it cannot read is Go.
+#[test]
+fn the_stored_labs_choice_is_read_and_anything_unreadable_is_go() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(setting_in(dir.path()), PenImplChoice::Go);
+    let file = dir.path().join("settings.json");
+    std::fs::write(&file, r#"{"version":1,"settings":{"penImpl":"rust"}}"#).unwrap();
+    assert_eq!(setting_in(dir.path()), PenImplChoice::Rust);
+    std::fs::write(&file, r#"{"version":1,"settings":{"penImpl":"go"}}"#).unwrap();
+    assert_eq!(setting_in(dir.path()), PenImplChoice::Go);
+    // a newer GOAT's file is not read: its defaults (Go) apply
+    std::fs::write(&file, r#"{"version":2,"settings":{"penImpl":"rust"}}"#).unwrap();
+    assert_eq!(setting_in(dir.path()), PenImplChoice::Go);
+    std::fs::write(&file, r#"{"version":1,"settings":{"penImpl":"auto"}}"#).unwrap();
+    assert_eq!(setting_in(dir.path()), PenImplChoice::Go);
 }
 
 #[test]
