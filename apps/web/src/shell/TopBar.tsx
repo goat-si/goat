@@ -2,14 +2,20 @@
 // Reuses v1's ThreadTitlebarControls so every screen gets identical icons, sizing, spacing, disabled-aware
 // History Back/Forward, and right-aligned GOAT logo SVG without hand-editing generated paper/parts.tsx.
 import type { ReactNode } from "react";
-import { isMacDesktop, useWindowControlsOverlayInsets } from "../lib/windowControlsOverlay.ts";
+import {
+  isMacDesktop,
+  resolveMacTitlebarControlsLeft,
+  useMacWindowChromeState,
+  useWindowControlsOverlayInsets,
+  type MacTitlebarMetrics,
+} from "../lib/windowControlsOverlay.ts";
 import { ThreadTitlebarControls, V1Boundary } from "../surfaces.shell.ts";
 
 export const TOPBAR_HEIGHT = 40;
 export const RAIL_WIDTH = 44;
-const MACOS_TITLEBAR_CONTROLS_LEFT = 91;
 const COMPACT_TITLEBAR_CONTROLS_LEFT = 8;
-export const TITLEBAR_CONTROLS_LEFT = MACOS_TITLEBAR_CONTROLS_LEFT;
+/** The macOS toggle offset at 100% zoom on Tahoe (76 pt buttons edge + 18 pt gap); the live value follows the zoom. */
+export const TITLEBAR_CONTROLS_LEFT = resolveMacTitlebarControlsLeft({ zoomFactor: 1 });
 
 export interface TitlebarLeftLayout {
   readonly controlsLeft: number;
@@ -19,23 +25,32 @@ export interface TitlebarLeftLayout {
 
 /**
  * Resolves left-side titlebar control geometry per platform:
- * - macOS Desktop (`hiddenInset`): reserves 91px for native traffic lights (`insetLeft = 47`).
+ * - macOS Desktop (`hiddenInset`): starts the toggle past the native traffic lights plus an 18 pt gap, in CSS px for
+ *   the current zoom (Tahoe at 100%: 94px, `insetLeft = 50`; at 80%: 118px). Native full screen hides the lights, so
+ *   the toggle moves to the compact 8px offset.
  * - Windows/Linux Desktop & Web: compact `8px` offset (centers the 28px sidebar toggle directly
  *   above the 44px rail), expanding automatically if a Linux WM places native buttons on the left.
  */
 export function getTitlebarLeftLayout(options?: {
   readonly macDesktop?: boolean | undefined;
   readonly wcoLeftInset?: number | undefined;
+  /** macOS only: where this macOS's traffic lights end (window points); defaults to Tahoe's. */
+  readonly macMetrics?: MacTitlebarMetrics | null | undefined;
+  /** macOS only: the page zoom factor; defaults to 1. */
+  readonly zoomFactor?: number | undefined;
+  /** macOS only: native full screen, where the traffic lights are hidden. */
+  readonly fullscreen?: boolean | undefined;
 }): TitlebarLeftLayout {
   const macDesktop = options?.macDesktop ?? isMacDesktop();
-  if (macDesktop) {
+  if (macDesktop && options?.fullscreen !== true) {
+    const controlsLeft = resolveMacTitlebarControlsLeft({ metrics: options?.macMetrics, zoomFactor: options?.zoomFactor });
     return {
-      controlsLeft: MACOS_TITLEBAR_CONTROLS_LEFT,
-      insetLeft: MACOS_TITLEBAR_CONTROLS_LEFT - RAIL_WIDTH,
+      controlsLeft,
+      insetLeft: controlsLeft - RAIL_WIDTH,
       hasMacTrafficLights: true,
     };
   }
-  const wcoLeft = Math.max(0, Math.round(options?.wcoLeftInset ?? 0));
+  const wcoLeft = macDesktop ? 0 : Math.max(0, Math.round(options?.wcoLeftInset ?? 0));
   const controlsLeft = wcoLeft > 0 ? wcoLeft + COMPACT_TITLEBAR_CONTROLS_LEFT : COMPACT_TITLEBAR_CONTROLS_LEFT;
   return {
     controlsLeft,
@@ -46,9 +61,14 @@ export function getTitlebarLeftLayout(options?: {
 
 export function useTitlebarLeftLayout(): TitlebarLeftLayout {
   const wco = useWindowControlsOverlayInsets();
+  const macDesktop = isMacDesktop();
+  const macChrome = useMacWindowChromeState();
   return getTitlebarLeftLayout({
-    macDesktop: isMacDesktop(),
+    macDesktop,
     wcoLeftInset: wco.visible ? wco.leftInset : 0,
+    ...(macDesktop
+      ? { macMetrics: macChrome, zoomFactor: macChrome.zoomFactor, fullscreen: macChrome.fullscreen }
+      : {}),
   });
 }
 
@@ -154,6 +174,9 @@ export function TopBar({
   actions,
 }: TopBarProps) {
   const hasLights = lights !== null && lights !== undefined && lights !== false;
+  // The toggle starts at controlsLeft (the caller's live titlebar layout). The traffic-light placeholder sits over the
+  // native buttons out of the flow, so it never decides where the toggle lands (it did: 16 + 52 + 23 = a fixed 91px).
+  const left = controlsLeft ?? (hasLights ? TITLEBAR_CONTROLS_LEFT : COMPACT_TITLEBAR_CONTROLS_LEFT);
   return (
     <div
       data-topbar=""
@@ -176,16 +199,31 @@ export function TopBar({
           boxSizing: "border-box",
           display: "flex",
           flexShrink: 0,
-          gap: hasLights ? 23 : 0,
           height: "100%",
-          paddingLeft: hasLights ? 16 : (controlsLeft ?? COMPACT_TITLEBAR_CONTROLS_LEFT),
+          paddingLeft: left,
           paddingRight: 12,
+          position: "relative",
           ...(expandedWithSidebar
             ? { width: `calc(${RAIL_WIDTH}px + var(--goat2-sidebar-width, 236px))` }
             : {}),
         }}
       >
-        {lights}
+        {hasLights ? (
+          <div
+            data-topbar-lights=""
+            style={{
+              alignItems: "center",
+              bottom: 0,
+              display: "flex",
+              left: 16,
+              pointerEvents: "none",
+              position: "absolute",
+              top: 0,
+            }}
+          >
+            {lights}
+          </div>
+        ) : null}
         <SharedTitlebarControls
           sidebarOpen={sidebarOpen}
           sidebarToggleDisabled={sidebarToggleDisabled}

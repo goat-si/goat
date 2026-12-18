@@ -24,6 +24,25 @@ specification; never invent local colors, radii, layouts, or interaction pattern
 | **INV-09** | Work-Log 6-Kind Micro-Glyphs | Dedicated `14px` / `1.5px` stroke 6-kind set (zero `⌘`, zero `11.5px` horned mark, zero anatomical brain), with `3px` mid-dot deduplication on consecutive same-kind rows. |
 | **INV-10** | Zero-Regression Performance Gate | Default blur `0`, `box-shadow` transitions `0`, global `will-change` `0`, `<= 1` moving bot face per runtime screen, mobile bot faces use Native `Animated` (`0` Reanimated infinite loops), full `prefers-reduced-motion` + `html[data-reduced-motion="true"]` stillness. |
 
+## GOAT Design Philosophy (`PHIL-01..PHIL-07`, `DESIGN.md` §1.3, owner-approved 2026-12-18)
+
+`INV-01..INV-10` decide the material. These seven decide how controls are composed on it. Ask each review question for
+every surface a change touches, on web, desktop and mobile alike.
+
+| ID | Principle | Binding rule | Review question |
+|---|---|---|---|
+| **PHIL-01** | One Floating Hero, Zero Nested Pill Soup | Recess the outer tray and raise only the active working surface. No box-in-box, no pill-in-pill, no rule line under every row. Mark a chosen row once (selected fill, or a right `✓` on a flat menu row, never both). | Is exactly one thing raised, and is every choice marked once? |
+| **PHIL-02** | Default Is Silent | Default states show nothing on rails, rows and headers (no `⚡` at `Standard`, icon-only permission control, `∞` only while Persistent, no `▁▃▅▇` bars, no boxed `[1M]` badges, no `Healthy`/`Enabled` on every row). One quiet monochrome indicator appears only on deviation. Security, approval, sign-in and failure states always show. | What does this surface show at all defaults? |
+| **PHIL-03** | Tactile Monochrome | No yellow, blue or green to make a control louder. Emphasis from depth, concentric geometry and full-bodied ink fills that reach the rim at the maximum. No thin wireframe sliders, no low-opacity level bars. | Does it read in grayscale, and does the fill reach the rim at max? |
+| **PHIL-04** | Invariant Silhouette | Popover, sheet, toolbar and button geometry never changes with option count, data or model (Haiku, no-reasoning models, empty lists, loading). Unavailable controls dim in place and say why. | Does anything move or resize when options change? |
+| **PHIL-05** | One Control Grammar per Surface | Never mix switches, segmented pills and dropdowns in one bar, footer, popover or settings group. One primary control, one secondary grammar (`▾` dropdowns), overlapping toggles folded into stops (Claude `Ultracode` = top effort stop), optional controls in symmetric corner sub-cards. | How many control kinds share this group? |
+| **PHIL-06** | Optical Rhythm Over Uniform Gaps | Fuse one phrase tightly (`⚡ · logo · model · effort`), leave room between action groups (phrase, mic, send). No single mechanical `gap`, no padding counted twice. | Are the groups visible from spacing alone? |
+| **PHIL-07** | Same Soul, Native Geometry, Data Before Lists | Same tokens and ink everywhere. Desktop gets pointer geometry and a vertical fader, phone gets one 2-stage sheet, a horizontal dock and bottom thumb-zone controls. Never shrink desktop columns onto 390pt. Summaries and trend charts come before long lists (Usage `Daily tokens` above `By machine`). | Was this layout designed for its device, with the key number first? |
+
+Shipped reference: the Wave 5E composer (`#6332`) in `apps/web/src/providers/` (`ModelChip.tsx`,
+`ComposerEffortPopover.tsx`, `EffortSliders.tsx`, `ModelPickerPanel.tsx`, `composerControls.css`). Open findings
+against these principles and their follow-up bundles: `docs/design/devlog/2026-12-18-goat-design-philosophy-full-audit.md`.
+
 ## Verified Six Palettes & Token Discipline (`DESIGN.md` §2.1–§2.2)
 
 Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*`, `--composer-float`, `--well-radius`,
@@ -64,7 +83,7 @@ Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*
 6. **Chrome, sidebar, composer, menus, Settings, and Memory IA.**
    - `40px` Topbar: `[● ● ●][◧][<][>]` beside traffic lights, `[GOAT logo SVG]` flush to the sidebar edge (no `GOAT` text, no topbar bell), lineless separation from `13px` breadcrumb, right 4-chip order frozen.
    - Threads Sidebar: `236px` default / `168px` min; Row 1 Search + Folder View; Row 2 `+ New chat` keycap + Activity View; `Pinned` before `Priority`; `12px` pinned 1-line truncated launch fold; bottom `Threads N ^` shelf; no fake `Recent`; strict 2-line row truncation (`ROW-TRUNCATE-01`); `80ms` discrete running spinner (`12` × `30°` steps = `960ms` full rotation, single shared timer, zero compositor layers).
-   - Unified single-layer `14px` composer (`NEW-CHAT-MODEL-01` last-used model pre-selection). 2-line description menus & pickers use a fixed `16px` left icon gutter, vertically aligned `13px` semibold Title + `12px` muted Description, right checkmark (`✓`), `12px`/`4px`/`8px` concentric geometry, segmented controls (`EffortSegmentedControl`) instead of chunky pill sliders, and `:focus-visible`-only focus rings (`#6276`).
+   - Unified single-layer `14px` composer (`NEW-CHAT-MODEL-01` last-used model pre-selection) with the Wave 5E rail (`#6332`): `[+]` and an icon-only permission control on the left, then one fused `⚡ logo model effort` phrase (bolt only at Fast/Ultrafast, `∞` only while Persistent), the context ring, mic and send. 2-line description menus & pickers use a fixed `16px` left icon gutter, vertically aligned `13px` semibold Title + `12px` muted Description, a right checkmark (`✓`) only on flat menu rows (never on a row that already has a selected fill, `PHIL-01`), `12px`/`4px`/`8px` concentric geometry, one full-bodied concentric effort slider (`EffortSliders.tsx`; `EffortSegmentedControl` is retired), and `:focus-visible`-only focus rings (`#6276`).
    - Settings: 4 groups · 13 pages (including first-class `Fleet`, `Machines`, `Devices` under `System`), strict `max-width: 720px` single-column stack inside `<SettingsPageShell>` with `>` drill-down (`Providers`, `Memory & Storage`, `Fleet`, `Machines` keep their responsive layouts), universal `<- Back to [prev] (Esc)`, `?scopeMachine=` preserved, open TipTap 3 Live WYSIWYG Memory (no `B/I/H2` toolbar, no mode toggle).
    - Progressive Disclosure (`UX-STATE-01`, `#6278`): collapse raw technical lists / CLI paths / plugin hooks (`Providers > Hooks`, `Skills & MCP`, `Worktrees`, `Computer Use`, `Memory Prompt`) into 1-line summary rows by default, keeping raw paths inside `Details` (zero `break-all` orphan wraps) while always surfacing security/approval exceptions.
 7. **Snappy motion, streaming stability, and content rendering.**
@@ -84,5 +103,5 @@ Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*
 
 ## Done means
 
-Rendered in Light and Dark and checked against `INV-01..INV-10`; `pnpm -r typecheck`, `pnpm check:ratchets`, and
+Rendered in Light and Dark and checked against `INV-01..INV-10` and the `PHIL-01..PHIL-07` review questions; `pnpm -r typecheck`, `pnpm check:ratchets`, and
 `pnpm check:i18n` green; before/after screenshots on the PR.

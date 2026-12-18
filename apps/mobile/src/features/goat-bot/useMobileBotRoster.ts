@@ -3,12 +3,13 @@ import { botRoster, botRosterGroups } from "@goat2/client-runtime/goatBot";
 import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { environmentCatalog } from "../../connection/catalog";
 import { queryDenied } from "../../persistence/queryDenied";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
+import { useSyncExternalStoreWhileVisible } from "../../lib/useSyncExternalStoreWhileVisible";
 import { KEPT_SUMMARY_TTL, summarize } from "./keptSummaryStore";
 import { connectionRefusedAtom } from "./keptPerComputerStore";
 import { channelEnvironment } from "../../state/channels";
@@ -332,7 +333,11 @@ export function useMobileBotRoster(options?: {
   const readable = useComputerReadable(environmentId, false, owner);
   const canPreview = options?.retainForDisplay === true && !denied && readable && supportsProfilesFlag && !bots;
   const preview = canPreview && !retained ? poolRoute?.preview : undefined;
-  const snapshot = useSyncExternalStore(preview?.subscribe ?? noSubscription, preview?.getSnapshot ?? noPreview);
+  // A hidden workspace tab stops listening to the Pool roster preview and reads it again on return.
+  const snapshot = useSyncExternalStoreWhileVisible(
+    preview?.subscribe ?? noSubscription,
+    preview?.getSnapshot ?? noPreview,
+  );
   const liveRows = useMemo(() => poolRoute && snapshot && sameRoster(snapshot.owner, poolRoute.owner)
     ? poolProfiles(poolRoute, snapshot.bots) : undefined, [poolRoute, snapshot]);
   const displayBots = canPreview ? retained ?? (liveRows?.length ? liveRows : undefined) : bots;

@@ -458,6 +458,14 @@ export interface Goat2DesktopBridge {
   onDeepLink?(listener: (event: DesktopDeepLink) => void): () => void;
   onSystemWake?(listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): () => void;
   onTrackpadScrollEnd?(listener: () => void): () => void;
+  /** macOS native full screen (it hides the traffic lights); main pushes each change. Trusted pages only. */
+  getWindowFullscreenState?(): boolean;
+  onWindowFullscreenStateChange?(listener: (fullscreen: boolean) => void): () => void;
+  /** Where the macOS traffic lights end, in window points, for this macOS generation; null off macOS. */
+  getMacosTitlebarMetrics?(): {
+    readonly generation: "sequoia" | "tahoe";
+    readonly buttonsRightEdge: number;
+  } | null;
   onOpenFile?(listener: (filePath: string) => void): () => void;
   getUpdateState?(): Promise<DesktopUpdateState>;
   setUpdateChannel?(channel: DesktopUpdateChannel): Promise<DesktopUpdateState>;

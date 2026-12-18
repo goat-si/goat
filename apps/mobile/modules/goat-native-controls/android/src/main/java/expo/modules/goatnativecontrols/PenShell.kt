@@ -5,12 +5,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * The phone's network signals for Pen direct paths, once per process and without Go (mobile Pen L1-E): LAN discovery
- * (PenLanDiscovery), the network path (PenNetworkPath), whether an interface holds a Tailscale address (PenTailnet), the
- * background marks (BackgroundQuiesce) and the record of Go use (PenGoUse). GoatPenShellModule exposes them to JS;
- * GoatPen (the Go-linked module) reads the same discovery for its own dials and forwards the events under its legacy
- * names, so there is one browser, one path monitor and one mark scheduler per process. Module teardown removes that
- * module's listeners and never stops these. The iOS twin is ios/PenShell.swift.
+ * The phone's network signals for Pen direct paths, once per process (mobile Pen L1-E): LAN discovery (PenLanDiscovery),
+ * the network path (PenNetworkPath), whether an interface holds a Tailscale address (PenTailnet) and the background
+ * marks (BackgroundQuiesce). GoatPenShellModule exposes them to JS, so there is one browser, one path monitor and one
+ * mark scheduler per process. Module teardown removes that module's listeners and never stops these. The iOS twin is
+ * ios/PenShell.swift.
  */
 object PenShell {
   data class Path(val summary: String, val satisfied: Boolean)

@@ -135,4 +135,31 @@ describe("Lineage failed rows (owner 2026-12-04)", () => {
     expect(quietToggle.querySelector('[data-lineage-status-dot="failed"]')).toBeNull();
     expect(quietToggle.textContent).toContain("1 running");
   });
+
+  it("marks running work in neutral ink, keeps finished rows clean and leaves red for failures (PHIL-02, PHIL-03)", () => {
+    const view = render(family(false));
+    const launchedToggle = view.querySelector("[data-lineage-launched-toggle]")!;
+    const summaryDot = launchedToggle.querySelector<HTMLElement>('[data-lineage-status-dot="running"]')!;
+    expect(summaryDot.className).toContain("bg-(--fg-muted)");
+    expect(summaryDot.className).not.toMatch(/bg-info|bg-success/);
+    const runningCount = [...launchedToggle.querySelectorAll<HTMLElement>("span")].find((span) => span.textContent === "1 running")!;
+    expect(runningCount.className).toContain("text-muted-foreground");
+    expect(runningCount.className).not.toContain("text-info");
+
+    act(() => view.querySelector<HTMLButtonElement>("[data-lineage-launched-toggle]")!.click());
+    act(() => view.querySelector<HTMLButtonElement>("[data-lineage-previous-toggle]")!.click());
+    const rowOf = (ariaLabel: string) =>
+      view.querySelector<HTMLButtonElement>('button[aria-label="' + ariaLabel + '"]')?.closest("li") ?? null;
+    expect(view.querySelector('[data-lineage-status-dot="completed"]')).toBeNull();
+    expect(view.querySelector(".bg-success")).toBeNull();
+    const failed = [...view.querySelectorAll<HTMLElement>('[data-lineage-status-dot="failed"]')];
+    expect(failed.length).toBeGreaterThan(0);
+    for (const dot of failed) expect(dot.className).toContain("bg-destructive");
+    for (const label of ["Open previous agent: agent-done", "Open launched thread: launch-done"]) {
+      const row = rowOf(label);
+      expect(row, label).not.toBeNull();
+      expect(row!.querySelector("[data-lineage-status-dot]"), label).toBeNull();
+    }
+    expect(rowOf("Open launched thread: launch-running")!.querySelector('[data-lineage-status-dot="running"]')!.className).toContain("bg-(--fg-muted)");
+  });
 });

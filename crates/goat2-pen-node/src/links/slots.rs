@@ -709,7 +709,7 @@ impl Links {
     }
 
     /// `redialUplinks`: every current uplink drops its socket and dials at once.
-    pub(super) fn redial_uplinks(&self, core: &Core) {
+    pub fn redial_uplinks(&self, core: &Core) {
         self.redial(core, |_| true);
     }
 }

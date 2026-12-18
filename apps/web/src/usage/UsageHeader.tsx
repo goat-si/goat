@@ -12,7 +12,9 @@ import {
   MenuTrigger,
 } from "../components/ui/menu";
 import { RefreshIcon } from "../components/ui/refresh-icon";
+import { toggleVariants } from "../components/ui/toggle";
 import { Toggle, ToggleGroup } from "../components/ui/toggle-group";
+import { cn } from "../lib/utils";
 import { PROVIDER_PRESENTATION } from "../components/usage/usageProviders";
 
 export type UsageTab = "remaining" | "tokens";
@@ -84,6 +86,8 @@ export function UsageHeader({
     : t(countUnit === "session" ? "usage.header.noRangeUsage" : "usage.header.noThreadTokens");
   const visibleProviderCount = presentProviders.filter((kind) => !hiddenProviders.has(kind)).length;
   const hasActiveFilter = visibleProviderCount < presentProviders.length;
+  // The filter keeps its place with one provider or none (disabled), so the header controls never shift.
+  const canFilterProviders = presentProviders.length >= 2 || hasActiveFilter;
   const filterLabel = !hasActiveFilter
     ? t("usage.header.allProviders")
     : t("usage.header.filteredProviders", { visible: formatCount(visibleProviderCount), total: formatCount(presentProviders.length) });
@@ -113,7 +117,9 @@ export function UsageHeader({
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      {/* One control grammar: the view switch and the provider filter share the recessed segmented tray (28px), the
+          refresh action is a 28px ghost icon. */}
+      <div className="flex flex-wrap items-center gap-2" data-usage-header-controls="">
         {!hideNavigationControls ? (
           <>
             <ToggleGroup
@@ -131,18 +137,16 @@ export function UsageHeader({
               <Toggle value="tokens">{t("usage.header.tokensCost")}</Toggle>
             </ToggleGroup>
 
-            {presentProviders.length >= 2 || hasActiveFilter ? (
+            <div className="flex w-fit rounded-lg bg-input/40 p-0.5" data-usage-provider-filter-tray="">
               <Menu>
                 <MenuTrigger
-                  render={
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      data-usage-provider-filter=""
-                      aria-label={t("usage.header.filterProviders")}
-                      className="text-xs font-normal"
-                    />
-                  }
+                  disabled={!canFilterProviders}
+                  data-usage-provider-filter=""
+                  aria-label={t("usage.header.filterProviders")}
+                  className={cn(
+                    toggleVariants({ variant: "segmented", size: "segmented" }),
+                    "gap-1.5 data-popup-open:bg-background data-popup-open:text-foreground dark:data-popup-open:bg-input/72",
+                  )}
                 >
                   <span>{filterLabel}</span>
                   <ChevronDownIcon className="size-3.5 opacity-70" aria-hidden />
@@ -175,7 +179,7 @@ export function UsageHeader({
                   ) : null}
                 </MenuPopup>
               </Menu>
-            ) : null}
+            </div>
           </>
         ) : null}
 

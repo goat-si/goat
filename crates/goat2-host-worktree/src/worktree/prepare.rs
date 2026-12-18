@@ -21,8 +21,9 @@ use goat2_contracts::{
 
 use super::attach::check_worktree_path;
 use super::create::{
-    CreateWorktreeInput, SubmoduleMode, create_worktree_cancellable, fetch_worktree_base_commit,
-    finish_submodules, inspect_existing_branch, release_worktree, resolve_worktree_base_remote,
+    CreateWorktreeInput, SubmoduleMode, create_worktree_cancellable, ensure_worktree_base_commit,
+    fetch_worktree_base_commit, finish_submodules, has_local_commit, inspect_existing_branch,
+    release_worktree, resolve_worktree_base_remote,
 };
 use super::directory::{managed_worktrees_directories, resolve_worktree_scratch_dir};
 use super::git::{Git, GitFailureReason};
@@ -144,7 +145,12 @@ pub fn initial_workspace(root: &Path, strategy: &WorkspaceStrategy) -> ThreadWor
             ThreadEnvMode::Worktree,
             None,
             branch.as_ref().map(ref_text),
-            Some(ref_text(base_ref)),
+            Some(
+                base_ref
+                    .as_ref()
+                    .map(ref_text)
+                    .unwrap_or_else(|| "HEAD".to_owned()),
+            ),
             Some(WorktreePreparation::Preparing),
         ),
         WorkspaceStrategy::ExistingWorktree {
@@ -182,6 +188,9 @@ pub fn strategy_of(workspace: &ThreadWorkspace) -> Option<WorkspaceStrategy> {
     ) {
         (ThreadEnvMode::Worktree, Some(base), _) => serde_json::json!({
             "type": "worktree", "baseRef": base, "branch": workspace.branch,
+        }),
+        (ThreadEnvMode::Worktree, None, _) if workspace.managed => serde_json::json!({
+            "type": "worktree", "branch": workspace.branch,
         }),
         (ThreadEnvMode::Worktree, None, Some(path)) => serde_json::json!({
             "type": "existing_worktree", "worktreePath": path, "branch": workspace.branch,

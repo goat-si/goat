@@ -243,7 +243,8 @@ export function FloatingWorkingControl(props: {
         </View>
       ) : null}
       {agents !== null ? (
-        // One count chip; its people icon is the capsule's only one (waiting uses an hourglass).
+        // Flat in the capsule like the queue segment (IMG_1049: a grey pill inside the glass pill).
+        // Its people icon is the capsule's only one (waiting uses an hourglass).
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={agents.accessibilityLabel}
@@ -251,17 +252,12 @@ export function FloatingWorkingControl(props: {
           onPress={props.onOpenAgents}
           onLayout={(event) => setAgentsWidth(settleWidth(event.nativeEvent.layout.width))}
           style={{ minHeight: MIN_HIT_TARGET, minWidth: MIN_HIT_TARGET }}
-          className="h-[44px] flex-row items-center justify-center px-1 active:opacity-70"
+          className="h-[44px] flex-row items-center justify-center gap-1.5 px-3.5 active:opacity-70"
         >
-          <View className="h-[26px] flex-row items-center gap-1 rounded-full bg-subtle px-2">
-            <SymbolView name="person.2" size={12} tintColorClassName="accent-foreground-muted" />
-            <Text
-              className="font-goat-medium text-xs tabular-nums text-foreground"
-              numberOfLines={1}
-            >
-              {agents.label}
-            </Text>
-          </View>
+          <SymbolView name="person.2" size={12} tintColorClassName="accent-foreground-muted" />
+          <Text className="font-goat-medium text-xs tabular-nums text-foreground" numberOfLines={1}>
+            {agents.label}
+          </Text>
         </Pressable>
       ) : null}
       {hasQueue ? (
@@ -283,9 +279,9 @@ export function FloatingWorkingControl(props: {
       {action !== null ? (
         <View
           onLayout={(event) => setActionWidth(settleWidth(event.nativeEvent.layout.width))}
-          className="h-[44px] flex-row items-center pr-1"
+          className="h-[44px] flex-row items-center"
         >
-          {/* A neutral button in a 44pt target; it turns red only while a finger is on it. */}
+          {/* A flat 44pt action at the capsule's end; its label turns red only while pressed. */}
           <StopWorkingButton
             accessibilityLabel={action.accessibilityLabel}
             disabled={action.disabled}
@@ -710,18 +706,15 @@ const StopWorkingButton = memo(function StopWorkingButton(props: {
       onPressIn={() => setPressed(true)}
       onPressOut={() => setPressed(false)}
       style={{ minHeight: MIN_HIT_TARGET, minWidth: MIN_HIT_TARGET }}
-      className={`items-center justify-center px-1 ${props.disabled ? "opacity-50" : ""}`}
+      // The trailing edge matches the status row's leading px-4.
+      className={`h-[44px] items-center justify-center pl-3 pr-4 active:opacity-70 ${props.disabled ? "opacity-50" : ""}`}
     >
-      <View
-        className={`h-[30px] items-center justify-center rounded-full px-3 ${active ? "bg-danger/15" : "bg-subtle"}`}
+      <Text
+        className={`font-goat-medium text-xs ${active ? "text-danger-foreground" : "text-foreground"}`}
+        numberOfLines={1}
       >
-        <Text
-          className={`font-goat-medium text-xs ${active ? "text-danger-foreground" : "text-foreground"}`}
-          numberOfLines={1}
-        >
-          {props.label}
-        </Text>
-      </View>
+        {props.label}
+      </Text>
     </Pressable>
   );
 });

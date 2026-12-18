@@ -182,6 +182,12 @@ pub struct ScheduledTaskView {
     pub webhook_url_unavailable_reason: Option<String>,
     pub webhook_signature: Option<String>,
     pub webhook_signature_secret_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gate_script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gate_timeout_ms: Option<u32>,
 }
 
 /// Immediate outcome returned by `run_scheduled_task`.
@@ -195,4 +201,74 @@ pub struct ScheduledTaskRunResult {
     pub run_id: Option<String>,
     pub dispatch_status: String,
     pub task: ScheduledTaskView,
+}
+
+/// How a team routine reacts when an individual step fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamRoutineStepFailurePolicy {
+    Abort,
+    SkipDependents,
+    Continue,
+}
+
+/// Public wire representation of one step inside a declarative team routine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRoutineStepView {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_id: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gate_script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gate_timeout_ms: Option<u32>,
+    pub on_failure: TeamRoutineStepFailurePolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timeout_ms: Option<u32>,
+}
+
+/// Public wire representation of a declarative multi-bot team routine spec from `<dataDir>/team-routines/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRoutineView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub schedule: ScheduledTaskSchedule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gate_script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gate_timeout_ms: Option<u32>,
+    pub max_parallel_steps: u32,
+    pub steps: Vec<TeamRoutineStepView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_file: Option<String>,
+}
+
+/// Non-fatal parse or validation issue for a file in `<dataDir>/team-routines/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRoutineParseIssue {
+    pub file: String,
+    pub error: String,
+}
+
+/// Result of `list_team_routines`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRoutinesListResult {
+    pub routines: Vec<TeamRoutineView>,
+    #[serde(default)]
+    pub issues: Vec<TeamRoutineParseIssue>,
 }

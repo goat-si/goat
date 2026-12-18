@@ -651,14 +651,6 @@ function UsageScreen(props: {
                             ] as const,
                           })}
                     />
-                    {scope.kind === "fleet" && scoped.ledger !== null ? (
-                      <UsageMachinesBreakdown
-                        report={{ ...scoped.ledger.scope, machines: reported }}
-                        range={range}
-                        metric={metric}
-                        onSelectMachine={selectMachine}
-                      />
-                    ) : null}
                     <ProviderSection
                       merged={scopedUsage.merged}
                       metric={metric}
@@ -675,6 +667,15 @@ function UsageScreen(props: {
                     />
                     <CostSection merged={scopedUsage.merged} />
                     <ModelsSection merged={scopedUsage.merged} metric={metric} loading={() => false} />
+                    {/* A fleet can list dozens of machines, so By machine goes last and never pushes the chart away. */}
+                    {scope.kind === "fleet" && scoped.ledger !== null ? (
+                      <UsageMachinesBreakdown
+                        report={{ ...scoped.ledger.scope, machines: reported }}
+                        range={range}
+                        metric={metric}
+                        onSelectMachine={selectMachine}
+                      />
+                    ) : null}
                   </View>
                 ) : scopedNotice !== null ? (
                   <UsageScopeNotice

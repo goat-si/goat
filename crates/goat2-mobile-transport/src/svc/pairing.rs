@@ -1,5 +1,5 @@
-//! Service invite pairing (contract "Service invites"; Go `apps/mobile/modules/goat-pen/go/pairing.go` and
-//! `pen/mobile/mobile.go` `Pair`; the flow of `packages/pen-protocol/src/client/pairingFlow.ts`).
+//! Service invite pairing (contract "Service invites"; Go oracle
+//! `pen/internal/phoneoracle/dial.go` `Pair`; the flow of `packages/pen-protocol/src/client/pairingFlow.ts`).
 //!
 //! A [`ServicePair`] is one kind `0x03` service-pair session spliced into the framed Pen byte stream
 //! (`DATA`/`FIN`/`CREDIT`) with one HTTP/1.1 connection on it: requests go one at a time, an answer is at most

@@ -1165,6 +1165,14 @@ describe("GOAT 2 mobile RPC methods", () => {
       Effect.scoped(
         Effect.gen(function* () {
           const host = makeHostDouble({
+            // #6330: a host that keeps model picker stars says so in phone_hello.
+            hello: {
+              type: "phone_hello",
+              hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: ["model_favorites"], hostVersion: "test" },
+              environmentId: "machine",
+              label: "Machine",
+              phoneId: "abcdefghijklmnopqrstuvwxyz",
+            },
             command: (frame) => {
               if (frame.type === "create_project") {
                 return {
@@ -1343,6 +1351,10 @@ describe("GOAT 2 mobile RPC methods", () => {
               cuaStrictInputGuards: true,
               enableAgentBrowserAccess: false,
               blockedBrowserHosts: ["example.com"],
+              modelFavorites: [
+                { provider: "codex", model: "gpt-6-luna" },
+                { provider: "Not a slug", model: "dropped" },
+              ],
             },
           });
           const configEvents = Array.from(yield* Fiber.join(configEventsFiber));
@@ -1397,6 +1409,10 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(result.updatedConfig.settings.disabledBuiltInSkills).toEqual(["goat-docs"]);
     expect(result.updatedConfig.settings.disabledGlobalSkills).toEqual(["goat:old"]);
     expect(result.updatedConfig.settings.defaultExecutionMachine).toBe("desk");
+    // #6330: the host's stars become v1 favorites; before the feed answers they read as not kept (null),
+    // and an entry v1 would refuse is left out instead of failing the whole settings decode.
+    expect(result.initialConfig.settings.favorites).toBeNull();
+    expect(result.updatedConfig.settings.favorites).toEqual([{ provider: "codex", model: "gpt-6-luna" }]);
 
     expect(result.cuaStatus).toMatchObject({
       platform: "darwin",

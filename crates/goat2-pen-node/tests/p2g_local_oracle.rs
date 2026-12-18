@@ -7,12 +7,39 @@
 //! crate's unit tests (`account::local::claims`, `account::local::state`) check the Rust port against the same file,
 //! so Go's bytes and Rust's bytes are proven equal both ways.
 //!
-//! `P2G_ORACLE_WRITE=1` rewrites the fixture from Go (after a Go change).
+//! Go answers twice, once per `encoding/json` engine, so the result does not depend on which Go runs the test. With
+//! `GOEXPERIMENT=jsonv2` (v1 on the v2 engine, Go 1.27's default and the wording `account::client::godec` reproduces)
+//! the answer is the fixture byte for byte. With `GOEXPERIMENT=nojsonv2` (the v1 engine, Go 1.26's default, so what the
+//! release build from `pen/go.mod` writes) a type error inside a slice element or a nested member names another path,
+//! and only the four such diagnostics in [`V1_WORDING`] may differ.
+//!
+//! `P2G_ORACLE_WRITE=1` rewrites the fixture from Go's v2-engine answer (after a Go change).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FIXTURE: &str = include_str!("p2g_local_oracle.json");
+
+/// The fixture's diagnostics (v2 engine) whose v1-engine wording differs, each with that wording: a known gap between the
+/// Rust port and the release build's Go, on malformed `account_state.json` only.
+const V1_WORDING: [(&str, &str); 4] = [
+    (
+        "json: cannot unmarshal string into Go struct field LocalAccountState.account_identities.0.verified of type bool",
+        "json: cannot unmarshal string into Go struct field AccountIdentity.account_identities.verified of type bool",
+    ),
+    (
+        "json: cannot unmarshal number into LocalAccountState.pushDeviceIds.1 of type string",
+        "json: cannot unmarshal number into Go struct field LocalAccountState.pushDeviceIds of type string",
+    ),
+    (
+        "json: cannot unmarshal number into LocalAccountState.account_identities.1 of type login.AccountIdentity",
+        "json: cannot unmarshal number into Go struct field LocalAccountState.account_identities of type login.AccountIdentity",
+    ),
+    (
+        "json: cannot unmarshal number 1.5 into Go struct field LocalAccountState.account_identities.0.linkedAt of type int64",
+        "json: cannot unmarshal number 1.5 into Go struct field AccountIdentity.account_identities.linkedAt of type int64",
+    ),
+];
 
 const ORACLE: &str = r#"package daemon
 
@@ -218,10 +245,13 @@ func TestP2GLocalOracle(t *testing.T) {
 "#;
 
 fn pen_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    // Plain on Windows: Go matches overlay keys against its own (plain) file names, so a verbatim `\\?\C:\...` key
+    // never replaces anything, `go test` runs no test and writes no answer.
+    let pen = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../pen")
         .canonicalize()
-        .unwrap()
+        .unwrap();
+    goat2_engine_api::verbatim::plain_path(&pen).into_owned()
 }
 
 #[test]
@@ -237,7 +267,31 @@ fn go_writes_and_reads_the_fixture_bytes() {
     let overlay = work.join("overlay.json");
     let map = serde_json::json!({"Replace": {virt.to_str().unwrap(): real.to_str().unwrap()}});
     std::fs::write(&overlay, serde_json::to_vec(&map).unwrap()).unwrap();
-    let out = work.join("out.json");
+    let v2 = run_oracle(&pen, &overlay, &work, "jsonv2");
+    if std::env::var_os("P2G_ORACLE_WRITE").is_some() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/p2g_local_oracle.json");
+        std::fs::write(fixture, &v2).unwrap();
+        return;
+    }
+    assert_eq!(
+        v2, FIXTURE,
+        "Go's answer (json v2 engine) differs from tests/p2g_local_oracle.json"
+    );
+    let mut v1_expected = FIXTURE.to_owned();
+    for (v2_text, v1_text) in V1_WORDING {
+        assert_eq!(v1_expected.matches(v2_text).count(), 1, "{v2_text}");
+        v1_expected = v1_expected.replace(v2_text, v1_text);
+    }
+    let v1 = run_oracle(&pen, &overlay, &work, "nojsonv2");
+    assert_eq!(
+        v1, v1_expected,
+        "Go's answer (json v1 engine) differs from tests/p2g_local_oracle.json beyond V1_WORDING"
+    );
+}
+
+/// Go's answer with `encoding/json` on the engine `GOEXPERIMENT` names (`jsonv2` or `nojsonv2`).
+fn run_oracle(pen: &Path, overlay: &Path, work: &Path, engine: &str) -> String {
+    let out = work.join(format!("out-{engine}.json"));
     let home = tempfile::Builder::new()
         .prefix("p2g-home-")
         .tempdir()
@@ -258,8 +312,9 @@ fn go_writes_and_reads_the_fixture_bytes() {
         cmd.env("GOPATH", PathBuf::from(h).join("go"));
     }
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    cmd.env("GOEXPERIMENT", engine);
     let status = cmd
-        .current_dir(&pen)
+        .current_dir(pen)
         .arg("test")
         .arg(format!("-overlay={}", overlay.display()))
         .args([
@@ -270,15 +325,9 @@ fn go_writes_and_reads_the_fixture_bytes() {
         ])
         .status()
         .expect("Go is required for the account oracle");
-    assert!(status.success(), "the Go oracle failed");
-    let got = std::fs::read_to_string(&out).unwrap();
-    if std::env::var_os("P2G_ORACLE_WRITE").is_some() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/p2g_local_oracle.json");
-        std::fs::write(fixture, &got).unwrap();
-        return;
-    }
-    assert_eq!(
-        got, FIXTURE,
-        "Go's answer differs from tests/p2g_local_oracle.json"
+    assert!(
+        status.success(),
+        "the Go oracle failed (GOEXPERIMENT={engine})"
     );
+    std::fs::read_to_string(&out).unwrap()
 }

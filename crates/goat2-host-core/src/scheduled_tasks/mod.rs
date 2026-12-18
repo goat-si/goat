@@ -44,6 +44,12 @@ pub trait SchedulerPort: Send + Sync + 'static {
         task_id: &str,
         wakes: guards::ScheduleWakes,
     );
+
+    /// Lists declarative team routines stored under `<dataDir>/team-routines/` plus non-fatal parse issues.
+    fn list_team_routines(
+        &self,
+        host: &Host,
+    ) -> Result<goat2_contracts::TeamRoutinesListResult, ScheduleError>;
 }
 
 impl Host {
@@ -98,6 +104,16 @@ impl Host {
                 .purge_wakes(self.scheduled_tasks(), self, task_id, wakes)
                 .await;
         }
+    }
+
+    /// List declarative team routines stored under `<dataDir>/team-routines/`.
+    pub fn list_team_routines(
+        &self,
+    ) -> Result<goat2_contracts::TeamRoutinesListResult, ScheduleError> {
+        let Some(runner) = &self.inner.opts.scheduler_runner else {
+            return Err(ScheduleError::Internal(NO_SCHEDULER_RUNNER.to_owned()));
+        };
+        runner.list_team_routines(self)
     }
 }
 

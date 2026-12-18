@@ -30,8 +30,8 @@ interface NativeFrameSink {
 }
 
 /**
- * Socket id -> its sink, read by GoatPenModule's reader threads. Empty unless the Rust client core is on: a socket
- * without a sink delivers every frame to JavaScript exactly as before. iOS twin: ios/NativeFrameIngress.swift.
+ * Socket id -> its sink, read by the Pen socket reader threads (goat-pen-rs). Empty unless the Rust client core is
+ * on: a socket without a sink delivers every frame to JavaScript exactly as before. iOS twin: ios/NativeFrameIngress.swift.
  */
 class NativeFrameIngress {
   private val lock = Any()
@@ -39,7 +39,7 @@ class NativeFrameIngress {
   /** Sockets between [opened] and [closed]: only these take a sink, so a sink never waits on a socket that is gone. */
   private val open = HashSet<String>()
 
-  /** GoatPenModule's call when a socket opened, before its reader starts. */
+  /** The socket owner's call when a socket opened, before its reader starts. */
   fun opened(socketId: String) {
     synchronized(lock) { open.add(socketId) }
   }

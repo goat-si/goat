@@ -2,20 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { PEN_TRANSPORT_STORAGE_KEY, resetPenTransportSwitchForTests } from "./penTransportSwitch";
 import { createMemoryKvBackend, resetHotShellStoreForTests, type HotShellKvStore } from "../persistence/hot-shell-store";
 
-// Mobile Pen L3-A: every Pen socket runs on the Rust transport; the Go-linked module is a trap that records any access.
-const goTrap = vi.hoisted(() => {
-  const touches: string[] = [];
-  return {
-    touches,
-    module: new Proxy({}, {
-      get(_target, key) {
-        if (typeof key !== "string" || key === "then") return undefined;
-        touches.push(key);
-        throw new Error("Go Pen module touched: " + key);
-      },
-    }),
-  };
-});
+// Mobile Pen L3-A: every Pen socket runs on the Rust transport.
 function rustAdapter(overrides: Record<string, unknown> = {}) {
   return {
     openSocket: vi.fn(async (_options: { readonly nodeId: string }) => "rs-sock-1"),
@@ -41,7 +28,6 @@ const rustHttp = vi.hoisted(() => ({
 }));
 const rustAdapterMock = vi.hoisted(() => ({ current: null as null | ReturnType<typeof rustAdapter> }));
 
-vi.mock("@goat/mobile-pen-native", () => goTrap.module);
 vi.mock("./penTransportBridge", () => ({
   resolveRustPenAdapter: vi.fn(async () => rustAdapterMock.current),
 }));
@@ -62,7 +48,6 @@ describe("PenSocket on the Rust transport only (mobile Pen L3-A)", () => {
   });
 
   afterEach(() => {
-    expect(goTrap.touches).toEqual([]);
     setRunningRustHttpForTests(undefined);
     resetHotShellStoreForTests();
     resetPenTransportSwitchForTests();

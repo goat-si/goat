@@ -2439,7 +2439,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
     // + allowedModelProviders (PRD Part 2, person only).
     // + enableComputerScreenCapture (Part 90 G-01) and defaultExecutionMachine (#6216), both person only.
-    assert_eq!(keys.len(), 56);
+    // + modelFavorites (#6330, person only).
+    assert_eq!(keys.len(), 57);
 
     let agent_count = keys
         .iter()
@@ -2458,7 +2459,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     // blockedBrowserHosts (Track 6A-2) adds one; notifications (#4885) adds one; finalConfirm adds one; proactiveBot (#5428) adds one;
     // memoryDreamAuthorizedProviders (#5494) and memoryDreamModel (#5506) add two;
     // allowedModelProviders (PRD Part 2) adds one.
-    assert_eq!(person_only_count, 35);
+    // modelFavorites (#6330) adds one.
+    assert_eq!(person_only_count, 36);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),

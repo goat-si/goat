@@ -433,6 +433,10 @@ fn phone_hello_lists_memory_settings_for_paired_phones_only() {
         caps.iter().any(|c| c == PHONE_CAP_MEMORY_SETTINGS),
         "{caps:?}"
     );
+    assert!(
+        caps.iter().any(|c| c == PHONE_CAP_MODEL_FAVORITES),
+        "{caps:?}"
+    );
     // Temporary web sessions are read-only and advertise nothing.
     assert!(
         !phone_mesh_hello()

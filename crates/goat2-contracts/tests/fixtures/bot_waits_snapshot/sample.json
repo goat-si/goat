@@ -1,0 +1,30 @@
+{
+  "waits": [
+    {
+      "waitId": "wait_01",
+      "botId": "goat",
+      "threadId": "thr_bot_main",
+      "workerThreadId": "thr_worker_1",
+      "kind": "url_contains",
+      "target": "https://status.example.com/deploy",
+      "label": "Wait for deploy green",
+      "state": "watching",
+      "createdAt": "2026-12-18T09:00:00Z",
+      "expiresAt": "2026-12-18T10:00:00Z",
+      "nextPollAt": "2026-12-18T09:01:00Z"
+    }
+  ],
+  "pendingWakes": [
+    {
+      "waitId": "wait_02",
+      "botId": "goat",
+      "threadId": "thr_bot_main",
+      "kind": "file_exists",
+      "reason": "matched",
+      "target": "/tmp/build.done",
+      "label": "Build artifact",
+      "firedAt": "2026-12-18T09:02:00Z",
+      "attempts": 1
+    }
+  ]
+}

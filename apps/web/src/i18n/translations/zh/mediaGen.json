@@ -139,6 +139,7 @@
   "mediaGen.studio.ratio": "比例",
   "mediaGen.studio.reference": "参考",
   "mediaGen.studio.removeReference": "移除",
+  "mediaGen.studio.setByModel": "由模型决定",
   "mediaGen.studio.source": "原图",
   "mediaGen.studio.upload": "上传",
   "mediaGen.studio.uploadFailed": "上传失败"

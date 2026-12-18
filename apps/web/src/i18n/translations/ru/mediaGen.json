@@ -139,6 +139,7 @@
   "mediaGen.studio.ratio": "Формат",
   "mediaGen.studio.reference": "Референс",
   "mediaGen.studio.removeReference": "Убрать",
+  "mediaGen.studio.setByModel": "Задаёт модель",
   "mediaGen.studio.source": "Исходник",
   "mediaGen.studio.upload": "Загрузить",
   "mediaGen.studio.uploadFailed": "Не удалось загрузить"

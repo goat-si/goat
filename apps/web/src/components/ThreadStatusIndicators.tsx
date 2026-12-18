@@ -526,7 +526,8 @@ export function terminalStatusFromRunningIds(
   }
   return {
     label: "Terminal process running",
-    colorClass: "text-teal-600 dark:text-teal-300/90",
+    // PHIL-03: a running terminal is a neutral ink glyph; its shape and the pulse say it is live, not a hue.
+    colorClass: "text-muted-foreground",
     pulse: true,
   };
 }
@@ -839,18 +840,9 @@ export function ThreadRowTrailingStatus({ thread }: { thread: SidebarThreadSumma
   );
 }
 
-function settledPrHoverColorClass(state: ThreadPullRequestBadge["state"]): string {
-  switch (state) {
-    case "draft":
-      return "group-hover/sidebar-row:text-zinc-500 dark:group-hover/sidebar-row:text-zinc-400/80";
-    case "open":
-      return "group-hover/sidebar-row:text-success-foreground";
-    case "merged":
-      return "group-hover/sidebar-row:text-violet-600 dark:group-hover/sidebar-row:text-violet-300/90";
-    case "closed":
-      return "group-hover/sidebar-row:text-destructive-foreground";
-  }
-}
+// PHIL-03: a settled search row's PR number hovers to primary ink for every state. The glyph shape and the label
+// name the state; the PR panel keeps the state colors.
+const SETTLED_PR_HOVER_CLASS = "group-hover/sidebar-row:text-foreground";
 
 // Search rows are already buttons, so this renders the sidebar badge's look without its controls.
 export function ThreadSearchPullRequestNumber({
@@ -909,7 +901,7 @@ export function ThreadSearchPullRequestNumber({
       className={cn(
         "inline-flex shrink-0 items-center gap-0.5 text-xs tabular-nums",
         settled
-          ? cn("text-secondary-label transition-colors", state && settledPrHoverColorClass(state))
+          ? cn("text-secondary-label transition-colors", state && SETTLED_PR_HOVER_CLASS)
           : presentation.toneClassName,
       )}
     >

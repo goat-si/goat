@@ -263,20 +263,7 @@ function sameEvent(lastAtMs: number | null, nowMs: number, windowMs: number): bo
 function notifyResumeListeners(nowMs: number): void {
   if (sameEvent(lastResumeNotifyAtMs, nowMs, RESUME_NOTIFY_COALESCE_MS)) return;
   lastResumeNotifyAtMs = nowMs;
-  reportPenGoUse();
   for (const listener of [...resumeListeners]) listener();
-}
-
-/**
- * Mobile Pen L3-A: the app makes no Go Pen call, so the native record of Go use (GoatPenShell goNativeEntries) stays
- * empty. A device run logs "[pen-go-use]" on a foreground return or a network change if it is not (or cannot be read).
- */
-export function reportPenGoUse(): void {
-  void loadPenShell().then((shell) => {
-    const entries = shell.goNativeEntries();
-    if (entries !== null && entries.length === 0) return;
-    console.warn("[pen-go-use] native=" + (entries === null ? "unknown" : entries.length + " [" + entries.join(",") + "]"));
-  }, () => undefined);
 }
 
 function notifySleepWakeListeners(nowMs: number): void {
@@ -556,7 +543,6 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       const networkChanged = (
         info: { readonly transportChanged: boolean; readonly forgotten?: Promise<void> } = { transportChanged: true },
       ) => {
-        reportPenGoUse();
         resetPenSocketBackoffOnNetworkChange();
         if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
           mobileSocketGovernor.onNetworkPathChanged();

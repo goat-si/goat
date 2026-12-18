@@ -2,6 +2,7 @@ import * as ReactNavigation from "@react-navigation/native";
 import { use, useCallback, useSyncExternalStore, type Context } from "react";
 
 import { useAppActive } from "./appState";
+import { usePaneVisible } from "./paneVisibility";
 
 interface FocusSource {
   isFocused(): boolean;
@@ -43,11 +44,14 @@ export function useRouteFocused(): boolean {
 }
 
 /**
- * True while the app is active and this component's route has the focus: the gate for repeating
- * timers, polling and endless animations, which burn battery and heat the phone when nobody sees them.
+ * True while the app is active, this component's route has the focus and its pane is shown: the
+ * gate for repeating timers, polling and endless animations, which burn battery and heat the phone
+ * when nobody sees them. A hidden workspace tab keeps the focus of the route it shares, so the pane
+ * decides there.
  */
 export function useScreenActive(): boolean {
   const focused = useRouteFocused();
   const appActive = useAppActive();
-  return focused && appActive;
+  const paneVisible = usePaneVisible();
+  return focused && appActive && paneVisible;
 }

@@ -724,6 +724,7 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
   event.returnValue = { // every endpoint field (app/hostEndpoint.ts HostEndpoint), so a new one reaches the preload
     ...endpoint,
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
+    windowFullscreen: BrowserWindow.fromWebContents(event.sender)?.isFullScreen() === true, // first paint after a reload in full screen
     ...bench?.hostInfo(),
   };
 });

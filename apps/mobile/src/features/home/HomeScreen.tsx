@@ -13,6 +13,7 @@ import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
 } from "@goat2/client-runtime/state/shell";
+import { noteCacheWriteScrollActivity } from "@goat2/client-runtime/platform";
 import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@goat2/client-runtime/state/thread-search";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@goat2/contracts";
@@ -369,6 +370,7 @@ function HomeThreadList(props: HomeScreenProps) {
   const activationTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(activationTimerRef.current), []);
   const handleListScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    noteCacheWriteScrollActivity();
     onFabScroll?.(event);
     if (workspace)
       workspace.recordScrollOffset(

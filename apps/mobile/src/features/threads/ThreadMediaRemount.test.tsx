@@ -90,10 +90,7 @@ vi.mock("expo-crypto", async () => {
   };
 });
 
-// Mobile Pen L3-A: media runs on GoatPenRs.HttpMedia only (the double installed in beforeEach); loading Go fails.
-vi.mock("@goat/mobile-pen-native", () => {
-  throw new Error("the Go Pen module was loaded");
-});
+// Mobile Pen L3-A: media runs on GoatPenRs.HttpMedia only (the double installed in beforeEach).
 
 vi.mock("../../connection/penRelays", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../connection/penRelays")>()),

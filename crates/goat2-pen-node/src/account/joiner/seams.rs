@@ -8,8 +8,8 @@
 //!
 //! Ports to other lanes (integrator hand-offs, listed in the P2-G devlog): [`Seams::replace_mesh`] and
 //! [`Seams::cancel_all_live_invites`] go through part `codes`' membership port (P2-B's `MembershipPort` /
-//! `BoundBook`); [`Seams::revoke_all_service_clients_with_ids`] and [`Seams::clear_service_invites`] need P2-E's
-//! services to expose them. Each answers as Go does with that lane's state empty when the lane is absent.
+//! `BoundBook`); [`Seams::revoke_all_service_clients_with_ids`] and [`Seams::clear_service_invites`] call P2-E's
+//! services. Each answers as Go does with that lane's state empty when the lane is absent.
 //!
 //! Owner: lane P2-G (account), part `joiner`.
 
@@ -557,33 +557,40 @@ pub trait Seams: Send + Sync {
 
     /// `func (d *Daemon) replaceMesh(s *mesh.Store, relays []string, name string) error` (ops.go): P2-B's
     /// `Membership::replace` through part `codes`' membership port (the integrator implements it on P2-B's type).
-    fn replace_mesh(&self, acct: &Account, store: MeshFile, name: &str) -> Result<(), String> {
-        crate::account::codes::replace_mesh(acct, store, name)
+    /// `since` is the account deletion count the join read with its generation (`Account::deletion_epoch`).
+    fn replace_mesh(
+        &self,
+        acct: &Account,
+        store: MeshFile,
+        name: &str,
+        since: u64,
+    ) -> Result<(), String> {
+        crate::account::codes::replace_mesh(acct, store, name, since)
     }
 
     /// `func (d *Daemon) revokeAllServiceClientsWithIDs() (clientsRevoked, sessionsClosed int, clientIDs []string)`
-    /// (account.go:2383-2420; lane P2-E's registrations). Without the services lane, Go's answer with none; with it,
-    /// an error until P2-E exposes the revocation (integrator hand-off), so a deletion never reports clients revoked
-    /// that were not.
+    /// (account.go:2383-2420): lane P2-E's `Services::revoke_all_service_clients_with_ids` (every list and invite
+    /// dropped, then every client session and handshake closed through lane P2-H). Without the services lane, Go's
+    /// answer with none.
     fn revoke_all_service_clients_with_ids<'a>(
         &'a self,
         acct: &'a Account,
     ) -> BoxFuture<'a, Result<Revoked, String>> {
         Box::pin(async move {
-            if acct.hooks.services().is_none() {
-                return Ok((0, 0, Vec::new()));
+            match acct.hooks.services() {
+                Some(s) => Ok(s.revoke_all_service_clients_with_ids().await),
+                None => Ok((0, 0, Vec::new())),
             }
-            Err(services_port_missing("revokeAllServiceClientsWithIDs"))
         })
     }
 
-    /// `func (d *Daemon) clearServiceInvites() int` (account.go:2364-2376). Without the services lane, none; with it,
-    /// an error until P2-E exposes it (integrator hand-off).
+    /// `func (d *Daemon) clearServiceInvites() int` (account.go:2364-2376): lane P2-E's
+    /// `Services::clear_service_invites`. Without the services lane, none.
     fn clear_service_invites(&self, acct: &Account) -> Result<usize, String> {
-        if acct.hooks.services().is_none() {
-            return Ok(0);
-        }
-        Err(services_port_missing("clearServiceInvites"))
+        Ok(acct
+            .hooks
+            .services()
+            .map_or(0, |s| s.clear_service_invites()))
     }
 
     /// `d.svc.hasSoloBlocker(now)` (reach.go): lane P2-E's.
@@ -608,11 +615,6 @@ pub trait Seams: Send + Sync {
             }
         })
     }
-}
-
-/// The error of a services call P2-E does not expose yet.
-fn services_port_missing(what: &str) -> String {
-    format!("account: the services lane does not expose {what} yet")
 }
 
 /// The production seams (see the module docs).

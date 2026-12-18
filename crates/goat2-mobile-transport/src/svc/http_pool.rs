@@ -1,4 +1,4 @@
-//! HTTP/1.1 over Pen streams with a per-node session pool (Go `apps/mobile/modules/goat-pen/go/session_pool.go` and
+//! HTTP/1.1 over Pen streams with a per-node session pool (the deleted Go bridge's `session_pool.go` and
 //! `http_tunnel.go`).
 //!
 //! Every image, video, voice or file request used to dial a fresh Pen session and close it after one response. The pool

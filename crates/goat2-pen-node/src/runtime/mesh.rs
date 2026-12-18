@@ -100,7 +100,12 @@ impl Core {
         let value = change(&mut cand).map_err(CommitError::Rejected)?;
         cand.set.self_key.clone_from(&self.keys().sign_pub);
         cand.set.invalidate();
-        let refusal = match check_view(&cand.set.compute_view()) {
+        let judged = if self.honours_accounts() {
+            Ok(())
+        } else {
+            check_view(&cand.set.compute_view())
+        };
+        let refusal = match judged {
             Err(refusal) => refusal,
             Ok(()) => match self.save_locked(&mut cand, policy == Policy::Keep) {
                 Saved::Refused(refusal) => refusal,
@@ -159,8 +164,8 @@ impl Core {
         }
     }
 
-    /// `saveMesh` with the D7a guard; `record` keeps the outcome for `ls` (a merge's, never a replacement's: Go's
-    /// replacement returns its error and leaves `saveErr` alone).
+    /// `saveMesh` with the D7a guard (none once the node honours account state); `record` keeps the outcome for `ls`
+    /// (a merge's, never a replacement's: Go's replacement returns its error and leaves `saveErr` alone).
     fn save_locked(&self, m: &mut MeshFile, record: bool) -> Saved {
         let refused: RefCell<Option<Refusal>> = RefCell::new(None);
         let guard = |v: &View| {
@@ -173,7 +178,12 @@ impl Core {
                 msg
             })
         };
-        let res = m.save_file(self.home(), MESH_FILE, Some(&guard));
+        let honour = self.honours_accounts();
+        let res = m.save_file(
+            self.home(),
+            MESH_FILE,
+            if honour { None } else { Some(&guard) },
+        );
         if let Some(r) = refused.into_inner() {
             return Saved::Refused(r);
         }

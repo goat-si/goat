@@ -21,8 +21,8 @@ use super::lineage::{Conflict, Lineage, OwnerLineageGuard};
 use super::live::{Kind, close_handshakes, wait_closed};
 use super::phoneadmit::PhoneAdmitBook;
 use super::ports::{
-    AccountPort, ConfiguredPaths, MemberSessions, NoAccount, NoMemberSessions, NoRegistrations,
-    PeerPaths, Registrations,
+    AccountPort, ConfiguredPaths, DirectAddrs, MemberSessions, NoAccount, NoMemberSessions,
+    NoRegistrations, PeerPaths, Registrations,
 };
 use super::revocation::{RevocationCache, Revocations};
 use super::roomkey::RoomBook;
@@ -41,6 +41,9 @@ pub struct ClientsConfig {
     pub sessions: Option<Arc<Sessions>>,
     pub peer_paths: Arc<dyn PeerPaths>,
     pub member_sessions: Arc<dyn MemberSessions>,
+    /// The answer to a phone's direct-address ask (lane P2-F's `directCandidates` and P2-C's allowed relays); the
+    /// `addrs` desk is served only when set.
+    pub direct_addrs: Option<Arc<dyn DirectAddrs>>,
     /// Loopback `http://` origins for temporary web grants (`Options.AllowLoopbackTempWebOrigin`; always on Dev).
     pub allow_loopback_origin: bool,
     /// The revocation cache's bound and default TTL (0: Go's defaults).
@@ -58,6 +61,7 @@ impl Default for ClientsConfig {
             sessions: None,
             peer_paths: Arc::new(ConfiguredPaths),
             member_sessions: Arc::new(NoMemberSessions),
+            direct_addrs: None,
             allow_loopback_origin: false,
             max_revocations: 0,
             revocation_ttl_ns: 0,
@@ -81,6 +85,7 @@ pub struct Clients {
     pub(crate) account: Arc<dyn AccountPort>,
     pub(crate) sessions: Option<Arc<Sessions>>,
     pub(crate) paths: Arc<dyn PeerPaths>,
+    pub(crate) addrs: Option<Arc<dyn DirectAddrs>>,
     pub(crate) allow_loopback: bool,
     pub(crate) slots: Arc<PhoneSlots<Arc<ClientLive>>>,
     pub(crate) live: LiveBook,
@@ -117,6 +122,7 @@ impl Clients {
             account: Arc::clone(&cfg.account),
             sessions: cfg.sessions.clone(),
             paths: Arc::clone(&cfg.peer_paths),
+            addrs: cfg.direct_addrs.clone(),
             allow_loopback: cfg.allow_loopback_origin,
             slots: PhoneSlots::new(),
             live: LiveBook::default(),
@@ -339,6 +345,15 @@ impl Lane for ClientsLane {
                     Arc::new(ClientsDesk {
                         clients: Arc::downgrade(&c),
                         path,
+                    }),
+                );
+            }
+            if self.cfg.direct_addrs.is_some() {
+                sx.set_desk(
+                    crate::sessions::DeskPath::Addrs,
+                    Arc::new(ClientsDesk {
+                        clients: Arc::downgrade(&c),
+                        path: crate::sessions::DeskPath::Addrs,
                     }),
                 );
             }

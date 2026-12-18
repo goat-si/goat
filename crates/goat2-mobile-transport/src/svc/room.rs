@@ -1,5 +1,5 @@
-//! The account room (Go `pen/mobile/account_room.go`, relay `pen/internal/relayserver/accountroom.go`) and the room
-//! key it is keyed with (Go `pen/mobile/account_auth.go` `FetchAccountRoomKey`).
+//! The account room (ported from the deleted Go phone client's `account_room.go`; relay `pen/internal/relayserver/accountroom.go`) and the room
+//! key it is keyed with (the Go client's `FetchAccountRoomKey`).
 //!
 //! The room key comes from a paired machine over a listed session, as one bounded HTTP GET on the framed Pen stream
 //! (`DATA`/`FIN`/`CREDIT`, which the daemon's delivery requires), in memory only. The room is a relay WebSocket

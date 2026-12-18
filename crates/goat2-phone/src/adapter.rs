@@ -742,8 +742,10 @@ impl Goat2PhoneAdapter {
 mod actions;
 mod foreground;
 mod gestures;
+mod home_escape;
 mod idempotency;
 mod input;
+mod open_app;
 mod state;
 
 /// Wait steps a batch must run through [`Goat2PhoneAdapter::act_with_options`] rather than in one
