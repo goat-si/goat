@@ -1,5 +1,5 @@
 //! Unit tests of the thread event trigger: the card diff, the safe_generic payload, the watcher's
-//! baseline, the routine matcher and the framed prompt.
+//! baseline and replay, the routine matcher, persisted ownership and the framed prompt.
 
 use goat2_contracts::{
     LatestRunOutcome, NeedsYou, ProjectId, RequestKind, ThreadCard, ThreadCardPullRequest,
@@ -15,6 +15,9 @@ use serde_json::json;
 use super::*;
 use crate::mcp_event_trigger::{TriggerEvent, prompt_for_event};
 
+const T10: &str = "2026-12-18T10:00:00Z";
+const T10_MS: i64 = 1_797_588_000_000;
+
 fn card(id: &str) -> ThreadCard {
     let mut card: ThreadCard = serde_json::from_str(include_str!(
         "../../goat2-contracts/tests/fixtures/thread_card/example.json"
@@ -27,16 +30,19 @@ fn card(id: &str) -> ThreadCard {
     card.title = "SECRET-TITLE".into();
     card.latest_answer_excerpt = "SECRET-EXCERPT".into();
     card.latest_run_reason = Some("SECRET-REASON".into());
+    card.pull_requests = None;
     card
 }
 
-fn pull_request(state: &str, updated_at: &str) -> ThreadCardPullRequest {
+fn pull_request(state: &str, updated_at: Option<&str>) -> ThreadCardPullRequest {
     let mut pr: ThreadCardPullRequest = serde_json::from_str(include_str!(
         "../../goat2-contracts/tests/fixtures/thread_card_pull_request/example.json"
     ))
     .expect("fixture pull request");
     pr.state = serde_json::from_value(json!(state)).unwrap();
-    pr.updated_at = Some(updated_at.into());
+    pr.updated_at = updated_at.map(str::to_owned);
+    pr.merged_at = None;
+    pr.closed_at = None;
     pr.title = "SECRET-PR-TITLE".into();
     pr.url = "https://example.test/SECRET-URL".into();
     pr.head_branch = "SECRET-BRANCH".into();
@@ -48,24 +54,33 @@ fn completed(card: &mut ThreadCard, at: &str, outcome: LatestRunOutcome) {
     card.latest_run_outcome = Some(outcome);
 }
 
-fn kinds(
-    events: &[(StoredThreadEventKind, String, serde_json::Value)],
-) -> Vec<StoredThreadEventKind> {
-    events.iter().map(|(kind, _, _)| *kind).collect()
+fn needs(card: &mut ThreadCard, kind: RequestKind, at: &str, asks: u32) {
+    card.needs_you = Some(NeedsYou {
+        kind,
+        summary: "SECRET-SUMMARY".into(),
+    });
+    card.needs_you_at = Some(at.into());
+    card.open_asks = asks;
+}
+
+fn kinds(events: &[CardEvent]) -> Vec<StoredThreadEventKind> {
+    events.iter().map(|(kind, ..)| *kind).collect()
+}
+
+fn base(card: &ThreadCard) -> ThreadSnapshot {
+    advance(&ThreadSnapshot::default(), card)
 }
 
 #[test]
-fn run_completion_maps_to_completed_or_failed_once() {
+fn run_completion_maps_to_completed_or_failed_once_with_its_own_time() {
     let mut c = card("t1");
-    let base = snapshot(&c);
-    completed(&mut c, "2026-12-18T10:00:00Z", LatestRunOutcome::Completed);
-    assert_eq!(
-        kinds(&diff_card(Some(&base), &c)),
-        vec![StoredThreadEventKind::ThreadCompleted]
-    );
-    // The same completion again (another card change) fires nothing.
-    assert!(diff_card(Some(&snapshot(&c)), &c).is_empty());
-    let after = snapshot(&c);
+    let before = base(&c);
+    completed(&mut c, T10, LatestRunOutcome::Completed);
+    let events = diff_card(Some(&before), &c);
+    assert_eq!(kinds(&events), vec![StoredThreadEventKind::ThreadCompleted]);
+    assert_eq!(events[0].2, Some(T10_MS));
+    assert!(diff_card(Some(&base(&c)), &c).is_empty());
+    let after = base(&c);
     completed(&mut c, "2026-12-18T10:05:00Z", LatestRunOutcome::Failed);
     assert_eq!(
         kinds(&diff_card(Some(&after), &c)),
@@ -77,69 +92,96 @@ fn run_completion_maps_to_completed_or_failed_once() {
         LatestRunOutcome::KnownUnknown,
     ] {
         let mut q = card("t2");
-        completed(&mut q, "2026-12-18T11:00:00Z", quiet);
+        completed(&mut q, T10, quiet);
         assert!(diff_card(None, &q).is_empty());
     }
 }
 
 #[test]
-fn a_waiting_request_maps_to_approval_or_needs_input() {
+fn waiting_requests_fire_on_a_new_kind_or_more_open_asks_and_skip_unknown_kinds() {
     let mut c = card("t1");
-    let base = snapshot(&c);
-    c.needs_you = Some(NeedsYou {
-        kind: RequestKind::Approval,
-        summary: "SECRET-SUMMARY".into(),
-    });
-    c.needs_you_at = Some("2026-12-18T10:00:00Z".into());
-    c.open_asks = 1;
-    let events = diff_card(Some(&base), &c);
+    let idle = base(&c);
+    needs(&mut c, RequestKind::Approval, T10, 1);
+    let events = diff_card(Some(&idle), &c);
     assert_eq!(
         kinds(&events),
         vec![StoredThreadEventKind::ApprovalRequested]
     );
-    assert_eq!(events[0].2["requestKind"], "approval");
-    assert!(diff_card(Some(&snapshot(&c)), &c).is_empty());
-    let waiting = snapshot(&c);
-    c.needs_you = Some(NeedsYou {
-        kind: RequestKind::Question,
-        summary: "SECRET-SUMMARY".into(),
-    });
-    c.needs_you_at = Some("2026-12-18T10:01:00Z".into());
+    assert_eq!(events[0].3["requestKind"], "approval");
+    let one = advance(&idle, &c);
+    assert!(diff_card(Some(&one), &c).is_empty());
+    // A second approval while the first is open: same kind and oldest time, one more ask.
+    needs(&mut c, RequestKind::Approval, T10, 2);
     assert_eq!(
-        kinds(&diff_card(Some(&waiting), &c)),
+        kinds(&diff_card(Some(&one), &c)),
+        vec![StoredThreadEventKind::ApprovalRequested]
+    );
+    let two = advance(&one, &c);
+    needs(&mut c, RequestKind::Question, T10, 2);
+    assert_eq!(
+        kinds(&diff_card(Some(&two), &c)),
         vec![StoredThreadEventKind::ThreadNeedsInput]
     );
+    for kind in [
+        RequestKind::Signin,
+        RequestKind::Decision,
+        RequestKind::Secret,
+    ] {
+        let mut k = card("t3");
+        needs(&mut k, kind, T10, 1);
+        assert_eq!(
+            kinds(&diff_card(None, &k)),
+            vec![StoredThreadEventKind::ThreadNeedsInput]
+        );
+    }
+    let mut unknown = card("t4");
+    needs(
+        &mut unknown,
+        RequestKind::Unknown("usage_limit".into()),
+        T10,
+        1,
+    );
+    assert!(diff_card(None, &unknown).is_empty());
 }
 
 #[test]
-fn a_linked_pull_request_fires_when_it_appears_or_changes() {
-    let mut c = card("t1");
-    let base = snapshot(&c);
-    c.pull_requests = Some(vec![pull_request("open", "2026-12-18T10:00:00Z")]);
-    let events = diff_card(Some(&base), &c);
-    assert_eq!(kinds(&events), vec![StoredThreadEventKind::PrUpdated]);
-    assert_eq!(events[0].2["pullRequest"]["state"], "open");
-    assert!(diff_card(Some(&snapshot(&c)), &c).is_empty());
-    let open = snapshot(&c);
-    c.pull_requests = Some(vec![pull_request("merged", "2026-12-18T11:00:00Z")]);
-    let events = diff_card(Some(&open), &c);
-    assert_eq!(kinds(&events), vec![StoredThreadEventKind::PrUpdated]);
-    assert_eq!(events[0].2["pullRequest"]["state"], "merged");
+fn pull_requests_come_with_the_overlay_and_a_raw_card_never_erases_them() {
+    let mut watcher = ThreadEventWatcher::default();
+    let raw = card("t1");
+    assert!(watcher.seed([raw.clone()], i64::MAX, 0).is_empty());
+    // The overlay (Refreshed) brings a pull request linked long ago: its own time is old.
+    let mut overlay = raw.clone();
+    overlay.pull_requests = Some(vec![pull_request("open", Some("2026-12-01T00:00:00Z"))]);
+    let first = watcher.observe(&overlay, T10_MS);
+    assert_eq!(first.len(), 1);
+    assert!(first[0].at_ms < T10_MS, "an old link carries its old time");
+    // A first-seen pull request without any time never fires.
+    let mut untimed = raw.clone();
+    untimed.id = goat2_contracts::ThreadId::new("t2");
+    untimed.pull_requests = Some(vec![pull_request("open", None)]);
+    assert!(watcher.observe(&untimed, T10_MS).is_empty());
+    // The raw store card (no pull requests) follows: nothing is forgotten, nothing fires.
+    assert!(watcher.observe(&raw, T10_MS).is_empty());
+    assert!(watcher.observe(&overlay, T10_MS).is_empty());
+    // The pull request merges: one event with its new state and time.
+    let mut merged = raw.clone();
+    merged.pull_requests = Some(vec![pull_request("merged", Some("2026-12-18T11:00:00Z"))]);
+    let events = watcher.observe(&merged, T10_MS);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, StoredThreadEventKind::PrUpdated);
+    assert_eq!(events[0].payload["pullRequest"]["state"], "merged");
+    assert!(events[0].at_ms > T10_MS);
 }
 
 #[test]
 fn safe_generic_payload_carries_ids_and_states_never_thread_content() {
     let mut c = card("t1");
-    completed(&mut c, "2026-12-18T10:00:00Z", LatestRunOutcome::Completed);
-    c.needs_you = Some(NeedsYou {
-        kind: RequestKind::Question,
-        summary: "SECRET-SUMMARY".into(),
-    });
-    c.needs_you_at = Some("2026-12-18T10:00:01Z".into());
-    c.pull_requests = Some(vec![pull_request("open", "2026-12-18T10:00:02Z")]);
+    completed(&mut c, T10, LatestRunOutcome::Completed);
+    needs(&mut c, RequestKind::Question, T10, 1);
+    c.pull_requests = Some(vec![pull_request("open", Some(T10))]);
     let events = diff_card(None, &c);
     assert_eq!(events.len(), 3);
-    for (kind, _, payload) in &events {
+    for (kind, _, _, payload) in &events {
         let text = payload.to_string();
         assert!(
             !text.contains("SECRET"),
@@ -150,55 +192,54 @@ fn safe_generic_payload_carries_ids_and_states_never_thread_content() {
         assert_eq!(payload["projectId"], "proj");
         assert_eq!(payload["threadKind"], "user");
     }
-    assert_eq!(events[0].2["outcome"], "completed");
-    let pr = &events[2].2["pullRequest"];
+    assert_eq!(events[0].3["outcome"], "completed");
+    let pr = &events[2].3["pullRequest"];
     assert!(pr["number"].is_u64());
     assert!(pr.get("url").is_none() && pr.get("title").is_none());
 }
 
 #[test]
-fn watcher_seeds_a_baseline_ignores_bot_threads_and_forgets_removed_ones() {
+fn seeding_keeps_history_quiet_but_replays_what_happened_since_the_routine_changed() {
     let mut old = card("old");
     completed(
         &mut old,
         "2026-12-18T09:00:00Z",
         LatestRunOutcome::Completed,
     );
+    let mut recent = card("recent");
+    completed(&mut recent, T10, LatestRunOutcome::Failed);
     let mut bot = card("bot");
     bot.bot_id = Some(goat2_contracts::BotId::new("goat"));
+    completed(&mut bot, T10, LatestRunOutcome::Completed);
     let mut watcher = ThreadEventWatcher::default();
-    watcher.seed([old.clone(), bot.clone()]);
-    assert_eq!(watcher.tracked(), 1);
-    // Already-completed work seen at seed time never fires.
-    assert!(watcher.observe(&old, 1).is_empty());
+    // The routine changed at 09:30: the 10:00 failure happened after it and replays.
+    let replay = watcher.seed(
+        [old.clone(), recent.clone(), bot.clone()],
+        T10_MS - 30 * 60_000,
+        T10_MS,
+    );
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].thread_id, "recent");
+    assert_eq!(replay[0].kind, StoredThreadEventKind::ThreadFailed);
+    assert_eq!(watcher.tracked(), 2);
+    // Nothing replays twice: the same cards seen again fire nothing.
+    assert!(watcher.observe(&old, T10_MS).is_empty());
+    assert!(watcher.observe(&recent, T10_MS).is_empty());
+    assert!(watcher.observe(&bot, T10_MS).is_empty());
+    let mut fresh = card("fresh");
     completed(
-        &mut bot,
-        "2026-12-18T09:00:00Z",
+        &mut fresh,
+        "2026-12-18T10:10:00Z",
         LatestRunOutcome::Completed,
     );
-    assert!(watcher.observe(&bot, 2).is_empty());
-    let mut fresh = card("fresh");
-    completed(&mut fresh, "2026-12-18T10:00:00Z", LatestRunOutcome::Failed);
-    let events = watcher.observe(&fresh, 3);
+    let events = watcher.observe(&fresh, T10_MS);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, StoredThreadEventKind::ThreadFailed);
-    assert_eq!(events[0].thread_id, "fresh");
-    assert_eq!(events[0].project_id, "proj");
-    assert_eq!(events[0].at_ms, 3);
-    let next = watcher.observe(
-        &{
-            let mut c = card("other");
-            completed(&mut c, "2026-12-18T10:00:00Z", LatestRunOutcome::Completed);
-            c
-        },
-        4,
-    );
-    assert!(next[0].seq > events[0].seq);
+    assert!(events[0].seq > replay[0].seq);
     watcher.forget("fresh");
     assert!(!watcher.snapshots.contains_key("fresh"));
 }
 
-fn routine(schedule: StoredSchedule) -> TaskRecord {
+fn service_routine(schedule: StoredSchedule) -> (Arc<ScheduledTaskService>, TaskRecord) {
     let service = ScheduledTaskService::in_memory(None).unwrap();
     let view = service
         .create_task(CreateTaskRequest {
@@ -210,7 +251,14 @@ fn routine(schedule: StoredSchedule) -> TaskRecord {
             ..Default::default()
         })
         .unwrap();
-    service.get_task(&view.scheduled_task_id).unwrap().unwrap()
+    let task = service.get_task(&view.scheduled_task_id).unwrap().unwrap();
+    (service, task)
+}
+
+fn routine(schedule: StoredSchedule) -> TaskRecord {
+    let mut task = service_routine(schedule).1;
+    task.updated_at_ms = 0;
+    task
 }
 
 fn thread_schedule(
@@ -237,13 +285,29 @@ fn event(
         kind,
         thread_id: thread.into(),
         project_id: project.into(),
-        detail: "2026-12-18T10:00:00Z".into(),
+        detail: T10.into(),
         payload: json!({"event": kind.as_str(), "threadId": thread, "outcome": outcome}),
     }
 }
 
+fn run_in(thread: &str) -> LastRunRecord {
+    LastRunRecord {
+        firing_id: "fire_1".into(),
+        run_id: None,
+        thread_id: Some(thread.into()),
+        status: "completed".into(),
+        dispatch_status: "accepted".into(),
+        requested_at: "2026-12-18T09:00:00.000Z".into(),
+        dispatched_at: None,
+        completed_at: None,
+        error: None,
+        notification_suppressed: None,
+        nothing_to_do: None,
+    }
+}
+
 #[test]
-fn routine_matches_its_kind_project_and_filter_never_its_own_threads() {
+fn routine_matches_its_kind_project_time_and_filter_never_its_own_threads() {
     use StoredThreadEventKind::*;
     let task = routine(thread_schedule(ThreadCompleted, None));
     assert!(thread_event_matches(
@@ -258,6 +322,13 @@ fn routine_matches_its_kind_project_and_filter_never_its_own_threads() {
         &task,
         &event(ThreadCompleted, "t1", "other", "completed")
     ));
+    // History: an event from before the routine's last update never fires it.
+    let mut later = task.clone();
+    later.updated_at_ms = 1_001;
+    assert!(!thread_event_matches(
+        &later,
+        &event(ThreadCompleted, "t1", "proj", "completed")
+    ));
 
     let mut own = task.clone();
     own.bound_thread_id = Some("mine".into());
@@ -266,19 +337,7 @@ fn routine_matches_its_kind_project_and_filter_never_its_own_threads() {
         &event(ThreadCompleted, "mine", "proj", "completed")
     ));
     let mut ran = task.clone();
-    ran.recent_runs.push(LastRunRecord {
-        firing_id: "fire_1".into(),
-        run_id: None,
-        thread_id: Some("ran-here".into()),
-        status: "completed".into(),
-        dispatch_status: "accepted".into(),
-        requested_at: "2026-12-18T09:00:00.000Z".into(),
-        dispatched_at: None,
-        completed_at: None,
-        error: None,
-        notification_suppressed: None,
-        nothing_to_do: None,
-    });
+    ran.recent_runs.push(run_in("ran-here"));
     assert!(!thread_event_matches(
         &ran,
         &event(ThreadCompleted, "ran-here", "proj", "completed")
@@ -310,6 +369,52 @@ fn routine_matches_its_kind_project_and_filter_never_its_own_threads() {
         &mcp,
         &event(ThreadCompleted, "t1", "proj", "completed")
     ));
+}
+
+#[test]
+fn every_thread_a_routine_ever_ran_in_stays_its_own_beyond_the_recent_runs_window() {
+    let (service, task) = service_routine(thread_schedule(
+        StoredThreadEventKind::ThreadCompleted,
+        None,
+    ));
+    let runner = crate::runner::Runner(Arc::clone(&service));
+    {
+        let mut store = service.store().lock().unwrap();
+        for n in 0..(goat2_host_ports::scheduled_tasks::MAX_RECENT_RUNS + 5) {
+            store
+                .record_dispatch_started(
+                    &task.id,
+                    1_000 + n as i64,
+                    None,
+                    run_in(&format!("run-{n}")),
+                )
+                .unwrap();
+        }
+    }
+    let stored = service.get_task(&task.id).unwrap().unwrap();
+    assert!(
+        !stored
+            .recent_runs
+            .iter()
+            .any(|run| run.thread_id.as_deref() == Some("run-0"))
+    );
+    let first = TriggerEvent::Thread(event(
+        StoredThreadEventKind::ThreadCompleted,
+        "run-0",
+        "proj",
+        "completed",
+    ));
+    let other = TriggerEvent::Thread(event(
+        StoredThreadEventKind::ThreadCompleted,
+        "someone-else",
+        "proj",
+        "completed",
+    ));
+    assert!(owned_by_task(&runner, &task.id, &first));
+    assert!(!owned_by_task(&runner, &task.id, &other));
+    // Deleting the routine drops its ownership rows with it.
+    assert!(service.delete_task(&task.id, None).unwrap());
+    assert!(!owned_by_task(&runner, &task.id, &first));
 }
 
 #[test]

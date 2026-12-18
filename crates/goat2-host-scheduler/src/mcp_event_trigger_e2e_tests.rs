@@ -34,6 +34,10 @@ struct Fixture {
 
 impl Fixture {
     async fn start(min_fire_gap_ms: i64) -> Self {
+        Self::start_with(min_fire_gap_ms, Duration::from_millis(20)).await
+    }
+
+    async fn start_with(min_fire_gap_ms: i64, thread_recheck: Duration) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let host = Host::open(
@@ -60,7 +64,7 @@ impl Fixture {
             McpEventTriggerConfig {
                 min_fire_gap_ms,
                 wait_slice: Duration::from_millis(10),
-                thread_recheck: Duration::from_millis(20),
+                thread_recheck,
                 ..Default::default()
             },
         )
@@ -639,5 +643,152 @@ async fn thread_completion_fires_opted_in_routines_of_the_same_project_only() {
             quiet.title
         );
     }
+    fixture.shutdown().await;
+}
+
+fn fake_card(id: &str) -> goat2_contracts::ThreadCard {
+    let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .expect("fixture card");
+    card.id = ThreadId::new(id);
+    card.kind = goat2_contracts::ThreadKind::User;
+    card.bot_id = None;
+    card.project_id = None;
+    card.pull_requests = None;
+    card
+}
+
+fn fake_pull_request(state: &str, updated_at: &str) -> goat2_contracts::ThreadCardPullRequest {
+    let mut pr: goat2_contracts::ThreadCardPullRequest = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/thread_card_pull_request/example.json"
+    ))
+    .expect("fixture pull request");
+    pr.state = serde_json::from_value(json!(state)).unwrap();
+    pr.updated_at = Some(updated_at.into());
+    pr.merged_at = None;
+    pr.closed_at = None;
+    pr
+}
+
+fn rfc3339_now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[tokio::test]
+async fn pull_request_overlay_refreshes_fire_and_a_raw_card_does_not_replay_them() {
+    use crate::api::CardUpdate;
+    use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::PrUpdated;
+    let fixture = Fixture::start(0).await;
+    let routine = fixture.routine_in("default", "On PR", thread_schedule(PrUpdated, None));
+    fixture.wait_for_thread_watch(true).await;
+    let raw = fake_card("pr-thread");
+    let send = |update: CardUpdate| {
+        fixture
+            .host
+            .cards_tx()
+            .send(update)
+            .expect("card subscribers");
+    };
+    send(CardUpdate::Changed(Arc::new(raw.clone())));
+    let mut open = raw.clone();
+    open.pull_requests = Some(vec![fake_pull_request("open", &rfc3339_now())]);
+    send(CardUpdate::Refreshed(Arc::new(open.clone())));
+    let fired = fixture
+        .wait_for_succeeded_runs(&routine.scheduled_task_id, 1)
+        .await;
+    let (_, text) = accepted_input(&fixture.host, &fired);
+    assert!(text.contains("\"state\":\"open\""), "{text}");
+    // The raw store card, then the same overlay again: nothing new.
+    send(CardUpdate::Changed(Arc::new(raw.clone())));
+    send(CardUpdate::Refreshed(Arc::new(open)));
+    let mut merged = raw;
+    merged.pull_requests = Some(vec![fake_pull_request("merged", &rfc3339_now())]);
+    send(CardUpdate::Refreshed(Arc::new(merged)));
+    let fired = fixture
+        .wait_for_succeeded_runs(&routine.scheduled_task_id, 2)
+        .await;
+    let (_, text) = accepted_input(&fixture.host, &fired);
+    assert!(
+        text.contains("\"state\":\"merged\""),
+        "second firing is the merge: {text}"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn thread_event_watcher_unsubscribes_under_steady_card_traffic() {
+    use crate::api::CardUpdate;
+    use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::ThreadCompleted;
+    let fixture = Fixture::start(0).await;
+    let routine = fixture.routine_in(
+        "default",
+        "Short lived",
+        thread_schedule(ThreadCompleted, None),
+    );
+    fixture.wait_for_thread_watch(true).await;
+    let traffic_tx = fixture.host.cards_tx().clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let traffic_stop = Arc::clone(&stop);
+    let traffic = tokio::spawn(async move {
+        let card = Arc::new(fake_card("busy"));
+        while !traffic_stop.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = traffic_tx.send(CardUpdate::Changed(Arc::clone(&card)));
+            // discipline-allow: test-fixed-sleep steady card traffic faster than the 20 ms recheck
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    assert!(
+        fixture
+            .host
+            .scheduled_tasks()
+            .delete_task(&routine.scheduled_task_id, None)
+            .unwrap()
+    );
+    fixture.wait_for_thread_watch(false).await;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    traffic.await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_completion_between_creating_the_routine_and_subscribing_still_fires() {
+    use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::ThreadCompleted;
+    // A slow recheck: the watcher subscribes only after the producer's run has completed.
+    let fixture = Fixture::start_with(0, Duration::from_secs(2)).await;
+    let watcher = fixture.routine_in(
+        "default",
+        "On completion",
+        thread_schedule(ThreadCompleted, None),
+    );
+    assert!(!fixture.thread_watch.is_subscribed());
+    let producer = fixture.routine_in(
+        "default",
+        "Producer",
+        StoredSchedule::Interval {
+            every_ms: 86_400_000,
+        },
+    );
+    fixture
+        .host
+        .scheduled_tasks()
+        .run_now(&fixture.host, &producer.scheduled_task_id, None)
+        .await
+        .unwrap();
+    let produced = fixture
+        .wait_for_succeeded_runs(&producer.scheduled_task_id, 1)
+        .await;
+    let thread = produced
+        .last_run
+        .as_ref()
+        .and_then(|run| run.thread_id.clone())
+        .unwrap();
+    let fired = fixture
+        .wait_for_succeeded_runs(&watcher.scheduled_task_id, 1)
+        .await;
+    let (_, text) = accepted_input(&fixture.host, &fired);
+    let line = text.lines().rev().nth(1).expect("event JSON line");
+    let framed: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(framed["payload"]["threadId"], json!(thread));
     fixture.shutdown().await;
 }

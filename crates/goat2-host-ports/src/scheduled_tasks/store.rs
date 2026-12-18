@@ -130,6 +130,13 @@ CREATE TABLE IF NOT EXISTS webhook_admissions (
 CREATE TABLE IF NOT EXISTS webhook_orphan_failures (
     delivery_id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL, error TEXT NOT NULL
 );
+-- Every thread a task's firings ran in (B-15): a thread_event routine never fires on its own
+-- run threads, however many runs ago they were.
+CREATE TABLE IF NOT EXISTS scheduled_task_threads (
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, thread_id)
+) WITHOUT ROWID;
 ";
 
 const SELECT_TASK_COLUMNS: &str = "
@@ -425,6 +432,19 @@ impl ScheduleStore {
             }
         }
         Ok(out)
+    }
+
+    /// Whether one of `task_id`'s firings ran in `thread_id` (recorded at dispatch).
+    pub fn task_owns_thread(&self, task_id: &str, thread_id: &str) -> Result<bool, ScheduleError> {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM scheduled_task_threads WHERE task_id = ?1 AND thread_id = ?2",
+                params![task_id, thread_id],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|row| row.is_some())
+            .map_err(db_err)
     }
 
     pub fn list_tasks(&self, project_id: Option<&str>) -> Result<Vec<TaskRecord>, ScheduleError> {
@@ -769,6 +789,13 @@ impl ScheduleStore {
             return Ok(None);
         };
 
+        if let Some(thread_id) = last_run.thread_id.as_deref() {
+            tx.execute(
+                "INSERT OR IGNORE INTO scheduled_task_threads (task_id, thread_id) VALUES (?1, ?2)",
+                params![task_id, thread_id],
+            )
+            .map_err(db_err)?;
+        }
         if let Some(tid) = bound_thread_id_update {
             task.bound_thread_id = Some(tid);
         }

@@ -46,7 +46,7 @@ use crate::core::Host;
 use crate::runner::Runner;
 use crate::thread_event_trigger::{
     SUBSCRIPTION_RECHECK, THREAD_EVENT_QUEUE, ThreadEventRecord, ThreadWatchState,
-    framed_event_line, start_watcher, thread_event_matches,
+    framed_event_line, owned_by_task, start_watcher, thread_event_matches,
 };
 /// Whether a prompt is a team routine (reference or inline definition), parsed as a whole by
 /// `team_routines::resolve_team_routine_from_prompt`; shared with the WebSocket schedule checks.
@@ -694,6 +694,10 @@ impl Consumer {
                 }
                 continue;
             }
+            // A thread one of this routine's own firings ran in never fires it.
+            if owned_by_task(&self.runner, &task.id, event) {
+                continue;
+            }
             let run_active = self
                 .runner
                 .active_runs()
@@ -754,7 +758,7 @@ async fn fire(
     let Some(mut task) = runner.get_task(task_id)? else {
         return Ok(false);
     };
-    if current_task_gate(&task, event).is_err() {
+    if current_task_gate(&task, event).is_err() || owned_by_task(runner, task_id, event) {
         return Ok(false);
     }
     let nonce = uuid::Uuid::new_v4().simple().to_string();
