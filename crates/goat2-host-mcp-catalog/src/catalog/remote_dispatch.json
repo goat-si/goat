@@ -64,7 +64,7 @@
         },
         "interactionMode": { "type": "string", "enum": ["default", "plan"] },
         "workspaceStrategy": {
-          "description": "Bind the thread's workspace before its agent starts. Omitted uses the target folder as root. For a new worktree, omit baseRef to start from current HEAD.",
+          "description": "Bind workspace before agent starts (default: root). Worktree: omit baseRef for HEAD; set repoUrl (HTTPS) or githubRepo (owner/repo) without cwd/projectId to bootstrap a bare repo.",
           "oneOf": [
             {
               "type": "object",
@@ -82,9 +82,12 @@
                 "baseRef": { "type": "string" },
                 "branch": { "type": "string" },
                 "startFromOrigin": { "type": "boolean" },
-                "submodules": { "type": "string", "enum": ["recursive", "top-level", "none"] }
+                "submodules": { "type": "string", "enum": ["recursive", "top-level", "none"] },
+                "repoUrl": { "type": "string" },
+                "githubRepo": { "type": "string" }
               },
               "required": ["type"],
+              "not": { "required": ["repoUrl", "githubRepo"] },
               "additionalProperties": false
             },
             {

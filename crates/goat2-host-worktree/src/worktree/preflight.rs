@@ -154,6 +154,7 @@ pub async fn check_worktree_base(
     if let Err(problem) = probe_folder(cwd).await {
         return Err(unavailable(problem));
     }
+    let mut effective_git = git.clone();
     match git
         .run(
             "worktree.preflight",
@@ -180,16 +181,22 @@ pub async fn check_worktree_base(
             {
                 return Err(unavailable(problem));
             }
-            return Err(PreflightError::NotRepository {
-                project_title: title,
-                workspace_root: root_str,
-                // A system error about another file (git's config) means git could not check.
-                check_failed: if out.success() {
-                    None
-                } else {
-                    git_system_error(&out.stderr)
-                },
-            });
+            // Bare repositories fail `--show-toplevel` (and under `safe.bareRepository=explicit`
+            // require explicit `GIT_DIR`); probe `--is-bare-repository --git-common-dir` explicitly.
+            if let Ok(Some(common)) = super::managed_repo::probe_bare_repo(git, cwd).await {
+                effective_git = git.for_bare_repo(&common);
+            } else {
+                return Err(PreflightError::NotRepository {
+                    project_title: title,
+                    workspace_root: root_str,
+                    // A system error about another file (git's config) means git could not check.
+                    check_failed: if out.success() {
+                        None
+                    } else {
+                        git_system_error(&out.stderr)
+                    },
+                });
+            }
         }
         Err(e) => {
             // Git did not start, stalled or timed out: blame the folder only when a second read
@@ -204,6 +211,7 @@ pub async fn check_worktree_base(
             });
         }
     }
+    let git = &effective_git;
     if let Some(branch) = launch.branch {
         let names = git
             .lenient(

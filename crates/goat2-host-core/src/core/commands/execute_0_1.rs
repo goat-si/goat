@@ -446,7 +446,17 @@ pub(super) async fn execute_1(
                 Some(card) => format!("Side chat: {}", card.title),
                 None => first_line_title(text.as_deref().unwrap_or("")),
             });
-            let cwd = cwd
+            let (workspace_strategy, managed_repo_cwd) =
+                goat2_host_ports::mcp::remote_dispatch::resolve_start_thread_repo_strategy(
+                    &host.inner.opts.data_dir,
+                    workspace_strategy,
+                    project_id.as_ref(),
+                    cwd.as_deref(),
+                    side_chat_of.is_some(),
+                )
+                .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
+            let cwd = managed_repo_cwd
+                .or(cwd)
                 .or_else(|| {
                     project
                         .as_ref()
