@@ -14,7 +14,9 @@ pub const MAX_MEMORY_CONTENT_BYTES: usize = 64 * 1024;
 pub const MAX_MUTATION_QUEUE: usize = 128;
 /// Maximum UTF-8 bytes allowed for a memory entry identifier or revision token.
 const MAX_ENTRY_ID_BYTES: usize = 1_024;
-const MAX_REVISION_BYTES: usize = 1_024;
+pub(super) const MAX_REVISION_BYTES: usize = 1_024;
+/// Maximum UTF-8 bytes retained in a mutation failure reason so single events stay bounded << 64 KiB.
+pub(super) const MAX_FAILURE_REASON_BYTES: usize = 1_024;
 /// Maximum retained undrained change events.
 const MAX_PENDING_CHANGES: usize = 2_048;
 

@@ -193,6 +193,110 @@ fn malformed_restrictive_frame_advances_watermark_and_delayed_lease_replay_is_fe
 }
 
 #[test]
+fn host_lease_transfer_and_65_revocations_never_permit_stale_lease_replay() {
+    let mut store = LiveViewStore::new("env-1");
+    store
+        .open_session(
+            "lv-3",
+            LiveViewTargetKind::DesktopApp,
+            "win-3",
+            LiveViewAccessMode::Control,
+        )
+        .expect("open");
+    store
+        .ingest_frame_telemetry("lv-3", clear_frame(1, 1_000))
+        .expect("clear");
+
+    // R3-P1 regression A: grant LocalOperator A -> host transfers to Agent B -> replaying A fails!
+    let lease_a = ControlLease {
+        holder: ControlLeaseHolder::LocalOperator,
+        lease_id: Some("lease-A".into()),
+        granted_at_ms: 1_000,
+        expires_at_ms: 50_000,
+    };
+    store
+        .apply_control_lease("lv-3", lease_a.clone())
+        .expect("grant A");
+    store
+        .apply_control_lease(
+            "lv-3",
+            ControlLease {
+                holder: ControlLeaseHolder::Agent,
+                lease_id: Some("lease-B".into()),
+                granted_at_ms: 2_000,
+                expires_at_ms: 50_000,
+            },
+        )
+        .expect("host transfer to Agent B");
+    assert!(matches!(
+        store.prepare_input_action("lv-3", LiveViewInputAction::Tap { x: 10.0, y: 10.0 }, 2_100),
+        Err(LiveViewDomainError::ControlLeaseRequired { .. })
+    ));
+    assert!(matches!(
+        store.apply_control_lease("lv-3", lease_a.clone()),
+        Err(LiveViewDomainError::LeaseExpired { .. })
+    ));
+
+    // R3-P1 regression B: grant LocalOperator C -> host transfers to None -> replaying C fails!
+    let lease_c = ControlLease {
+        holder: ControlLeaseHolder::LocalOperator,
+        lease_id: Some("lease-C".into()),
+        granted_at_ms: 3_000,
+        expires_at_ms: 50_000,
+    };
+    store
+        .apply_control_lease("lv-3", lease_c.clone())
+        .expect("grant C");
+    store
+        .apply_control_lease("lv-3", ControlLease::default())
+        .expect("host clears to None");
+    assert!(matches!(
+        store.apply_control_lease("lv-3", lease_c.clone()),
+        Err(LiveViewDomainError::LeaseExpired { .. })
+    ));
+
+    // R3-P1 regression C: after 70 revocations (> MAX_REVOKED_LEASES=64),
+    // replaying earlier unexpired revoked lease A or C STILL fails via monotonic grant floor!
+    for idx in 0..70u64 {
+        let granted = 4_000 + idx * 10;
+        store
+            .apply_control_lease(
+                "lv-3",
+                ControlLease {
+                    holder: ControlLeaseHolder::LocalOperator,
+                    lease_id: Some(format!("zzz-lease-{idx:03}")),
+                    granted_at_ms: granted,
+                    expires_at_ms: 100_000,
+                },
+            )
+            .expect("grant loop");
+        store
+            .build_release_control_request("lv-3")
+            .expect("release loop");
+    }
+    assert!(matches!(
+        store.apply_control_lease("lv-3", lease_a),
+        Err(LiveViewDomainError::LeaseExpired { .. })
+    ));
+    assert!(matches!(
+        store.apply_control_lease("lv-3", lease_c),
+        Err(LiveViewDomainError::LeaseExpired { .. })
+    ));
+    // A brand-new lease with a newer timestamp still succeeds cleanly.
+    store
+        .apply_control_lease(
+            "lv-3",
+            ControlLease {
+                holder: ControlLeaseHolder::LocalOperator,
+                lease_id: Some("lease-fresh".into()),
+                granted_at_ms: 10_000,
+                expires_at_ms: 100_000,
+            },
+        )
+        .expect("fresh lease succeeds");
+}
+
+#[test]
 fn telemetry_tracks_fps_drops_stale_and_emits_access_mode_change() {
     let mut store = LiveViewStore::new("env-1");
     store

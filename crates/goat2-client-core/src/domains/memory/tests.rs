@@ -383,8 +383,8 @@ fn target_bucket_scope_writability_and_incomplete_then_complete_hydration_fences
         Err(MemoryDomainError::NotFound { .. })
     ));
 
-    // Oversized revision rejected so default 64 KiB drain stays bounded.
-    let huge_rev = "r".repeat(2_000);
+    // Oversized revision rejected on upsert, ACK, and conflict failure; huge failure reason bounded.
+    let huge_rev = "r".repeat(70_000);
     assert!(matches!(
         store.upsert_remote_entry(sample_entry(
             "e4",
@@ -396,4 +396,42 @@ fn target_bucket_scope_writability_and_incomplete_then_complete_hydration_fences
         )),
         Err(MemoryDomainError::InvalidEntryId { .. })
     ));
+    let e5 = sample_entry(
+        "e5",
+        MemoryBucket::Shared,
+        MemoryScope::Workspace,
+        MemoryEntryKind::Fact,
+        "sha256:e5",
+        false,
+    );
+    store.upsert_remote_entry(e5).expect("e5");
+    let m5 = store
+        .queue_edit("e5", "sha256:e5", "T", "body", vec![], 5_000)
+        .expect("queue m5");
+    store
+        .mark_mutation_in_flight(&m5.mutation_id)
+        .expect("in flight m5");
+    assert!(matches!(
+        store.ack_mutation(&m5.mutation_id, Some(&huge_rev), 5_100),
+        Err(MemoryDomainError::InvalidEntryId { .. })
+    ));
+    assert!(matches!(
+        store.fail_mutation(&m5.mutation_id, "err", Some(huge_rev.clone())),
+        Err(MemoryDomainError::InvalidEntryId { .. })
+    ));
+    let huge_reason = "f".repeat(70_000);
+    store
+        .fail_mutation(&m5.mutation_id, huge_reason, None)
+        .expect("bounded fail");
+    let drained = store.drain_changes(0);
+    let max_change_cost = drained
+        .changes
+        .iter()
+        .map(MemoryChange::byte_cost)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_change_cost < 4_096,
+        "unexpected oversized change cost: {max_change_cost}"
+    );
 }

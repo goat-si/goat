@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
-use crate::domains::memory::store::{MAX_MEMORY_CONTENT_BYTES, MAX_MUTATION_QUEUE, MemoryStore};
+use crate::domains::memory::store::{
+    MAX_FAILURE_REASON_BYTES, MAX_MEMORY_CONTENT_BYTES, MAX_MUTATION_QUEUE, MAX_REVISION_BYTES,
+    MemoryStore,
+};
 use crate::domains::memory::types::{
     MemoryBucket, MemoryChange, MemoryDomainError, MemoryEntry, MemoryMutationKind,
     MemoryMutationStatus, MemoryScope, PendingMemoryMutation,
@@ -195,6 +198,13 @@ impl MemoryStore {
         new_revision: Option<&str>,
         committed_at_ms: u64,
     ) -> Result<(), MemoryDomainError> {
+        if let Some(rev) = new_revision
+            && (rev.trim().is_empty() || rev.len() > MAX_REVISION_BYTES)
+        {
+            return Err(MemoryDomainError::InvalidEntryId {
+                reason: format!("new_revision must be 1..={MAX_REVISION_BYTES} bytes"),
+            });
+        }
         let (entry_id, target_bucket, target_scope, expected_revision, kind) = {
             let Some(mutation) = self.mutations.get(mutation_id) else {
                 return Err(MemoryDomainError::MutationNotFound {
@@ -303,6 +313,13 @@ impl MemoryStore {
         reason: impl Into<String>,
         actual_revision: Option<String>,
     ) -> Result<(), MemoryDomainError> {
+        if let Some(ref actual) = actual_revision
+            && (actual.trim().is_empty() || actual.len() > MAX_REVISION_BYTES)
+        {
+            return Err(MemoryDomainError::InvalidEntryId {
+                reason: format!("actual_revision must be 1..={MAX_REVISION_BYTES} bytes"),
+            });
+        }
         let entry_id = {
             let Some(mutation) = self.mutations.get(mutation_id) else {
                 return Err(MemoryDomainError::MutationNotFound {
@@ -325,7 +342,7 @@ impl MemoryStore {
                 actual_revision: actual,
             },
             None => MemoryMutationStatus::Failed {
-                reason: reason.into(),
+                reason: truncate_utf8(&reason.into(), MAX_FAILURE_REASON_BYTES),
             },
         };
         self.set_mutation_status(mutation_id, &entry_id, status);
@@ -423,6 +440,17 @@ struct NewMutation<'a> {
     kind: MemoryMutationKind,
     request: crate::contracts::RpcRequestSpec,
     now_ms: u64,
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    input[..end].to_owned()
 }
 
 fn normalize_tags(tags: &[String]) -> Vec<String> {

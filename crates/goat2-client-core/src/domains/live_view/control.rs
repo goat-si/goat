@@ -73,11 +73,23 @@ impl LiveViewStore {
                     reason: "local operator control lease requires a non-empty lease_id".into(),
                 });
             };
-            if entry.revoked_lease_ids.contains(trimmed_id) {
+            if entry.is_lease_revoked(trimmed_id, lease.granted_at_ms) {
                 return Err(LiveViewDomainError::LeaseExpired {
                     session_id: session_id.to_owned(),
                 });
             }
+        }
+        // Revoke any superseded prior lease (e.g. host transferring control to Agent/None/new lease)
+        // and advance the monotonic grant floor so delayed replays of superseded grants are refused.
+        let replacing_different_lease = entry.session.control_lease.holder
+            != ControlLeaseHolder::None
+            && (entry.session.control_lease.holder != lease.holder
+                || entry.session.control_lease.lease_id != lease.lease_id);
+        if replacing_different_lease {
+            entry.revoke_current_lease();
+        }
+        if lease.holder != ControlLeaseHolder::None {
+            entry.min_lease_granted_at_ms = entry.min_lease_granted_at_ms.max(lease.granted_at_ms);
         }
         let holder = lease.holder;
         let expires_at_ms = lease.expires_at_ms;

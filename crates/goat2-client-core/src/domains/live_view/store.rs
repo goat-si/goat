@@ -1,6 +1,6 @@
 //! Pure deterministic reducer for Live View sessions, fail-closed privacy curtain, and telemetry.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::contracts::{DEFAULT_DRAIN_BATCH_BYTES, RpcRequestSpec};
 use crate::domains::live_view::types::{
@@ -16,7 +16,7 @@ const FPS_WINDOW_SAMPLES: usize = 30;
 const MAX_PENDING_CHANGES: usize = 2_048;
 /// Maximum UTF-8 bytes allowed for a session identifier.
 const MAX_SESSION_ID_BYTES: usize = 1_024;
-/// Maximum revoked lease IDs tracked per session to fence delayed replays.
+/// Maximum revoked lease IDs tracked per session; evictions advance `min_lease_granted_at_ms`.
 pub(super) const MAX_REVOKED_LEASES: usize = 64;
 
 #[derive(Debug, Clone)]
@@ -25,25 +25,55 @@ pub(super) struct SessionEntry {
     pub(super) frame_timestamps_ms: VecDeque<u64>,
     pub(super) has_privacy_watermark: bool,
     pub(super) privacy_watermark_seq: u64,
-    pub(super) revoked_lease_ids: BTreeSet<String>,
+    /// Revoked lease IDs mapped to their `granted_at_ms`. When capacity is reached, the oldest
+    /// `granted_at_ms` entry is evicted and `min_lease_granted_at_ms` advances strictly past it,
+    /// so no evicted revoked lease can ever be replayed.
+    pub(super) revoked_lease_ids: BTreeMap<String, u64>,
+    pub(super) min_lease_granted_at_ms: u64,
 }
 
 impl SessionEntry {
+    pub(super) fn record_revoked_lease_id(&mut self, lease_id: &str, granted_at_ms: u64) {
+        let trimmed = lease_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.revoked_lease_ids.get_mut(trimmed) {
+            *existing = (*existing).max(granted_at_ms);
+            return;
+        }
+        if self.revoked_lease_ids.len() >= MAX_REVOKED_LEASES
+            && let Some((oldest_id, oldest_granted)) = self
+                .revoked_lease_ids
+                .iter()
+                .min_by(|(id_a, g_a), (id_b, g_b)| g_a.cmp(g_b).then_with(|| id_a.cmp(id_b)))
+                .map(|(id, g)| (id.clone(), *g))
+        {
+            self.revoked_lease_ids.remove(&oldest_id);
+            self.min_lease_granted_at_ms = self
+                .min_lease_granted_at_ms
+                .max(oldest_granted.saturating_add(1));
+        }
+        self.revoked_lease_ids
+            .insert(trimmed.to_owned(), granted_at_ms);
+    }
+
     pub(super) fn revoke_current_lease(&mut self) -> bool {
         let had_lease = self.session.control_lease.holder != ControlLeaseHolder::None;
+        let granted_at_ms = self.session.control_lease.granted_at_ms;
         if let Some(id) = self.session.control_lease.lease_id.take() {
-            let trimmed = id.trim();
-            if !trimmed.is_empty() {
-                if self.revoked_lease_ids.len() >= MAX_REVOKED_LEASES
-                    && let Some(oldest) = self.revoked_lease_ids.iter().next().cloned()
-                {
-                    self.revoked_lease_ids.remove(&oldest);
-                }
-                self.revoked_lease_ids.insert(trimmed.to_owned());
-            }
+            self.record_revoked_lease_id(&id, granted_at_ms);
+        }
+        if had_lease {
+            self.min_lease_granted_at_ms = self.min_lease_granted_at_ms.max(granted_at_ms);
         }
         self.session.control_lease = ControlLease::default();
         had_lease
+    }
+
+    pub(super) fn is_lease_revoked(&self, lease_id: &str, granted_at_ms: u64) -> bool {
+        granted_at_ms < self.min_lease_granted_at_ms
+            || self.revoked_lease_ids.contains_key(lease_id.trim())
     }
 }
 
@@ -129,7 +159,8 @@ impl LiveViewStore {
                 frame_timestamps_ms: VecDeque::new(),
                 has_privacy_watermark: false,
                 privacy_watermark_seq: 0,
-                revoked_lease_ids: BTreeSet::new(),
+                revoked_lease_ids: BTreeMap::new(),
+                min_lease_granted_at_ms: 0,
             },
         );
         self.push_change(LiveViewChange::SessionOpened {
