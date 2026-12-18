@@ -35,3 +35,19 @@ public struct FileBreadcrumbItem: Identifiable, Sendable, Equatable, Hashable {
         return result
     }
 }
+
+/// Fail-closed workspace path validator rejecting absolute paths, traversal segments, backslashes, and NUL bytes.
+public enum WorkspacePathValidator {
+    public static func validateRelativePath(_ path: String, allowEmpty: Bool) -> String? {
+        if path.isEmpty {
+            return allowEmpty ? nil : "Path cannot be empty."
+        }
+        if path.contains("\0")
+            || path.contains("\\")
+            || path.hasPrefix("/")
+            || path.split(separator: "/").contains("..") {
+            return "Invalid workspace path '\(path)': traversal rejected."
+        }
+        return nil
+    }
+}

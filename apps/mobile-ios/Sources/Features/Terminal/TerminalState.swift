@@ -54,39 +54,74 @@ public struct TerminalStyledSpan: Sendable, Equatable, Hashable {
     }
 }
 
-/// Parses ANSI SGR escape sequences (`ESC [ ... m`) into styled monospace spans so raw escape bytes never leak to UI.
+/// Parses ANSI/VT100 escape sequences (CSI SGR/non-SGR, OSC, DCS/PM/APC, charset designations, and bare ESC)
+/// into styled monospace spans so raw `\u{1B}` bytes never leak to the UI.
 public enum TerminalAnsiParser {
     public static func parse(_ raw: String) -> [TerminalStyledSpan] {
-        guard raw.contains("\u{1B}[") else {
+        guard raw.contains("\u{1B}") else {
             return [TerminalStyledSpan(text: raw)]
         }
         var spans: [TerminalStyledSpan] = []
         var currentColor: TerminalAnsiColor = .standard
         var isBold = false
         var buffer = ""
-        let chars = Array(raw)
+        let scalars = Array(raw.unicodeScalars)
         var i = 0
 
-        while i < chars.count {
-            if chars[i] == "\u{1B}", i + 1 < chars.count, chars[i + 1] == "[" {
+        while i < scalars.count {
+            if scalars[i].value == 0x1B {
                 if !buffer.isEmpty {
                     spans.append(TerminalStyledSpan(text: buffer, color: currentColor, isBold: isBold))
                     buffer = ""
                 }
-                i += 2
-                var params = ""
-                while i < chars.count, chars[i] != "m", !chars[i].isLetter {
-                    params.append(chars[i])
+                i += 1
+                guard i < scalars.count else { break }
+                let next = scalars[i].value
+                if next == 0x5B { // CSI: ESC [
                     i += 1
-                }
-                if i < chars.count, chars[i] == "m" {
-                    applyCodes(params, color: &currentColor, isBold: &isBold)
+                    var params = ""
+                    while i < scalars.count, (0x30...0x3F).contains(scalars[i].value) {
+                        params.unicodeScalars.append(scalars[i])
+                        i += 1
+                    }
+                    while i < scalars.count, (0x20...0x2F).contains(scalars[i].value) {
+                        i += 1
+                    }
+                    if i < scalars.count, (0x40...0x7E).contains(scalars[i].value) {
+                        if scalars[i].value == 0x6D { // 'm' SGR
+                            applyCodes(params, color: &currentColor, isBold: &isBold)
+                        }
+                        i += 1
+                    }
+                } else if next == 0x5D { // OSC: ESC ] ... BEL or ESC \
                     i += 1
-                } else if i < chars.count {
+                    while i < scalars.count {
+                        if scalars[i].value == 0x07 {
+                            i += 1
+                            break
+                        }
+                        if scalars[i].value == 0x1B, i + 1 < scalars.count, scalars[i + 1].value == 0x5C {
+                            i += 2
+                            break
+                        }
+                        i += 1
+                    }
+                } else if next == 0x50 || next == 0x5E || next == 0x5F { // DCS / PM / APC ... ESC \
+                    i += 1
+                    while i < scalars.count {
+                        if scalars[i].value == 0x1B, i + 1 < scalars.count, scalars[i + 1].value == 0x5C {
+                            i += 2
+                            break
+                        }
+                        i += 1
+                    }
+                } else if next == 0x28 || next == 0x29 || next == 0x2A || next == 0x2B { // Charset: ESC ( B etc.
+                    i += 2
+                } else if (0x30...0x7E).contains(next) { // 2-byte escape (e.g. ESC 7, ESC =, ESC >)
                     i += 1
                 }
             } else {
-                buffer.append(chars[i])
+                buffer.unicodeScalars.append(scalars[i])
                 i += 1
             }
         }

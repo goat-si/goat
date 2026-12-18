@@ -5,6 +5,7 @@ import Observation
 @MainActor
 public final class FilesBrowserViewModel {
     public static let defaultPageLines = 200
+    public static let maxPreviewWindowLines = 200
 
     public let threadID: String?
     public let client: any GoatCoreClientProtocol
@@ -81,24 +82,36 @@ public final class FilesBrowserViewModel {
     }
 
     public func navigateToDirectory(_ dirPath: String) async {
-        currentDirectoryPath = dirPath
-        selectedFilePath = nil
-        previewState = .idle
+        if let validationError = WorkspacePathValidator.validateRelativePath(dirPath, allowEmpty: true) {
+            actionErrorMessage = validationError
+            return
+        }
+        let targetDir = dirPath
         actionErrorMessage = nil
-        if !dirPath.isEmpty {
-            do {
-                let updated = try await client.setDirectoryExpanded(threadID: threadID, dirPath: dirPath, expanded: true)
-                treeState = .loaded(updated)
-            } catch {
-                actionErrorMessage = error.localizedDescription
-            }
-        } else {
+        if targetDir.isEmpty {
+            currentDirectoryPath = ""
+            selectedFilePath = nil
+            previewState = .idle
             await load()
+            return
+        }
+        do {
+            let updated = try await client.setDirectoryExpanded(threadID: threadID, dirPath: targetDir, expanded: true)
+            currentDirectoryPath = targetDir
+            selectedFilePath = nil
+            previewState = .idle
+            treeState = .loaded(updated)
+        } catch {
+            actionErrorMessage = error.localizedDescription
         }
     }
 
     public func toggleDirectory(_ entry: FileTreeEntryItem) async {
         guard entry.kind == .directory else { return }
+        if let validationError = WorkspacePathValidator.validateRelativePath(entry.path, allowEmpty: false) {
+            actionErrorMessage = validationError
+            return
+        }
         actionErrorMessage = nil
         do {
             let updated = try await client.setDirectoryExpanded(
@@ -112,9 +125,20 @@ public final class FilesBrowserViewModel {
         }
     }
 
-    public func openFilePreview(path: String, endLine: Int = FilesBrowserViewModel.defaultPageLines) async {
+    public func openFilePreview(
+        path: String,
+        startLine: Int = 1,
+        endLine: Int = FilesBrowserViewModel.defaultPageLines
+    ) async {
+        if let validationError = WorkspacePathValidator.validateRelativePath(path, allowEmpty: false) {
+            previewState = .failed(validationError)
+            actionErrorMessage = validationError
+            return
+        }
         previewGeneration &+= 1
         let gen = previewGeneration
+        let clampedStart = max(1, startLine)
+        let clampedEnd = min(max(clampedStart, endLine), clampedStart + Self.maxPreviewWindowLines - 1)
         selectedFilePath = path
         previewState = .loading
         actionErrorMessage = nil
@@ -122,8 +146,8 @@ public final class FilesBrowserViewModel {
             let result = try await client.loadFilePreview(
                 threadID: threadID,
                 path: path,
-                startLine: 1,
-                endLine: endLine
+                startLine: clampedStart,
+                endLine: clampedEnd
             )
             guard gen == previewGeneration else { return }
             previewState = .loaded(result)

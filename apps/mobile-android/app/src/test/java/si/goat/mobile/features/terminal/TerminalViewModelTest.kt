@@ -24,6 +24,11 @@ class TerminalViewModelTest {
         assertEquals(TerminalStyledSpan(" ", TerminalAnsiColor.STANDARD, isBold = false), spans[1])
         assertEquals(TerminalStyledSpan("56 tests", TerminalAnsiColor.CYAN, isBold = true), spans[2])
         assertFalse(spans.joinToString("") { it.text }.contains("\u001B"))
+
+        val complex = "\u001B]0;goat-shell\u0007\u001B[200~hello\u001B[201~\u001B(B\u001B]2;title\u001B\\ world\u001B"
+        val cleaned = TerminalAnsiParser.parse(complex).joinToString("") { it.text }
+        assertEquals("hello world", cleaned)
+        assertFalse(cleaned.contains("\u001B"))
     }
 
     @Test

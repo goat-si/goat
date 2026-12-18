@@ -32,7 +32,7 @@ class TerminalViewModel(
                 }
                 is CoreValueResult.Success -> {
                     if (gen != loadGeneration) return@launch
-                    _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(res.value)) }
+                    _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(clampedSnapshot(res.value))) }
                 }
             }
         }
@@ -43,7 +43,7 @@ class TerminalViewModel(
         scope.launch {
             when (val res = coreClient.selectTerminalSession(sessionId)) {
                 is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = res.message) }
-                is CoreValueResult.Success -> _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(res.value)) }
+                is CoreValueResult.Success -> _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(clampedSnapshot(res.value))) }
             }
         }
     }
@@ -56,7 +56,7 @@ class TerminalViewModel(
                 is CoreValueResult.Success -> {
                     when (val snap = coreClient.loadTerminalSnapshot(threadId)) {
                         is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = snap.message) }
-                        is CoreValueResult.Success -> _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(snap.value)) }
+                        is CoreValueResult.Success -> _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(clampedSnapshot(snap.value))) }
                     }
                 }
             }
@@ -164,7 +164,7 @@ class TerminalViewModel(
                 is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = res.message) }
                 is CoreValueResult.Success -> _uiState.update {
                     it.copy(
-                        loadState = TerminalLoadState.Loaded(res.value),
+                        loadState = TerminalLoadState.Loaded(clampedSnapshot(res.value)),
                         bannerMessage = "Closed terminal session.",
                     )
                 }
@@ -173,19 +173,33 @@ class TerminalViewModel(
     }
 
     private fun replaceSession(updated: TerminalSessionItem) {
+        val clamped = clampedSession(updated)
         _uiState.update { current ->
             val snap = current.snapshot ?: return@update current
-            val replaced = snap.sessions.map { if (it.sessionId == updated.sessionId) updated else it }
+            val replaced = snap.sessions.map { if (it.sessionId == clamped.sessionId) clamped else it }
             current.copy(
                 loadState = TerminalLoadState.Loaded(
                     TerminalSnapshot(
                         revision = snap.revision + 1L,
-                        activeSessionId = snap.activeSessionId ?: updated.sessionId,
+                        activeSessionId = snap.activeSessionId ?: clamped.sessionId,
                         resizeDebounceMs = snap.resizeDebounceMs,
                         sessions = replaced,
                     ),
                 ),
             )
         }
+    }
+
+    private fun clampedSnapshot(snap: TerminalSnapshot): TerminalSnapshot =
+        snap.copy(sessions = snap.sessions.map(::clampedSession))
+
+    private fun clampedSession(session: TerminalSessionItem): TerminalSessionItem {
+        val cap = maxOf(1, session.metadata.scrollbackLimit)
+        if (session.outputLines.size <= cap) return session
+        val bounded = session.outputLines.takeLast(cap)
+        return session.copy(
+            metadata = session.metadata.copy(scrollbackLines = bounded.size),
+            outputLines = bounded,
+        )
     }
 }

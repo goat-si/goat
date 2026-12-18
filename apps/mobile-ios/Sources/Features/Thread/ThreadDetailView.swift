@@ -1,12 +1,21 @@
 import SwiftUI
 
-public enum ThreadDevSurfaceSheet: String, Identifiable, Sendable {
-    case diff
-    case files
-    case terminal
-    case pullRequests
+/// Presented developer surface sheet owning its ViewModel identity for the full sheet lifetime
+/// so parent re-renders (e.g., 120Hz thread streaming) never reset or freeze an open sheet.
+public enum ThreadDevSurfaceSheet: Identifiable {
+    case diff(DiffViewerViewModel)
+    case files(FilesBrowserViewModel)
+    case terminal(TerminalViewModel)
+    case pullRequests(PullRequestsViewModel)
 
-    public var id: String { rawValue }
+    public var id: String {
+        switch self {
+        case .diff(let vm): return "diff-\(ObjectIdentifier(vm))"
+        case .files(let vm): return "files-\(ObjectIdentifier(vm))"
+        case .terminal(let vm): return "terminal-\(ObjectIdentifier(vm))"
+        case .pullRequests(let vm): return "prs-\(ObjectIdentifier(vm))"
+        }
+    }
 }
 
 /// 120Hz bottom-anchored Thread Detail surface using `ScrollView` + `LazyVStack` +
@@ -17,7 +26,7 @@ public struct ThreadDetailView: View {
     @Bindable public var viewModel: ThreadDetailViewModel
     @State private var scrolledMessageID: String?
     @State private var activeDevSheet: ThreadDevSurfaceSheet?
-    @State private var pendingDiffScope: DiffScope = .workingTree
+    @State private var pendingSheetAfterDismiss: ThreadDevSurfaceSheet?
 
     public init(viewModel: ThreadDetailViewModel) {
         self.viewModel = viewModel
@@ -62,7 +71,15 @@ public struct ThreadDetailView: View {
             }
             .environment(\.goatPalette, palette)
         }
-        .sheet(item: $activeDevSheet) { sheet in
+        .sheet(
+            item: $activeDevSheet,
+            onDismiss: {
+                if let next = pendingSheetAfterDismiss {
+                    pendingSheetAfterDismiss = nil
+                    activeDevSheet = next
+                }
+            }
+        ) { sheet in
             devSurfaceSheetContent(for: sheet)
                 .environment(\.goatPalette, palette)
         }
@@ -84,17 +101,34 @@ public struct ThreadDetailView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 devToolButton(title: "Diff", symbol: "doc.text.magnifyingglass") {
-                    pendingDiffScope = .workingTree
-                    activeDevSheet = .diff
+                    activeDevSheet = .diff(
+                        DiffViewerViewModel(
+                            threadID: viewModel.threadID,
+                            initialScope: .workingTree,
+                            client: viewModel.client
+                        )
+                    )
                 }
                 devToolButton(title: "Files", symbol: "folder") {
-                    activeDevSheet = .files
+                    activeDevSheet = .files(
+                        FilesBrowserViewModel(
+                            threadID: viewModel.threadID,
+                            client: viewModel.client
+                        )
+                    )
                 }
                 devToolButton(title: "Terminal", symbol: "terminal") {
-                    activeDevSheet = .terminal
+                    activeDevSheet = .terminal(
+                        TerminalViewModel(
+                            threadID: viewModel.threadID,
+                            client: viewModel.client
+                        )
+                    )
                 }
                 devToolButton(title: "PRs", symbol: "arrow.triangle.pull") {
-                    activeDevSheet = .pullRequests
+                    activeDevSheet = .pullRequests(
+                        PullRequestsViewModel(client: viewModel.client)
+                    )
                 }
             }
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
@@ -128,34 +162,23 @@ public struct ThreadDetailView: View {
     @ViewBuilder
     private func devSurfaceSheetContent(for sheet: ThreadDevSurfaceSheet) -> some View {
         switch sheet {
-        case .diff:
-            DiffViewerView(
-                viewModel: DiffViewerViewModel(
-                    threadID: viewModel.threadID,
-                    initialScope: pendingDiffScope,
-                    client: viewModel.client
-                )
-            )
-        case .files:
-            FilesBrowserView(
-                viewModel: FilesBrowserViewModel(
-                    threadID: viewModel.threadID,
-                    client: viewModel.client
-                )
-            )
-        case .terminal:
-            TerminalView(
-                viewModel: TerminalViewModel(
-                    threadID: viewModel.threadID,
-                    client: viewModel.client
-                )
-            )
-        case .pullRequests:
+        case .diff(let vm):
+            DiffViewerView(viewModel: vm)
+        case .files(let vm):
+            FilesBrowserView(viewModel: vm)
+        case .terminal(let vm):
+            TerminalView(viewModel: vm)
+        case .pullRequests(let vm):
             PullRequestsView(
-                viewModel: PullRequestsViewModel(client: viewModel.client),
+                viewModel: vm,
                 onJumpToDiff: { _ in
-                    pendingDiffScope = .branchBase
-                    activeDevSheet = .diff
+                    pendingSheetAfterDismiss = .diff(
+                        DiffViewerViewModel(
+                            threadID: viewModel.threadID,
+                            initialScope: .branchBase,
+                            client: viewModel.client
+                        )
+                    )
                 }
             )
         }

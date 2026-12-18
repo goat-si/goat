@@ -181,7 +181,8 @@ extension PreviewGoatCoreClient {
             }
             guard let fullSlice = preview.slice else { return preview }
             let clampedStart = max(1, startLine)
-            let clampedEnd = max(clampedStart, endLine)
+            let maxSpan = 200
+            let clampedEnd = min(max(clampedStart, endLine), clampedStart + maxSpan - 1)
             let filtered = fullSlice.lines.filter { $0.lineNumber >= clampedStart && $0.lineNumber <= clampedEnd }
             let slice = FileLineSliceItem(
                 path: fullSlice.path,
@@ -239,7 +240,10 @@ extension PreviewGoatCoreClient {
             if allowEmpty { return }
             throw GoatCoreError.rpcFailure(message: "Path cannot be empty.")
         }
-        if path.hasPrefix("/") || path.split(separator: "/").contains("..") {
+        if path.contains("\0")
+            || path.contains("\\")
+            || path.hasPrefix("/")
+            || path.split(separator: "/").contains("..") {
             throw GoatCoreError.rpcFailure(message: "Invalid workspace path '\(path)': traversal rejected.")
         }
     }

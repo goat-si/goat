@@ -49,7 +49,7 @@ public struct DiffLineItem: Identifiable, Sendable, Equatable, Hashable {
         newLine: Int?,
         content: String
     ) {
-        self.id = id ?? "\(kind.rawValue)-\(oldLine ?? -1)-\(newLine ?? -1)-\(content.utf8.count)"
+        self.id = id ?? "\(kind.rawValue)-\(oldLine ?? -1)-\(newLine ?? -1)-\(content)"
         self.kind = kind
         self.oldLine = oldLine
         self.newLine = newLine
@@ -278,6 +278,16 @@ public struct FilePreviewResult: Sendable, Equatable, Hashable {
     public let meta: FilePreviewMetaItem
     public let slice: FileLineSliceItem?
     public let syntaxHint: String
+
+    /// Defense-in-depth fail-closed binary check (honors either meta or slice flag).
+    public var isBinaryBlocked: Bool {
+        meta.isBinary || (slice?.isBinary == true)
+    }
+
+    /// Defense-in-depth fail-closed size check (honors either explicit flag or byte ceiling).
+    public var isOversizedBlocked: Bool {
+        meta.exceedsSizeLimit || meta.totalBytes > meta.maxPreviewBytes
+    }
 
     public init(meta: FilePreviewMetaItem, slice: FileLineSliceItem?, syntaxHint: String = "text") {
         self.meta = meta

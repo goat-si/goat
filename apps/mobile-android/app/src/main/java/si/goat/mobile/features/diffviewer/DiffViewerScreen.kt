@@ -216,7 +216,9 @@ fun DiffViewerScreen(
                         item(key = "diff-files-header") {
                             Text(
                                 text = "Changed files (${snap.reviewedFiles}/${snap.totalFiles} reviewed)",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFeatureSettings = GoatTokens.TabularFontFeature,
+                                ),
                                 color = colors.foregroundMuted,
                             )
                         }
@@ -280,25 +282,27 @@ fun DiffViewerScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        OutlinedButton(
-                                            onClick = { viewModel.setAllHunksExpanded(state.areAllHunksCollapsed) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                                            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                                        ) {
-                                            Text(if (state.areAllHunksCollapsed) "Expand" else "Collapse", color = colors.foreground)
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                viewModel.copySelectedFileDiff()?.let { text ->
-                                                    clipboard.setText(AnnotatedString(text))
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                                            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                                        ) {
-                                            Text("Copy", color = colors.foreground)
+                                        if (!detail.summary.isBinary && detail.hunks.isNotEmpty()) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.setAllHunksExpanded(state.areAllHunksCollapsed) },
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                                                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                                            ) {
+                                                Text(if (state.areAllHunksCollapsed) "Expand" else "Collapse", color = colors.foreground)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    viewModel.copySelectedFileDiff()?.let { text ->
+                                                        clipboard.setText(AnnotatedString(text))
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                                                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                                            ) {
+                                                Text("Copy", color = colors.foreground)
+                                            }
                                         }
                                     }
                                 }
@@ -311,9 +315,13 @@ fun DiffViewerScreen(
                                         )
                                     }
                                 } else {
-                                    if (detail.truncationReason != null) {
+                                    if (detail.summary.isTruncated || detail.truncationReason != null) {
                                         item(key = "truncation-banner") {
-                                            GoatFeedbackBanner(message = detail.truncationReason, isWarning = true)
+                                            GoatFeedbackBanner(
+                                                message = detail.truncationReason
+                                                    ?: "Diff output was truncated to protect mobile responsiveness.",
+                                                isWarning = true,
+                                            )
                                         }
                                     }
                                     items(detail.hunks, key = { "hunk:${it.id}" }) { hunk ->

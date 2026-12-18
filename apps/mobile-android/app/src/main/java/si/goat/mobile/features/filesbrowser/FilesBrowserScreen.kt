@@ -249,9 +249,12 @@ fun FilesBrowserScreen(
                                     onClose = viewModel::closePreview,
                                     onLoadMore = if (result.slice?.hasMore == true) {
                                         {
+                                            val nextStart = result.slice.endLine + 1
+                                            val nextEnd = nextStart + FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES - 1
                                             viewModel.openFilePreview(
                                                 result.meta.path,
-                                                endLine = result.slice.endLine + FilesBrowserViewModel.DEFAULT_PAGE_LINES,
+                                                startLine = nextStart,
+                                                endLine = nextEnd,
                                             )
                                         }
                                     } else {

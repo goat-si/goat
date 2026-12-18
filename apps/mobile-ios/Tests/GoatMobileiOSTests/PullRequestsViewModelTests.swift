@@ -50,14 +50,17 @@ final class PullRequestsViewModelTests: XCTestCase {
 
         await vm.toggleWatch(prID: "pr-6436", currentlyWatched: true)
         XCTAssertEqual(vm.activeDetail?.summary.watched, false)
+        XCTAssertEqual(vm.actionMessage, "Unwatched PR #6436.")
         await vm.toggleWatch(prID: "pr-6436", currentlyWatched: false)
         XCTAssertEqual(vm.activeDetail?.summary.watched, true)
+        XCTAssertEqual(vm.actionMessage, "Watching PR #6436.")
 
         vm.selectedMergeMethod = .squash
         vm.requestMergeConfirmation()
         XCTAssertEqual(vm.pendingConfirmation?.shortSHA, "a1b2c3d")
         await vm.confirmPendingAction()
         XCTAssertEqual(vm.activeDetail?.summary.state, .merged)
+        XCTAssertEqual(vm.actionMessage, "Updated PR #6436 (Merged).")
 
         // Closed PR supports reopen reverse state via confirmation guard
         await vm.openDetail(prID: "pr-6421")

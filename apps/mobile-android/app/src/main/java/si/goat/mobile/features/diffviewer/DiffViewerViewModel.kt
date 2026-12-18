@@ -121,9 +121,11 @@ class DiffViewerViewModel(
 
     fun toggleReviewed(path: String) {
         val currentScope = _uiState.value.selectedScope
+        val gen = snapshotGeneration
         scope.launch {
             when (val toggled = coreClient.toggleDiffFileReviewed(threadId, currentScope, path)) {
                 is CoreValueResult.Failure -> {
+                    if (gen != snapshotGeneration || _uiState.value.selectedScope != currentScope) return@launch
                     _uiState.update { it.copy(actionBannerMessage = toggled.message) }
                 }
                 is CoreValueResult.Success -> {
@@ -133,14 +135,19 @@ class DiffViewerViewModel(
                     } else {
                         null
                     }
+                    if (gen != snapshotGeneration || _uiState.value.selectedScope != currentScope) return@launch
                     _uiState.update { current ->
+                        val updatedFileState = if (current.selectedFilePath == path) {
+                            (fileRes as? CoreValueResult.Success)?.let { DiffFileLoadState.Loaded(it.value) }
+                                ?: current.fileState
+                        } else {
+                            current.fileState
+                        }
                         current.copy(
                             snapshotState = (snapRes as? CoreValueResult.Success)
                                 ?.let { DiffViewerLoadState.Loaded(it.value) }
                                 ?: current.snapshotState,
-                            fileState = (fileRes as? CoreValueResult.Success)
-                                ?.let { DiffFileLoadState.Loaded(it.value) }
-                                ?: current.fileState,
+                            fileState = updatedFileState,
                             actionBannerMessage = if (toggled.value) {
                                 "Marked ${shortFileName(path)} reviewed."
                             } else {
@@ -207,11 +214,11 @@ class DiffViewerViewModel(
     }
 
     fun commentsFor(hunk: DiffHunkItem): List<PrReviewCommentItem> {
-        val newEnd = hunk.newStart + maxOf(hunk.newCount, 1)
-        val oldEnd = hunk.oldStart + maxOf(hunk.oldCount, 1)
         return _uiState.value.reviewComments.filter { comment ->
             val line = comment.line ?: return@filter false
-            line in hunk.newStart..newEnd || line in hunk.oldStart..oldEnd
+            val matchesNew = hunk.newCount > 0 && line in hunk.newStart..(hunk.newStart + hunk.newCount - 1)
+            val matchesOld = hunk.oldCount > 0 && line in hunk.oldStart..(hunk.oldStart + hunk.oldCount - 1)
+            matchesNew || matchesOld
         }
     }
 

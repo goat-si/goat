@@ -118,7 +118,15 @@ data class FilePreviewResult(
     val meta: FilePreviewMetaItem,
     val slice: FileLineSliceItem?,
     val syntaxHint: String = "text",
-)
+) {
+    /** Defense-in-depth fail-closed binary check (honors either meta or slice flag). */
+    val isBinaryBlocked: Boolean
+        get() = meta.isBinary || (slice?.isBinary == true)
+
+    /** Defense-in-depth fail-closed size check (honors either explicit flag or byte ceiling). */
+    val isOversizedBlocked: Boolean
+        get() = meta.exceedsSizeLimit || meta.totalBytes > meta.maxPreviewBytes
+}
 
 data class FileSearchMatchItem(
     val path: String,

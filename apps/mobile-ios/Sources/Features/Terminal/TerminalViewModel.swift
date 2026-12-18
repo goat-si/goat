@@ -52,7 +52,7 @@ public final class TerminalViewModel {
         do {
             let next = try await client.loadTerminalSnapshot(threadID: threadID)
             guard gen == loadGeneration else { return }
-            loadState = .loaded(next)
+            loadState = .loaded(Self.clampedSnapshot(next))
         } catch {
             guard gen == loadGeneration else { return }
             loadState = .failed(error.localizedDescription)
@@ -63,7 +63,7 @@ public final class TerminalViewModel {
         bannerMessage = nil
         do {
             let next = try await client.selectTerminalSession(sessionID: sessionID)
-            loadState = .loaded(next)
+            loadState = .loaded(Self.clampedSnapshot(next))
         } catch {
             bannerMessage = error.localizedDescription
         }
@@ -74,7 +74,7 @@ public final class TerminalViewModel {
         do {
             _ = try await client.createTerminalSession(threadID: threadID, cwd: cwd, title: title)
             let next = try await client.loadTerminalSnapshot(threadID: threadID)
-            loadState = .loaded(next)
+            loadState = .loaded(Self.clampedSnapshot(next))
         } catch {
             bannerMessage = error.localizedDescription
         }
@@ -152,7 +152,7 @@ public final class TerminalViewModel {
         bannerMessage = nil
         do {
             let next = try await client.closeTerminalSession(sessionID: targetID)
-            loadState = .loaded(next)
+            loadState = .loaded(Self.clampedSnapshot(next))
             bannerMessage = "Closed terminal session."
         } catch {
             bannerMessage = error.localizedDescription
@@ -161,14 +161,50 @@ public final class TerminalViewModel {
 
     private func replaceSession(_ updated: TerminalSessionItem) {
         guard case .loaded(let snap) = loadState else { return }
-        let replaced = snap.sessions.map { $0.sessionID == updated.sessionID ? updated : $0 }
+        let clamped = Self.clampedSession(updated)
+        let replaced = snap.sessions.map { $0.sessionID == clamped.sessionID ? clamped : $0 }
         loadState = .loaded(
             TerminalSnapshot(
                 revision: snap.revision + 1,
-                activeSessionID: snap.activeSessionID ?? updated.sessionID,
+                activeSessionID: snap.activeSessionID ?? clamped.sessionID,
                 resizeDebounceMs: snap.resizeDebounceMs,
                 sessions: replaced
             )
+        )
+    }
+
+    private static func clampedSnapshot(_ snap: TerminalSnapshot) -> TerminalSnapshot {
+        TerminalSnapshot(
+            revision: snap.revision,
+            activeSessionID: snap.activeSessionID,
+            resizeDebounceMs: snap.resizeDebounceMs,
+            sessions: snap.sessions.map(clampedSession)
+        )
+    }
+
+    private static func clampedSession(_ session: TerminalSessionItem) -> TerminalSessionItem {
+        let cap = max(1, session.metadata.scrollbackLimit)
+        guard session.outputLines.count > cap else { return session }
+        let bounded = Array(session.outputLines.suffix(cap))
+        return TerminalSessionItem(
+            sessionID: session.sessionID,
+            environmentID: session.environmentID,
+            threadID: session.threadID,
+            cwd: session.cwd,
+            status: session.status,
+            exitCode: session.exitCode,
+            dimensions: session.dimensions,
+            metadata: TerminalMetadata(
+                title: session.metadata.title,
+                scrollbackLines: bounded.count,
+                scrollbackLimit: session.metadata.scrollbackLimit,
+                altScreen: session.metadata.altScreen,
+                bellCount: session.metadata.bellCount,
+                lastOutputAtMs: session.metadata.lastOutputAtMs
+            ),
+            reconnectGeneration: session.reconnectGeneration,
+            cursor: session.cursor,
+            outputLines: bounded
         )
     }
 }

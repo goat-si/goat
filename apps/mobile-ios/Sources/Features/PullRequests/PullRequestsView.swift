@@ -5,6 +5,7 @@ public struct PullRequestsView: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable public var viewModel: PullRequestsViewModel
     public let onJumpToDiff: ((PrDetailItem) -> Void)?
+    @State private var pendingDiffJumpDetail: PrDetailItem?
 
     public init(
         viewModel: PullRequestsViewModel,
@@ -45,19 +46,23 @@ public struct PullRequestsView: View {
                 isPresented: Binding(
                     get: { viewModel.selectedPrID != nil },
                     set: { if !$0 { viewModel.closeDetail() } }
-                )
+                ),
+                onDismiss: {
+                    if let detail = pendingDiffJumpDetail {
+                        pendingDiffJumpDetail = nil
+                        onJumpToDiff?(detail)
+                        dismiss()
+                    }
+                }
             ) {
                 PrDetailSheetView(viewModel: viewModel) { detail in
+                    pendingDiffJumpDetail = detail
                     viewModel.closeDetail()
-                    if let onJumpToDiff {
-                        dismiss()
-                        onJumpToDiff(detail)
-                    }
                 }
                 .environment(\.goatPalette, palette)
             }
         }
-        .task {
+        .task(id: ObjectIdentifier(viewModel)) {
             if case .idle = viewModel.listState {
                 await viewModel.load()
             }

@@ -37,7 +37,7 @@ public struct FilesBrowserView: View {
                 }
             }
         }
-        .task {
+        .task(id: ObjectIdentifier(viewModel)) {
             if case .idle = viewModel.treeState {
                 await viewModel.load()
             }
@@ -205,8 +205,9 @@ public struct FilesBrowserView: View {
                 preview: result,
                 onClose: { viewModel.closePreview() },
                 onLoadMore: (result.slice?.hasMore == true) ? {
-                    let nextEnd = (result.slice?.endLine ?? FilesBrowserViewModel.defaultPageLines) + FilesBrowserViewModel.defaultPageLines
-                    Task { await viewModel.openFilePreview(path: result.meta.path, endLine: nextEnd) }
+                    let nextStart = (result.slice?.endLine ?? 0) + 1
+                    let nextEnd = nextStart + FilesBrowserViewModel.maxPreviewWindowLines - 1
+                    Task { await viewModel.openFilePreview(path: result.meta.path, startLine: nextStart, endLine: nextEnd) }
                 } : nil
             )
         }

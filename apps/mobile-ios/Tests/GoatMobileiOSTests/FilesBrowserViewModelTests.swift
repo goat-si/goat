@@ -54,13 +54,34 @@ final class FilesBrowserViewModelTests: XCTestCase {
         XCTAssertFalse(vm.isSearchActive)
         XCTAssertTrue(vm.searchResults.isEmpty)
 
-        // Path traversal rejected fail-closed
+        // Path traversal rejected fail-closed BEFORE mutating currentDirectoryPath
+        await vm.navigateToDirectory("apps/mobile-ios")
+        await vm.navigateToDirectory("../etc")
+        XCTAssertEqual(vm.currentDirectoryPath, "apps/mobile-ios")
+        XCTAssertTrue(vm.actionErrorMessage?.contains("traversal") ?? false)
+
         await vm.openFilePreview(path: "../etc/passwd")
         if case .failed(let msg) = vm.previewState {
             XCTAssertTrue(msg.contains("traversal"))
         } else {
             XCTFail("Expected path traversal rejection")
         }
+
+        // Backslash & NUL byte paths rejected fail-closed
+        XCTAssertNotNil(WorkspacePathValidator.validateRelativePath("apps\\secret", allowEmpty: false))
+        XCTAssertNotNil(WorkspacePathValidator.validateRelativePath("apps/\0bad", allowEmpty: false))
+
+        // Defense-in-depth fail-closed checks on FilePreviewResult
+        let sliceBinaryResult = FilePreviewResult(
+            meta: FilePreviewMetaItem(path: "x.bin", totalBytes: 64, totalLines: 1, isBinary: false, truncated: false),
+            slice: FileLineSliceItem(path: "x.bin", startLine: 1, endLine: 1, totalLines: 1, isBinary: true, hasMore: false, lines: [])
+        )
+        XCTAssertTrue(sliceBinaryResult.isBinaryBlocked)
+        let implicitOversizedResult = FilePreviewResult(
+            meta: FilePreviewMetaItem(path: "big.log", totalBytes: 300_000, totalLines: 5000, isBinary: false, truncated: false, maxPreviewBytes: 262_144, exceedsSizeLimit: false),
+            slice: nil
+        )
+        XCTAssertTrue(implicitOversizedResult.isOversizedBlocked)
 
         // Refresh invalidates cleanly
         await vm.navigateToDirectory("")

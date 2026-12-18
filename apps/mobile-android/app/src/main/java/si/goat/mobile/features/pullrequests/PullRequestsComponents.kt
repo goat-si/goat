@@ -55,6 +55,7 @@ import si.goat.mobile.core.PrMergeableState
 import si.goat.mobile.core.PrState
 import si.goat.mobile.core.PrSummaryItem
 import si.goat.mobile.features.diffviewer.DiffReviewCommentCard
+import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatSemanticBadge
 import si.goat.mobile.ui.components.GoatStateCard
@@ -291,6 +292,12 @@ fun PrDetailOverlayScreen(
                         }
                     }
 
+                    if (state.actionMessage != null) {
+                        item(key = "pr-detail-action-banner") {
+                            GoatFeedbackBanner(message = state.actionMessage.orEmpty(), isWarning = true)
+                        }
+                    }
+
                     item(key = "pr-checks") {
                         Surface(
                             shape = RoundedCornerShape(GoatTokens.CardRadius),
@@ -301,7 +308,9 @@ fun PrDetailOverlayScreen(
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = "Checks (${s.checkRollup.passed}/${s.checkRollup.total}) · ${s.checkRollup.state.label}",
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFeatureSettings = GoatTokens.TabularFontFeature,
+                                    ),
                                     color = colors.foreground,
                                 )
                                 if (detail.checks.isEmpty()) {
@@ -342,7 +351,9 @@ fun PrDetailOverlayScreen(
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = "Reviews & Comments (${detail.reviewComments.size})",
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFeatureSettings = GoatTokens.TabularFontFeature,
+                                    ),
                                     color = colors.foreground,
                                 )
                                 if (detail.reviewComments.isEmpty()) {

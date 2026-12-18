@@ -18,6 +18,7 @@ class FilesBrowserViewModel(
 ) {
     companion object {
         const val DEFAULT_PAGE_LINES = 200
+        const val MAX_PREVIEW_WINDOW_LINES = 200
     }
 
     private val _uiState = MutableStateFlow(FilesBrowserUiState())
@@ -65,28 +66,43 @@ class FilesBrowserViewModel(
     }
 
     fun navigateToDirectory(dirPath: String) {
-        _uiState.update {
-            it.copy(
-                currentDirectoryPath = dirPath,
-                selectedFilePath = null,
-                previewState = FilePreviewLoadState.Idle,
-                actionErrorMessage = null,
-            )
+        WorkspacePathValidator.validateRelativePath(dirPath, allowEmpty = true)?.let { error ->
+            _uiState.update { it.copy(actionErrorMessage = error) }
+            return
         }
+        _uiState.update { it.copy(actionErrorMessage = null) }
         if (dirPath.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    currentDirectoryPath = "",
+                    selectedFilePath = null,
+                    previewState = FilePreviewLoadState.Idle,
+                )
+            }
             load()
             return
         }
         scope.launch {
             when (val res = coreClient.setDirectoryExpanded(threadId, dirPath, expanded = true)) {
                 is CoreValueResult.Failure -> _uiState.update { it.copy(actionErrorMessage = res.message) }
-                is CoreValueResult.Success -> _uiState.update { it.copy(treeState = FilesBrowserLoadState.Loaded(res.value)) }
+                is CoreValueResult.Success -> _uiState.update {
+                    it.copy(
+                        currentDirectoryPath = dirPath,
+                        selectedFilePath = null,
+                        previewState = FilePreviewLoadState.Idle,
+                        treeState = FilesBrowserLoadState.Loaded(res.value),
+                    )
+                }
             }
         }
     }
 
     fun toggleDirectory(entry: FileTreeEntryItem) {
         if (entry.kind != FileEntryKind.DIRECTORY) return
+        WorkspacePathValidator.validateRelativePath(entry.path, allowEmpty = false)?.let { error ->
+            _uiState.update { it.copy(actionErrorMessage = error) }
+            return
+        }
         _uiState.update { it.copy(actionErrorMessage = null) }
         scope.launch {
             when (val res = coreClient.setDirectoryExpanded(threadId, entry.path, expanded = !entry.expanded)) {
@@ -96,8 +112,19 @@ class FilesBrowserViewModel(
         }
     }
 
-    fun openFilePreview(path: String, endLine: Int = DEFAULT_PAGE_LINES) {
+    fun openFilePreview(path: String, startLine: Int = 1, endLine: Int = DEFAULT_PAGE_LINES) {
+        WorkspacePathValidator.validateRelativePath(path, allowEmpty = false)?.let { error ->
+            _uiState.update {
+                it.copy(
+                    previewState = FilePreviewLoadState.Failed(error),
+                    actionErrorMessage = error,
+                )
+            }
+            return
+        }
         val gen = ++previewGeneration
+        val clampedStart = maxOf(1, startLine)
+        val clampedEnd = minOf(maxOf(clampedStart, endLine), clampedStart + MAX_PREVIEW_WINDOW_LINES - 1)
         _uiState.update {
             it.copy(
                 selectedFilePath = path,
@@ -106,7 +133,7 @@ class FilesBrowserViewModel(
             )
         }
         scope.launch {
-            when (val res = coreClient.loadFilePreview(threadId, path, startLine = 1, endLine = endLine)) {
+            when (val res = coreClient.loadFilePreview(threadId, path, startLine = clampedStart, endLine = clampedEnd)) {
                 is CoreValueResult.Failure -> {
                     if (gen != previewGeneration) return@launch
                     _uiState.update { it.copy(previewState = FilePreviewLoadState.Failed(res.message)) }

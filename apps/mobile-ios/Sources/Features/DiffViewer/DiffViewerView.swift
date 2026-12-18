@@ -40,7 +40,7 @@ public struct DiffViewerView: View {
                 }
             }
         }
-        .task {
+        .task(id: ObjectIdentifier(viewModel)) {
             if case .idle = viewModel.snapshotState {
                 await viewModel.load()
             }
@@ -182,15 +182,17 @@ public struct DiffViewerView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
-                    GoatSecondaryButton(
-                        viewModel.areAllHunksCollapsed ? "Expand" : "Collapse",
-                        systemImage: viewModel.areAllHunksCollapsed ? "chevron.down" : "chevron.up"
-                    ) {
-                        viewModel.setAllHunksExpanded(viewModel.areAllHunksCollapsed)
-                    }
-                    GoatSecondaryButton("Copy", systemImage: "doc.on.doc") {
-                        if let text = viewModel.copySelectedFileDiff() {
-                            copyToPasteboard(text)
+                    if !detail.summary.isBinary && !detail.hunks.isEmpty {
+                        GoatSecondaryButton(
+                            viewModel.areAllHunksCollapsed ? "Expand" : "Collapse",
+                            systemImage: viewModel.areAllHunksCollapsed ? "chevron.down" : "chevron.up"
+                        ) {
+                            viewModel.setAllHunksExpanded(viewModel.areAllHunksCollapsed)
+                        }
+                        GoatSecondaryButton("Copy", systemImage: "doc.on.doc") {
+                            if let text = viewModel.copySelectedFileDiff() {
+                                copyToPasteboard(text)
+                            }
                         }
                     }
                 }
@@ -203,11 +205,11 @@ public struct DiffViewerView: View {
                     )
                     .goatCardStyle(palette)
                 } else {
-                    if let reason = detail.truncationReason {
+                    if detail.summary.isTruncated || detail.truncationReason != nil {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle")
                                 .foregroundStyle(palette.warning.color)
-                            Text(reason)
+                            Text(detail.truncationReason ?? "Diff output was truncated to protect mobile responsiveness.")
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.foreground.color)
                         }

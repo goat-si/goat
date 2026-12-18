@@ -117,17 +117,22 @@ public final class DiffViewerViewModel {
     }
 
     public func toggleReviewed(path: String) async {
+        let targetScope = selectedScope
+        let gen = snapshotGeneration
         actionBannerMessage = nil
         do {
-            let reviewed = try await client.toggleDiffFileReviewed(threadID: threadID, scope: selectedScope, path: path)
-            let updatedSnapshot = try await client.loadDiffSnapshot(threadID: threadID, scope: selectedScope)
+            let reviewed = try await client.toggleDiffFileReviewed(threadID: threadID, scope: targetScope, path: path)
+            let updatedSnapshot = try await client.loadDiffSnapshot(threadID: threadID, scope: targetScope)
+            guard gen == snapshotGeneration, selectedScope == targetScope else { return }
             snapshotState = .loaded(updatedSnapshot)
             if selectedFilePath == path {
-                let updatedFile = try await client.loadDiffFile(threadID: threadID, scope: selectedScope, path: path)
+                let updatedFile = try await client.loadDiffFile(threadID: threadID, scope: targetScope, path: path)
+                guard gen == snapshotGeneration, selectedScope == targetScope, selectedFilePath == path else { return }
                 fileState = .loaded(updatedFile)
             }
             actionBannerMessage = reviewed ? "Marked \(shortFileName(path)) reviewed." : "Marked \(shortFileName(path)) unreviewed."
         } catch {
+            guard gen == snapshotGeneration, selectedScope == targetScope else { return }
             actionBannerMessage = error.localizedDescription
         }
     }
@@ -165,11 +170,11 @@ public final class DiffViewerViewModel {
     }
 
     public func comments(for hunk: DiffHunkItem) -> [PrReviewCommentItem] {
-        let newEnd = hunk.newStart + max(hunk.newCount, 1)
-        let oldEnd = hunk.oldStart + max(hunk.oldCount, 1)
         return reviewComments.filter { comment in
             guard let line = comment.line else { return false }
-            return (hunk.newStart...newEnd).contains(line) || (hunk.oldStart...oldEnd).contains(line)
+            let matchesNew = hunk.newCount > 0 && (hunk.newStart...(hunk.newStart + hunk.newCount - 1)).contains(line)
+            let matchesOld = hunk.oldCount > 0 && (hunk.oldStart...(hunk.oldStart + hunk.oldCount - 1)).contains(line)
+            return matchesNew || matchesOld
         }
     }
 

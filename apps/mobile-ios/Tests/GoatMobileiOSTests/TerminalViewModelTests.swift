@@ -9,6 +9,12 @@ final class TerminalViewModelTests: XCTestCase {
         XCTAssertEqual(spans[1], TerminalStyledSpan(text: " ", color: .standard, isBold: false))
         XCTAssertEqual(spans[2], TerminalStyledSpan(text: "56 tests", color: .cyan, isBold: true))
         XCTAssertFalse(spans.map(\.text).joined().contains("\u{1B}"))
+
+        // OSC title (BEL & ST), bracketed paste CSI ~, charset ESC ( B, and bare ESC never leak
+        let complex = "\u{1B}]0;goat-shell\u{07}\u{1B}[200~hello\u{1B}[201~\u{1B}(B\u{1B}]2;title\u{1B}\\ world\u{1B}"
+        let cleaned = TerminalAnsiParser.parse(complex).map(\.text).joined()
+        XCTAssertEqual(cleaned, "hello world")
+        XCTAssertFalse(cleaned.contains("\u{1B}"))
     }
 
     @MainActor

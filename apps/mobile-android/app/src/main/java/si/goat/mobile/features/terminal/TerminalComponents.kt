@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -103,7 +104,7 @@ fun TerminalViewportCard(
 ) {
     val colors = GoatTheme.colors
     val listState = rememberLazyListState()
-    LaunchedEffect(session.outputLines.size) {
+    LaunchedEffect(session.outputLines.lastOrNull()?.id) {
         if (session.outputLines.isNotEmpty()) {
             listState.scrollToItem(session.outputLines.lastIndex)
         }
@@ -206,7 +207,9 @@ fun TerminalQuickKeysRow(
                 shape = RoundedCornerShape(10.dp),
                 color = colors.groupedCard,
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                modifier = Modifier
+                    .widthIn(min = GoatTokens.MinTouchTarget)
+                    .heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Box(
                     modifier = Modifier.padding(horizontal = 12.dp),

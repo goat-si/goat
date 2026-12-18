@@ -51,9 +51,17 @@ class FilesBrowserViewModelTest {
         assertFalse(vm.uiState.value.isSearchActive)
         assertTrue(vm.uiState.value.searchResults.isEmpty())
 
+        vm.navigateToDirectory("apps/mobile-ios")
+        vm.navigateToDirectory("../etc")
+        assertEquals("apps/mobile-ios", vm.uiState.value.currentDirectoryPath)
+        assertTrue(vm.uiState.value.actionErrorMessage?.contains("traversal") == true)
+
         vm.openFilePreview("../etc/passwd")
         val traversalErr = vm.uiState.value.previewState as FilePreviewLoadState.Failed
         assertTrue(traversalErr.message.contains("traversal"))
+
+        assertTrue(WorkspacePathValidator.validateRelativePath("apps\\secret", allowEmpty = false) != null)
+        assertTrue(WorkspacePathValidator.validateRelativePath("apps/\u0000bad", allowEmpty = false) != null)
 
         vm.navigateToDirectory("")
         vm.refresh()

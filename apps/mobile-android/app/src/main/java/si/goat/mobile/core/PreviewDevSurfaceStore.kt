@@ -106,7 +106,8 @@ class PreviewDevSurfaceStore(
             }
             val fullSlice = preview.slice ?: return CoreValueResult.Success(preview)
             val clampedStart = maxOf(1, startLine)
-            val clampedEnd = maxOf(clampedStart, endLine)
+            val maxSpan = 200
+            val clampedEnd = minOf(maxOf(clampedStart, endLine), clampedStart + maxSpan - 1)
             val filtered = fullSlice.lines.filter { it.lineNumber in clampedStart..clampedEnd }
             val actualEnd = filtered.lastOrNull()?.lineNumber ?: clampedStart
             CoreValueResult.Success(
@@ -396,7 +397,7 @@ class PreviewDevSurfaceStore(
 
     private fun validateRelativePath(path: String, allowEmpty: Boolean): String? {
         if (path.isEmpty()) return if (allowEmpty) null else "Path cannot be empty."
-        if (path.startsWith("/") || path.split("/").contains("..")) {
+        if (path.contains('\u0000') || path.contains('\\') || path.startsWith("/") || path.split("/").contains("..")) {
             return "Invalid workspace path '$path': traversal rejected."
         }
         return null

@@ -5,7 +5,7 @@ public struct LibraryTabView: View {
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel = LibraryViewModel()
     @State private var activeDevSheet: ThreadDevSurfaceSheet?
-    @State private var pendingDiffScope: DiffScope = .branchBase
+    @State private var pendingSheetAfterDismiss: ThreadDevSurfaceSheet?
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
@@ -65,37 +65,34 @@ public struct LibraryTabView: View {
             }
         }
         .background(palette.screen.color)
-        .sheet(item: $activeDevSheet) { sheet in
+        .sheet(
+            item: $activeDevSheet,
+            onDismiss: {
+                if let next = pendingSheetAfterDismiss {
+                    pendingSheetAfterDismiss = nil
+                    activeDevSheet = next
+                }
+            }
+        ) { sheet in
             Group {
                 switch sheet {
-                case .diff:
-                    DiffViewerView(
-                        viewModel: DiffViewerViewModel(
-                            threadID: workspace.selectedThreadID,
-                            initialScope: pendingDiffScope,
-                            client: workspace.client
-                        )
-                    )
-                case .files:
-                    FilesBrowserView(
-                        viewModel: FilesBrowserViewModel(
-                            threadID: workspace.selectedThreadID,
-                            client: workspace.client
-                        )
-                    )
-                case .terminal:
-                    TerminalView(
-                        viewModel: TerminalViewModel(
-                            threadID: workspace.selectedThreadID,
-                            client: workspace.client
-                        )
-                    )
-                case .pullRequests:
+                case .diff(let vm):
+                    DiffViewerView(viewModel: vm)
+                case .files(let vm):
+                    FilesBrowserView(viewModel: vm)
+                case .terminal(let vm):
+                    TerminalView(viewModel: vm)
+                case .pullRequests(let vm):
                     PullRequestsView(
-                        viewModel: PullRequestsViewModel(client: workspace.client),
+                        viewModel: vm,
                         onJumpToDiff: { _ in
-                            pendingDiffScope = .branchBase
-                            activeDevSheet = .diff
+                            pendingSheetAfterDismiss = .diff(
+                                DiffViewerViewModel(
+                                    threadID: workspace.selectedThreadID,
+                                    initialScope: .branchBase,
+                                    client: workspace.client
+                                )
+                            )
                         }
                     )
                 }
@@ -164,7 +161,7 @@ public struct LibraryTabView: View {
     private func libraryRow(_ section: LibrarySectionSummary) -> some View {
         Button {
             if section.id == "pull-requests" {
-                activeDevSheet = .pullRequests
+                activeDevSheet = .pullRequests(PullRequestsViewModel(client: workspace.client))
             }
         } label: {
             HStack(spacing: 12) {

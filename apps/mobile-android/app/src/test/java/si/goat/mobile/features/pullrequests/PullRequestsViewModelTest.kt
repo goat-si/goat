@@ -63,14 +63,17 @@ class PullRequestsViewModelTest {
 
             vm.toggleWatch("pr-6436", currentlyWatched = true)
             assertEquals(false, vm.uiState.value.activeDetail?.summary?.watched)
+            assertEquals("Unwatched PR #6436.", vm.uiState.value.actionMessage)
             vm.toggleWatch("pr-6436", currentlyWatched = false)
             assertEquals(true, vm.uiState.value.activeDetail?.summary?.watched)
+            assertEquals("Watching PR #6436.", vm.uiState.value.actionMessage)
 
             vm.selectMergeMethod(PrMergeMethod.SQUASH)
             vm.requestMergeConfirmation()
             assertEquals("a1b2c3d", vm.uiState.value.pendingConfirmation?.shortSha)
             vm.confirmPendingAction()
             assertEquals(PrState.MERGED, vm.uiState.value.activeDetail?.summary?.state)
+            assertEquals("Updated PR #6436 (Merged).", vm.uiState.value.actionMessage)
 
             vm.openDetail("pr-6421")
             assertEquals(PrState.CLOSED, vm.uiState.value.activeDetail?.summary?.state)

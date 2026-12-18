@@ -37,6 +37,17 @@ class DiffViewerViewModelTest {
             assertEquals(1, hunkComments.size)
             assertEquals("Reviewer", hunkComments.first().author)
 
+            val boundaryHunk = si.goat.mobile.core.DiffHunkItem(
+                id = "hunk-boundary",
+                header = "@@ -80,4 +80,4 @@",
+                oldStart = 80,
+                oldCount = 4,
+                newStart = 80,
+                newCount = 4,
+                lines = emptyList(),
+            )
+            assertTrue(vm.commentsFor(boundaryHunk).isEmpty())
+
             vm.toggleHunkExpanded(firstHunk.id)
             assertTrue(firstHunk.id in vm.uiState.value.collapsedHunkIds)
             vm.setAllHunksExpanded(false)

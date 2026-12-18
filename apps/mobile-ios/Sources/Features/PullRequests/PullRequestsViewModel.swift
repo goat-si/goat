@@ -61,11 +61,13 @@ public final class PullRequestsViewModel {
         return nil
     }
 
-    public func load() async {
+    public func load(preserveActionMessage: Bool = false) async {
         listGeneration &+= 1
         let gen = listGeneration
         listState = .loading
-        actionMessage = nil
+        if !preserveActionMessage {
+            actionMessage = nil
+        }
         do {
             let next = try await client.loadPullRequests(filter: currentFilter)
             guard gen == listGeneration else { return }
@@ -126,7 +128,7 @@ public final class PullRequestsViewModel {
         do {
             let updated = try await client.setPullRequestWatched(prID: prID, watched: !currentlyWatched)
             actionMessage = updated.watched ? "Watching PR #\(updated.number)." : "Unwatched PR #\(updated.number)."
-            await load()
+            await load(preserveActionMessage: true)
             if selectedPrID == prID {
                 let detail = try await client.loadPullRequestDetail(prID: prID)
                 detailState = .loaded(detail)
@@ -227,7 +229,7 @@ public final class PullRequestsViewModel {
             detailState = .loaded(updated)
             reviewFeedbackDraft = ""
             actionMessage = "Updated PR #\(updated.summary.number) (\(updated.summary.state.rawValue))."
-            await load()
+            await load(preserveActionMessage: true)
         } catch {
             actionMessage = error.localizedDescription
         }

@@ -202,15 +202,32 @@ fun FilePreviewPanelCard(
             }
 
             when {
-                preview.meta.isBinary -> FailClosedPreviewNotice(
+                preview.isBinaryBlocked -> FailClosedPreviewNotice(
                     title = "Binary file preview blocked",
                     detail = "Binary content (${formatByteSize(preview.meta.totalBytes)}) is withheld fail-closed to keep the viewer safe and responsive.",
                 )
-                preview.meta.exceedsSizeLimit -> FailClosedPreviewNotice(
+                preview.isOversizedBlocked -> FailClosedPreviewNotice(
                     title = "File exceeds mobile preview limit",
                     detail = "This file is ${formatByteSize(preview.meta.totalBytes)}, exceeding the ${formatByteSize(preview.meta.maxPreviewBytes)} safety cap. Inspect it in Terminal or on the host.",
                 )
                 preview.slice != null -> {
+                    if (preview.meta.truncated) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.groupedCard, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = colors.warning, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Showing lines ${preview.slice.startLine}–${preview.slice.endLine} of ${preview.slice.totalLines} (preview truncated to mobile cap).",
+                                style = GoatTokens.TabularNumericStyle,
+                                color = colors.foregroundMuted,
+                            )
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -244,7 +261,7 @@ fun FilePreviewPanelCard(
                             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                             modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
                         ) {
-                            Text("Load more lines", color = colors.foreground)
+                            Text("Next ${FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES} lines", color = colors.foreground)
                         }
                     }
                 }

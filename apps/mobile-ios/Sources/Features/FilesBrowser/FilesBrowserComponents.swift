@@ -144,19 +144,33 @@ struct FilePreviewPanelView: View {
                 .accessibilityLabel("Close file preview")
             }
 
-            if preview.meta.isBinary {
+            if preview.isBinaryBlocked {
                 failClosedNotice(
                     symbol: "doc.zipper",
                     title: "Binary file preview blocked",
                     detail: "Binary content (\(StorageCacheBreakdown.formatBytes(Int64(preview.meta.totalBytes)))) is withheld fail-closed to keep the viewer safe and responsive."
                 )
-            } else if preview.meta.exceedsSizeLimit {
+            } else if preview.isOversizedBlocked {
                 failClosedNotice(
                     symbol: "exclamationmark.shield",
                     title: "File exceeds mobile preview limit",
                     detail: "This file is \(StorageCacheBreakdown.formatBytes(Int64(preview.meta.totalBytes))), exceeding the \(StorageCacheBreakdown.formatBytes(Int64(preview.meta.maxPreviewBytes))) safety cap. Inspect it in Terminal or on the host."
                 )
             } else if let slice = preview.slice {
+                if preview.meta.truncated {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(palette.warning.color)
+                        Text("Showing lines \(slice.startLine)–\(slice.endLine) of \(slice.totalLines) (preview truncated to mobile cap).")
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .goatTabularDigits()
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.groupedCard.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(slice.lines) { line in
@@ -180,7 +194,7 @@ struct FilePreviewPanelView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 if slice.hasMore, let onLoadMore {
-                    GoatSecondaryButton("Load more lines", systemImage: "arrow.down.circle", isFullWidth: true, action: onLoadMore)
+                    GoatSecondaryButton("Next \(FilesBrowserViewModel.maxPreviewWindowLines) lines", systemImage: "arrow.down.circle", isFullWidth: true, action: onLoadMore)
                 }
             }
         }

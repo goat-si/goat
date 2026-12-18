@@ -62,7 +62,7 @@ public struct TerminalView: View {
                 Text("Closes the remote PTY session and discards its active scrollback.")
             }
         }
-        .task {
+        .task(id: ObjectIdentifier(viewModel)) {
             if case .idle = viewModel.loadState {
                 await viewModel.load()
             }

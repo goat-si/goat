@@ -70,3 +70,14 @@ fun formatByteSize(bytes: Long): String = when {
     bytes >= 1_024L -> String.format("%.1f KB", bytes / 1_024.0)
     else -> "$bytes B"
 }
+
+/** Fail-closed workspace path validator mirroring iOS `WorkspacePathValidator`. */
+object WorkspacePathValidator {
+    fun validateRelativePath(path: String, allowEmpty: Boolean): String? {
+        if (path.isEmpty()) return if (allowEmpty) null else "Path cannot be empty."
+        if (path.contains('\u0000') || path.contains('\\') || path.startsWith("/") || path.split("/").contains("..")) {
+            return "Invalid workspace path '$path': traversal rejected."
+        }
+        return null
+    }
+}

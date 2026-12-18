@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -70,6 +71,10 @@ fun PullRequestsScreen(
         if (state.listState is PullRequestsLoadState.Idle) {
             viewModel.load()
         }
+    }
+
+    BackHandler(enabled = state.selectedPrId != null) {
+        viewModel.closeDetail()
     }
 
     if (state.selectedPrId != null) {

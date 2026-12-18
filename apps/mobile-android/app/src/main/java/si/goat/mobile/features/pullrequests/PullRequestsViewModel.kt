@@ -39,10 +39,15 @@ class PullRequestsViewModel(
         return null
     }
 
-    fun load() {
+    fun load(preserveActionMessage: Boolean = false) {
         val gen = ++listGeneration
         val filter = _uiState.value.currentFilter
-        _uiState.update { it.copy(listState = PullRequestsLoadState.Loading, actionMessage = null) }
+        _uiState.update {
+            it.copy(
+                listState = PullRequestsLoadState.Loading,
+                actionMessage = if (preserveActionMessage) it.actionMessage else null,
+            )
+        }
         scope.launch {
             when (val res = coreClient.loadPullRequests(filter)) {
                 is CoreValueResult.Failure -> {
@@ -137,7 +142,7 @@ class PullRequestsViewModel(
                             actionMessage = if (updated.watched) "Watching PR #${updated.number}." else "Unwatched PR #${updated.number}.",
                         )
                     }
-                    load()
+                    load(preserveActionMessage = true)
                     if (_uiState.value.selectedPrId == prId) {
                         val detailRes = coreClient.loadPullRequestDetail(prId)
                         if (detailRes is CoreValueResult.Success) {
@@ -250,7 +255,7 @@ class PullRequestsViewModel(
                             actionMessage = "Updated PR #${res.value.summary.number} (${res.value.summary.state.label}).",
                         )
                     }
-                    load()
+                    load(preserveActionMessage = true)
                 }
             }
         }

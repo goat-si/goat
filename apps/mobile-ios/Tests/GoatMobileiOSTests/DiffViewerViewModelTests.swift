@@ -15,11 +15,23 @@ final class DiffViewerViewModelTests: XCTestCase {
         XCTAssertEqual(vm.selectedFileDetail?.hunks.count, 2)
         XCTAssertEqual(vm.reviewComments.count, 2)
 
-        // Review comments map to matching hunks by line number
+        // Review comments map to matching hunks by exact inclusive line bounds (no off-by-one)
         let firstHunk = try! XCTUnwrap(vm.selectedFileDetail?.hunks.first)
         let hunkComments = vm.comments(for: firstHunk)
         XCTAssertEqual(hunkComments.count, 1)
         XCTAssertEqual(hunkComments.first?.author, "Reviewer")
+
+        let boundaryHunk = DiffHunkItem(
+            id: "hunk-boundary",
+            header: "@@ -80,4 +80,4 @@",
+            oldStart: 80,
+            oldCount: 4,
+            newStart: 80,
+            newCount: 4,
+            lines: []
+        )
+        // Line 84 is strictly outside 80..83 (4 lines starting at 80)
+        XCTAssertTrue(vm.comments(for: boundaryHunk).isEmpty)
 
         // Expand/collapse hunks + copy unified diff
         vm.toggleHunkExpanded(firstHunk.id)
@@ -105,6 +117,59 @@ final class DiffViewerViewModelTests: XCTestCase {
             XCTAssertTrue(msg.contains("Unlock your iPhone"))
         } else {
             XCTFail("Expected CutoverGatedGoatCoreClient to block M4-A before unlock")
+        }
+    }
+
+    @MainActor
+    func testAllM4AOperationsFailClosedOnUnconfiguredAndLockedCutoverClients() async {
+        let clients: [(String, any GoatCoreClientProtocol)] = {
+            let lockedProvider = FakeProtectedDataProvider(available: false)
+            let lockedGate = ProtectedDataGate(provider: lockedProvider)
+            let reader = LegacyExpoSecureStoreReader(
+                accessGroup: GoatAppIdentity.productionCutover.keychainAccessGroup,
+                backend: InMemoryKeychainBackend(),
+                protectedDataGate: lockedGate
+            )
+            let gate = BootstrapCutoverGate(
+                migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: lockedGate)
+            )
+            return [
+                ("Unconfigured", UnconfiguredGoatCoreClient()),
+                ("CutoverLocked", CutoverGatedGoatCoreClient(underlying: PreviewGoatCoreClient(), cutoverGate: gate)),
+            ]
+        }()
+
+        for (label, client) in clients {
+            let ops: [@Sendable () async throws -> Void] = [
+                { _ = try await client.loadDiffSnapshot(threadID: nil, scope: .workingTree) },
+                { _ = try await client.loadDiffFile(threadID: nil, scope: .workingTree, path: "a") },
+                { _ = try await client.toggleDiffFileReviewed(threadID: nil, scope: .workingTree, path: "a") },
+                { _ = try await client.loadDiffReviewComments(threadID: nil, path: "a") },
+                { _ = try await client.loadFilesSnapshot(threadID: nil, dirPath: "") },
+                { _ = try await client.setDirectoryExpanded(threadID: nil, dirPath: "apps", expanded: true) },
+                { _ = try await client.loadFilePreview(threadID: nil, path: "README.md", startLine: 1, endLine: 10) },
+                { _ = try await client.searchFiles(threadID: nil, query: "a", limit: 10) },
+                { _ = try await client.invalidateFilePath(threadID: nil, path: "") },
+                { _ = try await client.loadTerminalSnapshot(threadID: nil) },
+                { _ = try await client.selectTerminalSession(sessionID: "term-1") },
+                { _ = try await client.createTerminalSession(threadID: nil, cwd: nil, title: nil) },
+                { _ = try await client.sendTerminalInput(sessionID: "term-1", input: "pwd") },
+                { _ = try await client.clearTerminalScrollback(sessionID: "term-1") },
+                { _ = try await client.reconnectTerminalSession(sessionID: "term-1") },
+                { _ = try await client.closeTerminalSession(sessionID: "term-1") },
+                { _ = try await client.loadPullRequests(filter: PrFilter()) },
+                { _ = try await client.loadPullRequestDetail(prID: "pr-1") },
+                { _ = try await client.setPullRequestWatched(prID: "pr-1", watched: true) },
+                { _ = try await client.performPullRequestAction(prID: "pr-1", action: .approve(expectedHeadSHA: "abc")) },
+            ]
+            for (index, op) in ops.enumerated() {
+                do {
+                    try await op()
+                    XCTFail("\(label) op #\(index) unexpectedly succeeded")
+                } catch {
+                    // Expected fail-closed rejection
+                }
+            }
         }
     }
 }
