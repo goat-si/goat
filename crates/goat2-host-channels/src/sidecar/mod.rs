@@ -92,6 +92,12 @@ pub fn redact_sidecar_message(raw: &str, secret: Option<&SidecarSecret>) -> Stri
     truncate_utf8(&redacted, MAX_REDACTED_ERROR_BYTES)
 }
 
+/// Whether an SSE id can be sent back as `Last-Event-ID` (the client skips any other): only such
+/// an id may become a committed resume cursor.
+pub fn is_resumable_event_id(id: &str) -> bool {
+    config::validate_header_value_safe(id)
+}
+
 /// Replaces every exact occurrence of the slot's bearer token in `raw` (no truncation): applied
 /// to everything a sidecar sends back before it is logged, stored or shown, so a sidecar that
 /// echoes the token never moves it into host state.

@@ -19,6 +19,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 use std::time::Duration;
 
@@ -36,7 +37,7 @@ use self::manifest::{SidecarManifestStore, SidecarSlotManifest};
 use crate::secrets::store::{FileSecretStore, SecretStore};
 use crate::sidecar::{
     MAX_SIDECAR_SLOTS, SidecarBackpressure, SidecarCursorProvider, SidecarRegistry, SidecarSecret,
-    SidecarSlot, SidecarSlotConfig,
+    SidecarSlotConfig,
 };
 use crate::unified_manager::UnifiedChannelError;
 use crate::unified_runtime::UnifiedChannelInboundSink;
@@ -151,7 +152,15 @@ pub struct SidecarBridge {
     /// One outbound flush at a time, so a reply is never sent twice concurrently.
     flush_lock: tokio::sync::Mutex<()>,
     pumps: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// The launch task (replay, then registration) of each slot's latest generation.
+    launches: Mutex<HashMap<String, JoinHandle<()>>>,
     background: Mutex<Vec<JoinHandle<()>>>,
+    /// The current generation of each slot. Every start and stop takes a new number, so a
+    /// launch, a pump or a postponed restart of an older generation does nothing.
+    generations: Mutex<HashMap<String, u64>>,
+    next_generation: AtomicU64,
+    /// One replay per slot at a time (generations may overlap while an old one finishes).
+    replay_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Sidecar threads whose replies could not be read or persisted: collected again on the
     /// retry tick, independent of new card updates.
     dirty_threads: Mutex<HashSet<String>>,
@@ -191,7 +200,11 @@ impl SidecarBridge {
             predecessor: Mutex::new(None),
             flush_lock: tokio::sync::Mutex::new(()),
             pumps: Mutex::new(HashMap::new()),
+            launches: Mutex::new(HashMap::new()),
             background: Mutex::new(Vec::new()),
+            generations: Mutex::new(HashMap::new()),
+            next_generation: AtomicU64::new(1),
+            replay_locks: Mutex::new(HashMap::new()),
             dirty_threads: Mutex::new(HashSet::new()),
             alerted: Mutex::new(HashSet::new()),
             shutdown_tx,
@@ -224,6 +237,32 @@ impl SidecarBridge {
 
     fn is_shut_down(&self) -> bool {
         *self.shutdown_tx.borrow()
+    }
+
+    fn bump_generation(&self, slot_id: &str) -> u64 {
+        let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
+        self.generations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(slot_id.to_owned(), generation);
+        generation
+    }
+
+    pub(super) fn is_current(&self, slot_id: &str, generation: u64) -> bool {
+        self.generations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(slot_id)
+            == Some(&generation)
+    }
+
+    fn replay_lock(&self, slot_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.replay_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(slot_id.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// Waits for the handover (see [Self::ready]), then takes the data dir lock.
@@ -348,10 +387,23 @@ impl SidecarBridge {
                 .drain()
                 .map(|(_, h)| h)
                 .collect();
+            for handle in pumps {
+                stop_task(handle).await;
+            }
+            // The data dir lock is held here, so a starter of this bridge is done or still
+            // waiting for it, and a launch is replaying or waiting: none is joined, all stop now.
             let background: Vec<JoinHandle<()>> =
                 std::mem::take(&mut *self.background.lock().unwrap_or_else(|p| p.into_inner()));
-            for handle in pumps.into_iter().chain(background) {
-                stop_task(handle).await;
+            let launches: Vec<JoinHandle<()>> = self
+                .launches
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .drain()
+                .map(|(_, h)| h)
+                .collect();
+            for handle in background.into_iter().chain(launches) {
+                handle.abort();
+                let _ = handle.await;
             }
             let previous = self
                 .predecessor
@@ -410,10 +462,10 @@ impl SidecarBridge {
         cfg
     }
 
-    /// Binds the state to the manifest's endpoint, replays the slot's `Pending` rows (in order;
-    /// a row that cannot be admitted postpones the stream with a backoff), then registers the
-    /// slot (resuming from the committed cursor) and starts its pump. Callers hold the data dir
-    /// lock.
+    /// Binds the state to the manifest's endpoint and starts a new generation of the slot: its
+    /// launch replays the `Pending` rows outside the data dir lock (downstream admission may
+    /// wait), then registers the stream (resuming from the committed cursor). Callers hold the
+    /// data dir lock.
     async fn start_slot(self: &Arc<Self>, m: &SidecarSlotManifest) -> Result<(), String> {
         if self.is_shut_down() {
             return Err("sidecar bridge is shut down".into());
@@ -426,34 +478,69 @@ impl SidecarBridge {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&m.slot_id);
-        if let Err(halt) = self.replay_pending(&m.slot_id).await {
-            self.restart_generation(&m.slot_id, None, halt.retry_delay());
-            return Ok(());
+        let generation = self.bump_generation(&m.slot_id);
+        let launch = tokio::spawn(Arc::clone(self).launch_generation(m.clone(), token, generation));
+        self.launches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(m.slot_id.clone(), launch);
+        Ok(())
+    }
+
+    /// Replays the slot's `Pending` rows in order (one replay per slot at a time; a row that
+    /// cannot be admitted postpones the stream with a backoff), then registers the slot and
+    /// starts its pump, both only while this generation is still the current one.
+    async fn launch_generation(
+        self: Arc<Self>,
+        m: SidecarSlotManifest,
+        token: SidecarSecret,
+        generation: u64,
+    ) {
+        let replay = self.replay_lock(&m.slot_id);
+        let _replaying = replay.lock().await;
+        if !self.is_current(&m.slot_id, generation) {
+            return;
+        }
+        if let Err(halt) = self.replay_pending(&m.slot_id, &m.base_url).await {
+            self.schedule_restart(&m.slot_id, generation, halt.retry_delay());
+            return;
+        }
+        let _dir = Arc::clone(&self.dir_lock).lock_owned().await;
+        if self.is_shut_down() || !self.is_current(&m.slot_id, generation) {
+            return;
         }
         let cursor: Arc<dyn SidecarCursorProvider> = self.db.clone();
-        let (slot, rx) = self
+        let (slot, rx) = match self
             .registry
-            .register_with_cursor(self.slot_config(m, token), Some(cursor))
-            .map_err(|e| e.to_string())?;
-        let handle = tokio::spawn(pump::run_inbound_pump(
-            Arc::clone(self),
+            .register_with_cursor(self.slot_config(&m, token), Some(cursor))
+        {
+            Ok(started) => started,
+            Err(err) => {
+                tracing::warn!(slot_id = %m.slot_id, %err, "sidecar slot did not start");
+                return;
+            }
+        };
+        let pump = tokio::spawn(pump::run_inbound_pump(
+            Arc::clone(&self),
             slot,
             rx,
             self.shutdown_tx.subscribe(),
+            generation,
+            m.base_url.clone(),
         ));
         let old = self
             .pumps
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(m.slot_id.clone(), handle);
+            .insert(m.slot_id.clone(), pump);
         if let Some(old) = old {
             old.abort();
         }
-        Ok(())
     }
 
     /// Stops a running slot. `notify_sidecar` sends `POST /shutdown` first.
     async fn stop_slot(&self, slot_id: &str, notify_sidecar: bool) {
+        self.bump_generation(slot_id);
         if notify_sidecar {
             if let Err(err) = self.registry.unregister_and_stop(slot_id).await {
                 tracing::debug!(slot_id = %slot_id, %err, "sidecar stop did not finish cleanly");
@@ -472,33 +559,27 @@ impl SidecarBridge {
     }
 
     /// After `delay`, starts a fresh generation of a slot (no `POST /shutdown`): a new stream
-    /// from the committed cursor and a new queue. Only when the generation that asked is still
-    /// the current one (`expected`: that slot; `None`: no slot running), so a settings change,
-    /// a manual restart or a newer generation in between is never undone, and never for a slot
-    /// that stopped on rejected credentials.
-    pub(super) fn restart_generation(
+    /// from the committed cursor and a new queue. Only when `generation` is still the current
+    /// one, so a settings change, a manual reconnect or a newer generation in between is never
+    /// undone and superseded timers never stack, and never for a slot that stopped on rejected
+    /// credentials.
+    pub(super) fn schedule_restart(
         self: &Arc<Self>,
         slot_id: &str,
-        expected: Option<Weak<SidecarSlot>>,
+        generation: u64,
         delay: Duration,
     ) {
         let (me, slot_id) = (Arc::clone(self), slot_id.to_owned());
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             let _dir = Arc::clone(&me.dir_lock).lock_owned().await;
-            if me.is_shut_down() {
+            if me.is_shut_down() || !me.is_current(&slot_id, generation) {
                 return;
             }
-            let current = me.registry.get(&slot_id);
-            let still_current = match (&expected, &current) {
-                (Some(asked), Some(running)) => std::ptr::eq(asked.as_ptr(), Arc::as_ptr(running)),
-                (None, None) => true,
-                _ => false,
-            };
-            if !still_current
-                || current
-                    .as_ref()
-                    .is_some_and(|s| s.summary().state == SidecarSlotState::Failed)
+            if me
+                .registry
+                .get(&slot_id)
+                .is_some_and(|s| s.summary().state == SidecarSlotState::Failed)
             {
                 return;
             }
@@ -597,6 +678,15 @@ impl SidecarBridge {
             None => Ok(()),
         }
         .and_then(|()| self.manifests.save(&merged));
+        // A save that failed after the rename (only the directory sync failed) has published
+        // the new manifest: it is kept as the slot's settings, never rolled back under it.
+        let saved = saved.or_else(|err| match self.manifests.load(&slot_id) {
+            Ok(Some(on_disk)) if on_disk == merged => {
+                tracing::warn!(slot_id = %slot_id, %err, "sidecar manifest saved but not synced");
+                Ok(())
+            }
+            _ => Err(err),
+        });
         if let Err(err) = saved {
             let _ = match &previous_token {
                 Some(bytes) => self.secrets.set(&name, bytes),

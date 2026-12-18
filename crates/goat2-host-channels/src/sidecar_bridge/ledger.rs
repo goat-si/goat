@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS sidecar_inbound_ledger (
     state TEXT NOT NULL CHECK (state IN ('Pending', 'Delivered', 'Rejected', 'Failed')),
     attempts INTEGER NOT NULL DEFAULT 0,
     thread_id TEXT,
+    route_bot TEXT,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (slot_id, dedup_key)
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS sidecar_outbound_ledger (
     status_code INTEGER,
     external_message_id TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at_ms INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
@@ -107,9 +109,10 @@ pub struct PendingInbound {
     pub event_type: String,
     pub payload: serde_json::Value,
     pub attempts: u32,
-    /// The bot thread resolved at the first dispatch; replays go there whatever the slot's bot
-    /// is now (the host dedups a request id only within one thread).
-    pub thread_id: Option<String>,
+    /// The route resolved at the first dispatch (bot thread and bot key, written together);
+    /// replays use it whatever the slot's bot is now (the host dedups a request id only within
+    /// one thread).
+    pub route: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +146,18 @@ pub struct OutboundRow {
     pub status_code: Option<u16>,
     pub external_message_id: Option<String>,
     pub attempts: u32,
+    pub next_attempt_at_ms: i64,
+}
+
+/// The outcome of one send attempt of a `PendingSend` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendAttempt {
+    pub state: SidecarDeliveryReceiptState,
+    pub failure: Option<SidecarDeliveryFailureReason>,
+    pub status_code: Option<u16>,
+    pub external_message_id: Option<String>,
+    /// For a row left `PendingSend`: not sent again before this time.
+    pub next_attempt_at_ms: i64,
 }
 
 pub struct SidecarStateDb {
@@ -186,7 +201,7 @@ fn parse_failure(s: Option<String>) -> Option<SidecarDeliveryFailureReason> {
     }
 }
 
-const OUTBOUND_COLUMNS: &str = "request_id, slot_id, thread_id, reply_seq, recipient_id, conversation_id, text, state, failure_reason, status_code, external_message_id, attempts";
+const OUTBOUND_COLUMNS: &str = "request_id, slot_id, thread_id, reply_seq, recipient_id, conversation_id, text, state, failure_reason, status_code, external_message_id, attempts, next_attempt_at_ms";
 
 fn outbound_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboundRow> {
     Ok(OutboundRow {
@@ -204,6 +219,7 @@ fn outbound_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboundRow> {
             .and_then(|c| u16::try_from(c).ok()),
         external_message_id: r.get(10)?,
         attempts: u32::try_from(r.get::<_, i64>(11)?).unwrap_or(u32::MAX),
+        next_attempt_at_ms: r.get(12)?,
     })
 }
 
@@ -215,7 +231,13 @@ fn pending_row(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<PendingInbo
         event_type: r.get(at + 2)?,
         payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
         attempts: u32::try_from(r.get::<_, i64>(at + 4)?).unwrap_or(u32::MAX),
-        thread_id: r.get(at + 5)?,
+        route: match (
+            r.get::<_, Option<String>>(at + 5)?,
+            r.get::<_, Option<String>>(at + 6)?,
+        ) {
+            (Some(thread), Some(bot)) => Some((thread, bot)),
+            _ => None,
+        },
     })
 }
 
@@ -270,7 +292,7 @@ impl SidecarStateDb {
         }
         let (state, row) = conn
             .query_row(
-                "SELECT state, dedup_key, event_id, event_type, payload, attempts, thread_id
+                "SELECT state, dedup_key, event_id, event_type, payload, attempts, thread_id, route_bot
                  FROM sidecar_inbound_ledger WHERE slot_id = ?1 AND dedup_key = ?2",
                 params![slot_id, dedup_key],
                 |r| Ok((r.get::<_, String>(0)?, pending_row(r, 1)?)),
@@ -307,18 +329,20 @@ impl SidecarStateDb {
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
-    /// Pins the bot thread of a `Pending` row before its first dispatch (kept for replays).
-    pub fn set_inbound_thread(
+    /// Pins the route of a `Pending` row (bot thread and bot key, in one write) before its first
+    /// dispatch; kept for replays.
+    pub fn set_inbound_route(
         &self,
         slot_id: &str,
         dedup_key: &str,
         thread_id: &str,
+        bot_key: &str,
     ) -> Result<(), String> {
         self.conn()
             .execute(
-                "UPDATE sidecar_inbound_ledger SET thread_id = ?3
+                "UPDATE sidecar_inbound_ledger SET thread_id = ?3, route_bot = ?4
                  WHERE slot_id = ?1 AND dedup_key = ?2 AND thread_id IS NULL",
-                params![slot_id, dedup_key, thread_id],
+                params![slot_id, dedup_key, thread_id, bot_key],
             )
             .map(|_| ())
             .map_err(err)
@@ -371,7 +395,7 @@ impl SidecarStateDb {
         let conn = self.conn();
         let mut stmt = conn
             .prepare(
-                "SELECT dedup_key, event_id, event_type, payload, attempts, thread_id FROM sidecar_inbound_ledger
+                "SELECT dedup_key, event_id, event_type, payload, attempts, thread_id, route_bot FROM sidecar_inbound_ledger
                  WHERE slot_id = ?1 AND state = 'Pending' ORDER BY created_at_ms, rowid",
             )
             .map_err(err)?;
@@ -445,16 +469,29 @@ impl SidecarStateDb {
     }
 
     /// Persist-before-send: writes every reply as `PendingSend` (`INSERT OR IGNORE` on the
-    /// deterministic request id) and advances the conversation's reply cursor in one transaction.
+    /// deterministic request id) and advances the conversation's reply cursor in one
+    /// transaction, only while the conversation route still exists (`Ok(false)` otherwise).
     pub fn persist_pending_replies(
         &self,
         conv: &SidecarConversation,
         replies: &[NewOutbound],
         last_seq: u64,
         now_ms: i64,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(err)?;
+        // A read that started before an endpoint change finds its route gone: nothing of the
+        // old endpoint is queued for the new one.
+        let route_alive: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sidecar_conversations WHERE thread_id = ?1 AND slot_id = ?2)",
+                params![conv.thread_id, conv.slot_id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !route_alive {
+            return Ok(false);
+        }
         for reply in replies {
             tx.execute(
                 "INSERT OR IGNORE INTO sidecar_outbound_ledger
@@ -478,7 +515,8 @@ impl SidecarStateDb {
             params![conv.thread_id, to_i64(last_seq)],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        Ok(true)
     }
 
     /// `PendingSend` rows of a slot, oldest first.
@@ -513,24 +551,22 @@ impl SidecarStateDb {
     pub fn record_send_attempt(
         &self,
         request_id: &str,
-        state: SidecarDeliveryReceiptState,
-        failure: Option<SidecarDeliveryFailureReason>,
-        status_code: Option<u16>,
-        external_message_id: Option<&str>,
+        a: &SendAttempt,
         now_ms: i64,
     ) -> Result<(), String> {
         self.conn()
             .execute(
                 "UPDATE sidecar_outbound_ledger SET state = ?2, failure_reason = ?3,
                  status_code = COALESCE(?4, status_code), external_message_id = COALESCE(?5, external_message_id),
-                 attempts = attempts + 1, updated_at_ms = ?6
+                 attempts = attempts + 1, next_attempt_at_ms = ?6, updated_at_ms = ?7
                  WHERE request_id = ?1 AND state = 'PendingSend'",
                 params![
                     request_id,
-                    receipt_state_str(state),
-                    failure.map(failure_str),
-                    status_code.map(i64::from),
-                    external_message_id,
+                    receipt_state_str(a.state),
+                    a.failure.map(failure_str),
+                    a.status_code.map(i64::from),
+                    a.external_message_id,
+                    a.next_attempt_at_ms,
                     now_ms
                 ],
             )
