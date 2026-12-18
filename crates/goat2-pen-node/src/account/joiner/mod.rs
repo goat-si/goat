@@ -53,8 +53,6 @@ pub use race::{ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, RaceHook};
 pub use seams::{LoginErr, Seams};
 #[allow(unused_imports)]
 pub use status::{AccountMeshJoinStatus, solo_mesh_blocker_message};
-#[allow(unused_imports)]
-pub use vouch::MeshVouchStatus;
 
 use super::Account;
 use crate::runtime::{Core, Install};

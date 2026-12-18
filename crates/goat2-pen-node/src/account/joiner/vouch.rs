@@ -17,7 +17,7 @@ use goat2_pen_proto::mesh::b64::decode_key;
 use goat2_pen_proto::mesh::view::View;
 use goat2_pen_proto::strictjson::Value;
 use goat2_pen_store::forgets::PendingForget;
-use serde::Serialize;
+use goat2_pen_proto::control::answers::MeshVouchStatus;
 use sha2::{Digest, Sha256};
 
 use super::seams::LoginErr;
@@ -131,15 +131,6 @@ impl Journal {
 pub(crate) struct VouchBook {
     pub journal: Journal,
     pub loaded: bool,
-}
-
-/// `MeshVouchStatus`: aggregate registry state only, never credentials or member keys.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct MeshVouchStatus {
-    pub vouched: usize,
-    #[serde(rename = "limitReached")]
-    pub limit_reached: usize,
-    pub pending: usize,
 }
 
 /// What a pass ends with (`vouchMembers`' results): when to run again, whether it failed (backoff), and the

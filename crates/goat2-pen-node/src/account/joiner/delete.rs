@@ -117,23 +117,6 @@ impl Drop for Hold<'_> {
 }
 
 impl Account {
-    /// `beginAccountDeletion`: false when a deletion already runs.
-    fn begin_account_deletion(&self) -> bool {
-        let _links = self.core.links_lock();
-        if self
-            .shared
-            .deleting
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return false;
-        }
-        if let Err(e) = self.joiner.seams.forget_relay_reached_up(self) {
-            self.core.log(&e);
-        }
-        true
-    }
-
     /// The clients lane's `tempWeb.revokeAll` and `closeTempWebClients(nil)`.
     fn revoke_temp_web(&self) -> Option<String> {
         let c = self.hooks.clients()?;

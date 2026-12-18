@@ -11,8 +11,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
-use goat2_pen_proto::control::answers::{AccountMeshJoinStatus, AccountStatus, MeshVouchStatus};
-use goat2_pen_proto::mesh::view::View;
+use goat2_pen_proto::control::answers::{AccountMeshJoinStatus, AccountStatus};
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::dirs::env_name;
 
@@ -181,21 +180,6 @@ impl Account {
             .mesh_join
             .lock()
             .unwrap_or_else(|e| e.into_inner()))
-    }
-
-    /// `meshVouchStatus`: only a voucher (signed in, not vouched itself) reports the registry state of its members.
-    fn mesh_vouch_status(&self, account: &str, v: &View) -> Option<MeshVouchStatus> {
-        if account.is_empty() || v.account.is_none() {
-            return None;
-        }
-        let voucher = self
-            .local
-            .cell
-            .with(|i| i.local_acct.as_ref().is_some_and(|st| !st.mesh_vouched));
-        if !voucher {
-            return None;
-        }
-        seams::mesh_vouch_counts(self, account, v).ok()
     }
 
     /// `AccountStatus`: the binding and the local account in one epoch (under `acct_save`). The account id comes from

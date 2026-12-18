@@ -90,11 +90,6 @@ impl Account {
         self.hooks.services().and_then(|s| s.client_by_id(id))
     }
 
-    /// `bumpAcctGenLocked`: the account generation's next value; the caller holds `shared.acct_save`.
-    pub(crate) fn bump_acct_gen_locked(&self) -> u64 {
-        self.shared.acct_gen.fetch_add(1, Ordering::SeqCst) + 1
-    }
-
     /// `queueRequestWithQR`: queues an account join on a locked mesh with a fresh QR challenge and verify code (sent
     /// only to the joining machine). Runs under the store's lock (`DoAsMember`), so it never takes `acct_save`.
     pub(crate) fn queue_request_with_qr(

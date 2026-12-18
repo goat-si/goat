@@ -4,16 +4,12 @@
 //!
 //! Callers: an error from `login_flights_forget` or `clear_qr_challenges` fails the sign-out as Go's would (the
 //! teardown still runs); `clear_vouches`, `poke_vouch`, `cancel_account_join_non_blocking`, `redial_uplinks` and
-//! `clear_relay_latch` return nothing in Go, so their callers go on; `mesh_vouch_counts` leaves `meshVouch` out of
-//! `account.status`.
+//! `clear_relay_latch` return nothing in Go, so their callers go on;
 //!
 //! In this crate's unit tests [`super::Part::test_empty_parts`] makes every seam answer as Go does with the other
 //! part's state empty.
 //!
 //! Owner: lane P2-G (account), part `local`.
-
-use goat2_pen_proto::control::answers::MeshVouchStatus;
-use goat2_pen_proto::mesh::view::View;
 
 use super::super::Account;
 
@@ -54,25 +50,6 @@ pub(crate) fn clear_vouches(acct: &Account) -> Result<(), String> {
 /// Joiner: `func (d *Daemon) pokeVouch()` (`vouch.go:31-36`).
 pub(crate) fn poke_vouch(acct: &Account) {
     let _ = empty(acct);
-}
-
-/// Joiner: the counting half of `func (d *Daemon) meshVouchStatus(account string, v *mesh.View) *MeshVouchStatus`
-/// (`vouch.go:60-90`), called once this node is known to be a voucher.
-pub(crate) fn mesh_vouch_counts(
-    acct: &Account,
-    _account: &str,
-    v: &View,
-) -> Result<MeshVouchStatus, String> {
-    if empty(acct) {
-        // An empty vouch journal: every other member is pending.
-        let me = &acct.core.keys().node_id;
-        let pending = v.members.values().filter(|m| &m.node_id != me).count();
-        return Ok(MeshVouchStatus {
-            pending: i64::try_from(pending).unwrap_or(i64::MAX),
-            ..MeshVouchStatus::default()
-        });
-    }
-    Err(not_connected("joiner"))
 }
 
 /// Admission: `func (p *pendingBook) clearQRChallenges() error` (`pending.go`).
