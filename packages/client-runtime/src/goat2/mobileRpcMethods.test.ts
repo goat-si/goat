@@ -1165,6 +1165,14 @@ describe("GOAT 2 mobile RPC methods", () => {
       Effect.scoped(
         Effect.gen(function* () {
           const host = makeHostDouble({
+            // #6330: a host that keeps model picker stars says so in phone_hello.
+            hello: {
+              type: "phone_hello",
+              hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: ["model_favorites"], hostVersion: "test" },
+              environmentId: "machine",
+              label: "Machine",
+              phoneId: "abcdefghijklmnopqrstuvwxyz",
+            },
             command: (frame) => {
               if (frame.type === "create_project") {
                 return {

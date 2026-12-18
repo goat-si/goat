@@ -574,9 +574,9 @@ pub struct HostSettings {
     /// Models the person starred in the model picker (goat-si/goat#6330; v1 `favorites`), in the
     /// order they were starred, each listed once, at most [MAX_MODEL_FAVORITES]. A person's setting,
     /// changed only by `update_settings.setModelFavorites` (a paired phone may send it with
-    /// `settings:write`). Always written on the settings feed, so a client reads its absence as a
-    /// host that cannot keep favorites.
-    #[serde(default)]
+    /// `settings:write`). Left out while empty (the boot settings frame's wire budget); a host that
+    /// keeps stars says so with the phone capability `model_favorites`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ModelFavorite>>", optional)]
     #[schemars(length(max = 256))]
     pub model_favorites: Vec<ModelFavorite>,
@@ -1390,9 +1390,9 @@ mod tests {
         let empty: HostSettingsFile =
             serde_json::from_str(r#"{"version":1,"settings":{}}"#).expect("older file reads");
         assert!(empty.settings.model_favorites.is_empty());
-        // Always written, so the settings feed tells a client this host keeps stars.
+        // Left out while empty, so the boot settings frame keeps its size.
         let written = serde_json::to_value(HostSettings::default()).expect("serializes");
-        assert_eq!(written["modelFavorites"], serde_json::json!([]));
+        assert!(written.get("modelFavorites").is_none(), "{written}");
     }
 
     #[test]

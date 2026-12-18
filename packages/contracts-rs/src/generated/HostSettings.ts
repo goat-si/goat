@@ -299,8 +299,8 @@ providerOrder?: Array<string>,
  * Models the person starred in the model picker (goat-si/goat#6330; v1 `favorites`), in the
  * order they were starred, each listed once, at most [MAX_MODEL_FAVORITES]. A person's setting,
  * changed only by `update_settings.setModelFavorites` (a paired phone may send it with
- * `settings:write`). Always written on the settings feed, so a client reads its absence as a
- * host that cannot keep favorites.
+ * `settings:write`). Left out while empty (the boot settings frame's wire budget); a host that
+ * keeps stars says so with the phone capability `model_favorites`.
  */
 modelFavorites?: Array<ModelFavorite>,
 /**

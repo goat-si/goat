@@ -13308,8 +13308,7 @@
           "type": "boolean"
         },
         "modelFavorites": {
-          "default": [],
-          "description": "Models the person starred in the model picker (goat-si/goat#6330; v1 `favorites`), in the\norder they were starred, each listed once, at most [MAX_MODEL_FAVORITES]. A person's setting,\nchanged only by `update_settings.setModelFavorites` (a paired phone may send it with\n`settings:write`). Always written on the settings feed, so a client reads its absence as a\nhost that cannot keep favorites.",
+          "description": "Models the person starred in the model picker (goat-si/goat#6330; v1 `favorites`), in the\norder they were starred, each listed once, at most [MAX_MODEL_FAVORITES]. A person's setting,\nchanged only by `update_settings.setModelFavorites` (a paired phone may send it with\n`settings:write`). Left out while empty (the boot settings frame's wire budget); a host that\nkeeps stars says so with the phone capability `model_favorites`.",
           "items": {
             "$ref": "#/$defs/ModelFavorite"
           },

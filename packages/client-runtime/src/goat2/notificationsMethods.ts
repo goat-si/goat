@@ -205,6 +205,9 @@ export const registerGoat2NotificationsMethods = () => ({
 export const GOAT2_MODEL_FAVORITES_OUTDATED_MESSAGE =
   "Update GOAT on this computer to save favorite models from your phone.";
 
+/** The phone_hello capability of a host that keeps model picker stars (crates/goat2-host-ws/src/ws/phone_live_view.rs). */
+export const GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES = "model_favorites" as const;
+
 /** Shown for any other settings change: those stay on the computer's own GOAT window. */
 export const GOAT2_SETTINGS_LOCAL_ONLY_MESSAGE = "This action is only available on the host desktop app.";
 
@@ -241,17 +244,18 @@ function readHostSettings(wire: Goat2Wire): Effect.Effect<HostSettings, Goat2Wir
 export function updateGoat2ModelFavorites<A>(
   wire: Goat2Wire,
   input: unknown,
-  project: (settings: HostSettings) => A,
+  project: (settings: HostSettings, keepsFavorites: boolean) => A,
 ): Effect.Effect<A, Goat2WireError | unknown> {
   return Effect.gen(function* () {
     const changes = goat2ModelFavoriteChanges(input);
     if (changes === null) {
       return yield* Effect.fail(new Goat2WireError({ message: GOAT2_SETTINGS_LOCAL_ONLY_MESSAGE }));
     }
-    const current = yield* readHostSettings(wire);
+    const hello = yield* wire.hello;
+    const keepsFavorites = hello.hello.capabilities.includes(GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES);
     // Nothing to send: a v1 migration of phone-kept stars has nothing to move, the host's list is the record.
-    if (changes.length === 0) return project(current);
-    if (current.modelFavorites === undefined) {
+    if (changes.length === 0) return project(yield* readHostSettings(wire), keepsFavorites);
+    if (!keepsFavorites) {
       return yield* Effect.fail(new Goat2WireError({ message: GOAT2_MODEL_FAVORITES_OUTDATED_MESSAGE }));
     }
     yield* wire.command({
@@ -259,6 +263,6 @@ export function updateGoat2ModelFavorites<A>(
       setModelFavorites: changes.map(({ provider, model, favorite }) => ({ provider, model, favorite })),
     });
     // The host saves before it publishes, so this read already holds the change (and any other client's).
-    return project(yield* readHostSettings(wire));
+    return project(yield* readHostSettings(wire), true);
   });
 }

@@ -61,7 +61,6 @@
       "tailscaleProxyRouting": false,
       "cliProxyEnabled": false,
       "providerOrder": [],
-      "modelFavorites": [],
       "remoteLiveAccess": {
         "devices": "control",
         "desktop": "control",

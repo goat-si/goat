@@ -96,6 +96,7 @@ import { registerGoat2SlackChannelMethods } from "./slackChannelMethods.ts";
 import { registerGoat2UnifiedBotChannelMethods } from "./unifiedBotChannelMethods.ts";
 import {
   executionSettingsFromFrame,
+  GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES,
   registerGoat2NotificationsMethods,
   updateGoat2ModelFavorites,
 } from "./notificationsMethods.ts";
@@ -796,16 +797,19 @@ interface Goat2ServerSettingsInput {
 // Every person switch the host reports is projected; a missing key would decode to the v1
 // default instead (cuaStrictInputGuards: false), so mobile showed the opposite of the host.
 // Absent keys take the GOAT 2 host defaults (crates/goat2-contracts/src/settings.rs).
-function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSettingsInput {
+function toV1ServerSettingsInput(
+  hostSettings: HostSettings,
+  keepsFavorites: boolean,
+): Goat2ServerSettingsInput {
   return {
     ...(hostSettings.defaultExecutionMachine !== undefined
       ? { defaultExecutionMachine: hostSettings.defaultExecutionMachine }
       : {}),
-    // #6330: a host that keeps stars always sends the list; without it v1 reads null (not kept).
-    // An entry v1 would refuse is left out so it cannot fail the whole settings decode.
-    ...(hostSettings.modelFavorites !== undefined
+    // #6330: a host that keeps stars says so in phone_hello and leaves an empty list out of the feed; on an
+    // older host v1 reads null (not kept). An entry v1 would refuse is left out so it cannot fail the decode.
+    ...(keepsFavorites
       ? {
-          favorites: hostSettings.modelFavorites.filter((favorite) =>
+          favorites: (hostSettings.modelFavorites ?? []).filter((favorite) =>
             Option.isSome(decodeModelFavorite(favorite)),
           ),
         }
@@ -856,8 +860,8 @@ export const registerGoat2SkillsMethods = () => ({
 /** #6330: the one host setting a phone saves through server.updateSettings is its model picker stars. */
 export const registerGoat2ModelFavoritesMethods = () => ({
   [WS_METHODS.serverUpdateSettings]: (wire: Wire, input: unknown) =>
-    updateGoat2ModelFavorites(wire, input, (settings) =>
-      decodeServerSettings(toV1ServerSettingsInput(settings)),
+    updateGoat2ModelFavorites(wire, input, (settings, keepsFavorites) =>
+      decodeServerSettings(toV1ServerSettingsInput(settings, keepsFavorites)),
     ),
 });
 
@@ -1261,7 +1265,10 @@ export const makeGoat2RpcSession = (
               if (frame.type !== "settings") return Effect.void;
               const canWrite = hello.scopes === undefined || hello.scopes.includes("settings:write");
               fleet?.updateExecutionSettings(executionSettingsFromFrame(frame, canWrite));
-              const settingsInput = toV1ServerSettingsInput(frame.settings);
+              const settingsInput = toV1ServerSettingsInput(
+                frame.settings,
+                hello.hello.capabilities.includes(GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES),
+              );
               const settings = decodeServerSettings(settingsInput);
               const event: ServerConfigStreamSettingsUpdatedEvent = {
                 version: 1,

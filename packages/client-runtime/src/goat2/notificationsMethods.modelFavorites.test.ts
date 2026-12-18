@@ -2,6 +2,7 @@ import { WS_METHODS } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES,
   GOAT2_MODEL_FAVORITES_OUTDATED_MESSAGE,
   GOAT2_SETTINGS_LOCAL_ONLY_MESSAGE,
 } from "./notificationsMethods.ts";
@@ -22,9 +23,17 @@ async function updateSettingsOnHost(
   settings: Record<string, unknown>,
   input: unknown,
   saved: Record<string, unknown> = settings,
+  capabilities: string[] = [GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES],
 ) {
   let updated = false;
   const host = makeHostDouble({
+    hello: {
+      type: "phone_hello",
+      hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities, hostVersion: "test" },
+      environmentId: "machine",
+      label: "Machine",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
+    },
     onSend: (frame) => {
       if (frame.type === "update_settings") updated = true;
     },
@@ -106,15 +115,27 @@ describe("model favorites on a paired phone (#6330)", () => {
   });
 
   it("tells the person to update an older computer and sends nothing it would refuse", async () => {
-    const { result, sent } = await updateSettingsOnHost(hostSettings({}), star);
+    const { result, sent } = await updateSettingsOnHost(hostSettings({}), star, undefined, []);
     expect(sent).toEqual([]);
     expect(result._tag).toBe("Failure");
     if (result._tag !== "Failure") return;
     expect((result.failure as { message: string }).message).toBe(GOAT2_MODEL_FAVORITES_OUTDATED_MESSAGE);
   });
 
+  it("reads a list the host left out as no stars yet, and the last unstar as an empty list", async () => {
+    const { result, sent } = await updateSettingsOnHost(
+      hostSettings({}),
+      { patch: { setModelFavorites: [{ provider: "codex", model: "gpt-6-luna", favorite: false }] } },
+      hostSettings({}),
+    );
+    expect(sent).toHaveLength(1);
+    expect(result._tag).toBe("Success");
+    if (result._tag !== "Success") return;
+    expect((result.success as { favorites: unknown }).favorites).toEqual([]);
+  });
+
   it("refuses any other settings change without reaching the host", async () => {
-    const { result, sent } = await updateSettingsOnHost(hostSettings({ modelFavorites: [] }), {
+    const { result, sent } = await updateSettingsOnHost(hostSettings({}), {
       patch: { enableCua: false },
     });
     expect(sent).toEqual([]);

@@ -29,9 +29,12 @@ Baseline `origin/goat2` f33db24edf (2026-12-18). Read from code (inferred), then
 - Bounds: 256 favorites and 256 changes per frame. Provider ids follow v1's slug rule, model ids are trimmed,
   non-empty, at most 256 characters, no control characters. A star past the cap is refused before anything is saved.
   A hand-edited `settings.json` keeps its valid entries.
-- `modelFavorites` is always written on the settings feed, so the phone tells a host that keeps stars from an older
-  one and says "Update GOAT on this computer to save favorite models from your phone." instead of sending a frame the
-  older host would refuse.
+- A host that keeps stars announces the phone capability `model_favorites` (like `host_memory_settings`), and the
+  settings feed leaves an empty `modelFavorites` out. The first push wrote `"modelFavorites":[]` on every settings
+  frame, which put the `mcp-catalog-boot` wire budget 11 bytes over its ceiling (5083 > 5072 decoded bytes) in CI.
+  The capability keeps the frame at its old size without raising the budget. On a host without it the phone says
+  "Update GOAT on this computer to save favorite models from your phone." instead of sending a frame the older host
+  would refuse.
 - v1's `migrateModelPreferences.favorites` is dropped on GOAT 2 hosts: the host's list is the record.
 - The settings catalog lists `modelFavorites` as person-only (every `HostSettings` field must be listed). A person's
   settings patch may not replace the whole list (`model_favorites_requires_star`); stars change one at a time.
@@ -47,7 +50,7 @@ Baseline `origin/goat2` f33db24edf (2026-12-18). Read from code (inferred), then
 | Contract | `update_settings.setModelFavorites` | `crates/goat2-contracts/src/subscribe/client_frame_settings_projects.rs` |
 | Contract | generated TS and JSON Schema | `packages/contracts-rs/src/generated/`, `packages/contracts-rs/schema/` |
 | Host | apply, cap refusal before save | `crates/goat2-host-core/src/core/commands/execute_8_9_14.rs` |
-| Host | phone policy: `settings:write`, alone, this machine | `crates/goat2-host-ws/src/ws/phone_policy.rs` |
+| Host | phone policy (`settings:write`, alone, this machine) and `model_favorites` hello capability | `crates/goat2-host-ws/src/ws/phone_policy.rs`, `phone_live_view.rs` |
 | Host | settings catalog: person-only, read-only as a whole list | `crates/goat2-host-ports/src/control/settings.rs`, `crates/goat2-host-ports/src/mcp/control_extended.rs` |
 | Runtime | favorites-only patch is not local-only | `packages/client-runtime/src/goat2/phonePolicy.ts` |
 | Runtime | permission gate the dialog came from | `packages/client-runtime/src/state/commandPermissions.ts` (unchanged) |
@@ -92,6 +95,16 @@ After the fix, 2026-12-18 (observed now):
   settings answer is now read back from the host after the save, and the host test accepts the answer and the broadcast in either
   order. Kept: a frame may still carry stars together with another phone setting (for example prompt suggestions). Both
   need `settings:write` on this machine, and a refused star saves nothing.
+
+Wire budget fix, 2026-12-18 (observed now, after the capability change):
+- `cargo test -p goat2-host-ws --test wire_budget` -> 6 passed. Row #5 `mcp-catalog-boot` decodes 5063 B against the unchanged
+  5072 B ceiling (CI on the first push measured 5083 B).
+- `cargo test -p goat2-contracts` -> all passed (fixtures and generated files blessed again).
+  `cargo test -p goat2-host-ws --lib phone` -> 81 passed.
+- `cargo test -p goat2-host` with `--test phone_ws`, `model_favorites_ws`, `mcp_control_extended`, `provider_order_ws` and
+  `remote_settings` -> all passed.
+- client-runtime `vp test run` -> 420 files, 5085 tests passed. Mobile `thread-settings-session.test.tsx` -> 12 passed.
+- `pnpm -r typecheck`, `pnpm lint:oxlint` and `cargo fmt --all -- --check` -> exit 0.
 
 NOT RUN: `cargo test -p goat2-host --test part2_mcp_events_policy_sandbox` passed 3 of 4. `h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap` needs the `goat2-sandbox-exec` binary built first, and that binary has nothing to do with settings.
 NOT RUN: iOS Simulator or Android paired end-to-end with the star tap (the coordinator runs it for runtime changes).

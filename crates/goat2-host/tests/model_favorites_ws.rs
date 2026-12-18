@@ -80,10 +80,10 @@ async fn model_favorites_save_broadcast_and_refuse_bad_changes() {
     )
     .await;
     let initial = until(&mut ws, |f| f["type"] == "settings").await;
-    // Always on the feed, so a client can tell this host keeps stars from an older one.
-    assert_eq!(
-        initial["settings"]["modelFavorites"],
-        json!([]),
+    // An empty list is left out of the feed; the phone hello's model_favorites capability says this
+    // host keeps stars.
+    assert!(
+        initial["settings"].get("modelFavorites").is_none(),
         "{initial}"
     );
 
