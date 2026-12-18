@@ -84,6 +84,8 @@ pub const STRICT_PROTECTED_STEMS: &[&str] = &[
     "permission",
     "escalat",
     "elevat",
+    // A prefix covers sudo and sudoers tools alike.
+    "sud",
     "secret",
     "credential",
     "password",
@@ -299,6 +301,8 @@ mod tests {
         "kill_process",
         "git_force_push",
         "merge_branch",
+        "sudoers.read",
+        "sudo.list_allowed_commands",
     ];
 
     #[test]
