@@ -1,5 +1,5 @@
 //! This run's advice for connections on this network (`lanAdvice` in `status` and snapshots; the host stores the first
-//! advice it sees as the person's setting): "off" as soon as a configured relay uplink was up during this run; after
+//! advice it sees as the person's setting): "off" as soon as a relay uplink was up during this run; after
 //! the window (3 min) with none up, "lan" when something reaches this node directly (another member, a live invite,
 //! a paired phone or a pairing code: [`Core::meant_to_be_reached`]) and "off" otherwise. A transient "connecting"
 //! decides nothing and nothing is kept across runs. Once decided, the advice follows the node: "off" while an uplink
@@ -20,16 +20,26 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::runtime::Core;
 
-/// `relayUsableLocked`: a configured uplink up now, or usable within `window`.
+/// `relayUsableLocked`: an uplink of the current plan up now, or usable within `window`.
 fn usable(core: &Core, window: Duration) -> bool {
     let r = core.relays();
-    if r.last_up().is_some_and(|t| t.elapsed() < window) {
-        return true;
+    r.last_up().is_some_and(|t| t.elapsed() < window) || r.uplink_state() == "up"
+}
+
+/// Decides and publishes in one step under the hub's lock (Go does both under `relaysMu`, `lanadvice.go:50-64`).
+/// A relay transition latches on the board before its own publication takes the hub, so either this decision sees it,
+/// or the advice is published before the relay change is: the host never reads an advice older than a relay state it
+/// already saw. Reachability is read before the lock (it takes the hub itself), as Go reads it before `relaysMu`.
+/// Returns the advice ("" while undecided) and whether it changed.
+fn decide_and_publish(core: &Core, f: impl FnOnce(&Core) -> &'static str) -> (&'static str, bool) {
+    let mut st = core.hub.lock();
+    let advice = f(core);
+    if advice.is_empty() || st.lan_advice == advice {
+        return (advice, false);
     }
-    let configured = core.config().relay_list();
-    r.states(&configured)
-        .iter()
-        .any(|s| s.source.is_empty() && s.uplink == "up")
+    advice.clone_into(&mut st.lan_advice);
+    st.publish_snapshot(|s| core.snapshot_line(s));
+    (advice, true)
 }
 
 /// `lanAdviceLocked`: "" while undecided.
@@ -59,9 +69,10 @@ pub(crate) async fn advice_loop(core: Arc<Core>, window: Duration) {
         if !decided {
             let window_over = start.elapsed() >= window;
             let reached = window_over && core.meant_to_be_reached();
-            let advice = decide(core.relays().reached_up(), window_over, reached);
+            let (advice, _) = decide_and_publish(&core, |c| {
+                decide(c.relays().reached_up(), window_over, reached)
+            });
             if !advice.is_empty() {
-                core.set_lan_advice(advice);
                 core.log(&format!(
                     "direct: advice for connections on this network: {advice}"
                 ));
@@ -69,13 +80,14 @@ pub(crate) async fn advice_loop(core: Arc<Core>, window: Duration) {
             }
         } else {
             let reached = core.meant_to_be_reached();
-            let advice = if !usable(&core, window) && reached {
-                "lan"
-            } else {
-                "off"
-            };
-            if advice != core.lan_advice() {
-                core.set_lan_advice(advice);
+            let (advice, changed) = decide_and_publish(&core, |c| {
+                if !usable(c, window) && reached {
+                    "lan"
+                } else {
+                    "off"
+                }
+            });
+            if changed {
                 core.log(&format!(
                     "direct: advice for connections on this network is now {advice}"
                 ));

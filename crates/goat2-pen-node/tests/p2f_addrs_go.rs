@@ -138,15 +138,21 @@ fn go_daemon(s: &Scratch, done: impl Fn() -> bool) {
         std::thread::sleep(Duration::from_millis(20));
     }
     go_out(s, &["down"]);
-    let mut child = guard.0.take().unwrap();
-    let (etx, erx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = etx.send(child.wait());
-    });
-    let status = erx
-        .recv_timeout(READY_WAIT)
-        .expect("the Go daemon ended")
-        .unwrap();
+    // the guard keeps the child until it is seen gone, so a timeout here still kills and reaps it
+    let deadline = std::time::Instant::now() + READY_WAIT;
+    let status = loop {
+        let child = guard.0.as_mut().expect("the child is held");
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Go daemon did not end after down"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll of a child's exit after its own down, never a sleep then read
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    guard.0 = None;
     assert!(status.success(), "{status}");
 }
 

@@ -315,7 +315,14 @@ impl Direct {
                 self.close_direct(core).await;
             }
         }
-        self.lock().mode = mode;
+        {
+            // The run may have ended while this op waited (listener closes, Tailscale): an ended op publishes no mode.
+            let mut st = self.lock();
+            if st.stopping || run.is_cancelled() {
+                return Err("direct.set while the daemon is not running".into());
+            }
+            st.mode = mode;
+        }
         if start_mdns {
             // After the mode is in force (a switch from tailnet included); Go's `startMDNSOnce` after the open.
             self.start_mdns_once(core, &run).await;

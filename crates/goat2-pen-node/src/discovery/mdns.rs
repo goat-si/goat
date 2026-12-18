@@ -146,30 +146,61 @@ impl Direct {
         if self.direct_addr().is_none() {
             return;
         }
+        // Building the record reads the interfaces, which may take a while: the run is checked again after it, the
+        // socket opens under `mu` with the stop's check, and the start (its first announcement) races the run's end.
         let rec = self.mdns_record(core);
         let opts = MdnsOptions {
             browse_every: self.opts.mdns_browse_every,
             browse_window: self.opts.mdns_browse_window,
             ..MdnsOptions::default()
         };
+        let ended = |me: &Self| me.ended() || run.is_cancelled() || me.lock().stopping;
+        if ended(self) {
+            return;
+        }
         let started = match &self.opts.mdns {
             MdnsMode::Off => return,
-            MdnsMode::Multicast => match MulticastTransport::listen_v4() {
-                Ok(t) => {
-                    let t = Arc::new(t);
-                    Discovery::start(Arc::clone(&t), rec, opts)
-                        .await
-                        .map(|d| Run::Multicast(d, t))
-                        .map_err(|e| e.to_string())
+            MdnsMode::Multicast => {
+                let opened = {
+                    let st = self.lock();
+                    if st.stopping || run.is_cancelled() {
+                        return;
+                    }
+                    MulticastTransport::listen_v4()
+                };
+                match opened {
+                    Ok(t) => {
+                        let t = Arc::new(t);
+                        tokio::select! {
+                            r = Discovery::start(Arc::clone(&t), rec, opts) => {
+                                r.map(|d| Run::Multicast(d, Arc::clone(&t))).map_err(|e| e.to_string())
+                            }
+                            () = run.cancelled() => {
+                                t.close();
+                                return;
+                            }
+                        }
+                    }
+                    Err(e) => Err(format!("cannot open multicast transport: {e}")),
                 }
-                Err(e) => Err(format!("cannot open multicast transport: {e}")),
-            },
+            }
             MdnsMode::Memory(bus) => {
-                let t = Arc::new(bus.join(&self.keys().node_id));
-                Discovery::start(Arc::clone(&t), rec, opts)
-                    .await
-                    .map(|d| Run::Memory(d, t))
-                    .map_err(|e| e.to_string())
+                let t = {
+                    let st = self.lock();
+                    if st.stopping || run.is_cancelled() {
+                        return;
+                    }
+                    Arc::new(bus.join(&self.keys().node_id))
+                };
+                tokio::select! {
+                    r = Discovery::start(Arc::clone(&t), rec, opts) => {
+                        r.map(|d| Run::Memory(d, Arc::clone(&t))).map_err(|e| e.to_string())
+                    }
+                    () = run.cancelled() => {
+                        t.close();
+                        return;
+                    }
+                }
             }
         };
         let run_mdns = match started {

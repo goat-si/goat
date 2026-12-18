@@ -222,8 +222,12 @@ async fn a_slow_tailscale_call_holds_no_lock_and_brings_nothing_back_after_fail_
     gate.notify_one();
     let answer = tokio::time::timeout(WAIT, pending).await.unwrap().unwrap();
     let answer: Value = serde_json::from_slice(&answer).unwrap();
-    // the run ended while Tailscale was asked: no route is added after it, nothing listens, nothing is fronted
-    assert_eq!(answer["direct"], "off", "{answer}");
+    // the run ended while Tailscale was asked: the op publishes no mode and says so, no route is added after it,
+    // nothing listens, nothing is fronted
+    assert_eq!(
+        answer,
+        json!({"error": "direct.set while the daemon is not running"})
+    );
     assert!(
         !added.load(Ordering::SeqCst),
         "a route was added after the node failed closed"

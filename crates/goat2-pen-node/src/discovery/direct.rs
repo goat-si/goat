@@ -7,10 +7,12 @@
 //! is ever held while the network is waited on. Lock order: the core's link lifecycle lock (the driver runs under
 //! it), then `mu`, then the core's direct board; the hub is never taken while `mu` is held.
 //!
-//! Every listener registers with the admission gate ([`Core::admit`]): the D7a fail-closed state, a view that revokes
-//! this node (its own `leave` included) and the shutdown close it synchronously, under the hub's lock, before any
-//! event announces the change. [`DirectDriver::stop`] also cancels the run, so every listener, watcher and mDNS
-//! task ends at once, and nothing opens after it (`stopping`, checked under `mu`, and the gate both refuse).
+//! The run and every listener register with the admission gate ([`Core::admit`]). The gate removes them under the
+//! hub's lock in the step that publishes the D7a fail-closed state or a view that revokes this node (its own `leave`
+//! included), and calls their close right after that lock is released and before the bus announces the change; at
+//! shutdown P2-A stops the driver ([`DirectDriver::stop`]) before its sweep. The stop cancels the run, so every
+//! listener, watcher, probe and the mDNS task ends, and nothing opens, binds, announces or signs after it
+//! (`stopping`, checked under `mu`, the `ended` flag and the gate all refuse).
 //!
 //! Owner: lane P2-F (discovery). Ports `pen/internal/daemon/direct.go` (`directState`, `directStatus`,
 //! `startDirect`, `endDirect`, `DirectAddr`, `DirectMode`, `backendListeners`) and `serve.go` (`reachable`,
@@ -34,6 +36,7 @@ use super::lan::Probes;
 use super::mdns::Mdns;
 use super::options::DiscoveryOptions;
 use super::rules::{IfaceAddr, unmap};
+use super::serve::Adding;
 use super::serve::ServeRoute;
 use crate::runtime::Core;
 use crate::runtime::direct::{DirectRequest, DirectStatus, MODE_LAN, MODE_OFF, MODE_TAILNET};
@@ -136,6 +139,8 @@ pub(crate) struct State {
     /// The tailscale serve route in front of the loopback backend (Windows tailnet), the Tailscale addresses it
     /// covers, and when its config was last read.
     pub serve: Option<ServeRoute>,
+    /// A route addition under way (`take_serve_route`), which a stop finishes.
+    pub adding: Option<Adding>,
     pub front: Vec<IpAddr>,
     pub serve_checked: Option<SystemTime>,
 }
@@ -302,6 +307,18 @@ impl Direct {
         self.lock().reachable()
     }
 
+    /// Which listeners and route run now, by identity: a listener closed and opened again on the same address is a
+    /// different one (the self-probe's verdicts were about the old socket).
+    pub(crate) fn listener_identity(&self) -> (Vec<usize>, Option<ServeRoute>, Vec<IpAddr>) {
+        let st = self.lock();
+        let ids = st
+            .listeners
+            .iter()
+            .map(|l| Arc::as_ptr(l) as usize)
+            .collect();
+        (ids, st.serve.clone(), st.front.clone())
+    }
+
     pub(crate) fn settled_tailnet(&self) -> Vec<IpAddr> {
         self.lock().tailnet.clone()
     }
@@ -396,8 +413,8 @@ impl Direct {
             Ok(k) => k,
             Err(e) => {
                 core.log(&format!("direct: not started: {e}"));
-                self.lock().stopping = true;
-                self.ended.store(true, Ordering::SeqCst);
+                // Ended before it began: the stop marks it so (and raises the drain's fence).
+                self.stop(core);
                 return;
             }
         };
@@ -491,8 +508,12 @@ impl Direct {
     /// cancels it (every listener, watcher and probe with it), stops mDNS and leaves the serve route's removal to a
     /// task the lane's drain waits for.
     pub(crate) fn stop(self: &Arc<Self>, core: &Arc<Core>) {
-        self.ended.store(true, Ordering::SeqCst);
-        let (run, lan_stop, tailnet_stop, route, listeners, key) = {
+        // One owner of the cleanup: a revoke's close and the shutdown can both call this; the first does it all and
+        // raises the fence last, the second returns at once.
+        if self.ended.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (run, lan_stop, tailnet_stop, route, listeners, key, adding) = {
             let mut st = self.lock();
             st.stopping = true;
             st.lan_gen += 1;
@@ -507,6 +528,7 @@ impl Direct {
                 st.serve.take(),
                 std::mem::take(&mut st.listeners),
                 st.run_key.take(),
+                st.adding.take(),
             )
         };
         if let Some(k) = key {
@@ -519,9 +541,11 @@ impl Direct {
             l.life.cancel();
         }
         self.stop_mdns();
-        if let Some(route) = route.filter(|r| r.owned) {
+        let route = route.filter(|r| r.owned);
+        if route.is_some() || adding.is_some() {
             let (me, core) = (Arc::clone(self), Arc::clone(core));
-            // Bounded by the daemon's drain, so the removal finishes before the run returns.
+            // Bounded by the daemon's drain, so the removal ends before the run returns; a route left over is still
+            // named in tailscale-serve.json and the next start removes it (`drop_stale_serve`, as Go's).
             let bound = core
                 .settings()
                 .limits
@@ -529,7 +553,15 @@ impl Direct {
                 .saturating_sub(Duration::from_secs(1));
             let bound = bound.max(Duration::from_secs(1));
             self.keep_pending(tokio::spawn(async move {
-                let _ = tokio::time::timeout(bound, me.release_route(&core, route)).await;
+                let work = async {
+                    if let Some(a) = adding {
+                        me.finish_adding(&core, a).await;
+                    }
+                    if let Some(r) = route {
+                        me.release_route(&core, r).await;
+                    }
+                };
+                let _ = tokio::time::timeout(bound, work).await;
             }));
         }
         self.report(core);

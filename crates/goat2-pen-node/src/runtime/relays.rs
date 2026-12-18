@@ -48,9 +48,10 @@ struct Board {
     halted: String,
     /// Raised by every open, hold and halt: a driver report carrying an older generation is a retired slot's.
     generation: u64,
-    /// `relayReachedUp` / `relayLastUp` (Go `setUplinkStateLocked`, `daemon.go:1012-1025`): a configured slot
-    /// reached "up" during this run, and when a configured relay was last usable (it reached or left "up"). Latched at
-    /// the transition, so an up that drops between two looks of the LAN advice (P2-F) still counts.
+    /// `relayReachedUp` / `relayLastUp` (Go `setUplinkStateLocked`, `daemon.go:1012-1025`): a slot of the current
+    /// plan (configured, learned or fallback, as Go's `slotConfigured` reads the current slot list) reached "up"
+    /// during this run, and when one was last usable (it reached or left "up"). Latched at the transition, so an up that
+    /// drops between two looks of the LAN advice (P2-F) still counts; a retired plan's report never reaches it.
     reached_up: bool,
     last_up: Option<std::time::Instant>,
 }
@@ -135,10 +136,8 @@ impl RelayBoard {
         match b.slots.iter_mut().find(|s| s.url == url) {
             Some(s) => {
                 let was_up = s.uplink == "up";
-                // Only a configured relay counts (learned and fallback ones do not), as Go's `slotConfigured`.
-                let usable = s.source.is_empty();
                 s.uplink = state.to_owned();
-                if usable && (state == "up" || was_up) {
+                if state == "up" || was_up {
                     b.reached_up |= state == "up";
                     b.last_up = Some(std::time::Instant::now());
                 }
@@ -148,12 +147,12 @@ impl RelayBoard {
         }
     }
 
-    /// Whether a configured relay uplink reached "up" during this run (latched at the transition).
+    /// Whether a relay uplink of the current plan reached "up" during this run (latched at the transition).
     pub fn reached_up(&self) -> bool {
         self.lock().reached_up
     }
 
-    /// When a configured relay was last usable (reached or left "up"); none when never this run.
+    /// When a relay uplink was last usable (reached or left "up"); none when never this run.
     pub fn last_up(&self) -> Option<std::time::Instant> {
         self.lock().last_up
     }
@@ -333,9 +332,12 @@ mod tests {
                 },
             ])
             .unwrap();
-        assert!(b.set_uplink("l", g, "up"));
-        assert!(!b.reached_up(), "a learned relay never counts");
+        assert!(!b.set_uplink("l", g - 1, "up"), "a retired plan's report");
+        assert!(!b.reached_up());
         assert!(b.last_up().is_none());
+        // a learned slot of the current plan counts, as Go's slotConfigured reads the current slot list
+        assert!(b.set_uplink("l", g, "up"));
+        assert!(b.reached_up());
         assert!(b.set_uplink("l", g, "connecting"));
         assert!(b.set_uplink("c", g, "up"));
         let at_up = b.last_up().unwrap();

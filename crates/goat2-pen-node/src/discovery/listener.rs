@@ -217,14 +217,36 @@ impl Direct {
         private_only: bool,
     ) -> bool {
         let fail = |msg: &str, code: &str| {
+            // A run that ended reports nothing: the stop already set the board.
+            let mut st = self.lock();
+            if st.stopping || run.is_cancelled() {
+                return;
+            }
+            st.fail(msg, code);
+            drop(st);
             core.log(&format!(
                 "direct: cannot listen on {addr}: {msg}; this node is reached through its relays only"
             ));
-            self.lock().fail(msg, code);
         };
-        let opened = match &self.opts.listen {
-            Some(f) => f(addr),
-            None => bind(addr).and_then(|l| l.local_addr().map(|a| (l, a))),
+        if !is_literal(addr) {
+            // Names are looked up first (`open_named`), never here: the bind below runs under `mu`.
+            fail(
+                &format!("listen tcp {addr}: not an address"),
+                ERR_LISTEN_FAILED,
+            );
+            return false;
+        }
+        let opened = {
+            // Under `mu` with the stop's check (the stop sets `stopping` under `mu` first): no bind after the run
+            // ended. A literal bind is one quick syscall, never a network wait.
+            let st = self.lock();
+            if st.stopping || run.is_cancelled() {
+                return false;
+            }
+            match &self.opts.listen {
+                Some(f) => f(addr),
+                None => bind(addr).and_then(|l| l.local_addr().map(|a| (l, a))),
+            }
         };
         let (std_ln, local) = match opened {
             Ok(x) => x,

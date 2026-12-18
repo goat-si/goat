@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use std::collections::HashMap;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::sync::watch;
 
 use super::direct::Direct;
 use super::listener::{ERR_CODE_NO_TAILNET, ERR_NO_TAILNET, split_host_port};
@@ -49,6 +50,23 @@ pub(crate) struct ServeRoute {
     pub port: u16,
     pub target: String,
     pub owned: bool,
+}
+
+/// A route addition under way (between the record and the installation), so a stop can finish it.
+#[derive(Debug)]
+pub(crate) struct Adding {
+    pub owner: ServeOwner,
+    /// True once the call that adds it is over.
+    pub done: watch::Receiver<bool>,
+}
+
+/// Marks the addition's call as over however it ends (returned, or dropped with an aborted handler).
+struct DoneOnDrop(watch::Sender<bool>);
+
+impl Drop for DoneOnDrop {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
 }
 
 /// What Tailscale serves on one port.
@@ -456,35 +474,81 @@ impl Direct {
         }
         let flag = format!("--tcp={port}");
         let to = format!("tcp://{target}");
-        if run.is_cancelled() || self.ended() {
-            Self::forget_serve_owned(core, &this);
-            return Err(ended());
+        // Reserved under `mu` with the stop's check: from here until the route is installed (`reconcile_served`) or
+        // this call gives it up, a stop takes the transaction over and removes what it added, whatever becomes of
+        // this call (cancelled, failed, or aborted with its control handler).
+        let (done_tx, done) = watch::channel(false);
+        {
+            let mut st = self.lock();
+            if st.stopping || run.is_cancelled() {
+                drop(st);
+                Self::forget_serve_owned(core, &this);
+                return Err(ended());
+            }
+            st.adding = Some(Adding {
+                owner: this.clone(),
+                done,
+            });
         }
-        if let Err(e) = self.tailscale(&["serve", "--bg", &flag, &to], None).await {
-            self.settle_serve_owned(core, &this).await;
+        let _done = DoneOnDrop(done_tx);
+        if let Err(e) = self
+            .tailscale(&["serve", "--bg", &flag, &to], Some(run))
+            .await
+        {
+            if self.give_up_adding(&this) {
+                self.settle_serve_owned(core, &this).await;
+            }
             return Err(err_serve_unavailable(&e));
         }
-        let cfg = self
-            .serve_status(None)
-            .await
-            .map_err(|e| err_serve_unavailable(&e))?;
+        let cfg = match self.serve_status(Some(run)).await {
+            Ok(c) => c,
+            Err(e) => {
+                // The route may be in place: it goes again when it is exactly GOAT's (the stop does it when it took
+                // the transaction over); one Tailscale cannot be asked about stays named for the next start.
+                if self.give_up_adding(&this) {
+                    self.drop_serve_owned(core, &this, None).await;
+                }
+                return Err(err_serve_unavailable(&e));
+            }
+        };
         match port_state(&cfg, port, &target) {
+            // Still reserved: `reconcile_served` installs it under `mu` and ends the reservation.
             PortState::Goat => Ok(ServeRoute {
                 port,
                 target,
                 owned: true,
             }),
             PortState::Taken => {
+                self.give_up_adding(&this);
                 Self::forget_serve_owned(core, &this);
                 Err(err_serve_taken(port))
             }
             PortState::Free => {
+                self.give_up_adding(&this);
                 Self::forget_serve_owned(core, &this);
                 Err(err_serve_unavailable(
                     "the route did not appear in tailscale serve status",
                 ))
             }
         }
+    }
+
+    /// Ends this call's reservation when it is still its own; false when a stop took the transaction over.
+    fn give_up_adding(&self, o: &ServeOwner) -> bool {
+        let mut st = self.lock();
+        if st.adding.as_ref().is_some_and(|a| &a.owner == o) {
+            st.adding = None;
+            return true;
+        }
+        false
+    }
+
+    /// The stop's side of an addition under way: waits until the call is over (its `--bg` returned, failed or was
+    /// dropped), then removes the route when it is exactly GOAT's and forgets it (protect-existing).
+    pub(crate) async fn finish_adding(&self, core: &Core, a: Adding) {
+        let mut done = a.done;
+        let _ = done.wait_for(|d| *d).await;
+        self.drop_serve_owned(core, &a.owner, None).await;
     }
 
     /// Removes a route this node added (the stop's background task and `releaseServeLocked`).
@@ -581,6 +645,7 @@ impl Direct {
                         "direct: tailscale serve forwards TCP port {} to {}",
                         r.port, r.target
                     ));
+                    st.adding = None;
                     st.serve = Some(r);
                     st.serve_checked = Some(now);
                 }

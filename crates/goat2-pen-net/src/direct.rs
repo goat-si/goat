@@ -710,6 +710,11 @@ mod tests {
         let n = tokio::time::timeout(Duration::from_secs(2), c.read(&mut b))
             .await
             .expect("the half request is closed, not left to its pending timeout");
-        assert_eq!(n.unwrap_or(0), 0, "{}", String::from_utf8_lossy(&b));
+        // closed: EOF, or a reset when the half request was still unread; never an answer
+        match n {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("{other:?}: {}", String::from_utf8_lossy(&b)),
+        }
     }
 }

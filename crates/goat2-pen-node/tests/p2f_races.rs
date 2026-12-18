@@ -1,0 +1,270 @@
+//! P2-F: the run's end against work already under way. A `tailscale serve` addition whose status read hangs (or
+//! fails) after the route was added is finished by the stop (or by the call itself), so no route GOAT added is left
+//! behind; an mDNS start that was reading the interfaces when the run ended sends nothing, and no listener opens.
+//! Every pause is a gate the test opens; nothing waits on a fixed time.
+#![cfg(unix)]
+
+mod common;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use common::*;
+use goat2_pen_discovery::mdns::MemoryBus;
+use goat2_pen_node::StopReason;
+use goat2_pen_node::discovery::rules::IfaceAddr;
+use goat2_pen_node::discovery::{DiscoveryLane, DiscoveryOptions, MdnsMode, SERVE_OWNER_FILE};
+use goat2_pen_node::runtime::direct::DirectRequest;
+use goat2_pen_proto::wire::ChannelTag;
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+fn opts() -> DiscoveryOptions {
+    let mut o = DiscoveryOptions::new(ChannelTag::Release);
+    o.direct_lan = "127.0.0.1:0".into();
+    o.mdns = MdnsMode::Off;
+    o.windows = false;
+    o.interfaces = Some(Arc::new(Vec::new));
+    o.default_route = Some(Arc::new(|| None));
+    o.tailnet_every = Duration::from_secs(3600);
+    o.lan_check_every = Duration::from_secs(3600);
+    o
+}
+
+/// What the status read after a successful `--bg` does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterAdd {
+    Hang,
+    Fail,
+}
+
+/// A fake Tailscale CLI over one serve config.
+struct Fake {
+    config: Mutex<Value>,
+    added: AtomicBool,
+    post_add_reads: AtomicUsize,
+    entered: Notify,
+    after: AfterAdd,
+}
+
+impl Fake {
+    fn new(after: AfterAdd) -> Arc<Self> {
+        Arc::new(Fake {
+            config: Mutex::new(json!({})),
+            added: AtomicBool::new(false),
+            post_add_reads: AtomicUsize::new(0),
+            entered: Notify::new(),
+            after,
+        })
+    }
+
+    async fn run(self: Arc<Self>, args: Vec<String>) -> Result<Vec<u8>, String> {
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        match a.as_slice() {
+            ["serve", "status", "--json"] => {
+                if self.added.load(Ordering::SeqCst)
+                    && self.post_add_reads.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    self.entered.notify_one();
+                    match self.after {
+                        // dropped when the run ends; never answers
+                        AfterAdd::Hang => std::future::pending::<()>().await,
+                        AfterAdd::Fail => {
+                            return Err("exit status: 1: tailscaled is restarting".into());
+                        }
+                    }
+                }
+                Ok(serde_json::to_vec(&*self.config.lock().unwrap()).unwrap())
+            }
+            ["serve", "--bg", tcp, to] => {
+                let p = tcp.strip_prefix("--tcp=").unwrap().to_owned();
+                self.config.lock().unwrap()["TCP"] =
+                    json!({p: {"TCPForward": to.strip_prefix("tcp://").unwrap()}});
+                self.added.store(true, Ordering::SeqCst);
+                Ok(Vec::new())
+            }
+            ["serve", _, "off"] => {
+                self.config.lock().unwrap()["TCP"] = json!({});
+                Ok(Vec::new())
+            }
+            _ => Err(format!("unexpected {a:?}")),
+        }
+    }
+
+    fn routes_empty(&self) -> bool {
+        self.config.lock().unwrap()["TCP"]
+            .as_object()
+            .is_none_or(serde_json::Map::is_empty)
+    }
+}
+
+fn windows_tailnet(fake: &Arc<Fake>) -> (DiscoveryOptions, u16) {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut o = opts();
+    o.windows = true;
+    o.direct_lan = format!(":{port}");
+    o.interfaces = Some(Arc::new(|| {
+        vec![IfaceAddr::new(
+            "Tailscale",
+            1280,
+            "100.101.102.103".parse().unwrap(),
+        )]
+    }));
+    let f = Arc::clone(fake);
+    o.tailscale = Some(Arc::new(move |args| Box::pin(Arc::clone(&f).run(args))));
+    (o, port)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_route_added_while_the_node_fails_closed_is_removed_by_the_stop() {
+    let fake = Fake::new(AfterAdd::Hang);
+    let (o, port) = windows_tailnet(&fake);
+    let s = scratch(&[]);
+    let lane = DiscoveryLane::new(o);
+    let r = start(&s, s.options(), &[&lane]).await;
+    let sock = s.sock();
+    let pending = tokio::spawn(async move {
+        call_verified(&sock, b"{\"op\":\"direct.set\",\"mode\":\"tailnet\"}\n").await
+    });
+    // the route is in place and named; the read that would install it hangs
+    tokio::time::timeout(WAIT, fake.entered.notified())
+        .await
+        .unwrap();
+    assert!(!fake.routes_empty());
+    assert!(s.path(SERVE_OWNER_FILE).exists());
+    r.core
+        .enter_fail_closed("test: fail closed during a route addition");
+    // the stop took the addition over: the route GOAT added and its record go, with no daemon stop and no answer
+    until(|| fake.routes_empty() && !s.path(SERVE_OWNER_FILE).exists()).await;
+    let answer: Value =
+        serde_json::from_slice(&tokio::time::timeout(WAIT, pending).await.unwrap().unwrap())
+            .unwrap();
+    assert_ne!(
+        answer["direct"],
+        json!(format!("100.101.102.103:{port}")),
+        "{answer}"
+    );
+    assert_eq!(r.core.direct().get().state, "off");
+    r.core.stop(StopReason::Signal);
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(fake.routes_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_read_after_the_add_removes_the_route_again() {
+    let fake = Fake::new(AfterAdd::Fail);
+    let (o, _port) = windows_tailnet(&fake);
+    let s = scratch(&[]);
+    let lane = DiscoveryLane::new(o);
+    let r = start(&s, s.options(), &[&lane]).await;
+    let answer: Value = serde_json::from_slice(
+        &call_verified(&s.sock(), b"{\"op\":\"direct.set\",\"mode\":\"tailnet\"}\n").await,
+    )
+    .unwrap();
+    assert_eq!(answer["direct"], "failed", "{answer}");
+    assert_eq!(
+        answer["directError"],
+        "tailscale serve is not available (exit status: 1: tailscaled is restarting); this machine uses its relays"
+    );
+    // compensated in the call itself: nothing GOAT added stays, and the record is gone
+    assert!(fake.routes_empty());
+    assert!(!s.path(SERVE_OWNER_FILE).exists());
+    r.core.stop(StopReason::Signal);
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+/// A gate the interface seam waits on, at its `n`th call.
+struct Pause {
+    calls: AtomicUsize,
+    at: usize,
+    open: Mutex<bool>,
+    cv: Condvar,
+    reached: AtomicBool,
+}
+
+impl Pause {
+    fn interfaces(&self) -> Vec<IfaceAddr> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+            self.reached.store(true, Ordering::SeqCst);
+            let mut open = self.open.lock().unwrap();
+            while !*open {
+                open = self.cv.wait(open).unwrap();
+            }
+        }
+        vec![IfaceAddr::new("en0", 1500, "192.168.60.2".parse().unwrap())]
+    }
+
+    fn release(&self) {
+        *self.open.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_mdns_start_that_reads_the_interfaces_when_the_run_ends_sends_nothing() {
+    let bus = MemoryBus::new();
+    let observer = bus.join("observer");
+    // the startup reads the interfaces once for lan mode's Tailscale set, then once for the mDNS record: pause there
+    let pause = Arc::new(Pause {
+        calls: AtomicUsize::new(0),
+        at: 2,
+        open: Mutex::new(false),
+        cv: Condvar::new(),
+        reached: AtomicBool::new(false),
+    });
+    let listens = Arc::new(AtomicUsize::new(0));
+    let mut o = opts();
+    o.mdns = MdnsMode::Memory(Arc::clone(&bus));
+    let p = Arc::clone(&pause);
+    o.interfaces = Some(Arc::new(move || p.interfaces()));
+    let l = Arc::clone(&listens);
+    o.listen = Some(Arc::new(move |_addr: &str| {
+        l.fetch_add(1, Ordering::SeqCst);
+        let ln = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let a = ln.local_addr()?;
+        Ok((ln, a))
+    }));
+    let s = scratch(&[]);
+    let lane = DiscoveryLane::new(o);
+    let mut so = s.options();
+    so.direct = DirectRequest::Listen {
+        addr: "127.0.0.1:0".into(),
+        private_peers_only: false,
+    };
+    let r = start(&s, so, &[&lane]).await;
+    until(|| pause.reached.load(Ordering::SeqCst)).await;
+    // the run ends while the mDNS record is being built, then the interfaces answer
+    r.core
+        .enter_fail_closed("test: fail closed during the mDNS start");
+    pause.release();
+    r.core.stop(StopReason::Signal);
+    // the run returns after the lane's drain, which waits for the startup that was paused
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        observer.try_recv().is_none(),
+        "an mDNS packet went out after the run ended"
+    );
+    assert_eq!(
+        listens.load(Ordering::SeqCst),
+        1,
+        "only the startup listener opened"
+    );
+    assert!(lane.direct().direct_addr().is_none());
+}
