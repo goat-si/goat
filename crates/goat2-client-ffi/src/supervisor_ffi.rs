@@ -1,6 +1,27 @@
-//! UniFFI megazord seam for `M1-A` (`ConnectionSupervisorHandle` & catalog/governor orchestration).
+//! UniFFI megazord seam for `M1-A` (`SupervisorHandle`, catalog, connection governor & route racing).
 //!
-//! Disjoint lane ownership: `M1-A` owns `crates/goat2-client-ffi/src/supervisor_ffi.rs`.
+//! Disjoint lane ownership: `M1-A` owns `crates/goat2-client-ffi/src/supervisor_ffi.rs` and
+//! `crates/goat2-client-ffi/src/supervisor_ffi/**`.
 //! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
+mod convert;
+mod convert_events;
+mod handle;
+mod types;
+
+#[cfg(test)]
+mod tests;
+
 pub use goat2_client_core::supervisor::{MAX_ACTIVE_MOBILE_SOCKETS, SupervisorError};
+pub use handle::{SupervisorChangeListener, SupervisorHandle};
+pub use types::{
+    FfiSupervisorCatalogDiff, FfiSupervisorChangeSignal, FfiSupervisorCommand, FfiSupervisorConfig,
+    FfiSupervisorConnectionKind, FfiSupervisorConnectionStatus, FfiSupervisorDirectAddressHint,
+    FfiSupervisorDrainState, FfiSupervisorError, FfiSupervisorEvent, FfiSupervisorEventBatch,
+    FfiSupervisorEvictionReason, FfiSupervisorFreezeReason, FfiSupervisorHostInput,
+    FfiSupervisorHostRecord, FfiSupervisorHostRole, FfiSupervisorHostState,
+    FfiSupervisorLifecyclePhase, FfiSupervisorListenerError, FfiSupervisorNetworkConnectivity,
+    FfiSupervisorPeerReachability, FfiSupervisorRouteCandidate, FfiSupervisorRouteKind,
+    FfiSupervisorRoutePreference, FfiSupervisorSocketEventDisposition, FfiSupervisorSocketRole,
+    FfiSupervisorStats, FfiSupervisorSurface,
+};

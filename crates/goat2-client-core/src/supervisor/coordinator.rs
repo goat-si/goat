@@ -1,0 +1,311 @@
+//! Top-level deterministic coordinator uniting [`HostCatalog`], [`ConnectionGovernor`],
+//! [`RouteRaceEngine`], and [`EventDrainQueue`].
+
+use std::collections::VecDeque;
+
+use crate::contracts::{AppLifecyclePhase, ClientSurface};
+
+use super::catalog::{CatalogHostInput, HostCatalog};
+use super::drain::EventDrainQueue;
+use super::events::{
+    GovernorHostState, NetworkConnectivity, SocketEvictionReason, SupervisorCommand,
+    SupervisorEvent, SupervisorEventBatch, SupervisorStats,
+};
+use super::governor::{ConnectionGovernor, GovernorEffects};
+use super::route_race::RouteRaceEngine;
+use super::types::{
+    CatalogDiff, CatalogHostEntry, CatalogMachineSummary, ConnectionStatus, DirectAddressHint,
+    DrainState, PeerReachability, RoutePreference, SupervisorConfig, SupervisorError,
+};
+
+/// Pure deterministic coordinator for catalog reconciliation, connection governance,
+/// parallel route racing, 1:1 `socket_id` fencing, and wake-signal pull-drain batching.
+#[derive(Debug)]
+pub struct ConnectionSupervisor {
+    pub(crate) catalog: HostCatalog,
+    pub(crate) governor: ConnectionGovernor,
+    pub(crate) router: RouteRaceEngine,
+    pub(crate) events: EventDrainQueue,
+    pub(crate) commands: VecDeque<SupervisorCommand>,
+    pub(crate) stale_socket_events_dropped: u64,
+    pub(crate) failovers_triggered: u64,
+}
+
+impl Default for ConnectionSupervisor {
+    fn default() -> Self {
+        Self::with_default_config()
+    }
+}
+
+impl ConnectionSupervisor {
+    /// Construct a supervisor with validated configuration.
+    pub fn new(config: SupervisorConfig) -> Result<Self, SupervisorError> {
+        config.validate()?;
+        Ok(Self::build(config))
+    }
+
+    /// Construct a supervisor with [`SupervisorConfig::default`].
+    pub fn with_default_config() -> Self {
+        Self::build(SupervisorConfig::default())
+    }
+
+    fn build(config: SupervisorConfig) -> Self {
+        let router = RouteRaceEngine::new(
+            config.sticky_hysteresis_ms,
+            config.hysteresis_rtt_margin_ms,
+            config.better_route_cooldown_ms,
+        );
+        let events = EventDrainQueue::new(config.max_queued_events);
+        let governor = ConnectionGovernor::new(config);
+        Self {
+            catalog: HostCatalog::new(),
+            governor,
+            router,
+            events,
+            commands: VecDeque::new(),
+            stale_socket_events_dropped: 0,
+            failovers_triggered: 0,
+        }
+    }
+
+    pub fn apply_catalog_snapshot(
+        &mut self,
+        inputs: Vec<CatalogHostInput>,
+    ) -> Result<CatalogDiff, SupervisorError> {
+        let diff = self.catalog.apply_snapshot(inputs)?;
+        let mut effects = GovernorEffects::default();
+        for id in &diff.removed {
+            for socket_id in self.router.clear_host(id) {
+                effects.commands.push(SupervisorCommand::CloseSocket {
+                    environment_id: id.clone(),
+                    socket_id,
+                    reason: SocketEvictionReason::HostRemoved,
+                });
+            }
+            self.governor.remove_host(id, &mut effects);
+            self.events.push(SupervisorEvent::CatalogHostRemoved {
+                environment_id: id.clone(),
+            });
+        }
+        for host in diff.added.iter().chain(diff.updated.iter()) {
+            self.events
+                .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
+        }
+        self.absorb_effects(effects);
+        Ok(diff)
+    }
+
+    pub fn upsert_host(
+        &mut self,
+        input: CatalogHostInput,
+    ) -> Result<Option<CatalogHostEntry>, SupervisorError> {
+        let changed = self.catalog.upsert_host(input)?;
+        if let Some(host) = &changed {
+            self.events
+                .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
+        }
+        Ok(changed)
+    }
+
+    pub fn remove_host(&mut self, environment_id: &str) -> bool {
+        if !self.catalog.remove_host(environment_id) {
+            return false;
+        }
+        let mut effects = GovernorEffects::default();
+        for socket_id in self.router.clear_host(environment_id) {
+            effects.commands.push(SupervisorCommand::CloseSocket {
+                environment_id: environment_id.to_owned(),
+                socket_id,
+                reason: SocketEvictionReason::HostRemoved,
+            });
+        }
+        self.governor.remove_host(environment_id, &mut effects);
+        self.events.push(SupervisorEvent::CatalogHostRemoved {
+            environment_id: environment_id.to_owned(),
+        });
+        self.absorb_effects(effects);
+        true
+    }
+
+    pub fn update_direct_addresses(
+        &mut self,
+        environment_id: &str,
+        addresses: Vec<DirectAddressHint>,
+        route_preference: Option<RoutePreference>,
+    ) -> Result<Option<CatalogHostEntry>, SupervisorError> {
+        let changed =
+            self.catalog
+                .update_direct_addresses(environment_id, addresses, route_preference)?;
+        if let Some(host) = &changed {
+            self.events
+                .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
+        }
+        Ok(changed)
+    }
+
+    pub fn update_host_health(
+        &mut self,
+        environment_id: &str,
+        reachability: PeerReachability,
+        drain_state: DrainState,
+        server_version: Option<String>,
+        last_seen_ms: Option<u64>,
+    ) -> Result<Option<CatalogHostEntry>, SupervisorError> {
+        let changed = self.catalog.update_host_health(
+            environment_id,
+            reachability,
+            drain_state,
+            server_version,
+            last_seen_ms,
+        )?;
+        if let Some(host) = &changed {
+            self.events
+                .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
+        }
+        Ok(changed)
+    }
+
+    pub fn export_direct_hints_json(&self) -> Result<String, SupervisorError> {
+        self.catalog.export_direct_hints_json()
+    }
+
+    pub fn import_direct_hints_json(
+        &mut self,
+        raw_json: &str,
+    ) -> Result<Vec<CatalogHostEntry>, SupervisorError> {
+        let updated = self.catalog.import_direct_hints_json(raw_json)?;
+        for host in &updated {
+            self.events
+                .push(SupervisorEvent::CatalogHostUpserted { host: host.clone() });
+        }
+        Ok(updated)
+    }
+
+    pub fn catalog_revision(&self) -> u64 {
+        self.catalog.revision()
+    }
+
+    pub fn catalog_entries(&self) -> Vec<CatalogHostEntry> {
+        self.catalog.entries()
+    }
+
+    pub fn catalog_summaries(&self) -> Vec<CatalogMachineSummary> {
+        self.catalog.summaries()
+    }
+
+    pub fn host_entry(&self, environment_id: &str) -> Option<&CatalogHostEntry> {
+        self.catalog.get(environment_id)
+    }
+
+    pub fn set_home_host(&mut self, environment_id: Option<String>) {
+        let mut effects = GovernorEffects::default();
+        self.governor.set_home_host(environment_id, &mut effects);
+        self.absorb_effects(effects);
+    }
+
+    pub fn focus_host(&mut self, environment_id: Option<String>, now_ms: u64) {
+        self.governor.focus_host(environment_id, now_ms);
+    }
+
+    pub fn set_lifecycle_phase(&mut self, phase: AppLifecyclePhase, now_ms: u64) {
+        let mut effects = GovernorEffects::default();
+        let to_resume = self
+            .governor
+            .set_lifecycle_phase(phase, now_ms, &mut effects);
+        self.absorb_effects(effects);
+        for env_id in to_resume {
+            let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
+        }
+    }
+
+    pub fn set_tab_visible(&mut self, visible: bool) {
+        let mut effects = GovernorEffects::default();
+        self.governor.set_tab_visible(visible, &mut effects);
+        self.absorb_effects(effects);
+    }
+
+    pub fn set_client_surface(&mut self, surface: ClientSurface, now_ms: u64) {
+        let mut effects = GovernorEffects::default();
+        self.governor
+            .set_client_surface(surface, now_ms, &mut effects);
+        self.absorb_effects(effects);
+    }
+
+    pub fn set_network_connectivity(&mut self, connectivity: NetworkConnectivity, now_ms: u64) {
+        let eligible = self.governor.set_connectivity(connectivity, now_ms);
+        if connectivity == NetworkConnectivity::Online {
+            self.router.reset_cooldowns_on_network_change();
+        }
+        for env_id in eligible {
+            let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
+        }
+    }
+
+    pub fn on_network_path_changed(&mut self, now_ms: u64) {
+        self.router.reset_cooldowns_on_network_change();
+        let eligible = self.governor.on_network_path_changed(now_ms);
+        for env_id in eligible {
+            let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
+        }
+    }
+
+    pub fn on_background_quiesce(&mut self, now_ms: u64) {
+        let mut effects = GovernorEffects::default();
+        self.governor.on_background_quiesce(now_ms, &mut effects);
+        self.absorb_effects(effects);
+    }
+
+    pub fn drain_events(&mut self, max_bytes: u64) -> SupervisorEventBatch {
+        self.events.drain(max_bytes)
+    }
+
+    pub fn take_commands(&mut self) -> Vec<SupervisorCommand> {
+        self.commands.drain(..).collect()
+    }
+
+    pub fn host_state(&self, environment_id: &str) -> GovernorHostState {
+        self.governor.host_state(environment_id)
+    }
+
+    pub fn connection_status(&self, environment_id: &str) -> ConnectionStatus {
+        self.governor
+            .host_state(environment_id)
+            .to_connection_status(self.governor.is_revoked(environment_id))
+    }
+
+    pub fn subscriptions_frozen(&self) -> bool {
+        self.governor.subscriptions_frozen()
+    }
+
+    pub fn lifecycle_phase(&self) -> AppLifecyclePhase {
+        self.governor.lifecycle()
+    }
+
+    pub fn active_socket_count(&self) -> u32 {
+        self.governor.active_socket_count()
+    }
+
+    pub fn pending_events(&self) -> u64 {
+        self.events.pending_count()
+    }
+
+    pub fn event_revision(&self) -> u64 {
+        self.events.revision()
+    }
+
+    pub fn stats(&self) -> SupervisorStats {
+        SupervisorStats {
+            catalog_revision: self.catalog.revision(),
+            event_revision: self.events.revision(),
+            pending_events: self.events.pending_count(),
+            active_sockets: self.governor.active_socket_count(),
+            stale_socket_events_dropped: self.stale_socket_events_dropped,
+            background_redials_suppressed: self.governor.background_redials_suppressed,
+            keepalive_pings_skipped: self.governor.keepalive_pings_skipped,
+            keepalive_pings_sent: self.governor.keepalive_pings_sent,
+            failovers_triggered: self.failovers_triggered,
+            circuit_opens: self.governor.circuit_opens,
+            overflow_resyncs: self.events.overflow_resyncs(),
+        }
+    }
+}
