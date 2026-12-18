@@ -214,7 +214,8 @@ final class M4BNotesAndMemoryTests: XCTestCase {
             )
             _ = try await client.upsertRemoteNote(remote)
 
-            XCTAssertFalse(await vm.saveActiveDraft())
+            let savedEmptyTitle = await vm.saveActiveDraft()
+        XCTAssertFalse(savedEmptyTitle)
             XCTAssertNotNil(vm.activeConflict)
 
             let outcome = await vm.resolveConflict(.keepRemote)
@@ -255,7 +256,8 @@ final class M4BNotesAndMemoryTests: XCTestCase {
             )
             _ = try await client.upsertRemoteNote(remote)
 
-            XCTAssertFalse(await vm.saveActiveDraft())
+            let savedEmptyTitle = await vm.saveActiveDraft()
+        XCTAssertFalse(savedEmptyTitle)
             XCTAssertNotNil(vm.activeConflict)
 
             let outcome = await vm.resolveConflict(.saveAsCopy)
@@ -291,7 +293,8 @@ final class M4BNotesAndMemoryTests: XCTestCase {
 
         vm.openNewNote(kind: .note)
         vm.updateDraft(title: "   ", body: "Body without title")
-        XCTAssertFalse(await vm.saveActiveDraft())
+        let savedEmptyTitle = await vm.saveActiveDraft()
+        XCTAssertFalse(savedEmptyTitle)
         XCTAssertEqual(vm.editorState?.validationError, NotesDomainError.emptyTitle.localizedDescription)
 
         // Invalid tag with whitespace rejected
@@ -442,10 +445,12 @@ final class M4BNotesAndMemoryTests: XCTestCase {
         vm.activeEditDraft?.title = "Prefer structured status reports"
         vm.activeEditDraft?.content = "Always report file paths and verification results."
         vm.activeEditDraft?.tagsText = "workflow, Quality"
-        XCTAssertTrue(await vm.submitActiveEdit())
+        let submittedEdit = await vm.submitActiveEdit()
+        XCTAssertTrue(submittedEdit)
         XCTAssertNil(vm.activeEditDraft)
 
-        XCTAssertNotNil(await vm.queueDelete(for: writableBot, reason: "Replaced host"))
+        let queuedBotDelete = await vm.queueDelete(for: writableBot, reason: "Replaced host")
+        XCTAssertNotNil(queuedBotDelete)
         XCTAssertEqual(vm.pendingQueueCount, 2)
 
         let committed = await vm.flushPendingMutations()

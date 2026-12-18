@@ -280,7 +280,7 @@ final class M4BMediaStudioAndLiveViewTests: XCTestCase {
         let expiredResult = await vm.dispatchTap(x: 100.0, y: 100.0)
         XCTAssertNil(expiredResult)
         XCTAssertEqual(vm.lastError, .leaseExpired(sessionId: "lv-browser-01"))
-        XCTAssertEqual(vm.selectedSession?.controlLease.holder, .none)
+        XCTAssertEqual(vm.selectedSession?.controlLease.holder, ControlLeaseHolder.none)
         XCTAssertFalse(vm.hasActiveLocalControlLease)
     }
 
@@ -382,7 +382,7 @@ final class M4BMediaStudioAndLiveViewTests: XCTestCase {
         await vm.emergencyStop()
         XCTAssertEqual(vm.pendingSecureText, "")
         XCTAssertNil(vm.lastValidatedInput)
-        XCTAssertEqual(vm.selectedSession?.controlLease.holder, .none)
+        XCTAssertEqual(vm.selectedSession?.controlLease.holder, ControlLeaseHolder.none)
         XCTAssertEqual(vm.selectedSession?.accessMode, .off)
         XCTAssertEqual(vm.selectedSession?.privacyCurtain, .engaged(reason: .accessOff))
         XCTAssertTrue(vm.selectedSession?.telemetry.frameRedacted ?? false)
