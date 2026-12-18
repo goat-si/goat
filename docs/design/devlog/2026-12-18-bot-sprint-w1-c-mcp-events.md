@@ -197,3 +197,62 @@ clean; `cargo clippy -p` (six touched crates, all targets, `-D warnings`) clean;
 fmt, check-layers, surface parity, discipline and `git diff --check` clean; `mcp_event_trigger`
 tests 50/50 under CPU load. The lane VM's memory cgroup killed some `rustc` / `clippy-driver` runs
 while another lane built on the same VM; those runs were repeated with fewer jobs.
+
+## Update 2026-12-18: opt-in thread lifecycle triggers (owner and GOAT2GOAT addendum)
+
+Fast-forward commits on top of `53ad6e6b77c` (no rebase). A new schedule kind
+`thread_event` (`{type:'thread_event', eventKind, filter?:{payload?}}`) fires a routine when a
+thread of its own project reaches `thread.completed`, `thread.failed`, `thread.needs_input`,
+`approval.requested` or `pr.updated`. The events go to the same consumer as MCP events, so
+dedup, the in-flight skip, the last-firing check, the cooldown, the hourly cap and bounded dispatch
+apply unchanged.
+
+Safety invariants:
+
+- Off by default. The card watcher (`thread_event_trigger.rs`) holds a card subscription only
+  while an enabled `thread_event` routine exists. Creating, enabling or resuming one through
+  `ScheduledTaskService` subscribes before the write returns (an opt-in hook registered by the
+  watcher). A routine written to the store another way (bot archive restore) is picked up by the
+  5-second recheck, and the seed replays what happened meanwhile.
+- safe_generic payload. A firing sees only ids, thread kind and status, run outcome, the waiting
+  request's kind and open-ask count, and a linked pull request's repository, number, state and
+  draft flag. Titles, excerpts, needs-you summaries, run reasons, URLs and branches never reach
+  filters or prompts.
+- Scope. Only the routine's project, never bot threads, never a thread one of the routine's own
+  firings ran in (persisted in `scheduled_task_threads` for every run, not only the recent-runs
+  window).
+- History never fires a routine. Each event carries when it happened (completion time, pull request
+  update time, the oldest open request's time on replay, else the time it was seen), and fires only
+  routines last updated at or before it.
+- No outbound requests. Pull request data comes from the card overlay.
+- A usage limit is no attention event (`RequestKind::UsageLimit`), so it fires nothing.
+- App clients still do not list event kinds (`list_app_tasks`), and team routine files refuse them.
+- No `goat2-host-core` source change.
+
+Review rounds with Astra 6.3 (`high`, service tier `default`) on the delta:
+
+1. Round 1 (`aa96ee85603c`) blocked on four P1s: pull request refreshes were dropped, steady card
+   traffic postponed the opt-out forever, completions in the opt-in gap were lost, and run
+   ownership was forgotten after 20 runs. Fixed in `5dfd48c2bf75`: `Refreshed` is diffed, the raw
+   card never erases pull request state, one persistent recheck interval, seed replay by event
+   time, persisted per-task thread ownership.
+2. Round 2 (`5dfd48c2bf75`) blocked on three P1s, fixed in the next commit:
+   - A replayed waiting request was stamped with the time it was seen, so a request older than a
+     newer routine could fire it on every restart. The seed now stamps it with `needsYouAt`.
+   - The seed read raw store cards, which never list pull requests, and a request opened and
+     answered before the watcher subscribed was lost. The seed now reads the overlaid card
+     (`Host::with_fence`), and the opt-in hook subscribes before the routine write returns.
+   - A reset or lagged card stream re-subscribed even after the last routine was gone. It now
+     re-subscribes only while a routine opts in and drops the subscription otherwise (also on a
+     store error). The replay point after a lag is the newest card time received, less 2 seconds
+     of clock slack, instead of the processing time.
+   - P2s fixed alongside: `UsageLimit` fires nothing, and the per-thread pull request map holds
+     only the pull requests the last overlay listed.
+
+Remaining gaps on thread events:
+
+1. P2: beyond 20,000 tracked threads, new threads are not tracked (no eviction).
+2. P3: a request opened after the oldest open one is replayed with the oldest one's time, so a
+   routine created between the two does not see it on replay (the live path sees it).
+3. P3: a routine written straight to the store (archive restore) waits up to 5 seconds for the
+   recheck, and a request opened and answered inside that window is not replayed.

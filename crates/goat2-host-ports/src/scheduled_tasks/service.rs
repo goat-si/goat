@@ -29,6 +29,11 @@ use crate::scheduled_tasks::{
     WebhookDeliveryView, compute_next_run_for, system_clock,
 };
 
+/// Called when a write leaves a `thread_event` routine enabled, after the write is stored and before
+/// it returns (B-15: the thread event watcher subscribes before the routine is acknowledged, so no
+/// thread change after that point is missed). Never called with the store lock held.
+pub type ThreadEventOptInHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Host-owned scheduled task registry, persistence facade, and shared runner state.
 pub struct ScheduledTaskService {
     store: Arc<Mutex<ScheduleStore>>,
@@ -39,6 +44,7 @@ pub struct ScheduledTaskService {
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
     scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
+    thread_event_hooks: Mutex<Vec<ThreadEventOptInHook>>,
     #[cfg(any(test, feature = "test-support"))]
     tick_claim_attempts: Arc<AtomicU64>,
 }
@@ -138,6 +144,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            thread_event_hooks: Mutex::new(Vec::new()),
             #[cfg(any(test, feature = "test-support"))]
             tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))
@@ -155,6 +162,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            thread_event_hooks: Mutex::new(Vec::new()),
             #[cfg(any(test, feature = "test-support"))]
             tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))
@@ -268,6 +276,29 @@ impl ScheduledTaskService {
         self.wake.notify_one();
     }
 
+    /// Registers a [ThreadEventOptInHook].
+    pub fn add_thread_event_hook(&self, hook: ThreadEventOptInHook) {
+        self.thread_event_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(hook);
+    }
+
+    /// Runs the [ThreadEventOptInHook]s when `opted_in` (a write left a `thread_event` routine on).
+    fn thread_event_opt_in(&self, opted_in: bool) {
+        if !opted_in {
+            return;
+        }
+        let hooks = self
+            .thread_event_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        for hook in hooks {
+            hook();
+        }
+    }
+
     /// Persist a new scheduled task immediately and wake the ticker without blocking on any turn.
     pub fn create_task(&self, req: CreateTaskRequest) -> Result<TaskView, ScheduleError> {
         let record = new_task_record(req, || self.now_ms())?;
@@ -276,6 +307,7 @@ impl ScheduledTaskService {
             store.insert_task(&record)?;
         }
         self.poke();
+        self.thread_event_opt_in(record.enabled && record.schedule.is_thread_event());
         Ok(record.to_view())
     }
 
@@ -334,6 +366,7 @@ impl ScheduledTaskService {
         };
 
         self.poke();
+        self.thread_event_opt_in(updated.enabled && updated.schedule.is_thread_event());
         Ok(updated.to_view())
     }
 
@@ -462,9 +495,10 @@ impl ScheduledTaskService {
         expected_thread_id: &str,
     ) -> Result<Vec<String>, ScheduleError> {
         let now_ms = self.now_ms();
-        let resumed = {
+        let (resumed, opted_in) = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
             let mut resumed = Vec::new();
+            let mut opted_in = false;
             for id in task_ids {
                 let Some(mut task) = store.get_task(id)? else {
                     continue;
@@ -483,13 +517,15 @@ impl ScheduledTaskService {
                 };
                 task.updated_at_ms = now_ms;
                 store.update_task(&task)?;
+                opted_in |= task.schedule.is_thread_event();
                 resumed.push(task.id);
             }
-            resumed
+            (resumed, opted_in)
         };
         if !resumed.is_empty() {
             self.poke();
         }
+        self.thread_event_opt_in(opted_in);
         Ok(resumed)
     }
 

@@ -142,6 +142,11 @@ fn waiting_requests_fire_on_a_new_kind_or_more_open_asks_and_skip_unknown_kinds(
         1,
     );
     assert!(diff_card(None, &unknown).is_empty());
+    // A usage limit is no attention event (RequestKind::UsageLimit): it never fires needs_input.
+    let mut limited = card("t5");
+    needs(&mut limited, RequestKind::UsageLimit, T10, 0);
+    assert!(diff_card(None, &limited).is_empty());
+    assert_eq!(request_event_kind(&RequestKind::UsageLimit), None);
 }
 
 #[test]
@@ -171,6 +176,43 @@ fn pull_requests_come_with_the_overlay_and_a_raw_card_never_erases_them() {
     assert_eq!(events[0].kind, StoredThreadEventKind::PrUpdated);
     assert_eq!(events[0].payload["pullRequest"]["state"], "merged");
     assert!(events[0].at_ms > T10_MS);
+    // The snapshot holds only the pull requests the last overlay listed (bounded by the links).
+    let mut other = raw.clone();
+    let mut second = pull_request("open", Some("2026-12-18T12:00:00Z"));
+    second.number = std::num::NonZeroU32::new(second.number.get() + 1).unwrap();
+    other.pull_requests = Some(vec![second]);
+    assert_eq!(watcher.observe(&other, T10_MS).len(), 1);
+    assert_eq!(watcher.snapshots["t1"].pull_requests.len(), 1);
+    assert!(watcher.observe(&raw, T10_MS).is_empty());
+    assert_eq!(watcher.snapshots["t1"].pull_requests.len(), 1);
+}
+
+#[test]
+fn replayed_waiting_requests_carry_their_own_time_so_a_newer_routine_never_fires_on_them() {
+    let mut waiting = card("waiting");
+    needs(&mut waiting, RequestKind::Approval, T10, 1);
+    let hour = 60 * 60_000;
+    // An older routine (updated at 09:00) makes the watcher replay from 09:00; the seed runs at
+    // 12:00. The replayed approval keeps its 10:00 time, never the time it was seen.
+    let mut watcher = ThreadEventWatcher::default();
+    let replay = watcher.seed([waiting.clone()], T10_MS - hour, T10_MS + 2 * hour);
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].kind, StoredThreadEventKind::ApprovalRequested);
+    assert_eq!(replay[0].at_ms, T10_MS);
+    let mut replayed = replay[0].clone();
+    replayed.project_id = "proj".into();
+    let mut older = routine(thread_schedule(
+        StoredThreadEventKind::ApprovalRequested,
+        None,
+    ));
+    older.updated_at_ms = T10_MS - hour;
+    let mut newer = older.clone();
+    newer.updated_at_ms = T10_MS + hour;
+    assert!(thread_event_matches(&older, &replayed));
+    assert!(
+        !thread_event_matches(&newer, &replayed),
+        "an approval opened before the routine was created must not fire it on a restart"
+    );
 }
 
 #[test]

@@ -752,14 +752,15 @@ async fn thread_event_watcher_unsubscribes_under_steady_card_traffic() {
 }
 
 #[tokio::test]
-async fn a_completion_between_creating_the_routine_and_subscribing_still_fires() {
+async fn a_completion_before_the_subscription_of_a_routine_written_in_the_store_still_fires() {
     use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::ThreadCompleted;
-    // A slow recheck: the watcher subscribes only after the producer's run has completed.
+    // A routine written straight to the store (as a restore does) has no opt-in hook: the slow
+    // recheck subscribes only after the producer's run has completed, and the seed replays it.
     let fixture = Fixture::start_with(0, Duration::from_secs(2)).await;
-    let watcher = fixture.routine_in(
-        "default",
+    let watcher = fixture.routine_written_in_store(
         "On completion",
         thread_schedule(ThreadCompleted, None),
+        None,
     );
     assert!(!fixture.thread_watch.is_subscribed());
     let producer = fixture.routine_in(
@@ -790,5 +791,173 @@ async fn a_completion_between_creating_the_routine_and_subscribing_still_fires()
     let line = text.lines().rev().nth(1).expect("event JSON line");
     let framed: Value = serde_json::from_str(line).unwrap();
     assert_eq!(framed["payload"]["threadId"], json!(thread));
+    fixture.shutdown().await;
+}
+
+impl Fixture {
+    /// A routine enabled straight in the store, bypassing the service's opt-in hook (as a restore
+    /// writes it), last updated at `updated_at_ms` (default: now).
+    fn routine_written_in_store(
+        &self,
+        title: &str,
+        schedule: StoredSchedule,
+        updated_at_ms: Option<i64>,
+    ) -> TaskView {
+        let service = self.host.scheduled_tasks();
+        let view = service
+            .create_task(CreateTaskRequest {
+                project_id: "default".into(),
+                title: title.into(),
+                prompt: format!("React: {title}"),
+                enabled: false,
+                schedule,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut task = service.get_task(&view.scheduled_task_id).unwrap().unwrap();
+        task.enabled = true;
+        task.updated_at_ms = updated_at_ms.unwrap_or_else(|| service.now_ms());
+        service.store().lock().unwrap().update_task(&task).unwrap();
+        view
+    }
+
+    /// Runs a producer routine once and returns the fresh thread its run used.
+    async fn produce_thread(&self) -> String {
+        let producer = self.routine_in(
+            "default",
+            "Producer",
+            StoredSchedule::Interval {
+                every_ms: 86_400_000,
+            },
+        );
+        self.host
+            .scheduled_tasks()
+            .run_now(&self.host, &producer.scheduled_task_id, None)
+            .await
+            .unwrap();
+        self.wait_for_succeeded_runs(&producer.scheduled_task_id, 1)
+            .await
+            .last_run
+            .and_then(|run| run.thread_id)
+            .expect("producer run thread")
+    }
+}
+
+#[tokio::test]
+async fn creating_a_thread_routine_subscribes_before_the_write_returns() {
+    use crate::api::CardUpdate;
+    use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::ApprovalRequested;
+    // A recheck that never comes during the test: only the opt-in hook can subscribe.
+    let fixture = Fixture::start_with(0, Duration::from_secs(600)).await;
+    let routine = fixture.routine_in(
+        "default",
+        "On approval",
+        thread_schedule(ApprovalRequested, None),
+    );
+    assert!(
+        fixture.thread_watch.is_subscribed(),
+        "the watcher subscribes before create_task returns"
+    );
+    // An approval opened and answered right away, before the watcher task ran again.
+    let mut waiting = fake_card("approval-thread");
+    waiting.needs_you = Some(goat2_contracts::NeedsYou {
+        kind: goat2_contracts::RequestKind::Approval,
+        summary: "SECRET-SUMMARY".into(),
+    });
+    waiting.open_asks = 1;
+    let mut answered = fake_card("approval-thread");
+    answered.needs_you = None;
+    answered.open_asks = 0;
+    let cards = fixture.host.cards_tx();
+    cards.send(CardUpdate::Changed(Arc::new(waiting))).unwrap();
+    cards.send(CardUpdate::Changed(Arc::new(answered))).unwrap();
+    let fired = fixture
+        .wait_for_succeeded_runs(&routine.scheduled_task_id, 1)
+        .await;
+    let (_, text) = accepted_input(&fixture.host, &fired);
+    assert!(text.contains("\"kind\":\"approval.requested\""), "{text}");
+    assert!(!text.contains("SECRET"), "{text}");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_linked_before_the_subscription_replays_from_the_overlaid_seed() {
+    use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::PrUpdated;
+    let fixture = Fixture::start_with(0, Duration::from_secs(1)).await;
+    let thread = fixture.produce_thread().await;
+    // The link lives only in the forge overlay: the raw store card never lists it, and linking
+    // publishes nothing the (not yet subscribed) watcher could see.
+    let linked_at_ms = fixture.host.scheduled_tasks().now_ms();
+    let linked_at = chrono::DateTime::from_timestamp_millis(linked_at_ms)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut summary: goat2_contracts::PullRequestSummary = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/pull_request_summary/open.json"
+    ))
+    .expect("fixture pull request summary");
+    summary.updated_at = Some(linked_at);
+    summary.merged_at = None;
+    summary.closed_at = None;
+    fixture.host.forge().link_thread_pr(
+        ThreadId::new(thread.clone()),
+        fixture._dir.path().to_path_buf(),
+        summary,
+    );
+    assert!(
+        fixture
+            .host
+            .store()
+            .card(&ThreadId::new(thread.clone()))
+            .unwrap()
+            .pull_requests
+            .is_none(),
+        "the raw store card carries no pull requests"
+    );
+    assert!(!fixture.thread_watch.is_subscribed());
+    let routine = fixture.routine_written_in_store(
+        "On PR",
+        thread_schedule(PrUpdated, None),
+        Some(linked_at_ms),
+    );
+    let fired = fixture
+        .wait_for_succeeded_runs(&routine.scheduled_task_id, 1)
+        .await;
+    let (_, text) = accepted_input(&fixture.host, &fired);
+    let line = text.lines().rev().nth(1).expect("event JSON line");
+    let framed: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(framed["kind"], "pr.updated");
+    assert_eq!(framed["payload"]["threadId"], json!(thread));
+    assert_eq!(framed["payload"]["pullRequest"]["state"], "open");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_card_stream_reset_after_the_last_routine_is_gone_stays_unsubscribed() {
+    use crate::api::CardUpdate;
+    use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::ThreadCompleted;
+    // No recheck during the test: only the reset handling can drop the subscription.
+    let fixture = Fixture::start_with(0, Duration::from_secs(600)).await;
+    let routine = fixture.routine_in(
+        "default",
+        "Short lived",
+        thread_schedule(ThreadCompleted, None),
+    );
+    assert!(fixture.thread_watch.is_subscribed());
+    assert!(
+        fixture
+            .host
+            .scheduled_tasks()
+            .delete_task(&routine.scheduled_task_id, None)
+            .unwrap()
+    );
+    fixture
+        .host
+        .cards_tx()
+        .send(CardUpdate::Reset(
+            goat2_contracts::ResetReason::TooFarBehind,
+        ))
+        .unwrap();
+    fixture.wait_for_thread_watch(false).await;
+    assert_eq!(fixture.thread_watch.subscriptions(), 1);
     fixture.shutdown().await;
 }

@@ -494,7 +494,7 @@
                 "approval.requested",
                 "pr.updated"
               ],
-              "description": "Required for mcp_event."
+              "description": "Required for mcp_event (MCP kinds) and thread_event (thread, approval and pr kinds)."
             },
             "filter": {
               "type": ["object", "null"],
