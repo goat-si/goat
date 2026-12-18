@@ -841,8 +841,11 @@ describe("prune decisions rechecked inside the transaction", () => {
           .prepare("INSERT INTO client_cache (environment_id, kind, cache_key, schema_version, payload, updated_at) VALUES (?, 'thread', 'thread-1', 6, 'x', 1)")
           .run(environmentId);
         rewrite = true;
-        yield* database.pruneLruCache!({ maxThreads: 0 });
+        const result = yield* database.pruneLruCache!({ maxThreads: 0 });
         expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "thread-1"))).toBe(true);
+        // Only what the transaction removed is reported.
+        expect(result.evictedThreads).toBe(0);
+        expect(result.remainingThreads).toBe(1);
       }),
     ),
   );
@@ -864,8 +867,9 @@ describe("prune decisions rechecked inside the transaction", () => {
           .prepare("INSERT INTO shell_cache_rows (environment_id, row_key, payload, updated_at) VALUES (?, 'head', '{}', ?)")
           .run(environmentId, Date.now() - 31 * 24 * 60 * 60_000);
         queueNote = true;
-        yield* database.pruneLruCache!();
+        const result = yield* database.pruneLruCache!();
         expect((yield* database.loadShellRows!(environmentId)).length).toBe(1);
+        expect(result.evictedShellEnvironments).toBe(0);
       }),
     ),
   );

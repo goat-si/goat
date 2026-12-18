@@ -388,4 +388,13 @@ describe("mobile SQLite namespace copy", () => {
     expect(has("goat-client.db.publishing")).toBe(false);
     expect(native.backup).not.toHaveBeenCalled();
   });
+
+  it("finishes a cleanup that removed the main legacy file but not its WAL", async () => {
+    put("goat-client.db", "rows");
+    put(`${LEGACY_MOBILE_DATABASE_NAME}-wal`);
+    put("goat-client.db.legacy-copied");
+    await openMigratedMobileDatabase();
+    expect(has(`${LEGACY_MOBILE_DATABASE_NAME}-wal`)).toBe(false);
+    expect(has("goat-client.db.legacy-copied")).toBe(false);
+  });
 });

@@ -341,4 +341,12 @@ describe("offline cache byte budget", () => {
     expect(cache.readText("art_a", "artv_0", "sha")).toBeNull();
     expect(cache.readText("art_a", "artv_2", "sha")).not.toBeNull();
   });
+
+  it("measures the stored text, so escaping cannot push it past the budget", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    // 500,000 newlines are 500,000 bytes of text but about 1 MB once escaped for storage.
+    cache.writeText("art_a", "artv_lines", "sha", "\n".repeat(500_000), 1);
+    expect(cache.readText("art_a", "artv_lines", "sha")).toBeNull();
+  });
 });

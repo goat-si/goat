@@ -172,18 +172,15 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
     readText: (id, versionId, sha) => read<string>(textKey(id, versionId, sha)),
     writeText: (id, versionId, sha, text, now) =>
       safe(() => {
-        // UTF-8 takes at least one byte per UTF-16 unit and at most three.
+        // UTF-8 takes at least one byte per UTF-16 unit: a longer text is rejected unread.
         if (text.length > ARTIFACT_CACHE_MAX_TEXT_BYTES) return;
-        if (
-          text.length * 3 > ARTIFACT_CACHE_MAX_TEXT_BYTES &&
-          utf8ByteLength(text, ARTIFACT_CACHE_MAX_TEXT_BYTES) > ARTIFACT_CACHE_MAX_TEXT_BYTES
-        ) {
-          return;
-        }
         const key = textKey(id, versionId, sha);
+        // The limit holds for what is stored: escaping (newlines, quotes) can double a text.
         const stored = JSON.stringify({ value: text, savedAtMs: now });
+        const storedBytes = utf8ByteLength(stored, ARTIFACT_CACHE_MAX_TEXT_BYTES);
+        if (storedBytes > ARTIFACT_CACHE_MAX_TEXT_BYTES) return;
         const entries = readTextIndex().filter((entry) => entry.key !== key);
-        entries.push({ key, size: utf8ByteLength(stored) });
+        entries.push({ key, size: storedBytes });
         let total = entries.reduce((sum, entry) => sum + entry.size, 0);
         let drop = 0;
         // Oldest first; the text being written always stays.

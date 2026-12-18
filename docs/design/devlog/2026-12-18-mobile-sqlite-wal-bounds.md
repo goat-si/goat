@@ -79,6 +79,22 @@
 - Also: the hot-shell trim after a prune runs at most every 10 minutes (it is synchronous on the JS
   thread); storage maintenance moved to `apps/mobile/src/connection/cache-storage-maintenance.ts`.
 
+## Review round 2 (same reviewer) on `7540fc281e`: 0 P0 / 1 P1, fixed
+
+- Round-1 fixes confirmed by the reviewer.
+- P1: the token check did not order database calls. expo-sqlite may run a queued INSERT and a later
+  DELETE concurrently on the native side, so an older write could land after a removal, a clear or a
+  newer save. Thread-row mutations (a save's write, an oversized save's delete, a removal, an
+  environment clear) now hold one store lock until the database call finishes, with the token
+  checked under it (`environment-cache-store.ts`, `threadRowLock`).
+- P2: artifact texts are limited by their stored (escaped) size; the hot-shell rebuild is decided when
+  the pass runs and skipped while the app is in the foreground (`cache-storage-maintenance.ts`).
+- P3: the prune reports only rows its transaction removed; a legacy cleanup interrupted after the main
+  file finishes on the next launch.
+- Also: `mobile-database-legacy-caches.ts` no longer imports `mobile-database.ts` (the full suite's
+  dependency-graph test found the cycle).
+- Each fix has a test that fails on `7540fc281e` with an assertion and passes now.
+
 ## Verification (observed on this branch)
 
 - Fail-first: with the base production files swapped back, the new and changed tests fail with assertion errors (for

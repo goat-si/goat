@@ -1,7 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 
 import { loadFileSystem } from "../native/lazyNativeModules";
-import type { ClientCacheKind } from "./mobile-database";
 
 // File caches of builds before goat-client.db. They are copied into SQLite once, then deleted on a
 // later launch (removeMigratedLegacyFileCaches).
@@ -15,7 +14,8 @@ export const LEGACY_CACHE_DIRECTORIES = [
 
 interface LegacyCacheRecord {
   readonly environmentId: string;
-  readonly kind: ClientCacheKind;
+  /** The cache kinds the legacy file caches held (a subset of ClientCacheKind). */
+  readonly kind: "shell" | "thread" | "server-config" | "vcs-refs";
   readonly cacheKey: string;
   readonly schemaVersion: number;
   readonly payload: string;

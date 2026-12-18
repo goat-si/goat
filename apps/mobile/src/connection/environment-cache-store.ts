@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import {
   installCacheStorageMaintenance,
@@ -214,6 +215,10 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
   // encoding and never writes (or deletes) the row.
   const threadWriteTokens = new Map<string, number>();
   let nextThreadWriteToken = 0;
+  // Thread-row mutations (a save's write, an oversized save's delete, a removal, an environment
+  // clear) hold this until the database call has finished. expo-sqlite may run calls concurrently
+  // on the native side, so the order in which they were issued does not decide which lands last.
+  const threadRowLock = yield* Semaphore.make(1);
   const invalidateThreadWrites = (environmentId: EnvironmentId, threadId?: string) => {
     if (threadId !== undefined) {
       threadWriteTokens.delete(`${environmentId}:${threadId}`);
@@ -497,10 +502,12 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
           }).pipe(
             // A newer save of this thread may already have written a row that fits.
             Effect.andThen(
-              Effect.suspend(() =>
-                superseded()
-                  ? Effect.void
-                  : database.removeCache(environmentId, "thread", threadId).pipe(Effect.ignore),
+              threadRowLock.withPermit(
+                Effect.suspend(() =>
+                  superseded()
+                    ? Effect.void
+                    : database.removeCache(environmentId, "thread", threadId).pipe(Effect.ignore),
+                ),
               ),
             ),
             Effect.as(Option.none<string>()),
@@ -509,20 +516,30 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         Effect.mapError((cause) => persistenceError("save-thread", cause)),
         Effect.tapError(() => releaseToken),
       );
-      // Checked at commit: nothing yields between this check and the write being queued.
-      if (Option.isNone(payload) || superseded() || epoch !== resumeEpoch(environmentId)) {
+      if (Option.isNone(payload)) {
         yield* releaseToken;
         return;
       }
-      yield* database
-        .saveCache(
-          environmentId,
-          "thread",
-          threadId,
-          COMPACT_THREAD_CACHE_SCHEMA_VERSION,
-          payload.value,
+      // Checked at commit, under the lock: a removal, clear or newer save that started meanwhile
+      // either finished before this check or waits until this write has landed.
+      const written = yield* threadRowLock
+        .withPermit(
+          Effect.suspend(() =>
+            superseded() || epoch !== resumeEpoch(environmentId)
+              ? Effect.succeed(false)
+              : database
+                  .saveCache(
+                    environmentId,
+                    "thread",
+                    threadId,
+                    COMPACT_THREAD_CACHE_SCHEMA_VERSION,
+                    payload.value,
+                  )
+                  .pipe(Effect.mapError(mapDatabaseError("save-thread")), Effect.as(true)),
+          ),
         )
-        .pipe(Effect.mapError(mapDatabaseError("save-thread")), Effect.ensuring(releaseToken));
+        .pipe(Effect.ensuring(releaseToken));
+      if (!written) return;
       const hasPendingRequest = snapshot.projection.runtimeRequests.some(
         (request) => request.status === "pending",
       );
@@ -542,8 +559,8 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       invalidateThreadWrites(environmentId, threadId);
       pinnedKeysByEnv.get(environmentId)?.delete(scopedKey);
       needsYouKeysByEnv.get(environmentId)?.delete(scopedKey);
-      return database
-        .removeCache(environmentId, "thread", threadId)
+      return threadRowLock
+        .withPermit(database.removeCache(environmentId, "thread", threadId))
         .pipe(Effect.mapError(mapDatabaseError("remove-thread")));
     }),
     loadServerConfig: Effect.fn("MobileEnvironmentCache.loadServerConfig")((environmentId) =>
@@ -618,7 +635,8 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       needsYouKeysByEnv.delete(environmentId);
       shellRowsByEnv.delete(environmentId);
       return Effect.promise(() => projectFaviconDatabaseCache.clearEnvironment(environmentId)).pipe(
-        Effect.andThen(database.clearEnvironmentCache(environmentId)),
+        // A barrier for thread writes of this environment already in the database's hands.
+        Effect.andThen(threadRowLock.withPermit(database.clearEnvironmentCache(environmentId))),
         Effect.mapError(mapDatabaseError("clear-environment")),
       );
     }),

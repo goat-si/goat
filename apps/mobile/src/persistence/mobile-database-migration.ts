@@ -71,6 +71,18 @@ export async function openMigratedMobileDatabase() {
     }
   }
   const database = await SQLite.openDatabaseAsync(DATABASE_NAME);
+  const legacyLeftovers = [`${LEGACY_MOBILE_DATABASE_NAME}-wal`, `${LEGACY_MOBILE_DATABASE_NAME}-shm`].map(
+    (name) => new File(directory, name),
+  );
+  if (!copiedThisLaunch && !legacy.exists && legacyCopied.exists) {
+    // A cleanup that removed the main file but failed on the rest finishes here.
+    try {
+      for (const file of legacyLeftovers) if (file.exists) file.delete();
+      legacyCopied.delete();
+    } catch (cause) {
+      console.warn("[mobile-database] could not finish removing the legacy database", cause);
+    }
+  }
   if (!copiedThisLaunch && legacy.exists && legacyCopied.exists) {
     // This version copied the old database on an earlier launch and the app has since migrated
     // the copy completely: the old file (often tens of MB on a phone) is no longer the only copy.
@@ -82,10 +94,7 @@ export async function openMigratedMobileDatabase() {
         // The main file first: a WAL left behind on a failure is only space, a main file without
         // its WAL would lose committed pages.
         legacy.delete();
-        for (const name of [`${LEGACY_MOBILE_DATABASE_NAME}-wal`, `${LEGACY_MOBILE_DATABASE_NAME}-shm`]) {
-          const file = new File(directory, name);
-          if (file.exists) file.delete();
-        }
+        for (const file of legacyLeftovers) if (file.exists) file.delete();
         legacyCopied.delete();
       }
     } catch (cause) {

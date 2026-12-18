@@ -35,6 +35,19 @@ export interface CacheStorageMaintenance {
   readonly noteWrite: () => Promise<void>;
 }
 
+function readAppActive(): boolean {
+  if (typeof require !== "function") return true;
+  try {
+    // Loaded lazily so Node tests and non-native hosts treat the app as active (no rebuild).
+    const reactNative = require("react-native") as {
+      readonly AppState?: { readonly currentState?: string | null };
+    };
+    return reactNative.AppState?.currentState !== "background";
+  } catch {
+    return true;
+  }
+}
+
 interface TrimPass {
   /** goat-client.db: also the one-time VACUUM that converts an older file. */
   readonly convertClient: boolean;
@@ -50,12 +63,18 @@ export function makeCacheStorageMaintenance(
     readonly now?: () => number;
     /** Runs the background trim after the rest of the background flush (default: a host timer). */
     readonly defer?: (task: () => void) => void;
+    /**
+     * Whether the app is in the foreground when a pass runs (default: React Native's AppState; true
+     * when it cannot be read). The hot-shell rebuild blocks the JS thread, so it never runs then.
+     */
+    readonly isAppActive?: () => boolean;
   } = {},
 ): CacheStorageMaintenance {
   const now = dependencies.now ?? Date.now;
   const trimHotShell =
     dependencies.trimHotShell ?? ((options) => trimHotShellStorage(options));
   const defer = dependencies.defer ?? ((task: () => void) => void setTimeout(task, 0));
+  const isAppActive = dependencies.isAppActive ?? readAppActive;
   let running: Promise<void> | null = null;
   // A pass asked for while one runs; it runs once after it, so writes that landed meanwhile
   // (the flush a background hook started) are trimmed too.
@@ -68,7 +87,9 @@ export function makeCacheStorageMaintenance(
     if (pass.hotShell) {
       lastHotShellTrimAt = now();
       try {
-        trimHotShell({ convertAutoVacuum: pass.convertHotShell });
+        // Decided when the pass runs: the background hook also fires for an active-app flush, and a
+        // deferred pass can run after the app came back.
+        trimHotShell({ convertAutoVacuum: pass.convertHotShell && !isAppActive() });
       } catch (cause) {
         console.warn("[environment-cache] hot-shell trim failed", cause);
       }

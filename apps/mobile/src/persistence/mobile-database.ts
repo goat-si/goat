@@ -680,11 +680,16 @@ const makeAvailable = Effect.gen(function* () {
             .map((row) => row.environmentId)
             .filter((environmentId) => !outboxEnvironmentIds.has(environmentId));
 
+          // What the transaction actually removed (its guards may keep rows the read chose).
+          const deleted: Array<(typeof allRows)[number]> = [];
+          let droppedShellEnvironments = 0;
           if (toDelete.length > 0 || evictedShellEnvironments.length > 0) {
             await withWriterTransaction(database, async (transaction) => {
+              deleted.length = 0;
+              droppedShellEnvironments = 0;
               for (const row of toDelete) {
                 // A row rewritten since the read above is newer than the LRU decision: keep it.
-                await transaction.runAsync(
+                const removed = await transaction.runAsync(
                   `DELETE FROM client_cache
                    WHERE environment_id = ? AND kind = ? AND cache_key = ? AND updated_at <= ?`,
                   row.environmentId,
@@ -692,12 +697,13 @@ const makeAvailable = Effect.gen(function* () {
                   row.cacheKey,
                   row.updatedAt,
                 );
+                if (removed.changes > 0) deleted.push(row);
               }
               for (const environmentId of evictedShellEnvironments) {
                 // All rows or none: a shell missing some rows is a corrupt cache. Checked again
                 // inside the transaction in case the environment wrote, or queued a note, since
                 // the read above.
-                await transaction.runAsync(
+                const dropped = await transaction.runAsync(
                   `DELETE FROM shell_cache_rows WHERE environment_id = ?
                      AND (SELECT MAX(updated_at) FROM shell_cache_rows WHERE environment_id = ?) < ?
                      AND NOT EXISTS (SELECT 1 FROM note_outbox WHERE environment_id = ?)`,
@@ -706,23 +712,29 @@ const makeAvailable = Effect.gen(function* () {
                   Date.now() - SHELL_CACHE_ROWS_STALE_AFTER_MS,
                   environmentId,
                 );
+                if (dropped.changes > 0) droppedShellEnvironments += 1;
               }
             });
           }
 
           let evictedThreads = 0;
           let evictedOtherRows = 0;
-          for (const row of toDelete) {
+          let deletedBytes = 0;
+          for (const row of deleted) {
             if (row.kind === "thread") evictedThreads += 1;
             else evictedOtherRows += 1;
+            deletedBytes += row.payloadBytes;
           }
 
           return {
             evictedThreads,
             evictedOtherRows,
             remainingThreads: threadRows.length - evictedThreads,
-            remainingBytes: Math.max(0, totalBytes),
-            evictedShellEnvironments: evictedShellEnvironments.length,
+            remainingBytes: Math.max(
+              0,
+              allRows.reduce((sum, row) => sum + row.payloadBytes, 0) - deletedBytes,
+            ),
+            evictedShellEnvironments: droppedShellEnvironments,
           };
         },
         catch: databaseError("prune-lru-cache"),

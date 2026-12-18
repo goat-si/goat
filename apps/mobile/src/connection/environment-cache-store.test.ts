@@ -1186,6 +1186,7 @@ describe("mobile cache write containment", () => {
       client: [] as Array<boolean>,
       deferred: [] as Array<() => void>,
       gate: null as PromiseWithResolvers<void> | null,
+      active: false,
     };
     const memory = makeDatabase();
     const maintenance = makeCacheStorageMaintenance(
@@ -1202,6 +1203,7 @@ describe("mobile cache write containment", () => {
         now: () => state.clock,
         trimHotShell: (options) => void state.hotShell.push(options.convertAutoVacuum),
         defer: (task) => void state.deferred.push(task),
+        isAppActive: () => state.active,
       },
     );
     return { state, maintenance };
@@ -1359,4 +1361,87 @@ describe("mobile cache write containment", () => {
     }),
   );
 
+
+  it("never rebuilds the hot-shell file while the app is in the foreground", async () => {
+    const { state, maintenance } = trackedMaintenance();
+    // A flush while the app stays active (or a deferred pass that runs after it came back).
+    state.active = true;
+    const background = maintenance.onBackground();
+    state.deferred.shift()!();
+    await background;
+    expect(state.hotShell).toEqual([false]);
+  });
+
+  describe("thread rows ordered through database completion", () => {
+    const at = (snapshotSequence: number) => ({ ...THREAD_SNAPSHOT, snapshotSequence });
+    function gatedFirstWrite(gate: "saveCache" | "removeCache") {
+      const memory = makeDatabase();
+      const held = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      let first = true;
+      const hold = <A, E>(effect: Effect.Effect<A, E>) => {
+        if (!first) return effect;
+        first = false;
+        // The native side took the call but has not run it yet.
+        return Effect.promise(() => {
+          sent.resolve();
+          return held.promise;
+        }).pipe(Effect.andThen(effect));
+      };
+      const database = MobileDatabase.MobileDatabase.of({
+        ...memory.database,
+        ...(gate === "saveCache"
+          ? { saveCache: (...args) => hold(memory.database.saveCache(...args)) }
+          : { removeCache: (...args) => hold(memory.database.removeCache(...args)) }),
+      });
+      return { database, held, sent };
+    }
+
+    for (const [name, act, expected] of [
+      ["a removal", (store: Persistence.EnvironmentCacheStore["Service"]) => store.removeThread(ENVIRONMENT_ID, THREAD_ID), Option.none()],
+      ["an environment clear", (store: Persistence.EnvironmentCacheStore["Service"]) => store.clear(ENVIRONMENT_ID), Option.none()],
+      ["a newer save", (store: Persistence.EnvironmentCacheStore["Service"]) => store.saveThread(ENVIRONMENT_ID, at(2)), Option.some(at(2))],
+    ] as const) {
+      it.effect("an older write still in the database's hands never lands after " + name, () =>
+        Effect.gen(function* () {
+          const { database, held, sent } = gatedFirstWrite("saveCache");
+          const store = yield* make().pipe(Effect.provideService(MobileDatabase.MobileDatabase, database));
+          const older = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, at(1)));
+          yield* Effect.promise(() => sent.promise);
+          const later = yield* Effect.forkChild(act(store));
+          for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+          held.resolve();
+          yield* Fiber.join(older);
+          yield* Fiber.join(later);
+          expect(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).toEqual(expected);
+        }),
+      );
+    }
+
+    it.effect("an oversized save's delete never lands after a newer save", () =>
+      Effect.gen(function* () {
+        const { database, held, sent } = gatedFirstWrite("removeCache");
+        const store = yield* make().pipe(Effect.provideService(MobileDatabase.MobileDatabase, database));
+        const huge = threadSnapshotWithItems();
+        const [inherited, local] = huge.projection.visibleTurnItems;
+        const bigLocal = { ...local!, item: { ...local!.item, message: "x".repeat(THREAD_CACHE_MAX_PAYLOAD_BYTES) } };
+        const oversized = {
+          ...huge,
+          projection: {
+            ...huge.projection,
+            turnItems: [bigLocal.item, ...huge.projection.turnItems.slice(1)],
+            visibleTurnItems: [inherited!, bigLocal],
+          },
+        } as OrchestrationV2ThreadDetailSnapshot;
+        const older = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, oversized));
+        yield* Effect.promise(() => sent.promise);
+        const newer = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, at(2)));
+        for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        held.resolve();
+        yield* Fiber.join(older);
+        yield* Fiber.join(newer);
+        expect(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).toEqual(Option.some(at(2)));
+      }),
+    );
+  });
 });
