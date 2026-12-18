@@ -159,7 +159,9 @@ async fn dials_take_the_dial_pool_and_free_the_control_slot() {
         {
             break;
         }
+        // discipline-allow: test-wall-clock bound of the poll below (the daemon reported ready before it starts)
         assert!(tokio::time::Instant::now() < deadline);
+        // discipline-allow: test-fixed-sleep bounded poll for the freed slot, never a sleep then read
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

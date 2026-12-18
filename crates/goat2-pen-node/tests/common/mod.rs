@@ -184,6 +184,7 @@ pub async fn until(mut f: impl FnMut() -> bool) {
             tokio::time::Instant::now() < deadline,
             "condition not reached in time"
         );
+        // discipline-allow: test-fixed-sleep bounded poll of a condition after ready, never a sleep then read
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
