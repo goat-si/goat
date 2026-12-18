@@ -116,3 +116,41 @@ Owner ask: list screens load a little at a time. A collapsed group shows only it
 - P1 phone search: a transport whose launchers hold back threads searches titles unscoped.
 - P1 expansion showing 10: opening a mobile group with fewer than 25 threads reads a launch page.
 - Each fix has a test that fails on the reviewed code.
+
+## Review round 2 (same reviewer, on 78cb094b06): 0 P0, 3 P1, fixed (no third round, per AGENTS.md)
+
+- P1 settled launcher: clients keep a finished thread that is not settled out of a settled launcher's group
+  (`packages/shared/src/threadLaunchState.ts` `staysFoldedUnderLauncher`). The host now hides it only
+  when the launcher is not settled or the thread is settled too (`folds_under`).
+- P1 launcher archived, settled or removed after the answer: the hidden set keeps its launched threads by launcher.
+  Such a change releases them, and the feed sends them live (local: `release_launched` in `cards_feed.rs`;
+  remote: `cards_remote.rs`).
+- P1 desktop search with only launch pages: the sidebar passes the pager whenever launchers hold back threads, and
+  that title read is unscoped (`usePagedThreadSearch` `titleUnscoped`).
+- Each fix has a test that fails on the reviewed code: `a_settled_launcher_keeps_its_unsettled_launched_threads`,
+  `an_archived_local_launcher_sends_its_hidden_launched_threads`,
+  `a_removed_remote_launcher_sends_its_hidden_launched_threads`, and "reads titles from the host when only launched
+  threads are held back".
+- P2, open: a mobile group already open from a saved or route expansion lists its loaded threads (10 or more) until
+  "more". Only a group opened by a tap reads the first page at once.
+
+## Final verification (HEAD of the pull request)
+
+- `cargo test -p goat2-host-ws`: 524 passed and 1 ignored. Its integration binaries pass, including
+  `--test wire_budget` (6 passed).
+- `cargo test -p goat2-host-mesh remote_links`: 12 passed.
+- `cargo test -p goat2-contracts`: passed.
+- `cargo clippy -p goat2-host-ws -p goat2-host-mesh -p goat2-contracts --all-targets -- -D warnings` and
+  `cargo fmt --check`: clean.
+- Vitest:
+  - `packages/goat2-client`: 2,613 passed.
+  - `apps/web` sidebar, host, desktop and app: 1,233 passed.
+  - `packages/client-runtime`: 5,087 passed.
+  - `apps/mobile` threads, home and workspace: 1,716 passed.
+- Typechecks for web, client, client-runtime and mobile: clean.
+- `pnpm lint:oxlint`, `pnpm check:ratchets` (no regressions), `node scripts/check-discipline.ts`
+  (0 findings) and `git diff --check`: clean.
+- NOT RUN: iOS Simulator and web screenshots (the coordinator captures them), real-device timing of this build, and
+  the full `cargo test -p goat2-host-mesh`. In this worktree that run failed one Raft control-plane test per run
+  under load, a different one each time. The control-plane tests do not reference the remote-card code, and their module
+  passed three runs alone.

@@ -268,6 +268,7 @@ impl RemoteSide {
                     }
                     m.delivered = answer.cursor.card_seq;
                 } else {
+                    let mut released = HashSet::new();
                     for change in changes.iter() {
                         if change_seq(change) > m.delivered {
                             let visible = match change {
@@ -283,6 +284,26 @@ impl RemoteSide {
                                 }
                             };
                             if visible {
+                                client.remote_change(tx, sub_id, &machine, change);
+                            }
+                            // A launcher archived, settled or removed: its hidden launched threads go out.
+                            let launcher = match change {
+                                CardChange::Changed(card) => {
+                                    project_pages::unfolds_launched(card).then(|| card.id.as_str())
+                                }
+                                CardChange::Removed { thread_id, .. } => Some(thread_id.as_str()),
+                            };
+                            if let (Some(launcher), Some(pages)) = (launcher, &client.pages) {
+                                released.extend(pages.hidden.remote_release(&node, launcher));
+                            }
+                        }
+                    }
+                    if !released.is_empty()
+                        && let Some(answer) = self.hub.answer_one(&node)
+                    {
+                        for change in &answer.changes {
+                            if matches!(change, CardChange::Changed(card) if released.contains(&card.id))
+                            {
                                 client.remote_change(tx, sub_id, &machine, change);
                             }
                         }

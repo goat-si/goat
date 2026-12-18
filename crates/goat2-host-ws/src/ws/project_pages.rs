@@ -148,7 +148,7 @@ fn family_ids<'a>(cards: &[&'a ThreadCard]) -> HashSet<&'a str> {
 /// hidden. Unread threads stay out too, so a group's unseen state is exact.
 fn folded_launcher<'a>(
     card: &'a ThreadCard,
-    launchers: &HashSet<&str>,
+    launchers: &HashMap<&str, &ThreadCard>,
     family: &HashSet<&str>,
 ) -> Option<&'a str> {
     let launch = card.launched_by.as_ref()?;
@@ -159,16 +159,31 @@ fn folded_launcher<'a>(
         && !card.unread
         && quiet(card)
         && !family.contains(card.id.as_str())
-        && launchers.contains(launch.thread_id.as_str()))
+        && launchers
+            .get(launch.thread_id.as_str())
+            .is_some_and(|launcher| folds_under(card, launcher)))
     .then(|| launch.thread_id.as_str())
 }
 
-fn live_ids<'a>(cards: &[&'a ThreadCard]) -> HashSet<&'a str> {
+/// Cards in \`cards\` that are not archived, by id: the launchers a launched thread can fold under.
+fn live_ids<'a>(cards: &[&'a ThreadCard]) -> HashMap<&'a str, &'a ThreadCard> {
     cards
         .iter()
         .filter(|c| c.archived_at.is_none())
-        .map(|c| c.id.as_str())
+        .map(|c| (c.id.as_str(), *c))
         .collect()
+}
+
+/// Clients keep a finished thread you have not settled out of a settled launcher's group
+/// (packages/shared/src/threadLaunchState.ts staysFoldedUnderLauncher).
+fn folds_under(card: &ThreadCard, launcher: &ThreadCard) -> bool {
+    launcher.settled_override != Some(SettledOverride::Settled)
+        || card.settled_override == Some(SettledOverride::Settled)
+}
+
+/// A change to a launcher after which its hidden launched threads may no longer fold under its row: they are sent.
+pub(super) fn unfolds_launched(card: &ThreadCard) -> bool {
+    card.archived_at.is_some() || card.settled_override == Some(SettledOverride::Settled)
 }
 
 /// Preserve both sides of a family even when the parent's child counts are missing.
@@ -233,14 +248,22 @@ fn window(
     )
 }
 
+/// What a paged answer leaves out: every hidden id, its pages, and the hidden launched threads by launcher.
+type Initial = (
+    HashSet<ThreadId>,
+    Vec<ProjectCardPage>,
+    HashMap<String, Vec<ThreadId>>,
+);
+
 fn initial(
     cards: &[&ThreadCard],
     order: Order,
     node: Option<&str>,
     launch_children: bool,
-) -> (HashSet<ThreadId>, Vec<ProjectCardPage>) {
+) -> Initial {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut hidden = HashSet::new();
+    let mut launched: HashMap<String, Vec<ThreadId>> = HashMap::new();
     for card in roots(cards) {
         let Some(project) = &card.project_id else {
             continue;
@@ -276,6 +299,10 @@ fn initial(
                 hidden.insert(card.id.clone());
             }
         }
+        for (parent, keys) in &groups {
+            let ids: Vec<ThreadId> = keys.iter().map(|(_, _, id)| id.clone()).collect();
+            launched.insert((*parent).to_owned(), ids);
+        }
         for (parent, keys) in groups {
             let (shown, page) = window(
                 keys,
@@ -294,7 +321,11 @@ fn initial(
             }
         }
     }
-    (hidden, pages)
+    for ids in launched.values_mut() {
+        ids.retain(|id| hidden.contains(id));
+    }
+    launched.retain(|_, ids| !ids.is_empty());
+    (hidden, pages, launched)
 }
 
 fn ack(tx: &Tx, sub_id: &str, pages: Vec<ProjectCardPage>, node_id: Option<String>) {
@@ -319,6 +350,8 @@ struct Coverage {
     // The historical scanner may discover every old answer after boot.
     // Bound unread-only promotions too, without ever hiding a new live turn.
     unread: HashMap<String, usize>,
+    /// Hidden launched threads by launcher, released when the launcher stops holding them (unfolds_launched).
+    launched: HashMap<String, Vec<ThreadId>>,
 }
 
 impl Hidden {
@@ -342,6 +375,24 @@ impl Hidden {
         self.remote_map()
             .get(node)
             .is_none_or(|hidden| hidden.refresh(card))
+    }
+
+    /// The hidden launched threads of \`launcher\` leave the hidden set; the caller sends them.
+    pub(super) fn release(&self, launcher: &str) -> Vec<ThreadId> {
+        let mut coverage = self.coverage();
+        let Some(ids) = coverage.launched.remove(launcher) else {
+            return Vec::new();
+        };
+        ids.into_iter()
+            .filter(|id| coverage.ids.remove(id))
+            .collect()
+    }
+
+    pub(super) fn remote_release(&self, node: &str, launcher: &str) -> Vec<ThreadId> {
+        self.remote_map()
+            .get(node)
+            .map(|hidden| hidden.release(launcher))
+            .unwrap_or_default()
     }
 
     pub(super) fn remote_reveal(&self, node: &str, id: &ThreadId) {
@@ -391,7 +442,7 @@ impl ProjectFeed {
     }
 
     pub(super) fn local(&mut self, cards: &mut Vec<ThreadCard>) {
-        let (hidden, pages) = initial(
+        let (hidden, pages, launched) = initial(
             &cards.iter().collect::<Vec<_>>(),
             self.order,
             None,
@@ -400,6 +451,7 @@ impl ProjectFeed {
         cards.retain(|card| !hidden.contains(&card.id));
         let mut coverage = Coverage {
             ids: hidden,
+            launched,
             ..Coverage::default()
         };
         for card in cards.iter().filter(|c| c.unread && ordinary(c)) {
@@ -419,14 +471,15 @@ impl ProjectFeed {
 
     pub(super) fn remote(&mut self, node: &str, changes: &mut Vec<CardChange>) {
         let cards: Vec<_> = changes.iter().filter_map(changed).collect();
-        let (hidden, pages) = initial(&cards, self.order, Some(node), self.launch_children);
+        let (hidden, pages, launched) =
+            initial(&cards, self.order, Some(node), self.launch_children);
         if self.launch_children {
             let remote = Hidden::default();
-            remote.coverage().ids = cards
-                .iter()
-                .filter(|card| card.launched_by.is_some() && hidden.contains(&card.id))
-                .map(|card| card.id.clone())
-                .collect();
+            {
+                let mut coverage = remote.coverage();
+                coverage.ids = launched.values().flatten().cloned().collect();
+                coverage.launched = launched;
+            }
             self.hidden.remote_map().insert(node.to_owned(), remote);
         }
         changes.retain(|change| changed(change).is_none_or(|c| !hidden.contains(&c.id)));

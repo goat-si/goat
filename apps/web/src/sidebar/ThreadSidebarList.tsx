@@ -245,10 +245,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([...scopedKeys].sort());
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
-  const threadSearch = usePagedThreadSearch(
-    memberPages.some((page) => page.remaining > 0) ? pager : undefined, search.query, scopedProjectIds, memberPages,
-    shellsData.shells, scopedKeys,
-  );
+  const launchHeld = launchPages.some((page) => page.remaining > 0);
+  const threadSearch = usePagedThreadSearch(memberPages.some((page) => page.remaining > 0) || launchHeld ? pager : undefined,
+    search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
   // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
   // chooses afterwards is never widened again by the same route; a route whose card has not arrived yet keeps it pending.

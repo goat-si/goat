@@ -698,3 +698,105 @@ async fn launched_threads_clients_do_not_fold_are_never_hidden() {
         );
     }
 }
+
+
+#[tokio::test]
+async fn a_settled_launcher_keeps_its_unsettled_launched_threads() {
+    for (child_settled, hidden) in [(false, 0), (true, 5)] {
+        let (_dir, host, url) = push_host().await;
+        let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+        *host.remote.lock().unwrap() = Some(hub.clone());
+        let mut feed = hub.attach(machine("remote")).unwrap();
+        let mut cards = peer_launch(15, plain_launch());
+        for card in &mut cards {
+            if card.launched_by.is_none() || child_settled {
+                card.settled_override = Some(goat2_contracts::SettledOverride::Settled);
+            }
+        }
+        sync(&mut feed, &cards);
+        let mut ws = connect(&url).await;
+        let mut request = initial_request();
+        request["projectPage"]["launchChildren"] = json!(true);
+        let first = subscribe(&mut ws, None, request).await;
+        let launched = ids(&first).into_iter().filter(|id| id.starts_with("p-")).count();
+        assert_eq!(launched, 15 - hidden, "children settled: {child_settled}");
+    }
+}
+
+#[tokio::test]
+async fn an_archived_local_launcher_sends_its_hidden_launched_threads() {
+    let (_dir, host, url) = push_host().await;
+    let lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({"kind":"launch","threadId":"t","environmentId":null,"environmentLabel":null,"threadTitle":null})).unwrap();
+    for i in 0..13 {
+        let id = format!("launch-{i:04}");
+        host.store
+            .create(
+                &id.clone().into(),
+                ThreadCreated {
+                    title: id,
+                    launched_by: Some(lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let shown = ids(&subscribe(&mut ws, None, request).await);
+    let hidden: HashSet<String> = host
+        .store
+        .cards()
+        .into_iter()
+        .filter(|c| c.launched_by.is_some() && !shown.contains(&c.id.0))
+        .map(|c| c.id.0)
+        .collect();
+    assert_eq!(hidden.len(), 3);
+    let mut launcher = host
+        .store
+        .cards()
+        .into_iter()
+        .find(|c| c.id.0 == "t")
+        .unwrap();
+    launcher.archived_at = Some("2026-12-18T00:00:00Z".into());
+    launcher.card_seq += 100;
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(launcher)))
+        .unwrap();
+    let mut sent = HashSet::new();
+    while sent.len() < hidden.len() + 1 {
+        let frame = read(&mut ws).await;
+        if let Some(id) = frame["card"]["id"].as_str() {
+            sent.insert(id.to_owned());
+        }
+    }
+    assert!(hidden.iter().all(|id| sent.contains(id)), "{sent:?}");
+}
+
+#[tokio::test]
+async fn a_removed_remote_launcher_sends_its_hidden_launched_threads() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("remote")).unwrap();
+    let cards = peer_launch(14, plain_launch());
+    sync(&mut feed, &cards);
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let shown = ids(&subscribe(&mut ws, None, request).await);
+    let hidden: HashSet<String> = cards
+        .iter()
+        .filter(|c| c.launched_by.is_some() && !shown.contains(&c.id.0))
+        .map(|c| c.id.0.clone())
+        .collect();
+    assert_eq!(hidden.len(), 4);
+    feed.apply(|p| (p.removed("launcher".into(), 30), ()));
+    let mut sent = HashSet::new();
+    while !hidden.iter().all(|id| sent.contains(id)) {
+        let frame = read(&mut ws).await;
+        if let Some(id) = frame["card"]["id"].as_str() {
+            sent.insert(id.to_owned());
+        }
+    }
+}
