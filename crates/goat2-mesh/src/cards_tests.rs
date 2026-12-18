@@ -652,3 +652,88 @@ fn a_finished_card_asks_for_a_replay_only_when_it_becomes_the_lowest_held_card()
     q.changed(card("early", 4, "t", "2026-11-01T00:00:00Z"));
     assert_eq!(q.resume_from(), None, "a refill is wanted");
 }
+
+/// Fail-first scale invariant: a `needs_you` / inbox / running card is NEVER evicted by cap or by
+/// newer running/quiet cards, in live delivery or replay.
+#[test]
+fn needs_you_and_running_cards_are_never_evicted_past_cap() {
+    let running = |id: &str, seq: u64, at: &str| {
+        let mut c = card(id, seq, "t", at);
+        c.status = goat2_contracts::ThreadStatus::Running;
+        c
+    };
+    let needs_you_card = |id: &str, seq: u64, at: &str, status: goat2_contracts::ThreadStatus| {
+        let mut c = card(id, seq, "t", at);
+        c.status = status;
+        c.needs_you = Some(goat2_contracts::NeedsYou {
+            kind: goat2_contracts::RequestKind::Approval,
+            summary: format!("approve {id}"),
+        });
+        c
+    };
+
+    // Live path: 2 newer running cards fill cap(2); an older NeedsYou card and an idle card with
+    // needs_you/open_resends must STILL be admitted and NEVER evicted.
+    let mut p = MachineCards::new(machine(), cap(2));
+    p.changed(running("run-1", 1, "2026-11-30T01:00:00Z"));
+    p.changed(running("run-2", 2, "2026-11-30T02:00:00Z"));
+    p.changed(needs_you_card(
+        "ask-old",
+        3,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    p.changed(needs_you_card(
+        "ask-idle-status",
+        4,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::Idle,
+    ));
+    let mut resend = card("resend-old", 5, "t", "2026-10-01T00:00:00Z");
+    resend.open_resends = Some(1);
+    p.changed(resend);
+    p.caught_up(Epoch::new("r"), 5);
+
+    for must_keep in ["run-1", "run-2", "ask-old", "ask-idle-status", "resend-old"] {
+        assert!(
+            p.contains_thread(&ThreadId::new(must_keep)),
+            "live projection evicted protected card {must_keep}"
+        );
+    }
+
+    // Replay path: 2 newer running + 2 older needs_you + 5 newer quiet cards on cap(2) must keep
+    // ALL running and needs_you cards and omit only the quiet cards.
+    let mut q = MachineCards::new(machine(), cap(2));
+    q.reset(Epoch::new("r2"));
+    for i in 0..5u64 {
+        q.changed(card(
+            &format!("quiet-{i}"),
+            i + 1,
+            "t",
+            "2026-12-01T00:00:00Z",
+        ));
+    }
+    q.changed(running("run-a", 6, "2026-11-30T01:00:00Z"));
+    q.changed(running("run-b", 7, "2026-11-30T02:00:00Z"));
+    q.changed(needs_you_card(
+        "ask-a",
+        8,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    q.changed(needs_you_card(
+        "ask-b",
+        9,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::Idle,
+    ));
+    q.caught_up(Epoch::new("r2"), 9);
+
+    for must_keep in ["run-a", "run-b", "ask-a", "ask-b"] {
+        assert!(
+            q.contains_thread(&ThreadId::new(must_keep)),
+            "replay evicted protected card {must_keep}"
+        );
+    }
+    assert_eq!(q.omitted(), 5, "only quiet cards should be omitted");
+}

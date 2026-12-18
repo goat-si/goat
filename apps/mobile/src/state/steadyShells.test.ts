@@ -407,4 +407,80 @@ describe("scoped steadyShells (MAX_LIVE_MACHINES = 3)", () => {
       registry.dispose();
     }
   });
+
+  it("caps live steady-shell atoms strictly at MAX_LIVE_MACHINES (3) across 100 connected machines while preserving machine #100 visibility", () => {
+    const registry = AtomRegistry.make();
+    const envIds = Array.from({ length: 100 }, (_, i) => makeEnvironmentId(i));
+    const catalogAtom = Atom.make<EnvironmentCatalogState>(makeCatalog(100));
+    const selectedLive = Atom.make<ReadonlyArray<EnvironmentId>>(
+      selectLiveEnvironmentIds({
+        enabledIds: envIds,
+        focusedId: envIds[0]!,
+        pinnedIds: [envIds[1]!, envIds[2]!, envIds[50]!, envIds[94]!],
+        recentIds: [envIds[99]!],
+      }),
+    );
+    const liveSnapshotReads = new Map<EnvironmentId, number>();
+    const liveSnapshotSources = new Map(
+      envIds.map((id, i) => [id, Atom.make<OrchestrationV2ShellSnapshot | null>(makeSnapshot(1, i))] as const),
+    );
+    const cachedSnapshotSources = new Map(
+      envIds.map((id, i) => [id, Atom.make<OrchestrationV2ShellSnapshot | null>(makeSnapshot(1, i))] as const),
+    );
+    const shellStateSources = new Map(
+      envIds.map((id, i) => [
+        id,
+        Atom.make<EnvironmentShellState>({
+          ...EMPTY_SHELL_STATE,
+          status: i < MAX_LIVE_MACHINES ? "live" : "cached",
+          generation: 1,
+        }),
+      ] as const),
+    );
+    const rowActionSources = new Map(envIds.map((id) => [id, Atom.make(0)] as const));
+    const connSources = new Map(
+      envIds.map((id) => [
+        id,
+        Atom.make<AsyncResult.AsyncResult<SupervisorConnectionState, never>>(
+          AsyncResult.success(AVAILABLE_CONNECTION_STATE),
+        ),
+      ] as const),
+    );
+
+    const steady = createScopedSteadyShellAtoms({
+      catalogValueAtom: catalogAtom,
+      liveEnvironmentIdsAtom: selectedLive,
+      snapshotAtom: (id) =>
+        Atom.make((get) => {
+          liveSnapshotReads.set(id, (liveSnapshotReads.get(id) ?? 0) + 1);
+          return get(liveSnapshotSources.get(id)!);
+        }),
+      cachedSnapshotAtom: (id) => cachedSnapshotSources.get(id)!,
+      shellStateAtom: (id) => shellStateSources.get(id)!,
+      rowActionsAtom: (id) => rowActionSources.get(id)!,
+      connectionStateAtom: (id) => connSources.get(id)!,
+    });
+    const navAtom = createEnvironmentThreadShellAtoms({
+      catalogValueAtom: catalogAtom,
+      snapshotAtom: steady.snapshotAtom,
+    }).navigationThreadShellsAtom;
+
+    const stopLive = registry.mount(steady.liveMachineIdsAtom);
+    const stopNav = registry.mount(navAtom);
+    try {
+      expect(registry.get(steady.liveMachineIdsAtom)).toEqual([envIds[0], envIds[1], envIds[2]]);
+      const threads = registry.get(navAtom);
+      expect(threads).toHaveLength(100);
+      expect(threads.some((t) => t.environmentId === envIds[94])).toBe(true);
+      expect(threads.some((t) => t.environmentId === envIds[99])).toBe(true);
+      // Sleeping machines #4..#100 never wake live snapshot atoms.
+      for (let i = 3; i < 100; i += 1) {
+        expect(liveSnapshotReads.get(envIds[i]!) ?? 0).toBe(0);
+      }
+    } finally {
+      stopNav();
+      stopLive();
+      registry.dispose();
+    }
+  });
 });

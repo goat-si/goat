@@ -39340,6 +39340,10 @@
           "description": "This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`\n(#6216): `update_settings` and `update_bot` apply those fields. Clients show those\ncontrols only for a host that says so; an older host ignores the fields.",
           "type": "boolean"
         },
+        "fleetThreadPages": {
+          "description": "This host serves cursor-paged all-threads / per-machine listing across the fleet\n(capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.",
+          "type": "boolean"
+        },
         "fleetUsage": {
           "description": "This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's\nprovider limits, with account keys on them. Clients show the fleet view only then.\nOmitted when false.",
           "type": "boolean"

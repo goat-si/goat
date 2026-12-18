@@ -31,4 +31,32 @@ scopes?: Array<ProjectCardScope>, } | { "kind": "children", parentThreadId: stri
 /**
  * Opaque page cursor from the launcher's last `card_page`.
  */
-before: string | null, };
+before: string | null, } | { "kind": "list",
+/**
+ * Restrict to one remote machine (requires `includeRemote: true`). Omit for all machines.
+ */
+nodeId?: string,
+/**
+ * Restrict to this host's local threads only (ignored when `nodeId` is set). Omitted when false.
+ */
+localOnly?: boolean,
+/**
+ * Optional status filter: `all` (default), `needs_you`, `active`, or `quiet`.
+ */
+status?: string,
+/**
+ * Optional case-insensitive title substring filter.
+ */
+query?: string,
+/**
+ * Defaults to `updated_at`. Also supports `created_at` and `settled`.
+ */
+sort?: string,
+/**
+ * Page size (default [FLEET_LIST_PAGE_STEP], clamped to `1..=FLEET_LIST_PAGE_MAX`).
+ */
+limit?: number,
+/**
+ * Opaque keyset cursor from the previous `card_page`.
+ */
+before?: string, };

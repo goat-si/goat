@@ -215,13 +215,17 @@ function routingOf(environmentId: EnvironmentId, item: DurableDecision): Decisio
   };
 }
 
-/** Feed items the inbox lists: open, from a thread here, and durable or a projected request. */
+/** Feed items the inbox lists: open, from a thread here, and durable, a projected request, or a
+ * Hub-forwarded remote pending request (projected from a remote peer's `needs_you` card). */
 function listedFeedItems(feed: DecisionFeed) {
   return feed.items.filter(
     (item) =>
       item.status === "open" &&
       (item.source === "pending_request"
-        ? item.pending !== undefined
+        ? item.pending !== undefined ||
+          (item.from.host !== undefined &&
+            item.from.host.trim().length > 0 &&
+            item.from.threadId !== undefined)
         : item.from.threadId !== undefined),
   );
 }
@@ -232,6 +236,18 @@ const forwardedRemoteHost = (
 ): string | undefined => {
   const host = item.from.host?.trim();
   return host !== undefined && host.length > 0 && host !== environmentId ? host : undefined;
+};
+
+/** Thread id for a Hub-forwarded remote pending_request item (with or without an inline `pending` body). */
+const forwardedPendingThreadId = (
+  item: DurableDecision,
+  environmentId: EnvironmentId,
+): ThreadId | undefined => {
+  if (item.pending !== undefined) return item.pending.threadId;
+  if (item.source === "pending_request" && forwardedRemoteHost(item, environmentId) !== undefined) {
+    return item.from.threadId;
+  }
+  return undefined;
 };
 
 function resolveConnectedRemoteEnvironment(
@@ -479,8 +495,9 @@ export function createDecisionInboxAtoms(input: {
       if (feed === null) continue;
       for (const item of listedFeedItems(feed)) {
         const host = forwardedRemoteHost(item, environmentId);
-        if (!host || !item.pending) continue;
-        const key = threadKey({ environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(host, item.pending.threadId)) });
+        const pendingThreadId = forwardedPendingThreadId(item, environmentId);
+        if (!host || !pendingThreadId) continue;
+        const key = threadKey({ environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(host, pendingThreadId)) });
         forwardedCounts.set(key, (forwardedCounts.get(key) ?? 0) + 1);
       }
     }
@@ -526,7 +543,9 @@ export function createDecisionInboxAtoms(input: {
         if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
           continue;
         }
-        const threadId = projectedRequest(item, environmentId)?.threadId;
+        const threadId =
+          projectedRequest(item, environmentId)?.threadId ??
+          forwardedPendingThreadId(item, environmentId);
         const alreadyFlaggedOnRemote =
           remoteEnvId !== undefined &&
           threadId !== undefined &&
@@ -588,6 +607,7 @@ export function createDecisionInboxAtoms(input: {
     }
     const remoteOpenedAt = new Map<string, string>();
     const pendingRouting = new Map<string, DecisionRouting>();
+    const pendingThreadRouting = new Map<string, DecisionRouting>();
     for (const environmentId of connected) {
       const feed = feedsByEnvironment.get(environmentId) ?? null;
       if (feed === null) continue;
@@ -627,6 +647,28 @@ export function createDecisionInboxAtoms(input: {
             );
             continue;
           }
+        }
+        if (
+          item.source === "pending_request" &&
+          remoteHost !== undefined &&
+          item.from.threadId !== undefined
+        ) {
+          const scopedRef =
+            remoteEnvId === undefined
+              ? {
+                  environmentId,
+                  threadId: ThreadId.make(
+                    encodeRemoteMachineThreadId(remoteHost, item.from.threadId),
+                  ),
+                }
+              : { environmentId: remoteEnvId, threadId: item.from.threadId };
+          const key = threadKey(scopedRef);
+          if (remoteEnvId === undefined) {
+            const earlier = remoteOpenedAt.get(key);
+            if (!earlier || item.createdAt < earlier) remoteOpenedAt.set(key, item.createdAt);
+          }
+          pendingThreadRouting.set(key, routingOf(scopedRef.environmentId, item));
+          continue;
         }
         const threadId = item.from.threadId ?? item.pending?.threadId;
         if (threadId === undefined || (bot && (threadId !== bot.threadId || remoteHost !== undefined))) continue;
@@ -681,6 +723,7 @@ export function createDecisionInboxAtoms(input: {
       }
       if (pending === null) continue;
       if (status === "live" && error === null) authoritativeRefs.push(ref);
+      const threadRouting = pendingThreadRouting.get(threadKey(ref));
       for (const request of pending.approvals) {
         const id = pendingKey(ref.environmentId, ref.threadId, request.requestId);
         items.push({
@@ -688,7 +731,7 @@ export function createDecisionInboxAtoms(input: {
           ref,
           kind: "approval",
           createdAt: request.createdAt,
-          routing: pendingRouting.get(id) ?? PERSON,
+          routing: pendingRouting.get(id) ?? threadRouting ?? PERSON,
           request,
         });
       }
@@ -699,7 +742,7 @@ export function createDecisionInboxAtoms(input: {
           ref,
           kind: "user_input",
           createdAt: request.createdAt,
-          routing: pendingRouting.get(id) ?? PERSON,
+          routing: pendingRouting.get(id) ?? threadRouting ?? PERSON,
           request,
         });
       }
@@ -710,7 +753,7 @@ export function createDecisionInboxAtoms(input: {
           ref,
           kind: "secret",
           createdAt: DateTime.formatIso(secret.startedAt ?? secret.updatedAt),
-          routing: pendingRouting.get(id) ?? PERSON,
+          routing: pendingRouting.get(id) ?? threadRouting ?? PERSON,
           item: secret,
         });
       }
@@ -719,7 +762,7 @@ export function createDecisionInboxAtoms(input: {
         if (seenHandoffIds.has(id)) continue;
         seenHandoffIds.add(id);
         const routingId = pendingKey(ref.environmentId, ref.threadId, String(handoff.handoffId));
-        items.push(handoffDecision(ref.environmentId, handoff, pendingRouting.get(routingId) ?? PERSON));
+        items.push(handoffDecision(ref.environmentId, handoff, pendingRouting.get(routingId) ?? threadRouting ?? PERSON));
       }
     }
     return {

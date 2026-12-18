@@ -144,6 +144,14 @@ pub struct MachineCards {
     /// the cap, one id and one seq per thread the machine has, removal records up to [MAX_REMOVALS], and during a
     /// replay the replayed cards themselves until `caught_up` (review of 9a996bac840, cc-02 P2 5).
     omitted: BTreeSet<ThreadId>,
+    /// Held threads with an active `needs_you` request (non-fenced): O(K) hub inbox fan-in without
+    /// scanning all held cards across 100 machines.
+    inbox_ids: BTreeSet<ThreadId>,
+    /// Reference counts of parent thread ids referenced by cards in `inbox_ids`, so parent title/bot
+    /// changes also advance `inbox_revision`.
+    inbox_parents: HashMap<ThreadId, usize>,
+    /// Bumped only when an inbox-projected card (or its parent's title/bot) changes.
+    inbox_revision: u64,
     pins: VecDeque<ThreadId>,
     staging: Option<Staging>,
     /// The stream did not match what began it: every frame is ignored until a new replay begins.
@@ -164,16 +172,62 @@ fn new_generation() -> Epoch {
     Epoch::new(b.iter().map(|x| format!("{x:02x}")).collect::<String>())
 }
 
-/// Whether the card runs or waits on a person, then when it last moved, as an instant (RFC 3339 strings with other
-/// offsets or precision don't sort as text; review of bac49cdf4da). An unreadable time counts as the oldest. A running
-/// or waiting card ranks above every idle one, so over the cap it never gives way to newer idle cards
-/// (docs/lanes/goat2_fleet_scale_100.md H5: at 100 machines a machine with thousands of finished threads still shows
-/// the ones in flight).
-type Activity = (bool, i64, u32);
+/// Priority tier in [Activity]: inbox / `needs_you` cards outrank running/queued cards, which
+/// outrank quiet cards.
+const TIER_QUIET: u8 = 0;
+const TIER_ACTIVE: u8 = 1;
+const TIER_INBOX: u8 = 2;
 
-/// Which cards a full projection keeps: running or waiting cards first, then more recent activity, then the smaller
-/// thread id; the same order
-/// live and in a replay (review of 9a996bac840, P2 2). Sorted ascending, the first is the one to give way.
+/// True when the card carries an open person-attention / inbox signal and is not fenced.
+pub fn is_inbox_card(card: &ThreadCard) -> bool {
+    card.fenced.is_none()
+        && (card.status == ThreadStatus::NeedsYou
+            || card.needs_you.is_some()
+            || card.open_asks > 0
+            || card.open_resends.unwrap_or_default() > 0)
+}
+
+/// True when the card is actively running or queued (not fenced).
+pub fn is_active_card(card: &ThreadCard) -> bool {
+    card.fenced.is_none()
+        && (matches!(card.status, ThreadStatus::Running | ThreadStatus::Queued)
+            || card.active_run_id.is_some())
+}
+
+/// True when the card is protected from `REMOTE_CARDS_CAP` LRU eviction (`needs_you`, inbox asks,
+/// or actively running/queued).
+pub fn is_protected_card(card: &ThreadCard) -> bool {
+    is_inbox_card(card) || is_active_card(card)
+}
+
+/// True when the card projects into the Hub's remote inbox (`subscribe_inbox`).
+fn projects_to_inbox(card: &ThreadCard) -> bool {
+    card.fenced.is_none() && card.needs_you.is_some()
+}
+
+fn inbox_projection_differs(old: &ThreadCard, new: &ThreadCard) -> bool {
+    old.fenced != new.fenced
+        || old.needs_you != new.needs_you
+        || old.needs_you_at != new.needs_you_at
+        || old.title != new.title
+        || old.updated_at != new.updated_at
+        || old.parent != new.parent
+        || old.bot_id != new.bot_id
+}
+
+fn parent_projection_differs(old: &ThreadCard, new: &ThreadCard) -> bool {
+    old.title != new.title || old.bot_id != new.bot_id
+}
+
+/// Priority tier (`2` = inbox/`needs_you`, `1` = running/queued, `0` = quiet), then when it last
+/// moved, as an instant (RFC 3339 strings with other offsets or precision don't sort as text;
+/// review of bac49cdf4da). An unreadable time counts as the oldest. Inbox and running cards rank
+/// above every quiet one and are never evicted by cap (docs/lanes/goat2_fleet_scale_100.md H5).
+type Activity = (u8, i64, u32);
+
+/// Which cards a full projection keeps: inbox cards first, then running/queued cards, then more
+/// recent activity, then the smaller thread id; the same order live and in a replay (review of
+/// 9a996bac840, P2 2). Sorted ascending, the first is the one to give way.
 type Rank = (Activity, Reverse<ThreadId>);
 
 fn rank(card: &ThreadCard) -> Rank {
@@ -181,14 +235,17 @@ fn rank(card: &ThreadCard) -> Rank {
 }
 
 fn activity(card: &ThreadCard) -> Activity {
-    let live = matches!(
-        card.status,
-        ThreadStatus::Running | ThreadStatus::NeedsYou | ThreadStatus::Queued
-    ) || card.open_asks > 0;
+    let tier = if is_inbox_card(card) {
+        TIER_INBOX
+    } else if is_active_card(card) {
+        TIER_ACTIVE
+    } else {
+        TIER_QUIET
+    };
     let text = card.last_activity_at.as_deref().unwrap_or(&card.updated_at);
     chrono::DateTime::parse_from_rfc3339(text)
-        .map(|t| (live, t.timestamp(), t.timestamp_subsec_nanos()))
-        .unwrap_or((live, i64::MIN, 0))
+        .map(|t| (tier, t.timestamp(), t.timestamp_subsec_nanos()))
+        .unwrap_or((tier, i64::MIN, 0))
 }
 
 /// Equal apart from the numbering the projection sets.
@@ -226,6 +283,9 @@ impl MachineCards {
             floor: 0,
             by_activity: BTreeSet::new(),
             omitted: BTreeSet::new(),
+            inbox_ids: BTreeSet::new(),
+            inbox_parents: HashMap::new(),
+            inbox_revision: 0,
             pins: VecDeque::new(),
             staging: None,
             rejected: false,
@@ -490,17 +550,23 @@ impl MachineCards {
         self.remote = None;
     }
 
-    /// The replayed set, capped by activity first, then diffed against what is held: removals, then changed and new
-    /// cards in the machine's seq order. O(n log n) once per replay.
+    /// The replayed set, keeping every pinned, inbox (`needs_you`), and active (`running`/`queued`)
+    /// card plus the most recent quiet cards up to `self.cap`, then diffed against what is held:
+    /// removals, then changed and new cards in the machine's seq order. O(n log n) once per replay.
     fn commit(&mut self, cards: HashMap<ThreadId, ThreadCard>) -> Vec<CardChange> {
-        let (mut kept, mut by_recency): (Vec<ThreadCard>, Vec<ThreadCard>) = cards
+        let (mut kept, mut quiet): (Vec<ThreadCard>, Vec<ThreadCard>) = cards
             .into_values()
-            .partition(|card| self.pins.contains(&card.id));
-        by_recency.sort_by_key(|c| Reverse(rank(c)));
-        let keep = by_recency.len().min(self.cap.get());
-        self.omitted = by_recency[keep..].iter().map(|c| c.id.clone()).collect();
-        by_recency.truncate(keep);
-        kept.extend(by_recency);
+            .partition(|card| self.pins.contains(&card.id) || is_protected_card(card));
+        let nonpinned_protected = kept
+            .iter()
+            .filter(|card| !self.pins.contains(&card.id))
+            .count();
+        let quiet_budget = self.cap.get().saturating_sub(nonpinned_protected);
+        quiet.sort_by_key(|c| Reverse(rank(c)));
+        let keep = quiet.len().min(quiet_budget);
+        self.omitted = quiet[keep..].iter().map(|c| c.id.clone()).collect();
+        quiet.truncate(keep);
+        kept.extend(quiet);
         kept.sort_by_key(|c| c.card_seq);
         let keep_ids: HashSet<&ThreadId> = kept.iter().map(|c| &c.id).collect();
         let mut out = Vec::new();
@@ -545,6 +611,34 @@ impl MachineCards {
         self.held.contains_key(id)
     }
 
+    /// Look up one held card in O(1).
+    pub fn card(&self, id: &ThreadId) -> Option<Arc<ThreadCard>> {
+        self.held.get(id).map(|h| h.card.clone())
+    }
+
+    /// Held cards currently projecting into the Hub's remote inbox.
+    pub fn inbox_len(&self) -> usize {
+        self.inbox_ids.len()
+    }
+
+    /// Monotonic revision bumped only when this machine's inbox projection changes.
+    pub fn inbox_revision(&self) -> u64 {
+        self.inbox_revision
+    }
+
+    /// Only the held cards with an open `needs_you` request, in O(K) without scanning quiet cards.
+    pub fn inbox_cards(&self) -> Vec<Arc<ThreadCard>> {
+        self.inbox_ids
+            .iter()
+            .filter_map(|id| self.held.get(id).map(|h| h.card.clone()))
+            .collect()
+    }
+
+    /// Iterate over all held cards without cloning the collection.
+    pub fn iter_cards(&self) -> impl Iterator<Item = &Arc<ThreadCard>> {
+        self.held.values().map(|h| &h.card)
+    }
+
     /// Every held card in seq order (a client starting from nothing).
     pub fn cards(&self) -> Vec<Arc<ThreadCard>> {
         self.by_seq
@@ -559,20 +653,39 @@ impl MachineCards {
         self.last_seq
     }
 
+    fn nonpinned_held(&self) -> usize {
+        let pinned_held = self
+            .pins
+            .iter()
+            .filter(|id| self.held.contains_key(*id))
+            .count();
+        self.held.len().saturating_sub(pinned_held)
+    }
+
+    fn add_inbox_parent(&mut self, parent_id: &ThreadId) {
+        *self.inbox_parents.entry(parent_id.clone()).or_insert(0) += 1;
+    }
+
+    fn remove_inbox_parent(&mut self, parent_id: &ThreadId) {
+        if let Some(count) = self.inbox_parents.get_mut(parent_id) {
+            if *count <= 1 {
+                self.inbox_parents.remove(parent_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
     fn apply(&mut self, mut card: ThreadCard) -> Vec<CardChange> {
         let mut out = Vec::new();
         let id = card.id.clone();
         let act = activity(&card);
         let r = rank(&card);
+        let pinned = self.pins.contains(&id);
+        let protected = is_protected_card(&card);
         if !self.held.contains_key(&id) {
-            let pinned = self.pins.contains(&id);
             loop {
-                let pinned_held = self
-                    .pins
-                    .iter()
-                    .filter(|id| self.held.contains_key(*id))
-                    .count();
-                let nonpinned = self.held.len() - pinned_held;
+                let nonpinned = self.nonpinned_held();
                 let must_trim = if pinned {
                     nonpinned > self.cap.get()
                 } else {
@@ -587,10 +700,18 @@ impl MachineCards {
                     .find(|rank| !self.pins.contains(&rank.1.0))
                     .cloned();
                 match worst {
-                    Some(worst) if pinned || worst < r => {
+                    // Never evict a protected (`needs_you` / inbox / running / queued) card.
+                    Some(worst)
+                        if worst.0.0 == TIER_QUIET && (pinned || protected || worst < r) =>
+                    {
                         let worst_id = worst.1.0;
                         out.extend(self.remove(&worst_id));
                         self.omitted.insert(worst_id);
+                    }
+                    _ if pinned || protected => {
+                        // All non-pinned held cards are protected too: admit above cap rather than
+                        // dropping or evicting an inbox/active card.
+                        break;
                     }
                     _ => {
                         self.omitted.insert(id);
@@ -604,15 +725,85 @@ impl MachineCards {
         card.card_seq = seq;
         card.machine = Some(self.machine.clone());
         let mut ranked_down = false;
-        if let Some(old) = self.held.remove(&id) {
+        let old_card = self.held.remove(&id).map(|old| {
             self.by_activity
                 .remove(&(old.activity, Reverse(id.clone())));
             ranked_down = act < old.activity;
+            old.card
+        });
+        let was_inbox = old_card.as_deref().is_some_and(projects_to_inbox);
+        let now_inbox = projects_to_inbox(&card);
+        let mut inbox_dirty = false;
+        if was_inbox && !now_inbox {
+            self.inbox_ids.remove(&id);
+            if let Some(parent) = old_card.as_deref().and_then(|c| c.parent.as_ref()) {
+                self.remove_inbox_parent(&parent.thread_id);
+            }
+            inbox_dirty = true;
+        } else if !was_inbox && now_inbox {
+            self.inbox_ids.insert(id.clone());
+            if let Some(parent) = card.parent.as_ref() {
+                self.add_inbox_parent(&parent.thread_id);
+            }
+            inbox_dirty = true;
+        } else if was_inbox
+            && now_inbox
+            && let Some(prev) = old_card.as_deref()
+        {
+            if prev.parent != card.parent {
+                if let Some(parent) = prev.parent.as_ref() {
+                    self.remove_inbox_parent(&parent.thread_id);
+                }
+                if let Some(parent) = card.parent.as_ref() {
+                    self.add_inbox_parent(&parent.thread_id);
+                }
+            }
+            if inbox_projection_differs(prev, &card) {
+                inbox_dirty = true;
+            }
+        }
+        if self.inbox_parents.contains_key(&id)
+            && old_card
+                .as_deref()
+                .is_none_or(|prev| parent_projection_differs(prev, &card))
+        {
+            inbox_dirty = true;
+        }
+        if inbox_dirty {
+            self.inbox_revision = self.inbox_revision.wrapping_add(1);
         }
         self.unlink(&id);
         self.by_seq.insert(seq, (id.clone(), true));
         self.seq_of.insert(id.clone(), seq);
         self.by_activity.insert((act, Reverse(id.clone())));
+        let card = Arc::new(card);
+        self.held.insert(
+            id.clone(),
+            Held {
+                card: card.clone(),
+                activity: act,
+            },
+        );
+        out.push(CardChange::Changed(card));
+        // If a previously protected card settled into quiet while we were temporarily over cap,
+        // trim excess quiet non-pinned cards back toward cap without touching protected cards.
+        if !pinned && !protected {
+            while self.nonpinned_held() > self.cap.get() {
+                let worst = self
+                    .by_activity
+                    .iter()
+                    .find(|rank| !self.pins.contains(&rank.1.0))
+                    .cloned();
+                match worst {
+                    Some(worst) if worst.0.0 == TIER_QUIET => {
+                        let worst_id = worst.1.0;
+                        out.extend(self.remove(&worst_id));
+                        self.omitted.insert(worst_id);
+                    }
+                    _ => break,
+                }
+            }
+        }
         // A held card that ranked down (went back in time, or finished: fleet scale H5) may now rank below a card left
         // out, but only when it became the lowest held card that is not pinned (pins are never trimmed): every card
         // left out ranked below that card when it was left out, and a finished card that still outranks another such
@@ -620,6 +811,7 @@ impl MachineCards {
         // it has to.
         if ranked_down
             && !self.omitted.is_empty()
+            && self.held.contains_key(&id)
             && self
                 .by_activity
                 .iter()
@@ -628,20 +820,19 @@ impl MachineCards {
         {
             self.refill = true;
         }
-        let card = Arc::new(card);
-        self.held.insert(
-            id,
-            Held {
-                card: card.clone(),
-                activity: act,
-            },
-        );
-        out.push(CardChange::Changed(card));
         out
     }
 
     fn remove(&mut self, id: &ThreadId) -> Option<CardChange> {
         let old = self.held.remove(id)?;
+        if self.inbox_ids.remove(id) {
+            if let Some(parent) = old.card.parent.as_ref() {
+                self.remove_inbox_parent(&parent.thread_id);
+            }
+            self.inbox_revision = self.inbox_revision.wrapping_add(1);
+        } else if self.inbox_parents.contains_key(id) {
+            self.inbox_revision = self.inbox_revision.wrapping_add(1);
+        }
         self.by_activity
             .remove(&(old.activity, Reverse(id.clone())));
         self.unlink(id);

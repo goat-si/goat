@@ -49,3 +49,58 @@ describe("ProjectCardPager launch pages", () => {
     expect(pager.launchPage("launcher")?.remaining).toBe(5);
   });
 });
+
+describe("ProjectCardPager fleet list pages (100-machine scale)", () => {
+  it("pages all threads and per-machine threads across 100 machines without mutating project or launch snapshots", async () => {
+    const requests: ProjectCardRequest[] = [];
+    const accepted: string[] = [];
+    const makeCard = (nodeId: string, id: string) => ({
+      id,
+      machine: { nodeId, name: nodeId },
+    }) as unknown as ProjectPageAnswer["cards"][number];
+
+    let call = 0;
+    const pager = new ProjectCardPager(async (request): Promise<ProjectPageAnswer> => {
+      requests.push(request);
+      call += 1;
+      if (call === 1) {
+        return {
+          cards: [makeCard("node-100", "m100-t0199")],
+          pages: [{ projectId: null, nodeId: "node-100", before: "cur-1", totalCount: 200, remaining: 150 }],
+        };
+      }
+      return {
+        cards: [makeCard("node-100", "m100-t0000")],
+        pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 200, remaining: 0 }],
+      };
+    }, (cards) => {
+      for (const c of cards) accepted.push(`${c.machine?.nodeId}:${c.id}`);
+    });
+
+    const project = { projectId: "p", before: "x", totalCount: 200, remaining: 190 };
+    pager.replace([project]);
+    const projectsBefore = pager.getSnapshot();
+    const launchesBefore = pager.getLaunchSnapshot();
+
+    await expect(pager.list({ nodeId: "node-100", status: "all", limit: 50 })).resolves.toBe(true);
+    expect(requests[0]).toEqual({ kind: "list", nodeId: "node-100", status: "all", limit: 50 });
+    expect(pager.getListSnapshot()).toMatchObject({
+      totalCount: 200,
+      remaining: 150,
+      loading: false,
+      failed: false,
+      request: { kind: "list", nodeId: "node-100", status: "all", limit: 50, before: "cur-1" },
+    });
+    expect(pager.getSnapshot()).toBe(projectsBefore);
+    expect(pager.getLaunchSnapshot()).toBe(launchesBefore);
+
+    await expect(pager.moreListResults()).resolves.toBe(true);
+    expect(requests[1]).toEqual({ kind: "list", nodeId: "node-100", status: "all", limit: 50, before: "cur-1" });
+    expect(pager.getListSnapshot()).toMatchObject({ totalCount: 200, remaining: 0, loading: false, failed: false });
+    await expect(pager.moreListResults()).resolves.toBe(false);
+    expect(accepted).toEqual(["node-100:m100-t0199", "node-100:m100-t0000"]);
+
+    pager.clearList();
+    expect(pager.getListSnapshot()).toBeNull();
+  });
+});

@@ -421,6 +421,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 launch_pages: bool,
+                /// This host serves cursor-paged all-threads / per-machine listing across the fleet
+                /// (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                fleet_thread_pages: bool,
                 /// This host serves images, files and pages of a thread on another machine
                 /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
                 /// this host streams its bytes over the direct peer link. Clients send `machine` on them only

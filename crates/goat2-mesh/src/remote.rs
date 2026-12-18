@@ -180,6 +180,15 @@ impl LeftHistory {
     }
 }
 
+/// One reachable machine's open `needs_you` cards and their immediate parent cards (if held),
+/// collected in O(K) by [`RemoteCards::inbox_snapshot`] without cloning quiet threads.
+#[derive(Debug, Clone)]
+pub struct RemoteInboxMachine {
+    pub machine: Arc<MachineRef>,
+    pub cards: Vec<Arc<ThreadCard>>,
+    pub parents: HashMap<ThreadId, Arc<ThreadCard>>,
+}
+
 pub struct RemoteCards {
     machines: Mutex<BTreeMap<String, Entry>>,
     /// The machines that left most recently, indexed in O(1) for [RemoteAnswer::gone].
@@ -187,6 +196,9 @@ pub struct RemoteCards {
     events: broadcast::Sender<RemoteEvent>,
     bots: broadcast::Sender<Arc<MachineRef>>,
     subscriber_seq: watch::Sender<u64>,
+    /// Monotonic counter bumped only when any reachable machine's `needs_you` inbox set changes
+    /// (or a machine with `needs_you` items joins/leaves/changes reachability).
+    inbox_seq: watch::Sender<u64>,
     cap: NonZeroUsize,
     machine_cap: usize,
     /// Feed tokens and detach order (both only move forward; 0 is never handed out).
@@ -230,6 +242,7 @@ impl RemoteCards {
             events: broadcast::channel(REMOTE_EVENTS_CAPACITY).0,
             bots: broadcast::channel(64).0,
             subscriber_seq: watch::channel(0u64).0,
+            inbox_seq: watch::channel(0u64).0,
             cap: card_cap,
             machine_cap,
             tokens: std::sync::atomic::AtomicU64::new(0),
@@ -242,9 +255,10 @@ impl RemoteCards {
         self.machine_cap
     }
 
-    /// Active live subscribers watching remote card events (e.g. Desktop UI / phone `subscribe_cards`).
+    /// Active live subscribers watching remote card or inbox events (e.g. Desktop UI / phone
+    /// `subscribe_cards` or `subscribe_inbox`).
     pub fn subscriber_count(&self) -> usize {
-        self.events.receiver_count()
+        self.events.receiver_count() + self.inbox_seq.receiver_count()
     }
 
     /// Watch receiver incremented whenever a new live remote-card subscriber attaches (race-free
@@ -258,6 +272,78 @@ impl RemoteCards {
         let rx = self.events.subscribe();
         self.subscriber_seq.send_modify(|n| *n = n.wrapping_add(1));
         rx
+    }
+
+    /// Watch receiver bumped ONLY when a reachable peer's inbox (`needs_you`) projection changes.
+    /// Never lags under heavy quiet-card bursts across 100 machines. Also notifies client-gated
+    /// mesh observers via `subscriber_seq` so inbox-only clients still wake peer links.
+    pub fn watch_inbox(&self) -> watch::Receiver<u64> {
+        let rx = self.inbox_seq.subscribe();
+        self.subscriber_seq.send_modify(|n| *n = n.wrapping_add(1));
+        rx
+    }
+
+    /// Collects only open `needs_you` cards (plus their immediate parents) across all reachable
+    /// machines in O(M + K) without cloning quiet cards.
+    pub fn inbox_snapshot(&self) -> Vec<RemoteInboxMachine> {
+        let machines = self.lock();
+        let mut out = Vec::new();
+        for entry in machines.values() {
+            if !entry.reachable || entry.cards.inbox_len() == 0 {
+                continue;
+            }
+            let cards = entry.cards.inbox_cards();
+            if cards.is_empty() {
+                continue;
+            }
+            let mut parents = HashMap::new();
+            for card in &cards {
+                if let Some(parent) = card.parent.as_ref()
+                    && !parents.contains_key(&parent.thread_id)
+                    && let Some(parent_card) = entry.cards.card(&parent.thread_id)
+                {
+                    parents.insert(parent.thread_id.clone(), parent_card);
+                }
+            }
+            out.push(RemoteInboxMachine {
+                machine: entry.machine.clone(),
+                cards,
+                parents,
+            });
+        }
+        out
+    }
+
+    /// Whether `node_id` is currently held by this hub (attached or detached).
+    pub fn has_machine(&self, node_id: &str) -> bool {
+        self.lock().contains_key(node_id)
+    }
+
+    /// Visits held cards across one machine (`Some(node_id)`) or all machines (`None`) under a
+    /// single lock without allocating full-fleet `CardChange` snapshots.
+    pub fn visit_cards(
+        &self,
+        node_id: Option<&str>,
+        mut f: impl FnMut(&Arc<MachineRef>, &Arc<ThreadCard>),
+    ) {
+        let machines = self.lock();
+        if let Some(node) = node_id {
+            if let Some(entry) = machines.get(node) {
+                for card in entry.cards.iter_cards() {
+                    f(&entry.machine, card);
+                }
+            }
+            return;
+        }
+        for entry in machines.values() {
+            for card in entry.cards.iter_cards() {
+                f(&entry.machine, card);
+            }
+        }
+    }
+
+    fn bump_inbox(&self) {
+        self.inbox_seq.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     fn token(&self) -> u64 {
@@ -417,6 +503,9 @@ impl RemoteCards {
             });
         }
         if std::mem::replace(&mut e.reachable, false) {
+            if e.cards.inbox_len() > 0 {
+                self.bump_inbox();
+            }
             self.publish(RemoteEvent::Reachable {
                 node_id: node_id.to_owned(),
                 reachable: false,
@@ -432,6 +521,9 @@ impl RemoteCards {
         let mut machines = self.lock();
         let gone = machines.remove(node_id);
         if let Some(e) = gone {
+            if e.reachable && e.cards.inbox_len() > 0 {
+                self.bump_inbox();
+            }
             self.finish_left(e.machine, e.cards.generation().clone());
             true
         } else {
@@ -442,8 +534,13 @@ impl RemoteCards {
     /// Left for every machine, attached or detached (host stop): each gets its one scoped reset.
     pub fn forget_all(&self) {
         let mut machines = self.lock();
+        let mut had_inbox = false;
         for (_, e) in std::mem::take(&mut *machines) {
+            had_inbox |= e.reachable && e.cards.inbox_len() > 0;
             self.finish_left(e.machine, e.cards.generation().clone());
+        }
+        if had_inbox {
+            self.bump_inbox();
         }
     }
 
@@ -643,7 +740,11 @@ impl Feed {
             return r;
         };
         let omitted_before = e.cards.omitted();
+        let inbox_rev_before = e.cards.inbox_revision();
         let (changes, r) = f(&mut e.cards);
+        if e.reachable && e.cards.inbox_revision() != inbox_rev_before {
+            self.hub.bump_inbox();
+        }
         if let Some(mirror) = &self.hub.mirror {
             for op in e.cards.take_mirror() {
                 mirror.enqueue(op);
@@ -677,6 +778,9 @@ impl Feed {
             return;
         };
         if std::mem::replace(&mut e.reachable, reachable) != reachable {
+            if e.cards.inbox_len() > 0 {
+                self.hub.bump_inbox();
+            }
             self.hub.publish(RemoteEvent::Reachable {
                 node_id: self.machine.node_id.clone(),
                 reachable,
@@ -693,6 +797,9 @@ impl Drop for Feed {
             .is_some_and(|e| e.owner == self.owner)
             && let Some(e) = machines.remove(&self.machine.node_id)
         {
+            if e.reachable && e.cards.inbox_len() > 0 {
+                self.hub.bump_inbox();
+            }
             self.hub
                 .finish_left(self.machine.clone(), e.cards.generation().clone());
         }

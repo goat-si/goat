@@ -69,7 +69,7 @@ export abstract class HostClientConnection extends HostClientForge {
       for (const card of cards) {
         const current = this.cardDraft?.cards ?? this.snapshot.state.cards;
         const key = threadKey(card.id, card.machine);
-        if (request.kind === "next" || request.kind === "children") this.transientPageCards.delete(key);
+        if (request.kind === "next" || request.kind === "children" || request.kind === "list") this.transientPageCards.delete(key);
         else if (!current[key]) this.transientPageCards.add(key);
         if (current[key] && current[key].cardSeq >= card.cardSeq) continue;
         const step = cardFrameStep({ type: "card_changed", card, subId }, current, null);

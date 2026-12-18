@@ -541,6 +541,9 @@ fn evict_cards(conn: &Connection, node_id: &str, max_cards: usize) -> Result<usi
         "DELETE FROM remote_cards WHERE node_id = ?1 AND thread_id IN (
             SELECT thread_id FROM remote_cards
             WHERE node_id = ?1 AND pinned = 0 AND status IN ('idle', 'failed')
+              AND json_extract(card_json, '$.needsYou') IS NULL
+              AND coalesce(json_extract(card_json, '$.openAsks'), 0) = 0
+              AND coalesce(json_extract(card_json, '$.openResends'), 0) = 0
             ORDER BY updated_at_ms ASC, thread_id DESC
             LIMIT (SELECT max(0, count(*) - ?2) FROM remote_cards WHERE node_id = ?1)
          )",

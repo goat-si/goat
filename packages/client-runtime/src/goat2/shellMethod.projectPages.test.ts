@@ -348,4 +348,31 @@ describe("GOAT 2 mobile project pages", () => {
       expect(getGoat2RecordedCard(wire, "late")).toBeUndefined();
       expect(pager.getSnapshot()).toBe(before);
     }));
+
+  it.effect("pages threads on machine #100 via fleet list reads and folds them into the shell", () =>
+    Effect.gen(function* () {
+      const { host, requests, pager } = yield* pagedHost();
+      const { wire, queue } = yield* open(host);
+      yield* Queue.take(requests);
+      const node100 = { nodeId: "node-100", name: "Machine 100" };
+      const pending = pager.list({ nodeId: "node-100", limit: 50 });
+      const read = yield* Queue.take(requests);
+      expect(read).toMatchObject({
+        after: null,
+        includeRemote: true,
+        projectPage: { kind: "list", nodeId: "node-100", limit: 50 },
+      });
+      host.push({ type: "card_changed", subId: read.subId, card: { ...card("m100-t0000"), machine: node100 } });
+      host.push({
+        type: "card_page",
+        subId: read.subId,
+        pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 200, remaining: 0 }],
+      });
+      expect(yield* Effect.promise(() => pending)).toBe(true);
+      expect(getGoat2RecordedCard(wire, "m100-t0000", "node-100")).toBeDefined();
+      expect(yield* Queue.take(queue)).toMatchObject({
+        kind: "thread.updated",
+        thread: { id: "goat2-remote:node-100:m100-t0000" },
+      });
+    }));
 });

@@ -5,6 +5,25 @@ import type { ProjectCardPage, ProjectCardRequest, ProjectCardScope, ThreadCard 
 /** The host pages quiet launched threads per launcher (crates/goat2-contracts project_cards.rs). A client asks for it
  * (projectPage initial launchChildren) only from a host that advertises it: an older host refuses the field. */
 export const GOAT2_LAUNCH_PAGES_CAPABILITY = "launch_pages/1";
+/** The host serves cursor-paged all-threads / per-machine listing across the fleet (projectPage list). */
+export const GOAT2_FLEET_THREAD_PAGES_CAPABILITY = "fleet_thread_pages/1";
+
+export interface FleetThreadListQuery {
+  readonly nodeId?: string;
+  readonly localOnly?: boolean;
+  readonly status?: "all" | "needs_you" | "active" | "quiet";
+  readonly query?: string;
+  readonly sort?: "updated_at" | "created_at" | "settled";
+  readonly limit?: number;
+}
+
+export interface FleetThreadListWindow {
+  readonly request: Extract<ProjectCardRequest, { kind: "list" }>;
+  readonly totalCount: number;
+  readonly remaining: number;
+  readonly loading: boolean;
+  readonly failed: boolean;
+}
 
 export interface ProjectPageState extends ProjectCardPage {
   readonly loading: boolean;
@@ -47,6 +66,8 @@ export class ProjectCardPager {
   private ready = false;
   private searchKey = "";
   private searchWindow: SearchWindow | null = null;
+  private listKey = "";
+  private listWindow: FleetThreadListWindow | null = null;
 
   private readonly load: Read;
   private readonly accept: Accept;
@@ -67,9 +88,17 @@ export class ProjectCardPager {
 
   getSearchSnapshot = () => this.searchWindow;
 
+  getListSnapshot = () => this.listWindow;
+
   private setSearch(window: SearchWindow | null) {
     if (this.searchWindow === window) return;
     this.searchWindow = window;
+    for (const listener of this.listeners) listener();
+  }
+
+  private setList(window: FleetThreadListWindow | null) {
+    if (this.listWindow === window) return;
+    this.listWindow = window;
     for (const listener of this.listeners) listener();
   }
 
@@ -92,6 +121,8 @@ export class ProjectCardPager {
     this.flights.clear();
     this.searchKey = "";
     this.setSearch(null);
+    this.listKey = "";
+    this.setList(null);
     return this.all.map(page => page.loading ? { ...page, loading: false } : page);
   }
 
@@ -134,6 +165,7 @@ export class ProjectCardPager {
         const answer = await this.load(request);
         if (this.flights.get(key) !== flight) return false;
         if (request.kind === "search" && key !== this.searchKey) return false;
+        if (request.kind === "list" && key !== this.listKey) return false;
         const next = page && answer.pages.find(entry => sameScope(entry, page));
         if (page && (!next || (next.remaining > 0 && (!next.before ||
           (page.sort === sort && next.before === page.before))))) throw new Error("Missing project page cursor");
@@ -144,6 +176,21 @@ export class ProjectCardPager {
           this.setSearch(tail?.before && tail.remaining > 0 ? {
             request: { ...request, before: tail.before }, remaining: tail.remaining, loading: false, failed: false,
           } : null);
+        }
+        if (request.kind === "list" && key === this.listKey) {
+          const tail = answer.pages[0];
+          if (tail) {
+            const { before: _prev, ...base } = request;
+            this.setList({
+              request: tail.before && tail.remaining > 0 ? { ...base, before: tail.before } : base,
+              totalCount: tail.totalCount,
+              remaining: tail.remaining,
+              loading: false,
+              failed: false,
+            });
+          } else {
+            this.setList(null);
+          }
         }
         if (next && this.flights.get(key) === flight) {
           update({ ...next, loading: false, failed: false, sort: sort ?? "updated_at" });
@@ -213,6 +260,52 @@ export class ProjectCardPager {
     const ok = await this.read(request);
     if (!ok && key === this.searchKey) this.setSearch({ ...current, loading: false, failed: true });
     return ok;
+  }
+
+  /** Cursor-paged listing across all machines (or one machine / status / title filter) beyond the initial cap. */
+  async list(options: FleetThreadListQuery = {}): Promise<boolean> {
+    const trimmed = options.query?.trim();
+    const request: Extract<ProjectCardRequest, { kind: "list" }> = {
+      kind: "list",
+      ...(options.nodeId !== undefined ? { nodeId: options.nodeId } : {}),
+      ...(options.localOnly === true ? { localOnly: true } : {}),
+      ...(options.status !== undefined ? { status: options.status } : {}),
+      ...(trimmed ? { query: trimmed } : {}),
+      ...(options.sort !== undefined ? { sort: options.sort } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    };
+    const key = JSON.stringify(request);
+    this.listKey = key;
+    if (!this.ready) {
+      this.setList(null);
+      return false;
+    }
+    this.setList({ request, totalCount: 0, remaining: 0, loading: true, failed: false });
+    const ok = await this.read(request);
+    if (!ok && key === this.listKey) {
+      this.setList({ request, totalCount: 0, remaining: 0, loading: false, failed: true });
+    }
+    return ok;
+  }
+
+  /** Fetches the next page of the current `list()` query using its opaque keyset cursor. */
+  async moreListResults(): Promise<boolean> {
+    const current = this.listWindow;
+    if (!current || current.loading || !this.ready || current.remaining <= 0 || !current.request.before) {
+      return false;
+    }
+    const { request } = current;
+    const key = JSON.stringify(request);
+    this.listKey = key;
+    this.setList({ ...current, loading: true, failed: false });
+    const ok = await this.read(request);
+    if (!ok && key === this.listKey) this.setList({ ...current, loading: false, failed: true });
+    return ok;
+  }
+
+  clearList(): void {
+    this.listKey = "";
+    this.setList(null);
   }
 
   async lookup(threadIds: readonly string[], nodeId?: string): Promise<boolean> {

@@ -645,3 +645,30 @@ fn cold_start_recovers_wal_after_abrupt_writer_exit() {
     let cursor = cache.load_machine_cursor("n").unwrap().unwrap();
     assert_eq!((cursor.remote_epoch.as_str(), cursor.remote_seq), ("e", 2));
 }
+
+#[test]
+fn evict_lru_cards_preserves_idle_card_with_needs_you_or_open_resends() {
+    let (_dir, mut cache) = open();
+    let mut needs_card = card("needs-old", 1, ThreadStatus::Idle, "2026-01-01T00:00:00Z");
+    needs_card.needs_you = Some(goat2_contracts::NeedsYou {
+        kind: goat2_contracts::RequestKind::Approval,
+        summary: "approve".into(),
+    });
+    let mut resend_card = card("resend-old", 2, ThreadStatus::Idle, "2026-01-02T00:00:00Z");
+    resend_card.open_resends = Some(1);
+    let newer_idle = card("idle-new", 3, ThreadStatus::Idle, "2026-12-01T00:00:00Z");
+    cache
+        .upsert_cards("n", "g", "e", 3, &[needs_card, resend_card, newer_idle])
+        .unwrap();
+    cache.evict_lru_cards("n", 1).unwrap();
+    let kept: Vec<String> = cache
+        .load_machine_cards("n")
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id.0)
+        .collect();
+    assert!(
+        kept.contains(&"needs-old".to_owned()) && kept.contains(&"resend-old".to_owned()),
+        "LRU eviction must never drop needs_you/open_resends cards: {kept:?}"
+    );
+}

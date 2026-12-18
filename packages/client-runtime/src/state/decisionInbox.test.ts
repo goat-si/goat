@@ -1074,3 +1074,124 @@ it("shares one open question with the bot and removes it in both views even if t
     h.registry.dispose();
   }
 });
+
+it("surfaces 100/100 machines' Hub-projected remote pending_request items (including machine #95) over a single Hub connection", () => {
+  const h = harness();
+  // Clear provisional thread shells: only Hub (a) is connected (machines #2..#100 have no direct socket).
+  h.registry.set(h.shells, []);
+  h.registry.set(h.presentations(b), null);
+  const stopSummary = h.registry.mount(h.inbox.summaryAtom);
+  const stopItems = h.registry.mount(h.inbox.itemsAtom);
+  try {
+    const hubItems: DurableDecision[] = [];
+    for (let i = 1; i <= 100; i += 1) {
+      const nodeId = `node-${String(i).padStart(3, "0")}`;
+      const threadId = ThreadId.make(`thr-${String(i).padStart(3, "0")}`);
+      const scopedRemote = ref(a, `goat2-remote:${nodeId}:${threadId}`);
+      const createdAt = `2026-12-18T00:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`;
+      // Exact wire shape projected by Hub feeds_inbox.rs for remote pending requests:
+      // source === "pending_request", from.host === nodeId, from.threadId === threadId, pending === undefined!
+      hubItems.push({
+        id: `pending:${threadId}:remote-${nodeId}-approval`,
+        source: "pending_request",
+        from: {
+          environmentId: a,
+          host: nodeId,
+          threadId,
+          threadTitle: `Machine ${i} thread`,
+        },
+        title: `Approve deploy on ${nodeId}`,
+        context: "",
+        options: [],
+        recommended: null,
+        requiredProfile: "person",
+        expiresAt: null,
+        status: "open",
+        answer: null,
+        answeredBy: null,
+        createdAt,
+        updatedAt: createdAt,
+        humanRequired: true,
+        routedTo: "person",
+      });
+      h.set(scopedRemote, [request(`req-${i}`, createdAt)]);
+    }
+    h.registry.set(h.feeds(a), { items: hubItems });
+
+    const summary = h.registry.get(h.inbox.summaryAtom);
+    expect(summary.count).toBe(100);
+    expect(summary.total).toBe(100);
+    expect(summary.refs).toContainEqual(ref(a, "goat2-remote:node-095:thr-095"));
+    expect(summary.refs).toContainEqual(ref(a, "goat2-remote:node-100:thr-100"));
+
+    const snapshot = h.registry.get(h.inbox.itemsAtom);
+    expect(snapshot.items).toHaveLength(100);
+    const machine95 = snapshot.items.find(
+      (entry) => entry.ref.threadId === "goat2-remote:node-095:thr-095",
+    );
+    expect(machine95).toMatchObject({
+      kind: "approval",
+      routing: { routedTo: "person", threadTitle: "Machine 95 thread" },
+    });
+  } finally {
+    stopItems();
+    stopSummary();
+    h.registry.dispose();
+  }
+});
+
+it("deduplicates Hub-projected remote pending_request against matching remote card hints without double-counting", () => {
+  const h = harness();
+  const remote95 = ref(a, "goat2-remote:node-095:thr-095");
+  h.registry.set(h.shells, [
+    shell(remote95, {
+      pendingRuntimeRequest: null,
+      remoteMachine: { nodeId: "node-095", name: "Machine 95" },
+      remoteNeedsYou: true,
+      remoteOpenAsks: 1,
+    }),
+  ]);
+  h.registry.set(h.presentations(b), null);
+  const stopSummary = h.registry.mount(h.inbox.summaryAtom);
+  const stopItems = h.registry.mount(h.inbox.itemsAtom);
+  try {
+    h.registry.set(h.feeds(a), {
+      items: [
+        {
+          id: "pending:thr-095:remote-node-095-approval",
+          source: "pending_request",
+          from: {
+            environmentId: a,
+            host: "node-095",
+            threadId: ThreadId.make("thr-095"),
+            threadTitle: "Machine 95 thread",
+          },
+          title: "Approve deploy on node-095",
+          context: "",
+          options: [],
+          recommended: null,
+          requiredProfile: "person",
+          expiresAt: null,
+          status: "open",
+          answer: null,
+          answeredBy: null,
+          createdAt: "2026-12-18T00:01:00.000Z",
+          updatedAt: "2026-12-18T00:01:00.000Z",
+          humanRequired: true,
+          routedTo: "person",
+        },
+      ],
+    });
+    h.set(remote95, [request("req-95", "2026-12-18T00:01:00.000Z")]);
+    expect(h.registry.get(h.inbox.summaryAtom)).toMatchObject({
+      count: 1,
+      total: 1,
+      refs: [remote95],
+    });
+    expect(h.registry.get(h.inbox.itemsAtom).items).toHaveLength(1);
+  } finally {
+    stopItems();
+    stopSummary();
+    h.registry.dispose();
+  }
+});

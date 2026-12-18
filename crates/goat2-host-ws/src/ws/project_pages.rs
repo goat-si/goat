@@ -9,6 +9,9 @@ use goat2_contracts::{
 };
 use std::{cmp::Reverse, sync::Mutex};
 
+#[path = "project_pages_list.rs"]
+mod fleet_list;
+
 const INITIAL: usize = 10;
 const STEP: usize = 20;
 
@@ -515,179 +518,204 @@ pub(super) fn terminal(
     include_remote: bool,
     subs: &HashMap<String, Sub>,
 ) -> Result<(), &'static str> {
-    let (node, search) = match &request {
-        ProjectCardRequest::Lookup { node_id, .. }
-        | ProjectCardRequest::Next { node_id, .. }
-        | ProjectCardRequest::Children { node_id, .. } => (node_id.as_deref(), false),
-        ProjectCardRequest::Search { .. } => (None, true),
-        ProjectCardRequest::Initial { .. } => return Err("expected terminal project request"),
-    };
-    if node.is_some() && !include_remote {
-        return Err("remote project reads require includeRemote");
-    }
-    let mut deferred = Vec::new();
-    let local = if node.is_none() {
-        // Even lookup uses the index. ThreadStore::card can verify a cold
-        // thread by refolding its log, which does not belong on the feed.
-        host.store()
-            .cards()
-            .into_iter()
-            .filter(|card| match &request {
-                ProjectCardRequest::Lookup { thread_ids, .. } => thread_ids.contains(&card.id.0),
-                _ => true,
-            })
-            .map(|card| {
-                let (card, unknown) = host.serve_snapshot_card(card);
-                if unknown {
-                    deferred.push(card.id.clone());
-                }
-                card
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let hub = include_remote.then(|| host.remote_cards()).flatten();
-    let machines = if let Some(node) = node {
-        vec![
-            hub.and_then(|h| h.answer_one(node))
-                .ok_or("unknown project machine")?,
-        ]
-    } else if search && let Some(hub) = hub {
-        hub.answer(None).machines
-    } else {
-        Vec::new()
-    };
-    let mut cards: Vec<_> = local
-        .iter()
-        .chain(
-            machines
-                .iter()
-                .flat_map(|m| m.changes.iter().filter_map(changed)),
-        )
-        .collect();
-    let mut pages = Vec::new();
     match request {
-        ProjectCardRequest::Next {
-            sort,
-            node_id,
-            project_id,
-            before,
-        } => {
-            let order = Order::parse(sort.as_deref())?;
-            let key = before
-                .as_deref()
-                .map(|token| Anchor::decode(token, order, &node_id, &project_id))
-                .transpose()?;
-            let keys = roots(&cards)
-                .filter(|c| c.project_id.as_ref().map(|id| id.as_str()) == project_id.as_deref())
-                .map(|card| order.key(card))
-                .collect();
-            let (shown, page) = window(keys, order, node_id, project_id, key.as_ref(), STEP, None);
-            pages.push(page);
-            let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
-            cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
-        }
-        ProjectCardRequest::Lookup { thread_ids, .. } => {
-            cards.retain(|card| thread_ids.contains(&card.id.0));
-        }
         ProjectCardRequest::Search {
             query,
             scopes,
             before,
-        } => {
-            let query = query.trim().to_lowercase();
-            if query.is_empty() {
-                return Err("empty project search");
-            }
-            let selected: HashSet<_> = scopes
-                .iter()
-                .map(|scope| (scope.node_id.as_deref(), scope.project_id.as_str()))
-                .collect();
-            cards.retain(|card| {
-                (selected.is_empty()
-                    || card.project_id.as_ref().is_some_and(|id| {
-                        selected.contains(&(
-                            card.machine.as_ref().map(|m| m.node_id.as_str()),
-                            id.as_str(),
-                        ))
-                    }))
-                    && card.title.to_lowercase().contains(&query)
-            });
-            // Title coverage belongs to this one-shot only. Equal timestamps
-            // and thread ids on different machines need a third tiebreaker.
-            let key = |card: &ThreadCard| {
-                (
-                    Order::Updated.key(card),
-                    card.machine.as_ref().map(|m| m.node_id.clone()),
-                )
-            };
-            let total_count = cards.len() as u32;
-            if let Some(before) = before {
-                let raw = URL_SAFE_NO_PAD
-                    .decode(before)
-                    .map_err(|_| "invalid title cursor")?;
-                let anchor: (Key, Option<String>) =
-                    serde_json::from_slice(&raw).map_err(|_| "invalid title cursor")?;
-                cards.retain(|c| key(c) > anchor);
-            }
-            cards.sort_by_cached_key(|c| key(c));
-            if cards.len() > STEP {
-                let raw = serde_json::to_vec(&key(cards[STEP - 1]))
-                    .map_err(|_| "invalid title anchor")?;
-                pages.push(ProjectCardPage {
-                    project_id: None,
-                    parent_thread_id: None,
-                    node_id: None,
-                    before: Some(URL_SAFE_NO_PAD.encode(raw)),
-                    remaining: (cards.len() - STEP) as u32,
-                    total_count,
-                });
-            }
-            cards.truncate(STEP);
-        }
-        ProjectCardRequest::Children {
-            parent_thread_id,
-            node_id,
+        } => fleet_list::search(
+            fleet_list::TerminalCtx {
+                host,
+                tx,
+                sub_id,
+                include_remote,
+                subs,
+            },
+            query,
+            scopes,
             before,
-        } => {
-            let invalid = "invalid launch cursor";
-            let (order, key) = if let Some(token) = before {
-                let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid)?;
-                let (kind, order, node, parent, key): (String, Order, Option<String>, String, Key) =
-                    serde_json::from_slice(&raw).map_err(|_| invalid)?;
-                if kind != "launch" || node != node_id || parent != parent_thread_id {
-                    return Err(invalid);
-                }
-                (order, Some(key))
-            } else {
-                (Order::Updated, None)
-            };
-            let family = family_ids(&cards);
-            let launchers = live_ids(&cards);
-            let keys = cards
-                .iter()
-                .filter(|c| {
-                    folded_launcher(c, &launchers, &family) == Some(parent_thread_id.as_str())
-                })
-                .map(|c| order.key(c))
-                .collect();
-            let (shown, page) = window(
-                keys,
-                order,
+        ),
+        ProjectCardRequest::List {
+            node_id,
+            local_only,
+            status,
+            query,
+            sort,
+            limit,
+            before,
+        } => fleet_list::list(
+            fleet_list::TerminalCtx {
+                host,
+                tx,
+                sub_id,
+                include_remote,
+                subs,
+            },
+            fleet_list::ListParams {
                 node_id,
-                None,
-                key.as_ref(),
-                LAUNCH_PAGE_STEP,
-                Some(parent_thread_id),
+                local_only,
+                status,
+                query,
+                sort,
+                limit,
+                before,
+            },
+        ),
+        ProjectCardRequest::Initial { .. } => Err("expected terminal project request"),
+        request => {
+            let node = match &request {
+                ProjectCardRequest::Lookup { node_id, .. }
+                | ProjectCardRequest::Next { node_id, .. }
+                | ProjectCardRequest::Children { node_id, .. } => node_id.as_deref(),
+                ProjectCardRequest::Initial { .. }
+                | ProjectCardRequest::Search { .. }
+                | ProjectCardRequest::List { .. } => unreachable!(),
+            };
+            if node.is_some() && !include_remote {
+                return Err("remote project reads require includeRemote");
+            }
+            let mut deferred = Vec::new();
+            let local = if node.is_none() {
+                // Even lookup uses the index. ThreadStore::card can verify a cold
+                // thread by refolding its log, which does not belong on the feed.
+                host.store()
+                    .cards()
+                    .into_iter()
+                    .filter(|card| match &request {
+                        ProjectCardRequest::Lookup { thread_ids, .. } => {
+                            thread_ids.contains(&card.id.0)
+                        }
+                        _ => true,
+                    })
+                    .map(|card| {
+                        let (card, unknown) = host.serve_snapshot_card(card);
+                        if unknown {
+                            deferred.push(card.id.clone());
+                        }
+                        card
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let hub = include_remote.then(|| host.remote_cards()).flatten();
+            let machines = if let Some(node) = node {
+                vec![
+                    hub.and_then(|h| h.answer_one(node))
+                        .ok_or("unknown project machine")?,
+                ]
+            } else {
+                Vec::new()
+            };
+            let mut cards: Vec<_> = local
+                .iter()
+                .chain(
+                    machines
+                        .iter()
+                        .flat_map(|m| m.changes.iter().filter_map(changed)),
+                )
+                .collect();
+            let mut pages = Vec::new();
+            match request {
+                ProjectCardRequest::Next {
+                    sort,
+                    node_id,
+                    project_id,
+                    before,
+                } => {
+                    let order = Order::parse(sort.as_deref())?;
+                    let key = before
+                        .as_deref()
+                        .map(|token| Anchor::decode(token, order, &node_id, &project_id))
+                        .transpose()?;
+                    let keys = roots(&cards)
+                        .filter(|c| {
+                            c.project_id.as_ref().map(|id| id.as_str()) == project_id.as_deref()
+                        })
+                        .map(|card| order.key(card))
+                        .collect();
+                    let (shown, page) =
+                        window(keys, order, node_id, project_id, key.as_ref(), STEP, None);
+                    pages.push(page);
+                    let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
+                    cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
+                }
+                ProjectCardRequest::Lookup { thread_ids, .. } => {
+                    cards.retain(|card| thread_ids.contains(&card.id.0));
+                }
+                ProjectCardRequest::Children {
+                    parent_thread_id,
+                    node_id,
+                    before,
+                } => {
+                    let invalid = "invalid launch cursor";
+                    let (order, key) = if let Some(token) = before {
+                        let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid)?;
+                        let (kind, order, node, parent, key): (
+                            String,
+                            Order,
+                            Option<String>,
+                            String,
+                            Key,
+                        ) = serde_json::from_slice(&raw).map_err(|_| invalid)?;
+                        if kind != "launch" || node != node_id || parent != parent_thread_id {
+                            return Err(invalid);
+                        }
+                        (order, Some(key))
+                    } else {
+                        (Order::Updated, None)
+                    };
+                    let family = family_ids(&cards);
+                    let launchers = live_ids(&cards);
+                    let keys = cards
+                        .iter()
+                        .filter(|c| {
+                            folded_launcher(c, &launchers, &family)
+                                == Some(parent_thread_id.as_str())
+                        })
+                        .map(|c| order.key(c))
+                        .collect();
+                    let (shown, page) = window(
+                        keys,
+                        order,
+                        node_id,
+                        None,
+                        key.as_ref(),
+                        LAUNCH_PAGE_STEP,
+                        Some(parent_thread_id),
+                    );
+                    pages.push(page);
+                    let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
+                    cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
+                }
+                ProjectCardRequest::Initial { .. }
+                | ProjectCardRequest::Search { .. }
+                | ProjectCardRequest::List { .. } => unreachable!(),
+            }
+            send_terminal_cards(
+                host,
+                tx,
+                sub_id,
+                subs,
+                cards.into_iter().take(LAUNCH_PAGE_STEP).cloned(),
+                pages,
+                deferred,
             );
-            pages.push(page);
-            let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
-            cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
+            Ok(())
         }
-        ProjectCardRequest::Initial { .. } => unreachable!(),
     }
-    for card in cards.into_iter().take(LAUNCH_PAGE_STEP) {
+}
+
+fn send_terminal_cards(
+    host: &dyn WsHost,
+    tx: &Tx,
+    sub_id: &str,
+    subs: &HashMap<String, Sub>,
+    cards: impl IntoIterator<Item = ThreadCard>,
+    pages: Vec<ProjectCardPage>,
+    deferred: Vec<ThreadId>,
+) {
+    for card in cards {
         for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
             if let Some(machine) = &card.machine {
                 hidden.remote_reveal(&machine.node_id, &card.id);
@@ -699,7 +727,7 @@ pub(super) fn terminal(
             tx,
             HostFrame::CardChanged {
                 sub_id: sub_id.to_owned(),
-                card: Box::new(card.clone()),
+                card: Box::new(card),
             },
         );
     }
@@ -707,5 +735,4 @@ pub(super) fn terminal(
     if !deferred.is_empty() {
         host.refresh_snapshot_cards(deferred);
     }
-    Ok(())
 }

@@ -317,6 +317,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         phones: None,
         push: false,
         launch_pages: false,
+        fleet_thread_pages: false,
         workspace_files_thread_scope: false,
         remote_panels: false,
         remote_mark_read: false,

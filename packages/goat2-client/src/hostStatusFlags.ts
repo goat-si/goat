@@ -10,6 +10,7 @@ export type HostStatusFlagEvent = "status" | "error" | "reset";
 export interface HostStatusFlags {
   readonly push: boolean;
   readonly launchPages: boolean;
+  readonly fleetThreadPages: boolean;
   /** host_status.workspaceFilesThreadScope: workspace file frames may name a thread. */
   readonly workspaceFilesThreadScope: boolean;
   /** Every remote* flag of the latest status (extractRemoteHostCapabilities); null without one. */
@@ -106,6 +107,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
   return {
     push: known("push") === true,
     launchPages: known("launchPages") === true,
+    fleetThreadPages: known("fleetThreadPages") === true,
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,
     remoteCaps: caps,
     remotePanels: remotePanelsSupported === true,
