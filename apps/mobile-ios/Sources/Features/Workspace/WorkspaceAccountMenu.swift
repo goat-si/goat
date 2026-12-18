@@ -189,7 +189,7 @@ extension WorkspaceViewModel {
         guard dockComposerPlaceholder != nil else { return }
         navigator.effects.selectionHaptic()
         if selectedTab == .bots {
-            navigator.selectDetail(.goatBot)
+            navigator.selectDetail(.goatBot())
         } else if usesTerminalComposer, let newTerminalAction {
             newTerminalAction()
         } else {

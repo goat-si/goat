@@ -81,7 +81,7 @@ final class S1WorkspaceShellTests: XCTestCase {
         XCTAssertEqual(workspace.selectedTab, .bots)
         XCTAssertEqual(workspace.dockComposerPlaceholder, "Message GOAT")
         workspace.dockComposerTapped()
-        XCTAssertEqual(workspace.navigator.path, [.goatBot], "Message GOAT pushes GoatBot, no prompt sheet")
+        XCTAssertEqual(workspace.navigator.path, [.goatBot()], "Message GOAT pushes GoatBot, no prompt sheet")
         XCTAssertEqual(haptics.count, 1)
         workspace.navigator.popToWorkspace()
 

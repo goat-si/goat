@@ -360,7 +360,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         workspace.selectedTab = .bots
         XCTAssertEqual(workspace.dockComposerPlaceholder, "Message GOAT")
         workspace.dockComposerTapped()
-        XCTAssertEqual(workspace.navigator.path, [.goatBot])
+        XCTAssertEqual(workspace.navigator.path, [.goatBot()])
         XCTAssertEqual(workspace.selectedTab, .bots)
         workspace.navigator.popToWorkspace()
 
