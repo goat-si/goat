@@ -130,16 +130,16 @@ pub(super) fn launchd_print_summary(out: &str) -> String {
     for raw in out.split('\n') {
         let line = raw.trim_end_matches('\r');
         let trimmed = line.trim();
-        if depth == 1 && line.starts_with('\t') && !line.starts_with("\t\t") {
-            if let Some((k, v)) = trimmed.split_once(" = ") {
-                if matches!(k, "state" | "pid" | "runs" | "last exit code")
-                    && !seen.contains(&k)
-                    && !v.is_empty()
-                {
-                    seen.push(k);
-                    parts.push(format!("{k} = {v}"));
-                }
-            }
+        if depth == 1
+            && line.starts_with('\t')
+            && !line.starts_with("\t\t")
+            && let Some((k, v)) = trimmed.split_once(" = ")
+            && matches!(k, "state" | "pid" | "runs" | "last exit code")
+            && !seen.contains(&k)
+            && !v.is_empty()
+        {
+            seen.push(k);
+            parts.push(format!("{k} = {v}"));
         }
         if trimmed.ends_with('{') {
             depth += 1;

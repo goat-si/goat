@@ -41,11 +41,21 @@ fn the_plist_keeps_an_executable_path_with_markup_characters_exact() {
         "{doc}"
     );
     assert!(doc.contains("<string>si.goat.goat2.pen</string>"));
-    assert!(doc.contains("<string>/Users/x &amp; y/.goat2/pen/daemon.log</string>"));
+    // the state folder as this OS joins it (launchd runs only on macOS; the template appends /daemon.log)
+    let log = |ch| {
+        let state = goat2_pen_store::dirs::default_dir_in(ch, Path::new(home));
+        format!(
+            "<string>{}/daemon.log</string>",
+            xml_text(state.to_str().unwrap())
+        )
+    };
+    assert!(doc.contains(&log(REL)), "{doc}");
+    assert!(log(REL).starts_with("<string>/Users/x &amp; y"));
     assert_eq!(plist_program(&doc).as_deref(), Some(exe));
     let dev = fill(LAUNCHD_PLIST, true, Path::new(exe), Path::new(home), Dev).unwrap();
     assert!(dev.contains("<string>si.goat.goat2.dev.pen</string>"));
-    assert!(dev.contains("/.goat2-dev/pen/daemon.log"));
+    assert!(dev.contains(&log(Dev)), "{dev}");
+    assert!(log(Dev).contains(".goat2-dev"));
 }
 
 #[test]

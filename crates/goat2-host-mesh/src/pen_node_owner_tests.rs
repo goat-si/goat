@@ -275,6 +275,9 @@ fn context<'a>(
     }
 }
 
+/// The default path's switch step runs the rollback when nothing answers (on Windows only after a yield, so this step
+/// runs no command there; [back_to_go] itself is tested on every OS below).
+#[cfg(not(windows))]
 #[tokio::test]
 async fn the_default_path_points_a_rust_launchd_service_back_at_goat2_pen() {
     let dir = tempfile::tempdir().unwrap();
@@ -363,5 +366,40 @@ async fn with_rust_selected_an_installed_rust_service_is_waited_for() {
     assert!(
         c.calls.lock().unwrap().is_empty(),
         "the Rust path changes no service"
+    );
+}
+
+/// The rollback itself on every OS: a goat2-pen-rust launchd job is pointed at the bundled goat2-pen through the
+/// existing refresh, with nothing in diagnostics.
+#[tokio::test]
+async fn back_to_go_repoints_a_rust_job_at_the_bundled_goat2_pen() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen");
+    std::fs::write(&bundled, "go").unwrap();
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("si.goat.goat2.pen.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    let reports = Mutex::new(Vec::new());
+    let report = |r: Option<String>| reports.lock().unwrap().push(r);
+    let c = cmds("/Users/u/.local/bin/goat2-pen-rust");
+    let cx = context(PenImpl::Go, dir.path(), &bundled, &report, &c);
+    let installed = InstalledService::Rust(RustService {
+        file: Some((file, dir.path().into())),
+    });
+    back_to_go(&cx, &Probe, installed).await;
+    let calls = c.calls.lock().unwrap().clone();
+    assert!(
+        calls
+            .iter()
+            .any(|l| l.starts_with("plutil -replace ProgramArguments")
+                && l.contains(&bundled.display().to_string())),
+        "{calls:?}"
+    );
+    assert!(
+        reports.lock().unwrap().is_empty(),
+        "{:?}",
+        reports.lock().unwrap()
     );
 }
