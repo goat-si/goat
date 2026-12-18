@@ -47,9 +47,15 @@ fn read_line(
 ) -> io::Result<Vec<u8>> {
     loop {
         if let Some(i) = buf.iter().position(|&b| b == b'\n') {
+            if i + 1 > cap {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "answer over the cap",
+                ));
+            }
             return Ok(buf.drain(..=i).collect());
         }
-        if buf.len() > cap {
+        if buf.len() >= cap {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "answer over the cap",
@@ -61,7 +67,8 @@ fn read_line(
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "i/o timeout"))?;
         s.set_read_timeout(Some(left))?;
         let mut chunk = [0u8; 8192];
-        match s.read(&mut chunk) {
+        let room = chunk.len().min(cap - buf.len());
+        match s.read(&mut chunk[..room]) {
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,

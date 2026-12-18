@@ -36,6 +36,16 @@ pub fn default_known_hosts(ch: ChannelTag) -> Option<PathBuf> {
     user_home().map(|h| h.join(".ssh").join(ssh_dir_name(ch)).join("known_hosts"))
 }
 
+/// The `known_hosts` the daemon writes: `<GOAT2_PEN_SSH_DIR>/known_hosts` joined lexically as Go's
+/// `filepath.Join` and the ssh config's `UserKnownHostsFile` do (a `..` after a symlink is not followed), else
+/// [`default_known_hosts`]. The folder's name is taken as the OS gives it, UTF-8 or not.
+pub fn known_hosts_in(ssh_dir: Option<std::ffi::OsString>, ch: ChannelTag) -> Option<PathBuf> {
+    match ssh_dir.filter(|d| !d.is_empty()) {
+        Some(d) => Some(gopath::clean_path(&PathBuf::from(d).join("known_hosts"))),
+        None => default_known_hosts(ch),
+    }
+}
+
 /// `defaultHostKeyGlob`.
 #[cfg(not(windows))]
 pub fn default_host_key_glob() -> String {

@@ -6,6 +6,7 @@
 //! `Glob`, `glob`, `cleanGlobPath`, `hasMeta`; `path.go`: `Clean`, `Dir`, `Join`, `Split`) for the GOOS this builds for.
 
 use std::io;
+use std::path::{Component, Path, PathBuf};
 
 /// The path separator (`filepath.Separator`).
 pub const SEP: char = if cfg!(windows) { '\\' } else { '/' };
@@ -14,14 +15,45 @@ fn is_sep(c: char) -> bool {
     c == '/' || (cfg!(windows) && c == '\\')
 }
 
-/// `filepath.Clean` (lexical; on Windows a drive prefix is kept as the first element and a UNC path keeps its two
-/// leading separators).
+/// `filepath.VolumeName`'s length: `C:` or `\\server\share` on Windows (`..` never pops it), 0 elsewhere.
+pub fn volume_len(p: &str) -> usize {
+    if !cfg!(windows) {
+        return 0;
+    }
+    let b = p.as_bytes();
+    let sep = |c: u8| c == b'/' || c == b'\\';
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        return 2;
+    }
+    if b.len() > 2 && sep(b[0]) && sep(b[1]) && !sep(b[2]) {
+        let host_end = (2..b.len()).find(|&i| sep(b[i])).unwrap_or(b.len());
+        if host_end + 1 >= b.len() {
+            return 0;
+        }
+        let share_end = (host_end + 1..b.len())
+            .find(|&i| sep(b[i]))
+            .unwrap_or(b.len());
+        if share_end > host_end + 1 {
+            return share_end;
+        }
+    }
+    0
+}
+
+/// `filepath.Clean`: lexical; a Windows volume (drive or UNC share) is kept whole and `..` never pops it.
 pub fn clean(p: &str) -> String {
     if p.is_empty() {
         return ".".into();
     }
-    let unc =
-        cfg!(windows) && p.len() > 2 && p[..2].chars().all(is_sep) && !p[2..].starts_with(is_sep);
+    let vl = volume_len(p);
+    let vol: String = p[..vl]
+        .chars()
+        .map(|c| if is_sep(c) { SEP } else { c })
+        .collect();
+    let p = &p[vl..];
+    if p.is_empty() && vl > 0 {
+        return vol;
+    }
     let rooted = p.starts_with(is_sep);
     let mut out: Vec<&str> = Vec::new();
     for part in p.split(is_sep) {
@@ -38,14 +70,35 @@ pub fn clean(p: &str) -> String {
         }
     }
     let body = out.join(&SEP.to_string());
-    if unc {
-        return format!("{SEP}{SEP}{body}");
-    }
-    match (rooted, body.is_empty()) {
+    let cleaned = match (rooted, body.is_empty()) {
         (true, _) => format!("{SEP}{body}"),
         (false, true) => ".".into(),
         (false, false) => body,
+    };
+    format!("{vol}{cleaned}")
+}
+
+/// [`clean`] for a path the OS names in bytes that need not be UTF-8: `.` dropped and `..` popped lexically, never
+/// past the root or the volume, so a symlink before a `..` is not followed (as Go's `filepath.Join` does).
+pub fn clean_path(p: &Path) -> PathBuf {
+    let mut out: Vec<Component<'_>> = Vec::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.last() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(c),
+            },
+            c => out.push(c),
+        }
     }
+    if out.is_empty() {
+        return PathBuf::from(".");
+    }
+    out.iter().collect()
 }
 
 /// `filepath.Split`: everything up to and including the last separator, and the rest.
@@ -356,6 +409,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clean_path_pops_dot_dot_lexically_and_never_past_the_root() {
+        assert_eq!(
+            clean_path(Path::new("/a/link/../known_hosts")),
+            PathBuf::from("/a/known_hosts")
+        );
+        assert_eq!(clean_path(Path::new("/../x")), PathBuf::from("/x"));
+        assert_eq!(clean_path(Path::new("a/../../x")), PathBuf::from("../x"));
+        assert_eq!(clean_path(Path::new("./")), PathBuf::from("."));
+        for p in ["/etc//ssh/./x/../y", "a/b/..", "/k/cm-"] {
+            assert_eq!(clean_path(Path::new(p)).to_str().unwrap(), clean(p), "{p}");
+        }
+    }
+
+    #[test]
     fn match_follows_go() {
         let ok = |p: &str, n: &str| matches(p, n).unwrap();
         assert!(ok("ssh_host_*_key.pub", "ssh_host_ed25519_key.pub"));
@@ -419,6 +486,24 @@ mod tests {
         assert_eq!(
             path_error("open", "/x", &io::Error::from_raw_os_error(libc::EACCES)),
             "open /x: permission denied"
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn dot_dot_never_pops_a_drive_or_a_share() {
+        assert_eq!(clean(r"\\srv\share\..\x"), r"\\srv\share\x");
+        assert_eq!(clean(r"\\srv\share"), r"\\srv\share");
+        assert_eq!(clean(r"C:\..\x"), r"C:\x");
+        assert_eq!(clean("C:/a/../b"), r"C:\b");
+        assert_eq!(volume_len("é\\x"), 0);
+        assert_eq!(
+            clean_path(Path::new(r"\\srv\share\..\x")),
+            PathBuf::from(r"\\srv\share\x")
         );
     }
 }

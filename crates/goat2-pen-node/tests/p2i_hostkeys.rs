@@ -190,3 +190,45 @@ async fn an_invalid_ssh_user_refuses_the_start_and_none_publishes_none() {
     );
     r.core.stop(goat2_pen_node::StopReason::Signal);
 }
+
+/// `GOAT2_PEN_SSH_DIR=<a>/link/..` with `link` a symlink elsewhere: the daemon's `known_hosts` is `<a>/known_hosts`,
+/// the file the ssh config's `UserKnownHostsFile` names (both joined lexically, as Go's `filepath.Join`), and a file
+/// beside the symlink's target is never replaced.
+#[test]
+fn known_hosts_follow_the_ssh_dir_lexically_as_the_config_does() {
+    let tmp = tempfile::Builder::new()
+        .prefix("p2i-khl-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(b.join("sub")).unwrap();
+    std::os::unix::fs::symlink(b.join("sub"), a.join("link")).unwrap();
+    std::fs::write(b.join("known_hosts"), "precious\n").unwrap();
+    let ssh_dir = format!("{}/link/..", a.display());
+    let path = goat2_pen_node::dashboard::hostkeys::known_hosts_in(
+        Some(ssh_dir.clone().into()),
+        ChannelTag::Release,
+    )
+    .unwrap();
+    assert_eq!(path, a.join("known_hosts"));
+    let var =
+        |k: &str| (k == "GOAT2_PEN_SSH_DIR").then(|| std::ffi::OsString::from(ssh_dir.clone()));
+    let env = SshEnv::paths_from(ChannelTag::Release, &var, Some(root.clone())).unwrap();
+    assert_eq!(
+        env.known_hosts,
+        path.to_str().unwrap(),
+        "the daemon writes the file the config names"
+    );
+    goat2_pen_node::dashboard::hostkeys::write_known_hosts(&path, "goat2-pen-x,goat2-pen-y k\n")
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(b.join("known_hosts")).unwrap(),
+        "precious\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.join("known_hosts")).unwrap(),
+        "goat2-pen-x,goat2-pen-y k\n"
+    );
+}

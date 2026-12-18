@@ -501,7 +501,7 @@ async fn every_answer_to_a_bearer_names_its_server_id_and_logout_ends_the_sessio
 async fn idle_connections_do_not_lock_the_page_out() {
     let s = scratch(&[]);
     let mut opts = DashboardOptions::new();
-    opts.idle_timeout = Duration::from_millis(300);
+    opts.idle_timeout = Duration::from_secs(2);
     let lane = DashboardLane::new(opts);
     let r = start(&s, s.options(), &[&lane]).await;
     let (port, _, _) = open(&s).await;

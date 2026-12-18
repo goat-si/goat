@@ -118,11 +118,8 @@ impl DashboardOptions {
     /// that wires the opener.
     pub fn from_env(ch: ChannelTag) -> Result<Self, String> {
         let var = |k: &str| std::env::var(env_name(ch, k)).unwrap_or_default();
-        let known_hosts = match std::env::var_os(env_name(ch, "SSH_DIR")).filter(|d| !d.is_empty())
-        {
-            Some(d) => PathBuf::from(d).join("known_hosts"),
-            None => hostkeys::default_known_hosts(ch).ok_or("$HOME is not defined")?,
-        };
+        let known_hosts = hostkeys::known_hosts_in(std::env::var_os(env_name(ch, "SSH_DIR")), ch)
+            .ok_or("$HOME is not defined")?;
         Ok(DashboardOptions {
             host_key_glob: var("HOSTKEYS"),
             ssh_user: var("SSH_USER"),

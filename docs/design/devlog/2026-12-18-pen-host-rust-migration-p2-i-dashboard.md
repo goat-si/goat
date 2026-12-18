@@ -95,6 +95,11 @@ browser helpers (`OS-LAUNCH`, "a command the person typed").
     it, `sshconfig.go:281-288`). A `GOAT2_PEN_SSH_DIR`, `GOAT2_PEN_HOME` or home folder whose name is not UTF-8 is
     refused before `ssh-config` writes (never read as unset, which would send the edits to `~/.ssh`); the daemon's
     `known_hosts` path takes the OS name as it is. The loopback reads at most 64 KiB for the implementation check.
+12. **One lexical join, from review round 2.** The daemon's `known_hosts` (`hostkeys::known_hosts_in`) joins
+    `GOAT2_PEN_SSH_DIR` lexically as Go's `filepath.Join` and the config's `UserKnownHostsFile` do, so
+    `SSH_DIR=<a>/link/..` names `<a>/known_hosts` on both sides and never a file beside the symlink's target (the
+    test failed with the raw join before the fix: `a/link/../known_hosts`). `gopath::clean` keeps a Windows drive or
+    UNC share whole, so `..` never leaves it (Windows-only unit test, NOT RUN here).
 
 ## Verification (head of this branch, macOS arm64)
 
