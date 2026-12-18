@@ -21,8 +21,20 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     };
     run_with(&home, &pos, &mut io::stdin().lock(), &mut out, &mut err)
 }
+/// `daemon.NormalizeFingerprint`: Go's `strings.ToUpper` maps each rune by its simple case mapping, so a rune whose
+/// upper case is several runes (`ß`) stays as it is.
 fn norm(s: &str) -> String {
-    s.trim().replace(' ', "").to_uppercase()
+    s.trim()
+        .replace(' ', "")
+        .chars()
+        .map(|c| {
+            let mut up = c.to_uppercase();
+            match (up.next(), up.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
 }
 fn pending(home: &Home) -> Result<Vec<Value>, String> {
     call(home, &json!({"op":"pending"}), None)
@@ -155,6 +167,11 @@ fn execute(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn fingerprints_normalize_as_go() {
+        assert_eq!(norm(" ab cd	"), "ABCD");
+        assert_eq!(norm("straße"), "STRAßE");
+    }
     use goat2_pen_store::ChannelTag;
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;

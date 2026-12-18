@@ -64,10 +64,17 @@ impl LoginRun<'_> {
             offer.mesh_id
         );
         for m in &members {
-            let _ = writeln!(self.out, "  {:<20} {}", m.name, fingerprint_of(&m.noise_pub));
+            let _ = writeln!(
+                self.out,
+                "  {:<20} {}",
+                m.name,
+                fingerprint_of(&m.noise_pub)
+            );
         }
         if members.is_empty() {
-            return Err(no_members(&offer.mesh_id, "lists no machines (every one logged out)").into());
+            return Err(
+                no_members(&offer.mesh_id, "lists no machines (every one logged out)").into(),
+            );
         }
         let q = format!(
             "Join it as {}? Every machine in it gets full access to this one, and this one to them.",
@@ -112,7 +119,11 @@ impl LoginRun<'_> {
                 "the sign-in expired before the approval, so registration waits for the next goat2-pen login"
             );
         }
-        let name = v.members.get(&me).map(|m| m.name.clone()).unwrap_or_default();
+        let name = v
+            .members
+            .get(&me)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
         let _ = writeln!(
             self.out,
             "member of mesh {mesh_id} as {name} ({} members), {} ms after sign-in",

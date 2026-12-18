@@ -31,8 +31,7 @@ use goat2_pen_node::account::client::{
     fleet_reset_help,
 };
 use goat2_pen_node::account::{
-    AccountDialer, LEFT_MARKER, NetAccountDialer, entitlement_refuses_relay,
-    load_entitlement_token,
+    AccountDialer, LEFT_MARKER, NetAccountDialer, entitlement_refuses_relay, load_entitlement_token,
 };
 use goat2_pen_proto::identity::{PenIdentity, fingerprint};
 use goat2_pen_proto::mesh::{owner, record};
@@ -114,10 +113,21 @@ pub(super) fn default_login_url(ch: Channel) -> String {
 fn flags(ch: Channel) -> Flags {
     Flags::new("login")
         .string("login-url", &default_login_url(ch), "login service URL")
-        .multi("relay", "relay URL (https://...); repeat for several relays")
+        .multi(
+            "relay",
+            "relay URL (https://...); repeat for several relays",
+        )
         .string("name", "", "this node's name")
-        .string("owner", "", "mesh owner name (only when initializing a new mesh)")
-        .bool("no-service", false, "never install a systemd or launchd service")
+        .string(
+            "owner",
+            "",
+            "mesh owner name (only when initializing a new mesh)",
+        )
+        .bool(
+            "no-service",
+            false,
+            "never install a systemd or launchd service",
+        )
         .bool("yes", false, "found or join without asking (for scripts)")
 }
 
@@ -170,14 +180,9 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             dialer: Arc::new(NetAccountDialer::default()),
             timing: Timing::default(),
         };
-        run_with(
-            &setup,
-            &f,
-            &mut stdin.lock(),
-            &mut out,
-            &mut err,
-            || open_state(inv.channel),
-        )
+        run_with(&setup, &f, &mut stdin.lock(), &mut out, &mut err, || {
+            open_state(inv.channel)
+        })
         .await
     })
 }
@@ -274,7 +279,10 @@ pub(super) async fn run_with(
     if owner_set {
         match MeshFile::load(&home) {
             Ok(Some(_)) => {
-                return fail(err, &"--owner can only be used when initializing a new mesh");
+                return fail(
+                    err,
+                    &"--owner can only be used when initializing a new mesh",
+                );
             }
             Ok(None) => {}
             Err(e) => return fail(err, &e),
@@ -604,7 +612,11 @@ impl LoginRun<'_> {
             if let Some(a) = &v.account
                 && a.sub != self.tok.account.sub
             {
-                let _ = writeln!(self.out, "{}", other_account_warning(&cur.set.mesh_id, &a.sub));
+                let _ = writeln!(
+                    self.out,
+                    "{}",
+                    other_account_warning(&cur.set.mesh_id, &a.sub)
+                );
             }
         }
         if !confirm(self.out, self.input, self.yes, &q) {
@@ -613,7 +625,15 @@ impl LoginRun<'_> {
         if cur.is_none() {
             let now = now_ms();
             let founded = if self.owner_set {
-                MeshFile::found_with_owner(&self.home, &self.id, &self.name, &self.owner, "", "", now)
+                MeshFile::found_with_owner(
+                    &self.home,
+                    &self.id,
+                    &self.name,
+                    &self.owner,
+                    "",
+                    "",
+                    now,
+                )
             } else {
                 MeshFile::found(&self.home, record::EPOCH_SHARED, &self.id, &self.name, now)
             };
