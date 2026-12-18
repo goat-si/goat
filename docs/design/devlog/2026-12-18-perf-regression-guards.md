@@ -24,7 +24,7 @@ Prevent permanent regressions in SQLite WAL hygiene, SQLite blob-length query co
    - Exercises 20 machines, 8,432 cards, and 1,344 children (672 launched grouped 8-9 per parent across 80 parents with shuffled timestamps so `launchFold.ts` runs real multi-sibling sorts + 672 subagent children).
    - Counts row `.id` accesses through array copies via row-level `Proxy` instrumentation, `Proxy` array/record counters, `vi.spyOn(Date, "parse")`, and atom subscriber counts with zero `performance.now()` / `Date.now()` deltas.
    - Shares the exact budget assertion helpers between green fleet tests and red mutation proofs (`events.reduce(applyShellStreamEvent, snapshot)`, broken streaming quiet-shell reuse, raw `Date.parse` sorting of the shuffled sibling groups, `Object.values(cards)` scan per delta, and unindexed `threads.find` per pending subagent).
-3. **Review Rounds 1–3 remediation (`gpt-6.3-astra`, high, default tier)**:
+3. **Review Rounds 1–4 remediation (`gpt-6.3-astra`, high, default tier)**:
    - Round 1 requested changes on `e5799bb6a3` (5 P1, 6 P2, 1 P3); addressed in `94db11bb38`.
    - Round 2 requested changes on `2a7d7f0652` (3 P1, 4 P2); addressed in `1fd7a20b50` and `cc9d2b17b8`:
      - SQLite WAL guard now checks actual pragma write statements (`PRAGMA ... =` / `pragma_update*`), never reads or diagnostics, and resolves sibling Rust helper bodies only when imported or module-qualified in the caller; also matches quoted `PRAGMA journal_mode = 'wal'` and masks embedded SQL comments.
@@ -38,6 +38,7 @@ Prevent permanent regressions in SQLite WAL hygiene, SQLite blob-length query co
      - Interval site keys include a stable, line-number-independent per-call discriminator (`<owner>[<cb>@<delay>]#<ord>`) so replacing one `useEffect` interval while adding a different `useEffect` interval in the same hook fails with 1 stale entry + 1 new violation.
      - Sibling Rust helper linking in `scripts/lib/perf-guards.ts` now binds `use` imports to the sibling module qualifier (`<mod>::...` or `super::...` for `mod.rs`), preventing `use first::configure;` from matching an unrelated `second.rs::configure`.
      - Replaced live-allowlist-coupled swap tests in `scripts/lib/perf-guards.test.ts` with self-contained synthetic fixtures + fixture allowlists (covering both cross-function and same-component sibling-`useEffect` swaps) so future allowlist shrinks never break unit tests.
+   - Round 4 caught one newly introduced P1 on `585088f3e0` (`scripts/lib/perf-guards-intervals.ts`: mixed `&&` with a single negative conjunct such as `if (!visible && !appActive) return;` falsely classified as negative); fixed to require both conjuncts to hold when inactive (`l.polarity === "negative" && r.polarity === "negative"`) and added the one-operator regression fixture on `useOfflineSnapshotAge.ts`.
 
 ## Active Branches/SHAs
 | Branch | Scope | Tip SHA (date) |

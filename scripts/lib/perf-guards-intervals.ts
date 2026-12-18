@@ -149,8 +149,8 @@ function classifyForegroundCondition(
         return { polarity: "positive", identifiers: [] };
       }
     }
-    // `a && b` is active-positive if EITHER operand requires active (`visible && appActive`);
-    // otherwise if either operand requires inactive and neither requires active, it is negative.
+    // `a && b` is active-positive if EITHER operand requires active (`visible && appActive`),
+    // and is guaranteed inactive-negative ONLY if BOTH operands hold when inactive.
     if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
       const l = classifyForegroundCondition(cur.left, stateParam);
       const r = classifyForegroundCondition(cur.right, stateParam);
@@ -160,13 +160,10 @@ function classifyForegroundCondition(
       if (l.polarity === "positive" || r.polarity === "positive") {
         return { polarity: "positive", identifiers: posIds };
       }
-      if (l.polarity === "negative" || r.polarity === "negative") {
+      if (l.polarity === "negative" && r.polarity === "negative") {
         return {
           polarity: "negative",
-          identifiers: [
-            ...(l.polarity === "negative" ? l.identifiers : []),
-            ...(r.polarity === "negative" ? r.identifiers : []),
-          ],
+          identifiers: [...l.identifiers, ...r.identifiers],
         };
       }
     }

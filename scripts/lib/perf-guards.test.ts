@@ -505,6 +505,14 @@ describe("perf-guards: Guard 8 (mobile-unpaused-setinterval)", () => {
       ).length,
       1,
     );
+    // Changing `||` to `&&` lets the interval run while visible and backgrounded -> MUST fail.
+    assert.equal(
+      analyzeMobileUnpausedIntervals(
+        offlineAgePath,
+        offlineAgeSrc.replace("if (!visible || !appActive) return;", "if (!visible && !appActive) return;"),
+      ).length,
+      1,
+    );
 
     // One-time AppState.currentState snapshot inside useEffect(..., []) is NOT reactive and must fail.
     const oneTimeSnapshot = `
