@@ -294,6 +294,7 @@ public struct ThreadSearchQuery: Sendable, Equatable {
     public let query: String
     public let machineID: String?
     public let runState: ThreadRunState?
+    public let runStates: Set<ThreadRunState>?
     public let ownedAgentsOnly: Bool
     public let includeArchived: Bool
     public let cursor: String?
@@ -303,6 +304,7 @@ public struct ThreadSearchQuery: Sendable, Equatable {
         query: String = "",
         machineID: String? = nil,
         runState: ThreadRunState? = nil,
+        runStates: Set<ThreadRunState>? = nil,
         ownedAgentsOnly: Bool = false,
         includeArchived: Bool = false,
         cursor: String? = nil,
@@ -311,6 +313,7 @@ public struct ThreadSearchQuery: Sendable, Equatable {
         self.query = query
         self.machineID = machineID
         self.runState = runState
+        self.runStates = runStates
         self.ownedAgentsOnly = ownedAgentsOnly
         self.includeArchived = includeArchived
         self.cursor = cursor

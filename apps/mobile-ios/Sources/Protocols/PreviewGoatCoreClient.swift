@@ -11,13 +11,28 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var messagesByThreadID: [String: [ThreadMessageItem]]
     var composerConfigByThreadID: [String: ComposerConfiguration]
     var outboxEntriesByID: [String: OutboxMessageEntry]
+    var inFlightOutboxRetryIDs: Set<String> = []
     var streamingActiveByThreadID: [String: Bool]
     var notificationPrivacy: NotificationPrivacyMode = .safeGeneric
     var appearancePreference: AppearancePreference = .system
     var storageBreakdown: StorageCacheBreakdown
 
-    public var forcedError: GoatCoreError?
-    public var simulateOfflineForThreadIDs: Set<String> = []
+    private var _forcedError: GoatCoreError?
+    private var _simulateOfflineForThreadIDs: Set<String> = []
+
+    public var forcedError: GoatCoreError? {
+        get { lock.withLock { _forcedError } }
+        set { lock.withLock { _forcedError = newValue } }
+    }
+
+    var simulateOfflineForThreadIDsUnsafe: Set<String> {
+        _simulateOfflineForThreadIDs
+    }
+
+    public var simulateOfflineForThreadIDs: Set<String> {
+        get { lock.withLock { _simulateOfflineForThreadIDs } }
+        set { lock.withLock { _simulateOfflineForThreadIDs = newValue } }
+    }
 
     public init(
         snapshot: WorkspaceSnapshot = PreviewGoatCoreFixtures.sampleSnapshot,

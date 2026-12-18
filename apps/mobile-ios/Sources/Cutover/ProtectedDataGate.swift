@@ -125,6 +125,14 @@ public final class ProtectedDataGate: @unchecked Sendable {
         return false
     }
 
+    /// Live, uncached query to the underlying protected-data availability provider.
+    ///
+    /// Required by Keychain cutover migration so a device relock after first unlock cannot
+    /// be mistaken for an unlocked clean install.
+    public var isCurrentlyUnlockedNow: Bool {
+        provider.isProtectedDataAvailable
+    }
+
     /// Suspends until protected data is available (or returns immediately if already available).
     /// Race-safe under pre-cancellation and concurrent task cancellation.
     public func waitUntilAvailable() async throws {

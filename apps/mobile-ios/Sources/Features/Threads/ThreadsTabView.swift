@@ -74,7 +74,8 @@ public struct ThreadsTabView: View {
             )
         case .loaded(let snapshot):
             let resolved = viewModel.resolvedThreads(from: snapshot.threads)
-            if resolved.isEmpty {
+            let canLoadMore = viewModel.hasMore || (!viewModel.hasSyncedRemoteSearch && snapshot.hasMoreThreads)
+            if resolved.isEmpty && !canLoadMore {
                 GoatEmptyStateView(
                     symbolName: viewModel.filterScope == .archived ? "archivebox" : "text.alignleft",
                     title: viewModel.filterScope == .archived ? "No archived threads" : "No matching threads",
@@ -88,7 +89,12 @@ public struct ThreadsTabView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        if viewModel.layoutMode == .grouped {
+                        if resolved.isEmpty {
+                            Text("No matches on the first page. Load older threads to search further back.")
+                                .font(GoatTokens.Typography.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .padding(.vertical, 8)
+                        } else if viewModel.layoutMode == .grouped {
                             let groups = viewModel.groupedByProject(from: resolved)
                             ForEach(groups, id: \.project) { group in
                                 VStack(alignment: .leading, spacing: 8) {

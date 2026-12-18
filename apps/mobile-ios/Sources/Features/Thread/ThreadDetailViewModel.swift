@@ -1,12 +1,26 @@
 import Foundation
 import Observation
+import UniformTypeIdentifiers
+
+/// Dedicated observable box isolating streaming text mutations to the leaf streaming view.
+@Observable
+@MainActor
+public final class ThreadStreamingTailStore {
+    public var messageID: String?
+    public var text: String = ""
+
+    public init() {}
+}
 
 @Observable
 @MainActor
 public final class ThreadDetailViewModel {
     public let threadID: String
+    public let machineID: String?
     public let client: any GoatCoreClientProtocol
     public let renderContract: ThreadFeedRenderContract
+    public let biometricAuthorizer: any BiometricApprovalAuthorizer
+    public let streamingTail = ThreadStreamingTailStore()
 
     public var draftText: String = ""
     public var sendErrorMessage: String?
@@ -17,20 +31,31 @@ public final class ThreadDetailViewModel {
 
     public private(set) var isSending: Bool = false
     public private(set) var isStoppingRun: Bool = false
+    public private(set) var inFlightOutboxIDs: Set<String> = []
     public private(set) var loadState: ThreadDetailLoadState = .idle
     public private(set) var composerConfig: ComposerConfiguration = ComposerConfiguration()
     public private(set) var outboxEntries: [OutboxMessageEntry] = []
-    public private(set) var streamingTailMessageID: String?
-    public private(set) var streamingTailText: String = ""
+
+    private var loadGeneration: UInt64 = 0
 
     public init(
         threadID: String,
+        machineID: String? = nil,
         client: any GoatCoreClientProtocol,
-        renderContract: ThreadFeedRenderContract = .nativeDefault
+        renderContract: ThreadFeedRenderContract = .nativeDefault,
+        biometricAuthorizer: any BiometricApprovalAuthorizer = FailClosedBiometricAuthorizer()
     ) {
         self.threadID = threadID
+        self.machineID = machineID
         self.client = client
         self.renderContract = renderContract
+        self.biometricAuthorizer = biometricAuthorizer
+    }
+
+    /// Composite machine + thread identity used by SwiftUI `.task(id:)` so switching to an identical
+    /// `threadID` on another machine always reloads cleanly.
+    public var loadTaskKey: String {
+        "\(machineID ?? "default")::\(threadID)"
     }
 
     /// Switches composer pill corner radius (`27pt` compact / `31pt` multiline) as draft text wraps.
@@ -40,6 +65,14 @@ public final class ThreadDetailViewModel {
 
     public var composerCornerRadius: CGFloat {
         isMultilineDraft ? GoatTokens.Radius.composerMultiline : GoatTokens.Radius.composerCompact
+    }
+
+    public var streamingTailMessageID: String? {
+        streamingTail.messageID
+    }
+
+    public var streamingTailText: String {
+        streamingTail.text
     }
 
     public var messages: [ThreadMessageItem] {
@@ -58,7 +91,7 @@ public final class ThreadDetailViewModel {
 
     public var isStreamingActive: Bool {
         if case .loaded(let detail) = loadState {
-            return detail.isStreamingActive || streamingTailMessageID != nil
+            return detail.isStreamingActive || streamingTail.messageID != nil
         }
         return false
     }
@@ -113,23 +146,28 @@ public final class ThreadDetailViewModel {
     }
 
     public func load() async {
+        loadGeneration &+= 1
+        let gen = loadGeneration
         loadState = .loading
         do {
             let detail = try await client.loadThreadDetail(threadID: threadID)
+            guard gen == loadGeneration else { return }
             applyLoadedDetail(detail)
         } catch {
+            guard gen == loadGeneration else { return }
             loadState = .failed(error.localizedDescription)
         }
     }
 
     public func sendDraft() async {
+        guard !isSending else { return }
         let rawDraft = draftText
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
-        guard (!trimmed.isEmpty || !attachmentsSnapshot.isEmpty), !isSending else { return }
+        guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return }
 
         if isMachineOffline {
-            await queueCurrentDraftToOutbox()
+            await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
             return
         }
 
@@ -165,26 +203,44 @@ public final class ThreadDetailViewModel {
     }
 
     public func queueCurrentDraftToOutbox() async {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isSending else { return }
+        let rawDraft = draftText
+        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return }
+        await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
+    }
+
+    private func enqueueSnapshotToOutbox(
+        rawDraft: String,
+        trimmed: String,
+        attachments: [ComposerAttachmentItem]
+    ) async {
+        isSending = true
         sendErrorMessage = nil
+        // Clear draft & attachments BEFORE suspending so newer edits typed mid-flight are never wiped.
+        draftText = ""
+        stagedAttachments = []
+        defer { isSending = false }
+
         do {
             let entry = try await client.queueOutboxMessage(
                 threadID: threadID,
                 text: trimmed,
-                attachments: attachmentsSnapshot
+                attachments: attachments
             )
             outboxEntries.append(entry)
-            draftText = ""
-            stagedAttachments = []
         } catch {
-            sendErrorMessage = error.localizedDescription
+            restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, error: error)
         }
     }
 
     public func retryOutboxEntry(id: String) async {
+        guard !inFlightOutboxIDs.contains(id) else { return }
+        inFlightOutboxIDs.insert(id)
         sendErrorMessage = nil
+        defer { inFlightOutboxIDs.remove(id) }
+
         do {
             let sent = try await client.retryOutboxMessage(entryID: id)
             outboxEntries.removeAll { $0.id == id }
@@ -195,7 +251,11 @@ public final class ThreadDetailViewModel {
     }
 
     public func cancelOutboxEntry(id: String) async {
+        guard !inFlightOutboxIDs.contains(id) else { return }
+        inFlightOutboxIDs.insert(id)
         sendErrorMessage = nil
+        defer { inFlightOutboxIDs.remove(id) }
+
         do {
             try await client.cancelOutboxMessage(entryID: id)
             outboxEntries.removeAll { $0.id == id }
@@ -207,9 +267,12 @@ public final class ThreadDetailViewModel {
     public func stopActiveRun() async {
         guard !isStoppingRun else { return }
         isStoppingRun = true
+        loadGeneration &+= 1
+        let gen = loadGeneration
         defer { isStoppingRun = false }
         do {
             let detail = try await client.stopThreadRun(threadID: threadID)
+            guard gen == loadGeneration else { return }
             applyLoadedDetail(detail)
         } catch {
             sendErrorMessage = error.localizedDescription
@@ -230,12 +293,60 @@ public final class ThreadDetailViewModel {
         stagedAttachments.append(attachment)
     }
 
+    /// Validates and stages real files picked via `.fileImporter` (never fabricates placeholder files).
+    public func stageImportedFileURLs(_ urls: [URL]) {
+        sendErrorMessage = nil
+        for url in urls {
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if didAccess {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            guard url.isFileURL else {
+                sendErrorMessage = "Only local files can be attached."
+                continue
+            }
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .isRegularFileKey])
+            guard values?.isRegularFile != false else {
+                sendErrorMessage = "Folders cannot be attached directly."
+                continue
+            }
+            let byteSize = Int64(values?.fileSize ?? 0)
+            let mimeType = values?.contentType?.preferredMIMEType ?? "application/octet-stream"
+            let item = ComposerAttachmentItem(
+                id: "att-\(url.lastPathComponent)-\(byteSize)-\(url.path.hashValue)",
+                fileName: url.lastPathComponent,
+                mimeType: mimeType,
+                sizeLabel: StorageCacheBreakdown.formatBytes(byteSize),
+                localURI: url.absoluteString
+            )
+            addStagedAttachment(item)
+        }
+    }
+
     public func removeStagedAttachment(id: String) {
         stagedAttachments.removeAll { $0.id == id }
     }
 
     public func resolveInlineApproval(decisionID: String, action: InboxDecisionAction) async {
         sendErrorMessage = nil
+        let matchingApproval = messages.compactMap(\.inlineApproval).first { $0.decisionID == decisionID }
+        if action == .approve, (matchingApproval?.requiresBiometricApproval ?? false) {
+            let outcome = await biometricAuthorizer.authorizeApproval(
+                reason: "Authenticate to approve: \(matchingApproval?.title ?? "Protected action")"
+            )
+            switch outcome {
+            case .authorized:
+                break
+            case .cancelled:
+                sendErrorMessage = "Biometric approval cancelled."
+                return
+            case .denied(let reason), .unavailable(let reason):
+                sendErrorMessage = reason
+                return
+            }
+        }
         do {
             try await client.resolveDecision(decisionID: decisionID, action: action)
             await load()
@@ -260,16 +371,53 @@ public final class ThreadDetailViewModel {
     // MARK: - Leaf Streaming & Scroll Anchor Control
 
     public func appendStreamingChunk(_ chunk: String, for messageID: String) {
-        streamingTailMessageID = messageID
-        streamingTailText += chunk
+        if streamingTail.messageID != messageID {
+            streamingTail.messageID = messageID
+            streamingTail.text = chunk
+        } else {
+            streamingTail.text += chunk
+        }
         if !scrollState.isPinnedToBottom {
             scrollState.unreadWhileDetachedCount += 1
         }
     }
 
     public func finalizeStreamingTail() {
-        streamingTailMessageID = nil
-        streamingTailText = ""
+        if let activeID = streamingTail.messageID,
+           !streamingTail.text.isEmpty,
+           case .loaded(let existing) = loadState {
+            let committedText = streamingTail.text
+            let updatedMessages = existing.messages.map { msg -> ThreadMessageItem in
+                guard msg.id == activeID else { return msg }
+                return ThreadMessageItem(
+                    id: msg.id,
+                    role: msg.role,
+                    authorLabel: msg.authorLabel,
+                    body: committedText,
+                    timestampLabel: msg.timestampLabel,
+                    isStreaming: false,
+                    toolCalls: msg.toolCalls,
+                    diffPreview: msg.diffPreview,
+                    inlineApproval: msg.inlineApproval,
+                    askRequest: msg.askRequest
+                )
+            }
+            loadState = .loaded(
+                ThreadDetailSnapshot(
+                    summary: existing.summary,
+                    messages: updatedMessages,
+                    activeModelLabel: existing.activeModelLabel,
+                    composerConfig: composerConfig,
+                    availableModels: existing.availableModels,
+                    autocompleteItems: existing.autocompleteItems,
+                    outboxEntries: outboxEntries,
+                    isStreamingActive: false,
+                    isMachineOffline: existing.isMachineOffline
+                )
+            )
+        }
+        streamingTail.messageID = nil
+        streamingTail.text = ""
     }
 
     public func updateScrollPinnedToBottom(_ isPinned: Bool) {
@@ -293,11 +441,11 @@ public final class ThreadDetailViewModel {
         composerConfig = detail.composerConfig
         outboxEntries = detail.outboxEntries
         if let streaming = detail.messages.last(where: \.isStreaming) {
-            streamingTailMessageID = streaming.id
-            streamingTailText = streaming.body
+            streamingTail.messageID = streaming.id
+            streamingTail.text = streaming.body
         } else {
-            streamingTailMessageID = nil
-            streamingTailText = ""
+            streamingTail.messageID = nil
+            streamingTail.text = ""
         }
     }
 
@@ -334,6 +482,10 @@ public final class ThreadDetailViewModel {
         }
         if stagedAttachments.isEmpty {
             stagedAttachments = attachments
+        } else {
+            for att in attachments where !stagedAttachments.contains(where: { $0.id == att.id }) {
+                stagedAttachments.insert(att, at: 0)
+            }
         }
     }
 }

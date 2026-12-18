@@ -13,16 +13,20 @@ public final class PairingViewModel {
     public var pairingLinkText: String = ""
     public var manualCodeText: String = ""
     public private(set) var submissionState: PairingSubmissionState = .idle
-    public private(set) var cutoverState: KeychainCutoverMigrationState = .idle
+    public private(set) var cutoverState: KeychainCutoverMigrationState
+
+    private var submissionGeneration: UInt64 = 0
 
     public init(
         client: any GoatCoreClientProtocol,
         identity: GoatAppIdentity = .current(),
-        migrator: LegacyExpoSecureStoreMigrator? = nil
+        migrator: LegacyExpoSecureStoreMigrator? = nil,
+        initialCutoverState: KeychainCutoverMigrationState = .idle
     ) {
         self.client = client
         self.identity = identity
         self.migrator = migrator
+        self.cutoverState = initialCutoverState
     }
 
     public var activeRoutePreview: PairingRoutePreview {
@@ -67,15 +71,21 @@ public final class PairingViewModel {
     }
 
     public func reconnect(machine: MachineSummary) async -> MachineSummary? {
+        guard !submissionState.isBusy else { return nil }
+        submissionGeneration &+= 1
+        let gen = submissionGeneration
         submissionState = .reconnecting(machineName: machine.name)
         do {
             let reconnected = try await client.reconnectMachine(id: machine.id)
+            guard gen == submissionGeneration else { return nil }
             submissionState = .paired(reconnected)
             return reconnected
         } catch let error as GoatCoreError {
+            guard gen == submissionGeneration else { return nil }
             apply(coreError: error)
             return nil
         } catch {
+            guard gen == submissionGeneration else { return nil }
             submissionState = .failed(error.localizedDescription)
             return nil
         }
@@ -96,10 +106,15 @@ public final class PairingViewModel {
     }
 
     public func resetState() {
+        submissionGeneration &+= 1
         submissionState = .idle
     }
 
     private func submit(_ input: PairingMethodInput) async {
+        guard !submissionState.isBusy else { return }
+        submissionGeneration &+= 1
+        let gen = submissionGeneration
+
         submissionState = .validating
         if let validationError = validate(input) {
             submissionState = .failed(validationError)
@@ -108,10 +123,13 @@ public final class PairingViewModel {
         submissionState = .submitting
         do {
             let machine = try await client.pairMachine(input: input)
+            guard gen == submissionGeneration else { return }
             submissionState = .paired(machine)
         } catch let error as GoatCoreError {
+            guard gen == submissionGeneration else { return }
             apply(coreError: error)
         } catch {
+            guard gen == submissionGeneration else { return }
             submissionState = .failed(error.localizedDescription)
         }
     }

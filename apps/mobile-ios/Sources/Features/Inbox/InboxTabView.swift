@@ -125,14 +125,24 @@ public struct InboxTabView: View {
                                         ),
                                         onApprove: {
                                             Task {
-                                                if await viewModel.resolve(itemID: item.id, action: .approve, using: workspace.client) {
+                                                if await viewModel.resolve(
+                                                    item: item,
+                                                    action: .approve,
+                                                    using: workspace.client,
+                                                    authorizer: workspace.biometricAuthorizer
+                                                ) {
                                                     await workspace.refresh()
                                                 }
                                             }
                                         },
                                         onDeny: {
                                             Task {
-                                                if await viewModel.resolve(itemID: item.id, action: .deny, using: workspace.client) {
+                                                if await viewModel.resolve(
+                                                    item: item,
+                                                    action: .deny,
+                                                    using: workspace.client,
+                                                    authorizer: workspace.biometricAuthorizer
+                                                ) {
                                                     await workspace.refresh()
                                                 }
                                             }

@@ -14,6 +14,8 @@ final class FakeProtectedDataProvider: ProtectedDataAvailabilityProvider, @unche
         deinit { onCancel() }
     }
 
+    private var observerRegisteredWaiters: [CheckedContinuation<Void, Never>] = []
+
     init(available: Bool) {
         self.available = available
     }
@@ -24,9 +26,36 @@ final class FakeProtectedDataProvider: ProtectedDataAvailabilityProvider, @unche
 
     func observeAvailability(_ handler: @escaping @Sendable () -> Void) -> AnyObject {
         let id = UUID()
-        lock.withLock { handlers[id] = handler }
+        let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            handlers[id] = handler
+            let list = observerRegisteredWaiters
+            observerRegisteredWaiters.removeAll()
+            return list
+        }
+        for waiter in waiters {
+            waiter.resume()
+        }
         return Token { [weak self] in
             self?.lock.withLock { _ = self?.handlers.removeValue(forKey: id) }
+        }
+    }
+
+    func waitForObserverRegistration() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let alreadyRegistered = lock.withLock { () -> Bool in
+                if !handlers.isEmpty { return true }
+                observerRegisteredWaiters.append(continuation)
+                return false
+            }
+            if alreadyRegistered {
+                continuation.resume()
+            }
+        }
+    }
+
+    func relock() {
+        lock.withLock {
+            available = false
         }
     }
 

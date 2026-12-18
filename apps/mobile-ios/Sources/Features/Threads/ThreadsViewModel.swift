@@ -18,15 +18,17 @@ public final class ThreadsViewModel {
     public private(set) var isLoadingMore: Bool = false
     public private(set) var hasSyncedRemoteSearch: Bool = false
     public private(set) var actionErrorMessage: String?
+    private var searchGeneration: UInt64 = 0
 
     public init() {}
 
     public var activeSearchQuery: ThreadSearchQuery {
-        let runState: ThreadRunState? = (filterScope == .active) ? .running : nil
+        let runStates: Set<ThreadRunState>? = (filterScope == .active) ? [.running, .needsApproval] : nil
         return ThreadSearchQuery(
             query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
             machineID: selectedMachineID,
-            runState: runState,
+            runState: nil,
+            runStates: runStates,
             ownedAgentsOnly: ownedAgentsOnly,
             includeArchived: filterScope == .archived,
             cursor: nil,
@@ -82,20 +84,25 @@ public final class ThreadsViewModel {
     }
 
     public func executeSearch(using client: any GoatCoreClientProtocol) async {
+        searchGeneration &+= 1
+        let gen = searchGeneration
         actionErrorMessage = nil
         do {
             let page = try await client.searchThreads(query: activeSearchQuery)
+            guard gen == searchGeneration else { return }
             pagedItems = page.items
             nextCursor = page.nextCursor
             hasMore = page.hasMore
             hasSyncedRemoteSearch = true
         } catch {
+            guard gen == searchGeneration else { return }
             actionErrorMessage = error.localizedDescription
         }
     }
 
     public func loadMore(using client: any GoatCoreClientProtocol) async {
         guard !isLoadingMore, let cursor = nextCursor else { return }
+        let gen = searchGeneration
         isLoadingMore = true
         actionErrorMessage = nil
         defer { isLoadingMore = false }
@@ -104,6 +111,7 @@ public final class ThreadsViewModel {
             query: activeSearchQuery.query,
             machineID: activeSearchQuery.machineID,
             runState: activeSearchQuery.runState,
+            runStates: activeSearchQuery.runStates,
             ownedAgentsOnly: activeSearchQuery.ownedAgentsOnly,
             includeArchived: activeSearchQuery.includeArchived,
             cursor: cursor,
@@ -111,6 +119,7 @@ public final class ThreadsViewModel {
         )
         do {
             let page = try await client.searchThreads(query: nextQuery)
+            guard gen == searchGeneration else { return }
             var seen = Set(pagedItems.map(\.id))
             var merged = pagedItems
             for item in page.items where !seen.contains(item.id) {
@@ -122,6 +131,7 @@ public final class ThreadsViewModel {
             hasMore = page.hasMore
             hasSyncedRemoteSearch = true
         } catch {
+            guard gen == searchGeneration else { return }
             actionErrorMessage = error.localizedDescription
         }
     }

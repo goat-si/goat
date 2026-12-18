@@ -2,11 +2,20 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
+private struct TestBiometricAuthorizer: BiometricApprovalAuthorizer {
+    let outcome: BiometricAuthorizationOutcome
+    func authorizeApproval(reason: String) async -> BiometricAuthorizationOutcome { outcome }
+}
+
 final class InboxPriorityTests: XCTestCase {
     @MainActor
     func testPriorityBucketsBadgeSyncAndReverseSnoozeUnsnooze() async {
         let client = PreviewGoatCoreClient()
-        let workspace = WorkspaceViewModel(client: client, identity: .preview)
+        let workspace = WorkspaceViewModel(
+            client: client,
+            identity: .preview,
+            biometricAuthorizer: TestBiometricAuthorizer(outcome: .authorized)
+        )
         let inboxVM = InboxViewModel()
 
         await workspace.refresh()
@@ -14,7 +23,6 @@ final class InboxPriorityTests: XCTestCase {
             return XCTFail("Expected loaded snapshot")
         }
 
-        // Exact GOAT 1 priority bucket ordering
         let sections = inboxVM.sections(from: initialSnapshot.inboxItems)
         XCTAssertEqual(sections.map(\.bucket), [.needsYou, .running, .unreadDone, .snoozed])
 
@@ -23,7 +31,7 @@ final class InboxPriorityTests: XCTestCase {
         XCTAssertEqual(initialSnapshot.inboxItems.count, 5)
         XCTAssertTrue(WorkspaceTab.inbox.showsAttentionDot(needsYouCount: workspace.needsYouCount))
 
-        // Snooze a Needs You item -> moves to Snoozed and decrements needsYouCount (2 -> 1)
+        // Snooze -> moves to Snoozed and decrements needsYouCount (2 -> 1)
         let didSnooze = await inboxVM.snooze(itemID: "dec-1", durationLabel: "2h", using: client)
         XCTAssertTrue(didSnooze)
         await workspace.refresh()
@@ -43,28 +51,71 @@ final class InboxPriorityTests: XCTestCase {
     }
 
     @MainActor
-    func testInlineApproveAnswerMarkReadAndMarkAllRead() async {
+    func testBiometricProtectedApprovalEnforcesCancellationDenialAndFailClosed() async {
         let client = PreviewGoatCoreClient()
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         let inboxVM = InboxViewModel()
 
         await workspace.refresh()
+        guard let protectedItem = workspace.snapshot?.inboxItems.first(where: { $0.id == "dec-1" }) else {
+            return XCTFail("Missing biometric-protected dec-1")
+        }
+        XCTAssertTrue(protectedItem.requiresBiometricApproval)
+
+        // Fail-closed default blocks approval
+        let failClosedResult = await inboxVM.resolve(item: protectedItem, action: .approve, using: client)
+        XCTAssertFalse(failClosedResult)
+        XCTAssertNotNil(inboxVM.actionErrorMessage)
+
+        // Biometric cancellation blocks approval
+        let cancelledResult = await inboxVM.resolve(
+            item: protectedItem,
+            action: .approve,
+            using: client,
+            authorizer: TestBiometricAuthorizer(outcome: .cancelled)
+        )
+        XCTAssertFalse(cancelledResult)
+        XCTAssertEqual(inboxVM.actionErrorMessage, "Biometric approval cancelled.")
+
+        // Biometric denial blocks approval
+        let deniedResult = await inboxVM.resolve(
+            item: protectedItem,
+            action: .approve,
+            using: client,
+            authorizer: TestBiometricAuthorizer(outcome: .denied("Face ID did not match."))
+        )
+        XCTAssertFalse(deniedResult)
+        XCTAssertEqual(inboxVM.actionErrorMessage, "Face ID did not match.")
+
+        // Decision MUST still remain unresolved
+        await workspace.refresh()
         XCTAssertEqual(workspace.needsYouCount, 2)
 
-        // Inline approve resolves dec-1
-        let approved = await inboxVM.resolve(itemID: "dec-1", action: .approve, using: client)
-        XCTAssertTrue(approved)
+        // Verified biometric authorization allows approval
+        let authorizedResult = await inboxVM.resolve(
+            item: protectedItem,
+            action: .approve,
+            using: client,
+            authorizer: TestBiometricAuthorizer(outcome: .authorized)
+        )
+        XCTAssertTrue(authorizedResult)
         await workspace.refresh()
         XCTAssertEqual(workspace.needsYouCount, 1)
+    }
 
-        // Inline answer resolves dec-ask-2 and clears draft
+    @MainActor
+    func testInlineAnswerMarkReadAndMarkAllRead() async {
+        let client = PreviewGoatCoreClient()
+        let workspace = WorkspaceViewModel(client: client, identity: .preview)
+        let inboxVM = InboxViewModel()
+
+        await workspace.refresh()
         inboxVM.setDraftAnswer("Grouped by project", for: "dec-ask-2")
         let answered = await inboxVM.submitAnswer(itemID: "dec-ask-2", using: client)
         XCTAssertTrue(answered)
         XCTAssertEqual(inboxVM.draftAnswer(for: "dec-ask-2"), "")
         await workspace.refresh()
-        XCTAssertEqual(workspace.needsYouCount, 0)
-        XCTAssertFalse(WorkspaceTab.inbox.showsAttentionDot(needsYouCount: workspace.needsYouCount))
+        XCTAssertEqual(workspace.needsYouCount, 1)
 
         // Mark read removes Unread Done item
         let markedRead = await inboxVM.markRead(itemID: "dec-done-4", using: client)

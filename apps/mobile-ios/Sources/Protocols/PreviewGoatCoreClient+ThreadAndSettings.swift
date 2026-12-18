@@ -28,7 +28,7 @@ extension PreviewGoatCoreClient {
                 autocompleteItems: PreviewGoatCoreFixtures.sampleAutocompleteItems,
                 outboxEntries: outbox,
                 isStreamingActive: streamingActiveByThreadID[threadID] ?? false,
-                isMachineOffline: simulateOfflineForThreadIDs.contains(threadID)
+                isMachineOffline: simulateOfflineForThreadIDsUnsafe.contains(threadID)
             )
         }
     }
@@ -45,7 +45,7 @@ extension PreviewGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Message cannot be empty")
         }
         return try lock.withLock {
-            if simulateOfflineForThreadIDs.contains(threadID) {
+            if simulateOfflineForThreadIDsUnsafe.contains(threadID) {
                 throw GoatCoreError.environmentOffline(environmentID: snapshot.activeMachine?.name ?? "host")
             }
             if let configuration {
@@ -124,13 +124,22 @@ extension PreviewGoatCoreClient {
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
         try checkForcedError()
         let entry = try lock.withLock { () -> OutboxMessageEntry in
+            guard !inFlightOutboxRetryIDs.contains(entryID) else {
+                throw GoatCoreError.rpcFailure(message: "Outbox item \(entryID) is already being retried.")
+            }
             guard let found = outboxEntriesByID[entryID] else {
                 throw GoatCoreError.rpcFailure(message: "Outbox item \(entryID) not found")
             }
-            if simulateOfflineForThreadIDs.contains(found.threadID) {
+            if simulateOfflineForThreadIDsUnsafe.contains(found.threadID) {
                 throw GoatCoreError.environmentOffline(environmentID: snapshot.activeMachine?.name ?? "host")
             }
+            inFlightOutboxRetryIDs.insert(entryID)
             return found
+        }
+        defer {
+            lock.withLock {
+                _ = inFlightOutboxRetryIDs.remove(entryID)
+            }
         }
         let sent = try await sendMessage(
             threadID: entry.threadID,
@@ -146,7 +155,10 @@ extension PreviewGoatCoreClient {
 
     public func cancelOutboxMessage(entryID: String) async throws {
         try checkForcedError()
-        lock.withLock {
+        try lock.withLock {
+            guard !inFlightOutboxRetryIDs.contains(entryID) else {
+                throw GoatCoreError.rpcFailure(message: "Cannot cancel outbox item \(entryID) while retry is in flight.")
+            }
             _ = outboxEntriesByID.removeValue(forKey: entryID)
         }
     }
@@ -209,7 +221,7 @@ extension PreviewGoatCoreClient {
     // MARK: - Internal Helpers
 
     func checkForcedError() throws {
-        if let err = lock.withLock({ forcedError }) {
+        if let err = forcedError {
             throw err
         }
     }
@@ -219,6 +231,7 @@ extension PreviewGoatCoreClient {
             if !query.includeArchived && thread.isArchived { return false }
             if query.ownedAgentsOnly && !thread.isOwnedAgent { return false }
             if let machineID = query.machineID, !machineID.isEmpty, thread.machineID != machineID { return false }
+            if let runStates = query.runStates, !runStates.isEmpty, !runStates.contains(thread.runState) { return false }
             if let runState = query.runState, thread.runState != runState { return false }
             let needle = query.query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !needle.isEmpty else { return true }
@@ -311,19 +324,21 @@ extension PreviewGoatCoreClient {
             guard trimmed.contains("://") else {
                 throw GoatCoreError.invalidPairingInput(reason: "Scanned QR code did not contain a valid GOAT pairing URL.")
             }
-            let route: ConnectionRouteKind = trimmed.contains("100.")
+            let sanitized = Self.sanitizedDisplayAddress(from: trimmed)
+            let route: ConnectionRouteKind = sanitized.contains("100.")
                 ? .tailscaleDirect
-                : (trimmed.contains("192.168.") ? .directLAN : .penRelay)
-            return ("qr-\(trimmed.count)", "Paired via QR", route, trimmed)
+                : (sanitized.contains("192.168.") || sanitized.contains(".local") ? .directLAN : .penRelay)
+            return ("qr-\(trimmed.count)", "Paired via QR", route, sanitized)
         case .pairingURI(let uri):
             let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.contains("://") else {
                 throw GoatCoreError.invalidPairingInput(reason: "Enter a valid pairing link (e.g. goat2-native://pair/...).")
             }
-            let route: ConnectionRouteKind = trimmed.contains("tailscale") || trimmed.contains("100.")
+            let sanitized = Self.sanitizedDisplayAddress(from: trimmed)
+            let route: ConnectionRouteKind = sanitized.contains("tailscale") || sanitized.contains("100.")
                 ? .tailscaleDirect
-                : (trimmed.contains("192.168.") || trimmed.contains(".local") ? .directLAN : .penRelay)
-            return ("link-\(trimmed.count)", "Paired via Link", route, trimmed)
+                : (sanitized.contains("192.168.") || sanitized.contains(".local") ? .directLAN : .penRelay)
+            return ("link-\(trimmed.count)", "Paired via Link", route, sanitized)
         case .manualCode(let code):
             let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.count >= 6 else {
@@ -331,6 +346,30 @@ extension PreviewGoatCoreClient {
             }
             return ("code-\(trimmed.prefix(4).lowercased())", "Paired via Code", .penRelay, "relay.pen.goat.si")
         }
+    }
+
+    /// Extracts a ticket-free `host[:port]` display label so pairing secrets in query/fragment never persist or display.
+    static func sanitizedDisplayAddress(from rawURI: String) -> String {
+        guard let components = URLComponents(string: rawURI) else {
+            return "relay.pen.goat.si"
+        }
+        if let queryHost = components.queryItems?.first(where: { $0.name == "host" })?.value,
+           !queryHost.isEmpty {
+            let cleaned = queryHost
+                .components(separatedBy: CharacterSet(charactersIn: "?#"))
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !cleaned.isEmpty {
+                return cleaned
+            }
+        }
+        if let host = components.host, !host.isEmpty, host != "pair" {
+            if let port = components.port {
+                return "\(host):\(port)"
+            }
+            return host
+        }
+        return "relay.pen.goat.si"
     }
 
     func copySnapshot(

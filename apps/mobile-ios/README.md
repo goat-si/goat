@@ -20,7 +20,7 @@ Standalone pure-SwiftUI iOS preview app scaffold (`M2-B`) for GOAT 2 Native (`si
 - `Sources/Cutover/AppContainerRebaser.swift`: Rebases persisted RN `Documents/t3-composer-attachments/` attachment URIs across iOS container UUID rotations (case-insensitive container match + normalized `file://localhost`).
 - `Sources/Cutover/GoatWebViewPoolPolicy.swift`: Global WebView LRU pool caps aligned with `FeedPolicies.swift` (`2` normal / `1` memory warning / `0` background), `WKContentRuleList` blocking `https?://` and `wss?://`, and double-rAF reveal helper.
 - `Sources/DesignSystem/GoatTokens.swift`: Neutral chrome + semantic-only hue design tokens, WCAG AA contrast helpers, SF Pro typography, and custom vector `GoatGlyphShape`.
-- `Sources/Protocols/GoatCoreClientProtocol.swift`: Typed dependency-injection seam ready for `M1-INT` UniFFI bindings and `M2-A` `GoatMobileKit` (zero fake-working stubs in release code; preview fixtures are strictly `#if DEBUG`).
+- `Sources/Protocols/GoatCoreClientProtocol.swift`: Typed dependency-injection seam ready for `M1-INT` UniFFI bindings and `M2-A` `GoatMobileKit` (production launch strictly defaults to `UnconfiguredGoatCoreClient`; deterministic in-memory `PreviewGoatCoreClient` is strictly for unit tests and explicit Preview/Demo mode).
 - `Sources/Features/{Workspace,Bots,Threads,Inbox,Library,Pairing,ThreadDetail}/`: Thin 4-tab SwiftUI shell (`Bots`, `Threads`, `Inbox`, `Library`) with shared `52pt` `WorkspaceTabHeader`, adaptive iPad `>= 720pt` `NavigationSplitView`, and 120Hz bottom-anchored `LazyVStack` thread feed.
 
 ## Commands

@@ -11,6 +11,9 @@ public final class LibraryViewModel {
     public private(set) var cacheClearState: VolatileCacheClearState = .idle
     public private(set) var actionErrorMessage: String?
 
+    private var privacyWriteGeneration: UInt64 = 0
+    private var appearanceWriteGeneration: UInt64 = 0
+
     public init() {}
 
     public var settings: LibrarySettingsSnapshot? {
@@ -43,9 +46,12 @@ public final class LibraryViewModel {
         _ mode: NotificationPrivacyMode,
         using client: any GoatCoreClientProtocol
     ) async {
+        privacyWriteGeneration &+= 1
+        let gen = privacyWriteGeneration
         actionErrorMessage = nil
         do {
             let saved = try await client.updateNotificationPrivacy(mode)
+            guard gen == privacyWriteGeneration else { return }
             if case .loaded(let existing) = settingsState {
                 settingsState = .loaded(
                     LibrarySettingsSnapshot(
@@ -57,6 +63,7 @@ public final class LibraryViewModel {
                 )
             }
         } catch {
+            guard gen == privacyWriteGeneration else { return }
             actionErrorMessage = error.localizedDescription
         }
     }
@@ -65,9 +72,12 @@ public final class LibraryViewModel {
         _ preference: AppearancePreference,
         using client: any GoatCoreClientProtocol
     ) async -> AppearancePreference? {
+        appearanceWriteGeneration &+= 1
+        let gen = appearanceWriteGeneration
         actionErrorMessage = nil
         do {
             let saved = try await client.updateAppearancePreference(preference)
+            guard gen == appearanceWriteGeneration else { return nil }
             if case .loaded(let existing) = settingsState {
                 settingsState = .loaded(
                     LibrarySettingsSnapshot(
@@ -80,6 +90,7 @@ public final class LibraryViewModel {
             }
             return saved
         } catch {
+            guard gen == appearanceWriteGeneration else { return nil }
             actionErrorMessage = error.localizedDescription
             return nil
         }

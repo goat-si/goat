@@ -3,17 +3,29 @@ import SwiftUI
 /// Dedicated lightweight leaf view isolating streaming token text updates from ancestor feed layout.
 public struct StreamingMessageTailView: View {
     @Environment(\.goatPalette) private var palette
-    public let text: String
+    public let messageID: String
+    public let fallbackText: String
+    public let streamingTail: ThreadStreamingTailStore
     public let isStreaming: Bool
 
-    public init(text: String, isStreaming: Bool) {
-        self.text = text
+    public init(
+        messageID: String,
+        fallbackText: String,
+        streamingTail: ThreadStreamingTailStore,
+        isStreaming: Bool
+    ) {
+        self.messageID = messageID
+        self.fallbackText = fallbackText
+        self.streamingTail = streamingTail
         self.isStreaming = isStreaming
     }
 
     public var body: some View {
+        let activeText = (streamingTail.messageID == messageID && !streamingTail.text.isEmpty)
+            ? streamingTail.text
+            : fallbackText
         VStack(alignment: .leading, spacing: 6) {
-            ThreadMarkdownRendererView(markdown: text)
+            ThreadMarkdownRendererView(markdown: activeText)
             if isStreaming {
                 HStack(spacing: 6) {
                     Circle()
@@ -120,20 +132,20 @@ public struct ThreadToolCallCardView: View {
 public struct ThreadMessageCardView: View {
     @Environment(\.goatPalette) private var palette
     public let message: ThreadMessageItem
-    public let liveStreamOverrideText: String?
+    public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
     public let onResolveApproval: (String, InboxDecisionAction) -> Void
     public let onAnswerAsk: (String, String) -> Void
 
     public init(
         message: ThreadMessageItem,
-        liveStreamOverrideText: String?,
+        streamingTail: ThreadStreamingTailStore?,
         askDraftText: Binding<String>,
         onResolveApproval: @escaping (String, InboxDecisionAction) -> Void,
         onAnswerAsk: @escaping (String, String) -> Void
     ) {
         self.message = message
-        self.liveStreamOverrideText = liveStreamOverrideText
+        self.streamingTail = streamingTail
         self._askDraftText = askDraftText
         self.onResolveApproval = onResolveApproval
         self.onAnswerAsk = onAnswerAsk
@@ -152,8 +164,13 @@ public struct ThreadMessageCardView: View {
                     .goatTabularDigits()
             }
 
-            if let overrideText = liveStreamOverrideText {
-                StreamingMessageTailView(text: overrideText, isStreaming: message.isStreaming)
+            if let streamingTail {
+                StreamingMessageTailView(
+                    messageID: message.id,
+                    fallbackText: message.body,
+                    streamingTail: streamingTail,
+                    isStreaming: message.isStreaming
+                )
             } else {
                 ThreadMarkdownRendererView(markdown: message.body)
             }

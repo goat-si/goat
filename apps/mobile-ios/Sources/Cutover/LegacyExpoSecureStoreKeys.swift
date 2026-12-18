@@ -85,6 +85,30 @@ public enum LegacyExpoSecureStoreKeys {
     public static func offlineOutboxDekKey(encodedEnvironmentID: String) -> String {
         "\(offlineOutboxDekPrefix)\(encodedEnvironmentID)"
     }
+
+    public static func shardedCredentialKey(connectionID: String) -> String {
+        "\(credentialPrefix)\(connectionID)"
+    }
+
+    public static func shardedDpopKey(environmentID: String) -> String {
+        "\(dpopPrefix)\(environmentID)"
+    }
+
+    /// Exact Pen node ID validator matching `apps/mobile/src/connection/penSecureItems.ts:13`
+    /// (`^[a-z2-7]{25}[aeimquy4]$`).
+    public static func isValidPenNodeID(_ nodeID: String) -> Bool {
+        guard nodeID.count == 26 else { return false }
+        let chars = Array(nodeID)
+        for index in 0..<25 {
+            let c = chars[index]
+            let isLower = c >= "a" && c <= "z"
+            let isBase32Digit = c >= "2" && c <= "7"
+            if !isLower && !isBase32Digit {
+                return false
+            }
+        }
+        return "aeimquy4".contains(chars[25])
+    }
 }
 
 /// Distinguishes `apps/mobile`'s `secureStore` (`migratingStorage`) from `nativeSecretStore`.
@@ -188,6 +212,7 @@ public enum LegacySecureStoreError: Error, Sendable, Equatable {
 
 public enum LegacyMigrationOutcome: Sendable, Equatable {
     case migrated(matchedService: String, matchedKey: String, accessibility: KeychainAccessibility)
+    case alreadyPresentInNative
     case notPresent
     case postponedInteractionNotAllowed
 }

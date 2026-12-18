@@ -48,7 +48,7 @@ public struct ThreadDetailView: View {
             }
             .environment(\.goatPalette, palette)
         }
-        .task(id: viewModel.threadID) {
+        .task(id: viewModel.loadTaskKey) {
             await viewModel.load()
             scrolledMessageID = viewModel.messages.last?.id
             viewModel.markJumpedToBottom()
@@ -84,13 +84,10 @@ public struct ThreadDetailView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(detail.messages) { message in
-                            let liveOverride: String? = (message.id == viewModel.streamingTailMessageID)
-                                ? viewModel.streamingTailText
-                                : nil
                             let askDecisionID = message.askRequest?.decisionID ?? message.id
                             ThreadMessageCardView(
                                 message: message,
-                                liveStreamOverrideText: liveOverride,
+                                streamingTail: message.isStreaming ? viewModel.streamingTail : nil,
                                 askDraftText: Binding(
                                     get: { viewModel.inlineAskDrafts[askDecisionID] ?? "" },
                                     set: { viewModel.inlineAskDrafts[askDecisionID] = $0 }

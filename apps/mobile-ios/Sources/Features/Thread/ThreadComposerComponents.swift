@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Live `@mention` and `/slash` autocomplete sheet/panel docked above the composer.
 public struct ComposerAutocompletePanel: View {
@@ -118,6 +119,7 @@ public struct ThreadComposerBarView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable public var viewModel: ThreadDetailViewModel
     public let onMessageSent: () -> Void
+    @State private var isFileImporterPresented: Bool = false
 
     public init(
         viewModel: ThreadDetailViewModel,
@@ -168,12 +170,14 @@ public struct ThreadComposerBarView: View {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 14))
                                         .foregroundStyle(palette.iconMuted.color)
+                                        .goatMinTouchTarget()
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Remove \(item.fileName)")
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            .padding(.leading, 12)
+                            .padding(.trailing, 2)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                             .background(palette.groupedCard.color)
                             .clipShape(Capsule())
                             .overlay(
@@ -196,8 +200,8 @@ public struct ThreadComposerBarView: View {
                             .lineLimit(1)
                     }
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 34)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.groupedCard.color)
                     .clipShape(Capsule())
                 }
@@ -215,16 +219,7 @@ public struct ThreadComposerBarView: View {
 
             HStack(alignment: .bottom, spacing: 8) {
                 Button {
-                    let count = viewModel.stagedAttachments.count + 1
-                    viewModel.addStagedAttachment(
-                        ComposerAttachmentItem(
-                            id: "att-\(count)-\(UUID().uuidString.prefix(4))",
-                            fileName: "snippet-\(count).txt",
-                            mimeType: "text/plain",
-                            sizeLabel: "2.4 KB",
-                            localURI: "file:///Documents/t3-composer-attachments/snippet-\(count).txt"
-                        )
-                    )
+                    isFileImporterPresented = true
                 } label: {
                     Image(systemName: "paperclip")
                         .font(.system(size: 16, weight: .medium))
@@ -287,6 +282,18 @@ public struct ThreadComposerBarView: View {
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.vertical, 10)
         .background(palette.screen.color)
+        .fileImporter(
+            isPresented: $isFileImporterPresented,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                viewModel.stageImportedFileURLs(urls)
+            case .failure(let error):
+                viewModel.sendErrorMessage = error.localizedDescription
+            }
+        }
     }
 }
 

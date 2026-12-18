@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// Presentation ViewModel for GOAT 1-style Priority Inbox (`Needs You`, `Running`, `Unread Done`, `Snoozed`).
+/// Presentation ViewModel for GOAT 1-style Priority Inbox (`Needs You`, `Running`, `Unread Done`, `Snoozed`)
+/// enforcing verified biometric authorization for protected approvals.
 @Observable
 @MainActor
 public final class InboxViewModel {
@@ -43,14 +44,51 @@ public final class InboxViewModel {
         inlineAnswerDrafts[itemID] = text
     }
 
+    /// Resolves an approval decision. When `item.requiresBiometricApproval` is true and `action == .approve`,
+    /// requires verified biometric authorization before dispatching to `client.resolveDecision`.
+    public func resolve(
+        item: InboxDecisionItem,
+        action: InboxDecisionAction,
+        using client: any GoatCoreClientProtocol,
+        authorizer: any BiometricApprovalAuthorizer = FailClosedBiometricAuthorizer()
+    ) async -> Bool {
+        await performItemAction(itemID: item.id) {
+            if action == .approve && item.requiresBiometricApproval {
+                let authOutcome = await authorizer.authorizeApproval(
+                    reason: "Authenticate to approve: \(item.title)"
+                )
+                switch authOutcome {
+                case .authorized:
+                    break
+                case .cancelled:
+                    throw GoatCoreError.rpcFailure(message: "Biometric approval cancelled.")
+                case .denied(let reason), .unavailable(let reason):
+                    throw GoatCoreError.rpcFailure(message: reason)
+                }
+            }
+            try await client.resolveDecision(decisionID: item.id, action: action)
+        }
+    }
+
+    /// Resolves an unprotected decision by ID (fail-closed if caller requires biometric enforcement).
     public func resolve(
         itemID: String,
         action: InboxDecisionAction,
-        using client: any GoatCoreClientProtocol
+        requiresBiometricApproval: Bool = false,
+        using client: any GoatCoreClientProtocol,
+        authorizer: any BiometricApprovalAuthorizer = FailClosedBiometricAuthorizer()
     ) async -> Bool {
-        await performItemAction(itemID: itemID) {
-            try await client.resolveDecision(decisionID: itemID, action: action)
-        }
+        let synthetic = InboxDecisionItem(
+            id: itemID,
+            threadID: "",
+            kind: .approval,
+            title: "Protected approval",
+            summary: "",
+            sourceLabel: "",
+            ageLabel: "",
+            requiresBiometricApproval: requiresBiometricApproval
+        )
+        return await resolve(item: synthetic, action: action, using: client, authorizer: authorizer)
     }
 
     public func submitAnswer(

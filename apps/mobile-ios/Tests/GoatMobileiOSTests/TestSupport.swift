@@ -11,9 +11,15 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     private var isSendPaused: Bool = false
     private var resumeRequestedEarly: Bool = false
     var pauseNextSend: Bool = false
+    var pauseNextQueueOutbox: Bool = false
+    var pauseNextRetryOutbox: Bool = false
     var forcedError: GoatCoreError? {
         get { inner.forcedError }
         set { inner.forcedError = newValue }
+    }
+    var simulateOfflineForThreadIDs: Set<String> {
+        get { inner.simulateOfflineForThreadIDs }
+        set { inner.simulateOfflineForThreadIDs = newValue }
     }
 
     init(snapshot: WorkspaceSnapshot = TestGoatCoreClient.sampleSnapshot) {
@@ -269,11 +275,52 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         text: String,
         attachments: [ComposerAttachmentItem]
     ) async throws -> OutboxMessageEntry {
-        try await inner.queueOutboxMessage(threadID: threadID, text: text, attachments: attachments)
+        let shouldPause = lock.withLock { () -> Bool in
+            if pauseNextQueueOutbox {
+                pauseNextQueueOutbox = false
+                return true
+            }
+            return false
+        }
+        if shouldPause {
+            await pauseAtGate()
+        }
+        return try await inner.queueOutboxMessage(threadID: threadID, text: text, attachments: attachments)
     }
 
     func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
-        try await inner.retryOutboxMessage(entryID: entryID)
+        let shouldPause = lock.withLock { () -> Bool in
+            if pauseNextRetryOutbox {
+                pauseNextRetryOutbox = false
+                return true
+            }
+            return false
+        }
+        if shouldPause {
+            await pauseAtGate()
+        }
+        return try await inner.retryOutboxMessage(entryID: entryID)
+    }
+
+    private func pauseAtGate() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let (resumeImmediately, waiter) = lock.withLock { () -> (Bool, CheckedContinuation<Void, Never>?) in
+                let w = sendPausedWaiter
+                sendPausedWaiter = nil
+                if resumeRequestedEarly {
+                    resumeRequestedEarly = false
+                    isSendPaused = false
+                    return (true, w)
+                }
+                isSendPaused = true
+                sendGate = continuation
+                return (false, w)
+            }
+            waiter?.resume()
+            if resumeImmediately {
+                continuation.resume()
+            }
+        }
     }
 
     func cancelOutboxMessage(entryID: String) async throws {
