@@ -184,16 +184,17 @@ fn parse_origin(s: &str) -> Option<OriginParts> {
     })
 }
 
-/// Go's `parseHost` (Go 1.26, strict colons): a bracketed IPv6 literal (an RFC 6874 zone after `%25`) with an
+/// Go's `parseHost` (Go 1.26.11, strict colons): a bracketed IPv6 literal starting the host (an RFC 6874 zone after `%25`) with an
 /// optional `:port`; else a name whose port starts at its first colon and must be digits; every ASCII byte one of
 /// letters, digits, `-._~!$&'()*+,;=:[]<>"`, and percent escapes only of non-ASCII bytes or `%25`. The host with its
 /// escapes decoded, as `u.Host`.
 fn go_parse_host(host: &str) -> Option<String> {
     if let Some(open) = host.rfind('[') {
-        let close = host.rfind(']')?;
-        if close < open {
+        // Go 1.26.11: a `[` anywhere but at the start is an invalid IP-literal (`https://a[::1]`, `[[::1]`).
+        if open != 0 {
             return None;
         }
+        let close = host.rfind(']')?;
         let colon_port = &host[close + 1..];
         if !valid_optional_port(colon_port) {
             return None;

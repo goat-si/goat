@@ -239,11 +239,18 @@ async fn get(addr: SocketAddr, path: &str) -> String {
         .unwrap();
     let mut out = Vec::new();
     // A refused connection is closed at once (possibly reset); a served one answers. Either way the read ends.
-    let ended = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await;
-    assert!(
-        ended.is_ok(),
-        "GET {path}: neither answered nor closed within 5 s"
-    );
+    let ended = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out))
+        .await
+        .unwrap_or_else(|_| panic!("GET {path}: neither answered nor closed within 5 s"));
+    // A connection refused at accept is closed at once, which the peer may see as a reset; any other read error is
+    // a failure.
+    if let Err(e) = ended {
+        assert_eq!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionReset,
+            "GET {path}: {e}"
+        );
+    }
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -622,7 +629,10 @@ async fn p3d_an_upgraded_socket_holds_its_place_in_the_caps() {
     );
     up.write_all(b"ping").await.unwrap();
     let mut buf = [0u8; 4];
-    up.read_exact(&mut buf).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), up.read_exact(&mut buf))
+        .await
+        .expect("the upgraded socket did not echo")
+        .unwrap();
     assert_eq!(&buf, b"ping");
     drop(up);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

@@ -38,7 +38,7 @@ Baseline: `goat2` at `95d70101` (#6354), which includes P3-0 (#6333) and the rem
   connection ends) and, when metering, a `MeterState` (`RestoreMeter`, `TakeMeterChange`, `MarkMeterChanged`,
   `WriteMeter`).
 - **`relay serve` until the core lands.** `verbs/relay/serve.rs` parses and checks every flag exactly as Go
-  (`p3d_relay_serve_diff` compares 47 command lines byte for byte with the Go binary), then asks
+  (`p3d_relay_serve_diff` compares 66 command lines byte for byte with the Go binary), then asks
   `relay_core()`, which returns `None` until P3-A's wiring PR returns its factory there. With none, a valid
   command line answers `pen: relay serve is not supported by goat2-pen-rust yet` (exit 2) as before; a bad one
   fails as Go's does (exit 1, the flag package's usage where Go prints it). The verb never opens the home. That
@@ -140,16 +140,43 @@ Round 2, same reviewer, on `86a5d902`: REQUEST CHANGES, 1 P0, 1 P1, 1 P2; every 
   `net/url` `parseHost`; five more command lines in the differential test.
 - P2 the admission test's read helper now fails on a timeout.
 
+Round 3, same reviewer, on `8154b6f9`: 0 P0, 1 P1, 1 P2; the round-2 shutdown and colon/zone fixes confirmed.
+
+- P1 a `[` after the start of an origin's host was accepted (`https://a[::1]:443`, `https://[[::1]`,
+  `https://[::1][::2]`); Go 1.26.11 refuses it as an invalid IP-literal, and so does the port now (three more
+  differential cases).
+- P2 the server tests' read helper accepts only a reset as a read error, and the upgraded echo read is bounded.
+
 ## Verification Proofs
 
-See "Verification Proofs" in the PR for the exact head; on this branch:
+On the rebased branch (base `goat2` `a8a8b7db`, which includes P3-B #6365), Linux x86_64, Go 1.26.11 on `PATH`
+for the oracles (the machine's default Go 1.22 cannot build `pen/`):
 
+- `cargo test --locked -p goat2-pen-relay -p goat2-pen-cli` -> exit 0, 430 passed, 0 failed, 0 ignored:
+  `goat2-pen-relay` lib 255, `p3d_account_room` 14, `p3d_account_room_http` 5, `p3d_acme` 11, `p3d_acme_http`
+  5, `p3d_acme_issue` 5, `p3d_push_apns` 3, `p3d_push_fcm` 2, `p3d_push_http` 1, P3-B's `p3b_go_parity` 3 and
+  `p3b_tunnel` 20; `goat2-pen-cli` lib 60, `p3d_relay_serve_diff` 1 (66 command lines byte for byte against the Go
+  binary), and the existing harness suites (`checked_client` 2, `control` 3, `g2_clientops` 4, `g2_d7a` 4,
+  `g2_daemon` 11, `g2_mesh` 3, `g2_paths` 3, `g2_services` 9, `oracle` 1, `p2g_login_diff` 2, `t3_control` 3).
+- `cargo clippy --locked -p goat2-pen-relay -p goat2-pen-cli --all-targets -- -D warnings` -> exit 0.
+  `cargo fmt --all --check` -> exit 0. `git diff --check` -> clean. `node scripts/check-discipline.ts` ->
+  `discipline: 0 finding(s)`.
+- `python3 scripts/check-layers.py --manifests` and `cargo metadata --format-version 1 --no-deps --locked |
+  python3 scripts/check-layers.py` -> `check-layers: ok, 74 crates, 0 without a layer, 0 layer violations`.
+- `cargo tree --locked -p <crate> -e normal,build,dev --target <t>` for `x86_64-unknown-linux-gnu`,
+  `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`: 0 lines naming `goat2-host` or `quinn` for both crates.
 - Fail-first: `p3d_relay_serve_diff` against the P3-0 skeleton: FAILED, every case differed (Rust answered exit 2
   "not supported" where Go fails with exit 1). Push service lib suite against `todo!()` bodies: 54 new tests
   failed; push providers against the skeleton: 51 failed; account rooms against a 501 handler: 13 of 13 failed;
   ACME against an API skeleton: 0 of 11, 0 of 5 and 0 of 4 passed. `serve/conn.rs`: removing the deadlines fails
   `p3d_a_request_body_slower_than_the_read_timeout_is_cut_off`, and not clearing them on 101 fails
-  `p3d_upgraded_sockets_outlive_the_read_and_write_timeouts`.
+  `p3d_upgraded_sockets_outlive_the_read_and_write_timeouts`. Each review fix's regression test failed on the code
+  before it (listed above).
+
+NOT RUN: a native macOS or Windows build or test (only the Linux target is installed here; the Windows-only paths
+of `serve/files.rs` and the push store are not compiled). NOT RUN: a real Let's Encrypt issuance, real APNs and FCM
+sends, power-loss fault injection. NOT RUN: an end-to-end `relay serve` (needs P3-A's core). NOT RUN: CI
+(`ci:rust-test`, `ci:rust-full`, the hand-run Windows Pen tests); the PR carries no labels.
 
 ## Open Gaps
 

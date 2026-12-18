@@ -172,6 +172,9 @@ fn p3d_ws_ticket_origins_parse_as_go() {
         "https://[1.2.3.4]",
         "https://[fe80::1%25]",
         "https://[::1]x",
+        "https://a[::1]:443",
+        "https://[[::1]",
+        "https://[::1][::2]",
     ] {
         assert!(parse_ws_ticket_allowed_origins(bad).is_err(), "{bad}");
     }
