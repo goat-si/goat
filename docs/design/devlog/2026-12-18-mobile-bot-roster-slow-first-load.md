@@ -37,15 +37,20 @@ supervisor gives one setup attempt 15 to 45 s (`SETUP_TIMEOUT_FLOOR_MS`, `SETUP_
   five times the default and inside one connection setup attempt. It follows the existing
   `setDefaultGoat2ShellCursorPersistence` startup setter pattern. A shell that takes over a one-shot
   read leaves it only the rest of the same budget (it used to start a second full window).
-- A failed read gets two automatic retries (after 2 s and 4 s: three reads in all), counted once per
-  query in the atom registry, so every mounted reader shares them. While one is still ahead the roster
-  reports `loadingBots` and no `error`. An incomplete answer keeps its one immediate recheck.
-  Refusals and stale or unrelated owner answers are never retried, as before.
+- A failed read gets two automatic retries (after 2 s and 4 s: three reads in all), counted in the
+  atom registry per query and Home selection, so every mounted reader shares them. The count resets
+  when the app leaves the foreground, the computer disconnects or a read settles. A Home session
+  replaced without any of those keeps a spent count, and its failure stays visible with Try again.
+  While a retry is still ahead the roster reports `loadingBots` and no `error`. An incomplete answer
+  keeps its one immediate recheck. Refusals and stale or unrelated owner answers are never retried, as
+  before.
 - The Bots tab's empty-screen deadline pauses while a read or its retry is ahead (the hook bounds
-  those and reports their failure). A machine still connecting (the selected Home, or any machine
-  before a Home is chosen) lengthens it from 3 s to 45 s, one full setup attempt, because a supervisor
-  may keep reconnecting. While the roster retries by itself, no Try again button blinks in and out.
-  The 8 s recovery action stays.
+  those and reports their failure). A machine still connecting lengthens it from 3 s to 45 s, one
+  full setup attempt: the selected Home, any machine in view before a Home is chosen, or any candidate
+  Home machine (`machinesConnecting`, from every paired environment, since a cold launch dials only
+  the stored entry machine). Apart from a read, the empty wait never outlasts 45 s from when it began,
+  however often connecting starts and stops. While the roster retries by itself, no Try again button
+  blinks in and out. The 8 s recovery action stays.
 
 ## Wiring
 
@@ -58,13 +63,13 @@ supervisor gives one setup attempt 15 to 45 s (`SETUP_TIMEOUT_FLOOR_MS`, `SETUP_
 | Runtime | shell takeover during a one-shot read | a second full window | the rest of the same budget |
 | Mobile runtime | `apps/mobile/src/connection/runtime.ts` | none | sets `MOBILE_BOT_ROSTER_WAIT_MS` = 15 s |
 | Hook | automatic retry of a failed read | once, after 2 s | after 2 s and 4 s |
-| Hook | retry count | per mounted reader | one per query, shared by every reader |
+| Hook | retry count | per mounted reader | one per query and Home selection, shared by every reader |
 | Hook | automatic recheck of an incomplete answer | once, at once | unchanged |
 | Hook | `error` while a retry is ahead | shown | null |
 | Hook | `loadingBots` | none | read pending or retry ahead |
 | Hook | refusal, stale or unrelated owner | no retry | unchanged |
 | Screen | empty-screen deadline during a read or retry | 3 s | paused |
-| Screen | empty-screen deadline while a machine connects | 3 s | 45 s |
+| Screen | empty-screen deadline while any candidate machine connects | 3 s | 45 s, and 45 s overall from the start |
 | Screen | Try again | shown while retrying | hidden while `loadingBots`, shown with the final failure |
 
 ## Verification
@@ -87,17 +92,30 @@ Fail-first, each run against `origin/goat2` sources for the changed production f
   first round failed it (a reader still had a retry left).
 - `apps/mobile/src/features/workspace/BotsTabScreen.test.tsx`: four new tests failed on the base
   screen. The reconnecting-Home and unchosen-Home cases also failed on the first round of this fix
-  (skeleton still shown at 45 s, failure at 3 s).
+  (skeleton still shown at 45 s, failure at 3 s). The entry-machine-outside-the-view and flapping
+  connection cases failed on the second round (failure at 3 s, no failure after 48 s).
+- `useMobileBotRoster.test.tsx` "reports a candidate Home machine that is still connecting…" and
+  "gives a new Home selection on the same query a fresh retry budget, shared by its readers" failed on
+  the second round's hook.
 
 Revised existing expectations, by design of this fix: `useMobileBotRoster.test.tsx` "retries a
 failed Hub roster within its budget per owner…" (was once per owner) and "shows an honest roster
 failure… once its retries are spent" (was at once), and the perf test above (was a failure at once).
 The hook test's list mock now returns one query per input, as the real query family does.
 
-Review: Codex `gpt-6.3-astra` high, round 1 on `3dbad50fb9` asked for changes (2 P1, 2 P2, 1 P3):
-an unbounded skeleton while a supervisor keeps reconnecting, the 3 s failure with no selected Home, a
-second full window on shell takeover, thin retry coverage and overstated timeout citations. All were
-fixed as above.
+Review: Codex `gpt-6.3-astra` high, default tier.
+
+- Round 1 on `3dbad50fb9` asked for changes (2 P1, 2 P2, 1 P3): an unbounded skeleton while a
+  supervisor keeps reconnecting, the 3 s failure with no selected Home, a second full window on shell
+  takeover, thin retry coverage and overstated timeout citations. Fixed in `428cb2218a` and
+  `b435f9a9e4`.
+- Round 2 on `bb6abc9533` confirmed those and found 1 P1 and 2 P2: a cold launch dialing only the
+  stored entry machine, outside the workspace scope, still failed at 3 s; flapping connection states
+  restarted the deadline without an overall bound; and a same-query Home change inherited a spent
+  retry count. Fixed in `e5a9f4c4cf`, with the tests above.
+
+NOT RUN: a third review round. `AGENTS.md` allows at most two local review rounds, so the round-2
+fixes are proven by their fail-first tests and the gates, not by a reviewer.
 
 Gate results are in the PR description.
 
