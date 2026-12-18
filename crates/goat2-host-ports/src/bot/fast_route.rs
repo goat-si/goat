@@ -25,9 +25,12 @@
 //! `low` (else `none`) value the model's catalog offers.
 //!
 //! A fast route never means a faster billing tier: every routed selection runs on the standard
-//! service tier ([STANDARD_SERVICE_TIER]). Any `serviceTier` the primary carried (Codex Fast is
-//! `priority`, alias `fast`) is dropped; a model whose catalog offers a tier menu gets the
-//! standard tier pinned, and a model whose menu lacks it is never a route.
+//! service tier ([STANDARD_SERVICE_TIER]). The primary's billing options ([BILLING_OPTION_IDS]:
+//! `serviceTier`, where Codex Fast is `priority` or `fast`, and the `fastMode` switch, which
+//! Codex and Claude read as Fast) are never carried. A model whose catalog offers a tier menu gets
+//! the standard tier pinned, and a model that offers the `fastMode` switch gets it pinned off. A
+//! model whose tier menu lacks the standard tier, or whose `fastMode` is not a plain switch, is
+//! never a route.
 //!
 //! The rules are the same for every thread kind: a thread routes only when its owner opted in
 //! with an enabled config. Today the only opt-in source is a bot's
@@ -58,12 +61,17 @@ pub const EFFORT_OPTION_ID: &str = "reasoningEffort";
 pub const SERVICE_TIER_OPTION_ID: &str = "serviceTier";
 /// The tier every fast-routed turn runs on.
 pub const STANDARD_SERVICE_TIER: &str = "default";
+/// The option id of the boolean Fast switch (Codex reads `true` as the `fast` tier).
+pub const FAST_MODE_OPTION_ID: &str = "fastMode";
+/// Options that choose how a turn is billed; a fast route never carries the primary's.
+pub const BILLING_OPTION_IDS: &[&str] = &[SERVICE_TIER_OPTION_ID, FAST_MODE_OPTION_ID];
 /// Parent options a switched model never inherits.
 pub const DROPPED_OPTION_IDS: &[&str] = &[
     EFFORT_OPTION_ID,
     "variant",
     "thinking",
     SERVICE_TIER_OPTION_ID,
+    FAST_MODE_OPTION_ID,
 ];
 /// The effort values the fallback tries, in order.
 pub const DOWNGRADE_EFFORTS: &[&str] = &["low", "none"];
@@ -206,30 +214,35 @@ fn offers(model: &CatalogModel, option: &ProviderOptionSelection) -> bool {
     })
 }
 
-/// The service tier a fast-routed turn on `model` runs with: the standard tier when the model's
-/// catalog has a tier menu offering it, nothing when it has no tier menu, and Err when its menu
-/// lacks the standard tier (the route would run on a faster, dearer tier).
-fn standard_tier(model: &CatalogModel) -> Result<Option<ProviderOptionSelection>, ()> {
-    let Some(menu) = model
-        .options
-        .iter()
-        .find(|o| o.id == SERVICE_TIER_OPTION_ID)
-    else {
-        return Ok(None);
-    };
-    match &menu.choices {
-        Some(choices) if choices.iter().any(|c| c == STANDARD_SERVICE_TIER) => {
-            Ok(Some(ProviderOptionSelection {
-                id: SERVICE_TIER_OPTION_ID.into(),
-                value: ProviderOptionSelectionValue::Text(STANDARD_SERVICE_TIER.into()),
-            }))
+/// The billing options a fast-routed turn on `model` runs with: the standard tier when the
+/// model's catalog has a tier menu offering it, `fastMode` off when it offers that switch, and
+/// Err when its tier menu lacks the standard tier or its `fastMode` is not a plain switch (the
+/// route could run on a faster, dearer tier).
+fn standard_billing(model: &CatalogModel) -> Result<Vec<ProviderOptionSelection>, ()> {
+    let mut pinned = Vec::new();
+    for option in &model.options {
+        match (option.id.as_str(), &option.choices) {
+            (SERVICE_TIER_OPTION_ID, Some(choices))
+                if choices.iter().any(|c| c == STANDARD_SERVICE_TIER) =>
+            {
+                pinned.push(ProviderOptionSelection {
+                    id: SERVICE_TIER_OPTION_ID.into(),
+                    value: ProviderOptionSelectionValue::Text(STANDARD_SERVICE_TIER.into()),
+                });
+            }
+            (FAST_MODE_OPTION_ID, None) => pinned.push(ProviderOptionSelection {
+                id: FAST_MODE_OPTION_ID.into(),
+                value: ProviderOptionSelectionValue::Flag(false),
+            }),
+            (id, _) if BILLING_OPTION_IDS.contains(&id) => return Err(()),
+            _ => {}
         }
-        _ => Err(()),
     }
+    Ok(pinned)
 }
 
-/// The primary's options a switched model keeps: never effort, variant or tier, only those it
-/// offers; plus the standard tier when the model has a tier menu.
+/// The primary's options a switched model keeps: never effort, variant or billing, only those it
+/// offers; plus the model's standard billing ([standard_billing]).
 fn carried_options(
     primary: &ModelSelection,
     to: &CatalogModel,
@@ -241,7 +254,7 @@ fn carried_options(
         .filter(|o| !DROPPED_OPTION_IDS.contains(&o.id.as_str()) && offers(to, o))
         .cloned()
         .collect();
-    kept.extend(standard_tier(to).ok().flatten());
+    kept.extend(standard_billing(to).unwrap_or_default());
     (!kept.is_empty()).then_some(kept)
 }
 
@@ -262,7 +275,7 @@ pub fn resolve_fast_route(
         m.slug != primary.model
             && !m.refused
             && fits(m, turn.used_tokens)
-            && standard_tier(m).is_ok()
+            && standard_billing(m).is_ok()
     };
     let candidate = match &config.fast_model {
         Some(explicit) => catalog.iter().filter(|m| &m.slug == explicit).find(usable),
@@ -298,7 +311,7 @@ fn effort_downgrade(
     let own = catalog
         .iter()
         .find(|m| m.slug == primary.model && !m.refused)?;
-    let tier = standard_tier(own).ok()?;
+    let billing = standard_billing(own).ok()?;
     let choices = own
         .options
         .iter()
@@ -324,14 +337,14 @@ fn effort_downgrade(
         .options
         .iter()
         .flatten()
-        .filter(|o| o.id != EFFORT_OPTION_ID && o.id != SERVICE_TIER_OPTION_ID)
+        .filter(|o| o.id != EFFORT_OPTION_ID && !BILLING_OPTION_IDS.contains(&o.id.as_str()))
         .cloned()
         .collect();
     options.push(ProviderOptionSelection {
         id: EFFORT_OPTION_ID.into(),
         value: ProviderOptionSelectionValue::Text((*target).into()),
     });
-    options.extend(tier);
+    options.extend(billing);
     Some(FastRoute {
         selection: ModelSelection {
             instance_id: primary.instance_id.clone(),

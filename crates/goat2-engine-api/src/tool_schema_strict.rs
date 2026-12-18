@@ -4,10 +4,12 @@
 //! streamed argument validation and permission/D5 policy mediation. A per-provider preference is
 //! a preference on an already verified route, never evidence that the route is verified.
 //!
-//! Destructive and security tools (deleting, removing, handoffs, `pull_request.action`,
-//! approvals, permissions, credentials, ...: [is_strict_protected]) never get `strict: false`,
-//! whatever the provider's preference says: on a verified route they always get `strict: true`,
-//! and an unverified route omits the key for every tool, as before.
+//! Only a tool whose authoritative metadata says it only reads may get `strict: false`: the GOAT
+//! catalog's `effect: "read"` or an MCP tool's `readOnlyHint: true` (the same fail-closed rule
+//! as `tool_approval_policy`'s always-allow). Every other tool (write, destructive, unknown,
+//! `destructiveHint: true`, or a name that reads as deleting, handing off, `pull_request.action`,
+//! approving, permissions or credentials: [is_strict_protected]) gets `strict: true` on a verified
+//! route whatever the provider prefers. An unverified route omits the key for every tool.
 
 use serde_json::Value;
 
@@ -37,8 +39,22 @@ pub struct ToolStrictIdentity<'a> {
     /// The tool's name as the model sees it (`delete_thread`, `pull_request.action`,
     /// `mcp__goat__handoff_create`, `deleteThread`, ...).
     pub name: &'a str,
+    /// Authoritative metadata says the tool only reads: the GOAT catalog entry's `effect` is
+    /// `read`, or the MCP tool declares `readOnlyHint: true`. False when unknown.
+    pub read_only: bool,
     /// The MCP `destructiveHint` annotation, when the tool declares one.
     pub destructive_hint: Option<bool>,
+}
+
+impl<'a> ToolStrictIdentity<'a> {
+    /// A GOAT catalog tool: `effect` is the entry's `read` / `write` / `destructive`.
+    pub fn from_catalog_effect(name: &'a str, effect: Option<&str>) -> Self {
+        Self {
+            name,
+            read_only: effect == Some("read"),
+            destructive_hint: (effect == Some("destructive")).then_some(true),
+        }
+    }
 }
 
 /// Word stems that mark a destructive or security tool. A name token starting with one of them
@@ -109,11 +125,11 @@ fn name_tokens(name: &str) -> Vec<String> {
     tokens
 }
 
-/// Whether the tool deletes, hands off, acts on a pull request, approves or touches permissions
-/// or credentials (or declares `destructiveHint: true`, or has no name to judge by). Such a tool
-/// never gets `strict: false`.
+/// Whether the tool must never get `strict: false`: it is not known to only read, it declares
+/// `destructiveHint: true`, it has no name to judge by, or its name reads as deleting, handing
+/// off, acting on a pull request, approving, or touching permissions or credentials.
 pub fn is_strict_protected(tool: &ToolStrictIdentity<'_>) -> bool {
-    if tool.destructive_hint == Some(true) {
+    if !tool.read_only || tool.destructive_hint == Some(true) {
         return true;
     }
     let tokens = name_tokens(tool.name);
@@ -188,12 +204,15 @@ mod tests {
 
     const LOOKUP: ToolStrictIdentity<'static> = ToolStrictIdentity {
         name: "lookup",
+        read_only: true,
         destructive_hint: None,
     };
 
     fn named(name: &str) -> ToolStrictIdentity<'_> {
+        // Read-only by metadata, so only the name rules can protect it.
         ToolStrictIdentity {
             name,
+            read_only: true,
             destructive_hint: None,
         }
     }
@@ -324,6 +343,7 @@ mod tests {
     fn a_destructive_hint_or_a_missing_name_protects_the_tool() {
         let hinted = ToolStrictIdentity {
             name: "lookup",
+            read_only: true,
             destructive_hint: Some(true),
         };
         assert!(is_strict_protected(&hinted));
@@ -331,9 +351,41 @@ mod tests {
         assert!(is_strict_protected(&named("__")));
         let not_hinted = ToolStrictIdentity {
             name: "lookup",
+            read_only: true,
             destructive_hint: Some(false),
         };
         assert!(!is_strict_protected(&not_hinted));
+    }
+
+    /// Fail closed: a tool not known to only read stays strict, whatever its name says
+    /// (`memory.forget`, `storage.clean`, `machine.trust` and any unknown tool).
+    #[test]
+    fn a_tool_not_known_to_only_read_stays_strict() {
+        let verified_loose = route(Some(true), true, true, Some(false));
+        for name in [
+            "memory.forget",
+            "storage.clean",
+            "machine.trust",
+            "lookup",
+            "thread.read",
+        ] {
+            for effect in [None, Some("write"), Some("destructive"), Some("other")] {
+                let tool = ToolStrictIdentity::from_catalog_effect(name, effect);
+                assert!(is_strict_protected(&tool), "{name} {effect:?}");
+                assert_eq!(
+                    resolve_openai_tool_strict(&verified_loose, &tool),
+                    Some(true)
+                );
+            }
+        }
+        let read = ToolStrictIdentity::from_catalog_effect("thread.read", Some("read"));
+        assert!(!is_strict_protected(&read));
+        assert_eq!(
+            resolve_openai_tool_strict(&verified_loose, &read),
+            Some(false)
+        );
+        let destructive = ToolStrictIdentity::from_catalog_effect("x", Some("destructive"));
+        assert_eq!(destructive.destructive_hint, Some(true));
     }
 
     #[test]

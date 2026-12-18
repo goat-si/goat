@@ -14,6 +14,8 @@ use goat2_host_ports::bot::cache_lifecycle::{
 };
 use serde_json::json;
 
+use crate::api::WsHost;
+
 use super::fast_route_tests::{
     command, eventually, finish, host_with_catalog, member, say, turn_models,
 };
@@ -191,6 +193,60 @@ async fn a_cache_policy_drives_the_installed_lifecycle_hook() {
             ))
     );
     assert_eq!(codex.cache_requests(), (0, 0));
+    // A chat tab a person uses arms; once the tab is closed, its next turn forgets instead of
+    // arming (the chat view of a tab names the tab as its session thread, so openness is read
+    // from the stored tabs).
+    let tab_frame = |key: &str, action| goat2_contracts::ClientFrame::BotChatTab {
+        machine: None,
+        expected_pool_owner: None,
+        req_id: format!("r-{key}"),
+        client_request_id: format!("c-{key}"),
+        bot_id: bot.bot_id.clone(),
+        action,
+    };
+    let tab = host
+        .command(tab_frame(
+            "tab-open",
+            goat2_contracts::BotChatTabAction::Open {
+                title: None,
+                model_selection: None,
+            },
+        ))
+        .await
+        .expect("open a chat tab")
+        .thread_id
+        .expect("the tab's thread");
+    let settled_on = |t: &ThreadId| {
+        seen_for(t)
+            .iter()
+            .filter(|s| matches!(s, Seen::Settled(_)))
+            .count()
+    };
+    say(&host, &tab, "t-1", "hello from the tab").await;
+    eventually("tab turn", || turn_models(&codex, &tab).len() == 1).await;
+    finish(&host, &codex, &tab, "Hi.").await;
+    eventually("the open tab armed", || settled_on(&tab) == 1).await;
+    host.command(tab_frame(
+        "tab-close",
+        goat2_contracts::BotChatTabAction::Close {
+            thread_id: tab.clone(),
+        },
+    ))
+    .await
+    .expect("close the chat tab");
+    say(&host, &tab, "t-2", "one more").await;
+    eventually("closed tab turn", || turn_models(&codex, &tab).len() == 2).await;
+    finish(&host, &codex, &tab, "Sure.").await;
+    eventually("the closed tab forgot", || {
+        seen_for(&tab).contains(&Seen::Forget(tab.clone()))
+    })
+    .await;
+    assert_eq!(
+        settled_on(&tab),
+        1,
+        "a closed tab never arms: {:?}",
+        seen_for(&tab)
+    );
     // Turning the policy off forgets the thread.
     command(
         &host,

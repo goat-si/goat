@@ -443,3 +443,104 @@ fn without_an_enabled_opt_in_nothing_routes() {
         );
     }
 }
+
+fn fast_switch(on: bool) -> ProviderOptionSelection {
+    ProviderOptionSelection {
+        id: FAST_MODE_OPTION_ID.into(),
+        value: ProviderOptionSelectionValue::Flag(on),
+    }
+}
+
+fn switchable(slug: &str, tier_menu: bool) -> CatalogModel {
+    let mut m = model(slug, 200_000);
+    if !tier_menu {
+        m.options.retain(|o| o.id != SERVICE_TIER_OPTION_ID);
+    }
+    m.options.push(CatalogOption {
+        id: FAST_MODE_OPTION_ID.into(),
+        choices: None,
+    });
+    m
+}
+
+/// The `fastMode` switch is billing too (Codex reads `true` as the `fast` tier): a primary's
+/// `fastMode: true` never reaches a routed turn, with or without a tier menu, and a model
+/// offering the switch gets it pinned off.
+#[test]
+fn a_fast_route_never_carries_fast_mode() {
+    let allow = BotFastRoutingConfig {
+        allow_effort_downgrade: true,
+        ..on()
+    };
+    for tier_menu in [true, false] {
+        let mut primary = sel("claude", "claude-opus-5", Some("high"));
+        let options = primary.options.get_or_insert_with(Vec::new);
+        options.retain(|o| o.id != SERVICE_TIER_OPTION_ID);
+        options.push(fast_switch(true));
+        let cat = [
+            switchable("claude-opus-5", tier_menu),
+            switchable("claude-haiku-4", tier_menu),
+        ];
+        for (config, kind) in [
+            (on(), FastRouteKind::SiblingModel),
+            (allow.clone(), FastRouteKind::EffortDowngrade),
+        ] {
+            let cat: Vec<_> = if kind == FastRouteKind::EffortDowngrade {
+                cat[..1].to_vec()
+            } else {
+                cat.to_vec()
+            };
+            let route = resolve_fast_route(&config, &quick("thanks"), &primary, &codex(), &cat)
+                .expect("a route");
+            assert_eq!(route.kind, kind);
+            let options = route.selection.options.clone().unwrap_or_default();
+            assert!(
+                !options.contains(&fast_switch(true)),
+                "{kind:?} {options:?}"
+            );
+            assert!(
+                options.contains(&fast_switch(false)),
+                "{kind:?} {options:?}"
+            );
+            assert_eq!(
+                tiers_of(&route),
+                if tier_menu {
+                    vec![standard().value.clone()]
+                } else {
+                    vec![]
+                },
+                "{kind:?} tier_menu={tier_menu}"
+            );
+        }
+        // A sibling without the switch gets no fastMode at all.
+        let mut plain = model("claude-haiku-4", 200_000);
+        if !tier_menu {
+            plain.options.retain(|o| o.id != SERVICE_TIER_OPTION_ID);
+        }
+        let route = resolve_fast_route(
+            &on(),
+            &quick("thanks"),
+            &primary,
+            &codex(),
+            &[switchable("claude-opus-5", tier_menu), plain],
+        )
+        .unwrap();
+        assert!(
+            route
+                .selection
+                .options
+                .iter()
+                .flatten()
+                .all(|o| o.id != FAST_MODE_OPTION_ID)
+        );
+    }
+    // A fastMode that is a menu, not a plain switch, is never routed to.
+    let mut odd = model("claude-haiku-4", 200_000);
+    odd.options.push(CatalogOption {
+        id: FAST_MODE_OPTION_ID.into(),
+        choices: Some(vec!["on".into()]),
+    });
+    let primary = sel("claude", "claude-opus-5", Some("high"));
+    let cat = [model("claude-opus-5", 200_000), odd];
+    assert!(resolve_fast_route(&on(), &quick("thanks"), &primary, &codex(), &cat).is_none());
+}

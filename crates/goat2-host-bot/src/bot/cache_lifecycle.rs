@@ -143,21 +143,23 @@ fn instance_ttl_class(host: &Host, card: &ThreadCard) -> CacheTtlClass {
 }
 
 /// The thread is open: neither it nor its bot is archived, and it is the bot's own chat or a
-/// chat tab that is not closed.
-pub fn thread_open(bot: &BotProfile, card: &ThreadCard) -> bool {
-    chat_open(bot, &card.id, card.archived_at.is_some())
+/// chat tab that is not closed. Read from the bot's stored profile: the chat view
+/// `bot_of_thread` returns names the tab as its `session_thread_id`.
+fn thread_open(host: &Host, view: &BotProfile, card: &ThreadCard) -> bool {
+    host.bot(&view.bot_id)
+        .is_some_and(|bot| chat_open(&bot, &card.id, card.archived_at.is_some()))
 }
 
-/// [thread_open] by the thread's id and whether it is archived.
+/// [thread_open] by the thread's id and whether it is archived. A chat tab is open only while it
+/// is not closed, whatever `session_thread_id` says.
 fn chat_open(bot: &BotProfile, thread: &ThreadId, archived: bool) -> bool {
     if archived || bot.archived_at.is_some() {
         return false;
     }
-    bot.session_thread_id == *thread
-        || bot
-            .chat_tabs
-            .iter()
-            .any(|tab| tab.thread_id == *thread && tab.closed_at.is_none())
+    match bot.chat_tabs.iter().find(|tab| tab.thread_id == *thread) {
+        Some(tab) => tab.closed_at.is_none(),
+        None => bot.session_thread_id == *thread,
+    }
 }
 
 /// `run` was started by a person's own message: one of the inputs its `run.started` names is
@@ -211,7 +213,7 @@ pub(crate) fn run_finished(host: &Host, thread: &ThreadId, run: &RunId, outcome:
         return;
     };
     // Only an open thread a person just used: never a background, routine or archived one.
-    if !thread_open(&bot, &card) || !run_was_person_turn(host, thread, run) {
+    if !thread_open(host, &bot, &card) || !run_was_person_turn(host, thread, run) {
         hook.forget(thread);
         return;
     }
@@ -274,7 +276,7 @@ impl HostCachePort {
         }
         let card = host.store().card(thread).ok_or(NOT_SENT)?;
         let bot = super::registry::bot_of_thread(&host, thread).ok_or(NOT_SENT)?;
-        if !thread_open(&bot, &card) {
+        if !thread_open(&host, &bot, &card) {
             return Err(NOT_SENT);
         }
         let policy = bot.cache_policy;
@@ -430,6 +432,18 @@ mod tests {
             "not the bot's chat"
         );
         assert!(!chat_open(&bot, &id("t-main"), true), "an archived thread");
+        // The chat view of a closed tab names the tab as its session thread; still closed.
+        let mut view = bot.clone();
+        view.session_thread_id = id("t-closed");
+        assert!(
+            !chat_open(&view, &id("t-closed"), false),
+            "a closed tab's chat view"
+        );
+        view.session_thread_id = id("t-tab");
+        assert!(
+            chat_open(&view, &id("t-tab"), false),
+            "an open tab's chat view"
+        );
         bot.archived_at = Some("2026-12-18T00:00:00Z".into());
         assert!(!chat_open(&bot, &id("t-main"), false), "an archived bot");
     }

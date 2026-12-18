@@ -111,26 +111,36 @@ conservative defaults. How each point holds on the final head:
    with an enabled opt-in, and the only opt-in source today is `BotProfile.fastRouting`. A coding
    thread has none and keeps its model (live host test
    `a_coding_thread_never_routes_even_beside_an_opted_in_bot`). Every routed selection runs on the
-   standard service tier. The primary's `serviceTier` (Codex Fast is `priority`, alias `fast`) is
-   dropped, `serviceTier: default` is pinned when the model has a tier menu, and a model whose menu
-   lacks `default` is never a route (`a_fast_route_always_runs_on_the_standard_service_tier`;
-   carrying the primary's tier fails it). Automated, agent, routine and background turns never
+   standard service tier. The primary's billing options are never carried. These are
+   `serviceTier` (Codex Fast is `priority`, alias `fast`) and the `fastMode` switch, which Codex
+   and Claude read as Fast. `serviceTier: default` is pinned when the model has a tier menu, and
+   `fastMode: false` when it offers the switch. A model whose tier menu lacks `default`, or whose
+   `fastMode` is not a plain switch, is never a route
+   (`a_fast_route_always_runs_on_the_standard_service_tier`, `a_fast_route_never_carries_fast_mode`.
+   Carrying the primary's tier fails the first). Automated, agent, routine and background turns never
    route.
 2. **Keepwarm and expiry compaction serve opted-in, open, recently active threads only.** A turn
    arms only when a person's own message started its run (`cache_lifecycle::person_turn` reads the
    run's `run.started` inputs. A system, routine, webhook, board-wake, child, agent or MCP input, or
    a usage-limit retry, never arms). It also arms only on an open thread (`thread_open`, meaning
-   neither the thread nor its bot is archived and the chat tab is not closed). Dispatch checks
-   openness again. The window (3 to 24 hours, chosen by the person) counts from that person's turn,
+   neither the thread nor its bot is archived and the chat tab is not closed). Openness is read from
+   the bot's stored profile and its tab list, because the chat view `bot_of_thread` returns names
+   a tab as its session thread. Dispatch checks openness again. A live host test closes an armed tab,
+   and its next turn forgets instead of arming. With the old check, that test arms again. The window (3 to 24 hours, chosen by the person) counts from that person's turn,
    and new input ends it. Threads without an opt-in source are never armed. The settings text now
    says this.
 3. **Destructive and security tools never get `strict: false`.** `resolve_openai_tool_strict` now
-   takes a `ToolStrictIdentity` (name, MCP `destructiveHint`). `is_strict_protected` covers
-   delete, remove, handoff, `pull_request.action`, approval, decision, permission, grant, revoke,
-   secret, credential, token, merge, force and related stems in every naming style (dotted, snake,
-   camelCase, MCP-prefixed), plus a missing name. On a verified route these tools always resolve to
-   `Some(true)`, even when the provider prefers `false`. Unverified routes still omit the key for
-   every tool. Tests sweep all route and override combinations. Removing the guard fails 2 tests.
+   takes a `ToolStrictIdentity` (name, whether authoritative metadata says it only reads, MCP
+   `destructiveHint`). The rule is fail-closed, like `tool_approval_policy`'s always-allow rule.
+   Only a tool whose metadata says it only reads (catalog `effect: "read"` or MCP
+   `readOnlyHint: true`) may follow the provider's `strict: false`. Write, destructive and unknown
+   tools, and names that read as delete, remove, handoff, `pull_request.action`, approval,
+   decision, permission, grant, revoke, secret, credential, token, merge or force, resolve to
+   `Some(true)` on a verified route. Unverified routes still omit the key for every tool. A
+   catalog-wide test (`crates/goat2-host-mcp-catalog/tests/strict_schema_catalog.rs`) checks every
+   name, path and alias of all 157 write and destructive catalog tools under every route and
+   override combination. A name-only rule fails it, because `memory.forget`, `storage.clean` and
+   `machine.trust` don't match any name pattern.
 4. **Settings registry.** B-13 adds no server settings key: `fastRouting` and `cachePolicy` are
    `BotProfile` fields changed through `update_bot`, and `ServerSettingsPatch` is unchanged, so
    `SETTINGS_ACCESS` needs no new entry. The settings access and parity tests were run (see
@@ -184,7 +194,16 @@ conservative defaults. How each point holds on the final head:
   capability hooks still subscribed to the home client for a remote bot. Fixed in `59692159`: both
   hooks get a null client for a remote bot, and a test asserts it. P2: dispatch should bind jobs to
   the armed instance and session before a production driver ships (Known gaps).
-- Round 5 (final head, against Option (a) and the owner requirements above): see Verification.
+- Round 5 (`7ae7c0cd`, Option (a) and the owner requirements): FAIL, 3 P1.
+  1. `bot_of_thread`'s chat view names a tab as its session thread, so a closed tab passed the
+     open check. Fixed by reading the stored profile and checking tabs first, with a live host test.
+  2. Name rules missed destructive catalog tools without matching names. Fixed by allowing
+     `strict: false` only for tools with read-only metadata, with a catalog-wide test.
+  3. `fastMode: true` could survive routing, and Codex reads it as Fast. Fixed by stripping it and
+     pinning it off, with a test.
+
+  P2 (Known gaps): bind requests to the armed session and allowed target before a real driver ships.
+- Round 6 (final head): see Verification.
 
 ## Verification (fresh, this VM)
 
