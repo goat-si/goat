@@ -372,6 +372,39 @@ async fn a_pending_request_signs_out_once_and_a_later_sign_in_ends_it() {
     assert!(a.signed_in());
 }
 
+/// Review round 2, P1-a: `beginAccountDeletion` marks the deletion under `acct_save`, so it is ordered with a mesh
+/// replacement's fence (`Account::replace_mesh_fenced`, which checks under the same lock): while another holder keeps
+/// `acct_save` the start waits, and once it runs the flag and the deletion count rise together. Fails without
+/// `acct_save` in `begin_account_deletion` (the deletion is marked while the lock is held) and without the count's
+/// raise.
+#[test]
+fn a_deletion_begins_under_acct_save_and_raises_the_deletion_count() {
+    let n = node(|_, _| {});
+    let before = n.acct.deletion_epoch();
+    let save = n.acct.acct_save();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a = Arc::clone(&n.acct);
+    let t = std::thread::spawn(move || tx.send(a.begin_account_deletion()));
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "the deletion began while acct_save was held"
+    );
+    assert!(!n.acct.is_account_deleting());
+    assert_eq!(n.acct.deletion_epoch(), before);
+    drop(save);
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(20)),
+        Ok(true)
+    );
+    t.join().unwrap().unwrap();
+    assert!(n.acct.is_account_deleting());
+    assert_eq!(n.acct.deletion_epoch(), before + 1);
+    // a second start is refused and raises nothing
+    assert!(!n.acct.begin_account_deletion());
+    assert_eq!(n.acct.deletion_epoch(), before + 1);
+}
+
 #[tokio::test]
 async fn the_deletion_hold_is_set_lifted_by_a_sign_in_and_kept_by_a_running_deletion() {
     let n = node(|_, _| {});

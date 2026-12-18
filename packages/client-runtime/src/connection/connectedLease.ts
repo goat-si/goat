@@ -60,7 +60,9 @@ export const PEN_UPGRADE_TRIGGER_DELAY_MS = 2_000;
  * Moving to the direct session ends the relay one, and a request still waiting for its reply there fails although the
  * host may have run it (a command reads as not sent). A probe whose direct session is ready therefore hands over only
  * while the relay session waits for no reply, checked every PEN_UPGRADE_IDLE_POLL_MS for up to this long; a relay
- * session still busy then keeps the lease, and the probe runs again at the same schedule step.
+ * session still busy then keeps the lease, and the probe runs again at the same schedule step. Busy twice in a row at
+ * one step moves on to the next step: a session that is never idle (a subscription still waiting for its first frame
+ * counts as a pending reply) otherwise dialed a second session and polled its idleness every half minute for good.
  */
 export const PEN_UPGRADE_IDLE_WAIT_MS = 10_000;
 const PEN_UPGRADE_IDLE_POLL_MS = 100;
@@ -484,7 +486,9 @@ export function makeConnectedLeaseMonitor<
     if (!isPenTarget && routes.length > 1) {
       yield* Stream.tick(BETTER_ROUTE_CHECK_INTERVAL).pipe(
         Stream.drop(1),
-        Stream.runForEach(() => requestBetterRouteCheck(lease)),
+        Stream.runForEach(() =>
+          Effect.flatMap(isActiveSocket, (active) => (active ? requestBetterRouteCheck(lease) : Effect.void)),
+        ),
         Effect.forkScoped,
       );
     }
@@ -496,7 +500,8 @@ export function makeConnectedLeaseMonitor<
         Stream.drop(1),
         Stream.runForEach(() =>
           Effect.gen(function* () {
-            if (!(yield* awaitingReply)) {
+            // In the background (not active) nothing is checked: the foreground wakeup probes the socket itself.
+            if (!(yield* awaitingReply) || !(yield* isActiveSocket)) {
               observedFrames = undefined;
               return;
             }
@@ -589,6 +594,8 @@ export function makeConnectedLeaseMonitor<
     const upgradeDue = yield* Queue.sliding<void>(1);
     const directCandidate = yield* Queue.sliding<void>(1);
     let upgradeStep = 0;
+    /** The step whose last probe ended busy; a second busy probe there moves on to the next step. */
+    let busyAtStep: number | undefined;
     /**
      * An upgrade probe landed on a relay again since the last path event or direct candidate: this path offers no
      * direct route, so a return to the foreground does not start the schedule over (a move sends its own path event).
@@ -691,15 +698,20 @@ export function makeConnectedLeaseMonitor<
         if (candidateDuringUpgrade) {
           candidateDuringUpgrade = false;
           upgradeStep = 0;
+          busyAtStep = undefined;
           yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
           continue;
         }
         if (event.outcome === "busy") {
-          // A direct path answered; only the relay session's pending reply held the handover back: same step again.
+          // A direct path answered; only the relay session's pending reply held the handover back: same step again,
+          // once. Busy again there: the next step (the last one repeats), so a never-idle session stops dialing often.
+          if (busyAtStep === upgradeStep) upgradeStep = Math.min(upgradeStep + 1, PEN_UPGRADE_SCHEDULE_MS.length - 1);
+          busyAtStep = upgradeStep;
           const delay = PEN_UPGRADE_SCHEDULE_MS[upgradeStep];
           if (delay !== undefined) yield* scheduleUpgrade(delay);
           continue;
         }
+        busyAtStep = undefined;
         upgradeStep += 1;
         if (event.outcome === "not-better") relayConfirmedOnPath = true;
         const delay = PEN_UPGRADE_SCHEDULE_MS[upgradeStep];
@@ -708,6 +720,7 @@ export function makeConnectedLeaseMonitor<
       }
       if (event._tag === "DirectCandidate") {
         upgradeStep = 0;
+        busyAtStep = undefined;
         relayConfirmedOnPath = false;
         if (upgrade === undefined) yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
         else candidateDuringUpgrade = true;
@@ -853,6 +866,7 @@ export function makeConnectedLeaseMonitor<
           (next._tag === "Wakeup" && next.reason === "network-changed")
         ) {
           upgradeStep = 0;
+          busyAtStep = undefined;
           yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
         } else if (
           next._tag === "Wakeup" &&
@@ -860,6 +874,7 @@ export function makeConnectedLeaseMonitor<
           !relayConfirmedOnPath
         ) {
           upgradeStep = 0;
+          busyAtStep = undefined;
           yield* scheduleUpgrade(PEN_UPGRADE_SCHEDULE_MS[0]);
         }
       }

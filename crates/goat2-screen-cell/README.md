@@ -14,9 +14,10 @@ A cell is `{"t":"cell","mode":"screen"|"code","runId":"...","turnId":"...",
 defaults to `"screen"`). The deadline is an absolute Unix epoch time in
 milliseconds. The optional `reset` recreates the runtime before a non-expired
 cell. Limits are optional positive lowering-only ceilings no higher than the
-mode's defaults:
+mode's defaults, except a Screen Mode `cellWallMs`, which may also rise to 120000
+for slow physical phones:
 - Screen Mode (`mode: "screen"`, default): `sourceBytes` 65536, `heapBytes`
-  16777216, `stackBytes` 262144, `cellWallMs` 30000, `callsPerCell` 16,
+  16777216, `stackBytes` 262144, `cellWallMs` 30000 (up to 120000), `callsPerCell` 16,
   `pendingCalls` 4, `argBytes` 65536, `returnBytes` 65536, and `consoleBytes`
   16384 (64 lines).
 - Code Mode (`mode: "code"`): `sourceBytes` 65536, `heapBytes` 16777216,

@@ -7,6 +7,10 @@
 //! - [`ServicesLane`] attaches the lane (`daemon.install(&ServicesLane::with_opener(..))`); [`Services`] is its state.
 //! - [`SessionOpener`] is the port lane P2-D implements for outgoing sessions; [`Services::serve_stream`] is what
 //!   P2-D calls for an accepted service stream.
+//! - [`Services::client_registrations`] is lane P2-H's view of the registrations; P2-H's [`ClientEvents`] hook
+//!   ([`Services::set_client_events`]) hears every change that ends what its clients rely on, once it is visible.
+//!   [`Services::revoke_all_service_clients_with_ids`] and [`Services::clear_service_invites`] are the account
+//!   deletion's calls (lane P2-G).
 //!
 //! Ports: `pen/internal/daemon/services.go`, `servicedial.go`, `holder.go`, `clientops.go` (the registration
 //! state; client admission itself is P2-H's `clients.go`), and the texts of `addrs.go` and `push.go` the dial and
@@ -18,6 +22,7 @@
 //! integrator.
 
 mod book;
+mod clients_port;
 pub mod deliver;
 pub mod dial;
 mod gate;
@@ -28,6 +33,7 @@ mod ops;
 pub mod register;
 
 pub use book::MAX_SERVICES;
+pub use clients_port::ClientEvents;
 pub use deliver::{ANSWER_CAP, DeliveryError};
 pub use dial::{MAX_DIAL_FRAME, MAX_EARLY, exact_member, same_relay};
 pub use holder::{HOLDER_DRAIN_CAP, HOLDER_QUEUE_CAP};

@@ -409,6 +409,41 @@ describe("MachinePill & FleetSwitcherSheet", () => {
     }
   });
 
+  it.each([
+    ["a machine", EnvironmentId.make("machine-01"), "fleet-machine-machine-01"],
+    ["All machines", null, "fleet-option-all"],
+  ])("marks the selected %s once, with the selected-row fill and no border or checkmark (PHIL-01)", (_name, selectedId, testId) => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <FleetSwitcherSheet
+          open
+          machines={makeThirtyMachines()}
+          selectedEnvironmentId={selectedId}
+          pinnedIds={[]}
+          recentIds={[]}
+          allowAllOption
+          onClose={vi.fn()}
+          onSelectMachine={vi.fn()}
+          onPairMachine={vi.fn()}
+        />,
+      );
+    });
+    const rows = host.querySelectorAll<HTMLButtonElement>(`[data-testid="${testId}"]`);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.getAttribute("aria-selected")).toBe("true");
+      // The app's selected-row fill (thread list, model picker, file tree): visible on the sheet in light and dark.
+      expect(row.className).toContain("bg-thread-selected");
+      expect(row.className.split(/\s+/)).not.toContain("border");
+      expect(row.className).not.toMatch(/\bborder-(?:border|transparent)\b/);
+      expect(row.querySelector('[data-symbol="checkmark"]')).toBeNull();
+    }
+    expect(host.querySelector('[data-symbol="checkmark"]')).toBeNull();
+    act(() => root.unmount());
+  });
+
   it("filters 30 machines by health chip & search and switches in 2 taps", () => {
     const machines = makeThirtyMachines();
     const onSelectMachine = vi.fn();

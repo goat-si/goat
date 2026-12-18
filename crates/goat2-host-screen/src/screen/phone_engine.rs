@@ -23,8 +23,12 @@ pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::fro
 
 #[path = "phone_engine_batch.rs"]
 mod batch;
+#[path = "phone_engine_budget.rs"]
+mod budget;
 #[path = "phone_engine_collab.rs"]
 mod collab;
+#[path = "phone_engine_curtain.rs"]
+mod curtain;
 #[path = "phone_engine_gestures.rs"]
 mod gestures;
 #[path = "phone_engine_handlers.rs"]
@@ -33,6 +37,8 @@ mod handlers;
 mod recovery;
 #[path = "phone_engine_support.rs"]
 mod support;
+#[path = "phone_engine_unplugged.rs"]
+mod unplugged;
 #[path = "phone_engine_wait_auth.rs"]
 mod wait_auth;
 #[path = "phone_engine_waits.rs"]
@@ -238,18 +244,30 @@ impl Goat2PhoneEngine {
     }
 
     fn check_privacy_curtain(&self, device_id: &str) -> Result<(), PhoneError> {
-        if self.adapter.privacy_curtain().is_active(device_id) {
-            return Err(privacy_curtain_error());
+        if let Some(trigger) =
+            curtain::CurtainTrigger::of(&self.adapter.privacy_curtain(), device_id)
+        {
+            return Err(curtain::privacy_curtain_error(trigger));
         }
         Ok(())
     }
 
+    /// Observe refuses only under an emergency stop or a protected step; a paused phone can still
+    /// be observed, and the observation reports that curtain (#6348).
     fn check_explicit_privacy_curtain(&self, device_id: &str) -> Result<(), PhoneError> {
-        let curtain = self.adapter.privacy_curtain();
-        if curtain.is_global_curtain() || curtain.active_hold_count(device_id) > 0 {
-            return Err(privacy_curtain_error());
+        match curtain::CurtainTrigger::of(&self.adapter.privacy_curtain(), device_id) {
+            Some(
+                trigger @ (curtain::CurtainTrigger::EmergencyStop
+                | curtain::CurtainTrigger::ProtectedStep),
+            ) => Err(curtain::privacy_curtain_error(trigger)),
+            _ => Ok(()),
         }
-        Ok(())
+    }
+
+    /// The trigger of the host curtain on `device_id`, for `phone.observe()`.
+    fn curtain_trigger(&self, device_id: &str) -> Option<&'static str> {
+        curtain::CurtainTrigger::of(&self.adapter.privacy_curtain(), device_id)
+            .map(curtain::CurtainTrigger::as_str)
     }
 
     fn command_target(binding: &PhoneBinding) -> CommandTarget {
@@ -265,6 +283,11 @@ impl Goat2PhoneEngine {
         method: PhoneMethod,
         args: Value,
     ) -> Result<PhoneReply, PhoneError> {
+        if budget::sends_input(method)
+            && let Some(binding) = ctx.binding.as_ref()
+        {
+            self.require_input_budget(&ctx, &binding.device_id)?;
+        }
         match method {
             PhoneMethod::PhoneBind => {
                 self.require_readiness(&ctx.thread).await?;

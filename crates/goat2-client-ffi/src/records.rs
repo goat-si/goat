@@ -250,6 +250,17 @@ pub struct EngineStats {
     pub raw_rejected: u64,
 }
 
+/// What `ClientCoreEngine::trim_memory` left held.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EngineTrimReport {
+    /// Scopes still held (a trim removes none: every held scope has a route or an explicit owner).
+    pub scopes: u64,
+    /// Subscriptions still routed.
+    pub routes: u64,
+    /// Changes still queued for the drainer (a trim drops none).
+    pub pending_changes: u64,
+}
+
 /// Where a raw frame goes after `classify_and_ingest_raw`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RawIngestAction {

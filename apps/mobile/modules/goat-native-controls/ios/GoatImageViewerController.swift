@@ -677,6 +677,20 @@ final class GoatImageViewerController: UIViewController, UIScrollViewDelegate, U
     becomeFirstResponder()
   }
 
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    // Closed for good, including a viewer ended at once for the next one: give back the decoded
+    // originals, thumbnails and transition snapshots now, even while UIKit or a share sheet still
+    // holds this controller.
+    guard isBeingDismissed || navigationController?.isBeingDismissed == true else { return }
+    releaseImages()
+  }
+
+  private func releaseImages() {
+    for page in pages { page.imageView.image = nil }
+    for case let snapshot as UIImageView in view.subviews { snapshot.removeFromSuperview() }
+  }
+
   override var keyCommands: [UIKeyCommand]? {
     [
       UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape)),

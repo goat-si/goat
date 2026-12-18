@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import UIKit
 #if canImport(GoatNativeControls)
 import GoatNativeControls
 #endif
@@ -12,6 +13,8 @@ public final class GoatConversationCacheModule: Module {
   private let queue = DispatchQueue(label: "si.goat.conversation-cache", qos: .userInitiated)
   /// Touched only on queue.
   private var host: GoatConversationCacheHost?
+  /// The memory-warning observer (registered in OnCreate, removed in OnDestroy).
+  private var memoryWarning: NSObjectProtocol?
 
   private func startedHost() throws -> GoatConversationCacheHost {
     if let host { return host }
@@ -31,7 +34,22 @@ public final class GoatConversationCacheModule: Module {
   public func definition() -> ModuleDefinition {
     Name("GoatConversationCache")
 
+    OnCreate {
+      // Straight to Rust on the work queue, behind any queued write: idle readers close, the -wal is emptied. A host
+      // not started yet (no thread persistence this launch) has nothing to trim and nothing is created for it.
+      self.memoryWarning = NotificationCenter.default.addObserver(
+        forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
+      ) { [weak self] _ in
+        guard let self else { return }
+        self.queue.async { [weak self] in self?.host?.trimMemory() }
+      }
+    }
+
     OnDestroy {
+      if let memoryWarning = self.memoryWarning {
+        NotificationCenter.default.removeObserver(memoryWarning)
+        self.memoryWarning = nil
+      }
       self.queue.async {
         guard let host = self.host else { return }
         // Closed first: until it unregisters, a background task waits for it, so it never ends with this cache open.

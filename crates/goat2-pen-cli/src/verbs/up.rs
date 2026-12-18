@@ -1,25 +1,31 @@
 //! `up`: start this node. Before Phase 4 only `up --foreground` runs (D6): goat2-pen-rust installs and rewrites no
 //! OS service, so any other `up` (and `--spawn-daemon`, `--supervise`) exits 2.
 //!
-//! `up --foreground` runs Go's start in Go's order, with the D7a refusal first: the folder is checked before the home
-//! is opened, so a home holding account or deletion state is refused (exit 1, naming the file) before any lock,
-//! write or socket. Then the left marker, the identity, config.json (`--relay`, `--name`, `--default-relays`),
+//! `up --foreground` runs Go's start in Go's order: the other channel's default folder is refused before the home is
+//! opened (before any lock, write or socket). The node honours account and deletion state (D7a lifted: the account
+//! lane P2-G and the clients lane P2-H are installed), so a signed-in or bound home starts as it does under Go. Then the
+//! left marker, the identity, config.json (`--relay`, `--name`, `--default-relays`),
 //! `CheckConfig`, a new mesh when there is none (`--owner`), the saved `pq-require` marker (`--require-pq` writes
 //! it; an explicit `GOAT2_PEN_PQ` wins over it), and the daemon until `stop`, `impl.yield`, SIGINT or SIGTERM. A
 //! start refused for the left marker or config.json exits 0 under a service manager (`--service`), as Go.
 //!
-//! The daemon runs every node lane built so far (P2-B membership, P2-C relay links, P2-D sessions, P2-E services,
-//! P2-F discovery), connected by `goat2_pen_node::wiring::NodeLanes`; relay recovery follows
-//! `GOAT2_PEN_RELAY_RECOVERY` and the signed direct addresses `GOAT2_PEN_DIRECT_ADDRS`, as Go's `daemonOptions`.
+//! The daemon runs every node lane (P2-B membership, P2-C relay links, P2-D sessions, P2-E services, P2-F discovery,
+//! P2-G accounts, P2-H phones and browsers, P2-I dashboard and host keys), connected by
+//! `goat2_pen_node::wiring::NodeLanes`, with Go's `daemonOptions` (`pen/internal/cli/common.go:153-196`): relay recovery
+//! follows `GOAT2_PEN_RELAY_RECOVERY`, the signed direct addresses `GOAT2_PEN_DIRECT_ADDRS`, the host keys
+//! `GOAT2_PEN_HOSTKEYS` and `GOAT2_PEN_SSH_USER`, `known_hosts` `GOAT2_PEN_SSH_DIR`, the push revocation of devices
+//! `GOAT2_PEN_PUSH_URL`, and the ssh config is kept current on every view (`OnView`).
 //!
 //! Owner: lane P2-A (runtime + control). Ports: `pen/internal/cli/up.go`, `startconfig.go`, `proc_unix.go`,
 //! `proc_windows.go` (the ready descriptor).
 
 use std::sync::Arc;
 
+use goat2_pen_node::account::{PushRevoker, new_http_push_revoker};
+use goat2_pen_node::dashboard::{DashboardOptions, SshEnv};
 use goat2_pen_node::runtime::direct::DirectRequest;
 use goat2_pen_node::wiring::{NodeLanes, NodeOptions};
-use goat2_pen_node::{Daemon, DaemonError, Options, preflight};
+use goat2_pen_node::{Daemon, DaemonError, Options, channel_preflight};
 use goat2_pen_proto::mesh::{owner, record};
 use goat2_pen_proto::pq;
 use goat2_pen_proto::tokens::invite::valid_relay_list;
@@ -78,12 +84,12 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             quote(&owner_name)
         ));
     }
-    // D7a: on the folder alone, before the home is opened, locked or written.
+    // On the folder alone, before the home is opened, locked or written.
     let dir = match dirs::dir(ch) {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
-    if let Err(e) = preflight(ch, &dir) {
+    if let Err(e) = channel_preflight(ch, &dir) {
         return fail(e);
     }
     let home = match Home::open_dir(ch, &dir) {
@@ -174,6 +180,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     });
     opts.zero_relay_anonymous = zero_relay;
     opts.strict_relay_entitlement = env_bool(false, &[env("STRICT_RELAY_ENTITLEMENT")]);
+    opts.honour_accounts = true;
     opts.pq_mode = policy.mode;
     opts.direct = DirectRequest::from_env(&std::env::var(env("DIRECT")).unwrap_or_default(), ch);
     if let Some(mut ready) = ready_file(&env("READY_FD")) {
@@ -181,8 +188,36 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             let _ = std::io::Write::write_all(&mut ready, b"ready\n");
         }));
     }
-    let node = NodeOptions::new(ch, env_bool(true, &[env("RELAY_RECOVERY")]));
+    let mut node = NodeOptions::new(ch, env_bool(true, &[env("RELAY_RECOVERY")]));
+    node.dashboard = match DashboardOptions::from_env(ch) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    match SshEnv::from_env(ch) {
+        Ok(ssh) => node.dashboard = node.dashboard.ssh_config(ssh),
+        // Go's OnView has no such case; a folder name this build refuses to write to keeps the refresh off
+        Err(e) => eprintln!("pen: the ssh config is not kept current: {e}"),
+    }
+    node.account.local.on_push_revoke =
+        push_revoker(&std::env::var(env("PUSH_URL")).unwrap_or_default(), id);
     run_foreground(opts, node)
+}
+
+/// `GOAT2_PEN_PUSH_URL` wires the signed push revocation of devices on delete, logout and revoke
+/// (`pen/internal/cli/common.go:178-186`): a URL the revoker refuses still installs one, which answers its error.
+fn push_revoker(url: &str, id: goat2_pen_proto::identity::PenIdentity) -> Option<PushRevoker> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    Some(
+        new_http_push_revoker(url, Some(id), None).unwrap_or_else(|e| {
+            PushRevoker(Arc::new(move |_, _, _| {
+                let e = e.clone();
+                Box::pin(async move { Err(e) })
+            }))
+        }),
+    )
 }
 
 fn run_foreground(opts: Options, node: NodeOptions) -> i32 {

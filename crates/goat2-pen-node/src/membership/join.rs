@@ -3,11 +3,13 @@
 //! `join` and `adopt` ops' work and the replacement both end in (`replaceMesh`).
 //!
 //! A served join burns the invite and signs the admit in one commit of the single writer, after checking that this
-//! node is still a member (Go holds the store's lock across the check, the burn and the signature). A join or an adopt
-//! replaces the mesh through [`Core::replace_mesh`]: the D7a check judges the new set first (an account binding or a
-//! lock fails the node closed and commits nothing), and only a saved replacement takes effect, so a failed save leaves
-//! the old mesh, its view and its sessions as they were. The admission lock keeps a served join and a replacement
-//! apart; an outgoing join refuses served joins while it runs (the joining-out flag).
+//! node is still a member (Go holds the store's lock across the check, the burn and the signature). A join, an adopt
+//! or the account lane's code and account joins replace the mesh through [`Core::replace_mesh`]: the D7a check judges
+//! the new set first unless the daemon honours account state (an account binding or a lock then fails the node closed
+//! and commits nothing), and only a saved replacement takes effect, so a failed save leaves the old mesh, its view and
+//! its sessions as they were. A replacement that took effect runs the account lane's fence
+//! ([`super::AccountHooks::replace_mesh`]). The admission lock keeps a served join and a replacement apart; an
+//! outgoing join refuses served joins while it runs (the joining-out flag) and first waits for account admissions.
 //!
 //! Owner: lane P2-B (membership). Ports `pen/internal/mesh/join.go:136-344`, `pen/internal/daemon/ops.go:189-352`
 //! (`join`, `adopt`, `replaceMesh`), `push.go:273-323` (`Join`, `joinError`), `accept.go:310-381` (`serveJoin`,
@@ -72,14 +74,16 @@ fn nonce() -> Result<String, String> {
     Ok(b64::encode(&b))
 }
 
-/// `mesh.Join`: the joiner's side after a confirmed kind 0x03 session; the mesh id and the records sent.
+/// `mesh.Join`: the joiner's side after a confirmed kind 0x03 session; the mesh id and the records sent. `stop` is
+/// asked right before the card goes out (the card is what lets the inviter sign the admit, `mesh/join.go:215-219`):
+/// its answer, when it has one, ends the join with that text and no card is sent.
 pub(crate) async fn join_session(
     link: &dyn Link,
     id: &goat2_pen_proto::identity::PenIdentity,
     ch: goat2_pen_proto::wire::ChannelTag,
     name: &str,
     deadline: Instant,
-    failed_closed: &(dyn Fn() -> Option<String> + Sync),
+    stop: &(dyn Fn() -> Option<String> + Sync),
 ) -> Result<(String, Vec<Record>), JoinError> {
     let mut c = Lines::new(link, deadline);
     let m = c.read().await?;
@@ -95,10 +99,11 @@ pub(crate) async fn join_session(
     }
     let card = Card::make(id, ch, &m.mesh, &m.inviter, &m.nonce, name)
         .map_err(|e| SessionError::other(e.0))?;
-    // D7a: a node that failed closed meanwhile sends no card, so the inviter burns nothing
-    if let Some(r) = failed_closed() {
+    // D7a: a node that failed closed meanwhile sends no card, so the inviter burns nothing; nor does a node whose
+    // account deletion began since the join started (its replacement would be refused after the inviter admitted it)
+    if let Some(why) = stop() {
         link.close(close_code::NORMAL).await;
-        return Err(SessionError::other(format!("this node failed closed: {r}")).into());
+        return Err(SessionError::other(why).into());
     }
     c.write(&Msg {
         t: "card".into(),
@@ -213,14 +218,17 @@ impl Membership {
     }
 
     /// `serveJoin`: the inviter's side of an admitted `join` stream for invite `invite` from the joiner whose Noise
-    /// key is `remote`. The waiter of the invite hears the outcome; the link is closed.
+    /// key is `remote`. The waiter of the invite hears the outcome; the link is closed. Refused (4401) while an account
+    /// deletion runs (`accept.go:311-314`) or this node joins out, checked before and again after the wait for the
+    /// admission lock, and once more in the commit that would burn the invite.
     pub async fn serve_join(self: &Arc<Self>, link: &dyn Link, remote: &[u8; 32], invite: &str) {
-        if self.joining_out() {
+        let refused = |m: &Membership| m.account_deleting() || m.joining_out();
+        if refused(self) {
             link.close(close_code::NOT_ADMITTED).await;
             return;
         }
         let _admit = self.admit.lock().await;
-        if self.joining_out() {
+        if refused(self) {
             link.close(close_code::NOT_ADMITTED).await;
             return;
         }
@@ -319,6 +327,10 @@ impl Membership {
             if !mf.set.is_member(&self.id) {
                 return Err(NOT_MEMBER.to_owned());
             }
+            // a deletion that began while the card was read burns nothing and admits nobody
+            if self.account_deleting() {
+                return Err(BURN.to_owned());
+            }
             book.burn(invite, now, &cb, || core.now_ms())
                 .map_err(|_| BURN.to_owned())?;
             burned = true;
@@ -387,8 +399,13 @@ impl Membership {
         Ok(member)
     }
 
-    /// The `join` op: replaces a solo mesh with the one `token` invites to (`ops.go:189-232`).
+    /// The `join` op: replaces a solo mesh with the one `token` invites to (`ops.go:189-232`). Refused with
+    /// [`super::ACCOUNT_DELETING`] while an account deletion runs (`ops.go:191-193`), checked first and again after the
+    /// wait for account admissions and after the wait for the admission lock, and by the replacement's fence against
+    /// the deletion count read first, so nothing is replaced once one began (even when it ended meanwhile).
     pub(crate) async fn join(self: &Arc<Self>, token: &str, name: &str) -> Result<(), String> {
+        let since = self.deletion_epoch();
+        self.not_deleting()?;
         let tok = InviteToken::parse(self.core.channel(), token).map_err(|e| e.to_string())?;
         let v = self.core.view();
         if v.members.len() > 1 {
@@ -405,7 +422,10 @@ impl Membership {
         if !valid_node_name(&name) {
             return Err(format!("invalid name {}", go_quote(name.as_bytes())));
         }
-        let _end = self.begin_outgoing_join().await?;
+        // The join op runs under the daemon's run context in Go (control.go:393-394): only the daemon's stop cancels
+        // its wait for account admissions.
+        let _end = self.begin_outgoing_join(None).await?;
+        self.not_deleting()?;
         // D7a: the node may have failed closed while the join waited for admissions under way
         self.not_failed_closed()?;
         let now = self.core.view();
@@ -437,7 +457,15 @@ impl Membership {
         let _registered = Registered(&self.core, key);
         let deadline = Instant::now() + MESH_SESSION_TIMEOUT;
         let core = Arc::clone(&self.core);
-        let gate = move || core.fail_closed();
+        let me = Arc::clone(self);
+        let gate = move || {
+            core.fail_closed()
+                .map(|r| format!("this node failed closed: {r}"))
+                .or_else(|| {
+                    me.deleting_since(since)
+                        .then(|| super::ACCOUNT_DELETING.to_owned())
+                })
+        };
         let joined = join_session(
             link.as_ref(),
             &self.id,
@@ -451,6 +479,7 @@ impl Membership {
         link.close(close_code::NORMAL).await;
         let joined = check_joined(self, &mesh_id, &recs)?;
         let _admit = self.admit.lock().await;
+        self.not_deleting()?;
         let cur = self.core.view();
         if cur.mesh_id != start || cur.members.len() > 1 {
             return Err(
@@ -458,12 +487,16 @@ impl Membership {
                     .into(),
             );
         }
-        self.replace(joined, Some(tok.relays.clone()), &name)
+        self.replace(joined, Some(tok.relays.clone()), &name, since)
     }
 
-    /// The `adopt` op: replaces a solo mesh with the set `goat2-pen login` joined (`joined.json`).
+    /// The `adopt` op: replaces a solo mesh with the set `goat2-pen login` joined (`joined.json`). Refused with
+    /// [`super::ACCOUNT_DELETING`] while an account deletion runs (`ops.go:239-241`), checked first and again after the
+    /// wait for the admission lock, and by the replacement's fence against the deletion count read first.
     pub(crate) async fn adopt(self: &Arc<Self>) -> Result<(), String> {
         const JOINING: &str = "this node is joining another mesh; adopt after that ends";
+        let since = self.deletion_epoch();
+        self.not_deleting()?;
         if self.joining_out() {
             return Err(JOINING.into());
         }
@@ -475,6 +508,7 @@ impl Membership {
             return Err("the joined mesh does not make this node a member".into());
         };
         let check = |m: &Membership| {
+            m.not_deleting()?;
             let cur = m.core.view();
             if cur.mesh_id != store.set.mesh_id && cur.members.len() > 1 {
                 return Err(already_in_mesh(cur.members.len()));
@@ -487,7 +521,7 @@ impl Membership {
         check(self)?;
         let _admit = self.admit.lock().await;
         check(self)?;
-        self.replace(store, None, &me.name)?;
+        self.replace(store, None, &me.name, since)?;
         let _ = self.core.home().remove(JOINED_FILE);
         let m = Arc::clone(self);
         tokio::spawn(async move {
@@ -496,42 +530,57 @@ impl Membership {
         Ok(())
     }
 
-    /// `replaceMesh` (the caller holds the admission lock): the new set takes effect only once saved; then the old
-    /// invite book is retired and offers.json removed, the relays (when given) and the name go to config.json.
-    fn replace(
+    /// `replaceMesh` (the caller holds the admission lock): inside the account lane's fence (`acctSave`, which refuses
+    /// a replacement an account deletion overtook since `since`, the deletion count the caller read when it started:
+    /// [`super::AccountHooks::replace_mesh`]) the old invite book is retired, offers.json removed and the new set
+    /// saved and published; then the new book is loaded and the relays (when given) and the name go to config.json.
+    pub(crate) fn replace(
         &self,
         store: MeshFile,
         relays: Option<Vec<String>>,
         name: &str,
+        since: u64,
     ) -> Result<(), String> {
         // The old mesh's invites go before the new mesh is saved, so no restart can find them beside it. The old book
         // is fenced first (it writes nothing more, and a placeholder that holds none serves the lookups); if the
-        // invites cannot be removed nothing is replaced, and if the replacement fails they are written back.
+        // invites cannot be removed nothing is replaced, and if the replacement fails they are written back. All of it
+        // runs inside the account fence: a refused replacement never touches the book, and an account deletion (which
+        // begins under the same lock and only then sweeps the book) never sweeps the placeholder of a replacement
+        // that then writes the old invites back.
         let home = self.core.home().clone();
-        let old = self.swap_book(InviteBook::retired(&home));
-        old.retire();
-        let restore = |why: String| {
-            if let Err(e) = old.reopen(self.core.now_ms()) {
-                self.core.log(&format!(
-                    "offers.json: the old mesh's invites were not written back: {e}"
-                ));
+        let at = home.clone();
+        let commit: Box<dyn FnOnce() -> Result<(), String> + '_> = Box::new(move || {
+            let old = self.swap_book(InviteBook::retired(&at));
+            old.retire();
+            let restore = |why: String| {
+                if let Err(e) = old.reopen(self.core.now_ms()) {
+                    self.core.log(&format!(
+                        "offers.json: the old mesh's invites were not written back: {e}"
+                    ));
+                }
+                self.set_book(Arc::clone(&old));
+                why
+            };
+            if let Err(e) = at.remove(OFFERS_FILE) {
+                return Err(restore(format!(
+                    "{} could not be removed ({e}); the new mesh was not adopted",
+                    at.path(OFFERS_FILE).display()
+                )));
             }
-            self.set_book(Arc::clone(&old));
-            why
-        };
-        if let Err(e) = home.remove(OFFERS_FILE) {
-            return Err(restore(format!(
-                "{} could not be removed ({e}); the new mesh was not adopted",
-                home.path(OFFERS_FILE).display()
-            )));
-        }
-        if let Err(e) = self.core.replace_mesh(move |m| {
-            *m = store;
-            m.adopt();
-            Ok(())
-        }) {
-            return Err(restore(e.to_string()));
-        }
+            self.core
+                .replace_mesh(move |m| {
+                    *m = store;
+                    m.adopt();
+                    Ok(())
+                })
+                .map(|_| ())
+                .map_err(|e| restore(e.to_string()))
+        });
+        // ops.go:300-332: the account fence holds acctSave across the publication of the new mesh
+        match self.account_hooks() {
+            Some(h) => h.replace_mesh(since, commit),
+            None => commit(),
+        }?;
         self.swap_book(InviteBook::load(&home)?);
         let changed = relays
             .as_ref()

@@ -2,7 +2,7 @@
   "$defs": {
     "ScreenRunLimitsInput": {
       "additionalProperties": false,
-      "description": "Lower one or more runtime ceilings. All present values must be positive and at most the ceiling.",
+      "description": "Lower runtime ceilings (cellWallMs may rise to 120000). Values must be positive and at most the ceiling.",
       "properties": {
         "activeChildren": {
           "format": "uint32",
@@ -24,7 +24,7 @@
         },
         "cellWallMs": {
           "format": "uint32",
-          "maximum": 30000,
+          "maximum": 120000,
           "minimum": 1,
           "type": "integer"
         },

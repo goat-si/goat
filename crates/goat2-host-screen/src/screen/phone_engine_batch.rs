@@ -277,6 +277,25 @@ fn refusal_receipt(step_index: usize, method: &'static str, err: &PhoneError) ->
 }
 
 impl Goat2PhoneEngine {
+    /// A batch press step goes to the adapter as a batch step, so a Home step never takes the
+    /// single-action hung-app escape (#6367).
+    async fn handle_batch_press(
+        &self,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_privacy_curtain(&binding.device_id)?;
+        let button = parse_nonempty_str(args, "button", "key")?;
+        let receipt = self
+            .adapter
+            .act_batch_step(
+                Self::command_target(binding),
+                PhoneCommand::Button { button },
+            )
+            .await;
+        map_receipt(receipt, true)
+    }
+
     pub(super) async fn handle_batch(
         &self,
         ctx: &PhoneCallCtx,
@@ -350,7 +369,7 @@ impl Goat2PhoneEngine {
                 PhoneBatchStep::Tap { args, .. } => self.handle_tap(binding, args).await,
                 PhoneBatchStep::Type { args } => self.handle_type(binding, args).await,
                 PhoneBatchStep::Swipe { args } => self.handle_swipe(binding, args).await,
-                PhoneBatchStep::Press { args } => self.handle_press(binding, args).await,
+                PhoneBatchStep::Press { args } => self.handle_batch_press(binding, args).await,
                 PhoneBatchStep::PressKey { args } => self.handle_press_key(binding, args).await,
                 PhoneBatchStep::OpenApp { args, .. } => self.handle_open_app(binding, args).await,
                 PhoneBatchStep::WaitFor { args } => {
@@ -560,6 +579,9 @@ impl Goat2PhoneEngine {
     ) -> Result<(), PhoneError> {
         if tokio::time::Instant::now() >= ctx.deadline {
             return Err(refusal("deadline_exceeded"));
+        }
+        if step.is_mutating() {
+            self.require_input_budget(ctx, &binding.device_id)?;
         }
         if self.is_emergency_stopped() || self.is_device_stopped(&binding.device_id) {
             return Err(PhoneError::new(

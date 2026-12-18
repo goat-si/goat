@@ -17,9 +17,9 @@ use crate::error::ClientCoreError;
 use crate::listener::{ActivityListener, ChangeListener, ListenerError};
 use crate::raw_ingress::{self, Applied, Head, ItemOwners};
 use crate::records::{
-    ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ROUTES,
-    RawIngestAction, RawIngestDecision, ScopeWindow, SourceWindow, TransportActivity, WindowCursor,
-    WindowEntry, WindowRequest,
+    ChangeSignal, EngineConfig, EngineStats, EngineTrimReport, IngestFrame, IngestReport,
+    MAX_ROUTES, RawIngestAction, RawIngestDecision, ScopeWindow, SourceWindow, TransportActivity,
+    WindowCursor, WindowEntry, WindowRequest,
 };
 use goat2_client_core::{
     AppendOutcome, CHANGE_OVERHEAD_BYTES, ChangeBatch, ClientCore, CursorOutcome, StreamScope,
@@ -676,6 +676,23 @@ impl ClientCoreEngine {
             js_items,
             raw_consumed: self.raw_consumed.load(Ordering::Relaxed),
             raw_rejected: self.raw_rejected.load(Ordering::Relaxed),
+        })
+    }
+
+    /// Memory pressure (iOS memory warning, Android onTrimMemory): compacts every held stream's text, releases the
+    /// spare capacity a burst left in the stream maps and the change queue, and forgets routes and JavaScript-owned
+    /// items of scopes the core no longer holds. Nothing a reader can see changes, no change is queued and no
+    /// listener is called. Runs under the core lock like any other call.
+    pub fn trim_memory(&self) -> Result<EngineTrimReport, ClientCoreError> {
+        let mut state = locked(&self.state)?;
+        state.drop_routes_of_removed_scopes();
+        state.core.shrink_to_fit();
+        self.route_count
+            .store(state.routes.len() as u64, Ordering::Relaxed);
+        Ok(EngineTrimReport {
+            scopes: state.core.scopes().len() as u64,
+            routes: state.routes.len() as u64,
+            pending_changes: state.core.pending_changes(),
         })
     }
 }

@@ -93,7 +93,6 @@ import { shouldRecedeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import { ThreadListV2Duration } from "./thread-list-pane-clock";
 import {
-  DONE_STATUS_LABEL,
   STATUS_LABEL_BY_STATUS,
   ThreadListV2RowOrigin,
   ThreadListV2WorkingSpinner,
@@ -475,10 +474,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const workingLabel = STATUS_LABEL_BY_STATUS[status];
   const remoteThread = isRemoteMachineThread(thread);
   const showsWoke = status === "ready" && props.wokeAt !== null;
+  // A finished row carries no status word; unread shows only as the title's weight (INV-08).
   const statusLabel =
-    (status === "working" && workingLabel !== undefined && thread.goal?.status === "active"
+    status === "working" && workingLabel !== undefined && thread.goal?.status === "active"
       ? { ...workingLabel, label: "Goal" }
-      : workingLabel) ?? (isUnread ? DONE_STATUS_LABEL : undefined);
+      : workingLabel;
   const recede = shouldRecedeThreadRow({ status, selected });
   const pendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
@@ -504,7 +504,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     statusLabel: showsWoke
       ? "Woke"
       : (statusLabel?.label ??
-        (status === "waiting" ? "Waiting" : status === "working" ? "Working" : undefined)),
+        (status === "waiting"
+          ? "Waiting"
+          : status === "working"
+            ? "Working"
+            : isUnread
+              ? "Unread"
+              : undefined)),
     timeLabel: !pendingSync && snoozedRow ? (props.snoozeWakeLabelText ?? timeLabel) : timeLabel,
   });
 
@@ -1034,7 +1040,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         <Text
           className={cn(
             "flex-1 text-base",
-            !recede && "font-goat-medium",
+            !recede && (isUnread ? "font-goat-semibold" : "font-goat-medium"),
             selected
               ? selectedThreadRowColors.foregroundClassName
               : rowAppearance.foregroundClassName,

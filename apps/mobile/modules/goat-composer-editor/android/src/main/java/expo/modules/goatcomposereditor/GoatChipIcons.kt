@@ -6,42 +6,46 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
 import java.net.URL
 import java.util.concurrent.Executors
 
 internal object GoatChipIcons {
-  private val images = HashMap<String, Bitmap>()
-  private val pending = HashMap<String, MutableSet<(String) -> Unit>>()
+  private val images = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+  }
+  private val pending = PendingChipDownloads<(String) -> Unit>(64, 32)
   private val downloads = Executors.newSingleThreadExecutor()
   private val main = Handler(Looper.getMainLooper())
 
-  fun cached(uri: String): Bitmap? = images[uri]
+  fun cached(uri: String): Bitmap? = images.get(uri)
+
+  fun trimMemory() = images.evictAll()
 
   fun load(context: Context, uri: String, onLoaded: (String) -> Unit): Bitmap? =
-    images[uri] ?: when {
+    images.get(uri) ?: when {
       uri.isEmpty() -> null
       uri.startsWith("http://") || uri.startsWith("https://") -> {
         download(uri, onLoaded)
         null
       }
-      else -> decodeLocal(context, uri)?.also { images[uri] = it }
+      else -> decodeLocal(context, uri)?.also { images.put(uri, it) }
     }
 
   private fun download(uri: String, onLoaded: (String) -> Unit) {
-    val waiting = pending[uri]
-    if (waiting != null) {
-      waiting.add(onLoaded)
-      return
-    }
-    pending[uri] = mutableSetOf(onLoaded)
+    if (pending.add(uri, onLoaded) != PendingChipDownloads.Result.START) return
     downloads.execute {
       val bitmap = runCatching {
-        URL(uri).openStream().use(BitmapFactory::decodeStream)
+        val connection = URL(uri).openConnection().apply {
+          connectTimeout = 10_000
+          readTimeout = 10_000
+        }
+        connection.getInputStream().use(BitmapFactory::decodeStream)
       }.getOrNull()
       main.post {
-        val callbacks = pending.remove(uri).orEmpty()
+        val callbacks = pending.remove(uri)
         if (bitmap != null) {
-          images[uri] = bitmap
+          images.put(uri, bitmap)
           callbacks.forEach { it(uri) }
         }
       }

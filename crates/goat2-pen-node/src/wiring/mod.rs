@@ -1,9 +1,11 @@
-//! The assembled node: lanes P2-B to P2-F built around one accept queue, with their ports connected, so
+//! The assembled node: lanes P2-B to P2-I built around one accept queue, with their ports connected, so
 //! `goat2-pen-cli`'s `up` installs a node that holds a mesh, keeps relay uplinks and a direct listener, answers and
-//! opens sessions, syncs members and serves programs (Gate G2 of the Phase 0 blueprint).
+//! opens sessions, syncs members, serves programs (Gate G2 of the Phase 0 blueprint), signs in and admits accounts,
+//! admits phones and browsers, and serves the dashboard (Gate G2b).
 //!
 //! [`NodeLanes::new`] builds the lanes; [`NodeLanes::install`] installs them in order (sessions, links, discovery,
-//! membership, services, then this module's own lane, which connects what only exists once the others are installed).
+//! membership, services, clients, this module's own lane, which connects what only exists once the others are
+//! installed, then accounts and the dashboard).
 //! What is connected, and where Go does the same:
 //!
 //! - One accept queue (Go's `d.accept`): the sessions lane owns it; the uplinks (P2-C) and the direct listener (P2-F)
@@ -20,6 +22,13 @@
 //! - Op `traffic.report` over the sessions lane's window (`control.go:317-323`, `traffic.go:61-83`).
 //! - The pushes Go starts outside membership's ops: every time a current uplink comes up (`onUplink`,
 //!   `daemon.go:1110-1118`) and after this node signed a new addrs record (`checkAddrs`, `addrs.go:212-218`).
+//! - Accounts (P2-G): the uplinks present the account lane's entitlement; the account lane gets the membership,
+//!   sessions, links, services and clients handles before its install, and installs the runtime's account gate (the
+//!   uplink start, the reach reconcile and the pending sign-out); membership drains account admissions on every
+//!   outgoing join and runs the account steps of replace, leave and revoke through it.
+//! - Phones and browsers (P2-H, `wiring/clients.rs`): the live registrations of the services lane, the late-bound account
+//!   port, member session kicks, the paths to a member, the `addrs` desk and the service invite's direct candidates.
+//! - The dashboard (P2-I): the presence hook (membership's `refresh_presence`) and the account lane's pending book.
 //!
 //! [`cli_opener`] is the opener the CLI's `pipe` and `forward` use: the same initiator and race, from the CLI process
 //! with this node's identity and no daemon (Go's `OpenServicePath` / `OpenTCPVia`, `push.go:222-262`).
@@ -31,6 +40,7 @@
 //! [`SessionOpener`]: crate::services::SessionOpener
 //! [`RelayHooks`]: crate::membership::RelayHooks
 
+mod clients;
 mod desks;
 mod dial;
 
@@ -41,7 +51,10 @@ use goat2_pen_proto::control::error_line;
 use goat2_pen_proto::wire::ChannelTag;
 use tokio::task::JoinSet;
 
+use crate::account::{Account, AccountLane, AccountOptions};
+use crate::clients::{ClientsConfig, ClientsLane};
 use crate::control::{OpCall, OpFuture};
+use crate::dashboard::{DashboardLane, DashboardOptions};
 use crate::discovery::{Direct, DiscoveryLane, DiscoveryOptions};
 use crate::links::{LinkOptions, Links, LinksLane};
 use crate::membership::{Membership, MembershipLane, MembershipOptions};
@@ -63,6 +76,12 @@ pub struct NodeOptions {
     pub membership: MembershipOptions,
     /// Services (P2-E); its `opener` is set here.
     pub services: ServicesConfig,
+    /// Accounts (P2-G); the uplinks present its entitlement.
+    pub account: AccountOptions,
+    /// Phones and browsers (P2-H); its ports to the other lanes are set here.
+    pub clients: ClientsConfig,
+    /// The dashboard, host keys and ssh config (P2-I); its presence and pending hooks are set here.
+    pub dashboard: DashboardOptions,
     /// The sessions' network environment (P2-D).
     pub net: NetEnv,
 }
@@ -78,13 +97,21 @@ impl std::fmt::Debug for NodeOptions {
 
 impl NodeOptions {
     /// Production settings for `channel`: relay recovery when `recovery` (`GOAT2_PEN_RELAY_RECOVERY`), and
-    /// `GOAT2_PEN_DIRECT_ADDRS` read from the environment.
+    /// `GOAT2_PEN_DIRECT_ADDRS` read from the environment. The dashboard touches nothing outside the home
+    /// (`DashboardOptions::new`); `up` sets Go's `daemonOptions` host keys, `known_hosts` and ssh config.
     pub fn new(channel: ChannelTag, recovery: bool) -> Self {
         NodeOptions {
             links: LinkOptions::new(channel, recovery),
             discovery: DiscoveryOptions::from_env(channel),
             membership: MembershipOptions::default(),
             services: ServicesConfig::default(),
+            account: AccountOptions::default(),
+            // `AllowLoopbackTempWebOrigin` is always on in a Dev build
+            clients: ClientsConfig {
+                allow_loopback_origin: channel == ChannelTag::Dev,
+                ..ClientsConfig::default()
+            },
+            dashboard: DashboardOptions::new(),
             net: NetEnv::system(),
         }
     }
@@ -98,11 +125,16 @@ pub(crate) struct Shared {
     pub(crate) services: Arc<Services>,
     pub(crate) membership: OnceLock<Arc<Membership>>,
     pub(crate) core: OnceLock<Weak<Core>>,
+    /// The account lane's node, once installed (held weakly: the lanes hold one another only one way).
+    pub(crate) account: OnceLock<Weak<Account>>,
 }
 
 impl Shared {
     pub(crate) fn core(&self) -> Option<Arc<Core>> {
         self.core.get().and_then(Weak::upgrade)
+    }
+    pub(crate) fn account(&self) -> Option<Arc<Account>> {
+        self.account.get().and_then(Weak::upgrade)
     }
 }
 
@@ -113,6 +145,11 @@ pub struct NodeLanes {
     discovery: DiscoveryLane,
     membership: MembershipLane,
     services: ServicesLane,
+    clients: ClientsLane,
+    /// The clients lane's account port, bound once the account lane is installed.
+    account_port: Arc<crate::account::AccountClients>,
+    account: AccountLane,
+    dashboard: DashboardLane,
     shared: Arc<Shared>,
 }
 
@@ -128,7 +165,13 @@ impl NodeLanes {
         let sessions = SessionsLane::with_env(opts.net);
         let sx = sessions.sessions();
         let queue = sx.accept_queue();
-        let links = LinksLane::with_accept(opts.links, Arc::clone(&queue));
+        // The account lane comes first: the uplinks present its entitlement (P2-G's refresh loop).
+        let account = AccountLane::new(opts.account);
+        let mut lopts = opts.links;
+        if lopts.entitlement.is_none() {
+            lopts.entitlement = Some(account.entitlement());
+        }
+        let links = LinksLane::with_accept(lopts, Arc::clone(&queue));
         let mut dopts = opts.discovery;
         if dopts.forget_relay_winner.is_none() {
             let winners = sx.winners().clone();
@@ -142,6 +185,9 @@ impl NodeLanes {
         let cell: Arc<OnceLock<Weak<Shared>>> = Arc::new(OnceLock::new());
         let mut scfg = opts.services;
         scfg.opener = Some(Arc::new(dial::DaemonOpener(Arc::clone(&cell))));
+        if scfg.direct_candidates.is_none() {
+            scfg.direct_candidates = Some(clients::direct_candidates(discovery.direct()));
+        }
         let plan_links = Arc::downgrade(links.links());
         scfg.relay_plan = Some(Arc::new(move |core: &Core| {
             plan_links.upgrade().map_or_else(
@@ -160,18 +206,26 @@ impl NodeLanes {
             services: services.services(),
             membership: OnceLock::new(),
             core: OnceLock::new(),
+            account: OnceLock::new(),
         });
         let _ = cell.set(Arc::downgrade(&shared));
         let mut mopts = opts.membership;
         mopts.dialer = Some(Arc::new(dial::Dialer(Arc::downgrade(&shared))));
         mopts.relays = Some(Arc::new(dial::Relays(Arc::clone(&shared.links))));
         let membership = MembershipLane::new(mopts);
+        let (ccfg, account_port) = clients::clients_config(&shared, opts.clients);
+        let clients = ClientsLane::new(ccfg);
+        let dashboard = DashboardLane::new(dashboard_options(opts.dashboard, &shared));
         NodeLanes {
             sessions,
             links,
             discovery,
             membership,
             services,
+            clients,
+            account_port,
+            account,
+            dashboard,
             shared,
         }
     }
@@ -183,10 +237,47 @@ impl NodeLanes {
         daemon.install(&self.discovery)?;
         daemon.install(&self.membership)?;
         daemon.install(&self.services)?;
+        daemon.install(&self.clients)?;
         daemon.install(&Connect {
             shared: Arc::clone(&self.shared),
             membership: &self.membership,
-        })
+        })?;
+        self.install_account(daemon)?;
+        daemon.install(&self.dashboard)
+    }
+
+    /// The account lane, with every handle it reads set before its install (P2-G hand-off 6), and the handles the
+    /// other lanes take from it once it exists.
+    fn install_account(&self, daemon: &mut Daemon) -> Result<(), String> {
+        let m = self
+            .membership
+            .node()
+            .ok_or("wiring: the membership lane is not installed")?;
+        let clients = self
+            .clients
+            .clients()
+            .ok_or("wiring: the clients lane is not installed")?;
+        let hooks = self.account.hooks();
+        hooks.set_membership(Arc::clone(&m))?;
+        hooks.set_sessions(Arc::clone(&self.shared.sessions))?;
+        hooks.set_links(Arc::clone(&self.shared.links))?;
+        hooks.set_services(Arc::clone(&self.shared.services))?;
+        // the services lane tells the clients lane what it made visible; the clients lane is the account's ClientHooks
+        clients::connect_clients(&self.shared, &clients, hooks)?;
+        daemon.install(&self.account)?;
+        let account = self
+            .account
+            .node()
+            .ok_or("wiring: the account lane is not installed")?;
+        if self.shared.account.set(Arc::downgrade(&account)).is_err() {
+            return Err("wiring: already installed".into());
+        }
+        clients::connect_account(&self.account_port, &account)?;
+        // Every outgoing join drains the account admissions under way (P2-G hand-off 9, `outgoing.go:16-33`), and the
+        // account steps of replaceMesh, leave and revoke run in membership's operations (`ops.go:60-63,118-137,300-332`).
+        m.set_admission_drain(account.admission_drain())?;
+        m.set_account_hooks(account.membership_hooks())?;
+        Ok(())
     }
 
     pub fn sessions(&self) -> &SessionsLane {
@@ -204,6 +295,38 @@ impl NodeLanes {
     pub fn services(&self) -> &ServicesLane {
         &self.services
     }
+    pub fn clients(&self) -> &ClientsLane {
+        &self.clients
+    }
+    pub fn account(&self) -> &AccountLane {
+        &self.account
+    }
+    pub fn dashboard(&self) -> &DashboardLane {
+        &self.dashboard
+    }
+}
+
+/// The dashboard's hooks (P2-I decision 4): the state answer starts a presence sync with every member (P2-B's
+/// `refresh_presence`) and lists the account lane's pending requests (P2-G's book, `dashboard.go:607-609`). Both read
+/// the shared state weakly, so the dashboard keeps neither lane alive.
+fn dashboard_options(mut d: DashboardOptions, shared: &Arc<Shared>) -> DashboardOptions {
+    if d.presence.is_none() {
+        let w = Arc::downgrade(shared);
+        d.presence = Some(Arc::new(move || {
+            if let Some(m) = w.upgrade().and_then(|s| s.membership.get().cloned()) {
+                m.refresh_presence();
+            }
+        }));
+    }
+    if d.pending.is_none() {
+        let w = Arc::downgrade(shared);
+        d.pending = Some(Arc::new(move || {
+            w.upgrade()
+                .and_then(|s| s.account())
+                .map_or_else(Vec::new, |a| a.dashboard_pending())
+        }));
+    }
+    d
 }
 
 /// The lane that connects what exists only once the others are installed.

@@ -277,6 +277,125 @@ describe("resolveWorkEntryToolPresentation", () => {
       }),
     ).toBeNull();
   });
+
+  it("includes title, host, and concise error detail on failed thread.launch rows", () => {
+    const remoteFailure = toolEntry(
+      "goat.goat_call",
+      {
+        path: "thread.launch",
+        args: { title: "Fix remote worktree", host: "lidge" },
+      },
+      {
+        status: "error",
+        error: {
+          code: "invalid_request",
+          reason: "invalid_params",
+          message: "missing field `baseRef`",
+        },
+      },
+    );
+    expect(resolveWorkEntryToolPresentation(remoteFailure)?.displayName).toBe(
+      'Failed to launch "Fix remote worktree" on lidge: missing field `baseRef`',
+    );
+
+    const framedErrorBody = JSON.stringify({
+      status: "error",
+      error: { reason: "peer_offline", message: "Host lidge is offline" },
+    });
+    const framedFailure = toolEntry(
+      "goat.goat_thread_launch",
+      { title: "Verify Linux suite", host: "lidge" },
+      [
+        {
+          type: "text",
+          text: `<untrusted_tool_output_012345abcdef tool="thread.launch">\n${framedErrorBody}\n</untrusted_tool_output_012345abcdef>`,
+        },
+      ],
+    );
+    expect(resolveWorkEntryToolPresentation(framedFailure)?.displayName).toBe(
+      'Failed to launch "Verify Linux suite" on lidge: Host lidge is offline',
+    );
+
+    const localTitleOnly = toolEntry(
+      "goat.goat_call",
+      { path: "thread.launch", args: { title: "Local refactor" } },
+      { status: "error", error: { reason: "project_not_found" } },
+    );
+    expect(resolveWorkEntryToolPresentation(localTitleOnly)?.displayName).toBe(
+      'Failed to launch "Local refactor": project_not_found',
+    );
+
+    const bareFailure: WorkLogPresentationEntry = {
+      id: "bare-launch-fail",
+      createdAt: "2026-12-18T00:00:00.000Z",
+      tone: "tool",
+      label: "goat.goat_thread_launch",
+      toolLifecycleStatus: "failed",
+      itemType: "dynamic_tool",
+      toolData: { input: {}, output: { isError: true } },
+    };
+    expect(resolveWorkEntryToolPresentation(bareFailure)?.displayName).toBe(
+      "Failed to launch a project thread",
+    );
+
+    // Redacts credentials, ignores malformed untrusted frames, prefers structured errors over
+    // unrelated leading text blocks, and never leaks arbitrary entry.detail text.
+    const secretFailure = toolEntry(
+      "goat.goat_call",
+      { path: "thread.launch", args: { title: "Auth check", host: "lidge" } },
+      {
+        status: "error",
+        error: {
+          message: "rejected Bearer tok_supersecretvalue12345 for https://bot:hunter2@git.example/repo",
+        },
+      },
+    );
+    const secretLabel = resolveWorkEntryToolPresentation(secretFailure)?.displayName ?? "";
+    expect(secretLabel).toContain("Bearer [REDACTED]");
+    expect(secretLabel).not.toContain("tok_supersecretvalue12345");
+    expect(secretLabel).not.toContain("hunter2");
+
+    const malformedFrameFailure = toolEntry(
+      "goat.goat_thread_launch",
+      { title: "Truncated frame", host: "lidge" },
+      [
+        {
+          type: "text",
+          text: '<untrusted_tool_output_012345abcdef tool="thread.launch">\n{"status":"error","error":{"message":"cut"}}',
+        },
+      ],
+    );
+    expect(
+      resolveWorkEntryToolPresentation({ ...malformedFrameFailure, toolLifecycleStatus: "failed" })
+        ?.displayName,
+    ).toBe('Failed to launch "Truncated frame" on lidge');
+
+    const multiBlockFailure = toolEntry(
+      "goat.goat_thread_launch",
+      { title: "Multi block", host: "lidge" },
+      [
+        { type: "text", text: "unrelated diagnostic note" },
+        {
+          type: "text",
+          text: JSON.stringify({
+            status: "error",
+            error: { reason: "remote_target_folder_required", message: "Need cwd or projectId" },
+          }),
+        },
+      ],
+    );
+    expect(resolveWorkEntryToolPresentation(multiBlockFailure)?.displayName).toBe(
+      'Failed to launch "Multi block" on lidge: Need cwd or projectId',
+    );
+
+    const detailFallbackAttempt: WorkLogPresentationEntry = {
+      ...bareFailure,
+      detail: "Bearer secret_detail_token_99999",
+    };
+    expect(resolveWorkEntryToolPresentation(detailFallbackAttempt)?.displayName).toBe(
+      "Failed to launch a project thread",
+    );
+  });
 });
 
 describe("commands that only inspect files", () => {

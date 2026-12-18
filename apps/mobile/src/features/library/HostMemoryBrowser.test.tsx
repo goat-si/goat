@@ -30,9 +30,15 @@ vi.mock("react-native", () => ({
   Pressable: (props: {
     children?: ReactNode;
     accessibilityLabel?: string;
+    className?: string;
     onPress?: () => void;
   }) => (
-    <button type="button" aria-label={props.accessibilityLabel} onClick={props.onPress}>
+    <button
+      type="button"
+      aria-label={props.accessibilityLabel}
+      className={props.className}
+      onClick={props.onPress}
+    >
       {props.children}
     </button>
   ),
@@ -207,6 +213,12 @@ describe("HostMemoryBrowser", () => {
     expect(host.textContent).toContain("2 memory files");
     expect(host.textContent).toContain("projects");
     expect(host.textContent).toContain("MEMORY.md");
+    // Rows are separated by spacing and the pressed tint, not a rule under every row (PHIL-01).
+    for (const label of ["projects", "MEMORY.md"]) {
+      const row = host.querySelector(`button[aria-label="${label}"]`);
+      expect(row?.className, label).toContain("active:bg-row-hover");
+      expect(row?.className.split(/\s+/), label).not.toContain("border-b");
+    }
 
     const folderButton = host.querySelector('button[aria-label="projects"]') as HTMLButtonElement;
     await act(async () => {

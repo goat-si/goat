@@ -43,6 +43,7 @@ import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
+import { PaneVisibilityProvider } from "../../lib/paneVisibility";
 
 type SidebarTabsProps = {
   readonly compact?: boolean;
@@ -72,7 +73,11 @@ const TabRenderSlot = memo(function TabRenderSlot(props: {
   return <>{props.render(props.workspace, props.prewarming)}</>;
 });
 
-/** Retain each native controller tree; removing its root can leave RNS's stack empty. */
+/**
+ * Retain each native controller tree; removing its root can leave RNS's stack empty. A retained
+ * slot that is not on screen keeps its React state, while hooks that read usePaneVisible (atom
+ * reads, store reads and clocks) stop updating it; they catch up once when it shows again.
+ */
 function RetainedWorkspaceTab(props: {
   readonly destination: TabDestination;
   readonly active: boolean;
@@ -136,6 +141,7 @@ function RetainedWorkspaceTab(props: {
   const content = active
     ? { source: workspace, workspace, children, prewarming: false }
     : retained;
+  const paneVisible = active || props.presented;
   // Whether this slot is the visible one, read by cleanups after the switch has committed.
   const activeRef = useRef(props.active);
   useLayoutEffect(() => {
@@ -179,16 +185,18 @@ function RetainedWorkspaceTab(props: {
     <NativeWorkspaceTabActivityContext value={activity}>
       <WorkspaceSlotOptionsContext value={slotOptions}>
         <WorkspaceTabsContext value={content.workspace}>
-          <RenderErrorBoundary
-            resetKeys={[identity, destination, active]}
-            renderFallback={(failureProps) => <RenderFailureView {...failureProps} />}
-          >
-            <TabRenderSlot
-              render={content.children}
-              workspace={content.workspace}
-              prewarming={content.prewarming}
-            />
-          </RenderErrorBoundary>
+          <PaneVisibilityProvider visible={paneVisible}>
+            <RenderErrorBoundary
+              resetKeys={[identity, destination, active]}
+              renderFallback={(failureProps) => <RenderFailureView {...failureProps} />}
+            >
+              <TabRenderSlot
+                render={content.children}
+                workspace={content.workspace}
+                prewarming={content.prewarming}
+              />
+            </RenderErrorBoundary>
+          </PaneVisibilityProvider>
         </WorkspaceTabsContext>
       </WorkspaceSlotOptionsContext>
     </NativeWorkspaceTabActivityContext>
