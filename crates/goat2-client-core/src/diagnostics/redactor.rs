@@ -1,8 +1,9 @@
 use super::redact_common::{
-    MAX_REDACT_INPUT_BYTES, REDACTED_PLACEHOLDER, decode_json_key_escapes, is_key_boundary_before,
-    is_key_char, is_sensitive_key, is_word_boundary_before, next_char_len,
-    scan_escaped_quoted_value_fail_closed, scan_json_container_fail_closed,
-    scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws, truncate_utf8,
+    MAX_REDACT_INPUT_BYTES, REDACTED_PLACEHOLDER, decode_json_key_escapes,
+    has_unescaped_closing_quote, is_key_boundary_before, is_key_char, is_sensitive_key,
+    is_word_boundary_before, next_char_len, scan_escaped_quoted_value_fail_closed,
+    scan_json_container_fail_closed, scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws,
+    truncate_utf8,
 };
 use super::url_redact::{redact_http_headers, redact_urls_in_text};
 
@@ -209,7 +210,7 @@ pub(super) fn redact_kv_secrets_counted(input: &str) -> (String, usize) {
             }
             // Non-sensitive quoted string (e.g. `{"message":"retry with password=CANARY"}`):
             // scan its interior linearly for unquoted key-value secrets without rescanning quotes.
-            let has_closing = quote_end > pos + 1 && bytes[quote_end - 1] == b'"';
+            let has_closing = has_unescaped_closing_quote(bytes, pos, quote_end);
             let inner_end = if has_closing {
                 quote_end - 1
             } else {

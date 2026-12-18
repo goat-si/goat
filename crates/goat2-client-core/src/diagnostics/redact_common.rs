@@ -97,21 +97,48 @@ pub(super) fn skip_ascii_ws(bytes: &[u8], mut idx: usize) -> usize {
 }
 
 /// Advance past an escaped JSON-interior quoted string starting at `\"` (`backslash_start`).
-/// Fails closed: if truncated without a closing `\"`, returns `bytes.len()`.
+/// Respects double-escaping (`\\\"` is an escaped literal quote inside the value, not the closing
+/// delimiter; only a single unescaped `\"` terminates the value). Fails closed to `bytes.len()`.
 pub(super) fn scan_escaped_quoted_value_fail_closed(bytes: &[u8], backslash_start: usize) -> usize {
     let mut idx = backslash_start + 2;
     while idx < bytes.len() {
-        if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
-            if bytes[idx + 1] == b'"' {
-                return idx + 2;
+        if bytes[idx] == b'\\' {
+            let bs_start = idx;
+            while idx < bytes.len() && bytes[idx] == b'\\' {
+                idx += 1;
             }
-            // Skip any other escaped pair (`\\`, `\n`, `\u`, etc.).
-            idx += 2;
+            let bs_count = idx - bs_start;
+            if idx < bytes.len() && bytes[idx] == b'"' {
+                if bs_count == 1 {
+                    // Single `\"` is the closing delimiter of the inner escaped string.
+                    return idx + 1;
+                }
+                // `\\\"` (or more backslashes + `"`) is an escaped literal quote inside the value.
+                idx += 1;
+            }
             continue;
         }
         idx += 1;
     }
     bytes.len()
+}
+
+/// Returns `true` iff `quote_end` ends on an unescaped outer `"` (even number of preceding `\`).
+pub(super) fn has_unescaped_closing_quote(
+    bytes: &[u8],
+    quote_start: usize,
+    quote_end: usize,
+) -> bool {
+    if quote_end <= quote_start + 1 || bytes[quote_end - 1] != b'"' {
+        return false;
+    }
+    let mut bs_count = 0usize;
+    let mut idx = quote_end - 1;
+    while idx > quote_start + 1 && bytes[idx - 1] == b'\\' {
+        bs_count += 1;
+        idx -= 1;
+    }
+    bs_count.is_multiple_of(2)
 }
 
 /// Advance past a quoted JSON/header string starting at `quote_start` (`"` or `'`).

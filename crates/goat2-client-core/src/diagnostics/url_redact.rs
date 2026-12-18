@@ -98,6 +98,8 @@ fn redact_headers_in_line(line: &str) -> String {
             }
         }
         if let Some(hdr_len) = matched_header {
+            let hdr_name = &lower[pos..pos + hdr_len];
+            let is_cookie_header = matches!(hdr_name, "cookie" | "set-cookie");
             let colon_pos = pos + hdr_len;
             let mut val_start = colon_pos + 1;
             while val_start < bytes.len() && bytes[val_start].is_ascii_whitespace() {
@@ -111,7 +113,7 @@ fn redact_headers_in_line(line: &str) -> String {
                 break;
             }
             let closing_delim = delim_stack.last().copied();
-            pos = scan_inline_header_value_end(bytes, val_start, closing_delim);
+            pos = scan_inline_header_value_end(bytes, val_start, closing_delim, is_cookie_header);
             continue;
         }
         let b = bytes[pos];
@@ -133,7 +135,12 @@ fn redact_headers_in_line(line: &str) -> String {
     out
 }
 
-fn scan_inline_header_value_end(bytes: &[u8], start: usize, closing_delim: Option<u8>) -> usize {
+fn scan_inline_header_value_end(
+    bytes: &[u8],
+    start: usize,
+    closing_delim: Option<u8>,
+    is_cookie_header: bool,
+) -> usize {
     let mut end = start;
     while end < bytes.len() {
         if bytes[end..].starts_with(REDACTED_BYTES) {
@@ -145,9 +152,18 @@ fn scan_inline_header_value_end(bytes: &[u8], start: usize, closing_delim: Optio
             end = scan_quoted_value_fail_closed(bytes, end);
             continue;
         }
-        // Stop before an adjacent embedded JSON object `{` so multi-line JSON isn't severed.
-        if b == b'{' {
-            break;
+        // For non-cookie single-token headers (e.g. `Authorization: Bearer tok {"password":...}`),
+        // stop before an adjacent whitespace-separated JSON object `{"` so multi-line JSON is not
+        // severed. For `Cookie:` / `Set-Cookie:`, never break on `{` (cookie values like
+        // `theme={dark}; sid=CANARY` must fail closed through all trailing cookie pairs).
+        if !is_cookie_header && b == b'{' && end > start && bytes[end - 1].is_ascii_whitespace() {
+            let mut look = end + 1;
+            while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            if look < bytes.len() && bytes[look] == b'"' {
+                break;
+            }
         }
         // Only terminate at an enclosing delimiter when it is NOT immediately followed by a
         // cookie-pair separator `;` (preventing `theme=dark); sid=CANARY` from escaping).
@@ -309,22 +325,49 @@ fn redact_query_pairs(query: &str, depth: u8) -> String {
 }
 
 fn redact_nested_url_value(raw_val: &str, depth: u8) -> Option<String> {
+    let raw_lower = raw_val.to_ascii_lowercase();
+    let raw_is_url = raw_lower.contains("://") || raw_lower.starts_with("goat2-approve:");
+
+    if raw_is_url {
+        // Preserve raw URL structure (do NOT percent-decode `%2f` inside userinfo into `/` before
+        // locating the authority `@`).
+        if depth == 0 {
+            return if raw_lower.contains('@')
+                || raw_lower.contains("%40")
+                || raw_lower.contains('?')
+                || raw_lower.starts_with("goat2-approve:")
+            {
+                Some(REDACTED_PLACEHOLDER.to_owned())
+            } else {
+                None
+            };
+        }
+        let scrubbed = redact_url_depth(raw_val, depth - 1);
+        return (scrubbed != raw_val).then_some(scrubbed);
+    }
+
     let decoded = percent_decode_ascii_lossy(raw_val);
-    let lower = decoded.to_ascii_lowercase();
-    let looks_like_url = lower.contains("://") || lower.starts_with("goat2-approve:");
-    if !looks_like_url {
+    let dec_lower = decoded.to_ascii_lowercase();
+    let decoded_is_url = dec_lower.contains("://") || dec_lower.starts_with("goat2-approve:");
+    if !decoded_is_url {
         return None;
     }
     if depth == 0 {
-        // Fail closed when nesting exceeds bounded recursion depth and value carries credentials.
-        if lower.contains('@') || lower.contains('?') || lower.starts_with("goat2-approve:") {
-            return Some(REDACTED_PLACEHOLDER.to_owned());
-        }
-        return None;
+        return if dec_lower.contains('@')
+            || dec_lower.contains('?')
+            || dec_lower.starts_with("goat2-approve:")
+        {
+            Some(REDACTED_PLACEHOLDER.to_owned())
+        } else {
+            None
+        };
     }
     let scrubbed = redact_url_depth(&decoded, depth - 1);
     if scrubbed != decoded {
         Some(scrubbed)
+    } else if dec_lower.contains('@') {
+        // Ambiguous encoded structure (e.g. encoded slash inside encoded userinfo): fail closed.
+        Some(REDACTED_PLACEHOLDER.to_owned())
     } else {
         None
     }
