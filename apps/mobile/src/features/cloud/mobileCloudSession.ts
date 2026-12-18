@@ -872,6 +872,7 @@ export function createMobileCloudSessionController(deps?: {
   const signOut = async (): Promise<void> => {
     // Synchronously fence any in-flight subscribeAccountRoom() BEFORE any await!
     sessionGen += 1;
+    if (store === defaultSecureStore) void import("../../persistence/namespaced-secure-store").then((m) => m.invalidateSecureStoreReadCache()).catch(() => {});
     // The key's delete, the retirement of the media work made with it and the prune of the machines stored with it run
     // as one step of the identity queue, joined before anything is awaited and independent of the room stop: an
     // identity a later session creates (its write queued after this), and the machines it stores under the same key

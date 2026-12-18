@@ -6,6 +6,7 @@ import { GTProvider, initializeGT, useGT as useGTBase, useLocale } from "gt-reac
 import { createContext, use, useDeferredValue, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Platform, TurboModuleRegistry, View, type TurboModule } from "react-native";
 
+import { readBootPreferencesMirrorSync } from "../persistence/boot-preferences-cache";
 import { mobilePreferencesAtom } from "../state/preferences";
 import { loadLocaleTranslations } from "./localeCatalogs";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
@@ -80,9 +81,10 @@ function readSystemLocales(): ReadonlyArray<string> {
 
 export function useLanguagePreference(): string {
   const preferences = useAtomValue(mobilePreferencesAtom);
-  return AsyncResult.isSuccess(preferences)
-    ? (preferences.value.language ?? DEFAULT_LOCALE)
-    : DEFAULT_LOCALE;
+  if (AsyncResult.isSuccess(preferences)) {
+    return preferences.value.language ?? DEFAULT_LOCALE;
+  }
+  return readBootPreferencesMirrorSync()?.language ?? DEFAULT_LOCALE;
 }
 
 /** Translates the app into the saved language; "system" follows the device. Mounted once in AppProviders. */

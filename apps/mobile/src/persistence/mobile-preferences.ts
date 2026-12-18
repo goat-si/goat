@@ -30,6 +30,7 @@ import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../l
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
+import { writeBootPreferencesMirrorAsync } from "./boot-preferences-cache";
 
 const PREFERENCES_KEY = "goat.preferences";
 const PREFERENCES_FALLBACK_KEY = "goat.preferences.fallback";
@@ -693,8 +694,12 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
 
     rawSavedViews = parsed?.pullRequestSavedViews;
     rawSavedViewsJson = sourcePayload === null ? undefined : savedViewsJsonValue(sourcePayload);
+    const loaded = loadedPreferences(parsed);
+    if (parsed !== null || (databaseAvailable && fallbackResult._tag === "Success")) {
+      void writeBootPreferencesMirrorAsync(loaded);
+    }
     return {
-      preferences: loadedPreferences(parsed),
+      preferences: loaded,
       payload: clean ? sourcePayload : undefined,
     };
   });
@@ -782,6 +787,7 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
           yield* saveJson(payload);
           const parsed = parsePayload(payload);
           const saved = parsed === null ? {} : sanitizePreferences(parsed);
+          void writeBootPreferencesMirrorAsync(saved);
           const finalViews = touched ? updatedViews : rawSavedViews;
           const status =
             Array.isArray(finalViews) && finalViews.length > PULL_REQUEST_SAVED_VIEWS_MAX_COUNT
