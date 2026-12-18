@@ -138,9 +138,16 @@ pub(crate) fn sanitize_account_join_error(msg: &str) -> String {
     if msg.is_empty() || (msg.contains("eyJ") && msg.matches('.').count() >= 2) {
         return GENERIC.into();
     }
-    // Go slices bytes; keep the bytes and let a cut character become U+FFFD as Go's encoder writes it.
+    // Go slices bytes; each byte of a character cut in two becomes one U+FFFD, as Go's encoder writes it.
     if msg.len() > 240 {
-        return String::from_utf8_lossy(&msg.as_bytes()[..240]).into_owned();
+        let cut = &msg.as_bytes()[..240];
+        let valid = match std::str::from_utf8(cut) {
+            Ok(s) => return s.to_owned(),
+            Err(e) => e.valid_up_to(),
+        };
+        let mut out = String::from_utf8_lossy(&cut[..valid]).into_owned();
+        out.extend(std::iter::repeat_n('\u{FFFD}', cut.len() - valid));
+        return out;
     }
     msg.to_owned()
 }
@@ -562,6 +569,12 @@ mod tests {
         );
         let long = "x".repeat(300);
         assert_eq!(sanitize_account_join_error(&long).len(), 240);
+        // A three-byte character cut after its first two bytes: two replacement characters, as Go writes it.
+        let cut = format!("{}€tail", "x".repeat(238));
+        assert_eq!(
+            sanitize_account_join_error(&cut),
+            format!("{}\u{FFFD}\u{FFFD}", "x".repeat(238))
+        );
         assert_eq!(sanitize_account_join_error("refused"), "refused");
     }
 

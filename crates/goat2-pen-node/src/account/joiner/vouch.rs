@@ -160,6 +160,14 @@ fn pass(next: Duration, failed: bool) -> Pass {
 }
 
 impl Account {
+    /// The view a pass reads: the node's, or a test's (D7a keeps a bound view out of a scratch home).
+    fn vouch_view(&self) -> std::sync::Arc<View> {
+        match &self.joiner.opts.test_view {
+            Some(v) => v(),
+            None => self.core.view(),
+        }
+    }
+
     fn vouches(&self) -> std::sync::MutexGuard<'_, VouchBook> {
         self.joiner.vouch.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -289,7 +297,7 @@ impl Account {
         if blocked {
             return pass(INTERVAL, false);
         }
-        let v = self.core.view();
+        let v = self.vouch_view();
         let Some(bound) = v.account.clone() else {
             return pass(INTERVAL, false);
         };
@@ -352,7 +360,7 @@ impl Account {
                 };
             }
             if let Err(e) =
-                self.reconcile_vouches_locked(&mut b, &self.core.view(), &bound.login_url)
+                self.reconcile_vouches_locked(&mut b, &self.vouch_view(), &bound.login_url)
             {
                 self.core.log(&format!("vouch reconciliation: {e}"));
                 return pass(INTERVAL, true);
@@ -410,7 +418,7 @@ impl Account {
                 if !self.vouch_current(&account, &bound.login_url, &token) {
                     return pass(next, false);
                 }
-                if self.core.view().member_by_node_id(&m.node_id).is_none() {
+                if self.vouch_view().member_by_node_id(&m.node_id).is_none() {
                     continue;
                 }
                 let mut b = self.vouches();
@@ -446,7 +454,7 @@ impl Account {
                 let mut b = self.vouches();
                 if b.journal.account_id == account
                     && let Err(e) =
-                        self.reconcile_vouches_locked(&mut b, &self.core.view(), &bound.login_url)
+                        self.reconcile_vouches_locked(&mut b, &self.vouch_view(), &bound.login_url)
                 {
                     self.core.log(&format!("vouch reconciliation: {e}"));
                     return pass(next, true);
@@ -455,7 +463,7 @@ impl Account {
             if !self.vouch_current(&account, &bound.login_url, &token) {
                 return pass(next, false);
             }
-            if self.core.view().member_by_node_id(&m.node_id).is_none() {
+            if self.vouch_view().member_by_node_id(&m.node_id).is_none() {
                 continue;
             }
             let state = match &attempt {

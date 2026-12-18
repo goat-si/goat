@@ -321,12 +321,14 @@ pub trait Seams: Send + Sync {
         Box::pin(async { Err(LoginErr::Other(not_connected("local"))) })
     }
 
-    /// `func (c *Client) Wait(ctx, id, s Start) (*Token, error)` (the caller bounds and cancels it by dropping).
+    /// `func (c *Client) Wait(ctx, id, s Start) (*Token, error)` with `ctx`'s deadline `deadline`: no poll leaves after
+    /// it, but a poll already out is still read (`pollOnce`, #4131). The caller cancels it by dropping the future.
     fn wait<'a>(
         &'a self,
         acct: &'a Account,
         login_url: &'a str,
         st: &'a Start,
+        deadline: tokio::time::Instant,
     ) -> BoxFuture<'a, Result<Token, LoginErr>> {
         Box::pin(async { Err(LoginErr::Other(not_connected("local"))) })
     }

@@ -426,10 +426,10 @@ impl Account {
         has_host_phones: bool,
     ) -> Redeemed {
         let seams = &self.joiner.seams;
+        // The deadline bounds the polling only: a poll the service answers after it still signs in (#4131).
         let waited = tokio::select! {
-            x = seams.wait(self, login_url, st) => x,
+            x = seams.wait(self, login_url, st, deadline) => x,
             () = ctx.cancelled() => Err(LoginErr::Canceled),
-            () = tokio::time::sleep_until(deadline) => Err(LoginErr::DeadlineExceeded),
         };
         let tok = match waited {
             Ok(t) => t,

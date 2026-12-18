@@ -1,0 +1,369 @@
+//! The account join flow from a fresh sign-in: the cases of Go's `account_join_test.go` and
+//! `account_fleet_reset_test.go` that run without a live login service and live members, against the seam doubles.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use goat2_pen_proto::identity::node_id;
+use goat2_pen_proto::mesh::b64;
+
+use super::login::AccountLoginResult;
+use super::seams::{AccountOutcome, LoginErr, OfferedMember, OfferedMesh, Start, Token};
+use super::status::{AccountMeshJoinStatus, FLEET_RESET_HELP_URL, device_pub_key_hash};
+use super::testkit::{Fake, Node, PipeDialer, lock, node, token};
+use crate::membership::JoinError;
+
+const TARGET: &str = "mesh-of-the-account";
+
+fn member(seed: u8, name: &str) -> OfferedMember {
+    let sign = [seed; 32];
+    OfferedMember {
+        node_id: node_id(&sign),
+        sign_pub: b64::encode(&sign),
+        noise_pub: b64::encode(&[seed.wrapping_add(1); 32]),
+        name: name.into(),
+    }
+}
+
+fn offered(members: Vec<OfferedMember>) -> Token {
+    Token {
+        mesh: Some(OfferedMesh {
+            mesh_id: TARGET.into(),
+            members,
+        }),
+        ..token("acct-1")
+    }
+}
+
+/// Signs in with `tok` and returns the completion's answer.
+async fn sign_in(n: &Node, tok: Token) -> Result<AccountLoginResult, LoginErr> {
+    n.fake.answer(Ok(tok));
+    let ctx = n.acct.joiner.run.clone();
+    let s = n
+        .acct
+        .account_login(&ctx, "google", "", false)
+        .await
+        .unwrap();
+    let st = Start {
+        device_code: s.device_code,
+        expires_in: 600,
+        ..Start::default()
+    };
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        n.acct
+            .account_login_complete_device_with_options(&ctx, "google", "", st, false),
+    )
+    .await
+    .expect("the sign-in ended")
+}
+
+fn join_status(r: &AccountLoginResult) -> AccountMeshJoinStatus {
+    r.mesh_join.clone().expect("a join status")
+}
+
+fn assert_nothing_registered(n: &Node) {
+    assert_eq!(
+        n.fake.registers.load(Ordering::SeqCst),
+        0,
+        "the solo mesh is never registered"
+    );
+    assert_eq!(
+        n.fake.sets.load(Ordering::SeqCst),
+        0,
+        "no local account state before the join"
+    );
+    assert!(lock(&n.fake.binds).is_empty());
+}
+
+/// TestDaemonAccountLoginFailClosedOnNonSoloMesh: a blocker (here a live machine invite) fails closed before any
+/// member is dialed.
+#[tokio::test]
+async fn a_non_solo_mesh_fails_closed_before_dialing() {
+    let dialer = Arc::new(PipeDialer::new());
+    let n = node(Fake::new(), Some(dialer.clone()), |_| {});
+    n.fake.any_live.store(true, Ordering::SeqCst);
+    let r = sign_in(&n, offered(vec![member(3, "studio")]))
+        .await
+        .unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "conflict_non_solo");
+    assert_eq!(st.blocker, "active_join_invite");
+    assert_eq!(st.target_mesh_id, TARGET);
+    assert_eq!(st.mesh_id, n.acct.core.view().mesh_id);
+    assert_eq!(
+        st.reason,
+        super::status::solo_mesh_blocker_message("active_join_invite", TARGET)
+    );
+    assert_eq!(dialer.dials.load(Ordering::SeqCst), 0);
+    assert_nothing_registered(&n);
+    assert_eq!(n.acct.account_join_status(), Some(st));
+}
+
+/// TestDaemonSignInToAnAccountWithAnEmptyFleetNamesTheReset.
+#[tokio::test]
+async fn an_empty_fleet_names_the_reset() {
+    let n = node(Fake::new(), None, |_| {});
+    let r = sign_in(&n, offered(Vec::new())).await.unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "waiting_for_online_member");
+    assert!(st.requires_sign_in && st.can_retry);
+    assert!(
+        st.reason.contains(TARGET) && st.reason.contains(FLEET_RESET_HELP_URL),
+        "{}",
+        st.reason
+    );
+    assert_nothing_registered(&n);
+}
+
+/// TestDaemonAccountLoginDeniedBlocksFor24h...: a member's refusal is a hard refusal, never a solo registration.
+#[tokio::test]
+async fn a_members_refusal_is_reported_and_nothing_registers() {
+    let n = node(Fake::new(), None, |_| {});
+    *lock(&n.fake.join_outcome) = Some(Err(JoinError::Refused {
+        reason: "denied for 24h".into(),
+        not_member: false,
+    }));
+    let r = sign_in(&n, offered(vec![member(3, "studio")]))
+        .await
+        .unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "refused");
+    assert_eq!(st.reason, "join refused: denied for 24h");
+    assert!(st.can_retry);
+    assert_nothing_registered(&n);
+}
+
+/// Every listed machine that answers as not a member is left out, and the error names them.
+#[tokio::test]
+async fn members_that_are_not_members_are_skipped_and_named() {
+    let n = node(Fake::new(), None, |_| {});
+    *lock(&n.fake.join_outcome) = Some(Err(JoinError::Refused {
+        reason: "not a member".into(),
+        not_member: true,
+    }));
+    let r = sign_in(&n, offered(vec![member(3, "studio")]))
+        .await
+        .unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "refused");
+    assert_eq!(
+        st.reason,
+        "every listed machine that answered (studio) is not a member of the mesh; sign in on a current member so the a"
+            .to_owned()
+            + "ccount lists it, then sign in here again"
+    );
+}
+
+/// A member that offers a mesh other than the account's is refused.
+#[tokio::test]
+async fn a_member_offering_another_mesh_is_refused() {
+    let n = node(Fake::new(), None, |_| {});
+    *lock(&n.fake.join_outcome) = Some(Ok(AccountOutcome {
+        mesh_id: "mesh-x".into(),
+        ..AccountOutcome::default()
+    }));
+    let r = sign_in(&n, offered(vec![member(3, "studio")]))
+        .await
+        .unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "refused");
+    assert_eq!(
+        st.reason,
+        format!("member studio offered mesh mesh-x, but your account is registered with {TARGET}")
+    );
+}
+
+/// TestDaemonAccountLoginAutoJoinUnlockedMesh (the check of the served records): records that do not found the
+/// account's mesh or admit this node are refused, and nothing is adopted or registered.
+#[tokio::test]
+async fn served_records_that_do_not_make_this_node_a_member_are_refused() {
+    let n = node(Fake::new(), None, |_| {});
+    *lock(&n.fake.join_outcome) = Some(Ok(AccountOutcome {
+        mesh_id: TARGET.into(),
+        ..AccountOutcome::default()
+    }));
+    let before = n.acct.core.view().mesh_id.clone();
+    let r = sign_in(&n, offered(vec![member(3, "studio")]))
+        .await
+        .unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "refused");
+    assert!(st.reason.contains("founding record"), "{}", st.reason);
+    assert_eq!(n.acct.core.view().mesh_id, before);
+    assert_nothing_registered(&n);
+}
+
+/// TestDaemonAccountLoginOfflinePeerWaitsWithoutSplitBrainThenJoins and
+/// TestDaemonAccountLoginLogoutCancelsBackgroundWorkerAndKeepsZeroRelay: no member online is an honest waiting
+/// state retried in the background; a cancel (sign-out) ends the worker and clears the status.
+#[tokio::test]
+async fn an_offline_fleet_waits_and_a_cancel_ends_the_worker() {
+    let dialer = Arc::new(PipeDialer::new());
+    dialer.offline.store(true, Ordering::SeqCst);
+    let n = node(Fake::new(), Some(dialer.clone()), |_| {});
+    let mut tok = offered(vec![member(3, "studio")]);
+    tok.assertion = None;
+    let r = sign_in(&n, tok).await.unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "waiting_for_online_member");
+    assert!(st.can_retry);
+    assert_nothing_registered(&n);
+    // The assertion here has no expiry, so the worker gives up at once with the expired status.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while n
+            .acct
+            .account_join_status()
+            .is_some_and(|s| s.state != "expired")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let st = n.acct.account_join_status().unwrap();
+    assert!(st.requires_sign_in);
+    assert!(
+        st.reason
+            .starts_with("No machine came online before sign-in expired.")
+    );
+    n.acct.cancel_account_join().unwrap();
+    assert_eq!(n.acct.account_join_status(), None);
+}
+
+/// TestDaemonAccountLoginLockedMeshQueuesWatchesApprovesAndJoins (the queue and the QR refresh): a locked mesh
+/// queues the request on the member; the status carries the QR fields and this machine's key hash; a QR refresh
+/// rotates them while the request is pending; a cancel ends it.
+#[tokio::test]
+async fn a_locked_mesh_queues_the_request_and_the_qr_refreshes() {
+    let dialer = Arc::new(PipeDialer {
+        mesh_code: goat2_pen_proto::wire::close_code::NOT_ADMITTED,
+        ..PipeDialer::new()
+    });
+    let n = node(Fake::new(), Some(dialer), |_| {});
+    *lock(&n.fake.join_outcome) = Some(Ok(AccountOutcome {
+        mesh_id: TARGET.into(),
+        queued_id: "req-1".into(),
+        queued_by: "studio".into(),
+        qr_request_id: "qr-1".into(),
+        qr_challenge: "chal-1".into(),
+        qr_expires_at: 99,
+        qr_approver_node_id: "node-a".into(),
+        qr_verify_code: "123456".into(),
+        ..AccountOutcome::default()
+    }));
+    let r = sign_in(&n, offered(vec![member(3, "studio")]))
+        .await
+        .unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "pending_approval");
+    assert_eq!(
+        (st.request_id.as_str(), st.queued_by.as_str()),
+        ("req-1", "studio")
+    );
+    assert_eq!(st.qr_challenge, "chal-1");
+    assert_eq!(
+        st.qr_pub_key_hash,
+        device_pub_key_hash(n.acct.id.sign_pub(), n.acct.id.noise_pub())
+    );
+    assert!(st.expires_at > n.acct.now_ms());
+    assert_nothing_registered(&n);
+    *lock(&n.fake.qr_outcome) = Some(Ok(AccountOutcome {
+        qr_request_id: "qr-2".into(),
+        qr_challenge: "chal-2".into(),
+        qr_expires_at: 100,
+        qr_approver_node_id: "node-a".into(),
+        qr_verify_code: "654321".into(),
+        ..AccountOutcome::default()
+    }));
+    let rotated = n.acct.account_join_qr_refresh().await.unwrap();
+    assert_eq!(rotated.qr_challenge, "chal-2");
+    assert_eq!(rotated.qr_verify_code, "654321");
+    assert_eq!(rotated.request_id, "req-1");
+    n.acct.cancel_account_join().unwrap();
+    let e = n.acct.account_join_qr_refresh().await.unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "no pending account join request to refresh QR for"
+    );
+}
+
+/// Issue #4252: a node admitted by an earlier attempt syncs as a member; with no member to sync from it waits.
+#[tokio::test]
+async fn an_already_admitted_node_waits_to_sync_as_a_member() {
+    let n = node(Fake::new(), None, |_| {});
+    *lock(&n.fake.join_outcome) = Some(Err(JoinError::Refused {
+        reason: "already a member".into(),
+        not_member: false,
+    }));
+    let r = sign_in(&n, offered(vec![member(3, "studio")]))
+        .await
+        .unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "waiting_for_online_member");
+    assert_eq!(
+        st.reason,
+        "This machine is already a member of your fleet; waiting to sync from an online machine."
+    );
+    n.acct.cancel_account_join().unwrap();
+}
+
+/// A sign-in to this node's own mesh binds it, and any stale join status is replaced by `bound`.
+#[tokio::test]
+async fn a_sign_in_to_this_mesh_binds_it() {
+    let n = node(Fake::new(), None, |_| {});
+    *lock(&n.fake.register_ent) = "allowed.post.register".into();
+    let r = sign_in(&n, token("acct-1")).await.unwrap();
+    let st = join_status(&r);
+    assert_eq!(st.state, "bound");
+    assert_eq!(st.member_count, 1);
+    let b = lock(&n.fake.binds)[0].clone();
+    assert_eq!(b.account_id, "acct-1");
+    assert_eq!(b.provider, "google");
+    let local = lock(&n.fake.local).clone().unwrap();
+    assert_eq!(
+        &local.entitlement_raw[..],
+        b"allowed.post.register",
+        "the register's token replaces the onboarding one"
+    );
+}
+
+/// TestDaemonAccountLoginOfflinePeerWaitsWithoutSplitBrainThenJoins (the wait): while the assertion is live the worker
+/// keeps retrying the offline fleet; a sign-out (`CancelAccountJoin`) ends it and nothing more is dialed.
+#[tokio::test]
+async fn the_waiting_worker_retries_until_cancelled() {
+    let dialer = Arc::new(PipeDialer::new());
+    dialer.offline.store(true, Ordering::SeqCst);
+    let n = node(Fake::new(), Some(dialer.clone()), |_| {});
+    let mut tok = offered(vec![member(3, "studio")]);
+    tok.assertion = Some(goat2_pen_proto::login::Assertion {
+        body: b"{}".to_vec(),
+        sig: [0; 64],
+        claims: goat2_pen_proto::login::AssertionBody {
+            exp: n.acct.now_ms() / 1000 + 600,
+            ..Default::default()
+        },
+    });
+    let r = sign_in(&n, tok).await.unwrap();
+    assert_eq!(join_status(&r).state, "waiting_for_online_member");
+    let first = dialer.dials.load(Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while dialer.dials.load(Ordering::SeqCst) < first + 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the worker retries");
+    n.acct.cancel_account_join().unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let after = dialer.dials.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        dialer.dials.load(Ordering::SeqCst),
+        after,
+        "a cancelled worker dials no more"
+    );
+    assert_eq!(n.acct.account_join_status(), None);
+    assert_nothing_registered(&n);
+}

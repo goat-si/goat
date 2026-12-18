@@ -21,6 +21,16 @@ mod ops;
 mod race;
 pub(crate) mod seams;
 mod status;
+#[cfg(test)]
+mod testkit;
+#[cfg(test)]
+mod tests_delete;
+#[cfg(test)]
+mod tests_flights;
+#[cfg(test)]
+mod tests_join;
+#[cfg(test)]
+mod tests_vouch;
 mod vouch;
 mod workers;
 
@@ -69,6 +79,8 @@ pub struct Options {
     pub after_vouch: Option<RaceHook>,
     /// `testHooks.deleteBeforeUplinks` (tests).
     pub delete_before_uplinks: Option<Hook>,
+    /// The view the vouch pass reads instead of the node's (tests: D7a keeps a bound view out of a scratch home).
+    pub test_view: Option<Arc<dyn Fn() -> Arc<goat2_pen_proto::mesh::view::View> + Send + Sync>>,
     /// The seams (tests); none: [`seams::Lanes`].
     pub seams: Option<Arc<dyn Seams>>,
     /// The dialer (tests); none: [`NetAccountDialer`].
