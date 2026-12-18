@@ -23,7 +23,7 @@ public enum GoatRoutePresentation: Sendable, Hashable {
     }
 
     /// RN `formSheetDetents(initial)` on iOS: the initial detent plus full height.
-    static func formSheet(_ initial: Double) -> GoatRoutePresentation {
+    static func rnFormSheet(_ initial: Double) -> GoatRoutePresentation {
         .formSheet(detents: [.fraction(initial), .large], grabberVisible: true)
     }
 }
@@ -32,27 +32,27 @@ extension GoatRouteName {
     /// The iOS presentation of each route, copied from `Stack.tsx` (iOS branch of every platform switch).
     public var presentation: GoatRoutePresentation {
         switch self {
-        case .noteStartWork: return .formSheet(0.92) // Stack.tsx:697-706
-        case .pullRequestFiles: return .formSheet(0.6) // Stack.tsx:733-742
+        case .noteStartWork: return .rnFormSheet(0.92) // Stack.tsx:697-706
+        case .pullRequestFiles: return .rnFormSheet(0.6) // Stack.tsx:733-742
         case .pullRequestReviewers, .pullRequestLabels, .pullRequestFilterSearch,
              .pullRequestInlineComment, .pullRequestReview, .pullRequestEdit:
-            return .formSheet(0.75) // Stack.tsx:743-813
+            return .rnFormSheet(0.75) // Stack.tsx:743-813
         case .newTaskThreadSettings, .threadSettingsSheet:
             // THREAD_TRAITS_SHEET_OPTIONS, Stack.tsx:266-274
             return .formSheet(detents: [.fitToContents], grabberVisible: true)
         case .newTaskModelPicker, .threadModelPicker, .settingsScheduledTaskModel:
             // THREAD_SETTINGS_SHEET_OPTIONS (sheetAllowedDetents [1]), Stack.tsx:259-284, 456-467
             return .formSheet(detents: [.large], grabberVisible: true)
-        case .threadReviewComment: return .formSheet(0.55) // Stack.tsx:930-941
+        case .threadReviewComment: return .rnFormSheet(0.55) // Stack.tsx:930-941
         case .threadQueue: return .formSheet(detents: [.fraction(0.65), .large], grabberVisible: true) // Stack.tsx:984-993
         case .threadBackgroundWork, .threadAgents:
             return .formSheet(detents: [.fraction(0.5), .large], grabberVisible: true) // Stack.tsx:994-1011
-        case .gitOverview, .threadPullRequests, .gitBranches: return .formSheet(0.55) // Stack.tsx:1012-1051
-        case .gitCommit: return .formSheet(0.8) // Stack.tsx:1032-1041
+        case .gitOverview, .threadPullRequests, .gitBranches: return .rnFormSheet(0.55) // Stack.tsx:1012-1051
+        case .gitCommit: return .rnFormSheet(0.8) // Stack.tsx:1032-1041
         case .gitConfirm, .connections:
             // Stack.tsx:1052-1060, 1070-1083
             return .formSheet(detents: [.fraction(0.55), .fraction(0.7)], grabberVisible: true)
-        case .connectionsNew, .pair: return .formSheet(0.72) // Stack.tsx:1085-1110
+        case .connectionsNew, .pair: return .rnFormSheet(0.72) // Stack.tsx:1085-1110
         case .threadInspectorFullscreen, .threadDevicePreview, .threadBrowserPreview, .threadMcpApp, .settingsLegal:
             // Stack.tsx:896-926, 962-972; LEGAL_DOCUMENT_HEADER_OPTIONS Stack.tsx:250-256
             return .fullScreenModal
