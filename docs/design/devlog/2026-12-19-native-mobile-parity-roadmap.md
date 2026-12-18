@@ -1,6 +1,6 @@
 # 2026-12-19 RN -> GOAT 2 native mobile parity master roadmap (mirror)
 
-- **Canonical document:** https://goat2.lidgeai.com/prd/native-mobile-parity-roadmap (goat2-design `main` `aec2aee`, Cloudflare Access)
+- **Canonical document:** private PRD site page `/native-mobile-parity-roadmap` (goat2-design `main` `aec2aee`)
 - **Base:** `origin/goat2` `e9ddb6dbec39`; open native/mobile PR heads read on 2026-12-19 (listed in the canonical document, appendix C)
 - **Type:** docs only. `$cxc-pabcd` cycle: 8 read-only research slices, independent A-Gate and C-Gate (all `xai/grok-4.7`, high), Opus 5.5 lead.
 
