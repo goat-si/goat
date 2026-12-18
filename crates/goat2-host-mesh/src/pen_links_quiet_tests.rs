@@ -164,9 +164,11 @@ async fn focus_wakes_a_monitor_sleeping_on_the_quiet_cadence() {
             .is_some()
     );
     // The first refresh runs at once; the next is 60 s out (quiet, only visible).
+    // discipline-allow: test-fixed-sleep paused time: virtual seconds step the monitor deterministically, no fake child
     tokio::time::sleep(Duration::from_secs(1)).await;
     let first = pen.status_refreshes.load(Ordering::SeqCst);
     assert_eq!(first, 1, "the first refresh ran at once");
+    // discipline-allow: test-fixed-sleep paused time: virtual seconds step the monitor deterministically, no fake child
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!(
         pen.status_refreshes.load(Ordering::SeqCst),
@@ -180,6 +182,7 @@ async fn focus_wakes_a_monitor_sleeping_on_the_quiet_cadence() {
         .set_interest(1, "device-a", MachineInterest::Focus);
     pen.focus_tx
         .send_modify(|tick| *tick = tick.wrapping_add(1));
+    // discipline-allow: test-fixed-sleep paused time: virtual seconds step the monitor deterministically, no fake child
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(
         pen.status_refreshes.load(Ordering::SeqCst) > first,
@@ -237,12 +240,14 @@ async fn a_reconnect_or_a_focus_given_while_away_restores_the_fast_cadence() {
             .status_task
             .is_some()
     );
+    // discipline-allow: test-fixed-sleep paused time: virtual seconds step the monitor deterministically, no fake child
     tokio::time::sleep(Duration::from_secs(1)).await;
     let first = pen.status_refreshes.load(Ordering::SeqCst);
     assert_eq!(first, 1, "the first refresh ran at once");
 
     // Away, focused while away, back: the next refresh is 15 s after the reconnect, not 60.
     set_connected(false);
+    // discipline-allow: test-fixed-sleep paused time: virtual seconds step the monitor deterministically, no fake child
     tokio::time::sleep(Duration::from_secs(5)).await;
     pen.interests
         .lock()
@@ -250,14 +255,17 @@ async fn a_reconnect_or_a_focus_given_while_away_restores_the_fast_cadence() {
         .set_interest(1, "device-a", MachineInterest::Focus);
     pen.focus_tx
         .send_modify(|tick| *tick = tick.wrapping_add(1));
+    // discipline-allow: test-fixed-sleep paused time: virtual seconds step the monitor deterministically, no fake child
     tokio::time::sleep(Duration::from_secs(1)).await;
     set_connected(true);
+    // discipline-allow: test-fixed-sleep paused time: virtual seconds step the monitor deterministically, no fake child
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(
         pen.status_refreshes.load(Ordering::SeqCst),
         first,
         "no refresh right at the reconnect"
     );
+    // discipline-allow: test-fixed-sleep paused time: virtual seconds step the monitor deterministically, no fake child
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert!(
         pen.status_refreshes.load(Ordering::SeqCst) > first,
