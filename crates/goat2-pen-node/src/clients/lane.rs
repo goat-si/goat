@@ -175,9 +175,11 @@ impl Clients {
     /// admitted with 4401, closes its unconfirmed handshakes and waits for the confirmed ones, and returns once all of
     /// them are closed. No handshake joins an ended registration after P2-E made the end visible.
     pub async fn registration_ended(&self, reg: &str) {
+        // Both sets are taken at once, before any wait, as Go takes them under one lock.
+        let handshakes = self.live.handshakes(|h| h.reg == reg);
         let matched = self.live.select(|l| l.reg == reg);
         wait_closed(&matched).await;
-        close_handshakes(self.live.handshakes(|h| h.reg == reg)).await;
+        close_handshakes(handshakes).await;
     }
 
     /// The tail of `setClients` (P2-E calls it once registration `reg` applied `list`): closes (4401) and waits for the
@@ -188,6 +190,9 @@ impl Clients {
         let keys: std::collections::HashSet<&str> =
             list.iter().map(|c| c.noise_pub.as_str()).collect();
         let ids: std::collections::HashSet<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        let handshakes = self
+            .live
+            .handshakes(|h| h.reg == reg && !h.pairing && !keys.contains(h.key));
         let matched = self.live.select(|l| {
             l.reg == reg
                 && match &l.kind {
@@ -197,11 +202,7 @@ impl Clients {
                 }
         });
         wait_closed(&matched).await;
-        close_handshakes(
-            self.live
-                .handshakes(|h| h.reg == reg && !h.pairing && !keys.contains(h.key)),
-        )
-        .await;
+        close_handshakes(handshakes).await;
     }
 
     /// What this lane drops when the account is cleared (P2-G calls it on sign-out, deletion and a mesh change, under
@@ -215,10 +216,11 @@ impl Clients {
         let (_, temp) = self
             .temp_web
             .revoke_all(u64::try_from(self.core.now_ms()).unwrap_or(0));
+        // The deletion drain of `account.go:2383-2418`: every account handshake in flight is closed or waited for.
+        let handshakes = self.live.handshakes(|h| h.account);
         let matched = self.live.select(super::live::ClientLive::by_account);
         wait_closed(&matched).await;
-        // The deletion drain of `account.go:2383-2418`: every account handshake in flight is closed or waited for.
-        close_handshakes(self.live.handshakes(|h| h.account)).await;
+        close_handshakes(handshakes).await;
         room.and(temp)
     }
 

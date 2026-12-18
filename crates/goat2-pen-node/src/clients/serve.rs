@@ -48,8 +48,9 @@ impl Drop for Finish {
         if let Some(k) = self.hold.take() {
             self.clients.core.release(k);
         }
-        self.clients.live.remove(&self.live);
+        // Go's `closeOwned` order: the slot returns, then the session leaves the book and its waiters wake.
         self.slot.take();
+        self.clients.live.remove(&self.live);
         self.live.finish();
     }
 }

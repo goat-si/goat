@@ -67,6 +67,8 @@ impl std::fmt::Debug for ClientTicket {
 
 impl Drop for ClientTicket {
     fn drop(&mut self) {
+        // The slot returns before the handshake's waiters wake (Go releases it before `leaveHandshake`).
+        self.slot.take();
         self.clients.live.leave(self.hs);
     }
 }

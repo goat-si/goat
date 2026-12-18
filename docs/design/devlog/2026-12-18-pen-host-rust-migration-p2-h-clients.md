@@ -132,7 +132,7 @@ Live tests against a daemon in this process with `SessionsLane` and `ClientsLane
 
 Gates on the final tree (macOS arm64, 2026-12-18):
 
-- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0, 35 test binaries, 242 passed, 0 failed, 0 ignored.
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0, 35 test binaries, 243 passed, 0 failed, 0 ignored.
 - `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings` -> exit 0.
 - `cargo fmt --all -- --check` -> exit 0.
 - `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `python3 scripts/check-layers.py
@@ -184,6 +184,28 @@ Gates after round 1 (on `6350db8d45`): `cargo test --locked -p goat2-pen-node -p
 passed, 0 failed, 0 ignored; clippy `-D warnings` exit 0; `cargo fmt --all -- --check` exit 0; check-layers ok (both
 modes); `pnpm check:ratchets` exit 0 (133 / 134); discipline 0 findings; `git diff --check` clean.
 
+### Round 2 (same reviewer, on `654cbc93ac`): PASS, 0 P0, 0 P1
+
+The reviewer verified each round-1 disposition against the source. Its P2s, fixed forward before the PR:
+
+- Hooks took the handshake set after waiting for live closes, so they could catch newer handshakes. They now take both
+  sets at once before any wait, as Go does (`registration_ended`, `clients_changed`, `account_reset`).
+- The slot now returns before a handshake's or session's waiters wake (`ClientTicket`'s and `Finish`'s drops, Go's
+  `closeOwned` order).
+- The account phone request is read as Go reads `phoneAccountAdmitMsg`: a repeated top-level member's last value,
+  `null` keeping the zero value, and a `null` assertion refused 4401, not 4400 (`read_request`, unit test
+  `requests_read_as_go_reads_them`).
+
+Its P2s left open (see Open Gaps 5 to 8): `Finish::done` can return while the first close is still being written; a
+stale temporary web grant can touch the book before the epoch refusal when a reset wins the account lock and the binding
+remains; contention on the temporary web file lock still blocks a worker on a current-thread runtime; and the revocation
+stream's idle bound is per frame, its line cap is applied late, cancellation cleanup is coarse, and same-origin redirects
+are not followed.
+
+Gates on the final tree: `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` exit 0, 35 binaries, 243 passed, 0
+failed, 0 ignored; clippy `-D warnings` exit 0; fmt check exit 0; check-layers ok (both modes); ratchets exit 0
+(133 / 134); discipline 0 findings; `git diff --check` clean.
+
 ## Open Gaps
 
 1. **P2-2b integration**: implement `Registrations` over P2-E's book (expose the goat2 registration's list, invite PSK
@@ -196,3 +218,12 @@ modes); `pnpm check:ratchets` exit 0 (133 / 134); discipline 0 findings; `git di
 3. **D7a**: the daemon still refuses homes with account or room state, so these flows reach a real home only once the
    integrator lifts that refusal for what P2-G and P2-H now honour.
 4. The rest of G2b listed under NOT RUN.
+5. `Finish::done` awaits the session's close, but P2-D's `Cut` may already be writing the first close on its own task,
+   so a waiter can wake before the peer has the close frame (review round 2).
+6. A temporary web grant checked before an account reset can still touch the book's replay guards before the epoch
+   check refuses it, when the reset wins the account lock and the binding remains (fail closed: the session never
+   registers).
+7. The temporary web file lock blocks a worker thread on a current-thread runtime (multi-thread uses
+   `block_in_place`).
+8. Revocation stream transport: idle bound per body frame, late line cap, coarse cancellation cleanup, no redirect
+   following (the stream is library API with no production caller, as in Go).

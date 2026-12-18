@@ -20,7 +20,6 @@ use goat2_pen_proto::identity::{encode_b64url, fill_random, fingerprint};
 use goat2_pen_proto::login::Assertion;
 use goat2_pen_proto::noise::{pair_code, pair_sas};
 use goat2_pen_proto::wire::close_code;
-use serde::Deserialize;
 use subtle::ConstantTimeEq as _;
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -191,14 +190,34 @@ pub fn sanitize_platform(raw: &str) -> &'static str {
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
+/// The request as Go's `json.Unmarshal` reads `phoneAccountAdmitMsg`: an object (`null` leaves it empty), a repeated
+/// member's last value, `null` keeping a member's zero value, a value of the wrong type an error. The assertion is any
+/// JSON value, `null` included (`json.RawMessage`), decoded later from its own bytes.
+#[derive(Default)]
 struct Request {
     t: Option<String>,
-    assertion: Option<serde_json::Value>,
-    #[serde(rename = "deviceName")]
+    assertion: bool,
     device_name: Option<String>,
     platform: Option<String>,
+}
+
+fn read_request(frame: &[u8]) -> Option<Request> {
+    let obj = match serde_json::from_slice::<serde_json::Value>(frame).ok()? {
+        serde_json::Value::Object(m) => m,
+        serde_json::Value::Null => return Some(Request::default()),
+        _ => return None,
+    };
+    let text = |k: &str| match obj.get(k) {
+        None | Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(s)) => Some(Some(s.clone())),
+        Some(_) => None,
+    };
+    Some(Request {
+        t: text("t")?,
+        assertion: obj.contains_key("assertion"),
+        device_name: text("deviceName")?,
+        platform: text("platform")?,
+    })
 }
 
 fn skip_ws(b: &[u8], mut i: usize) -> usize {
@@ -371,13 +390,12 @@ impl Clients {
             Ok(Ok(f)) if f.len() <= PHONE_ADMIT_MAX_BODY => Zeroizing::new(f),
             _ => return Some(close_code::CRYPTO),
         };
-        let req: Request = match serde_json::from_slice(&frame) {
-            Ok(r) => r,
-            Err(_) => return Some(close_code::CRYPTO),
-        };
-        let (Some("phone-admit"), Some(_)) = (req.t.as_deref(), req.assertion.as_ref()) else {
+        let Some(req) = read_request(&frame) else {
             return Some(close_code::CRYPTO);
         };
+        if req.t.as_deref() != Some("phone-admit") || !req.assertion {
+            return Some(close_code::CRYPTO);
+        }
         let snap_gen = {
             let _g = self.account.lock();
             self.account.sign_in().generation
@@ -571,6 +589,20 @@ mod tests {
         );
         assert_eq!(raw_member(b"[1]", "assertion"), None);
         assert_eq!(raw_member(br#"{"t":1}"#, "assertion"), None);
+    }
+
+    /// Go's lenient request reading: last duplicate wins, null keeps the zero value, a wrong type fails.
+    #[test]
+    fn requests_read_as_go_reads_them() {
+        let r = read_request(br#"{"t":"x","t":"phone-admit","assertion":null,"platform":null}"#)
+            .unwrap();
+        assert_eq!(
+            (r.t.as_deref(), r.assertion, r.platform),
+            (Some("phone-admit"), true, None)
+        );
+        assert!(read_request(br#"{"t":1}"#).is_none());
+        assert!(read_request(b"[]").is_none());
+        assert!(!read_request(b"null").unwrap().assertion);
     }
 
     #[test]
