@@ -43,6 +43,8 @@ const SETTINGS_WRITE_SCOPE: &str = "settings.write";
 const MACHINE_FORGET_SCOPE: &str = "machine.forget";
 const BOT_WRITE_SCOPE: &str = "bot.write";
 
+mod full_access;
+
 /// The runtime mode as the composer picker names it.
 fn runtime_mode_label(mode: &goat2_contracts::RuntimeMode) -> &'static str {
     match mode {
@@ -52,16 +54,6 @@ fn runtime_mode_label(mode: &goat2_contracts::RuntimeMode) -> &'static str {
         goat2_contracts::RuntimeMode::FullAccess => "Full access",
         goat2_contracts::RuntimeMode::Unknown(_) => "an unknown mode",
     }
-}
-
-/// The gates `RuntimeMode::FullAccess` lifted on 2026-12-18 (owner directive): they skip the
-/// approval card only for a run the person stands behind
-/// ([crate::grants::full_access_person_run]), so a scheduled run, an unattended wake, an untrusted
-/// bot or an unverified agent dispatch in full-access still asks. Gates that already ran
-/// directly in full-access before keep doing so for every full-access caller.
-fn lifted_for_person_full_access(path: &str, target: Option<&str>) -> bool {
-    matches!(path, "bot.create" | "bot.update" | "machine.trust")
-        || (path == "provider.login" && target.is_some_and(|t| t.starts_with("aside:")))
 }
 
 #[derive(Debug, Clone)]
@@ -755,64 +747,10 @@ pub async fn fence_and_authorize_write(
     }
     if policy.full_access_bypass
         && matches!(runtime_mode, RuntimeMode::FullAccess)
-        && (!lifted_for_person_full_access(path, target)
+        && (!full_access::lifted_for_person(path, target)
             || crate::grants::full_access_person_run(host, caller).await)
     {
-        // A Decline the person gave for this scope earlier in the run (for example before
-        // raising the thread to full-access, or inside a code cell for this tool) still stands.
-        let cloned_host = host.clone();
-        let thread = caller.thread_id.clone();
-        let run = caller.run_id.clone();
-        let base = request_id_for_scope(&thread, &run, &policy.scope);
-        let summary = policy.summary.clone();
-        let tool = path.to_owned();
-        let (fenced, is_declined) = tokio::task::spawn_blocking(move || {
-            // The gate view keeps request ids, runs and code-cell paths but drops card titles, so
-            // the title match reads the full log, and only when this run declined anything.
-            let declined = cloned_host
-                .gate_logs()
-                .with_events(cloned_host.store().as_ref(), &thread, |events| {
-                    (
-                        crate::grants::declined_in_run(
-                            events.iter().copied(),
-                            &run,
-                            &base,
-                            None,
-                            |p| p == tool,
-                        ),
-                        crate::grants::run_declined_any_approval(events.iter().copied(), &run),
-                    )
-                })
-                .map_err(|_| ())
-                .and_then(|(by_scope, any)| {
-                    if by_scope || !any {
-                        return Ok(by_scope);
-                    }
-                    cloned_host
-                        .store()
-                        .read_after(&thread, 0)
-                        .map(|lines| {
-                            crate::grants::declined_in_run(
-                                lines.iter().map(|l| &l.event),
-                                &run,
-                                &base,
-                                Some(&summary),
-                                |p| p == tool,
-                            )
-                        })
-                        .map_err(|_| ())
-                });
-            (fenced, declined)
-        })
-        .await
-        .map_err(|_| unavailable())?;
-        if is_declined.map_err(|_| unavailable())? {
-            return Err(declined(&policy.scope));
-        }
-        if !crate::grants::full_access_mode_now(host, &caller.thread_id) {
-            return Err(crate::grants::mode_changed());
-        }
-        return Ok(fenced);
+        return full_access::shortcut(host, caller, path, &policy, fenced).await;
     }
 
     let cloned_host = host.clone();

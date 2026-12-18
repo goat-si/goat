@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use goat2_contracts::{
     ApprovalDecision, ApprovalOption, ItemId, LogEvent, ProviderRequestKind, RequestId,
-    RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RunId, RuntimeMode, ThreadId,
-    TurnItem, TurnItemBody, TurnItemStatus,
+    RequestKind, RequestOpened, RequestOrigin, RunId, RuntimeMode, ThreadId, TurnItem,
+    TurnItemBody, TurnItemStatus,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -33,119 +33,21 @@ use crate::core::Host;
 
 use goat2_host_ports::grants::person_runs;
 pub use goat2_host_ports::grants::{
-    CodeCellGrantScope, DEFAULT_GRANT_WAIT, Grant, Standing, code_cell_request_id,
-    is_grant_request, request_id, standing_in, standing_in_scoped,
+    CodeCellGrantScope, DEFAULT_GRANT_WAIT, Grant, Standing, code_cell_request_id, declined_in_run,
+    grant_guards_path, is_grant_request, mode_changed, request_id, run_declined_any_approval,
+    standing_in, standing_in_scoped,
 };
 
-/// Whether `caller`'s run may skip a person-approval card that `RuntimeMode::FullAccess` lifts
-/// (owner 2026-12-18): the thread runs in full-access and is not in Plan mode, and the run's
-/// inputs trace back to a person under the same rule as full-access computer use
-/// ([crate::cua::desk::is_full_access_cua_run]). Scheduled runs, unattended host wakes, untrusted
-/// bots and agent-dispatched inputs (a Pen 2 peer launch included) with no person's full-access
-/// run behind them do not qualify, so they keep their approval card.
+/// [crate::cua::desk_log::full_access_person_run_with_views] for this host (reading the store):
+/// may the caller's run skip a card that full-access lifts (owner 2026-12-18).
 pub async fn full_access_person_run(host: &Host, caller: &Caller) -> bool {
-    // The mode is read again after the (slow) provenance walk, so a downgrade or a switch to Plan
-    // mode that lands during it refuses the shortcut.
-    full_access_mode_now(host, &caller.thread_id)
-        && crate::cua::desk::is_full_access_cua_run(host, &caller.thread_id, &caller.run_id).await
-        && full_access_mode_now(host, &caller.thread_id)
+    let (thread, run) = (&caller.thread_id, &caller.run_id);
+    crate::cua::desk_log::full_access_person_run_with_views(host, None, thread, run).await
 }
 
-/// The thread is in full-access and not in Plan mode right now (re-read after slow checks, so a
-/// downgrade that lands during them still refuses the call).
+/// The thread is in full-access and not in Plan mode right now.
 pub fn full_access_mode_now(host: &Host, thread: &ThreadId) -> bool {
-    host.store()
-        .card(thread)
-        .is_some_and(|card| card.engine.runtime_mode == RuntimeMode::FullAccess)
-        && !host.is_thread_in_plan_mode(thread)
-}
-
-/// Whether a person declined, in `run`, an engine approval request a gate would ask for: one
-/// whose id is `base` or one of its retries (`<base>_<n>`), one whose card carried `summary`
-/// (each gate's card title is fixed per tool, so a Decline holds for that tool even when the
-/// agent changes the payload or `clientRequestId`), or one opened inside a `goat_run` code cell
-/// for a tool path `cell_path` accepts (cell requests record the tool path, not the exact
-/// scope). A full-access shortcut checks this so a Decline given before the thread was raised to
-/// full-access still stands for that tool for the rest of the run.
-pub fn declined_in_run<'a>(
-    events: impl IntoIterator<Item = &'a LogEvent>,
-    run: &RunId,
-    base: &RequestId,
-    summary: Option<&str>,
-    cell_path: impl Fn(&str) -> bool,
-) -> bool {
-    let is_attempt = |id: &RequestId| {
-        id.as_str().strip_prefix(base.as_str()).is_some_and(|rest| {
-            rest.is_empty()
-                || rest
-                    .strip_prefix('_')
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        })
-    };
-    let mut asked = std::collections::HashSet::new();
-    for event in events {
-        match event {
-            LogEvent::RequestOpened(opened)
-                if opened.origin == Some(RequestOrigin::Engine)
-                    && opened.kind == RequestKind::Approval
-                    && opened.run_id.as_ref() == Some(run)
-                    && (is_attempt(&opened.request_id)
-                        || summary.is_some_and(|s| opened.summary == s)
-                        || opened
-                            .code_cell_approval
-                            .as_ref()
-                            .is_some_and(|cell| cell_path(&cell.blocked_path))) =>
-            {
-                asked.insert(opened.request_id.clone());
-            }
-            LogEvent::RequestResolved(resolved)
-                if resolved.outcome == RequestOutcome::Decline
-                    && asked.contains(&resolved.request_id) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Whether a person declined any engine approval request in `run` (a cheap pre-check before a
-/// full-log title match in [declined_in_run]).
-pub fn run_declined_any_approval<'a>(
-    events: impl IntoIterator<Item = &'a LogEvent>,
-    run: &RunId,
-) -> bool {
-    let mut asked = std::collections::HashSet::new();
-    for event in events {
-        match event {
-            LogEvent::RequestOpened(opened)
-                if opened.origin == Some(RequestOrigin::Engine)
-                    && opened.kind == RequestKind::Approval
-                    && opened.run_id.as_ref() == Some(run) =>
-            {
-                asked.insert(opened.request_id.clone());
-            }
-            LogEvent::RequestResolved(resolved)
-                if resolved.outcome == RequestOutcome::Decline
-                    && asked.contains(&resolved.request_id) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// The tool paths a terminal grant guards (code-cell approvals name the blocked path).
-fn grant_guards_path(grant: Grant, path: &str) -> bool {
-    match grant {
-        Grant::TerminalRead => matches!(path, "terminal.list" | "terminal.read"),
-        Grant::TerminalOperate => {
-            path.starts_with("terminal.") && !matches!(path, "terminal.list" | "terminal.read")
-        }
-    }
+    crate::cua::desk_log::full_access_mode_now(host, thread)
 }
 
 impl Host {
@@ -528,20 +430,10 @@ fn unavailable() -> SurfaceResult {
     )
 }
 
-/// The thread left full-access (or entered Plan mode) while the shortcut was being checked.
-pub fn mode_changed() -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::Unavailable,
-        "runtime_mode_changed",
-        "The thread's runtime mode changed while this call was checked; nothing ran. Call again.",
-        true,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goat2_contracts::{InputId, InputSource, RequestResolved, RunStarted};
+    use goat2_contracts::{InputId, InputSource, RequestOutcome, RequestResolved, RunStarted};
     use goat2_host_ports::grants::{attempt_id, attempt_of};
 
     fn input(id: &str, from: InputSource) -> LogEvent {
