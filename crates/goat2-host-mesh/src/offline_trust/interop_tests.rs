@@ -1,4 +1,4 @@
-//! Interop with the phone side (`pen/mobile/offline_outbox.go`): an approval sealed by the Go outbox
+//! Interop with the phone side (`pen/internal/phoneoracle/offline.go`): an approval sealed by the Go outbox
 //! opens here; the downlink fixtures the Go tests open were sealed by this crate.
 
 use super::OfflineTrustError;

@@ -9,6 +9,7 @@ import { goatBotChangeRequestContext } from "./goatBotChangeRequestText";
 import { GoatBotCollapsibleBubble } from "./GoatBotCollapsibleBubble";
 import { hasGoatBotInlineMedia, hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 import { GoatBotCard } from "./GoatBotMessageParts";
+import { GoatBotMessageCopyButton } from "./GoatBotMessageActions";
 import { GoatBotTableCard } from "./GoatBotTableCard";
 import {
   goatBotReplyPartKeys,
@@ -54,17 +55,23 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
   const keys = useMemo(() => goatBotReplyPartKeys(props.text, parts), [parts, props.text]);
   const repository = useMemo(() => goatBotChangeRequestContext(props.text), [props.text]);
   if (parts.length === 1 && parts[0]?.kind === "prose") {
+    const liveVisual = hasGoatBotLiveVisual(props.text);
+    const wideCopy =
+      !props.bare && props.messageActions && liveVisual && props.text.trim() !== "" ? (
+        <GoatBotMessageCopyButton text={props.text} />
+      ) : null;
     const content = (
       <>
         {props.renderText(props.text, repository)}
         {props.footer}
+        {wideCopy}
       </>
     );
     if (props.bare) return <View>{content}</View>;
     return (
       <GoatBotCard
         groupPosition={props.groupPosition}
-        wide={hasGoatBotLiveVisual(props.text) || hasGoatBotInlineMedia(props.text)}
+        wide={liveVisual || hasGoatBotInlineMedia(props.text)}
         actionsText={props.messageActions ? plainWords(props.text) : undefined}
       >
         {props.collapsible ? (
@@ -96,10 +103,17 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
             </GoatBotTableCard>
           );
         }
+        const partText = goatBotReplyPartSource(part);
+        const liveVisual = hasGoatBotLiveVisual(partText);
+        const wideCopy =
+          !props.bare && props.messageActions && liveVisual && partText.trim() !== "" ? (
+            <GoatBotMessageCopyButton text={partText} />
+          ) : null;
         const prose = (
           <>
-            {props.renderText(goatBotReplyPartSource(part), repository)}
+            {props.renderText(partText, repository)}
             {last ? props.footer : null}
+            {wideCopy}
           </>
         );
         return props.bare ? (
@@ -108,11 +122,8 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
           <GoatBotCard
             key={keys[index]}
             groupPosition={props.groupPosition}
-            wide={
-              hasGoatBotLiveVisual(goatBotReplyPartSource(part)) ||
-              hasGoatBotInlineMedia(goatBotReplyPartSource(part))
-            }
-            actionsText={props.messageActions ? plainWords(goatBotReplyPartSource(part)) : undefined}
+            wide={liveVisual || hasGoatBotInlineMedia(partText)}
+            actionsText={props.messageActions ? plainWords(partText) : undefined}
           >
             {prose}
           </GoatBotCard>

@@ -201,6 +201,33 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ScheduledTaskRunResult")]
             pub scheduled_task_run: Option<Box<crate::ScheduledTaskRunResult>>,
+            /// Result of `list_bot_waits`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::BotWaitsSnapshot")]
+            pub bot_waits: Option<Box<crate::BotWaitsSnapshot>>,
+            /// Result of `cancel_bot_wait`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::BotWaitCancelResult")]
+            pub bot_wait_cancelled: Option<Box<crate::BotWaitCancelResult>>,
+            /// Result of `list_team_routines`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::TeamRoutinesListResult")]
+            pub team_routines: Option<Box<crate::TeamRoutinesListResult>>,
             /// Result of `list_secrets`: metadata-only secret entries (never raw values).
             #[serde(
                 default,

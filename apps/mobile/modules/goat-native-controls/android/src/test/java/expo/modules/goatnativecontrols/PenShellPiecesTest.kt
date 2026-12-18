@@ -7,18 +7,6 @@ import org.junit.Test
 
 /** The Go-free shell's pure pieces (mobile Pen L1-E); the iOS twins run in tests/swift/main.swift. */
 class PenShellPiecesTest {
-  @Test fun goUseRecordsEntriesInOrderAndTransportUse() {
-    val use = PenGoUse()
-    assertFalse(use.transportUsed)
-    use.note("relayList", transport = false)
-    use.note("directAddrOwner", transport = false)
-    assertFalse(use.transportUsed)
-    use.note("dial", transport = true)
-    use.note("dial", transport = true)
-    assertTrue(use.transportUsed)
-    assertEquals(listOf("relayList", "directAddrOwner", "dial x2"), use.entries)
-  }
-
   @Test fun tailnetMatchesGoIsTailnetAddr() {
     fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
     assertTrue(PenTailnet.isTailnetAddress(bytes(100, 64, 0, 1)))

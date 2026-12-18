@@ -16,8 +16,9 @@ workspace = true
 layer = 3
 
 # Every dependency lanes P3-A to P3-D need is declared here by P3-0, so Cargo.lock changes once. Each is already in
-# Cargo.lock at this version. ACME (instant-acme, TLS-ALPN-01) and an HTTP/2 client for APNs (h2, through hyper's
-# http2 feature) are new crates: P3-D brings them with the C4 new-dependency review.
+# Cargo.lock at this version, except the two P3-D brings with its C4 new-dependency review
+# (docs/design/devlog/2026-12-18-pen-host-rust-migration-p3-d-serve.md): ACME (instant-acme, TLS-ALPN-01) and an
+# HTTP/2 client for APNs (h2, through hyper's http2 feature).
 [dependencies]
 goat2-pen-proto.workspace = true
 # Compact JWS segments: entitlements, revocation and owner-lineage JWTs, push provider tokens (encoding/base64).
@@ -34,10 +35,15 @@ hex = "0.4"
 hmac.workspace = true
 sha2.workspace = true
 # The public and admin listeners (server) and the push provider and OAuth token clients (client), over the stack
-# goat2-pen-net already uses.
+# goat2-pen-net already uses. http2 (h2, new in P3-D): APNs speaks only HTTP/2 (push_apns.go).
 http-body-util = "0.1.5"
-hyper = { version = "1.13", default-features = false, features = ["client", "server", "http1"] }
+hyper = { version = "1.13", default-features = false, features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+# --autocert (golang.org/x/crypto/acme/autocert, new in P3-D): the ACME client, without its own HTTP stack (no
+# hyper-rustls, no platform verifier) and on ring; the relay gives it a hyper client over tokio-rustls and webpki-roots.
+instant-acme = { version = "0.8.6", default-features = false, features = ["ring"] }
+# The CSR and the TLS-ALPN-01 challenge certificate (acmeIdentifier extension); already locked for goat2-mobile-transport.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 # TrustProxyCIDRs (net/netip prefixes).
 ipnet = "2"
 # Challenges, WS tickets, stream epochs.

@@ -1,6 +1,8 @@
 // Human-only Connector Install Preview & Email Draft-to-Send Approval Card.
 // Follows DESIGN.md / FE-COLOR-RESTRAINT-01: neutral recessed surface, monochrome ink primary CTA,
 // explicit external-send / Bcc / Full-Access guard visibility, zero one-sided accent bars.
+// The card is the only bordered layer (DESIGN.md NO 6): its details sit in one borderless recessed tray, with hairline
+// separation inside the tray and plain text in place of nested pills.
 import type { ApprovalOrigin, ConnectorApprovalPreview } from "@goat2/contracts-rs";
 import type { ReactNode } from "react";
 import { Badge } from "../../components/ui/badge.tsx";
@@ -70,56 +72,61 @@ export function ConnectorApprovalCard({
           </span>
         </div>
 
-        <dl
-          className="rounded-lg border border-border/70 bg-muted/40 p-3 text-xs"
-          style={{ display: "grid", gridTemplateColumns: "92px minmax(0, 1fr)", gap: "6px 12px" }}
-        >
-          <dt className="font-medium text-muted-foreground">
-            {t("settings.connectors.approval.fieldFrom")}
-          </dt>
-          <dd className="break-all text-foreground">{preview.fromLabel}</dd>
-          <dt className="font-medium text-muted-foreground">
-            {t("settings.connectors.approval.fieldTo")}
-          </dt>
-          <dd className="break-all text-foreground">{preview.to.join(", ") || "—"}</dd>
-          {preview.cc.length > 0 ? (
-            <>
-              <dt className="font-medium text-muted-foreground">
-                {t("settings.connectors.approval.fieldCc")}
-              </dt>
-              <dd className="break-all text-foreground">{preview.cc.join(", ")}</dd>
-            </>
-          ) : null}
-          {preview.bcc.length > 0 ? (
-            <>
-              <dt className="font-medium text-muted-foreground">
-                {t("settings.connectors.approval.fieldBcc")}
-              </dt>
-              <dd className="break-all font-medium text-foreground" data-draft-send-bcc="">
-                {preview.bcc.join(", ")}
-              </dd>
-            </>
-          ) : null}
-          <dt className="font-medium text-muted-foreground">
-            {t("settings.connectors.approval.fieldSubject")}
-          </dt>
-          <dd className="min-w-0 break-words font-medium text-foreground [overflow-wrap:anywhere]">
-            {preview.subject}
-          </dd>
-          {preview.attachmentNames.length > 0 ? (
-            <>
-              <dt className="font-medium text-muted-foreground">
-                {t("settings.connectors.approval.fieldAttachments")}
-              </dt>
-              <dd className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">
-                {preview.attachmentNames.join(", ")}
-              </dd>
-            </>
-          ) : null}
-        </dl>
+        <div data-connector-approval-tray="" className="flex flex-col rounded-lg bg-background">
+          <dl
+            className="p-3 text-xs"
+            style={{ display: "grid", gridTemplateColumns: "92px minmax(0, 1fr)", gap: "6px 12px" }}
+          >
+            <dt className="font-medium text-muted-foreground">
+              {t("settings.connectors.approval.fieldFrom")}
+            </dt>
+            <dd className="break-all text-foreground">{preview.fromLabel}</dd>
+            <dt className="font-medium text-muted-foreground">
+              {t("settings.connectors.approval.fieldTo")}
+            </dt>
+            <dd className="break-all text-foreground">{preview.to.join(", ") || "—"}</dd>
+            {preview.cc.length > 0 ? (
+              <>
+                <dt className="font-medium text-muted-foreground">
+                  {t("settings.connectors.approval.fieldCc")}
+                </dt>
+                <dd className="break-all text-foreground">{preview.cc.join(", ")}</dd>
+              </>
+            ) : null}
+            {preview.bcc.length > 0 ? (
+              <>
+                <dt className="font-medium text-muted-foreground">
+                  {t("settings.connectors.approval.fieldBcc")}
+                </dt>
+                <dd className="break-all font-medium text-foreground" data-draft-send-bcc="">
+                  {preview.bcc.join(", ")}
+                </dd>
+              </>
+            ) : null}
+            <dt className="font-medium text-muted-foreground">
+              {t("settings.connectors.approval.fieldSubject")}
+            </dt>
+            <dd className="min-w-0 break-words font-medium text-foreground [overflow-wrap:anywhere]">
+              {preview.subject}
+            </dd>
+            {preview.attachmentNames.length > 0 ? (
+              <>
+                <dt className="font-medium text-muted-foreground">
+                  {t("settings.connectors.approval.fieldAttachments")}
+                </dt>
+                <dd className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">
+                  {preview.attachmentNames.join(", ")}
+                </dd>
+              </>
+            ) : null}
+          </dl>
 
-        <div className="rounded-lg border border-border/60 bg-background p-3 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-          {preview.bodyPreview}
+          <div
+            data-connector-approval-body=""
+            className="border-t border-border/60 p-3 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]"
+          >
+            {preview.bodyPreview}
+          </div>
         </div>
 
         <p className="text-xs text-muted-foreground">
@@ -176,7 +183,8 @@ export function ConnectorApprovalCard({
       </div>
 
       <dl
-        className="rounded-lg border border-border/70 bg-muted/40 p-3 text-xs"
+        data-connector-approval-tray=""
+        className="rounded-lg bg-background p-3 text-xs"
         style={{ display: "grid", gridTemplateColumns: "112px minmax(0, 1fr)", gap: "6px 12px" }}
       >
         {preview.serverUrl ? (
@@ -212,34 +220,33 @@ export function ConnectorApprovalCard({
         <dt className="font-medium text-muted-foreground">
           {t("settings.connectors.approval.fieldToolRisks")}
         </dt>
-        <dd className="flex flex-wrap gap-1.5 text-foreground">
-          <Badge
-            variant="outline"
-            className="h-5 max-w-[120px] shrink-0 overflow-hidden whitespace-nowrap"
-          >
-            <span className="truncate">
-              {t("settings.connectors.approval.readCount", { count: preview.readTools.length })}
-            </span>
-          </Badge>
-          <Badge
-            variant="outline"
-            className="h-5 max-w-[120px] shrink-0 overflow-hidden whitespace-nowrap"
-          >
-            <span className="truncate">
-              {t("settings.connectors.approval.writeCount", { count: preview.writeTools.length })}
-            </span>
-          </Badge>
+        <dd
+          data-connector-approval-tool-risks=""
+          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-foreground tabular-nums"
+        >
+          <span className="whitespace-nowrap">
+            {t("settings.connectors.approval.readCount", { count: preview.readTools.length })}
+          </span>
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+          <span className="whitespace-nowrap">
+            {t("settings.connectors.approval.writeCount", { count: preview.writeTools.length })}
+          </span>
           {preview.externalSendTools.length > 0 ? (
-            <Badge
-              variant="warning"
-              className="h-5 max-w-[156px] shrink-0 overflow-hidden whitespace-nowrap"
-            >
-              <span className="truncate">
+            <>
+              <span aria-hidden="true" className="text-muted-foreground">
+                ·
+              </span>
+              <span
+                data-connector-approval-external-send=""
+                className="whitespace-nowrap font-medium text-warning-foreground"
+              >
                 {t("settings.connectors.approval.sendCount", {
                   count: preview.externalSendTools.length,
                 })}
               </span>
-            </Badge>
+            </>
           ) : null}
         </dd>
       </dl>

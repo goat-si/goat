@@ -4,10 +4,7 @@ import { clearDeletedThreadDraft } from "./clearDeletedThreadDraft";
 import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import { createDecisionInboxAtoms } from "@goat2/client-runtime/state/decision-inbox";
 import { createChildThreadApprovalsAtom } from "@goat2/client-runtime/state/thread-requests";
-import {
-  createEnvironmentCommand,
-  createRuntimeCommand,
-} from "@goat2/client-runtime/state/runtime";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { parseThreadKey, threadKey } from "@goat2/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
@@ -27,7 +24,6 @@ import {
   type BotProfile,
   EnvironmentId,
   type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ThreadDetailSnapshot,
   type RunId,
   type ThreadId,
 } from "@goat2/contracts";
@@ -38,15 +34,10 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
-import { defaultCoalescedCursorKvStore } from "../connection/cursor-persistence";
 import { loadCachedShellSnapshot } from "./cachedShellLoad";
-import {
-  hydrateCachedThreadTailPage,
-  type CachedThreadTailEntry,
-  type CachedThreadTailPage,
-} from "../connection/environment-cache-store";
+import type { CachedThreadTailEntry } from "../connection/environment-cache-store";
+import { clearCachedThreadTails, evictCachedThreadTails, hydrateEnvironmentThreadTailCache } from "./threadTailCache";
 import { connectionAtomRuntime } from "../connection/runtime";
-import type { HotShellKvStore } from "../persistence/hot-shell-store";
 import {
   connectionRefusedAtom,
   getKeptSummaryPersistence,
@@ -61,6 +52,7 @@ import {
   type LaunchSubagentRow,
 } from "../features/threads/threadListV2LaunchFold";
 import { scopedThreadKey } from "../lib/scopedEntities";
+import { registerMemoryWarningEviction } from "../lib/memoryWarningHooks";
 import { queryDenied } from "../persistence/queryDenied";
 import { environmentSession } from "./session";
 import {
@@ -333,13 +325,6 @@ export function createdThreadStateAtom(environmentId: EnvironmentId, threadId: T
 }
 
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(createdThreadStateAtom);
-export const environmentThreadShells = createEnvironmentThreadShellAtoms({
-  catalogValueAtom: environmentCatalog.catalogValueAtom,
-  snapshotAtom: threadEnvironment.snapshotAtom,
-  goatBotListedWork: channelEnvironment.listedBotWork,
-  goatBotHomeWork: channelEnvironment.homeCurrentOpenableWorkByEnvironment,
-  goatBotHomeEnvironmentId: mobileGoatBotHomeEnvironmentIdAtom,
-});
 const loadedCachedShellSnapshots = new Map<EnvironmentId, OrchestrationV2ShellSnapshot>();
 
 /**
@@ -376,6 +361,19 @@ const steadyShells = createScopedSteadyShellAtoms({
   rowActionsAtom: threadEnvironment.rowActionsAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
   maxLiveMachines: MAX_LIVE_MACHINES,
+});
+/**
+ * Every thread list, point read and inbox on the phone reads shells through the steady window: live for at most
+ * MAX_LIVE_MACHINES machines (the focused one first), the last shown or cached snapshot for every other machine.
+ * Reading threadEnvironment.snapshotAtom here mounted the live shell stream of every enabled machine as soon as
+ * Home read the subagent rows or the decision inbox, whatever the cap.
+ */
+export const environmentThreadShells = createEnvironmentThreadShellAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  snapshotAtom: steadyShells.snapshotAtom,
+  goatBotListedWork: channelEnvironment.listedBotWork,
+  goatBotHomeWork: channelEnvironment.homeCurrentOpenableWorkByEnvironment,
+  goatBotHomeEnvironmentId: mobileGoatBotHomeEnvironmentIdAtom,
 });
 /**
  * Live connection/focus window capped at MAX_LIVE_MACHINES = 3 (1 focused + <= 2 pinned/recent).
@@ -433,170 +431,43 @@ export const steadyNavigationThreadShellsAtom = Atom.make(
   },
 ).pipe(Atom.withLabel("mobile-steady-navigation-thread-shells"));
 
-/**
- * Loads a bounded L2 SQLite tail page (default LIMIT 50) of cached thread detail snapshots
- * for fast lazy cache hydration.
- */
-export const loadCachedThreadTailPage = createRuntimeCommand(connectionAtomRuntime, {
-  label: "mobile:threads:load-cached-tail-page",
-  execute: hydrateCachedThreadTailPage,
-});
-
-const GOAT2_THREAD_CURSOR_KEY_PREFIX = "goat2:thread-cursor:";
-const MAX_CACHED_THREAD_TAIL_ENTRIES = 200;
-
-export interface PersistedThreadWireCursor {
-  readonly epoch: string;
-  readonly seq: number;
-}
-
-export interface CachedThreadBootstrapState {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly persistedCursor: PersistedThreadWireCursor | null;
-  readonly cachedSnapshot: OrchestrationV2ThreadDetailSnapshot | null;
-  readonly cachedUpdatedAt: number | null;
-  readonly tailHydrated: boolean;
-}
-
-export const cachedThreadTailEntriesAtom = Atom.make<ReadonlyMap<string, CachedThreadTailEntry>>(
-  new Map(),
-).pipe(Atom.keepAlive, Atom.withLabel("mobile-cached-thread-tail-entries"));
-
-const hydratedTailEnvironments = new Set<EnvironmentId>();
-const inFlightTailHydrations = new Map<EnvironmentId, Promise<CachedThreadTailPage | null>>();
-
-export function readPersistedThreadWireCursorSync(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  kv: HotShellKvStore = defaultCoalescedCursorKvStore,
-): PersistedThreadWireCursor | null {
-  try {
-    const raw = kv.getStringSync(`${GOAT2_THREAD_CURSOR_KEY_PREFIX}${environmentId}:${threadId}`);
-    if (raw === null || raw.trim() === "") return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-    const record = parsed as Record<string, unknown>;
-    if (
-      typeof record.epoch !== "string" ||
-      typeof record.seq !== "number" ||
-      !Number.isFinite(record.seq)
-    ) {
-      return null;
-    }
-    return { epoch: record.epoch, seq: record.seq };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Hydrates a single bounded L2 SQLite tail page for `environmentId`, deduplicated per
- * environment so opening multiple threads never spams SQLite.
- */
-export function hydrateEnvironmentThreadTailCache(
-  environmentId: EnvironmentId,
-  options?: {
-    readonly registry?: AtomRegistry.AtomRegistry;
-    readonly limit?: number;
-    readonly force?: boolean;
-  },
-): Promise<CachedThreadTailPage | null> {
-  if (!options?.force && hydratedTailEnvironments.has(environmentId)) {
-    return Promise.resolve(null);
-  }
-  const existing = !options?.force ? inFlightTailHydrations.get(environmentId) : undefined;
-  if (existing !== undefined) {
-    return existing;
-  }
-
-  const registry = options?.registry ?? appAtomRegistry;
-  const run = Promise.resolve()
-    .then(() =>
-      loadCachedThreadTailPage.run(registry, {
-        environmentId,
-        ...(options?.limit !== undefined ? { limit: options.limit } : {}),
-      }),
-    )
-    .then((result) => {
-      if (inFlightTailHydrations.get(environmentId) !== run || result._tag !== "Success") {
-        return null;
-      }
-      hydratedTailEnvironments.add(environmentId);
-      const page = result.value;
-      if (page.entries.length > 0) {
-        const next = new Map(registry.get(cachedThreadTailEntriesAtom));
-        for (const entry of page.entries) {
-          const key = scopedThreadKey(entry.environmentId, entry.threadId);
-          next.delete(key);
-          next.set(key, entry);
-        }
-        while (next.size > MAX_CACHED_THREAD_TAIL_ENTRIES) {
-          const oldest = next.keys().next().value;
-          if (oldest === undefined) break;
-          next.delete(oldest);
-        }
-        registry.set(cachedThreadTailEntriesAtom, next);
-      }
-      return page;
-    })
-    .catch(() => null)
-    .finally(() => {
-      if (inFlightTailHydrations.get(environmentId) === run) {
-        inFlightTailHydrations.delete(environmentId);
-      }
-    });
-
-  inFlightTailHydrations.set(environmentId, run);
-  return run;
-}
-
-/**
- * Reads any synchronously persisted thread cursor and L2 tail-cached snapshot for a thread.
- */
-export function getCachedThreadBootstrapState(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  options?: {
-    readonly registry?: Pick<AtomRegistry.AtomRegistry, "get">;
-    readonly kv?: HotShellKvStore;
-  },
-): CachedThreadBootstrapState {
-  const registry = options?.registry ?? appAtomRegistry;
-  const kv = options?.kv ?? defaultCoalescedCursorKvStore;
-  const tailEntry = registry
-    .get(cachedThreadTailEntriesAtom)
-    .get(scopedThreadKey(environmentId, threadId));
-  return {
-    environmentId,
-    threadId,
-    persistedCursor: readPersistedThreadWireCursorSync(environmentId, threadId, kv),
-    cachedSnapshot: tailEntry?.snapshot ?? null,
-    cachedUpdatedAt: tailEntry?.updatedAt ?? null,
-    tailHydrated: hydratedTailEnvironments.has(environmentId),
-  };
-}
+export {
+  loadCachedThreadTailPage,
+  MAX_CACHED_THREAD_TAIL_ENTRIES,
+  type PersistedThreadWireCursor,
+  type CachedThreadBootstrapState,
+  cachedThreadTailEntriesAtom,
+  readPersistedThreadWireCursorSync,
+  hydrateEnvironmentThreadTailCache,
+  getCachedThreadBootstrapState,
+  resetCachedThreadTailHydrationForTests,
+} from "./threadTailCache";
 
 export function clearMobileThreadCache(
   environmentId: EnvironmentId,
   registry: AtomRegistry.AtomRegistry = appAtomRegistry,
 ) {
-  hydratedTailEnvironments.delete(environmentId);
-  inFlightTailHydrations.delete(environmentId);
-  registry.update(cachedThreadTailEntriesAtom, (entries) =>
-    new Map([...entries].filter(([, entry]) => entry.environmentId !== environmentId)),
-  );
+  clearCachedThreadTails(environmentId, registry);
   loadedCachedShellSnapshots.delete(environmentId);
   registry.update(shellReadGeneration(environmentId), (previous) => previous + 1);
 }
 
-export function resetCachedThreadTailHydrationForTests(
-  registry: Pick<AtomRegistry.AtomRegistry, "set"> = appAtomRegistry,
-): void {
-  hydratedTailEnvironments.clear();
-  inFlightTailHydrations.clear();
-  registry.set(cachedThreadTailEntriesAtom, new Map());
+/**
+ * Drops the kept thread detail snapshots of every thread no screen shows now (its detail state has no listener),
+ * for a memory warning. A machine that lost some reads its page again when one of its threads opens next.
+ */
+export function evictInactiveCachedThreadTails(
+  registry: AtomRegistry.AtomRegistry = appAtomRegistry,
+  isActive: (entry: CachedThreadTailEntry) => boolean = (entry) =>
+    Option.isSome(readValidObservedAtom(registry, environmentThreads.stateAtom(entry.environmentId, entry.threadId))),
+): number {
+  return evictCachedThreadTails(registry, isActive);
 }
+
+registerMemoryWarningEviction(() => {
+  evictInactiveCachedThreadTails();
+});
+
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
@@ -620,10 +491,44 @@ export const pendingDecisionFeedAtom = Atom.make((get) => {
   }
   return false;
 });
+/**
+ * The shell each machine's decision count reads. A connected machine without a decision feed (an older host, or one
+ * whose feed has not loaded) is counted from its shells' approval and input flags alone, so it reads its live shell:
+ * a cached row would hide a new ask until the machine is focused. Every other machine reads the steady window.
+ */
+export function createDecisionShellSnapshotAtoms(input: {
+  readonly connectedAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  readonly hasDecisionFeedAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  readonly liveSnapshotAtom: (environmentId: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
+  readonly steadySnapshotAtom: (environmentId: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
+}) {
+  return Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): OrchestrationV2ShellSnapshot | null =>
+      get(input.connectedAtom(environmentId)) && !get(input.hasDecisionFeedAtom(environmentId))
+        ? get(input.liveSnapshotAtom(environmentId))
+        : get(input.steadySnapshotAtom(environmentId)),
+    ).pipe(Atom.withLabel("mobile-decision-shell-snapshot:" + environmentId)),
+  );
+}
+
+const decisionThreadShells = createEnvironmentThreadShellAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  snapshotAtom: createDecisionShellSnapshotAtoms({
+    connectedAtom: Atom.family((environmentId: EnvironmentId) =>
+      Atom.make((get) => get(environmentPresentations.presentationAtom(environmentId))?.connection.phase === "connected"),
+    ),
+    hasDecisionFeedAtom: Atom.family((environmentId: EnvironmentId) =>
+      Atom.make((get) => get(serverEnvironment.decisionFeed(environmentId)) !== null),
+    ),
+    liveSnapshotAtom: threadEnvironment.snapshotAtom,
+    steadySnapshotAtom: steadyShells.snapshotAtom,
+  }),
+});
+
 export const decisionInbox = createDecisionInboxAtoms({
   threadBackedDecisions: true,
   catalogValueAtom: environmentCatalog.catalogValueAtom,
-  threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
+  threadShellsAtom: decisionThreadShells.quietThreadShellsAtom,
   presentationAtom: environmentPresentations.presentationAtom,
   details: environmentThreadDetails,
   feedAtom: serverEnvironment.decisionFeed,

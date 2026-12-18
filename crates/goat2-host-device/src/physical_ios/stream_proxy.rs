@@ -231,6 +231,10 @@ fn authenticate(
 
 fn error_response(guard: &HttpGuard, headers: &HeaderMap, err: PhysicalIosError) -> Response {
     let mut body = json!({"ok": false, "code": err.code(), "message": err.public_message()});
+    // Additive: the sanitized device-side reason of an `upstream_error`.
+    if let Some(detail) = err.public_detail() {
+        body["detail"] = Value::String(detail);
+    }
     if let Some(hint) = crate::device::physical_ios_recovery_hint(err.code()) {
         body["hint"] = Value::String(hint.to_owned());
     }

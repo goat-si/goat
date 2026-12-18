@@ -13,20 +13,20 @@ test("UI paths exclude tests, snapshots and non-UI Go code", () => {
 });
 test("native Go bridge changes do not require screenshots, but UI changes do", () => {
   const paths = [
-    "apps/mobile/modules/goat-pen/go/direct.go",
-    "apps/mobile/modules/goat-pen/go/direct_test.go",
+    "apps/mobile/modules/goat-example/go/direct.go",
+    "apps/mobile/modules/goat-example/go/direct_test.go",
     "docs/design/devlog/2026-12-07-mobile-relay-fallback.md",
     "pen/internal/daemon/clients.go", "pen/internal/daemon/directaddrs.go",
     "pen/internal/daemon/phoneslots.go", "pen/internal/daemon/roam_test.go",
     "pen/internal/directaddrs/directaddrs.go", "pen/internal/directaddrs/directaddrs_test.go",
     "pen/internal/relays/relays.go", "pen/internal/relays/relays_test.go",
-    "pen/mobile/direct_addrs.go", "pen/mobile/direct_addrs_test.go", "pen/mobile/mobile.go",
+    "pen/internal/phoneoracle/direct.go", "pen/internal/phoneoracle/direct_test.go", "pen/internal/phoneoracle/dial.go",
     "pen/protocol/CONTRACT.md",
   ];
   const input = {paths, count: paths.length, headMatches: true, body: "", labels: [], comments: [], author: "author"};
   assert.equal(e.assess(input), null);
   assert.equal(e.uiPathsChanged(["apps/web/server/main.go"]), false);
-  assert.equal(e.uiPathsChanged(["apps/mobile/modules/goat-pen/go/go.mod"]), false);
+  assert.equal(e.uiPathsChanged(["apps/mobile/modules/goat-example/go/go.mod"]), false);
   // Mobile exemptions are narrow: snapshot-named asset folders and stray Go outside modules/*/go still ship.
   for (const path of ["apps/mobile/assets/snapshots/icon.png", "apps/mobile/src/e2e/flags.ts", "apps/mobile/scripts/tool.go"]) {
     assert.equal(e.mobileProductionPathsChanged([path]), true, path);
@@ -77,7 +77,7 @@ test("any production mobile file, not just JSX or CSS, needs iOS Simulator evide
   for (const path of [
     "apps/mobile/src/i18n/safeGT.ts", "apps/mobile/src/lib/startup.js", "apps/mobile/index.ts", "apps/mobile/index.js",
     "apps/mobile/app.config.ts", "apps/mobile/app.config.js", "apps/mobile/plugins/withGoatPen.js",
-    "apps/mobile/modules/goat-pen/ios/GoatPenModule.swift", "apps/mobile/modules/goat-pen/src/index.ts",
+    "apps/mobile/modules/goat-pen-rs/ios/GoatPenRsModule.swift", "apps/mobile/modules/goat-pen-rs/src/index.ts",
     "apps/mobile/package.json", "apps/mobile/metro.config.js",
   ]) {
     assert.equal(e.mobileProductionPathsChanged([path]), true, path);
@@ -97,7 +97,7 @@ test("mobile tests, fixtures, docs and the Go bridge need no screenshot", () => 
   for (const path of [
     "apps/mobile/src/i18n/safeGT.test.ts", "apps/mobile/src/components/Row.test.tsx", "apps/mobile/src/__tests__/boot.ts",
     "apps/mobile/e2e/boot.spec.ts", "apps/mobile/README.md",
-    "apps/mobile/docs/release.md", "apps/mobile/modules/goat-pen/go/direct.go",
+    "apps/mobile/docs/release.md", "apps/mobile/modules/goat-example/go/direct.go",
   ]) {
     assert.equal(e.mobileProductionPathsChanged([path]), false, path);
     assert.equal(e.uiPathsChanged([path]), false, path);

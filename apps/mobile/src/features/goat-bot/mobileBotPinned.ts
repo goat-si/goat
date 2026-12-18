@@ -1,5 +1,4 @@
-import { useSyncExternalStore } from "react";
-
+import { useSyncExternalStoreWhileVisible } from "../../lib/useSyncExternalStoreWhileVisible";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 
 // The bots the person pinned on the Bots tab, per computer, on this device. Null for a computer means the person has
@@ -45,7 +44,7 @@ function subscribe(listener: () => void) {
 
 /** The bot ids pinned on this computer, in pin order; null until the person pins or unpins one there. */
 export function useMobileBotPinnedIds(computer: string): ReadonlyArray<string> | null {
-  const all = useSyncExternalStore(subscribe, read, read);
+  const all = useSyncExternalStoreWhileVisible(subscribe, read);
   return all[computer] ?? null;
 }
 

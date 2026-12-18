@@ -403,7 +403,9 @@ async fn p1_3_stale_foreground_switch_to_denied_app_and_unknown_bundle_refuse_mu
             let method = req["method"].as_str().unwrap_or("").to_owned();
             let params = req["params"].clone();
             let resp = match method.as_str() {
-                "status" | "ping" => json!({
+                // An older daemon: no capabilities and no `lock_state`, so a Home press on an
+                // unknown foreground cannot take the hung-app escape (#6367) and stays refused.
+                "status" | "ping" | "lock_state" => json!({
                     "id": id,
                     "ok": false,
                     "error": {

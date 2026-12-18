@@ -1,3 +1,7 @@
+import {
+  filterMobileBotTurnItems,
+  isSuppressedMobileAssistantMessage,
+} from "../../lib/mobileInternalTurnNotice";
 import { expectedOwner, localBotCommandsAllowed, logicalBot, routeStillLive, sameOwner, type MobilePoolRoute, type ExpectedPoolOwner } from "./mobilePoolOwner";
 import { mobileBotOpenChats } from "./mobileBotChatTabs";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -1046,12 +1050,16 @@ export function useMobileGoatBotSession(
     [allPending, targetThreadId, hostShownKeys],
   );
   const gt = useSafeGT();
+  const visibleChatItems = useMemo(
+    () => filterMobileBotTurnItems(visibleTurnItems),
+    [visibleTurnItems],
+  );
   // Only plain, settled messages can be shown without their interactive context.
   const preview = useMemo(() => firstRead && displayItems.every(({ item }) =>
     (item.type === "assistant_message" && !item.streaming && item.channel === undefined) ||
     (item.type === "user_message" && item.attachments.length === 0 && item.channel === undefined)
-  ) ? displayItems : null, [firstRead, displayItems]);
-  const rowItems = preview ?? visibleTurnItems;
+  ) ? filterMobileBotTurnItems(displayItems) : null, [firstRead, displayItems]);
+  const rowItems = preview ?? visibleChatItems;
   const rowPending = !displayed || preview ? EMPTY_PENDING : pendingInputs;
   const rows = useMemo(
     () =>
@@ -1074,8 +1082,8 @@ export function useMobileGoatBotSession(
     [rowItems, rowPending, taskId, knownTaskIds, supportsTaskThreads, gt],
   );
   const replyingSince = useMemo(
-    () => goatBotReplyingSince({ visibleTurnItems, readers: goatBotItemReaders }),
-    [visibleTurnItems],
+    () => goatBotReplyingSince({ visibleTurnItems: visibleChatItems, readers: goatBotItemReaders }),
+    [visibleChatItems],
   );
   // Whether a reply streams is structure, so the held items name the replies still arriving.
   const streamingReplySources = useMemo(
@@ -1085,7 +1093,8 @@ export function useMobileGoatBotSession(
           item.type === "assistant_message" &&
           item.streaming &&
           item.text.trim().length > 0 &&
-          !couldBeBotNoReplyPlaceholderPrefix(item.text)
+          !couldBeBotNoReplyPlaceholderPrefix(item.text) &&
+          !isSuppressedMobileAssistantMessage(item.text, true)
             ? [[item.id, sourceThreadId] as const]
             : [],
         ),

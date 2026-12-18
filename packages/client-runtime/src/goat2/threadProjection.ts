@@ -1544,13 +1544,33 @@ export function projectGoat2Thread(
         const matchedInput = inputs.get(entry.item.messageId) ?? inputs.get(entry.item.id);
         if (matchedInput?.isChildWake === true) continue;
         source = withEchoReadTime(entry.item, entry.runId, matchedInput);
-        // The echo of GOAT's own input (a pull request watch update) stays GOAT's, as the input row it replaces.
+        // The echo of GOAT's own input (a pull request watch update or watchdog notice) stays GOAT's, as the input row it replaces.
         if (matchedInput?.createdBy === "system" && isKnownTurnItem(source) && source.type === "user_message") {
           source = { ...source, createdBy: "system" };
-        } else if (isBotThread && matchedInput && isKnownTurnItem(source) && source.type === "user_message" &&
-          (matchedInput.createdBy === "agent" || matchedInput.senderThreadId || matchedInput.creationSource === "mcp")) {
-          // The provider may describe a relayed input as a human turn. The host knows its sender.
-          source = { ...source, createdBy: "agent", ...(matchedInput.senderThreadId ? { senderThreadId: matchedInput.senderThreadId } : {}) };
+        } else if (
+          matchedInput &&
+          isKnownTurnItem(source) &&
+          source.type === "user_message" &&
+          (matchedInput.createdBy === "agent" || matchedInput.senderThreadId || matchedInput.creationSource === "mcp")
+        ) {
+          // The provider may describe a relayed input as a human turn on any thread. The host knows its sender.
+          source = {
+            ...source,
+            createdBy: "agent",
+            ...(matchedInput.senderThreadId ? { senderThreadId: matchedInput.senderThreadId } : {}),
+            ...(matchedInput.creationSource ? { creationSource: matchedInput.creationSource } : {}),
+          };
+        } else if (
+          matchedInput?.createdBy === "user" &&
+          isKnownTurnItem(source) &&
+          source.type === "user_message"
+        ) {
+          // Preserve the human sender's creationSource across provider echoes so human-pasted text stays theirs.
+          source = {
+            ...source,
+            createdBy: "user",
+            ...(matchedInput.creationSource ? { creationSource: matchedInput.creationSource } : {}),
+          };
         }
       }
       const targetId = allocId(source.id, entry.runId);

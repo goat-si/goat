@@ -73,6 +73,11 @@ pub struct Options {
     pub zero_relay_anonymous: bool,
     /// `StrictRelayEntitlement`: relay uplinks need an entitlement that permits them.
     pub strict_relay_entitlement: bool,
+    /// The node honours account and deletion state (the account lane P2-G and the clients lane P2-H are installed):
+    /// D7a's start refusal of account files and its transition check of account binding and lock records are lifted,
+    /// and a pending sign-out is the account lane's to honour. Off (the default) keeps P2-A's D7a refusal; a daemon
+    /// with it on refuses to run unless a lane installed the account gate ([`super::Install::accounts`]).
+    pub honour_accounts: bool,
     /// The PQ policy in force (`up_policy`, with the saved marker applied); sessions (P2-D) read it.
     pub pq_mode: PqMode,
     /// What `GOAT2_PEN_DIRECT` asks for.
@@ -97,6 +102,7 @@ impl Options {
             now: Arc::new(SystemTime::now),
             zero_relay_anonymous: true,
             strict_relay_entitlement: false,
+            honour_accounts: false,
             pq_mode: PqMode::Prefer,
             direct: DirectRequest::Off,
             limits: ControlLimits::default(),

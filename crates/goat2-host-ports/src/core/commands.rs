@@ -420,7 +420,10 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::CreateScheduledTask { .. }
         | Command::UpdateScheduledTask { .. }
         | Command::DeleteScheduledTask { .. }
-        | Command::RunScheduledTask { .. } => 12,
+        | Command::RunScheduledTask { .. }
+        | Command::ListBotWaits { .. }
+        | Command::CancelBotWait { .. }
+        | Command::ListTeamRoutines { .. } => 12,
         Command::SshHostPrepare { .. }
         | Command::SshHostsList { .. }
         | Command::SshConnect { .. }

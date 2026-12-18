@@ -2,8 +2,7 @@
 //! Phase 2 lanes port verbs without editing this one: `up`, `down`, `ls`, `identity` and the Rust-only `yield`
 //! (P2-A); `invite`, `join`, `revoke`, `leave` (P2-B); `relay` (P2-C, with `relay serve` and `relay check` from
 //! P3-0); `pipe`, `forward`, `service` (P2-E); `login`, `logout`, `lock`, `approve`, `deny`, `account` (P2-G);
-//! `dashboard`, `ssh_config` (P2-I). The helpers several verbs share are in `common` (P2-A). A verb not ported yet
-//! answers [`unsupported`].
+//! `dashboard`, `ssh_config` (P2-I). The helpers several verbs share are in `common` (P2-A).
 //!
 //! Owner: lane P1-C, then the P2-A integrator from P2-0 on. Ports: `pen/main.go`, `pen/internal/cli`.
 //! The scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`.
@@ -109,10 +108,4 @@ pub fn run(channel: Channel) -> i32 {
             2
         }
     }
-}
-
-/// The answer of a verb goat2-pen-rust does not run yet: the verb named on stderr, exit 2.
-fn unsupported(inv: &Invocation<'_>) -> i32 {
-    eprintln!("pen: {} is not supported by goat2-pen-rust yet", inv.verb);
-    2
 }

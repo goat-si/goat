@@ -39,8 +39,12 @@ interface CommandPaletteResultsProps {
 }
 
 function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActionsOnly: boolean }) {
+  // Fills the panel the results would use and centers the message, so the palette keeps its height.
   return (
-    <div className="py-10 text-center text-sm text-muted-foreground">
+    <div
+      className="flex min-h-0 flex-1 items-center justify-center px-6 py-10 text-center text-sm text-muted-foreground"
+      data-command-palette-empty=""
+    >
       {props.emptyStateMessage ??
         (props.isActionsOnly
           ? "No matching actions."

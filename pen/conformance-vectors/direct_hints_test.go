@@ -33,8 +33,7 @@ type directHintVectors struct {
 // The Go side of the handoff through the reference phone's rules (pen/internal/phoneoracle): a stored candidate a
 // phone's cache keeps only in canonical form and hands Rust as bare ip:port (ws:// only), a Rust answer is stored
 // canonical or not at all, and the allowlist keeps the relays it names. Rust checks the same file in
-// crates/goat2-mobile-transport/tests/pen_conformance_vectors.rs; the Go cache that applies these rules
-// (pen/mobile DirectAddrCache) is checked against the file in pen/mobile/conformance_direct_hints_test.go.
+// crates/goat2-mobile-transport/tests/pen_conformance_vectors.rs.
 func TestConformanceDirectHintHandoff(t *testing.T) {
 	raw, err := os.ReadFile("06-direct-hint-handoff.json")
 	if err != nil {

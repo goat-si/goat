@@ -20,6 +20,10 @@ mod frontier_regression_tests;
 #[cfg(test)]
 mod frontier_tests;
 mod guards;
+#[cfg(all(test, unix))]
+mod home_escape_tests;
+#[cfg(all(test, unix))]
+mod open_app_tests;
 pub mod pin;
 mod protocol;
 pub mod provision;
