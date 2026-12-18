@@ -10,12 +10,12 @@
 //!
 //! Owner: lane P2-E (services).
 
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll};
 
-use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use goat2_pen_net::conn::{Link, LinkError};
 use tokio::io::AsyncWrite;
@@ -84,10 +84,16 @@ impl<R: Clone + Send + Sync + 'static> Gate<R> {
     }
 }
 
-/// Closes `link` with `code` now when the link closes synchronously, else on `rt` (Go's `sec.Close`).
+/// Closes `link` with `code` (Go's `sec.Close`): one owned close future, first polled here inside `rt` (the caller may be
+/// a plain thread, and a link's close may spawn), then, when it is not done, the same future runs on `rt`. A second
+/// close would be wrong: a link that marks itself closed before its close frame is written ignores later calls.
 pub(crate) fn close_link_now(link: Arc<dyn Link>, code: u16, rt: &tokio::runtime::Handle) {
-    if link.close(code).now_or_never().is_none() {
-        rt.spawn(async move { link.close(code).await });
+    let _entered = rt.enter();
+    let mut close: Pin<Box<dyn Future<Output = ()> + Send>> =
+        Box::pin(async move { link.close(code).await });
+    let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+    if close.as_mut().poll(&mut cx).is_pending() {
+        rt.spawn(close);
     }
 }
 
@@ -138,16 +144,19 @@ pub(crate) struct GatedLink<'a, R> {
 
 impl<R: Send + Sync> Link for GatedLink<'_, R> {
     fn send<'a>(&'a self, p: &'a [u8]) -> BoxFuture<'a, Result<(), LinkError>> {
-        if self
-            .gate
-            .reason
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-        {
-            return Box::pin(async { Err(LinkError::LocalClosed) });
-        }
-        self.inner.send(p)
+        // The gate's read lock is held through each nonblocking poll of the send, its first (which builds the
+        // inner send) included, so a send never makes progress once the gate closed.
+        let mut sending: Option<BoxFuture<'a, Result<(), LinkError>>> = None;
+        Box::pin(std::future::poll_fn(move |cx| {
+            let open = self.gate.reason.read().unwrap_or_else(|e| e.into_inner());
+            if open.is_some() {
+                return Poll::Ready(Err(LinkError::LocalClosed));
+            }
+            sending
+                .get_or_insert_with(|| self.inner.send(p))
+                .as_mut()
+                .poll(cx)
+        }))
     }
 
     fn recv(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
@@ -195,6 +204,79 @@ mod tests {
         assert!(
             late.load(std::sync::atomic::Ordering::SeqCst),
             "a hook set after the close runs at once"
+        );
+    }
+
+    /// A link whose close marks it closed, then writes its close frame only on a later poll (as a mux uplink's does),
+    /// and spawns while closing (as a socket's does).
+    #[derive(Default)]
+    struct SlowClose {
+        closing: std::sync::atomic::AtomicBool,
+        frames: Mutex<Vec<u16>>,
+    }
+
+    impl Link for SlowClose {
+        fn send<'a>(&'a self, _: &'a [u8]) -> BoxFuture<'a, Result<(), LinkError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recv(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn close(&self, code: u16) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                if self.closing.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                tokio::spawn(async {});
+                tokio::task::yield_now().await;
+                self.frames.lock().unwrap().push(code);
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_from_a_plain_thread_finishes_its_one_close() {
+        let link = Arc::new(SlowClose::default());
+        let (l, rt) = (
+            Arc::clone(&link) as Arc<dyn Link>,
+            tokio::runtime::Handle::current(),
+        );
+        // a plain thread (no runtime context), as a transition may run on one
+        std::thread::spawn(move || close_link_now(l, 4401, &rt))
+            .join()
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while link.frames.lock().unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the close frame was never written"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            *link.frames.lock().unwrap(),
+            vec![4401],
+            "one close, finished"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_send_built_before_the_close_sends_nothing_after_it() {
+        let (ours, peer) = goat2_pen_net::conn::pipe();
+        let gate: Arc<Gate<()>> = Gate::new();
+        let gated = GatedLink {
+            inner: &*ours,
+            gate: &gate,
+        };
+        let send = gated.send(b"late");
+        assert!(gate.close(()));
+        assert!(send.await.is_err());
+        ours.close(1000).await;
+        assert!(
+            peer.recv().await.is_err(),
+            "the peer got nothing before the close"
         );
     }
 }

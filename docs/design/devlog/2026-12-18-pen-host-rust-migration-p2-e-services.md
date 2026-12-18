@@ -106,10 +106,10 @@ as a decimal integer with Go's `invalid value ... for flag -port: parse error` t
 
 On `goat/7162d7a6`, base `ac4529f02a` (Linux, lidge):
 
-- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 13 (P2-E: gate, holder queue cap and order,
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 15 (P2-E: gate 3, holder queue cap and order,
   path lines, direct candidates, registration ids), `tests/p2e_register.rs` 9, `tests/p2e_deliver.rs` 7,
   `tests/p2e_dial.rs` 13, P2-A's `switch.rs` 5, `lanes.rs` 6, `failclosed.rs` 7 unchanged; CLI lib 23 (P2-E: service 7,
-  pipe 5, forward 4), `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3 unchanged; 92 tests in all. The P2-E
+  pipe 5, forward 4), `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3 unchanged; 94 tests in all. The P2-E
   suites ran 30 more times under `RUST_TEST_THREADS=4` (node and CLI) with 0 failures.
 - What the P2-E tests prove, all through `Daemon::install(&ServicesLane)` on scratch homes: an unverified
   `service.register` or `service.dial` gets `impl_unverified` and leaves no registration and no open; the exact
@@ -204,6 +204,21 @@ round-1 fix with its original probes. All taken:
   reads the view under P2-A's hub lock and keeps it through the swap (lock order hub, then book), so no view admitting
   one of the keys as a member is published between the check and the swap.
 - P3: the stdout regression test no longer flushes before it reads.
+
+Verification of the round-2 fixes, same reviewer, on `ca370ac2c7` (a narrow check of those findings, as P2-A did):
+every round-2 finding resolved, and 3 new P1 in the new gate itself, all taken:
+
+- P1: `close_link_now` polled the close on the caller's thread, which may be a plain thread (P2-A's fail-closed
+  transition can run on one); a link whose close spawns then panicked and aborted the sweep. The first poll now runs
+  inside the captured runtime (`Handle::enter`).
+- P1: the same helper dropped a pending close and started another, and a link that marks itself closed before its close
+  frame is written (P1-D's mux uplink) ignores the second one, so no close frame went out. It now keeps one owned close
+  future, polls it once and spawns that same future when it is not done.
+- P1: `GatedLink` checked the gate only when the send future was built, so a send built before the close could still
+  deliver after it. The gate's read lock is now held through every poll of the send, its first included.
+- Tests (`services/gate.rs`): a close from a plain thread on a link whose close spawns and finishes its frame only on a
+  later poll writes exactly one close frame; a send built before the close sends nothing after it. Both fail on
+  `ca370ac2c7` and pass now.
 
 To keep every production file under 850 lines, the CLI tests' fixture moved to `verbs/forward.rs` and two `pipe` tests to
 `verbs/service.rs` (`split_flags` and `ClosingStdout` became `pub(super)` for them).
