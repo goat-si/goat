@@ -405,3 +405,62 @@ fn a_trailing_commentary_folds_when_the_turn_already_kept_an_answer() {
         "{kept_types:?}"
     );
 }
+
+/// The budget bookkeeping of a folded scan (newest line first): a settled turn's intermediate items
+/// cost nothing once its own `run.started` is met; items of another run in that window, items before
+/// the run finished with a checkpoint, and items whose turn start is never met still pay.
+#[test]
+fn fold_charge_frees_only_lines_the_fold_leaves_out() {
+    let reasoning = || {
+        item(
+            "a",
+            "r",
+            json!({"type": "reasoning", "text": "x", "streaming": false}),
+        )
+    };
+    let other = || {
+        item(
+            "b",
+            "o",
+            json!({"type": "reasoning", "text": "y", "streaming": false}),
+        )
+    };
+    let msg = || item("a", "m", answer("The answer."));
+    let line = |event: LogEvent| LogLine::new(1, T0, event);
+
+    // Newest first: checkpoint, finish, two foldable items, another run's item, the answer, start.
+    let mut charge = FoldCharge::default();
+    assert_eq!(charge.charge(&line(checkpoint()), 10), 10);
+    assert_eq!(charge.charge(&line(finished("a")), 10), 10);
+    assert_eq!(charge.charge(&line(reasoning()), 100), 0);
+    assert_eq!(charge.charge(&line(reasoning()), 100), 0);
+    assert_eq!(
+        charge.charge(&line(other()), 50),
+        50,
+        "run b never finished here"
+    );
+    assert_eq!(
+        charge.charge(&line(msg()), 7),
+        7,
+        "answers are always charged"
+    );
+    assert_eq!(charge.pending_bytes(), 200);
+    assert_eq!(
+        charge.charge(&line(started("a")), 10),
+        10,
+        "run a's items are left out"
+    );
+    assert_eq!(charge.pending_bytes(), 0);
+
+    // A window that starts with another run pays its owed bytes at that start.
+    let mut charge = FoldCharge::after_checkpoint();
+    assert_eq!(charge.charge(&line(finished("a")), 10), 10);
+    assert_eq!(charge.charge(&line(reasoning()), 100), 0);
+    assert_eq!(charge.charge(&line(started("c")), 10), 110);
+
+    // No checkpoint after the finish: not settled, charged at once.
+    let mut charge = FoldCharge::default();
+    assert_eq!(charge.charge(&line(finished("a")), 10), 10);
+    assert_eq!(charge.charge(&line(reasoning()), 100), 100);
+    assert_eq!(charge.pending_bytes(), 0);
+}

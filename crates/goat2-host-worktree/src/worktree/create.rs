@@ -39,10 +39,12 @@ use super::names::{
 use super::space::{DiskSpace, SpaceLevel};
 use super::symlinks::{SymlinkDirectoriesReport, apply_project_symlink_directories};
 
+mod base_fetch;
 mod branch;
 mod hooks;
 mod submodules;
 
+pub use base_fetch::*;
 pub use branch::*;
 pub use hooks::*;
 pub use submodules::*;

@@ -35,8 +35,16 @@ pub fn check_config(cfg: &Config) -> Result<(), ConfigError> {
     })
 }
 
-/// The D7a start refusal for the home folder `dir` (read only: nothing is created, locked or written).
+/// The D7a start refusal for the home folder `dir` (read only: nothing is created, locked or written):
+/// [`channel_preflight`], then the account and deletion state a daemon without the account lane cannot honour.
 pub fn preflight(ch: ChannelTag, dir: &Path) -> Result<(), String> {
+    channel_preflight(ch, dir)?;
+    check_home(dir, ch).map_err(|r| r.to_string())
+}
+
+/// The start refusal of a daemon that honours account state (D7a lifted, [`super::Options::honour_accounts`]): only
+/// the other channel's default folder (read only).
+pub fn channel_preflight(ch: ChannelTag, dir: &Path) -> Result<(), String> {
     if dirs::is_other_channels_default(ch, dir, dirs::user_home().as_deref()) {
         return Err(format!(
             "{} is the other Pen 2 channel's default folder; this {} never uses it",
@@ -44,7 +52,7 @@ pub fn preflight(ch: ChannelTag, dir: &Path) -> Result<(), String> {
             dirs::binary(ch)
         ));
     }
-    check_home(dir, ch).map_err(|r| r.to_string())
+    Ok(())
 }
 
 #[cfg(test)]

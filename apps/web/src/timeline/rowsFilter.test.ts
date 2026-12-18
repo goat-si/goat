@@ -318,9 +318,37 @@ function withoutAdaptation(source: string): string {
     }
     if (restoreMaskExpired) return;
 ` +
+      `    // Wait for both elapsed time and enough animation frames for LegendList's 2-frame
+    // runWhenReady + 2-frame settleListScroll to land, so a single slow frame under load
+    // cannot reveal scrollTop=0 early; keep a hard wall-clock ceiling for paused rAF tabs.
+    const startedAt = performance.now();
+    let frameCount = 0;
+    let rafId: number | null = null;
+    const expire = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      setRestoreMaskExpired(true);
+    };
+` +
       // discipline-allow: test-fixed-sleep verbatim MessagesTimeline adaptation string, not a test sleep
-      "    const timer = setTimeout(() => setRestoreMaskExpired(true), 250);\n" +
-      `    return () => clearTimeout(timer);
+      "    const hardTimer = setTimeout(expire, 1500);\n" +
+      `    const tick = () => {
+      frameCount += 1;
+      if (frameCount >= 6 && performance.now() - startedAt >= 250) {
+        clearTimeout(hardTimer);
+        rafId = null;
+        setRestoreMaskExpired(true);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      clearTimeout(hardTimer);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [listIdentityKey, needsRestoreMask, restoreMaskExpired]);
 `,
     "",

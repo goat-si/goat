@@ -13,6 +13,7 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { serverEnvironment } from "../../state/server";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsActionRow } from "./components/SettingsActionRow";
+import { SettingsMenuChoiceRow } from "./components/SettingsMenuChoiceRow";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -1286,24 +1287,23 @@ function MemoryV2ConnectedScreen({
                   () => setOverrides((prev) => ({ ...prev, memoryEnabled: next })),
                 )}
               /> : <ReadOnlySettingRow icon="book" label={gt("Use GOAT memory in conversations")} value={enabledLabel(memoryEnabled)} />}
-              <View className="gap-2 px-4 py-3">
-                <Text textRole="footnote" className="text-foreground-muted">{gt("Keep daily notes")}</Text>
-                {actions?.onChangeRetention ? <SegmentedControl
-                  size="compact"
-                  options={retentionOptions}
-                  selected={retention}
-                  onSelect={(next) => {
-                    if (settingsBusy || next === retention || !actions?.onChangeRetention) return;
-                    const change = actions.onChangeRetention;
-                    void runSettingsAction(
-                      () => change(next),
-                      () => setOverrides((prev) => ({ ...prev, retention: next })),
-                    ).catch(() => {
-                      // runSettingsAction already showed the error; the selection stays on the host value.
-                    });
-                  }}
-                /> : <Text textRole="body" className="text-foreground">{retentionOptions.find((option) => option.value === retention)?.label}</Text>}
-              </View>
+              {actions?.onChangeRetention ? <SettingsMenuChoiceRow
+                icon="clock"
+                label={gt("Keep daily notes")}
+                options={retentionOptions}
+                selected={retention}
+                disabled={settingsBusy}
+                onSelect={(next) => {
+                  if (settingsBusy || next === retention || !actions?.onChangeRetention) return;
+                  const change = actions.onChangeRetention;
+                  void runSettingsAction(
+                    () => change(next),
+                    () => setOverrides((prev) => ({ ...prev, retention: next })),
+                  ).catch(() => {
+                    // runSettingsAction already showed the error; the selection stays on the host value.
+                  });
+                }}
+              /> : <ReadOnlySettingRow icon="clock" label={gt("Keep daily notes")} value={retentionOptions.find((option) => option.value === retention)?.label ?? ""} />}
               {actions?.onToggleL1Approval ? <SettingsSwitchRow
                 icon="checkmark.circle"
                 label={gt("Require approval before Dreaming edits MEMORY.md")}

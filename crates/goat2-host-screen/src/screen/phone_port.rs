@@ -552,6 +552,10 @@ mod collab_tests;
 #[path = "phone_tap_cover_tests.rs"]
 mod tap_cover_tests;
 
+#[cfg(all(test, unix))]
+#[path = "phone_ios_field_tests.rs"]
+mod ios_field_tests;
+
 #[cfg(test)]
 #[path = "phone_frontier_tests.rs"]
 mod frontier_tests;

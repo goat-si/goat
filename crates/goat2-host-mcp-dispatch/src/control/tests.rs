@@ -2014,7 +2014,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     }
 
     // Populate optional fields (worktree_cleanup / cli_proxy_endpoint / lan_connections / direct_mode skip when None,
-    // memory_dream_authorized_providers when empty) to verify exact 1-to-1 parity.
+    // memory_dream_authorized_providers / allowed_model_providers / model_favorites when empty) to verify exact 1-to-1 parity.
     let populated = HostSettings {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
@@ -2022,6 +2022,10 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         memory_dream_authorized_providers: vec!["codex".to_owned()],
         allowed_model_providers: vec!["codex".to_owned()],
+        model_favorites: vec![goat2_contracts::ModelFavorite {
+            provider: "codex".to_owned(),
+            model: "gpt-6-luna".to_owned(),
+        }],
         // Left out of the JSON while true (its default).
         enable_computer_screen_capture: false,
         ..HostSettings::default()

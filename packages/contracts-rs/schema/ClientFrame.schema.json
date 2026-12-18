@@ -8844,7 +8844,8 @@
           "additionalProperties": false,
           "properties": {
             "baseRef": {
-              "$ref": "#/$defs/GitRefName"
+              "$ref": "#/$defs/GitRefName",
+              "description": "Absent: start from the repository's current `HEAD`."
             },
             "branch": {
               "$ref": "#/$defs/GitRefName"
@@ -8863,8 +8864,7 @@
             }
           },
           "required": [
-            "type",
-            "baseRef"
+            "type"
           ],
           "type": "object"
         },

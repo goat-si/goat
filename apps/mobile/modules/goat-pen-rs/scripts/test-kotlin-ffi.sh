@@ -39,3 +39,19 @@ java -Djna.library.path="$repo_root/target/debug" \
   -cp "$scratch/conformance.jar:$jna_jar" \
   expo.modules.goatpenrs.GoatFeedReducerConformanceMainKt \
   "$module_dir/../goat-thread-feed/tests/fixtures/row-batches.json"
+
+# Android memory work (weak forwarding listeners, Rust trims): GoatClientCoreBridge and GoatClientCoreSockets need only
+# the JVM and the bindings, so they run here against the real library.
+pen_rs_src="$module_dir/android/src/main/java/expo/modules/goatpenrs"
+"$kotlinc_bin" -nowarn -cp "$jna_jar" \
+  "$scratch/generated/expo/modules/goatpenrs/core/goat_client_core.kt" \
+  "$module_dir/../goat-native-controls/android/src/main/java/expo/modules/goatnativecontrols/NativeFrameIngress.kt" \
+  "$pen_rs_src/WeakForwarder.kt" \
+  "$pen_rs_src/GoatClientCoreBridge.kt" \
+  "$pen_rs_src/GoatClientCoreSockets.kt" \
+  "$module_dir/tests/kotlin/GoatMemoryTrimMain.kt" \
+  -include-runtime -d "$scratch/memory-trim.jar"
+
+java -Djna.library.path="$repo_root/target/debug" \
+  -cp "$scratch/memory-trim.jar:$jna_jar" \
+  expo.modules.goatpenrs.GoatMemoryTrimMainKt

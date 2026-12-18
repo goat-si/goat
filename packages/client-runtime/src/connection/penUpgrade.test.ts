@@ -269,6 +269,20 @@ describe("Pen upgrade probe", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("a relay session that never goes idle backs its upgrade probes off to the longest step", () =>
+    Effect.gen(function* () {
+      const awaiting = yield* Ref.make(true);
+      const h = yield* connectedPen(busyRelay(awaiting));
+      for (let minute = 0; minute < 30; minute += 1) yield* TestClock.adjust("1 minute");
+      // Before: a dial and 100 idle checks every 24-36 s plus the 10 s wait, at least 38 dials in 30 minutes.
+      // Now: busy twice at the first step, then once per longest step.
+      expect(yield* Ref.get(h.upgradeCount)).toBeLessThanOrEqual(10);
+      expect(yield* Ref.get(h.upgradeCount)).toBeGreaterThanOrEqual(3);
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 1 });
+      expect(yield* openSessions(h)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("an upgrade whose relay session stays busy gives its direct session up and probes again later", () =>
     Effect.gen(function* () {
       const awaiting = yield* Ref.make(true);

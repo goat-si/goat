@@ -8,12 +8,95 @@
 
 use super::jpeg_encode::encode_baseline_jpeg;
 
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
+
 /// Maximum pixel dimension accepted from a capture source (matches `PREVIEW_FRAME_MAX_HEIGHT`).
 const MAX_PNG_DIM: u32 = 4_096;
 /// Maximum raw uncompressed PNG payload accepted (64 MiB + filter bytes).
 const MAX_INFLATE_BYTES: usize = 68 * 1024 * 1024;
 /// JPEG quality ladder tried when fitting within `max_bytes`.
 const QUALITY_LADDER: [u8; 3] = [75, 55, 35];
+/// Recent transcodes kept for reuse (one per live target, a few targets at once).
+const MEMO_ENTRIES: usize = 8;
+/// Largest PNG kept for reuse; larger screenshots are transcoded every time.
+const MEMO_MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
+
+/// A transcode result: the JPEG and its size, or `None` when the PNG could not be transcoded.
+type Transcoded = Option<(Vec<u8>, u32, u32)>;
+
+/// One remembered transcode: the exact PNG bytes and bounds it was made from, and its result.
+struct MemoEntry {
+    png: Vec<u8>,
+    max_width: u32,
+    max_bytes: usize,
+    result: Transcoded,
+}
+
+/// Recent PNG-to-JPEG transcodes, newest last. A still window sends the same screenshot on every
+/// capture tick, and the same PNG under the same bounds always gives the same JPEG, so the decode,
+/// downscale and encode run once per distinct picture. A hit needs byte-for-byte equal PNG input,
+/// so a reused JPEG can never be another picture's.
+pub(crate) struct TranscodeMemo {
+    entries: Mutex<VecDeque<MemoEntry>>,
+}
+
+impl TranscodeMemo {
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// [`transcode_png_to_jpeg_bounded`], reusing the result of an identical earlier call.
+    pub(crate) fn transcode(
+        &self,
+        png_bytes: &[u8],
+        max_width: u32,
+        max_bytes: usize,
+    ) -> Transcoded {
+        if png_bytes.len() > MEMO_MAX_PNG_BYTES {
+            return transcode_uncached(png_bytes, max_width, max_bytes);
+        }
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(at) = entries.iter().position(|entry| {
+                entry.max_width == max_width
+                    && entry.max_bytes == max_bytes
+                    && entry.png.as_slice() == png_bytes
+            }) && let Some(entry) = entries.remove(at)
+            {
+                let result = entry.result.clone();
+                entries.push_back(entry);
+                return result;
+            }
+        }
+        // Transcode outside the lock: other targets keep their own hits meanwhile.
+        let result = transcode_uncached(png_bytes, max_width, max_bytes);
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another caller may have transcoded the same picture meanwhile: keep one entry.
+        if entries.iter().any(|entry| {
+            entry.max_width == max_width
+                && entry.max_bytes == max_bytes
+                && entry.png.as_slice() == png_bytes
+        }) {
+            return result;
+        }
+        if entries.len() >= MEMO_ENTRIES {
+            entries.pop_front();
+        }
+        entries.push_back(MemoEntry {
+            png: png_bytes.to_vec(),
+            max_width,
+            max_bytes,
+            result: result.clone(),
+        });
+        result
+    }
+}
+
+/// The host's shared transcode memo (live preview capture loops of every target).
+static TRANSCODE_MEMO: TranscodeMemo = TranscodeMemo::new();
 
 /// Decoded 8-bit RGB image (3 bytes per pixel, row-major).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,15 +109,22 @@ pub(crate) struct RgbImage {
 /// Transcodes a PNG screenshot into a baseline JFIF JPEG bounded by `max_width` and `max_bytes`.
 ///
 /// Returns `Some((jpeg_bytes, width, height))` on success, or `None` if the input is invalid,
-/// unsupported, or cannot fit within `max_bytes`.
+/// unsupported, or cannot fit within `max_bytes`. An unchanged screenshot reuses its earlier
+/// result ([`TranscodeMemo`]).
 pub(crate) fn transcode_png_to_jpeg_bounded(
     png_bytes: &[u8],
     max_width: u32,
     max_bytes: usize,
-) -> Option<(Vec<u8>, u32, u32)> {
+) -> Transcoded {
+    TRANSCODE_MEMO.transcode(png_bytes, max_width, max_bytes)
+}
+
+fn transcode_uncached(png_bytes: &[u8], max_width: u32, max_bytes: usize) -> Transcoded {
     if max_width == 0 || max_bytes < 4 {
         return None;
     }
+    #[cfg(test)]
+    tests::note_transcode();
     let decoded = decode_png_rgb(png_bytes)?;
     let image = if decoded.width > max_width {
         downscale_to_max_width(&decoded, max_width)?
@@ -564,6 +654,71 @@ fn inflate_deflate(input: &[u8], max_out: usize) -> Option<Vec<u8>> {
 pub(super) mod tests {
     use super::*;
     use crate::cua::driver::image_size;
+    use std::cell::Cell;
+
+    thread_local! {
+        static TRANSCODES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts one real decode-and-encode on this thread.
+    pub(super) fn note_transcode() {
+        TRANSCODES.with(|count| count.set(count.get() + 1));
+    }
+
+    fn take_transcodes() -> usize {
+        TRANSCODES.with(|count| count.replace(0))
+    }
+
+    #[test]
+    fn an_unchanged_screenshot_is_transcoded_once() {
+        let memo = TranscodeMemo::new();
+        let still = make_test_png_rgba(203, 61, 2);
+        let changed = make_test_png_rgba(203, 61, 4);
+        take_transcodes();
+        let first = memo.transcode(&still, 480, 256 * 1024).unwrap();
+        let again = memo.transcode(&still, 480, 256 * 1024).unwrap();
+        assert_eq!(first, again, "a reused JPEG is the same JPEG");
+        assert_eq!(
+            take_transcodes(),
+            1,
+            "the unchanged screenshot is decoded and encoded once"
+        );
+        // Other pixels or other bounds are a new transcode.
+        assert!(memo.transcode(&changed, 480, 256 * 1024).is_some());
+        let narrow = memo.transcode(&still, 100, 256 * 1024).unwrap();
+        assert_eq!((narrow.1, narrow.2), (100, 30));
+        assert_eq!(take_transcodes(), 2);
+        // The host's capture path goes through the shared memo and answers the same JPEG.
+        assert_eq!(
+            transcode_png_to_jpeg_bounded(&still, 480, 256 * 1024),
+            Some(first)
+        );
+    }
+
+    #[test]
+    fn transcode_memo_keeps_the_recent_pictures_and_never_mixes_them_up() {
+        let memo = TranscodeMemo::new();
+        let pngs: Vec<Vec<u8>> = (0..=MEMO_ENTRIES as u32)
+            .map(|n| make_test_png_rgba(8 + n, 8, 0))
+            .collect();
+        take_transcodes();
+        let results: Vec<_> = pngs
+            .iter()
+            .map(|png| memo.transcode(png, 480, 256 * 1024))
+            .collect();
+        assert_eq!(take_transcodes(), pngs.len());
+        // The newest MEMO_ENTRIES are hits, each with its own picture.
+        for (png, result) in pngs.iter().zip(&results).skip(1) {
+            assert_eq!(&memo.transcode(png, 480, 256 * 1024), result);
+        }
+        assert_eq!(take_transcodes(), 0);
+        // The oldest was evicted; an invalid PNG is remembered as `None`.
+        assert_eq!(memo.transcode(&pngs[0], 480, 256 * 1024), results[0]);
+        assert_eq!(take_transcodes(), 1);
+        assert_eq!(memo.transcode(b"not a png at all", 480, 256 * 1024), None);
+        assert_eq!(memo.transcode(b"not a png at all", 480, 256 * 1024), None);
+        assert_eq!(take_transcodes(), 1);
+    }
 
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;

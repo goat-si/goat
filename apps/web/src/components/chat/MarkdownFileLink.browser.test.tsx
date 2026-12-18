@@ -4,7 +4,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { HostClient } from "../../host/client.ts";
 import { demoWorld } from "../../host/demoWorld.ts";
 import { FakeHost } from "../../host/fakeHost.ts";
@@ -27,6 +27,20 @@ afterEach(() => {
   clearAssetUrlCache();
   clearLoadedNativeAppLogoCache();
 });
+
+/**
+ * Parks the Playwright pointer away from the top-left test mount so a resting pointer inherited from an earlier
+ * browser test file in the shared Chromium page cannot pre-hover the mounted chip before hover assertions run.
+ */
+async function parkPointer(): Promise<void> {
+  if (document.querySelector('[data-testid="markdown-file-link-pointer-park"]') === null) {
+    const spot = document.createElement("div");
+    spot.dataset.testid = "markdown-file-link-pointer-park";
+    spot.style.cssText = "position:fixed;right:0;bottom:0;width:8px;height:8px;";
+    document.body.append(spot);
+  }
+  await userEvent.hover(page.getByTestId("markdown-file-link-pointer-park"));
+}
 
 async function mount(content: ReactNode, width: number): Promise<HTMLElement> {
   const box = document.createElement("div");
@@ -175,10 +189,13 @@ for (const [kind, render] of [
     expect(chip.closest("code")).toBeNull();
     expect(chip.querySelector("img[data-native-app-logo]")).not.toBeNull();
     if (kind === "button") {
-      expect(style.textDecorationLine).toBe("none");
+      await parkPointer();
+      await expect.poll(() => getComputedStyle(chip).textDecorationLine).toBe("none");
       await userEvent.hover(chip);
       await expect.poll(() => getComputedStyle(chip).textDecorationLine).toBe("underline");
       expect(getComputedStyle(chip).textDecorationStyle).toBe("dashed");
+      await parkPointer();
+      await expect.poll(() => getComputedStyle(chip).textDecorationLine).toBe("none");
     }
     // The inline code span next to it keeps the code look.
     const code = Array.from(box.querySelectorAll("code")).find((node) => node.textContent === "npm test")!;

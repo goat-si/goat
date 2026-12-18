@@ -23,6 +23,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { hubDependentsNotice } from "./hub-dependents";
 import { createRemoteEnvironmentProjectionAtoms } from "./remote-environment-projections";
 import { serverEnvironment } from "./server";
+import { useAtomValueHeldWhileHidden } from "./use-visible-atom-value";
 
 const connectionPairingUrlAtom = Atom.make("").pipe(
   Atom.keepAlive,
@@ -71,8 +72,9 @@ export const savedConnectionsByIdAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("mobile:saved-connections-by-id"));
 
 export function useSavedRemoteConnections() {
-  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
-  const savedConnectionsById = useAtomValue(savedConnectionsByIdAtom);
+  // Connection churn across many computers renders nothing in a hidden workspace tab.
+  const catalog = useAtomValueHeldWhileHidden(environmentCatalog.catalogValueAtom);
+  const savedConnectionsById = useAtomValueHeldWhileHidden(savedConnectionsByIdAtom);
 
   return {
     isLoadingSavedConnection: !catalog.isReady,

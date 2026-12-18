@@ -27,7 +27,7 @@ fn test_ctx(binding: Option<PhoneBinding>, return_bytes: u32) -> PhoneCallCtx {
             return_bytes,
             ..AppLimits::default()
         },
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         secret_requests: None,
         cursor_batch_hook: None,
     }

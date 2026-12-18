@@ -158,7 +158,7 @@ fn fold_turn(
 /// The work between a turn's input and its answer. Everything else (user messages, plans, todo
 /// lists, questions, approvals, file changes, subagents, compactions, handoffs, notices, errors and
 /// item types this build does not know) stays.
-fn is_intermediate(body: &TurnItemBody) -> bool {
+pub(super) fn is_intermediate(body: &TurnItemBody) -> bool {
     matches!(
         body,
         TurnItemBody::Reasoning { .. }
@@ -181,6 +181,73 @@ fn duration_ms(started: &str, finished: &str) -> Option<u64> {
     let parse = goat2_host_engines::engine::time::parse_rfc3339_ms;
     let elapsed = parse(finished)?.checked_sub(parse(started)?)?;
     u64::try_from(elapsed).ok()
+}
+
+/// Budget bookkeeping for a folded fresh replay's backward scan (`scan_fresh_tail`), so the byte
+/// budget pays only for lines that go out. Lines arrive newest first, one turn window (a
+/// `run.started` line and everything after it up to the next one) at a time. An `item.completed`
+/// that [fold_settled_turns] is sure to leave out costs nothing: an intermediate item (see
+/// [is_intermediate]) of a run whose `run.finished`, with a checkpoint after it, sits in the same
+/// window. Its bytes stay owed until the window's `run.started` names that run; a window that
+/// starts with another run (or never starts in the scan) pays them after all.
+#[derive(Debug, Default)]
+pub(super) struct FoldCharge {
+    /// A checkpoint was met in the current window (newer than the scan position).
+    checkpoint_seen: bool,
+    /// Runs of the current window met with `run.finished` and a checkpoint after it.
+    settled: Vec<RunId>,
+    /// Left-out candidates of the current window: their run and bytes.
+    pending: Vec<(RunId, usize)>,
+}
+
+impl FoldCharge {
+    /// Starts in the window of the checkpoint the scan just passed (the newest line of its window).
+    pub(super) fn after_checkpoint() -> Self {
+        Self {
+            checkpoint_seen: true,
+            ..Self::default()
+        }
+    }
+
+    /// Bytes of the current window not charged yet: owed if the replay ends inside this window.
+    pub(super) fn pending_bytes(&self) -> usize {
+        self.pending.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// Notes the next older line and returns the bytes to charge for it now (with, on a
+    /// `run.started`, the window's owed bytes of other runs).
+    pub(super) fn charge(&mut self, line: &LogLine, bytes: usize) -> usize {
+        match &line.event {
+            LogEvent::Checkpoint(_) => {
+                self.checkpoint_seen = true;
+                bytes
+            }
+            LogEvent::RunFinished(finished) => {
+                if self.checkpoint_seen && !self.settled.contains(&finished.run_id) {
+                    self.settled.push(finished.run_id.clone());
+                }
+                bytes
+            }
+            LogEvent::ItemCompleted(completed)
+                if self.settled.contains(&completed.run_id)
+                    && is_intermediate(&completed.item.body) =>
+            {
+                self.pending.push((completed.run_id.clone(), bytes));
+                0
+            }
+            LogEvent::RunStarted(started) => {
+                let owed: usize = self
+                    .pending
+                    .iter()
+                    .filter(|(run, _)| *run != started.run_id)
+                    .map(|(_, bytes)| bytes)
+                    .sum();
+                *self = Self::default();
+                bytes + owed
+            }
+            _ => bytes,
+        }
+    }
 }
 
 #[cfg(test)]

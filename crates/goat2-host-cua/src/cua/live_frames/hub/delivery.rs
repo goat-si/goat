@@ -1,5 +1,72 @@
 use super::*;
 
+/// An unchanged picture still goes out this often, so a viewer's "not updating" badge
+/// (`PREVIEW_FRAME_STALE_MS` after the shown frame's capture) never shows for a still window.
+pub(super) const IDENTICAL_FRAME_REFRESH_MS: u64 = (limits::PREVIEW_FRAME_STALE_MS / 3) as u64;
+
+/// The last picture fanned out for one target key, and to whom.
+pub(super) struct DeliveredFrame {
+    frames_id: u64,
+    generation: u64,
+    at_mono_ms: u64,
+    /// Viewer ids that received it (sorted).
+    viewers: Vec<u64>,
+    /// The frame without its per-delivery fields (`seq`, `capturedAt`, `ageMs`).
+    picture: PreviewFrameEvent,
+}
+
+/// `event` without the fields that change on every delivery of the same picture.
+fn picture_of(event: &PreviewFrameEvent) -> PreviewFrameEvent {
+    let mut picture = event.clone();
+    if let PreviewFrameEvent::Frame {
+        seq,
+        captured_at,
+        age_ms,
+        ..
+    } = &mut picture
+    {
+        *seq = 0;
+        *captured_at = None;
+        *age_ms = None;
+    }
+    picture
+}
+
+impl HubState {
+    /// `true` when every viewer of `key` already holds this exact picture (same pixels, size,
+    /// viewport and cursor) from the same capture plan and gate generation, delivered less than
+    /// [`IDENTICAL_FRAME_REFRESH_MS`] ago, and none of them was told "no picture" since: fanning it
+    /// out again would only re-send bytes the viewers already show.
+    fn repeats_delivered_frame(
+        &self,
+        key: &str,
+        event: &PreviewFrameEvent,
+        frames_id: u64,
+        generation: u64,
+        mono_now: u64,
+    ) -> bool {
+        let Some(last) = self.last_delivered.get(key) else {
+            return false;
+        };
+        if last.frames_id != frames_id
+            || last.generation != generation
+            || mono_now.saturating_sub(last.at_mono_ms) >= IDENTICAL_FRAME_REFRESH_MS
+        {
+            return false;
+        }
+        let all_hold_it = self
+            .viewers
+            .iter()
+            .filter(|(_, entry)| entry.watch.key() == key)
+            .all(|(id, entry)| {
+                last.viewers.binary_search(id).is_ok()
+                    && entry.last_unavailable.is_none()
+                    && !entry.private_sticky
+            });
+        all_hold_it && last.picture == picture_of(event)
+    }
+}
+
 impl LiveFramesHub {
     pub(super) async fn reconcile(&self) {
         let _guard = self.reconcile_lock.lock().await;
@@ -58,6 +125,8 @@ impl LiveFramesHub {
                 st.active_frames_id = st.active_frames_id.saturating_add(1);
                 st.active_targets = desired_targets.clone();
                 st.last_helper_unavailable
+                    .retain(|key, _| desired_targets.iter().any(|t| t.key == *key));
+                st.last_delivered
                     .retain(|key, _| desired_targets.iter().any(|t| t.key == *key));
                 st.needs_retry = false;
                 Some(st.active_frames_id)
@@ -242,8 +311,8 @@ impl LiveFramesHub {
             self.wake.notify_one();
             return;
         }
+        let mono_now = st.mono_ms();
         if let PreviewFrameEvent::Frame {
-            ref mut seq,
             ref mut viewport_width,
             ref mut viewport_height,
             ..
@@ -256,12 +325,23 @@ impl LiveFramesHub {
                 .map_or(u64::from(limits::PREVIEW_FRAME_MIN_INTERVAL_MS), |t| {
                     u64::from(t.interval_ms)
                 });
-            let mono_now = st.mono_ms();
             let next_at = st.next_frame_at.get(&key).copied();
             let Some(updated_next) = pace(mono_now, next_at, interval_ms) else {
                 return;
             };
             st.next_frame_at.insert(key.clone(), updated_next);
+            if let Some((vw, vh)) = viewport_size {
+                *viewport_width = Some(vw);
+                *viewport_height = Some(vh);
+            }
+        }
+        // The picture every viewer of this target already shows: no new seq, nothing re-sent.
+        if matches!(event, PreviewFrameEvent::Frame { .. })
+            && st.repeats_delivered_frame(&key, &event, active_frames_id, gen_before, mono_now)
+        {
+            return;
+        }
+        if let PreviewFrameEvent::Frame { ref mut seq, .. } = event {
             let next_seq = st
                 .frame_seq
                 .get(&key)
@@ -270,10 +350,6 @@ impl LiveFramesHub {
                 .saturating_add(1);
             st.frame_seq.insert(key.clone(), next_seq);
             *seq = next_seq;
-            if let Some((vw, vh)) = viewport_size {
-                *viewport_width = Some(vw);
-                *viewport_height = Some(vh);
-            }
         }
 
         let mut revoke_for_unavail = matches!(msg, HelperFrameMessage::PrivateAndRevoke { .. });
@@ -306,6 +382,25 @@ impl LiveFramesHub {
                     entry.send_unavailable(*reason, event_gen);
                 }
             }
+        }
+        if matches!(event, PreviewFrameEvent::Frame { .. }) {
+            let mut viewers: Vec<u64> = st
+                .viewers
+                .iter()
+                .filter(|(_, entry)| entry.watch.key() == key)
+                .map(|(id, _)| *id)
+                .collect();
+            viewers.sort_unstable();
+            let delivered = DeliveredFrame {
+                frames_id: active_frames_id,
+                generation: event_gen,
+                at_mono_ms: mono_now,
+                viewers,
+                picture: picture_of(&event),
+            };
+            st.last_delivered.insert(key.clone(), delivered);
+        } else {
+            st.last_delivered.remove(&key);
         }
         drop(st);
         if revoke_for_unavail && let Some(ctrl) = &self.control {

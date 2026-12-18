@@ -51,10 +51,11 @@ pub use board_ffi::{
 };
 pub use cache::{
     CacheCheckpoint, CacheLifecycleOutcome, CachePhase, CacheQuiesceOutcome, CacheQuiesceReport,
-    CacheReadClass, CacheTransition, CacheViolation, CacheWriteClass, CacheWriteOp,
-    CacheWriteReceipt, CachedDelta, CachedScope, ConversationCache, ConversationCacheConfig,
-    ConversationCacheError, ConversationCacheStats, DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS,
-    MAX_DRAIN_BUDGET_MS, default_conversation_cache_config,
+    CacheReadClass, CacheTransition, CacheTrimReport, CacheViolation, CacheWriteClass,
+    CacheWriteOp, CacheWriteReceipt, CachedDelta, CachedScope, ConversationCache,
+    ConversationCacheConfig, ConversationCacheError, ConversationCacheStats,
+    DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS, MAX_DRAIN_BUDGET_MS,
+    default_conversation_cache_config,
 };
 pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
@@ -66,10 +67,10 @@ pub use pen_sleep_ffi::*;
 pub use pen_transport_ffi::*;
 pub use raw_ingress::{MAX_JS_ITEMS, NEVER_TAKEN_TYPES, TAKEN_TYPES, never_taken};
 pub use records::{
-    ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ACTIVITY_INTERVAL_MS,
-    MAX_BUDGET_BYTES, MAX_INGEST_FRAMES, MAX_LISTENERS, MAX_ROUTES, RawIngestAction,
-    RawIngestDecision, ResyncRequest, ScopeWindow, SourceWindow, TransportActivity, WindowCursor,
-    WindowEntry, WindowRequest,
+    ChangeSignal, EngineConfig, EngineStats, EngineTrimReport, IngestFrame, IngestReport,
+    MAX_ACTIVITY_INTERVAL_MS, MAX_BUDGET_BYTES, MAX_INGEST_FRAMES, MAX_LISTENERS, MAX_ROUTES,
+    RawIngestAction, RawIngestDecision, ResyncRequest, ScopeWindow, SourceWindow,
+    TransportActivity, WindowCursor, WindowEntry, WindowRequest,
 };
 pub use row_batch_ffi::{
     FeedReducerHandle, FfiApprovalDecision, FfiDrainOutcome, FfiEntryRow, FfiFeedAppliedBatch,

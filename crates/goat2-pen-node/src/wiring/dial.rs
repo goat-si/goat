@@ -122,12 +122,7 @@ impl MemberDialer for Dialer {
         Box::pin(async move {
             let shared = self.shared()?;
             let peer = peer_of(&m.node_id, &m.noise_pub)?;
-            let plan = shared.links.relay_plan(core);
-            let paths = Paths {
-                direct: shared.direct.direct_urls_for_member(core, m),
-                relays: plan.mesh(),
-                fallback: plan.fallback,
-            };
+            let paths = super::clients::member_paths(&shared, core, m);
             let opened = shared
                 .sessions
                 .open_member_push(core, &peer, payload("mesh"), &paths, &Cancel::new())
