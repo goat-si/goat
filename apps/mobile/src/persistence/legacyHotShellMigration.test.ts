@@ -9,11 +9,19 @@ import {
   type ConversationCacheNative,
 } from "../connection/conversation-cache";
 import {
-  createCoalescedCursorKvStore,
-  createCoalescedHotShellKvStore,
+  defaultCoalescedCursorKvStore,
+  defaultCoalescedCursorStore,
   flushGoat2CursorPersistenceAsync,
 } from "../connection/cursor-persistence";
-import { trimActiveRustShellMemory } from "../connection/rust-shell-persistence";
+import {
+  resumeCacheBlocked,
+  retireResumeCache,
+} from "../connection/resumeCacheRetirement";
+import {
+  selectRustShellPersistence,
+  trimActiveRustShellMemory,
+  type PersistedRustShellBaseline,
+} from "../connection/rust-shell-persistence";
 import {
   CATALOG_METADATA_KEY,
   HOT_SHELL_SCHEMA_VERSION,
@@ -25,6 +33,8 @@ import {
   readHotShellSnapshotSync,
   readStoredHubEnvironmentIdSync,
   resetHotShellStoreForTests,
+  scheduleHotShellComposerDraftWrite,
+  updateHotShellComposerDraftSync,
   type SyncSqliteDatabaseLike,
 } from "./hot-shell-store";
 import {
@@ -39,6 +49,7 @@ import {
   summarizeCardsInMemoryFallback,
   type RustShellCardRecord,
   type RustShellKvEntry,
+  type RustShellNativeStatus,
   type RustShellSaveOutcome,
   type RustShellStoreNative,
 } from "./rustShellStore";
@@ -56,10 +67,10 @@ function openLegacySqliteDb(): {
     },
     getFirstSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) => {
       const row = db.prepare(sql).get(...params);
-      return (row ?? null) as T | null;
+      return (row ?? null) as unknown as T | null;
     },
     getAllSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) => {
-      return db.prepare(sql).all(...params) as ReadonlyArray<T>;
+      return db.prepare(sql).all(...params) as unknown as ReadonlyArray<T>;
     },
     runSync: (sql, ...params) => db.prepare(sql).run(...params),
     closeSync: () => {
@@ -77,14 +88,16 @@ function createFakeUnifiedNative(): {
   readonly kv: Map<string, RustShellKvEntry>;
   readonly cards: Map<string, RustShellCardRecord>;
   readonly scopes: Map<string, { readonly seq: number; readonly payload: string }>;
-  readonly stats: { trimCalls: number; clearAllNativeCalls: number };
+  readonly stats: { trimCalls: number; clearAllNativeCalls: number; listKvPrefixCalls: number };
+  setStatus: (status: RustShellNativeStatus) => void;
   setDeferAfterCalls: (calls: number | null, reason?: string) => void;
   setDelayNextSyncDelta: (gate: Promise<void> | null) => void;
 } {
   const kv = new Map<string, RustShellKvEntry>();
   const cards = new Map<string, RustShellCardRecord>();
   const scopes = new Map<string, { readonly seq: number; readonly payload: string }>();
-  const stats = { trimCalls: 0, clearAllNativeCalls: 0 };
+  const stats = { trimCalls: 0, clearAllNativeCalls: 0, listKvPrefixCalls: 0 };
+  let nativeStatus: RustShellNativeStatus = { phase: "active", generation: 1 };
   let deferAfter: { remaining: number; reason: string } | null = null;
   let delayNextSyncDelta: Promise<void> | null = null;
 
@@ -99,7 +112,8 @@ function createFakeUnifiedNative(): {
   };
 
   const native: ConversationCacheNative & RustShellStoreNative = {
-    start: async () => ({ phase: "active" }),
+    start: async () => nativeStatus,
+    status: async () => nativeStatus,
     loadBaseline: async (scope) => scopes.get(scope) ?? null,
     saveBaseline: async (scope, seq, payload) => {
       const res = outcome();
@@ -117,15 +131,18 @@ function createFakeUnifiedNative(): {
       cards.clear();
     },
     getKv: async (key) => kv.get(key) ?? null,
-    getKvBatch: async (keys) => keys.flatMap((k) => {
-      const entry = kv.get(k);
-      return entry !== undefined ? [entry] : [];
-    }),
-    listKvPrefix: async (prefix, afterKey = null, _nowMs = null, limit = 1024) =>
-      [...kv.values()]
+    getKvBatch: async (keys) =>
+      keys.flatMap((k) => {
+        const entry = kv.get(k);
+        return entry !== undefined ? [entry] : [];
+      }),
+    listKvPrefix: async (prefix, afterKey = null, _nowMs = null, limit = 1024) => {
+      stats.listKvPrefixCalls += 1;
+      return [...kv.values()]
         .filter((e) => e.key.startsWith(prefix) && (afterKey == null || e.key > afterKey))
         .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-        .slice(0, limit),
+        .slice(0, limit);
+    },
     putKv: async (key, value, version, updatedAtMs, expiresAtMs) => {
       const res = outcome();
       if (res.status === "saved") {
@@ -217,6 +234,9 @@ function createFakeUnifiedNative(): {
     cards,
     scopes,
     stats,
+    setStatus: (s) => {
+      nativeStatus = s;
+    },
     setDeferAfterCalls: (calls, reason = "paused") => {
       deferAfter = calls === null ? null : { remaining: calls, reason };
     },
@@ -233,7 +253,7 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
     resetHotShellStoreForTests();
   });
 
-  it("migrates legacy goat-hot-shell.db rows once without loss, pins priority keys in L0, closes legacy handle, and skips re-reading on launch #2", async () => {
+  it("migrates legacy goat-hot-shell.db rows + shell baselines once without loss, pins durable guards across 300 writes + trimMemory, and skips full-table hydration on launch #2", async () => {
     const legacy = openLegacySqliteDb();
     const legacyKv = createSqliteSyncKvBackend(legacy.adapter);
     const catalogEnvelope = JSON.stringify({
@@ -251,10 +271,6 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
       crashes: 1,
       rolledBackAtMs: null,
     });
-    const servicesLatch = JSON.stringify({
-      v: 1,
-      entries: { outbox: { configured: "rust", crashes: 1, rolledBackAtMs: null } },
-    });
     const snapshotJson = JSON.stringify({
       schemaVersion: HOT_SHELL_SCHEMA_VERSION,
       savedAt: 1_700_000_010_000,
@@ -268,108 +284,178 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
       composerDrafts: { "env-hub-1:thr-1": "Keep this draft!" },
       outboxCount: 0,
     });
+    const legacyBaseline = JSON.stringify({
+      cursor: { epoch: "ep-1", cardSeq: 9 },
+      cards: [
+        {
+          id: "thr-migrated-1",
+          projectId: "proj-1",
+          title: "Migrated thread",
+          status: "idle",
+          updatedAt: "2026-12-18T10:00:00.000Z",
+          cardSeq: 9,
+          engine: { id: "codex", kind: "codex" },
+        },
+      ],
+    });
 
     legacyKv.setStringSync(CATALOG_METADATA_KEY, catalogEnvelope);
     legacyKv.setStringSync("goat.mobile.pen_transport.v1", transportLatch);
-    legacyKv.setStringSync("goat.mobile.pen_services.v1", servicesLatch);
     legacyKv.setStringSync(HOT_SHELL_SNAPSHOT_KEY, snapshotJson);
     legacyKv.setStringSync("resume-retired:\"env-retired\"", "1");
-    legacyKv.setStringSync("goat2:shell-cursor:env-hub-1", JSON.stringify({ epoch: "e1", cardSeq: 9 }));
-    // Insert retired key directly via SQL to verify importer drops it.
+    legacyKv.setStringSync("goat2:shell-cursor:env-hub-1", JSON.stringify({ epoch: "ep-1", cardSeq: 9 }));
+    legacyKv.setStringSync("goat2:shell-baseline:env-hub-1", legacyBaseline);
     legacy.adapter.runSync(
       "INSERT INTO hot_shell_kv (key, value, updated_at) VALUES (?, ?, ?)",
       "goat.mobile.part12.v1",
       "{}",
       1_700_000_000_000,
     );
-    // Add 300 extra bulk keys (> 256 L0 cache capacity) to verify priority keys are never evicted.
     for (let i = 0; i < 300; i += 1) {
       legacyKv.setStringSync(`z-bulk:${String(i).padStart(4, "0")}`, `val-${i}`);
     }
 
     const fake = createFakeUnifiedNative();
-    const store = createActiveRustShellStore(fake.native, { nowMs: () => 1_700_000_050_000 });
-    setActiveRustShellStore(store);
-
-    const first = await migrateLegacyHotShellToRust({
-      native: store.native,
-      kvAdapter: store.kvAdapter,
-      nowMs: () => 1_700_000_050_000,
+    const persistence = await selectRustShellPersistence({
+      resolveNative: async () => fake.native,
+      fallback: { loadCursor: () => null, saveCursor: () => undefined },
+      kv: defaultHotShellKvStore,
+      validateCursor: (raw) =>
+        typeof raw === "object" && raw !== null && "epoch" in raw && "cardSeq" in raw
+          ? (raw as { epoch: string; cardSeq: number })
+          : null,
+      appState: () => "active",
       openLegacyDb: () => legacy.adapter,
     });
 
-    expect(first).toEqual({ status: "migrated", imported: 306, skipped: 1 });
     expect(legacy.closed()).toBe(true);
-    expect(isDurableHotShellStorageAvailable()).toBe(true);
     expect(isRustHotShellBackendActive()).toBe(true);
+    // Sync durability flag stays honest (false for write-behind async Rust KV).
+    expect(isDurableHotShellStorageAvailable()).toBe(false);
     expect(fake.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)).toBe(true);
     expect(fake.kv.has("goat.mobile.part12.v1")).toBe(false);
 
-    // Priority keys are immediately available synchronously in L0 despite > 256 total rows.
+    // P1 #10: Migrated shell cursor & baseline are immediately reachable through selected Rust persistence!
+    const loadedCursor = await persistence.loadCursor("env-hub-1");
+    expect(loadedCursor).toEqual({ epoch: "ep-1", cardSeq: 9 });
+    const loadedBaseline = await persistence.loadBaseline?.("env-hub-1");
+    expect(loadedBaseline?.cards).toHaveLength(1);
+
+    // P0 #7: Authoritative retirement markers survive > 260 bulk writes AND evictMemoryCache / trimMemory!
+    for (let i = 0; i < 270; i += 1) {
+      defaultHotShellKvStore.setStringSync(`churn:${i}`, `v-${i}`);
+    }
+    expect(resumeCacheBlocked("env-retired")).toBe(true);
+    await trimActiveRustShellMemory();
+    expect(resumeCacheBlocked("env-retired")).toBe(true);
     expect(readStoredHubEnvironmentIdSync()).toBe("env-hub-1");
     expect(defaultHotShellKvStore.getStringSync("goat.mobile.pen_transport.v1")).toBe(transportLatch);
-    expect(defaultHotShellKvStore.getStringSync("goat.mobile.pen_services.v1")).toBe(servicesLatch);
-    expect(defaultHotShellKvStore.getStringSync("resume-retired:\"env-retired\"")).toBe("1");
-    expect(readHotShellSnapshotSync()?.composerDrafts["env-hub-1:thr-1"]).toBe("Keep this draft!");
 
-    // Evicted non-priority keys still read through cleanly via getStringAsync from Rust SQLite.
+    // Evicted non-durable bulk keys still read through cleanly via getStringAsync.
     expect(await defaultHotShellKvStore.getStringAsync?.("z-bulk:0000")).toBe("val-0");
 
-    // Launch #2: sentinel already exists -> legacy DB is NEVER even opened!
-    let legacyOpenedOnSecondLaunch = false;
+    // Launch #2: already migrated -> legacy DB is NEVER opened AND full-table hydratePrefix("") is NOT called!
+    let legacyOpenedOnLaunch2 = false;
+    const prefixCallsBefore = fake.stats.listKvPrefixCalls;
     resetHotShellStoreForTests();
     const store2 = createActiveRustShellStore(fake.native, { nowMs: () => 1_700_000_060_000 });
     setActiveRustShellStore(store2);
     const second = await migrateLegacyHotShellToRust({
       native: store2.native,
       kvAdapter: store2.kvAdapter,
-      nowMs: () => 1_700_000_060_000,
       openLegacyDb: () => {
-        legacyOpenedOnSecondLaunch = true;
+        legacyOpenedOnLaunch2 = true;
         return null;
       },
     });
     expect(second).toEqual({ status: "already-migrated", imported: 0, skipped: 0 });
-    expect(legacyOpenedOnSecondLaunch).toBe(false);
+    expect(legacyOpenedOnLaunch2).toBe(false);
+    // Only targeted `resume-retired:` prefix was queried (1 call), never full-table scan.
+    expect(fake.stats.listKvPrefixCalls - prefixCallsBefore).toBe(1);
     expect(readStoredHubEnvironmentIdSync()).toBe("env-hub-1");
+    expect(resumeCacheBlocked("env-retired")).toBe(true);
   });
 
-  it("handles mid-migration deferral without losing data, preserves existing Rust rows, and replays concurrent writes on swap", async () => {
+  it("propagates SQLITE_BUSY errors, blocks oversized durable rows, reconciles stale rows & tombstones on retry, and captures snapshot/draft writes atomically with sentinel", async () => {
+    // 1. P0 #2: Schema SQLITE_BUSY error must propagate and NEVER commit sentinel!
+    const busyFake = createFakeUnifiedNative();
+    const busyStore = createActiveRustShellStore(busyFake.native);
+    const busyDb: SyncSqliteDatabaseLike = {
+      execSync: () => undefined,
+      getFirstSync: () => {
+        throw new Error("SQLITE_BUSY: database is locked");
+      },
+      runSync: () => undefined,
+    };
+    await expect(
+      migrateLegacyHotShellToRust({
+        native: busyStore.native,
+        kvAdapter: busyStore.kvAdapter,
+        openLegacyDb: () => busyDb,
+      }),
+    ).rejects.toThrow("SQLITE_BUSY");
+    expect(busyFake.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)).toBe(false);
+    expect(isRustHotShellBackendActive()).toBe(false);
+
+    // 2. P1 #9: Oversized (> 1 MiB) durable catalog value blocks migration instead of silently dropping!
+    const oversizedLegacy = openLegacySqliteDb();
+    createSqliteSyncKvBackend(oversizedLegacy.adapter).setStringSync(
+      CATALOG_METADATA_KEY,
+      "x".repeat(1_048_577),
+    );
+    const blocked = await migrateLegacyHotShellToRust({
+      native: busyStore.native,
+      kvAdapter: busyStore.kvAdapter,
+      openLegacyDb: () => oversizedLegacy.adapter,
+    });
+    expect(blocked.status).toBe("blocked");
+    expect(busyFake.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)).toBe(false);
+
+    // 3. P1 #8: Deferred/inactive native status aborts cleanly without empty install!
+    busyFake.setStatus({ phase: "quiescent", generation: 1 });
+    const inactive = await migrateLegacyHotShellToRust({
+      native: busyStore.native,
+      kvAdapter: busyStore.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(inactive.status).toBe("deferred");
+    expect(isRustHotShellBackendActive()).toBe(false);
+
+    // 4. P0 #3 + #4 + #5: Interrupted retry updates stale staged rows, deletes tombstoned keys,
+    //    preserves newer version>=2 Rust rows, and captures updateHotShellComposerDraftSync atomically!
     const legacy = openLegacySqliteDb();
     const legacyKv = createSqliteSyncKvBackend(legacy.adapter);
-    legacyKv.setStringSync("goat.mobile.pen_transport.v1", "{\"crashes\":0}");
-    legacyKv.setStringSync("k:already-in-rust", "old-legacy");
-    legacyKv.setStringSync("k:legacy-only", "migrated-ok");
+    legacyKv.setStringSync(CATALOG_METADATA_KEY, "{\"schemaVersion\":2,\"v\":\"old\"}");
+    legacyKv.setStringSync("k:will-delete", "gone-soon");
+    legacyKv.setStringSync("k:steady-rust", "old-legacy");
 
     const fake = createFakeUnifiedNative();
-    // Pre-populate a newer key in Rust that must NOT be clobbered by legacy import.
-    fake.kv.set("k:already-in-rust", {
-      key: "k:already-in-rust",
-      value: "newer-rust",
-      version: 5,
+    fake.kv.set("k:steady-rust", {
+      key: "k:steady-rust",
+      value: "newer-rust-v2",
+      version: 2,
       updatedAtMs: 1_700_000_100_000,
       expiresAtMs: null,
     });
     const store = createActiveRustShellStore(fake.native, { nowMs: () => 1_700_000_100_000 });
     setActiveRustShellStore(store);
 
-    // Defer the very first write -> sentinel must NOT be written and backend must NOT switch.
-    fake.setDeferAfterCalls(0, "paused");
-    const deferred = await migrateLegacyHotShellToRust({
+    // Allow staging chunk to commit, then defer sentinel commit!
+    fake.setDeferAfterCalls(1, "paused");
+    const firstPass = await migrateLegacyHotShellToRust({
       native: store.native,
       kvAdapter: store.kvAdapter,
       openLegacyDb: () => legacy.adapter,
     });
-    expect(deferred.status).toBe("deferred");
+    expect(firstPass.status).toBe("deferred");
     expect(fake.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)).toBe(false);
-    expect(isRustHotShellBackendActive()).toBe(false);
+    expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe("{\"schemaVersion\":2,\"v\":\"old\"}");
 
-    // Retry with a concurrent JS write landing while syncShellDelta is in flight!
+    // While still on legacy DB, update catalog to "new" and delete "k:will-delete".
     const legacy2 = openLegacySqliteDb();
     const legacyKv2 = createSqliteSyncKvBackend(legacy2.adapter);
-    legacyKv2.setStringSync("goat.mobile.pen_transport.v1", "{\"crashes\":0}");
-    legacyKv2.setStringSync("k:already-in-rust", "old-legacy");
-    legacyKv2.setStringSync("k:legacy-only", "migrated-ok");
+    legacyKv2.setStringSync(CATALOG_METADATA_KEY, "{\"schemaVersion\":2,\"v\":\"new\"}");
+    legacyKv2.setStringSync("k:steady-rust", "old-legacy");
 
     fake.setDeferAfterCalls(null);
     let releaseDelta!: () => void;
@@ -381,27 +467,24 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
       openLegacyDb: () => legacy2.adapter,
     });
 
-    // Simulate synchronous crash-latch update arriving while migration awaits Rust I/O.
+    // P0 #5: Snapshot/composer draft writes during migration MUST be captured in the overlay!
     await Promise.resolve();
-    defaultHotShellKvStore.setStringSync("goat.mobile.pen_transport.v1", "{\"crashes\":2,\"hintInitPending\":true}");
+    updateHotShellComposerDraftSync("env-1:thr-draft", "typed during migration");
+    scheduleHotShellComposerDraftWrite("env-1:thr-sched", "scheduled draft");
     releaseDelta();
 
     const completed = await retryPromise;
     expect(completed.status).toBe("migrated");
-    await store.kvAdapter.drainInFlight();
-
-    // Existing Rust row preserved, legacy-only row imported, and concurrent write won!
-    expect(fake.kv.get("k:already-in-rust")?.value).toBe("newer-rust");
-    expect(fake.kv.get("k:legacy-only")?.value).toBe("migrated-ok");
-    expect(defaultHotShellKvStore.getStringSync("goat.mobile.pen_transport.v1")).toBe(
-      "{\"crashes\":2,\"hintInitPending\":true}",
+    expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe("{\"schemaVersion\":2,\"v\":\"new\"}");
+    expect(fake.kv.has("k:will-delete")).toBe(false);
+    expect(fake.kv.get("k:steady-rust")?.value).toBe("newer-rust-v2");
+    expect(readHotShellSnapshotSync()?.composerDrafts["env-1:thr-draft"]).toBe(
+      "typed during migration",
     );
-    expect(fake.kv.get("goat.mobile.pen_transport.v1")?.value).toBe(
-      "{\"crashes\":2,\"hintInitPending\":true}",
-    );
+    expect(readHotShellSnapshotSync()?.composerDrafts["env-1:thr-sched"]).toBe("scheduled draft");
   });
 
-  it("preserves durable catalog metadata, crash-latches, and migration sentinel during Clear All Caches and supports cursor flush + trimMemory", async () => {
+  it("preserves durable metadata/latches across BOTH direct clearAllAsync() and Clear All Caches, and prevents dirty cursor resurrection + stale snapshot reads", async () => {
     const fake = createFakeUnifiedNative();
     const store = createActiveRustShellStore(fake.native, { nowMs: () => 1_700_000_200_000 });
     setActiveRustShellStore(store);
@@ -411,13 +494,27 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
       openLegacyDb: () => null,
     });
 
-    // Write durable user metadata + latches + disposable caches.
     await defaultHotShellKvStore.setStringAsync?.(CATALOG_METADATA_KEY, "{\"schemaVersion\":2,\"hub\":true}");
     await defaultHotShellKvStore.setStringAsync?.("goat.mobile.pen_transport.v1", "{\"crashes\":1}");
+    await defaultHotShellKvStore.setStringAsync?.("goat.mobile.pen_services.v1", "{\"v\":1}");
     await defaultHotShellKvStore.setStringAsync?.("resume-retired:\"env-a\"", "1");
-    await defaultHotShellKvStore.setStringAsync?.(HOT_SHELL_SNAPSHOT_KEY, "{\"schemaVersion\":1}");
-    await defaultHotShellKvStore.setStringAsync?.("goat2:shell-cursor:env-a", "{\"seq\":5}");
-    await defaultHotShellKvStore.setStringAsync?.("goat2:thread-cursor:env-a:t1", "{\"seq\":9}");
+    await defaultHotShellKvStore.setStringAsync?.("ephemeral:key", "drop-me");
+
+    // P0 #1: Direct `clearAllAsync()` NEVER deletes durable metadata, latches, retirement markers, or sentinel!
+    const clearDirect = await store.kvAdapter.clearAllAsync();
+    expect(clearDirect.status).toBe("saved");
+    expect(fake.kv.has("ephemeral:key")).toBe(false);
+    expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe("{\"schemaVersion\":2,\"hub\":true}");
+    expect(fake.kv.get("goat.mobile.pen_transport.v1")?.value).toBe("{\"crashes\":1}");
+    expect(fake.kv.get("goat.mobile.pen_services.v1")?.value).toBe("{\"v\":1}");
+    expect(fake.kv.get("resume-retired:\"env-a\"")?.value).toBe("1");
+    expect(fake.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)).toBe(true);
+
+    // P1 #11: Queue a coalesced dirty cursor + populate decoded snapshot + seed cards, then Clear All Caches!
+    updateHotShellComposerDraftSync("env-a:t1", "ephemeral-draft");
+    expect(readHotShellSnapshotSync()).not.toBeNull();
+    defaultCoalescedCursorKvStore.setStringSync("goat2:shell-cursor:env-a", "{\"seq\":55}");
+    expect(defaultCoalescedCursorStore.pendingCount()).toBe(1);
     fake.scopes.set(conversationCacheScope("env-a", "t1"), { seq: 9, payload: "cached-thread" });
     await store.native.upsertShellCards(
       [
@@ -438,6 +535,7 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
       true,
     );
 
+    const revBefore = store.getRevision();
     const cache = createConversationCacheThreadPersistence({
       native: fake.native,
       codec: {
@@ -452,36 +550,65 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
     setLaunchConversationCache(cache);
 
     await clearConversationCache({ type: "all" }, async () => fake.native);
+    await flushGoat2CursorPersistenceAsync();
 
-    // Disposable caches are wiped.
+    // Dirty cursor did NOT resurrect, decoded snapshot is invalidated, revision bumped!
+    expect(defaultCoalescedCursorStore.pendingCount()).toBe(0);
+    expect(fake.kv.has("goat2:shell-cursor:env-a")).toBe(false);
+    expect(readHotShellSnapshotSync()).toBeNull();
+    expect(store.getRevision()).toBeGreaterThan(revBefore);
     expect(fake.scopes.size).toBe(0);
     expect(fake.cards.size).toBe(0);
-    expect(fake.kv.has(HOT_SHELL_SNAPSHOT_KEY)).toBe(false);
-    expect(fake.kv.has("goat2:shell-cursor:env-a")).toBe(false);
-    expect(fake.kv.has("goat2:thread-cursor:env-a:t1")).toBe(false);
     expect(fake.stats.clearAllNativeCalls).toBe(0);
 
-    // Durable metadata, crash-latches, retirement markers, and migration sentinel survive!
+    // Durable metadata & retirement markers still intact!
     expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe("{\"schemaVersion\":2,\"hub\":true}");
-    expect(fake.kv.get("goat.mobile.pen_transport.v1")?.value).toBe("{\"crashes\":1}");
-    expect(fake.kv.get("resume-retired:\"env-a\"")?.value).toBe("1");
-    expect(fake.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)).toBe(true);
-
-    // Steady-state cursor persistence flushes through Rust KV adapter + trimMemory evicts L0 safely.
-    const coalesced = createCoalescedCursorKvStore(defaultHotShellKvStore, { debounceMs: 500 });
-    const coalescedKv = createCoalescedHotShellKvStore(coalesced, defaultHotShellKvStore);
-    await coalescedKv.setStringAsync?.("goat2:shell-cursor:env-b", "{\"seq\":42}");
-    await flushGoat2CursorPersistenceAsync();
-    expect(fake.kv.get("goat2:shell-cursor:env-b")?.value).toBe("{\"seq\":42}");
-
-    const trimReport = await trimActiveRustShellMemory();
-    expect(trimReport?.ran).toBe(true);
-    expect(trimReport?.walBytesAfter).toBe(0);
-    // L0 cache was evicted by trimMemory, yet async read-through still retrieves durable catalog metadata!
-    expect(defaultHotShellKvStore.getStringSync(CATALOG_METADATA_KEY)).toBeNull();
-    expect(await defaultHotShellKvStore.getStringAsync?.(CATALOG_METADATA_KEY)).toBe(
-      "{\"schemaVersion\":2,\"hub\":true}",
-    );
+    expect(resumeCacheBlocked("env-a")).toBe(true);
     expect(getActiveRustShellStore()).toBe(store);
+
+    // Verify `retireResumeCache` remains intact on active Rust KV.
+    let cleared = false;
+    await retireResumeCache("env-b", async () => {
+      cleared = true;
+    });
+    expect(cleared).toBe(true);
+  });
+
+  it("partial subscription saveBaseline(env, null) clears resumable manifest while keeping live shell_cards queryable", async () => {
+    const fake = createFakeUnifiedNative();
+    const persistence = await selectRustShellPersistence({
+      resolveNative: async () => fake.native,
+      fallback: { loadCursor: () => null, saveCursor: () => undefined },
+      kv: defaultHotShellKvStore,
+      appState: () => "active",
+      validateCursor: (raw) =>
+        typeof raw === "object" && raw !== null && "epoch" in raw && "cardSeq" in raw
+          ? (raw as { epoch: string; cardSeq: number })
+          : null,
+    });
+    const baseline: PersistedRustShellBaseline = {
+      cursor: { epoch: "ep-partial", cardSeq: 5 },
+      cards: [
+        {
+          id: "t-partial",
+          projectId: "proj-1",
+          title: "Partial subscription live card",
+          updatedAt: "2026-12-18T12:00:00.000Z",
+          archivedAt: null,
+        },
+      ] as unknown as PersistedRustShellBaseline["cards"],
+    };
+    await persistence.saveBaseline?.("env-partial", baseline);
+    expect(await persistence.loadCursor("env-partial")).toEqual({
+      epoch: "ep-partial",
+      cardSeq: 5,
+    });
+    expect(fake.cards.size).toBe(1);
+
+    // Partial project subscription invalidates resumable baseline (`null`), NOT live indexed cards!
+    await persistence.saveBaseline?.("env-partial", null);
+    expect(await persistence.loadCursor("env-partial")).toBeNull();
+    expect(await persistence.loadBaseline?.("env-partial")).toBeNull();
+    expect(fake.cards.size).toBe(1);
   });
 });

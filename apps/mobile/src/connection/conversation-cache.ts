@@ -174,6 +174,7 @@ async function clearUnifiedRustCachesPreservingDurableKv(
     }
   }
   await native.trimMemory().catch(() => undefined);
+  getActiveRustShellStore()?.bumpRevision();
 }
 
 export function createConversationCacheThreadPersistence<B extends { readonly cursor: { readonly seq: number } }>(

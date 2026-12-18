@@ -4,7 +4,11 @@ import {
   type HotShellKvStore,
 } from "../persistence/hot-shell-store";
 import { getActiveRustShellStore } from "../persistence/rustShellStore";
-import { RustShellDeferredError } from "../persistence/rustShellStoreTypes";
+import {
+  DISPOSABLE_CACHE_KV_KEYS,
+  DISPOSABLE_CACHE_KV_PREFIXES,
+  RustShellDeferredError,
+} from "../persistence/rustShellStoreTypes";
 
 export const CURSOR_PERSIST_DEBOUNCE_MS = 500;
 
@@ -16,6 +20,10 @@ export interface CoalescedCursorKvStore {
   readonly flushAsync: () => Promise<void>;
   readonly flushSync: () => void;
   readonly clearPending: () => void;
+  readonly clearMatchingPending: (
+    prefixes: ReadonlyArray<string>,
+    exactKeys: ReadonlyArray<string>,
+  ) => void;
   readonly pendingCount: () => number;
   readonly dispose: () => void;
 }
@@ -170,6 +178,34 @@ export function createCoalescedCursorKvStore(
       inFlight.clear();
       supersededDuringAsync.clear();
     },
+    clearMatchingPending: (prefixes, exactKeys) => {
+      const exactSet = new Set(exactKeys);
+      const matches = (key: string) =>
+        exactSet.has(key) || prefixes.some((prefix) => key.startsWith(prefix));
+      let removed = false;
+      for (const key of [...dirty.keys()]) {
+        if (matches(key)) {
+          dirty.delete(key);
+          removed = true;
+        }
+      }
+      for (const key of [...inFlight.keys()]) {
+        if (matches(key)) {
+          inFlight.delete(key);
+          removed = true;
+        }
+      }
+      for (const key of [...supersededDuringAsync.keys()]) {
+        if (matches(key)) {
+          supersededDuringAsync.delete(key);
+          removed = true;
+        }
+      }
+      if (removed) {
+        clearEpoch += 1;
+        if (dirty.size === 0) cancelTimer();
+      }
+    },
     pendingCount: () => dirty.size,
     dispose: () => {
       flushSync();
@@ -254,4 +290,12 @@ export async function flushGoat2CursorPersistenceAsync(): Promise<void> {
       active.cardSync.flushPending(),
     ]);
   }
+}
+
+/** Drops queued/in-flight disposable cache entries so global cache clears never resurrect them. */
+export function clearCoalescedDisposableCursors(): void {
+  defaultCoalescedCursorStore.clearMatchingPending(
+    DISPOSABLE_CACHE_KV_PREFIXES,
+    DISPOSABLE_CACHE_KV_KEYS,
+  );
 }

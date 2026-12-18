@@ -21,6 +21,7 @@ export const HOT_SHELL_MAX_MACHINES = 30;
 export const HOT_SHELL_MAX_CARDS = 50;
 export const HOT_SHELL_DATABASE_NAME = "goat-hot-shell.db";
 export const HOT_SHELL_SNAPSHOT_KEY = "hot-shell:v1";
+export const LEGACY_DB_MIGRATED_MARKER_KEY = "goat2:legacy-migrated-to-rust:v1";
 
 export type CompactMachineStatus = "online" | "idle" | "sleeping" | "offline" | "error";
 export type CompactRouteKind = "direct" | "relayed" | "via-home" | "none";
@@ -144,6 +145,7 @@ export interface HotShellStore {
     maxBytes?: number,
   ) => Promise<HotShellWriteResult>;
   readonly clearHotShellSnapshotSync: () => void;
+  readonly invalidateSnapshotCache?: () => void;
 }
 
 const CARD_PRIORITY: Readonly<Record<HotShellCardSummary["status"], number>> = {
@@ -175,53 +177,106 @@ export function createMemoryKvBackend(): HotShellKvStore {
 }
 
 let legacyExpoDbHandle: SyncSqliteDatabaseLike | null = null;
+let legacyExpoDbOwnedBySingleton = false;
 
-/** Opens `goat-hot-shell.db` via `expo-sqlite` when linked (returns null in Node/Web/tests). */
-export function tryOpenLegacyHotShellSqliteDatabase(): SyncSqliteDatabaseLike | null {
-  if (legacyExpoDbHandle !== null) return legacyExpoDbHandle;
+export type LegacyHotShellOpenResult =
+  | { readonly status: "opened"; readonly db: SyncSqliteDatabaseLike; readonly reusedSingleton: boolean }
+  | { readonly status: "unavailable" };
+
+function resolveExpoSqliteModule(): {
+  readonly openDatabaseSync?: (name: string) => SyncSqliteDatabaseLike;
+} | null {
   if (typeof require !== "function") return null;
   try {
-    // Load expo-sqlite lazily so Node/Vitest environments fall back cleanly without native bindings.
     const sqliteModule = require("expo-sqlite") as {
       readonly openDatabaseSync?: (name: string) => SyncSqliteDatabaseLike;
     };
-    if (typeof sqliteModule.openDatabaseSync !== "function") return null;
-    const db = sqliteModule.openDatabaseSync(HOT_SHELL_DATABASE_NAME);
-    legacyExpoDbHandle = db;
-    return db;
-  } catch {
+    return typeof sqliteModule?.openDatabaseSync === "function" ? sqliteModule : null;
+  } catch (err) {
+    // Only treat missing native module (Node/Web/tests) as unavailable; surface real runtime errors.
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND") return null;
     return null;
   }
 }
 
-/** Returns the legacy `expo-sqlite` handle if this launch already opened it, without opening a new one. */
-export function getOpenedLegacyHotShellSqliteHandle(): SyncSqliteDatabaseLike | null {
-  return legacyExpoDbHandle;
+/**
+ * Opens `goat-hot-shell.db` for one-time migration. Distinguishes confirmed absence of `expo-sqlite`
+ * (`unavailable`) from real SQLite open failures (which propagate so migration never commits a false sentinel).
+ */
+export function openLegacyHotShellSqliteForMigration(): LegacyHotShellOpenResult {
+  if (legacyExpoDbHandle !== null) {
+    return { status: "opened", db: legacyExpoDbHandle, reusedSingleton: legacyExpoDbOwnedBySingleton };
+  }
+  const sqliteModule = resolveExpoSqliteModule();
+  if (sqliteModule === null || typeof sqliteModule.openDatabaseSync !== "function") {
+    return { status: "unavailable" };
+  }
+  // Propagate real SQLite open errors (SQLITE_BUSY, I/O, permission) instead of swallowing into null.
+  const db = sqliteModule.openDatabaseSync(HOT_SHELL_DATABASE_NAME);
+  legacyExpoDbHandle = db;
+  legacyExpoDbOwnedBySingleton = false;
+  return { status: "opened", db, reusedSingleton: false };
 }
 
-/** Closes any opened legacy `goat-hot-shell.db` handle so zero `expo-sqlite` file locks survive. */
-export function closeLegacyHotShellSqliteHandle(): void {
+/** Returns true if the legacy `expo-sqlite` handle is currently open and backs the active singleton. */
+export function isLegacyHotShellOwnedBySingleton(): boolean {
+  return legacyExpoDbHandle !== null && legacyExpoDbOwnedBySingleton;
+}
+
+/**
+ * Closes any opened legacy `goat-hot-shell.db` handle so zero `expo-sqlite` file locks survive.
+ * Retains the handle on close failure so subsequent retries/suspension hooks can try again.
+ */
+export function closeLegacyHotShellSqliteHandle(options?: { readonly force?: boolean }): boolean {
   const db = legacyExpoDbHandle;
-  legacyExpoDbHandle = null;
-  if (db === null) return;
+  if (db === null) return true;
+  if (legacyExpoDbOwnedBySingleton && options?.force !== true) return false;
   try {
     if (typeof db.closeSync === "function") {
       db.closeSync();
     } else if (typeof db.closeAsync === "function") {
       void db.closeAsync().catch(() => undefined);
     }
+    legacyExpoDbHandle = null;
+    legacyExpoDbOwnedBySingleton = false;
+    return true;
   } catch {
-    // Best-effort close on already-closed or test-mock handles.
+    // Retain `legacyExpoDbHandle` so the next close attempt / suspension hook retries cleanly.
+    return false;
   }
 }
 
 function tryOpenExpoSqliteSyncBackend(): HotShellKvStore | null {
-  const db = tryOpenLegacyHotShellSqliteDatabase();
-  if (db === null) return null;
+  const sqliteModule = resolveExpoSqliteModule();
+  if (sqliteModule === null || typeof sqliteModule.openDatabaseSync !== "function") return null;
   try {
-    return createSqliteSyncKvBackend(db);
+    const db = legacyExpoDbHandle ?? sqliteModule.openDatabaseSync(HOT_SHELL_DATABASE_NAME);
+    legacyExpoDbHandle = db;
+    // Check if an earlier launch already migrated this database to Rust `goat2-client-cache`.
+    // If migrated, close immediately so Launch #2 never reads stale Launch #0 crash-latches or catalog!
+    try {
+      const table = db.getFirstSync<{ readonly name?: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'hot_shell_kv'",
+      );
+      if (table?.name === "hot_shell_kv") {
+        const marker = db.getFirstSync<{ readonly value?: string }>(
+          "SELECT value FROM hot_shell_kv WHERE key = ?",
+          LEGACY_DB_MIGRATED_MARKER_KEY,
+        );
+        if (marker !== null) {
+          closeLegacyHotShellSqliteHandle({ force: true });
+          return null;
+        }
+      }
+    } catch {
+      // Proceed to normal backend creation if probe fails.
+    }
+    const backend = createSqliteSyncKvBackend(db);
+    legacyExpoDbOwnedBySingleton = true;
+    return backend;
   } catch {
-    closeLegacyHotShellSqliteHandle();
+    closeLegacyHotShellSqliteHandle({ force: true });
     return null;
   }
 }
@@ -434,6 +489,9 @@ export function createHotShellStore(kv?: HotShellKvStore): HotShellStore {
       cachedSnapshot = null;
       backend.deleteKeySync(HOT_SHELL_SNAPSHOT_KEY);
     },
+    invalidateSnapshotCache: () => {
+      cachedSnapshot = undefined;
+    },
   };
 }
 
@@ -461,19 +519,88 @@ function recordOverlayClear(): void {
   activeMigrationOverlay.writes.clear();
 }
 
+function wrapWithMigrationOverlay(backend: HotShellKvStore): HotShellKvStore {
+  return {
+    getStringSync: (key) => backend.getStringSync(key),
+    setStringSync: (key, value) => {
+      recordOverlayWrite(key, value);
+      backend.setStringSync(key, value);
+    },
+    deleteKeySync: (key) => {
+      recordOverlayWrite(key, null);
+      backend.deleteKeySync(key);
+    },
+    clearAllSync: () => {
+      recordOverlayClear();
+      backend.clearAllSync();
+    },
+    getStringAsync: async (key) =>
+      backend.getStringAsync !== undefined ? backend.getStringAsync(key) : backend.getStringSync(key),
+    setStringAsync: async (key, value) => {
+      recordOverlayWrite(key, value);
+      if (backend.setStringAsync !== undefined) {
+        await backend.setStringAsync(key, value);
+        return;
+      }
+      if (backend.flushBatchAsync !== undefined) {
+        await backend.flushBatchAsync([[key, value]]);
+        return;
+      }
+      backend.setStringSync(key, value);
+    },
+    deleteKeyAsync: async (key) => {
+      recordOverlayWrite(key, null);
+      if (backend.deleteKeyAsync !== undefined) {
+        await backend.deleteKeyAsync(key);
+        return;
+      }
+      if (backend.flushBatchAsync !== undefined) {
+        await backend.flushBatchAsync([[key, null]]);
+        return;
+      }
+      backend.deleteKeySync(key);
+    },
+    flushBatchSync: (entries) => {
+      for (const [key, value] of entries) recordOverlayWrite(key, value);
+      if (backend.flushBatchSync !== undefined) {
+        backend.flushBatchSync(entries);
+        return;
+      }
+      for (const [key, value] of entries) {
+        if (value === null) backend.deleteKeySync(key);
+        else backend.setStringSync(key, value);
+      }
+    },
+    flushBatchAsync: async (entries) => {
+      for (const [key, value] of entries) recordOverlayWrite(key, value);
+      if (backend.flushBatchAsync !== undefined) {
+        await backend.flushBatchAsync(entries);
+        return;
+      }
+      for (const [key, value] of entries) {
+        if (value === null) backend.deleteKeySync(key);
+        else backend.setStringSync(key, value);
+      }
+    },
+  };
+}
+
 function getDefaultHotShellStore(): HotShellStore {
   if (singletonStore === null) {
     const sqliteBackend = tryOpenExpoSqliteSyncBackend();
     singletonDurable = sqliteBackend !== null;
-    singletonStore = createHotShellStore(sqliteBackend ?? createMemoryKvBackend());
+    singletonStore = createHotShellStore(
+      wrapWithMigrationOverlay(sqliteBackend ?? createMemoryKvBackend()),
+    );
   }
   return singletonStore;
 }
 
 /**
- * Returns true when the default hot-shell KV store is backed by durable storage
- * (unified Rust `goat2-client-cache` or legacy synchronous `expo-sqlite`) rather than
- * the ephemeral in-memory fallback.
+ * Returns true when synchronous `setStringSync` writes commit durably to disk (`expo-sqlite` or
+ * explicit test override). Async callers (`catalog-store.ts`, `keptSummaryPersistence.ts`) should
+ * check `isDurableHotShellStorageAvailable() || isRustHotShellBackendActive()` after awaiting
+ * `waitForRustHotShellReady()` so synchronous crash-latch callers are never misled by async queues.
  */
 export function isDurableHotShellStorageAvailable(): boolean {
   getDefaultHotShellStore();
@@ -518,25 +645,14 @@ export function waitForRustHotShellReady(): Promise<boolean> {
 
 export const defaultHotShellKvStore: HotShellKvStore = {
   getStringSync: (key) => getDefaultHotShellStore().kv.getStringSync(key),
-  setStringSync: (key, value) => {
-    recordOverlayWrite(key, value);
-    getDefaultHotShellStore().kv.setStringSync(key, value);
-  },
-  deleteKeySync: (key) => {
-    recordOverlayWrite(key, null);
-    getDefaultHotShellStore().kv.deleteKeySync(key);
-  },
-  clearAllSync: () => {
-    recordOverlayClear();
-    getDefaultHotShellStore().kv.clearAllSync();
-  },
+  setStringSync: (key, value) => getDefaultHotShellStore().kv.setStringSync(key, value),
+  deleteKeySync: (key) => getDefaultHotShellStore().kv.deleteKeySync(key),
+  clearAllSync: () => getDefaultHotShellStore().kv.clearAllSync(),
   getStringAsync: async (key) => {
     const kv = getDefaultHotShellStore().kv;
-    if (kv.getStringAsync !== undefined) return kv.getStringAsync(key);
-    return kv.getStringSync(key);
+    return kv.getStringAsync !== undefined ? kv.getStringAsync(key) : kv.getStringSync(key);
   },
   setStringAsync: async (key, value) => {
-    recordOverlayWrite(key, value);
     const kv = getDefaultHotShellStore().kv;
     if (kv.setStringAsync !== undefined) {
       await kv.setStringAsync(key, value);
@@ -549,7 +665,6 @@ export const defaultHotShellKvStore: HotShellKvStore = {
     kv.setStringSync(key, value);
   },
   deleteKeyAsync: async (key) => {
-    recordOverlayWrite(key, null);
     const kv = getDefaultHotShellStore().kv;
     if (kv.deleteKeyAsync !== undefined) {
       await kv.deleteKeyAsync(key);
@@ -562,7 +677,6 @@ export const defaultHotShellKvStore: HotShellKvStore = {
     kv.deleteKeySync(key);
   },
   flushBatchSync: (entries) => {
-    for (const [key, value] of entries) recordOverlayWrite(key, value);
     const kv = getDefaultHotShellStore().kv;
     if (kv.flushBatchSync !== undefined) {
       kv.flushBatchSync(entries);
@@ -574,7 +688,6 @@ export const defaultHotShellKvStore: HotShellKvStore = {
     }
   },
   flushBatchAsync: async (entries) => {
-    for (const [key, value] of entries) recordOverlayWrite(key, value);
     const kv = getDefaultHotShellStore().kv;
     if (kv.flushBatchAsync !== undefined) {
       await kv.flushBatchAsync(entries);
@@ -755,7 +868,25 @@ export function clearHotShellSnapshotSync(): void {
   getDefaultHotShellStore().clearHotShellSnapshotSync();
 }
 
+/** Invalidates the singleton's decoded L0 snapshot cache (called during global cache clears). */
+export function invalidateHotShellSnapshotCache(): void {
+  cancelPendingComposerDraftTimer();
+  pendingComposerDraftWrites.clear();
+  singletonStore?.invalidateSnapshotCache?.();
+}
+
+/**
+ * Folds any debounced `scheduleHotShellComposerDraftWrite` updates into `hot-shell:v1` synchronously
+ * so an active migration overlay captures them before committing the migration sentinel.
+ */
+export function flushScheduledHotShellDraftsIntoOverlay(): void {
+  if (pendingComposerDraftWrites.size === 0) return;
+  const compacted = compactHotShellSnapshot(takeUpdatedHotShellDraftSnapshot());
+  recordOverlayWrite(HOT_SHELL_SNAPSHOT_KEY, compacted.encoded);
+}
+
 const hotShellStoreResetHooks = new Set<() => void>();
+const hotShellBackendInstalledHooks = new Set<() => void>();
 
 export function registerHotShellStoreResetHook(hook: () => void): () => void {
   hotShellStoreResetHooks.add(hook);
@@ -764,17 +895,37 @@ export function registerHotShellStoreResetHook(hook: () => void): () => void {
   };
 }
 
+/** Subscribes to Rust hot-shell backend installation so startup atoms/guards refresh immediately. */
+export function registerHotShellBackendInstalledHook(hook: () => void): () => void {
+  hotShellBackendInstalledHooks.add(hook);
+  return () => {
+    hotShellBackendInstalledHooks.delete(hook);
+  };
+}
+
+function notifyHotShellBackendInstalled(): void {
+  for (const hook of hotShellBackendInstalledHooks) {
+    try {
+      hook();
+    } catch {
+      // Best-effort listener notification.
+    }
+  }
+}
+
 export function resetHotShellStoreForTests(
   kv?: HotShellKvStore,
   options?: { readonly durable?: boolean },
 ): HotShellStore {
-  closeLegacyHotShellSqliteHandle();
+  closeLegacyHotShellSqliteHandle({ force: true });
   activeMigrationOverlay = null;
   rustHotShellActive = false;
   rustHotShellBootstrapFn = null;
   rustHotShellBootstrapPromise = null;
   singletonDurable = options?.durable ?? false;
-  singletonStore = createHotShellStore(kv ?? createMemoryKvBackend());
+  singletonStore = createHotShellStore(
+    wrapWithMigrationOverlay(kv ?? createMemoryKvBackend()),
+  );
   cancelPendingComposerDraftTimer();
   pendingComposerDraftWrites.clear();
   for (const hook of hotShellStoreResetHooks) {
@@ -787,11 +938,24 @@ export function resetHotShellStoreForTests(
   return singletonStore;
 }
 
-/** Begins recording concurrent writes hitting `defaultHotShellKvStore` during async legacy migration/hydration. */
+/** Begins recording concurrent writes hitting any hot-shell/KV API during async legacy migration. */
 export function beginRustHotShellMigrationOverlay(): HotShellMigrationOverlay {
   const overlay: HotShellMigrationOverlay = { clearedAll: false, writes: new Map() };
   activeMigrationOverlay = overlay;
   return overlay;
+}
+
+/** Atomically drains and resets the accumulated overlay entries for durable commit before sentinel write. */
+export function drainRustHotShellMigrationOverlay(overlay: HotShellMigrationOverlay): {
+  readonly clearedAll: boolean;
+  readonly entries: ReadonlyArray<readonly [string, string | null]>;
+} {
+  flushScheduledHotShellDraftsIntoOverlay();
+  const clearedAll = overlay.clearedAll;
+  const entries = [...overlay.writes.entries()];
+  overlay.clearedAll = false;
+  overlay.writes.clear();
+  return { clearedAll, entries };
 }
 
 /** Cancels an active migration overlay if migration was deferred or failed before swap. */
@@ -802,51 +966,50 @@ export function cancelRustHotShellMigrationOverlay(overlay: HotShellMigrationOve
 }
 
 /**
- * Atomically installs a hydrated Rust-backed KV adapter as the default hot-shell store, replays
- * any concurrent writes captured during async migration/hydration, and closes any legacy
- * `expo-sqlite` handle so zero `expo-sqlite` locks remain open.
+ * Atomically installs a hydrated Rust-backed KV adapter as the default hot-shell store, closes the
+ * legacy `expo-sqlite` handle, notifies startup subscribers, and returns any late overlay mutations
+ * that landed during the final await so the caller can commit them durably before returning.
  */
 export function completeRustHotShellBackendInstall(
   kv: HotShellKvStore,
   overlay: HotShellMigrationOverlay,
-  options?: { readonly durable?: boolean },
-): HotShellStore {
+  options?: { readonly syncDurable?: boolean },
+): {
+  readonly store: HotShellStore;
+  readonly lateClearedAll: boolean;
+  readonly lateEntries: ReadonlyArray<readonly [string, string | null]>;
+} {
+  const drained = drainRustHotShellMigrationOverlay(overlay);
   if (activeMigrationOverlay === overlay) {
     activeMigrationOverlay = null;
   }
-  singletonDurable = options?.durable ?? true;
+  // Keep `singletonDurable` false unless caller guarantees synchronous disk durability (prevents
+  // synchronous crash-latch callers from assuming write-behind async queues are synchronously on disk).
+  singletonDurable = options?.syncDurable ?? false;
   rustHotShellActive = true;
   singletonStore = createHotShellStore(kv);
-  if (overlay.clearedAll) {
-    kv.clearAllSync();
-  }
-  if (overlay.writes.size > 0) {
-    const entries = [...overlay.writes.entries()];
-    if (kv.flushBatchSync !== undefined) {
-      kv.flushBatchSync(entries);
-    } else {
-      for (const [key, value] of entries) {
-        if (value === null) kv.deleteKeySync(key);
-        else kv.setStringSync(key, value);
-      }
-    }
-  }
-  closeLegacyHotShellSqliteHandle();
-  return singletonStore;
+  closeLegacyHotShellSqliteHandle({ force: true });
+  notifyHotShellBackendInstalled();
+  return {
+    store: singletonStore,
+    lateClearedAll: drained.clearedAll,
+    lateEntries: drained.entries,
+  };
 }
 
 /**
  * Installs a Rust-backed KV adapter as the default hot-shell store. Defaults `durable` to `false`
- * unless the caller guarantees durability (`completeRustHotShellBackendInstall` sets `true` once
- * legacy migration + hydration have committed to Rust `goat2-client-cache`).
+ * unless the caller guarantees synchronous on-disk durability so callers relying on synchronous
+ * durability (`isDurableHotShellStorageAvailable()`) are never misled by async write-behind queues.
  */
 export function installRustHotShellKvBackend(
   kv: HotShellKvStore,
   options?: { readonly durable?: boolean },
 ): HotShellStore {
   singletonDurable = options?.durable ?? false;
-  rustHotShellActive = options?.durable ?? false;
+  rustHotShellActive = true;
   singletonStore = createHotShellStore(kv);
-  closeLegacyHotShellSqliteHandle();
+  closeLegacyHotShellSqliteHandle({ force: true });
+  notifyHotShellBackendInstalled();
   return singletonStore;
 }

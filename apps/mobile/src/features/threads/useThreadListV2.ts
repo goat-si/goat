@@ -11,7 +11,8 @@ import {
   subscribeActiveRustShellStore,
 } from "../../persistence/rustShellStore";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../../state/olderSettledShelf";
-import { useRustShellThreadListQuery } from "../../state/queries";
+import { buildThreadByKeyMap } from "../../state/rustShellQueries";
+import { useRustShellThreadListQuery } from "../../state/useRustShellQueries";
 import { launchSubagentRowsAtom } from "../../state/threads";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { hiddenGoatBotThreadKeysAtom } from "./goatBotThreadVisibility";
@@ -106,6 +107,7 @@ function observeInbox(
 }
 
 const EMPTY_THREAD_BY_KEY: ReadonlyMap<string, EnvironmentThreadShell> = new Map();
+const EMPTY_THREADS: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
 const isRustShellStoreActive = () => getActiveRustShellStore() !== null;
 
 /**
@@ -147,9 +149,28 @@ export function useThreadListV2(input: {
   const priority = usePriorityHolds();
   // Other lists' held rows; this list's own Priority rows come from its layout below.
   useSyncExternalStore(subscribeHeldPriorityKeys, () => heldPriorityKeys(priority.listId));
+  const rustActive = useSyncExternalStore(subscribeActiveRustShellStore, isRustShellStoreActive);
+  const threadByKey = useMemo(
+    () => (rustActive ? buildThreadByKeyMap(threads) : EMPTY_THREAD_BY_KEY),
+    [rustActive, threads],
+  );
+  const rustCardQuery = useRustShellThreadListQuery({
+    environmentId: input.environmentId,
+    projectRefs: input.projectRefs,
+    searchQuery: input.searchQuery,
+    limit: Math.max(50, Number.isFinite(input.settledLimit) ? input.settledLimit + 50 : 256),
+    liveThreads: rustActive ? threads : undefined,
+    threadByKey,
+  });
+  const rustPage = rustCardQuery.page;
+  // When native Rust is active, operate strictly on the O(page) Rust result — NEVER fall back to
+  // scanning the full JS `threads` array during pending or failed native queries.
+  const workingThreads = rustCardQuery.usedRust
+    ? (rustPage?.pageThreads ?? EMPTY_THREADS)
+    : threads;
   // Folded and lifted rows sit outside the ordered sections on every reorder path.
   const reorderExcludedKeys = useMemo(() => threadListV2ReorderExcludedKeys({
-    threads,
+    threads: workingThreads,
     owners: launchOwners,
     hiddenBotThreadKeys,
     now: input.now,
@@ -157,7 +178,7 @@ export function useThreadListV2(input: {
     snoozeEnvironmentIds: input.snoozeEnvironmentIds,
     queuedThreadKeys: input.queuedThreadKeys,
     listId: priority.listId,
-  }), [threads, launchOwners, hiddenBotThreadKeys, input.now, input.settlementEnvironmentIds,
+  }), [workingThreads, launchOwners, hiddenBotThreadKeys, input.now, input.settlementEnvironmentIds,
     input.snoozeEnvironmentIds, input.queuedThreadKeys, priority.listId]);
   // A thread can stop working when the threads change, or when its exit grace expires.
   const inboxVersion = useSyncExternalStore(
@@ -165,8 +186,8 @@ export function useThreadListV2(input: {
     threadListInboxReturns.getSnapshot,
   );
   const inbox = useMemo(
-    () => observeInbox(workingShelfEnabled ? threads : null, inboxVersion),
-    [threads, workingShelfEnabled, inboxVersion],
+    () => observeInbox(workingShelfEnabled ? workingThreads : null, inboxVersion),
+    [workingThreads, workingShelfEnabled, inboxVersion],
   );
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const scopes = useMemo(
@@ -185,32 +206,14 @@ export function useThreadListV2(input: {
     visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
-  const rustActive = useSyncExternalStore(subscribeActiveRustShellStore, isRustShellStoreActive);
-  const threadByKey = useMemo(() => {
-    if (!rustActive) return EMPTY_THREAD_BY_KEY;
-    const map = new Map<string, EnvironmentThreadShell>();
-    for (const thread of threads) {
-      map.set(`${thread.environmentId}:${thread.id}`, thread);
-    }
-    return map;
-  }, [rustActive, threads]);
-  const rustCardQuery = useRustShellThreadListQuery({
-    environmentId: input.environmentId,
-    projectRefs: input.projectRefs,
-    searchQuery: input.searchQuery,
-    limit: Math.max(50, Number.isFinite(input.settledLimit) ? input.settledLimit + 50 : 256),
-    threadByKey,
-  });
-  const rustPage = rustCardQuery.page;
   const layout = useMemo(
     () =>
       buildThreadListV2Items({
         pendingOrder: input.pendingOrder,
-        threads:
-          rustPage !== null
-            ? rustPage.pageThreads
-            : threads.filter((thread) => thread.archivedAt === null),
-        rustCardQuery: rustPage,
+        threads: rustCardQuery.usedRust
+          ? workingThreads
+          : threads.filter((thread) => thread.archivedAt === null),
+        rustCardQuery: rustCardQuery.usedRust ? rustPage : null,
         threadByKey,
         environmentId: input.environmentId,
         projectRefs: input.projectRefs,
@@ -238,7 +241,7 @@ export function useThreadListV2(input: {
         priorityReleases: priority.releases,
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
-          threads.filter(
+          workingThreads.filter(
             (thread) =>
               thread.archivedAt === null &&
               scopes.some(
@@ -252,6 +255,8 @@ export function useThreadListV2(input: {
     [
       input.pendingOrder,
       threads,
+      workingThreads,
+      rustCardQuery.usedRust,
       input.environmentId,
       input.projectRefs,
       input.searchQuery,
@@ -285,8 +290,10 @@ export function useThreadListV2(input: {
   );
   // oxlint-disable-next-line goat/react-effect-budget -- synchronize retained priority rows after rendering
   useEffect(() => {
-    priority.observe(layout.priorityThreads);
-  }, [layout.priorityThreads, priority.holds]);
+    if (!rustCardQuery.isPending) {
+      priority.observe(layout.priorityThreads);
+    }
+  }, [rustCardQuery.isPending, layout.priorityThreads, priority.holds]);
   useOlderSettledShelfGrowth(olderSettledShelf, layout.listedSettledThreads);
   // The shared excluded keys miss rows held in Priority; ordering leaves out every Priority row.
   const orderExcludedKeys = useMemo(
@@ -303,13 +310,13 @@ export function useThreadListV2(input: {
   const moveAvailability = useMemo(() => {
     const sectionAvailability = (section: "pinned" | "active") =>
       computeThreadMoveAvailability({
-        allThreads: threads,
+        allThreads: workingThreads,
         section,
         pendingOrder: input.pendingOrder,
         reorderableEnvironmentIds:
           section === "pinned" ? input.pinReorderEnvironmentIds : input.activeReorderEnvironmentIds,
         ordered: getThreadListV2OrderedSection({
-          threads,
+          threads: workingThreads,
           section,
           pendingOrder: input.pendingOrder,
           now: input.now,
@@ -325,7 +332,7 @@ export function useThreadListV2(input: {
       ...(workingShelfEnabled ? [] : sectionAvailability("active")),
     ]);
   }, [
-    threads,
+    workingThreads,
     input.pendingOrder,
     input.pinReorderEnvironmentIds,
     input.activeReorderEnvironmentIds,

@@ -13,6 +13,7 @@ import {
   RUST_SHELL_MAX_KV_BATCH_BYTES,
   RUST_SHELL_MAX_KV_OPS_PER_TX,
   RustShellDeferredError,
+  isDurableUserKvKey,
   type RustShellKvEntry,
   type RustShellSaveOutcome,
   type RustShellStoreNative,
@@ -33,9 +34,11 @@ export interface RustShellKvAdapter {
   readonly deleteKeyAsync: (key: string, essential?: boolean) => Promise<void>;
   /** Paginated hydration of all live KV entries matching `prefix` into the bounded L0 cache. */
   readonly hydratePrefix: (prefix?: string, pageLimit?: number) => Promise<number>;
-  /** Hydrates specific priority keys via `getKvBatch` into the bounded L0 cache without clobbering newer writes. */
+  /** Hydrates specific priority keys via `getKvBatch` into L0 / pinned cache without clobbering newer writes. */
   readonly hydrateKeys: (keys: ReadonlyArray<string>) => Promise<number>;
-  /** Clears all KV entries durably in Rust `kv_entries` and invalidates the L0 cache. */
+  /** Populates L0 / pinned memory directly from already-committed Rust entries (used after atomic migration). */
+  readonly seedCommittedEntries: (entries: ReadonlyArray<readonly [key: string, value: string | null]>) => void;
+  /** Clears disposable/non-durable KV entries durably without ever deleting durable user metadata or latches. */
   readonly clearAllAsync: () => Promise<RustShellSaveOutcome>;
   /** Flushes any pending KV writes that were deferred during background transitions. */
   readonly flushPending: () => Promise<void>;
@@ -68,17 +71,22 @@ export function createRustShellKvAdapter(
   options?: {
     readonly nowMs?: () => number;
     readonly isEssential?: () => boolean;
-    readonly preserveKeysOnClear?: ReadonlyArray<string>;
+    /** When true (active unified shell store), `clearAllAsync()` never deletes durable user metadata, crash-latches, retirement markers, or the migration sentinel. */
+    readonly preserveDurableKeys?: boolean;
     readonly onClear?: () => void;
     readonly onError?: (op: string, cause: unknown) => void;
   },
 ): RustShellKvAdapter {
   const nowMs = options?.nowMs ?? (() => Date.now());
   const isEssential = options?.isEssential ?? (() => false);
+  const preserveDurableKeys = options?.preserveDurableKeys ?? false;
   const cache = new Map<string, CachedKvSlot>();
+  /** Non-evictable authoritative guard/metadata map (retirement markers, catalog, crash-latches, sentinel). */
+  const pinnedEntries = new Map<string, CachedKvSlot>();
   let cacheTotalBytes = 0;
   let clearEpoch = 0;
-  let nextKeyVersion = 0;
+  // Steady-state writes start at version >= 2 so version === 1 uniquely marks legacy migration staging.
+  let nextKeyVersion = 1;
   let evictedVersionFloor = 0;
   const keyVersion = new Map<string, number>();
   const pending = new Map<string, PendingKvSlot>();
@@ -112,6 +120,7 @@ export function createRustShellKvAdapter(
   };
 
   const cacheEvict = (key: string): void => {
+    pinnedEntries.delete(key);
     const existing = cache.get(key);
     if (existing !== undefined) {
       cache.delete(key);
@@ -120,6 +129,17 @@ export function createRustShellKvAdapter(
   };
 
   const cacheSet = (key: string, value: string, expiresAtMs: number | null): void => {
+    if (isDurableUserKvKey(key)) {
+      // Authoritative durable guard/metadata keys stay non-evictable so bulk KV churn or
+      // `evictMemoryCache()` can never cause a false miss on `resume-retired:*` or latches.
+      const existing = cache.get(key);
+      if (existing !== undefined) {
+        cache.delete(key);
+        cacheTotalBytes -= existing.bytes;
+      }
+      pinnedEntries.set(key, { value, expiresAtMs, bytes: value.length * 2 });
+      return;
+    }
     cacheEvict(key);
     const bytes = value.length * 2;
     if (bytes > MAX_L0_CACHE_VALUE_BYTES) return;
@@ -249,31 +269,51 @@ export function createRustShellKvAdapter(
     flushEntriesAsync([[key, null]], essential);
 
   const clearAllAsync = (): Promise<RustShellSaveOutcome> => {
-    const preserveKeys = options?.preserveKeysOnClear ?? [];
-    const startEpoch = (clearEpoch += 1);
+    if (preserveDurableKeys) {
+      // Preserve durable user metadata, crash-latches, retirement markers, and migration sentinel
+      // in place (never deleting & re-inserting across two transactions, and keeping pending durable writes!).
+      for (const key of [...cache.keys()]) {
+        if (!isDurableUserKvKey(key)) {
+          bumpKey(key);
+          cacheEvict(key);
+        }
+      }
+      for (const key of [...pending.keys()]) {
+        if (!isDurableUserKvKey(key)) {
+          bumpKey(key);
+          pending.delete(key);
+        }
+      }
+      options?.onClear?.();
+      return serializeKvWrite(async () => {
+        // Delete every non-durable key in bounded atomic transactions; durable rows are never touched.
+        let afterKey: string | null = null;
+        while (true) {
+          const rows = await native.listKvPrefix("", afterKey, null, 1024);
+          if (rows.length === 0) break;
+          const deletable = rows
+            .map((r) => r.key)
+            .filter((key) => !isDurableUserKvKey(key) && !pending.has(key));
+          for (let i = 0; i < deletable.length; i += RUST_SHELL_MAX_KV_OPS_PER_TX) {
+            const chunk = deletable.slice(i, i + RUST_SHELL_MAX_KV_OPS_PER_TX);
+            const outcome = await native.syncShellDelta([], [], [], chunk, true);
+            if (outcome.status !== "saved") return outcome;
+          }
+          if (rows.length < 1024) break;
+          afterKey = rows[rows.length - 1]!.key;
+        }
+        return { status: "saved" };
+      });
+    }
+    clearEpoch += 1;
     keyVersion.clear();
     evictedVersionFloor = 0;
     cache.clear();
+    pinnedEntries.clear();
     cacheTotalBytes = 0;
     pending.clear();
     options?.onClear?.();
-    return serializeKvWrite(async () => {
-      const preserved =
-        preserveKeys.length > 0 ? await native.getKvBatch(preserveKeys, nowMs()) : [];
-      const outcome = await native.clearAllKv(true);
-      if (outcome.status === "saved" && preserved.length > 0) {
-        const restoreOutcome = await native.syncShellDelta([], [], preserved, [], true);
-        if (restoreOutcome.status === "saved" && clearEpoch === startEpoch) {
-          for (const entry of preserved) {
-            if (!pending.has(entry.key)) {
-              cacheSet(entry.key, entry.value, entry.expiresAtMs ?? null);
-            }
-          }
-        }
-        return restoreOutcome;
-      }
-      return outcome;
-    });
+    return serializeKvWrite(() => native.clearAllKv(true));
   };
 
   const getStringAsync = async (key: string): Promise<string | null> => {
@@ -294,7 +334,7 @@ export function createRustShellKvAdapter(
 
   const kv: HotShellKvStore = {
     getStringSync: (key) => {
-      const slot = cache.get(key);
+      const slot = pinnedEntries.get(key) ?? cache.get(key);
       if (slot === undefined) return null;
       if (slot.expiresAtMs !== null && slot.expiresAtMs <= nowMs()) {
         cacheEvict(key);
@@ -368,6 +408,13 @@ export function createRustShellKvAdapter(
       }
       return loaded;
     },
+    seedCommittedEntries: (entries) => {
+      for (const [key, value] of entries) {
+        if (pending.has(key)) continue;
+        if (value === null) cacheEvict(key);
+        else cacheSet(key, value, null);
+      }
+    },
     clearAllAsync,
     flushPending: async () => {
       if (pending.size === 0) return;
@@ -376,6 +423,8 @@ export function createRustShellKvAdapter(
       await flushBatchChunks(items, startEpoch, true);
     },
     evictMemoryCache: () => {
+      // Evict only the bounded L0 cache; keep non-evictable authoritative guard keys (`pinnedEntries`)
+      // so retirement markers and latches never suffer a false miss after memory trim.
       cache.clear();
       cacheTotalBytes = 0;
     },
@@ -387,13 +436,15 @@ export function createRustShellKvAdapter(
       keyVersion.clear();
       evictedVersionFloor = 0;
       cache.clear();
+      pinnedEntries.clear();
       cacheTotalBytes = 0;
       pending.clear();
     },
     invalidateCacheKeys: (prefixes, exactKeys) => {
       const exactSet = new Set(exactKeys);
       const matches = (key: string) =>
-        exactSet.has(key) || prefixes.some((prefix) => key.startsWith(prefix));
+        !isDurableUserKvKey(key) &&
+        (exactSet.has(key) || prefixes.some((prefix) => key.startsWith(prefix)));
       for (const key of [...cache.keys()]) {
         if (matches(key)) {
           bumpKey(key);

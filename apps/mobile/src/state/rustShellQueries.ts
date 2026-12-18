@@ -1,10 +1,8 @@
 /**
- * Pure Rust `CardIndexes` / `goat2-client-cache` UI query & summary helpers for mobile thread lists
- * and fleet machine counts.
+ * Pure Rust `CardIndexes` / `goat2-client-cache` UI query, live incremental index sync, and
+ * O(machines) summary helpers for mobile thread lists and fleet machine counts.
  *
- * Translates mobile UI machine/project scopes into Rust's injective `(environmentId, nodeId)` tuple
- * keys, runs O(page) indexed `query_cards` / FTS5 search and O(machines) `shell_summary` queries,
- * and resolves returned page records in O(page) without scanning full JS thread arrays.
+ * Zero React Native or Effect runtime imports so isolated Vite+ hook suites stay fast and clean.
  */
 
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
@@ -14,10 +12,13 @@ import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { parseRemoteMachineKey, remoteMachineKey } from "../lib/fleetMachineKey";
 import {
   RUST_SHELL_DEFAULT_PAGE_LIMIT,
+  RUST_SHELL_MAX_CARDS_PER_TX,
+  RUST_SHELL_MAX_PAGE_LIMIT,
   type ActiveRustShellStore,
   type RustCardQueryCursor,
   type RustCardQueryFilter,
   type RustMachineCardSummary,
+  type RustShellCardKey,
   type RustShellCardRecord,
   type RustShellSummary,
 } from "../persistence/rustShellStore";
@@ -33,7 +34,7 @@ export interface RustThreadListQueryPage {
   readonly pageThreads: ReadonlyArray<EnvironmentThreadShell>;
   /** Raw Rust card records returned by `query_cards`. */
   readonly cards: ReadonlyArray<RustShellCardRecord>;
-  /** Next pagination cursor when `hasMore` is true. */
+  /** Next deterministic continuation cursor when `hasMore` is true. */
   readonly nextCursor: RustCardQueryCursor | null;
   readonly hasMore: boolean;
   /** True when Rust already filtered by machine/project/archived scope. */
@@ -43,6 +44,16 @@ export interface RustThreadListQueryPage {
   /** True when `pageThreads` are already ordered by Rust `(updatedAtMs DESC, threadId ASC)`. */
   readonly ordered: boolean;
 }
+
+export const EMPTY_RUST_THREAD_LIST_PAGE: RustThreadListQueryPage = Object.freeze({
+  pageThreads: Object.freeze([]),
+  cards: Object.freeze([]),
+  nextCursor: null,
+  hasMore: false,
+  scopeFiltered: true,
+  searchFiltered: false,
+  ordered: true,
+});
 
 export interface RustShellMachineCountsSummary {
   readonly totalCards: number;
@@ -61,10 +72,52 @@ export const EMPTY_RUST_MACHINE_COUNTS: RustShellMachineCountsSummary = Object.f
   byMachine: new Map<string, RustMachineCardSummary>(),
 });
 
-/**
- * Parses an injective Rust `machineId` tuple (`JSON.stringify([environmentId, nodeId])`).
- * Returns null for plain non-tuple machine IDs.
- */
+/** Canonical injective thread lookup key matching `@goat2/client-runtime/state/thread-search` `threadSearchMatchKey`. */
+export function canonicalThreadLookupKey(environmentId: string, threadId: string): string {
+  return JSON.stringify([environmentId, threadId]);
+}
+
+const threadByKeyCache = new WeakMap<
+  ReadonlyArray<EnvironmentThreadShell>,
+  ReadonlyMap<string, EnvironmentThreadShell>
+>();
+
+const launchChildrenByThreadMapCache = new WeakMap<
+  ReadonlyMap<string, EnvironmentThreadShell>,
+  ReadonlyMap<string, ReadonlyArray<EnvironmentThreadShell>>
+>();
+
+/** WeakMap-cached O(1) lookup map keyed by `canonicalThreadLookupKey(envId, threadId)`. */
+export function buildThreadByKeyMap(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlyMap<string, EnvironmentThreadShell> {
+  const cached = threadByKeyCache.get(threads);
+  if (cached !== undefined) return cached;
+  const map = new Map<string, EnvironmentThreadShell>();
+  const launchChildren = new Map<string, Array<EnvironmentThreadShell>>();
+  for (const thread of threads) {
+    map.set(canonicalThreadLookupKey(String(thread.environmentId), String(thread.id)), thread);
+    const launcher = thread.source?.launchedBy;
+    if (launcher !== undefined) {
+      const launcherKey = `${launcher.environmentId ?? thread.environmentId}:${launcher.threadId}`;
+      const bucket = launchChildren.get(launcherKey);
+      if (bucket !== undefined) bucket.push(thread);
+      else launchChildren.set(launcherKey, [thread]);
+    }
+  }
+  threadByKeyCache.set(threads, map);
+  launchChildrenByThreadMapCache.set(map, launchChildren);
+  return map;
+}
+
+/** O(1) lookup of the pre-indexed `launcherKey -> launched children` map built alongside `buildThreadByKeyMap`. */
+export function getLaunchChildrenByLauncherKey(
+  threadByKey: ReadonlyMap<string, EnvironmentThreadShell>,
+): ReadonlyMap<string, ReadonlyArray<EnvironmentThreadShell>> | null {
+  return launchChildrenByThreadMapCache.get(threadByKey) ?? null;
+}
+
+/** Parses an injective Rust `machineId` tuple (`JSON.stringify([environmentId, nodeId])`). */
 export function parseRustShellScopedMachineId(
   scopedMachineId: string,
 ): { readonly environmentId: string; readonly nodeId: string } | null {
@@ -87,10 +140,7 @@ export function parseRustShellScopedMachineId(
   return null;
 }
 
-/**
- * Maps a UI machine selector (`envId` or `goat2-fleet-remote:<env>:<node>`) to the injective
- * Rust `shell_cards.machine_id` tuple key.
- */
+/** Maps a UI machine selector (`envId` or `goat2-fleet-remote:<env>:<node>`) to Rust's tuple `machineId`. */
 export function resolveRustShellMachineId(environmentId: EnvironmentId | null): string | null {
   if (environmentId === null) return null;
   const remote = parseRemoteMachineKey(environmentId);
@@ -109,25 +159,26 @@ export function resolveUiMachineKeyFromRustMachineId(scopedMachineId: string): s
 }
 
 /**
- * Maps a `RustShellCardRecord` primary key `(machineId, threadId)` to the mobile UI
- * `EnvironmentThreadShell` lookup key (`${environmentId}:${threadId}`).
+ * Maps a `RustShellCardRecord` primary key `(machineId, threadId)` to the canonical UI lookup key
+ * (`JSON.stringify([environmentId, uiThreadId])`, matching `threadSearchMatchKey`).
  */
 export function resolveRustCardShellKey(
   card: Pick<RustShellCardRecord, "machineId" | "threadId">,
 ): string {
   const parsed = parseRustShellScopedMachineId(card.machineId);
   if (parsed === null) {
-    return `${card.machineId}:${card.threadId}`;
+    return canonicalThreadLookupKey(card.machineId, card.threadId);
   }
   if (parsed.environmentId === parsed.nodeId || card.threadId.startsWith("goat2-remote:")) {
-    return `${parsed.environmentId}:${card.threadId}`;
+    return canonicalThreadLookupKey(parsed.environmentId, card.threadId);
   }
-  return `${parsed.environmentId}:${encodeRemoteMachineThreadId(parsed.nodeId, card.threadId)}`;
+  return canonicalThreadLookupKey(
+    parsed.environmentId,
+    encodeRemoteMachineThreadId(parsed.nodeId, card.threadId),
+  );
 }
 
-/**
- * Projects a single UI project filter ref into Rust `machineId` + raw `projectId` index predicates.
- */
+/** Projects a single UI project filter ref into Rust `machineId` + canonical projected `projectId`. */
 export function resolveRustProjectFilter(
   ref: RustShellProjectScopeRef,
 ): { readonly machineId: string; readonly projectId: string } {
@@ -144,9 +195,7 @@ export function resolveRustProjectFilter(
   };
 }
 
-/**
- * Projects a Rust `shell_summary` (O(machines)) into a Map keyed by mobile UI machine keys.
- */
+/** Projects a Rust `shell_summary` (O(machines)) into a Map keyed by mobile UI machine keys. */
 export function mapRustSummaryToMachineCounts(
   summary: RustShellSummary,
 ): RustShellMachineCountsSummary {
@@ -186,8 +235,8 @@ export async function summarizeRustShellMachines(
 
 /**
  * Merges O(machines) Rust `shell_summary` counts into non-live fleet machine summaries without
- * scanning per-thread arrays. Live machines and host-counted/switched-off machines keep their live
- * authoritative counts.
+ * scanning per-thread arrays. Authoritative Rust zero counts are recorded in `rustCountedIds` so
+ * stale `hotShellSnapshot` rows never overwrite confirmed Rust zeroes.
  */
 export function applyRustShellMachineCountsToSummaries<
   T extends {
@@ -225,9 +274,152 @@ export function applyRustShellMachineCountsToSummaries<
   return changed ? merged : summaries;
 }
 
+function parseIsoMs(iso: string | null | undefined): number {
+  if (typeof iso !== "string" || iso.length === 0) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+const projectedRecordCache = new WeakMap<EnvironmentThreadShell, RustShellCardRecord>();
+
+/** Projects a live `EnvironmentThreadShell` into a `RustShellCardRecord` (cached by shell reference). */
+export function projectLiveShellToRustCard(shell: EnvironmentThreadShell): RustShellCardRecord {
+  const cached = projectedRecordCache.get(shell);
+  if (cached !== undefined) return cached;
+  const envId = String(shell.environmentId);
+  const remoteId = decodeRemoteMachineThreadId(String(shell.id));
+  const nodeId = shell.source?.remoteMachine?.nodeId ?? remoteId?.nodeId ?? envId;
+  const rawThreadId = remoteId ? remoteId.threadId : String(shell.id);
+  const remoteProject = decodeRemoteMachineThreadId(String(shell.projectId));
+  const canonicalProjectId = remoteProject ? remoteProject.threadId : String(shell.projectId);
+  const archived = shell.archivedAt !== null;
+  const running =
+    !archived &&
+    (shell.latestRun?.status === "running" ||
+      shell.runtime?.status === "running" ||
+      (shell.pendingBackgroundTasks?.length ?? 0) > 0);
+  const needsYou =
+    !archived &&
+    (shell.hasPendingApprovals ||
+      shell.hasPendingUserInput ||
+      shell.pendingSubagentRequest != null);
+  const updatedAtMs = Math.max(
+    parseIsoMs(shell.updatedAt),
+    parseIsoMs(shell.latestUserMessageAt),
+    parseIsoMs(shell.createdAt),
+  );
+  const record: RustShellCardRecord = {
+    machineId: rustShellScopedMachineId(envId, nodeId),
+    threadId: rawThreadId,
+    projectId: canonicalProjectId,
+    parentThreadId: shell.lineage?.parentThreadId ?? null,
+    title: shell.title ?? "",
+    status: running ? "running" : needsYou ? "waiting" : "idle",
+    running,
+    needsYou,
+    archived,
+    updatedAtMs,
+    cardSeq: 0,
+  };
+  projectedRecordCache.set(shell, record);
+  return record;
+}
+
+interface LiveIndexSyncState {
+  readonly tracked: Map<string, EnvironmentThreadShell>;
+  readonly keys: Map<string, RustShellCardKey>;
+  lastClearRevision: number;
+  queue: Promise<void>;
+}
+
+const liveIndexSyncByStore = new WeakMap<object, LiveIndexSyncState>();
+
 /**
- * Builds the `RustCardQueryFilter` for a mobile thread list view (machine, single-project, search).
- * Multi-project views leave `projectId` unset or fan out per project ref in `queryRustShellThreadPage`.
+ * Incrementally syncs live UI `EnvironmentThreadShell` changes into the active Rust index
+ * independently of 15s-throttled resumable baselines and partial-project baseline clears.
+ * Unchanged shell references are skipped in O(1) with 0 Rust writes; resets tracking whenever
+ * `store.getClearRevision()` advances after an explicit environment or global clear.
+ */
+export function syncLiveShellThreadsToRustIndex(
+  store: Pick<ActiveRustShellStore, "native" | "bumpRevision" | "getClearRevision">,
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+): Promise<boolean> {
+  let state = liveIndexSyncByStore.get(store);
+  if (state === undefined) {
+    state = {
+      tracked: new Map(),
+      keys: new Map(),
+      lastClearRevision: store.getClearRevision?.() ?? 0,
+      queue: Promise.resolve(),
+    };
+    liveIndexSyncByStore.set(store, state);
+  }
+  const st = state;
+  const run = async (): Promise<boolean> => {
+    const clearRev = store.getClearRevision?.() ?? 0;
+    if (clearRev !== st.lastClearRevision) {
+      st.tracked.clear();
+      st.keys.clear();
+      st.lastClearRevision = clearRev;
+    }
+    const upserts: Array<RustShellCardRecord> = [];
+    const seen = new Set<string>();
+    const nextTracked = new Map<string, EnvironmentThreadShell>();
+    const nextKeys = new Map<string, RustShellCardKey>();
+
+    for (const shell of threads) {
+      const k = canonicalThreadLookupKey(String(shell.environmentId), String(shell.id));
+      seen.add(k);
+      nextTracked.set(k, shell);
+      if (st.tracked.get(k) === shell && st.keys.has(k)) {
+        nextKeys.set(k, st.keys.get(k)!);
+        continue;
+      }
+      const record = projectLiveShellToRustCard(shell);
+      nextKeys.set(k, { machineId: record.machineId, threadId: record.threadId });
+      upserts.push(record);
+    }
+
+    const deletes: Array<RustShellCardKey> = [];
+    for (const [k, cardKey] of st.keys) {
+      if (!seen.has(k)) deletes.push(cardKey);
+    }
+
+    if (upserts.length === 0 && deletes.length === 0) return false;
+
+    for (let i = 0; i < upserts.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {
+      const outcome = await store.native.upsertShellCards(
+        upserts.slice(i, i + RUST_SHELL_MAX_CARDS_PER_TX),
+        false,
+      );
+      if (outcome.status !== "saved") return false;
+    }
+    for (let i = 0; i < deletes.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {
+      const outcome = await store.native.deleteShellCards(
+        deletes.slice(i, i + RUST_SHELL_MAX_CARDS_PER_TX),
+        false,
+      );
+      if (outcome.status !== "saved") return false;
+    }
+
+    st.tracked.clear();
+    for (const [k, v] of nextTracked) st.tracked.set(k, v);
+    st.keys.clear();
+    for (const [k, v] of nextKeys) st.keys.set(k, v);
+    store.bumpRevision();
+    return true;
+  };
+  const next = st.queue.then(run);
+  st.queue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+/**
+ * Builds the `RustCardQueryFilter` for a mobile thread list view. Returns `null` when machine and
+ * single-project scopes are disjoint (empty intersection, never combining machine A with project B).
  */
 export function buildRustThreadListFilter(input: {
   readonly environmentId: EnvironmentId | null;
@@ -235,18 +427,25 @@ export function buildRustThreadListFilter(input: {
   readonly searchQuery: string;
   readonly needsYou?: boolean | null;
   readonly running?: boolean | null;
-  /** Optional raw `machineId` override when querying un-tupled machine keys directly. */
   readonly rawMachineId?: string | null;
-}): RustCardQueryFilter {
+}): RustCardQueryFilter | null {
   const trimmedSearch = input.searchQuery.trim();
   const singleProject =
     input.projectRefs != null && input.projectRefs.length === 1
       ? resolveRustProjectFilter(input.projectRefs[0]!)
       : null;
-  const machineId =
+  const requestedMachineId =
     input.rawMachineId !== undefined
       ? input.rawMachineId
-      : (resolveRustShellMachineId(input.environmentId) ?? singleProject?.machineId ?? null);
+      : resolveRustShellMachineId(input.environmentId);
+  if (
+    requestedMachineId !== null &&
+    singleProject !== null &&
+    requestedMachineId !== singleProject.machineId
+  ) {
+    return null;
+  }
+  const machineId = requestedMachineId ?? singleProject?.machineId ?? null;
   return {
     archived: false,
     ...(machineId !== null ? { machineId } : {}),
@@ -257,10 +456,54 @@ export function buildRustThreadListFilter(input: {
   };
 }
 
+function compareRustCardsDesc(a: RustShellCardRecord, b: RustShellCardRecord): number {
+  if (a.updatedAtMs !== b.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
+  if (a.threadId !== b.threadId) return a.threadId < b.threadId ? -1 : 1;
+  if (a.machineId !== b.machineId) return a.machineId < b.machineId ? -1 : 1;
+  return 0;
+}
+
+function cursorFromCard(card: RustShellCardRecord): RustCardQueryCursor {
+  return {
+    updatedAtMs: card.updatedAtMs,
+    threadId: card.threadId,
+    machineId: card.machineId,
+  };
+}
+
+/** Fetches up to `targetLimit` cards from Rust, walking `nextCursor` across 256-row native pages. */
+async function queryPagedCardsFromRust(
+  query: ActiveRustShellStore["query"],
+  filter: RustCardQueryFilter,
+  initialCursor: RustCardQueryCursor | null,
+  targetLimit: number,
+): Promise<{
+  readonly cards: ReadonlyArray<RustShellCardRecord>;
+  readonly nextCursor: RustCardQueryCursor | null;
+  readonly hasMore: boolean;
+}> {
+  const goal = Math.max(1, Math.floor(targetLimit));
+  const collected: Array<RustShellCardRecord> = [];
+  let cursor = initialCursor;
+  let hasMore = false;
+
+  while (collected.length < goal) {
+    const remaining = goal - collected.length;
+    const chunkLimit = Math.min(RUST_SHELL_MAX_PAGE_LIMIT, remaining);
+    const page = await query.queryCards(filter, cursor, chunkLimit);
+    collected.push(...page.cards);
+    cursor = page.nextCursor ?? null;
+    hasMore = page.hasMore;
+    if (!page.hasMore || cursor === null || page.cards.length === 0) break;
+  }
+
+  return { cards: collected, nextCursor: hasMore ? cursor : null, hasMore };
+}
+
 /**
- * Queries a cursor-paged slice of thread cards directly from Rust `CardIndexes` / `query_cards`
- * (using B-tree indexes + FTS5 trigram search) and resolves each returned card to its
- * `EnvironmentThreadShell` via O(1) map lookup (`O(page)` total JS work, zero O(N) scans).
+ * Queries a cursor-paged slice of thread cards from Rust `CardIndexes` / `query_cards` (B-tree +
+ * FTS5), supporting limits > 256 via cursor chaining and deterministic multi-project continuation
+ * cursors, and resolves each card via O(1) lookup (`O(page)` JS work, zero O(N) scans).
  */
 export async function queryRustShellThreadPage(
   store: Pick<ActiveRustShellStore, "query">,
@@ -274,21 +517,19 @@ export async function queryRustShellThreadPage(
     readonly running?: boolean | null;
     readonly rawMachineId?: string | null;
     readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
-    /** Optional resolver for cold cards present in Rust SQLite before JS shell hydration. */
     readonly decodeColdCard?: (card: RustShellCardRecord) => EnvironmentThreadShell | null;
   },
 ): Promise<RustThreadListQueryPage> {
-  const limit = input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT;
+  const limit = Math.max(1, Math.floor(input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT));
   const trimmedSearch = input.searchQuery.trim();
   const projectRefs = input.projectRefs ?? null;
 
-  let cards: ReadonlyArray<RustShellCardRecord>;
+  let cards: ReadonlyArray<RustShellCardRecord> = [];
   let nextCursor: RustCardQueryCursor | null = null;
   let hasMore = false;
   let ordered = true;
 
   if (projectRefs !== null && projectRefs.length > 1) {
-    // Multi-project group: query each scoped (machineId, projectId) in parallel via B-tree index.
     const machineOverride =
       input.rawMachineId !== undefined
         ? input.rawMachineId
@@ -297,9 +538,14 @@ export async function queryRustShellThreadPage(
       projectRefs.map((ref) => {
         const scoped = resolveRustProjectFilter(ref);
         if (machineOverride !== null && scoped.machineId !== machineOverride) {
-          return Promise.resolve({ cards: [] as ReadonlyArray<RustShellCardRecord>, hasMore: false, nextCursor: null });
+          return Promise.resolve({
+            cards: [] as ReadonlyArray<RustShellCardRecord>,
+            hasMore: false,
+            nextCursor: null,
+          });
         }
-        return store.query.queryCards(
+        return queryPagedCardsFromRust(
+          store.query,
           {
             archived: false,
             machineId: scoped.machineId,
@@ -308,32 +554,38 @@ export async function queryRustShellThreadPage(
             ...(input.needsYou != null ? { needsYou: input.needsYou } : {}),
             ...(input.running != null ? { running: input.running } : {}),
           },
-          null,
-          limit,
+          input.cursor ?? null,
+          limit + 1,
         );
       }),
     );
     const deduped = new Map<string, RustShellCardRecord>();
+    let anySubHasMore = false;
     for (const page of pages) {
-      if (page.hasMore) hasMore = true;
+      if (page.hasMore) anySubHasMore = true;
       for (const card of page.cards) {
         deduped.set(`${card.machineId}\0${card.threadId}`, card);
       }
     }
-    const merged = [...deduped.values()].sort((a, b) => {
-      if (a.updatedAtMs !== b.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
-      if (a.threadId !== b.threadId) return a.threadId < b.threadId ? -1 : 1;
-      return a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0;
-    });
-    if (merged.length > limit) hasMore = true;
+    const merged = [...deduped.values()].sort(compareRustCardsDesc);
+    hasMore = merged.length > limit || anySubHasMore;
     cards = merged.slice(0, limit);
+    const lastCard = cards[cards.length - 1];
+    nextCursor = hasMore && lastCard !== undefined ? cursorFromCard(lastCard) : null;
     ordered = true;
   } else {
     const filter = buildRustThreadListFilter(input);
-    const page = await store.query.queryCards(filter, input.cursor ?? null, limit);
-    cards = page.cards;
-    nextCursor = page.nextCursor ?? null;
-    hasMore = page.hasMore;
+    if (filter !== null) {
+      const page = await queryPagedCardsFromRust(
+        store.query,
+        filter,
+        input.cursor ?? null,
+        limit,
+      );
+      cards = page.cards;
+      nextCursor = page.nextCursor;
+      hasMore = page.hasMore;
+    }
   }
 
   // In non-search project views, active work (needsYou / running) across the machine stays visible.
@@ -350,15 +602,17 @@ export async function queryRustShellThreadPage(
         ? input.rawMachineId
         : resolveRustShellMachineId(input.environmentId);
     const [needsYouPage, runningPage] = await Promise.all([
-      store.query.queryCards(
+      queryPagedCardsFromRust(
+        store.query,
         { archived: false, ...(machineFilter !== null ? { machineId: machineFilter } : {}), needsYou: true },
         null,
-        RUST_SHELL_DEFAULT_PAGE_LIMIT,
+        512,
       ),
-      store.query.queryCards(
+      queryPagedCardsFromRust(
+        store.query,
         { archived: false, ...(machineFilter !== null ? { machineId: machineFilter } : {}), running: true },
         null,
-        RUST_SHELL_DEFAULT_PAGE_LIMIT,
+        512,
       ),
     ]);
     if (needsYouPage.cards.length > 0 || runningPage.cards.length > 0) {

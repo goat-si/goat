@@ -8,9 +8,10 @@
  */
 
 import type { Goat2ShellCursorPersistence } from "@goat2/client-runtime/connection";
+import { clearCoalescedDisposableCursors } from "./cursor-persistence";
 import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import {
-  HOT_SHELL_SNAPSHOT_KEY,
+  invalidateHotShellSnapshotCache,
   isRustHotShellBackendActive,
   type SyncSqliteDatabaseLike,
 } from "../persistence/hot-shell-store";
@@ -19,6 +20,8 @@ import {
   type LegacyHotShellMigrationResult,
 } from "../persistence/legacyHotShellMigration";
 import {
+  DISPOSABLE_CACHE_KV_KEYS,
+  DISPOSABLE_CACHE_KV_PREFIXES,
   RustShellDeferredError,
   createActiveRustShellStore,
   createRustShellCardSync,
@@ -29,6 +32,8 @@ import {
   type RustShellStoreNative,
   type RustShellTrimReport,
 } from "../persistence/rustShellStore";
+
+export { DISPOSABLE_CACHE_KV_KEYS, DISPOSABLE_CACHE_KV_PREFIXES };
 import {
   createShellColdIndexMemo,
   deleteShellColdIndex,
@@ -41,14 +46,6 @@ import {
 export type PersistedRustShellBaseline = NonNullable<
   Parameters<NonNullable<Goat2ShellCursorPersistence["saveBaseline"]>>[1]
 >;
-
-export const DISPOSABLE_CACHE_KV_PREFIXES: ReadonlyArray<string> = [
-  "goat2:shell-",
-  "goat2:thread-",
-  "goat2:conversation-cache-",
-];
-
-export const DISPOSABLE_CACHE_KV_KEYS: ReadonlyArray<string> = [HOT_SHELL_SNAPSHOT_KEY];
 
 export interface SelectRustShellPersistenceOptions<C> {
   readonly resolveNative?: () => Promise<RustShellStoreNative | null>;
@@ -129,6 +126,7 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
       const result = await migrateLegacyHotShellToRust({
         native: store.native,
         kvAdapter: store.kvAdapter,
+        cardSync: store.cardSync,
         ...(options.openLegacyDb !== undefined ? { openLegacyDb: options.openLegacyDb } : {}),
       });
       options.onLegacyMigrated?.(result);
@@ -207,9 +205,12 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
     saveCursor: async (environmentId, cursor) => {
       // Non-null cursors are published atomically inside `saveBaseline` once all card chunks
       // commit, so a cursor is never written without its matching lossless baseline.
+      // Partial subscriptions clear only the resumable manifest, keeping live `shell_cards` intact
+      // for `CardIndexes` UI queries; explicit account/logout clears use `clearActiveRustShellEnvironment`.
       if (cursor !== null) return;
       try {
-        await clearActiveRustShellEnvironment(environmentId, () => Promise.resolve(store.native));
+        deleteShellColdIndex(options.kv, environmentId, memo);
+        await store.kvAdapter.deleteKeyAsync(rustShellBaselineManifestKey(environmentId), true);
       } catch (cause) {
         options.onError?.("clearCursor", cause);
       }
@@ -256,8 +257,11 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
       const clearGen = globalClearGeneration;
       try {
         if (baseline === null) {
+          // Partial project subscriptions invalidate only the resumable baseline manifest so live
+          // indexed `shell_cards` remain queryable; explicit retirement clears cards via
+          // `clearActiveRustShellEnvironment`.
           deleteShellColdIndex(options.kv, environmentId, memo);
-          await clearActiveRustShellEnvironment(environmentId, () => Promise.resolve(store.native));
+          await store.kvAdapter.deleteKeyAsync(rustShellBaselineManifestKey(environmentId), true);
           return;
         }
         if (owner !== resumeEpoch(environmentId) || isBlocked(environmentId) || clearGen !== globalClearGeneration) {
@@ -372,6 +376,8 @@ export async function trimActiveRustShellMemory(): Promise<RustShellTrimReport |
 export function invalidateActiveRustShellOnGlobalClear(): Promise<void> {
   globalClearGeneration += 1;
   preActivationPendingClears.clear();
+  clearCoalescedDisposableCursors();
+  invalidateHotShellSnapshotCache();
   const active = getActiveRustShellStore();
   if (active === null) return Promise.resolve();
   active.cardSync.invalidateForGlobalClear();

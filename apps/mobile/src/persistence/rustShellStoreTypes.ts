@@ -10,6 +10,45 @@ export const RUST_SHELL_MAX_KV_OPS_PER_TX = 500;
 export const RUST_SHELL_MAX_KV_BATCH_BYTES = 4 * 1024 * 1024;
 export const RUST_SHELL_ENV_KEYS_PREFIX = "goat2:shell-env-keys:";
 export const RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY = "goat2:legacy-hot-shell-migrated:v1";
+export const RUST_SHELL_LEGACY_STAGING_KEY = "goat2:legacy-hot-shell-staging:v1";
+export const LEGACY_DB_MIGRATED_MARKER_KEY = "goat2:legacy-migrated-to-rust:v1";
+
+/** Disposable cache KV prefixes cleared by global cache clears. */
+export const DISPOSABLE_CACHE_KV_PREFIXES: ReadonlyArray<string> = [
+  "goat2:shell-",
+  "goat2:thread-",
+  "goat2:conversation-cache-",
+];
+
+/** Disposable exact KV keys cleared by global cache clears. */
+export const DISPOSABLE_CACHE_KV_KEYS: ReadonlyArray<string> = ["hot-shell:v1"];
+
+/** Authoritative durable KV prefixes that must never be deleted by cache clears or evicted from L0. */
+export const DURABLE_USER_KV_PREFIXES: ReadonlyArray<string> = ["resume-retired:"];
+
+/** Authoritative durable exact KV keys that must never be deleted by cache clears or evicted from L0. */
+export const DURABLE_USER_KV_KEYS: ReadonlyArray<string> = [
+  "goat.catalog.metadata.v2",
+  "goat.mobile.pen_transport.v1",
+  "goat.mobile.pen_services.v1",
+  RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY,
+];
+
+const DURABLE_USER_KV_KEY_SET = new Set<string>(DURABLE_USER_KV_KEYS);
+const DISPOSABLE_CACHE_KV_KEY_SET = new Set<string>(DISPOSABLE_CACHE_KV_KEYS);
+
+/** Returns true for durable user metadata, crash-latches, retirement markers, and migration sentinel. */
+export function isDurableUserKvKey(key: string): boolean {
+  if (DURABLE_USER_KV_KEY_SET.has(key)) return true;
+  return DURABLE_USER_KV_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+/** Returns true for disposable cache keys (shell/thread cursors, baselines, hot-shell snapshot). */
+export function isDisposableCacheKvKey(key: string): boolean {
+  if (isDurableUserKvKey(key)) return false;
+  if (DISPOSABLE_CACHE_KV_KEY_SET.has(key)) return true;
+  return DISPOSABLE_CACHE_KV_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
 
 export interface RustShellKvEntry {
   readonly key: string;
@@ -100,9 +139,17 @@ export class RustShellDeferredError extends Error {
   }
 }
 
+export interface RustShellNativeStatus {
+  readonly phase?: string;
+  readonly generation?: number;
+  readonly openConnections?: number;
+  readonly activeTransactions?: number;
+}
+
 /** Native Expo module contract exposed by `GoatConversationCacheModule.{swift,kt}`. */
 export interface RustShellStoreNative {
   readonly start: () => Promise<unknown>;
+  readonly status?: () => Promise<RustShellNativeStatus | null>;
   readonly getKv: (key: string, nowMs?: number | null) => Promise<RustShellKvEntry | null>;
   readonly getKvBatch: (
     keys: ReadonlyArray<string>,

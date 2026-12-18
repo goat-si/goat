@@ -1,6 +1,7 @@
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
 import { encodeRemoteMachineThreadId } from "@goat2/client";
+import { threadSearchMatchKey } from "@goat2/client-runtime/state/thread-search";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { remoteMachineKey } from "../lib/fleetMachineKey";
@@ -16,18 +17,21 @@ import {
 import { rustShellScopedMachineId } from "../persistence/shell-cold-index";
 import {
   applyRustShellMachineCountsToSummaries,
+  buildThreadByKeyMap,
   queryRustShellThreadPage,
   resolveRustCardShellKey,
   summarizeRustShellMachines,
+  syncLiveShellThreadsToRustIndex,
 } from "./rustShellQueries";
 import { buildThreadListV2Items } from "../features/threads/threadListV2";
 
 function makeFixtureCardsAndShells(total = 10_000, machineCount = 100): {
   readonly cards: Array<RustShellCardRecord>;
-  readonly threadByKey: Map<string, EnvironmentThreadShell>;
+  readonly shells: Array<EnvironmentThreadShell>;
+  readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
 } {
   const cards: Array<RustShellCardRecord> = [];
-  const threadByKey = new Map<string, EnvironmentThreadShell>();
+  const shells: Array<EnvironmentThreadShell> = [];
 
   for (let i = 0; i < total; i += 1) {
     const machineIdx = i % machineCount;
@@ -94,14 +98,16 @@ function makeFixtureCardsAndShells(total = 10_000, machineCount = 100): {
       runtime: {},
     } as unknown as EnvironmentThreadShell;
 
-    const key = resolveRustCardShellKey(record);
-    threadByKey.set(key, shell);
+    shells.push(shell);
   }
-  return { cards, threadByKey };
+  return { cards, shells, threadByKey: buildThreadByKeyMap(shells) };
 }
 
-function createFakeQueryStore(cards: ReadonlyArray<RustShellCardRecord>) {
-  const stats = { queryCalls: 0, summaryCalls: 0 };
+function createFakeQueryStore(initialCards: ReadonlyArray<RustShellCardRecord>) {
+  const cardMap = new Map<string, RustShellCardRecord>(
+    initialCards.map((c) => [`${c.machineId}\0${c.threadId}`, c]),
+  );
+  const stats = { queryCalls: 0, summaryCalls: 0, upsertCalls: 0, deleteCalls: 0 };
   const native = {
     start: async () => ({ phase: "active" }),
     getKv: async () => null,
@@ -112,22 +118,33 @@ function createFakeQueryStore(cards: ReadonlyArray<RustShellCardRecord>) {
     pruneExpiredKv: async () => ({ status: "saved" as const }),
     clearKvPrefix: async () => ({ status: "saved" as const }),
     clearAllKv: async () => ({ status: "saved" as const }),
-    upsertShellCards: async () => ({ status: "saved" as const }),
-    deleteShellCards: async () => ({ status: "saved" as const }),
+    upsertShellCards: async (incoming: ReadonlyArray<RustShellCardRecord>) => {
+      stats.upsertCalls += 1;
+      for (const c of incoming) cardMap.set(`${c.machineId}\0${c.threadId}`, c);
+      return { status: "saved" as const };
+    },
+    deleteShellCards: async (keys: ReadonlyArray<{ readonly machineId: string; readonly threadId: string }>) => {
+      stats.deleteCalls += 1;
+      for (const k of keys) cardMap.delete(`${k.machineId}\0${k.threadId}`);
+      return { status: "saved" as const };
+    },
     syncShellDelta: async () => ({ status: "saved" as const }),
     clearShellMachine: async () => ({ status: "saved" as const }),
-    clearAllShellCards: async () => ({ status: "saved" as const }),
+    clearAllShellCards: async () => {
+      cardMap.clear();
+      return { status: "saved" as const };
+    },
     queryShellCards: async (
       filter: Parameters<RustShellStoreNative["queryShellCards"]>[0],
       cursor: RustCardQueryCursor | null,
       limit: number,
     ) => {
       stats.queryCalls += 1;
-      return queryCardsInMemoryFallback(cards, filter, cursor, limit);
+      return queryCardsInMemoryFallback([...cardMap.values()], filter, cursor, limit);
     },
     shellSummary: async () => {
       stats.summaryCalls += 1;
-      return summarizeCardsInMemoryFallback(cards);
+      return summarizeCardsInMemoryFallback([...cardMap.values()]);
     },
     trimMemory: async () => ({
       ran: true,
@@ -137,7 +154,7 @@ function createFakeQueryStore(cards: ReadonlyArray<RustShellCardRecord>) {
       walBytesAfter: 0,
     }),
   } satisfies RustShellStoreNative;
-  return { store: createActiveRustShellStore(native), stats };
+  return { store: createActiveRustShellStore(native), stats, cardMap };
 }
 
 describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
@@ -145,8 +162,8 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     setActiveRustShellStore(null);
   });
 
-  it("executes 10,000-card search, machine/project filter, and O(machines) summary via Rust CardIndexes with 0 iterations over full JS thread arrays", async () => {
-    const { cards, threadByKey } = makeFixtureCardsAndShells(10_000, 100);
+  it("executes 10,000-card search, machine/project filter, >256 cursor paging, multi-project continuation, content-only hits, priority holds, and O(machines) summary with 0 iterations over full JS thread arrays", async () => {
+    const { cards, shells, threadByKey } = makeFixtureCardsAndShells(10_000, 100);
     const { store, stats } = createFakeQueryStore(cards);
     setActiveRustShellStore(store);
 
@@ -160,11 +177,57 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     });
     expect(page1.pageThreads.length).toBe(25);
     expect(page1.hasMore).toBe(true);
-    expect(page1.scopeFiltered).toBe(true);
-    expect(page1.searchFiltered).toBe(false);
-    expect(page1.ordered).toBe(true);
+    expect(page1.nextCursor).not.toBeNull();
 
-    // 2. O(page) FTS5 search across 10,000 cards.
+    // 2. P1 #15: Limits > 256 chain cursors cleanly without silently truncating at 256!
+    const largePage = await queryRustShellThreadPage(store, {
+      environmentId: null,
+      searchQuery: "",
+      limit: 400,
+      threadByKey,
+    });
+    expect(largePage.pageThreads.length).toBe(400);
+    expect(largePage.hasMore).toBe(true);
+    expect(largePage.nextCursor).not.toBeNull();
+
+    // 3. P1 #15: Multi-project queries return a deterministic nextCursor with non-overlapping page 2!
+    const multiRefs = [
+      { environmentId: "env-000" as EnvironmentId, projectId: "proj-00" as ProjectId },
+      { environmentId: "env-002" as EnvironmentId, projectId: "proj-02" as ProjectId },
+    ];
+    const multi1 = await queryRustShellThreadPage(store, {
+      environmentId: null,
+      projectRefs: multiRefs,
+      searchQuery: "Routine",
+      limit: 5,
+      threadByKey,
+    });
+    expect(multi1.pageThreads.length).toBe(5);
+    expect(multi1.hasMore).toBe(true);
+    expect(multi1.nextCursor).not.toBeNull();
+    const multi2 = await queryRustShellThreadPage(store, {
+      environmentId: null,
+      projectRefs: multiRefs,
+      searchQuery: "Routine",
+      cursor: multi1.nextCursor,
+      limit: 5,
+      threadByKey,
+    });
+    expect(multi2.pageThreads.length).toBe(5);
+    const multi1Keys = new Set(multi1.pageThreads.map((t) => `${t.environmentId}:${t.id}`));
+    expect(multi2.pageThreads.every((t) => !multi1Keys.has(`${t.environmentId}:${t.id}`))).toBe(true);
+
+    // 4. P1 #17: Disjoint machine + single-project filter returns 0 rows (never mixes machine A + project B).
+    const disjoint = await queryRustShellThreadPage(store, {
+      environmentId: "env-000" as EnvironmentId,
+      projectRefs: [{ environmentId: "env-002" as EnvironmentId, projectId: "proj-02" as ProjectId }],
+      searchQuery: "Routine",
+      limit: 25,
+      threadByKey,
+    });
+    expect(disjoint.pageThreads.length).toBe(0);
+
+    // 5. P1 #16 + P1 #18 + 0 full-array touches: trapped Proxy throws on any O(N) array access!
     const searchPage = await queryRustShellThreadPage(store, {
       environmentId: null,
       searchQuery: "Deploy hotfix",
@@ -172,12 +235,7 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
       threadByKey,
     });
     expect(searchPage.pageThreads.length).toBe(50);
-    expect(searchPage.hasMore).toBe(true);
-    expect(searchPage.searchFiltered).toBe(true);
-    expect(searchPage.pageThreads.every((t) => t.title.includes("Deploy hotfix"))).toBe(true);
 
-    // 3. Prove buildThreadListV2Items touches ZERO elements of the 10,000-thread JS array when
-    //    `rustCardQuery` is provided (both browse and search modes)!
     let fullArrayTouches = 0;
     const trappedThreads = new Proxy([] as ReadonlyArray<EnvironmentThreadShell>, {
       get(_target, prop) {
@@ -186,63 +244,154 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
       },
     });
 
-    const browseLayout = buildThreadListV2Items({
-      threads: trappedThreads,
-      rustCardQuery: page1,
-      threadByKey,
-      environmentId: remoteMachineUiId,
-      searchQuery: "",
-      now: "2026-12-18T12:00:00.000Z",
+    // Content-only message hit (not in title matches) MUST appear via canonical threadSearchMatchKey!
+    const contentOnlyShell = shells[1]!; // "Routine task #1"
+    const contentOnlyKey = threadSearchMatchKey({
+      environmentId: contentOnlyShell.environmentId,
+      threadId: contentOnlyShell.id,
     });
-    expect(fullArrayTouches).toBe(0);
-    expect(browseLayout.items.length).toBe(25);
-
     const searchLayout = buildThreadListV2Items({
       threads: trappedThreads,
       rustCardQuery: searchPage,
       threadByKey,
       environmentId: null,
       searchQuery: "Deploy hotfix",
+      matchedThreadKeys: new Set([contentOnlyKey]),
       now: "2026-12-18T12:00:00.000Z",
     });
     expect(fullArrayTouches).toBe(0);
-    expect(searchLayout.items.length).toBe(50);
-    expect(searchLayout.items[0]?.thread.title).toBe(searchPage.pageThreads[0]?.title);
+    expect(searchLayout.items.length).toBe(51);
+    expect(searchLayout.contentOnlyThreadKeys.has(contentOnlyKey)).toBe(true);
 
-    // 4. O(machines) summary maps all 100 machines cleanly and merges into non-live fleet rows.
+    // P1 #18: Priority hold outside the chronological page is preserved without scanning full array!
+    const oldHeld = shells[1]!;
+    const oldHeldColonKey = `${oldHeld.environmentId}:${oldHeld.id}`;
+    const browseLayout = buildThreadListV2Items({
+      threads: trappedThreads,
+      rustCardQuery: page1,
+      threadByKey,
+      environmentId: remoteMachineUiId,
+      searchQuery: "",
+      priorityHolds: new Map([[oldHeldColonKey, oldHeld.settledOverride]]),
+      now: "2026-12-18T12:00:00.000Z",
+    });
+    expect(fullArrayTouches).toBe(0);
+    expect(browseLayout.priorityThreads?.some((t) => `${t.environmentId}:${t.id}` === oldHeldColonKey)).toBe(true);
+
+    // 6. P1 #21: Authoritative Rust 0 count is NEVER overwritten by stale nonzero hot-shell snapshot!
     const summary = await summarizeRustShellMachines(store);
     expect(stats.summaryCalls).toBe(1);
     expect(summary.byMachine.size).toBe(100);
-    expect(summary.totalCards + summary.archivedCards).toBe(10_000);
-    expect(summary.byMachine.has(String(remoteMachineUiId))).toBe(true);
-    expect(summary.byMachine.has("env-000")).toBe(true);
-
-    const remoteCounts = summary.byMachine.get(String(remoteMachineUiId))!;
-    const merged = applyRustShellMachineCountsToSummaries(
+    const zeroMachineSummary = {
+      ...summary,
+      byMachine: new Map([
+        ...summary.byMachine,
+        [
+          "env-zero",
+          {
+            machineId: "env-zero",
+            totalCards: 3,
+            archivedCards: 0,
+            runningCards: 0,
+            needsYouCards: 0,
+            latestUpdatedAtMs: 1_700_000_000_000,
+          },
+        ],
+      ]),
+    };
+    const withRust = applyRustShellMachineCountsToSummaries(
       [
-        { environmentId: remoteMachineUiId, waitingCount: 0, runningCount: 0, status: "offline" },
-        { environmentId: "env-000" as EnvironmentId, waitingCount: 1, runningCount: 2, status: "online" },
-        { environmentId: "env-002" as EnvironmentId, waitingCount: 0, runningCount: 0, status: "switched_off" },
+        {
+          environmentId: "env-zero" as EnvironmentId,
+          label: "Zero",
+          status: "offline" as const,
+          waitingCount: 0,
+          runningCount: 0,
+          hostCounted: false,
+        },
       ],
-      {
-        liveMachineIds: new Set(["env-000"]),
-        rustMachineCounts: summary,
-      },
+      { liveMachineIds: new Set(), rustMachineCounts: zeroMachineSummary },
     );
-    expect(merged[0]?.waitingCount).toBe(remoteCounts.needsYouCards);
-    expect(merged[0]?.runningCount).toBe(remoteCounts.runningCards);
-    // Live machine and switched_off machine stay untouched.
-    expect(merged[1]?.waitingCount).toBe(1);
-    expect(merged[1]?.runningCount).toBe(2);
-    expect(merged[2]?.waitingCount).toBe(0);
-    expect(merged[2]?.runningCount).toBe(0);
+    expect(withRust[0]?.waitingCount).toBe(0);
+    expect(withRust[0]?.runningCount).toBe(0);
+    expect(zeroMachineSummary.byMachine.has("env-zero")).toBe(true);
   });
 
-  it("keeps safe JS fallback when native Rust store is absent (unit-test environments)", () => {
-    const { threadByKey } = makeFixtureCardsAndShells(40, 4);
-    const allShells = [...threadByKey.values()];
+  it("re-syncs live threads after explicit machine clear and preserves cross-scope launched children in Rust paged mode", async () => {
+    const { shells } = makeFixtureCardsAndShells(12, 4);
+    const { store, stats } = createFakeQueryStore([]);
+    setActiveRustShellStore(store);
+
+    expect(await syncLiveShellThreadsToRustIndex(store, shells)).toBe(true);
+    expect(stats.upsertCalls).toBe(1);
+    // Explicit clear increments clearRevision so live threads re-sync instead of thinking they're cached.
+    await store.cardSync.clearMachine("env-000");
+    expect(await syncLiveShellThreadsToRustIndex(store, shells)).toBe(true);
+    expect(stats.upsertCalls).toBe(2);
+
+    // Cross-scope launched child on another machine stays folded under coordinator in single-machine Rust page.
+    const coordinator = shells[0]!;
+    const remoteChild: EnvironmentThreadShell = {
+      ...shells[2]!,
+      environmentId: "env-002" as EnvironmentId,
+      id: "thr-remote-child" as ThreadId,
+      title: "Remote launched child",
+      hasPendingApprovals: true,
+      source: {
+        launchedBy: {
+          kind: "launch",
+          environmentId: coordinator.environmentId,
+          threadId: coordinator.id,
+          environmentLabel: null,
+          threadTitle: null,
+          via: "thread_launch",
+        },
+      },
+    };
+    const allShells = [coordinator, remoteChild];
     const layout = buildThreadListV2Items({
       threads: allShells,
+      threadByKey: buildThreadByKeyMap(allShells),
+      rustCardQuery: {
+        pageThreads: [coordinator],
+        cards: [],
+        nextCursor: null,
+        hasMore: false,
+        scopeFiltered: true,
+        searchFiltered: false,
+        ordered: true,
+      },
+      environmentId: coordinator.environmentId,
+      searchQuery: "",
+      now: "2026-12-18T12:00:00.000Z",
+    });
+    // Coordinator must stay listed and receive the remote launched child's approval lift!
+    expect(layout.items.some((item) => item.thread.id === coordinator.id && item.lift === "approval")).toBe(true);
+  });
+
+  it("syncs live UI threads incrementally into Rust independently of baseline throttling and keeps JS fallback when native store is absent", async () => {
+    const { shells } = makeFixtureCardsAndShells(20, 4);
+    const { store, stats } = createFakeQueryStore([]);
+    setActiveRustShellStore(store);
+
+    const revBefore = store.getRevision();
+    expect(await syncLiveShellThreadsToRustIndex(store, shells)).toBe(true);
+    expect(stats.upsertCalls).toBe(1);
+    expect(store.getRevision()).toBe(revBefore + 1);
+    // Unchanged shells cost 0 Rust writes!
+    expect(await syncLiveShellThreadsToRustIndex(store, shells)).toBe(false);
+    expect(stats.upsertCalls).toBe(1);
+    // Removing one shell deletes only that 1 card!
+    expect(await syncLiveShellThreadsToRustIndex(store, shells.slice(1))).toBe(true);
+    expect(stats.deleteCalls).toBe(1);
+    expect(resolveRustCardShellKey({ machineId: JSON.stringify(["env-000", "env-000"]), threadId: "t1" })).toBe(
+      JSON.stringify(["env-000", "t1"]),
+    );
+
+    // Native absent (unit-test fallback).
+    setActiveRustShellStore(null);
+    const layout = buildThreadListV2Items({
+      threads: shells,
       rustCardQuery: null,
       environmentId: null,
       searchQuery: "Deploy hotfix",

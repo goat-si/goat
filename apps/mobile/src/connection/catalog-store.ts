@@ -20,6 +20,7 @@ import {
   CATALOG_METADATA_KEY,
   defaultHotShellKvStore,
   isDurableHotShellStorageAvailable,
+  isRustHotShellBackendActive,
   readStoredHubEnvironmentIdSync,
   waitForRustHotShellReady,
   type HotShellKvStore,
@@ -227,7 +228,12 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
         // hydration have settled so steady-state catalog reads/writes hit Rust SQLite directly.
         yield* Effect.promise(() => waitForRustHotShellReady());
       }
-      if (usingDefaultLocalStore && !isTestRuntime() && !isDurableHotShellStorageAvailable()) {
+      if (
+        usingDefaultLocalStore &&
+        !isTestRuntime() &&
+        !isDurableHotShellStorageAvailable() &&
+        !isRustHotShellBackendActive()
+      ) {
         return yield* catalogError(
           "open",
           "Durable local catalog storage is unavailable; refusing ephemeral in-memory fallback.",

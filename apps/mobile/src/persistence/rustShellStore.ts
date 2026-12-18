@@ -154,6 +154,7 @@ export function createRustShellCardSync(
   options?: {
     readonly nowMs?: () => number;
     readonly onCommit?: () => void;
+    readonly onClear?: () => void;
     readonly onError?: (op: string, cause: unknown) => void;
   },
 ): RustShellCardSync {
@@ -568,6 +569,7 @@ export function createRustShellCardSync(
         index.clear();
         syncedByEnv.set(environmentId, { cards: new Map(), index });
         pendingByEnv.delete(environmentId);
+        options?.onClear?.();
         options?.onCommit?.();
         return { status: "saved" };
       }
@@ -654,6 +656,7 @@ export function createRustShellCardSync(
       index.clear();
       syncedByEnv.set(environmentId, { cards: new Map(), index });
       pendingByEnv.delete(environmentId);
+      options?.onClear?.();
       options?.onCommit?.();
       return { status: "saved" };
     } catch (cause) {
@@ -695,6 +698,7 @@ export function createRustShellCardSync(
       if (keysOutcome.status === "saved") {
         syncedByEnv.clear();
         pendingByEnv.clear();
+        options?.onClear?.();
         options?.onCommit?.();
       }
       return keysOutcome;
@@ -728,6 +732,7 @@ export function createRustShellCardSync(
       globalClearEpoch += 1;
       syncedByEnv.clear();
       pendingByEnv.clear();
+      options?.onClear?.();
     },
     resetTracking: (environmentId) => {
       if (environmentId === undefined) {
@@ -770,6 +775,8 @@ export interface ActiveRustShellStore {
   readonly cardSync: RustShellCardSync;
   readonly query: RustShellQueryAdapter;
   readonly getRevision: () => number;
+  readonly getClearRevision?: () => number;
+  readonly bumpRevision: () => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -812,6 +819,7 @@ export function createActiveRustShellStore(
   },
 ): ActiveRustShellStore {
   let revision = 0;
+  let clearRevision = 0;
   const revListeners = new Set<() => void>();
   const bumpRevision = () => {
     revision += 1;
@@ -827,15 +835,20 @@ export function createActiveRustShellStore(
     native,
     kvAdapter: createRustShellKvAdapter(native, {
       ...options,
-      preserveKeysOnClear: [RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY],
+      preserveDurableKeys: true,
     }),
     cardSync: createRustShellCardSync(native, {
       ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
       ...(options?.onError !== undefined ? { onError: options.onError } : {}),
+      onClear: () => {
+        clearRevision += 1;
+      },
       onCommit: bumpRevision,
     }),
     query: createRustShellQueryAdapter(native),
     getRevision: () => revision,
+    getClearRevision: () => clearRevision,
+    bumpRevision,
     subscribe: (listener) => {
       revListeners.add(listener);
       return () => {

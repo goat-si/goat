@@ -41,9 +41,9 @@ import type {
 import { foregroundResumeCoordinator } from "../../state/foreground-resume-coordinator";
 import {
   applyRustShellMachineCountsToSummaries,
-  useRustShellMachineCounts,
   type RustShellMachineCountsSummary,
-} from "../../state/queries";
+} from "../../state/rustShellQueries";
+import { useRustShellMachineCounts } from "../../state/useRustShellQueries";
 import { MAX_LIVE_MACHINES } from "../../state/steadyShells";
 import * as ThreadsState from "../../state/threads";
 import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
@@ -323,6 +323,8 @@ export function applyHotShellSummariesToNonLiveMachines(
   options: {
     readonly liveMachineIds: ReadonlySet<string>;
     readonly hotShellSnapshot: HotShellSnapshot | null;
+    /** Machines answered authoritatively by Rust `shell_summary` (even when count is 0). */
+    readonly rustCountedIds?: ReadonlySet<string> | ReadonlyMap<string, unknown>;
   },
 ): ReadonlyArray<FleetMachineSummary> {
   const cachedMachines = options.hotShellSnapshot?.machines;
@@ -336,8 +338,14 @@ export function applyHotShellSummariesToNonLiveMachines(
   let changed = false;
   const merged = summaries.map((summary) => {
     const id = String(summary.environmentId);
-    // Switched Off on its hub (#4778): the cached counts are from before the switch, like its host's.
-    if (options.liveMachineIds.has(id) || summary.hostCounted || summary.status === "switched_off") {
+    // Switched Off on its hub (#4778) or authoritatively counted by Rust `shell_summary`:
+    // never overwrite confirmed zero counts with stale hot-shell snapshots.
+    if (
+      options.liveMachineIds.has(id) ||
+      summary.hostCounted ||
+      summary.status === "switched_off" ||
+      options.rustCountedIds?.has(id) === true
+    ) {
       return summary;
     }
     const cached = cachedById.get(id);
@@ -783,6 +791,7 @@ function deriveFleetMachineSummaries(
   return applyHotShellSummariesToNonLiveMachines(withRustCounts, {
     liveMachineIds: liveMachineIdSet,
     hotShellSnapshot: input.hotShellSnapshot,
+    rustCountedIds: input.rustMachineCounts.byMachine,
   });
 }
 

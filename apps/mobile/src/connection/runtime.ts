@@ -31,6 +31,7 @@ import type { FoundationHotModule } from "../lib/foundation-fast-refresh";
 import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
 import * as Runtime from "../lib/runtime";
 import {
+  closeLegacyHotShellSqliteHandle,
   defaultHotShellKvStore,
   readStoredHubEnvironmentIdSync,
   registerRustHotShellBootstrap,
@@ -696,6 +697,7 @@ const lazyLaunchRustShellPersistence = createLazyLaunchRustShellPersistence({
     });
     AppState.addEventListener("change", resumeFlush.onAppStateChange);
     registerAppBackgroundFlushHook(() => {
+      closeLegacyHotShellSqliteHandle();
       void store.cardSync.flushPending().catch(() => undefined);
       void store.kvAdapter.flushPending().catch(() => undefined);
     });

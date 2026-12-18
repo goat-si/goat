@@ -643,3 +643,74 @@ fn trim_memory_and_background_suspend_release_all_sqlite_locks_for_exclusive_ext
     assert_eq!(summary_after, summary_before);
     assert!(cache.verify_consistency(2).expect("verify").is_empty());
 }
+
+#[test]
+fn index_only_upsert_preserves_existing_payload_and_card_seq() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cache.sqlite");
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+
+    let mut baseline_card = sample_card(1, 42);
+    baseline_card.card_seq = 77;
+    baseline_card.payload = br#"{"id":"thr-000042","baseline":true}"#.to_vec();
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards {
+                cards: vec![baseline_card.clone()],
+            },
+        )
+        .expect("seed baseline");
+
+    // Live UI index-only refresh omits payload & card_seq while updating title/status.
+    let mut index_only = baseline_card.clone();
+    index_only.title = "Live renamed thread".into();
+    index_only.running = true;
+    index_only.card_seq = 0;
+    index_only.payload = Vec::new();
+    cache
+        .write(
+            1,
+            WriteClass::Optional,
+            CacheWrite::UpsertShellCards {
+                cards: vec![index_only.clone()],
+            },
+        )
+        .expect("index-only refresh");
+
+    let page = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                search_query: Some("renamed".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            10,
+        )
+        .expect("query")
+        .value;
+    assert_eq!(page.cards.len(), 1);
+    assert_eq!(page.cards[0].title, "Live renamed thread");
+    assert!(page.cards[0].running);
+    assert_eq!(page.cards[0].card_seq, 77);
+    assert_eq!(
+        page.cards[0].payload,
+        br#"{"id":"thr-000042","baseline":true}"#
+    );
+
+    // Repeating the same index-only update must write 0 WAL bytes.
+    let wal_before = wal_bytes(&db);
+    cache
+        .write(
+            1,
+            WriteClass::Optional,
+            CacheWrite::UpsertShellCards {
+                cards: vec![index_only],
+            },
+        )
+        .expect("no-op index-only repeat");
+    assert_eq!(wal_bytes(&db), wal_before);
+}

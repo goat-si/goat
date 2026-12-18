@@ -52,47 +52,54 @@ import {
   type CheckpointDiffTarget,
 } from "./queryTargets";
 import {
-  RUST_SHELL_DEFAULT_PAGE_LIMIT,
-  getActiveRustShellStore,
-  queryCardsInMemoryFallback,
-  subscribeActiveRustShellStore,
-  summarizeCardsInMemoryFallback,
-  type RustCardQueryCursor,
-  type RustCardQueryFilter,
-  type RustShellCardRecord,
-  type RustShellCardsPage,
-  type RustShellSummary,
-} from "../persistence/rustShellStore";
-import {
   EMPTY_RUST_MACHINE_COUNTS,
+  EMPTY_RUST_THREAD_LIST_PAGE,
   applyRustShellMachineCountsToSummaries,
   buildRustThreadListFilter,
+  buildThreadByKeyMap,
+  canonicalThreadLookupKey,
   mapRustSummaryToMachineCounts,
   parseRustShellScopedMachineId,
+  projectLiveShellToRustCard,
   queryRustShellThreadPage,
   resolveRustCardShellKey,
   resolveRustProjectFilter,
   resolveRustShellMachineId,
   resolveUiMachineKeyFromRustMachineId,
   summarizeRustShellMachines,
+  syncLiveShellThreadsToRustIndex,
   type RustShellMachineCountsSummary,
   type RustShellProjectScopeRef,
   type RustThreadListQueryPage,
 } from "./rustShellQueries";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import {
+  useRustShellCardQuery,
+  useRustShellMachineCounts,
+  useRustShellSummary,
+  useRustShellThreadListQuery,
+} from "./useRustShellQueries";
 
 export {
   EMPTY_RUST_MACHINE_COUNTS,
+  EMPTY_RUST_THREAD_LIST_PAGE,
   applyRustShellMachineCountsToSummaries,
   buildRustThreadListFilter,
+  buildThreadByKeyMap,
+  canonicalThreadLookupKey,
   mapRustSummaryToMachineCounts,
   parseRustShellScopedMachineId,
+  projectLiveShellToRustCard,
   queryRustShellThreadPage,
   resolveRustCardShellKey,
   resolveRustProjectFilter,
   resolveRustShellMachineId,
   resolveUiMachineKeyFromRustMachineId,
   summarizeRustShellMachines,
+  syncLiveShellThreadsToRustIndex,
+  useRustShellCardQuery,
+  useRustShellMachineCounts,
+  useRustShellSummary,
+  useRustShellThreadListQuery,
   type RustShellMachineCountsSummary,
   type RustShellProjectScopeRef,
   type RustThreadListQueryPage,
@@ -598,338 +605,4 @@ export function useTurnItemDetail(
           },
         }),
   );
-}
-
-const EMPTY_RUST_SHELL_PAGE: RustShellCardsPage = Object.freeze({
-  cards: Object.freeze([]),
-  nextCursor: null,
-  hasMore: false,
-});
-
-const EMPTY_RUST_SHELL_SUMMARY: RustShellSummary = Object.freeze({
-  totalCards: 0,
-  archivedCards: 0,
-  totalRunning: 0,
-  totalNeedsYou: 0,
-  machines: Object.freeze([]),
-});
-
-function useActiveRustShellStoreState() {
-  const [store, setStore] = useState(() => getActiveRustShellStore());
-  const [storeRevision, setStoreRevision] = useState(() => store?.getRevision() ?? 0);
-
-  useEffect(() => {
-    const syncStore = () => {
-      const current = getActiveRustShellStore();
-      setStore(current);
-      setStoreRevision(current?.getRevision() ?? 0);
-    };
-    syncStore();
-    return subscribeActiveRustShellStore(syncStore);
-  }, []);
-
-  useEffect(() => {
-    if (store === null) return;
-    setStoreRevision(store.getRevision());
-    return store.subscribe(() => {
-      setStoreRevision(store.getRevision());
-    });
-  }, [store]);
-
-  return { store, storeRevision };
-}
-
-/**
- * Cursor-paged card query backed by Rust `goat2-client-cache` indexed SQL + FTS5 when the native
- * shell store is active, subscribing to store activation and committed revisions with explicit
- * loading/error/source tracking and deterministic JS fallback.
- */
-export function useRustShellCardQuery(input: {
-  readonly filter: RustCardQueryFilter;
-  readonly cursor?: RustCardQueryCursor | null;
-  readonly limit?: number;
-  readonly fallbackCards?: ReadonlyArray<RustShellCardRecord>;
-}): {
-  readonly page: RustShellCardsPage;
-  readonly isPending: boolean;
-  readonly failed: boolean;
-  readonly usedRust: boolean;
-} {
-  const machineId = input.filter.machineId ?? null;
-  const projectId = input.filter.projectId ?? null;
-  const parentThreadId = input.filter.parentThreadId ?? null;
-  const needsYou = input.filter.needsYou ?? null;
-  const running = input.filter.running ?? null;
-  const searchQuery = input.filter.searchQuery ?? null;
-  const archived = input.filter.archived ?? null;
-  const cursorUpdatedAtMs = input.cursor?.updatedAtMs ?? null;
-  const cursorThreadId = input.cursor?.threadId ?? null;
-  const cursorMachineId = input.cursor?.machineId ?? null;
-  const limit = input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT;
-  const fallbackCards = input.fallbackCards;
-  const { store, storeRevision } = useActiveRustShellStoreState();
-
-  const normalizedFilter = useMemo<RustCardQueryFilter>(
-    () => ({
-      machineId,
-      projectId,
-      parentThreadId,
-      needsYou,
-      running,
-      searchQuery,
-      archived,
-    }),
-    [machineId, projectId, parentThreadId, needsYou, running, searchQuery, archived],
-  );
-  const normalizedCursor = useMemo<RustCardQueryCursor | null>(
-    () =>
-      cursorUpdatedAtMs !== null && cursorThreadId !== null && cursorMachineId !== null
-        ? {
-            updatedAtMs: cursorUpdatedAtMs,
-            threadId: cursorThreadId,
-            machineId: cursorMachineId,
-          }
-        : null,
-    [cursorUpdatedAtMs, cursorThreadId, cursorMachineId],
-  );
-  const requestKey = JSON.stringify([normalizedFilter, normalizedCursor, limit, storeRevision]);
-  const [state, setState] = useState<{
-    readonly key: string | null;
-    readonly store: typeof store;
-    readonly status: "idle" | "ready" | "error";
-    readonly page: RustShellCardsPage;
-  }>(() => ({
-    key: null,
-    store,
-    status: "idle",
-    page: EMPTY_RUST_SHELL_PAGE,
-  }));
-
-  useEffect(() => {
-    if (store === null) return;
-    let cancelled = false;
-    void store.query
-      .queryCards(normalizedFilter, normalizedCursor, limit)
-      .then((page) => {
-        if (!cancelled) {
-          setState({ key: requestKey, store, status: "ready", page });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          // Never silently degrade to an O(N) JS full-array scan while the native Rust store is active;
-          // JS fallback is strictly reserved for environments without native bindings (`store === null`).
-          setState({
-            key: requestKey,
-            store,
-            status: "error",
-            page: EMPTY_RUST_SHELL_PAGE,
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [store, normalizedFilter, normalizedCursor, limit, requestKey]);
-
-  const settled =
-    store !== null && state.store === store && state.key === requestKey && state.status !== "idle";
-  const useFallback = store === null;
-  const fallbackPage = useMemo(
-    () =>
-      useFallback
-        ? queryCardsInMemoryFallback(fallbackCards ?? [], normalizedFilter, normalizedCursor, limit)
-        : null,
-    [useFallback, fallbackCards, normalizedFilter, normalizedCursor, limit],
-  );
-
-  if (store === null) {
-    return {
-      page: fallbackPage ?? EMPTY_RUST_SHELL_PAGE,
-      isPending: false,
-      failed: false,
-      usedRust: false,
-    };
-  }
-  return {
-    page: settled ? state.page : EMPTY_RUST_SHELL_PAGE,
-    isPending: !settled,
-    failed: settled && state.status === "error",
-    usedRust: settled && state.status === "ready",
-  };
-}
-
-/**
- * Global and per-machine shell card counts backed by Rust `shell_summary` (O(machines) indexed SQL)
- * when available, reactive to store activation and committed deltas, with deterministic JS fallback.
- */
-export function useRustShellSummary(input?: {
-  readonly revision?: number;
-  readonly fallbackCards?: ReadonlyArray<RustShellCardRecord>;
-}): {
-  readonly summary: RustShellSummary;
-  readonly isPending: boolean;
-  readonly failed: boolean;
-  readonly usedRust: boolean;
-} {
-  const { store, storeRevision } = useActiveRustShellStoreState();
-  const requestRevision = `${storeRevision}:${input?.revision ?? 0}`;
-  const fallbackCards = input?.fallbackCards;
-  const [state, setState] = useState<{
-    readonly revision: string | null;
-    readonly store: typeof store;
-    readonly status: "idle" | "ready" | "error";
-    readonly summary: RustShellSummary;
-  }>(() => ({
-    revision: null,
-    store,
-    status: "idle",
-    summary: EMPTY_RUST_SHELL_SUMMARY,
-  }));
-
-  useEffect(() => {
-    if (store === null) return;
-    let cancelled = false;
-    void store.query
-      .shellSummary()
-      .then((summary) => {
-        if (!cancelled) {
-          setState({ revision: requestRevision, store, status: "ready", summary });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          // Never silently degrade to an O(N) JS scan while the native Rust store is active.
-          setState({
-            revision: requestRevision,
-            store,
-            status: "error",
-            summary: EMPTY_RUST_SHELL_SUMMARY,
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [store, requestRevision]);
-
-  const settled =
-    store !== null &&
-    state.store === store &&
-    state.revision === requestRevision &&
-    state.status !== "idle";
-  const useFallback = store === null;
-  const fallbackSummary = useMemo(
-    () => (useFallback ? summarizeCardsInMemoryFallback(fallbackCards ?? []) : null),
-    [useFallback, fallbackCards],
-  );
-
-  if (store === null) {
-    return {
-      summary: fallbackSummary ?? EMPTY_RUST_SHELL_SUMMARY,
-      isPending: false,
-      failed: false,
-      usedRust: false,
-    };
-  }
-  return {
-    summary: settled ? state.summary : EMPTY_RUST_SHELL_SUMMARY,
-    isPending: !settled,
-    failed: settled && state.status === "error",
-    usedRust: settled && state.status === "ready",
-  };
-}
-
-/**
- * O(machines) per-machine counts backed by Rust `shell_summary` when native bindings are active;
- * returns `EMPTY_RUST_MACHINE_COUNTS` with zero extra work in unit-test environments (`store === null`).
- */
-export function useRustShellMachineCounts(enabled = true): RustShellMachineCountsSummary {
-  const { store, storeRevision } = useActiveRustShellStoreState();
-  const [counts, setCounts] = useState<RustShellMachineCountsSummary>(EMPTY_RUST_MACHINE_COUNTS);
-
-  useEffect(() => {
-    if (!enabled || store === null) return;
-    let cancelled = false;
-    void summarizeRustShellMachines(store)
-      .then((next) => {
-        if (!cancelled) setCounts(next);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled, store, storeRevision]);
-
-  return store === null || !enabled ? EMPTY_RUST_MACHINE_COUNTS : counts;
-}
-
-/**
- * Thread-list query hook powered by Rust `CardIndexes` / `query_cards` + FTS5 when the native
- * shell store is active. Returns `null` when native bindings are absent (unit tests) so callers
- * fall back cleanly without changing unit-test behavior.
- */
-export function useRustShellThreadListQuery(input: {
-  readonly environmentId: EnvironmentId | null;
-  readonly projectRefs?: ReadonlyArray<RustShellProjectScopeRef> | null;
-  readonly searchQuery: string;
-  readonly limit?: number;
-  readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
-}): {
-  readonly page: RustThreadListQueryPage | null;
-  readonly isPending: boolean;
-  readonly failed: boolean;
-  readonly usedRust: boolean;
-} {
-  const { store, storeRevision } = useActiveRustShellStoreState();
-  const limit = input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT;
-  const requestKey =
-    store === null
-      ? null
-      : JSON.stringify([
-          input.environmentId,
-          input.projectRefs ?? null,
-          input.searchQuery.trim(),
-          limit,
-          storeRevision,
-        ]);
-  const [state, setState] = useState<{
-    readonly key: string | null;
-    readonly store: typeof store;
-    readonly status: "idle" | "ready" | "error";
-    readonly page: RustThreadListQueryPage | null;
-  }>({ key: null, store: null, status: "idle", page: null });
-
-  useEffect(() => {
-    if (store === null || requestKey === null) return;
-    let cancelled = false;
-    void queryRustShellThreadPage(store, {
-      environmentId: input.environmentId,
-      projectRefs: input.projectRefs,
-      searchQuery: input.searchQuery,
-      limit,
-      threadByKey: input.threadByKey,
-    })
-      .then((page) => {
-        if (!cancelled) setState({ key: requestKey, store, status: "ready", page });
-      })
-      .catch(() => {
-        if (!cancelled) setState({ key: requestKey, store, status: "error", page: null });
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestKey captures filter/limit/revision structurally
-  }, [store, requestKey, input.threadByKey]);
-
-  if (store === null) {
-    return { page: null, isPending: false, failed: false, usedRust: false };
-  }
-  const settled = state.store === store && state.key === requestKey && state.status !== "idle";
-  return {
-    page: settled ? state.page : null,
-    isPending: !settled,
-    failed: settled && state.status === "error",
-    usedRust: true,
-  };
 }
