@@ -22,6 +22,7 @@ impl ConnectionSupervisor {
         candidates: Vec<RouteCandidate>,
         now_ms: u64,
     ) -> Result<Vec<String>, SupervisorError> {
+        self.observe_time(now_ms);
         let Some(host) = self.catalog.get(environment_id).cloned() else {
             return Err(SupervisorError::MachineNotFound {
                 environment_id: environment_id.to_owned(),
@@ -115,6 +116,7 @@ impl ConnectionSupervisor {
         measured_rtt_ms: Option<u64>,
         now_ms: u64,
     ) -> SocketEventDisposition {
+        self.observe_time(now_ms);
         let host = self.catalog.get(environment_id).cloned();
         let host_enabled = host.as_ref().is_some_and(|h| h.enabled);
         let route_allowed = host.as_ref().is_some_and(|h| {
@@ -126,6 +128,19 @@ impl ConnectionSupervisor {
                 })
         });
 
+        // Recognize an already-active incumbent before new-dial gating (4430 / background / offline)
+        // so duplicate connected notifications stay idempotent and never tear down a live session.
+        if host_enabled && route_allowed && self.router.is_active_socket(environment_id, socket_id)
+        {
+            let _ = self.router.resolve_socket_connected(
+                environment_id,
+                socket_id,
+                measured_rtt_ms,
+                now_ms,
+            );
+            return SocketEventDisposition::Applied;
+        }
+
         // Reject promotion if host was disabled, route disallowed, or governor forbids dialing.
         if !host_enabled
             || !route_allowed
@@ -136,7 +151,7 @@ impl ConnectionSupervisor {
                 .on_socket_terminated(environment_id, socket_id, now_ms)
                 .is_some()
             {
-                self.governor.release_socket(environment_id, socket_id);
+                self.release_governor_socket(environment_id, socket_id);
                 self.cancel_or_close_socket(
                     environment_id,
                     socket_id,
@@ -177,8 +192,7 @@ impl ConnectionSupervisor {
                 SocketEventDisposition::StaleDropped
             }
             RaceWinOutcome::KeptIncumbent { rejected_socket_id } => {
-                self.governor
-                    .release_socket(environment_id, &rejected_socket_id);
+                self.release_governor_socket(environment_id, &rejected_socket_id);
                 self.cancel_or_close_socket(
                     environment_id,
                     &rejected_socket_id,
@@ -195,7 +209,7 @@ impl ConnectionSupervisor {
                 loser_socket_ids,
             } => {
                 for loser in loser_socket_ids {
-                    self.governor.release_socket(environment_id, &loser);
+                    self.release_governor_socket(environment_id, &loser);
                     self.cancel_or_close_socket(
                         environment_id,
                         &loser,
@@ -231,6 +245,7 @@ impl ConnectionSupervisor {
         socket_id: &str,
         now_ms: u64,
     ) -> SocketEventDisposition {
+        self.observe_time(now_ms);
         if !self.router.is_active_socket(environment_id, socket_id) {
             self.stale_socket_events_dropped = self.stale_socket_events_dropped.saturating_add(1);
             return SocketEventDisposition::StaleDropped;
@@ -248,6 +263,7 @@ impl ConnectionSupervisor {
         reason: String,
         now_ms: u64,
     ) -> SocketEventDisposition {
+        self.observe_time(now_ms);
         let Some((was_active, failed_route_id)) =
             self.router
                 .on_socket_terminated(environment_id, socket_id, now_ms)
@@ -262,7 +278,7 @@ impl ConnectionSupervisor {
         }
 
         if !was_active {
-            self.governor.release_socket(environment_id, socket_id);
+            self.release_governor_socket(environment_id, socket_id);
             if self.router.active_socket_id(environment_id).is_some()
                 || self.router.has_racing_sockets(environment_id)
             {
@@ -272,7 +288,7 @@ impl ConnectionSupervisor {
             // Active socket dropped: cancel & unfence any in-flight upgrade/resume racer BEFORE
             // allocating a fast-failover leg or entering Backoff/CircuitOpen.
             for extra in self.router.clear_racing_sockets(environment_id) {
-                self.governor.release_socket(environment_id, &extra);
+                self.release_governor_socket(environment_id, &extra);
                 self.cancel_or_close_socket(environment_id, &extra, SocketEvictionReason::Replaced);
             }
         }
@@ -321,11 +337,27 @@ impl ConnectionSupervisor {
     /// Advance deterministic timers for direct idle/background close, OPT-4 quiet keepalives,
     /// backoff retries, and circuit breaker half-open probes.
     pub fn tick(&mut self, now_ms: u64) {
+        self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         let due_redials = self.governor.tick(now_ms, &mut effects);
         self.absorb_effects(effects);
-        for env_id in due_redials {
+        self.schedule_ranked_eligible_hosts(due_redials, now_ms);
+    }
+
+    /// Walk ranked eligible hosts and launch races only into currently free slots, so an
+    /// unroutable host (e.g. `DirectOnly` with no hints) never starves later routable hosts.
+    pub(crate) fn schedule_ranked_eligible_hosts(&mut self, ranked: Vec<String>, now_ms: u64) {
+        for env_id in ranked {
+            if !self.governor.has_free_slot_for(&env_id) {
+                continue;
+            }
             let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
+        }
+    }
+
+    fn release_governor_socket(&mut self, environment_id: &str, socket_id: &str) {
+        if let Some(event) = self.governor.release_socket(environment_id, socket_id) {
+            self.events.push(event);
         }
     }
 
@@ -351,8 +383,7 @@ impl ConnectionSupervisor {
             .router
             .prune_disallowed_racing_sockets(&host.environment_id, host.route_preference);
         for socket_id in pruned {
-            self.governor
-                .release_socket(&host.environment_id, &socket_id);
+            self.release_governor_socket(&host.environment_id, &socket_id);
             self.cancel_or_close_socket(
                 &host.environment_id,
                 &socket_id,
@@ -367,12 +398,16 @@ impl ConnectionSupervisor {
                 super::events::GovernorHostState::Connecting { .. }
             )
         {
+            let now_ms = self.last_now_ms;
             let mut effects = GovernorEffects::default();
             self.governor
-                .on_rejected_last_handshake(&host.environment_id, 0, &mut effects);
+                .on_rejected_last_handshake(&host.environment_id, now_ms, &mut effects);
             self.absorb_effects(effects);
-            if self.governor.is_dial_permitted(&host.environment_id, 0) {
-                let _ = self.launch_race_for_host(&host.environment_id, Vec::new(), 0);
+            if self
+                .governor
+                .is_dial_permitted(&host.environment_id, now_ms)
+            {
+                let _ = self.launch_race_for_host(&host.environment_id, Vec::new(), now_ms);
             }
         }
     }
@@ -428,7 +463,7 @@ impl ConnectionSupervisor {
             true,
         );
         for old_racer in replaced_racers {
-            self.governor.release_socket(environment_id, &old_racer);
+            self.release_governor_socket(environment_id, &old_racer);
             self.cancel_or_close_socket(environment_id, &old_racer, SocketEvictionReason::Replaced);
         }
         if legs.is_empty() {
@@ -522,9 +557,9 @@ impl ConnectionSupervisor {
                 reason,
             } = cmd
             {
-                let _ = self
-                    .router
-                    .on_socket_terminated(&environment_id, &socket_id, 0);
+                let _ =
+                    self.router
+                        .on_socket_terminated(&environment_id, &socket_id, self.last_now_ms);
                 self.cancel_or_close_socket(&environment_id, &socket_id, reason);
                 if matches!(
                     reason,

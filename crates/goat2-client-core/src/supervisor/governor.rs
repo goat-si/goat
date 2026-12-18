@@ -179,9 +179,12 @@ impl ConnectionGovernor {
         entry.backoff.record_over_cap(now_ms, None)
     }
 
-    pub(crate) fn release_socket(&mut self, environment_id: &str, socket_id: &str) {
+    pub(crate) fn release_socket(
+        &mut self,
+        environment_id: &str,
+        socket_id: &str,
+    ) -> Option<SupervisorEvent> {
         self.slots.release_socket(environment_id, socket_id);
-        // P2-1: Keep Connecting.socket_id/route_kind aligned when a surviving racer promotes.
         if let Some((surviving_id, surviving_kind)) = self.slots.primary_slot_socket(environment_id)
             && let Some(entry) = self.hosts.get_mut(environment_id)
             && let GovernorHostState::Connecting {
@@ -193,7 +196,13 @@ impl ConnectionGovernor {
         {
             *cur_id = surviving_id;
             *cur_kind = surviving_kind;
+            return Some(SupervisorEvent::HostStateChanged {
+                environment_id: environment_id.to_owned(),
+                state: entry.state.clone(),
+                status: ConnectionStatus::Connecting,
+            });
         }
+        None
     }
 
     pub(crate) fn mark_connect_desired(

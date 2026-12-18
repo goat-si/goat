@@ -33,6 +33,7 @@ pub struct ConnectionSupervisor {
     pub(crate) commands: VecDeque<SupervisorCommand>,
     pub(crate) stale_socket_events_dropped: u64,
     pub(crate) failovers_triggered: u64,
+    pub(crate) last_now_ms: u64,
 }
 
 impl Default for ConnectionSupervisor {
@@ -69,6 +70,7 @@ impl ConnectionSupervisor {
             commands: VecDeque::new(),
             stale_socket_events_dropped: 0,
             failovers_triggered: 0,
+            last_now_ms: 0,
         }
     }
 
@@ -194,10 +196,12 @@ impl ConnectionSupervisor {
     }
 
     pub fn focus_host(&mut self, environment_id: Option<String>, now_ms: u64) {
+        self.observe_time(now_ms);
         self.governor.focus_host(environment_id, now_ms);
     }
 
     pub fn set_lifecycle_phase(&mut self, phase: AppLifecyclePhase, now_ms: u64) {
+        self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         let to_resume = self
             .governor
@@ -206,9 +210,7 @@ impl ConnectionSupervisor {
             self.cancel_pending_dials_for_restriction(&mut effects);
         }
         self.absorb_effects(effects);
-        for env_id in to_resume {
-            let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
-        }
+        self.schedule_ranked_eligible_hosts(to_resume, now_ms);
     }
 
     pub fn set_tab_visible(&mut self, visible: bool) {
@@ -218,6 +220,7 @@ impl ConnectionSupervisor {
     }
 
     pub fn set_client_surface(&mut self, surface: ClientSurface, now_ms: u64) {
+        self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         let to_resume = self
             .governor
@@ -226,12 +229,11 @@ impl ConnectionSupervisor {
             self.cancel_pending_dials_for_restriction(&mut effects);
         }
         self.absorb_effects(effects);
-        for env_id in to_resume {
-            let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
-        }
+        self.schedule_ranked_eligible_hosts(to_resume, now_ms);
     }
 
     pub fn set_network_connectivity(&mut self, connectivity: NetworkConnectivity, now_ms: u64) {
+        self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         let eligible = self
             .governor
@@ -242,25 +244,27 @@ impl ConnectionSupervisor {
             self.router.reset_cooldowns_on_network_change();
         }
         self.absorb_effects(effects);
-        for env_id in eligible {
-            let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
-        }
+        self.schedule_ranked_eligible_hosts(eligible, now_ms);
     }
 
     pub fn on_network_path_changed(&mut self, now_ms: u64) {
+        self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         self.router.reset_cooldowns_on_network_change();
         let eligible = self.governor.on_network_path_changed(now_ms, &mut effects);
         self.absorb_effects(effects);
-        for env_id in eligible {
-            let _ = self.launch_race_for_host(&env_id, Vec::new(), now_ms);
-        }
+        self.schedule_ranked_eligible_hosts(eligible, now_ms);
     }
 
     pub fn on_background_quiesce(&mut self, now_ms: u64) {
+        self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         self.governor.on_background_quiesce(now_ms, &mut effects);
         self.absorb_effects(effects);
+    }
+
+    pub(crate) fn observe_time(&mut self, now_ms: u64) {
+        self.last_now_ms = self.last_now_ms.max(now_ms);
     }
 
     pub fn drain_events(&mut self, max_bytes: u64) -> SupervisorEventBatch {

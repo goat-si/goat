@@ -1,12 +1,13 @@
-//! Deterministic regression tests proving every R3 P1 and P2-1 finding is fixed.
+//! Deterministic regression tests proving every R3 and R4 P1/P2 finding is fixed.
 
-use crate::contracts::AppLifecyclePhase;
+use crate::contracts::{AppLifecyclePhase, DEFAULT_DRAIN_BATCH_BYTES};
 
 use super::{
     CatalogHostInput, ConnectionStatus, ConnectionSupervisor, DIRECT_SOCKET_SWITCH_GRACE_MS,
     DirectAddressHint, DrainState, GovernorHostState, HostRole, KEEPALIVE_MOBILE_QUIET_INTERVAL_MS,
-    MachineConnectionKind, PEN_OVER_CAP_CLOSE_CODE, PeerReachability, RouteCandidate, RouteKind,
-    RoutePreference, STICKY_WINNER_HYSTERESIS_MS, SocketEventDisposition, SupervisorCommand,
+    MachineConnectionKind, NetworkConnectivity, PEN_OVER_CAP_CLOSE_CODE, PeerReachability,
+    RouteCandidate, RouteKind, RoutePreference, STICKY_WINNER_HYSTERESIS_MS,
+    SocketEventDisposition, SupervisorCommand, SupervisorEvent,
 };
 
 fn host(id: &str) -> CatalogHostInput {
@@ -279,5 +280,176 @@ fn r3_p1_4_slot_confirmation_respects_reservation_and_duplicate_incumbent_keeps_
             assert_eq!(route_kind, RouteKind::PenRelay);
         }
         other => panic!("expected Connecting on surviving relay, got {other:?}"),
+    }
+    // R4 P2-1: Surviving racer promotion emits a HostStateChanged event on drain_events.
+    let batch = sup3.drain_events(DEFAULT_DRAIN_BATCH_BYTES);
+    assert!(batch.events.iter().any(|ev| matches!(
+        ev,
+        SupervisorEvent::HostStateChanged {
+            environment_id,
+            state: GovernorHostState::Connecting { socket_id, route_kind: RouteKind::PenRelay, .. },
+            status: ConnectionStatus::Connecting,
+        } if environment_id == "race" && socket_id == &legs[1]
+    )));
+}
+
+#[test]
+fn r4_p1_1_unroutable_first_candidate_does_not_starve_routable_peer() {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    let mut a = host("a-direct-only");
+    a.route_preference = RoutePreference::DirectOnly;
+    a.direct_addresses = vec![DirectAddressHint {
+        address: "192.168.1.10".into(),
+        port: 8443,
+        route_kind: RouteKind::DirectLan,
+        observed_at_ms: 1_000,
+    }];
+    let b = host("b-pen");
+    sup.upsert_host(a).expect("seed a");
+    sup.upsert_host(b).expect("seed b");
+
+    // Offline: both A (DirectOnly) and B (Pen) request connections (no preset Home host).
+    sup.set_network_connectivity(NetworkConnectivity::Offline, 1_000);
+    assert!(
+        sup.request_connect("a-direct-only", vec![], 1_010)
+            .expect("req a")
+            .is_empty()
+    );
+    assert!(
+        sup.request_connect("b-pen", vec![], 1_020)
+            .expect("req b")
+            .is_empty()
+    );
+
+    // Remove A's final direct hint while offline, then return online.
+    sup.update_direct_addresses("a-direct-only", vec![], None)
+        .expect("clear a hints");
+    let _ = sup.take_commands();
+
+    sup.set_network_connectivity(NetworkConnectivity::Online, 2_000);
+    let cmds = sup.take_commands();
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            SupervisorCommand::DialSocket { environment_id, .. } if environment_id == "b-pen"
+        )),
+        "B must dial immediately even though A ranked first with zero usable routes: {cmds:?}"
+    );
+    assert_eq!(sup.connection_status("b-pen"), ConnectionStatus::Connecting);
+    assert_eq!(sup.active_socket_count(), 1);
+}
+
+#[test]
+fn r4_p1_2_duplicate_active_incumbent_connected_is_idempotent_under_4430_bg_and_offline() {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    sup.upsert_host(host("env-inc")).expect("seed");
+    let r = sup
+        .request_connect(
+            "env-inc",
+            vec![RouteCandidate {
+                route_id: "relay".into(),
+                route_kind: RouteKind::PenRelay,
+                endpoint: "wss://relay.goat.si".into(),
+                rtt_estimate_ms: Some(50),
+            }],
+            1_000,
+        )
+        .expect("relay");
+    sup.on_socket_connected("env-inc", &r[0], Some(50), 1_050);
+
+    // Upgrade leg fails with 4430 at t=20_000; repeat connect preserves incumbent.
+    let upg = sup
+        .request_connect(
+            "env-inc",
+            vec![RouteCandidate {
+                route_id: "lan".into(),
+                route_kind: RouteKind::DirectLan,
+                endpoint: "192.168.1.9:8443".into(),
+                rtt_estimate_ms: Some(5),
+            }],
+            1_050 + STICKY_WINNER_HYSTERESIS_MS + 100,
+        )
+        .expect("upgrade");
+    sup.on_socket_closed(
+        "env-inc",
+        &upg[0],
+        Some(PEN_OVER_CAP_CLOSE_CODE),
+        "ERR_PEN_OVER_CAP".into(),
+        20_000,
+    );
+    let _ = sup.request_connect("env-inc", vec![], 20_100).expect("req");
+    let _ = sup.take_commands();
+
+    // Duplicate connected notification for the live incumbent under 4430 must NOT close it!
+    assert_eq!(
+        sup.on_socket_connected("env-inc", &r[0], Some(45), 20_200),
+        SocketEventDisposition::Applied
+    );
+    assert!(sup.take_commands().is_empty());
+    assert_eq!(
+        sup.connection_status("env-inc"),
+        ConnectionStatus::Connected
+    );
+
+    // Same in Background!
+    sup.set_lifecycle_phase(AppLifecyclePhase::Background, 21_000);
+    let _ = sup.take_commands();
+    assert_eq!(
+        sup.on_socket_connected("env-inc", &r[0], Some(44), 21_100),
+        SocketEventDisposition::Applied
+    );
+    assert!(sup.take_commands().is_empty());
+    assert_eq!(
+        sup.connection_status("env-inc"),
+        ConnectionStatus::Connected
+    );
+
+    // Same while Offline!
+    sup.set_lifecycle_phase(AppLifecyclePhase::Active, 22_000);
+    sup.set_network_connectivity(NetworkConnectivity::Offline, 22_100);
+    let _ = sup.take_commands();
+    assert_eq!(
+        sup.on_socket_connected("env-inc", &r[0], Some(43), 22_200),
+        SocketEventDisposition::Applied
+    );
+    assert!(sup.take_commands().is_empty());
+    assert_eq!(
+        sup.connection_status("env-inc"),
+        ConnectionStatus::Connected
+    );
+}
+
+#[test]
+fn r4_p2_2_catalog_replacement_stamps_monotonic_timestamp_not_zero() {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    let mut d = host("env-ts");
+    d.route_preference = RoutePreference::DirectOnly;
+    d.direct_addresses = vec![DirectAddressHint {
+        address: "192.168.1.10".into(),
+        port: 8443,
+        route_kind: RouteKind::DirectLan,
+        observed_at_ms: 5_000,
+    }];
+    sup.upsert_host(d).expect("seed");
+    let _ = sup.request_connect("env-ts", vec![], 5_000).expect("dial");
+    sup.tick(5_500);
+
+    sup.update_direct_addresses(
+        "env-ts",
+        vec![DirectAddressHint {
+            address: "192.168.1.20".into(),
+            port: 8443,
+            route_kind: RouteKind::DirectLan,
+            observed_at_ms: 5_500,
+        }],
+        None,
+    )
+    .expect("swap ip");
+
+    match sup.host_state("env-ts") {
+        GovernorHostState::Connecting { started_at_ms, .. } => {
+            assert_eq!(started_at_ms, 5_500);
+        }
+        other => panic!("expected Connecting with started_at_ms=5500, got {other:?}"),
     }
 }

@@ -239,8 +239,9 @@ impl ConnectionGovernor {
     }
 
     /// Role-aware eligibility reconciliation: restores preserved 4430/circuit deadlines without
-    /// dialing early, and schedules at most one Home and one Direct host ONLY into currently free
-    /// slots, prioritizing `home_host_id` and `focused_host_id` so lower-priority peers never evict them.
+    /// dialing early, and returns eligible hosts ranked by priority (`Home` before `Direct`,
+    /// `home_host_id` and `focused_host_id` first) so callers can advance past unroutable hosts
+    /// until free slots are actually reserved.
     pub(crate) fn reconcile_eligible_hosts(
         &mut self,
         now_ms: u64,
@@ -306,10 +307,20 @@ impl ConnectionGovernor {
             ready.push(env_id);
         }
 
-        self.select_hosts_for_free_slots(ready)
+        self.rank_eligible_candidates(ready)
     }
 
-    fn select_hosts_for_free_slots(&self, candidates: Vec<String>) -> Vec<String> {
+    /// True if `environment_id`'s resolved role currently has a free slot without evicting another host.
+    pub(crate) fn has_free_slot_for(&self, environment_id: &str) -> bool {
+        match self.slots.resolve_role(environment_id) {
+            SocketRole::Home => !self.slots.has_home_slot(),
+            SocketRole::Direct => {
+                self.slots.max_active_sockets() >= 2 && !self.slots.has_direct_slot()
+            }
+        }
+    }
+
+    fn rank_eligible_candidates(&self, candidates: Vec<String>) -> Vec<String> {
         let home_id = self.slots.home_host_id();
         let focused_id = self.slots.focused_host_id();
         let mut home_cands = Vec::new();
@@ -320,36 +331,38 @@ impl ConnectionGovernor {
                 SocketRole::Direct => direct_cands.push(id),
             }
         }
-        home_cands.sort_by_key(|id| {
-            if home_id == Some(id.as_str()) {
+        home_cands.sort_by(|a, b| {
+            let ka = if home_id == Some(a.as_str()) {
                 0u8
-            } else if focused_id == Some(id.as_str()) {
+            } else if focused_id == Some(a.as_str()) {
                 1u8
             } else {
                 2u8
-            }
+            };
+            let kb = if home_id == Some(b.as_str()) {
+                0u8
+            } else if focused_id == Some(b.as_str()) {
+                1u8
+            } else {
+                2u8
+            };
+            ka.cmp(&kb).then_with(|| a.cmp(b))
         });
-        direct_cands.sort_by_key(|id| {
-            if focused_id == Some(id.as_str()) {
+        direct_cands.sort_by(|a, b| {
+            let ka = if focused_id == Some(a.as_str()) {
                 0u8
             } else {
                 1u8
-            }
+            };
+            let kb = if focused_id == Some(b.as_str()) {
+                0u8
+            } else {
+                1u8
+            };
+            ka.cmp(&kb).then_with(|| a.cmp(b))
         });
-
-        let mut selected = Vec::new();
-        if !self.slots.has_home_slot()
-            && let Some(h) = home_cands.into_iter().next()
-        {
-            selected.push(h);
-        }
-        if self.slots.max_active_sockets() >= 2
-            && !self.slots.has_direct_slot()
-            && let Some(d) = direct_cands.into_iter().next()
-        {
-            selected.push(d);
-        }
-        selected
+        home_cands.extend(direct_cands);
+        home_cands
     }
 
     pub(crate) fn tick(&mut self, now_ms: u64, effects: &mut GovernorEffects) -> Vec<String> {
@@ -446,7 +459,7 @@ impl ConnectionGovernor {
                 _ => {}
             }
         }
-        self.select_hosts_for_free_slots(due_redials)
+        self.rank_eligible_candidates(due_redials)
     }
 
     pub(crate) fn compute_freeze_reason(&self) -> Option<SubscriptionFreezeReason> {
