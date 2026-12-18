@@ -153,6 +153,13 @@ pub enum PhysicalIosError {
     /// Lock state could not be confirmed. Agent capture and input fail closed. An operator
     /// may still receive a picture if the device supplied one.
     LockStateUnknown,
+    /// Pixels are held back for a moment: a GOAT privacy hold (such as a secret fill) is up, or
+    /// the curtain moved while the capture was in flight. Retryable; never a statement that
+    /// control is off.
+    PrivacyCurtainActive,
+    /// The device withheld the screenshot and no observation of it has succeeded on this host yet.
+    /// The agent observes first; a failing observe then names the real cause.
+    NotObserved,
     UpstreamError(String),
     /// A person's control change could not be saved (`config.json`); a Disable stays in effect.
     SettingsFailed(String),
@@ -186,7 +193,7 @@ impl PhysicalIosError {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::Timeout | Self::DeviceBusy | Self::LockStateUnknown
+            Self::Timeout | Self::DeviceBusy | Self::LockStateUnknown | Self::PrivacyCurtainActive
         )
     }
     pub fn code(&self) -> &'static str {
@@ -214,6 +221,8 @@ impl PhysicalIosError {
             Self::Timeout => "timeout",
             Self::DeviceBusy => "device_busy",
             Self::LockStateUnknown => "lock_state_unknown",
+            Self::PrivacyCurtainActive => "privacy_curtain_active",
+            Self::NotObserved => "not_observed",
             Self::UpstreamError(_) => "upstream_error",
             Self::SettingsFailed(_) => "settings_failed",
         }
@@ -231,7 +240,8 @@ impl PhysicalIosError {
             Self::SidecarUnavailable(_)
             | Self::NeedsSetup(_)
             | Self::DeviceBusy
-            | Self::LockStateUnknown => StatusCode::SERVICE_UNAVAILABLE,
+            | Self::LockStateUnknown
+            | Self::PrivacyCurtainActive => StatusCode::SERVICE_UNAVAILABLE,
             Self::UpstreamError(_) | Self::WifiUnavailable => StatusCode::BAD_GATEWAY,
             Self::SettingsFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::LaunchRejected => StatusCode::CONFLICT,
@@ -272,10 +282,146 @@ impl PhysicalIosError {
             Self::Timeout => "Device operation timed out",
             Self::DeviceBusy => "Device is busy; retry shortly",
             Self::LockStateUnknown => "Device lock state could not be confirmed; retry shortly",
+            Self::PrivacyCurtainActive => {
+                "The screen is held back by the privacy curtain; retry shortly"
+            }
+            Self::NotObserved => {
+                "No observation of this device has succeeded yet; observe it first"
+            }
             Self::UpstreamError(_) => "Device operation failed",
             Self::SettingsFailed(_) => "The device control setting could not be saved",
         }
     }
+
+    /// The device side's own reason for an upstream failure, sanitized for people and agents:
+    /// control characters removed, paths, device identifiers, addresses and secret-looking values
+    /// replaced, at most [`UPSTREAM_DETAIL_MAX_CHARS`] characters. `None` for every other error.
+    pub fn public_detail(&self) -> Option<String> {
+        match self {
+            Self::UpstreamError(raw) => sanitize_upstream_detail(raw),
+            _ => None,
+        }
+    }
+}
+
+/// Longest sanitized upstream detail, in characters (an ellipsis marks a cut).
+pub const UPSTREAM_DETAIL_MAX_CHARS: usize = 160;
+
+/// Words naming a secret: the value after `<word>=` or `<word>:` (or after `Bearer`) is replaced.
+const SECRET_KEYS: [&str; 8] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "bearer",
+    "authorization",
+    "apikey",
+    "api_key",
+];
+
+/// Sanitizes one upstream error message (see [`PhysicalIosError::public_detail`]); `None` when
+/// nothing readable is left.
+pub(crate) fn sanitize_upstream_detail(raw: &str) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    for word in raw
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+    {
+        if std::mem::take(&mut redact_next) {
+            words.push("<redacted>".to_owned());
+            continue;
+        }
+        let lower = word.to_ascii_lowercase();
+        let bare = lower.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        if bare == "bearer" || (SECRET_KEYS.contains(&bare) && lower.ends_with(':')) {
+            words.push(word.to_owned());
+            redact_next = true;
+            continue;
+        }
+        words.push(sanitize_detail_word(word));
+    }
+    let joined = words.join(" ");
+    if joined.is_empty() {
+        return None;
+    }
+    if joined.chars().count() <= UPSTREAM_DETAIL_MAX_CHARS {
+        return Some(joined);
+    }
+    let mut cut: String = joined.chars().take(UPSTREAM_DETAIL_MAX_CHARS - 1).collect();
+    cut.push('…');
+    Some(cut)
+}
+
+fn sanitize_detail_word(word: &str) -> String {
+    // `key=value` with a secret key keeps the key only.
+    if let Some((key, _)) = word.split_once('=') {
+        let key_lower = key.to_ascii_lowercase();
+        let bare = key_lower.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        if SECRET_KEYS.iter().any(|k| bare.ends_with(k)) {
+            return format!("{key}=<redacted>");
+        }
+    }
+    let core = word.trim_matches(|c: char| {
+        matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '<' | '>' | '.' | ':')
+    });
+    if core.is_empty() {
+        return word.to_owned();
+    }
+    let replacement = if core.starts_with('/')
+        || core.starts_with('~')
+        || core.starts_with("\\\\")
+        || core.contains(":\\")
+        || core.matches('/').count() >= 2
+    {
+        Some("<path>")
+    } else if core.contains('@') {
+        Some("<redacted>")
+    } else if looks_like_device_id(core) {
+        Some("<device>")
+    } else if looks_like_address(core) {
+        Some("<address>")
+    } else if looks_like_secret(core) {
+        Some("<redacted>")
+    } else {
+        None
+    };
+    match replacement {
+        Some(replacement) => word.replacen(core, replacement, 1),
+        None => word.to_owned(),
+    }
+}
+
+/// A UDID, ECID or UUID: hex digits and dashes with at least 16 hex digits.
+fn looks_like_device_id(word: &str) -> bool {
+    word.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        && word.chars().filter(char::is_ascii_hexdigit).count() >= 16
+}
+
+/// An IPv4 address (optionally with a port) or an IPv6 address (optionally bracketed).
+fn looks_like_address(word: &str) -> bool {
+    let host = match word.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => {
+            host
+        }
+        _ => word,
+    };
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let bracketed = word.trim_start_matches('[');
+    let v6 = bracketed.split(']').next().unwrap_or(bracketed);
+    v6.contains(':') && v6.parse::<std::net::Ipv6Addr>().is_ok()
+}
+
+/// A long run of token characters that mixes letters and digits (keys, tickets, cookies).
+fn looks_like_secret(word: &str) -> bool {
+    word.len() >= 24
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-' | '.'))
+        && word.chars().any(|c| c.is_ascii_digit())
+        && word.chars().any(|c| c.is_ascii_alphabetic())
 }
 impl std::fmt::Display for PhysicalIosError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -57,6 +57,9 @@ struct NativeState {
     last_snapshots: HashMap<String, SnapshotId>,
     keep_awake: HashSet<String>,
     fingerprints: HashMap<String, super::native_backend_uds::ScreenFingerprint>,
+    /// Devices with at least one confirmed observation or screenshot on this backend, so a
+    /// screenshot the device withholds before any can say so ([`PhysicalIosError::NotObserved`]).
+    observed: HashSet<String>,
     #[cfg(test)]
     test_observe_capture: Option<TestCaptureHook>,
 }
@@ -456,11 +459,19 @@ impl NativeRustIosBackend {
         Arc::strong_count(&self.fences) - 1
     }
 
-    /// Curtain epoch to compare after a capture, or `None` when pixels must not be taken now
-    /// (curtain active or shutting down).
-    pub(super) fn pixel_epoch(&self, dev_id: &str) -> Option<u64> {
+    /// Curtain epoch to compare after a capture, or why pixels must not be taken now: the backend
+    /// is shutting down (`sidecar_unavailable`) or a privacy curtain is up
+    /// (`privacy_curtain_active`, retryable). Never `control_disabled`: control is a separate
+    /// setting the person owns.
+    pub(super) fn pixel_epoch(&self, dev_id: &str) -> Result<u64, PhysicalIosError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(PhysicalIosError::SidecarUnavailable("shutting down".into()));
+        }
         let snap = self.adapter.privacy_curtain().snapshot(dev_id);
-        (!self.shutting_down.load(Ordering::Acquire) && !snap.active).then_some(snap.epoch)
+        if snap.active {
+            return Err(PhysicalIosError::PrivacyCurtainActive);
+        }
+        Ok(snap.epoch)
     }
 
     /// `true` when no curtain transition (raise, clear, or both) and no shutdown happened since
@@ -470,6 +481,24 @@ impl NativeRustIosBackend {
     pub(super) fn pixels_still_allowed(&self, dev_id: &str, epoch: u64) -> bool {
         let snap = self.adapter.privacy_curtain().snapshot(dev_id);
         !self.shutting_down.load(Ordering::Acquire) && !snap.active && snap.epoch == epoch
+    }
+
+    /// Why pixels captured since [`Self::pixel_epoch`] returned `epoch` may not be released:
+    /// shutdown or a curtain still up, else a curtain transition during the capture (retryable).
+    fn withheld_pixels_error(&self, dev_id: &str) -> PhysicalIosError {
+        self.pixel_epoch(dev_id)
+            .err()
+            .unwrap_or(PhysicalIosError::PrivacyCurtainActive)
+    }
+
+    /// Records a confirmed observation or screenshot of `dev_id`.
+    pub(super) fn note_observed(&self, dev_id: &str) {
+        self.lock_state().observed.insert(dev_id.to_owned());
+    }
+
+    /// `true` once `dev_id` had a confirmed observation or screenshot on this backend.
+    pub(super) fn was_observed(&self, dev_id: &str) -> bool {
+        self.lock_state().observed.contains(dev_id)
     }
 
     /// Operator HID commands use the daemon lease directly. They never run an agent's
@@ -628,15 +657,24 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
-        let Some(epoch) = self.pixel_epoch(&dev_id) else {
-            return Err(PhysicalIosError::ControlDisabled);
-        };
+        let epoch = self.pixel_epoch(&dev_id)?;
         if self.uds {
-            let png = self.daemon_capture_png(&dev_id).await?;
+            let png = match self.daemon_capture_png(&dev_id).await {
+                // The device withheld the picture while GOAT's own curtain is down and nothing of
+                // this device was observed yet: say so instead of blaming control or the curtain.
+                Err(PhysicalIosError::PrivacyCurtainActive)
+                    if !self.adapter.privacy_curtain().is_active(&dev_id)
+                        && !self.was_observed(&dev_id) =>
+                {
+                    return Err(PhysicalIosError::NotObserved);
+                }
+                other => other?,
+            };
             // The curtain may have moved while the capture was in flight: never release it then.
             if !self.pixels_still_allowed(&dev_id, epoch) {
-                return Err(PhysicalIosError::ControlDisabled);
+                return Err(self.withheld_pixels_error(&dev_id));
             }
+            self.note_observed(&dev_id);
             return Ok(png);
         }
         if self.direct_ios_driver {
@@ -657,8 +695,9 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 .ok_or_else(|| PhysicalIosError::UpstreamError("screenshot unavailable".into()))?;
             // The curtain may have moved while the capture was in flight: never release it then.
             if !self.pixels_still_allowed(&dev_id, epoch) {
-                return Err(PhysicalIosError::ControlDisabled);
+                return Err(self.withheld_pixels_error(&dev_id));
             }
+            self.note_observed(&dev_id);
             return Ok(png);
         }
         if self.foreground_state(udid).await?.locked {
@@ -678,6 +717,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
         map_receipt_error(&receipt)?;
+        self.note_observed(&dev_id);
         let (prev_obs, observation_id) = {
             let mut st = self.lock_state();
             let prev = st

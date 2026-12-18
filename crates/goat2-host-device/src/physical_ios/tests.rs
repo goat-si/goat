@@ -4346,3 +4346,46 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
         bundle_id: "com.kakaobank.channel".into(),
     }));
 }
+
+/// #6351: the upstream detail keeps the device side's words and drops what identifies the
+/// machine, the device or a secret; it is bounded and only exists for `upstream_error`.
+#[test]
+fn upstream_detail_is_sanitized_and_bounded() {
+    let detail = |raw: &str| PhysicalIosError::UpstreamError(raw.to_owned()).public_detail();
+    assert_eq!(
+        detail("transport_error: iOS wire transport error: device socket io failed").as_deref(),
+        Some("transport_error: iOS wire transport error: device socket io failed")
+    );
+    let cleaned = detail(
+        "open /Users/alice/Library/x.sock failed for 00008140-001A2B3C4D5E6F7A at 192.168.1.20:62078 \
+         Authorization: Bearer abcDEF1234567890abcdef12 password=hunter2 mail bob@example.com \
+         ticket ZXlKaGJHY2lPaUpJVXpJMU5pSjk1234 C:\\Users\\bob\\x\u{7}\nnext",
+    )
+    .unwrap();
+    for leaked in [
+        "alice",
+        "00008140",
+        "192.168.1.20",
+        "abcDEF1234567890",
+        "hunter2",
+        "bob@example.com",
+        "ZXlKaGJH",
+        "Users\\bob",
+        "\u{7}",
+        "\n",
+    ] {
+        assert!(!cleaned.contains(leaked), "{leaked} leaked: {cleaned}");
+    }
+    for kept in ["open", "<path>", "<device>", "<address>", "password=<redacted>", "next"] {
+        assert!(cleaned.contains(kept), "{kept} missing: {cleaned}");
+    }
+    let long = detail(&"word ".repeat(200)).unwrap();
+    assert_eq!(long.chars().count(), UPSTREAM_DETAIL_MAX_CHARS);
+    assert!(long.ends_with('…'));
+    assert_eq!(detail("   \n\t "), None);
+    assert_eq!(PhysicalIosError::ControlDisabled.public_detail(), None);
+    assert_eq!(
+        PhysicalIosError::SidecarUnavailable("/private/var/x".into()).public_detail(),
+        None
+    );
+}

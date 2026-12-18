@@ -1472,6 +1472,64 @@ fn physical_ios_unconfirmed_lock_state_and_busy_are_retryable_with_hints() {
     assert!(!locked.retryable, "a real lock waits for the person");
 }
 
+/// #6351: an upstream failure keeps the device side's own reason (sanitized) in the message the
+/// agent and the person read, instead of a bare "Device operation failed".
+#[test]
+fn physical_ios_upstream_error_keeps_the_sanitized_device_reason() {
+    use crate::physical_ios::PhysicalIosError;
+    let raw = "transport_error: iOS wire transport error: device socket io failed \
+               (socket /var/run/usbmuxd, device 00008140-001A2B3C4D5E6F7A, token=Zm9vYmFyMTIzNDU2Nzg5MGFiY2Rl)";
+    let mapped = DeviceService::map_physical_ios_error(
+        "observe",
+        "local",
+        "UDID-1",
+        PhysicalIosError::UpstreamError(raw.to_owned()),
+    );
+    assert_eq!(mapped.reason, "upstream_error");
+    assert!(
+        mapped.message.contains("device socket io failed"),
+        "the sidecar's reason reaches the agent: {}",
+        mapped.message
+    );
+    assert!(mapped.message.contains("transport_error"), "{}", mapped.message);
+    for secret in ["/var/run/usbmuxd", "00008140-001A2B3C4D5E6F7A", "Zm9vYmFy"] {
+        assert!(
+            !mapped.message.contains(secret),
+            "{secret} must not leak: {}",
+            mapped.message
+        );
+    }
+}
+
+/// #6351: pixels GOAT's privacy curtain holds back are a retryable `privacy_curtain_active` with a
+/// next step, and a screenshot before any observation is `not_observed`; neither says
+/// `control_disabled` (which asks the person to switch on control that is already on).
+#[test]
+fn physical_ios_withheld_pixels_are_not_control_disabled() {
+    use crate::physical_ios::PhysicalIosError;
+    let curtain = DeviceService::map_physical_ios_error(
+        "screenshot",
+        "local",
+        "UDID-1",
+        PhysicalIosError::PrivacyCurtainActive,
+    );
+    assert_eq!(curtain.reason, "privacy_curtain_active");
+    assert!(curtain.retryable);
+    assert!(!curtain.message.to_ascii_lowercase().contains("control is"));
+    let unobserved = DeviceService::map_physical_ios_error(
+        "screenshot",
+        "local",
+        "UDID-1",
+        PhysicalIosError::NotObserved,
+    );
+    assert_eq!(unobserved.reason, "not_observed");
+    assert!(!unobserved.retryable);
+    assert!(unobserved.message.contains("observe"), "{}", unobserved.message);
+    for code in ["privacy_curtain_active", "not_observed"] {
+        assert!(super::agent::physical_ios_recovery_hint(code).is_some(), "{code}");
+    }
+}
+
 /// Review P1: while a close is shutting a device down, a new open of that device is refused
 /// (retryable) instead of registering a session on a device about to stop.
 #[tokio::test]
