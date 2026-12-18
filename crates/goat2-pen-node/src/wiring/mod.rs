@@ -1,9 +1,11 @@
-//! The assembled node: lanes P2-B to P2-F built around one accept queue, with their ports connected, so
+//! The assembled node: lanes P2-B to P2-I built around one accept queue, with their ports connected, so
 //! `goat2-pen-cli`'s `up` installs a node that holds a mesh, keeps relay uplinks and a direct listener, answers and
-//! opens sessions, syncs members and serves programs (Gate G2 of the Phase 0 blueprint).
+//! opens sessions, syncs members, serves programs (Gate G2 of the Phase 0 blueprint), signs in and admits accounts,
+//! admits phones and browsers, and serves the dashboard (Gate G2b).
 //!
 //! [`NodeLanes::new`] builds the lanes; [`NodeLanes::install`] installs them in order (sessions, links, discovery,
-//! membership, services, then this module's own lane, which connects what only exists once the others are installed).
+//! membership, services, clients, this module's own lane, which connects what only exists once the others are
+//! installed, then accounts and the dashboard).
 //! What is connected, and where Go does the same:
 //!
 //! - One accept queue (Go's `d.accept`): the sessions lane owns it; the uplinks (P2-C) and the direct listener (P2-F)
@@ -20,6 +22,13 @@
 //! - Op `traffic.report` over the sessions lane's window (`control.go:317-323`, `traffic.go:61-83`).
 //! - The pushes Go starts outside membership's ops: every time a current uplink comes up (`onUplink`,
 //!   `daemon.go:1110-1118`) and after this node signed a new addrs record (`checkAddrs`, `addrs.go:212-218`).
+//! - Accounts (P2-G): the uplinks present the account lane's entitlement; the account lane gets the membership,
+//!   sessions, links, services and clients handles before its install, and installs the runtime's account gate (the
+//!   uplink start, the reach reconcile and the pending sign-out); membership drains account admissions on every
+//!   outgoing join and runs the account steps of replace, leave and revoke through it.
+//! - Phones and browsers (P2-H, `wiring/clients.rs`): the live registrations of the services lane, the late-bound account
+//!   port, member session kicks, the paths to a member, the `addrs` desk and the service invite's direct candidates.
+//! - The dashboard (P2-I): the presence hook (membership's `refresh_presence`) and the account lane's pending book.
 //!
 //! [`cli_opener`] is the opener the CLI's `pipe` and `forward` use: the same initiator and race, from the CLI process
 //! with this node's identity and no daemon (Go's `OpenServicePath` / `OpenTCPVia`, `push.go:222-262`).

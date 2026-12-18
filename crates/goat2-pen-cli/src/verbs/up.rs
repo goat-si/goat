@@ -198,7 +198,8 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         // Go's OnView has no such case; a folder name this build refuses to write to keeps the refresh off
         Err(e) => eprintln!("pen: the ssh config is not kept current: {e}"),
     }
-    node.account.local.on_push_revoke = push_revoker(&std::env::var(env("PUSH_URL")).unwrap_or_default(), id);
+    node.account.local.on_push_revoke =
+        push_revoker(&std::env::var(env("PUSH_URL")).unwrap_or_default(), id);
     run_foreground(opts, node)
 }
 
