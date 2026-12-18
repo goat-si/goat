@@ -418,3 +418,103 @@ async fn a_forward_this_node_named_goes_once_when_the_run_ends_before_it_is_reus
 async fn a_forward_this_node_did_not_name_is_left_alone() {
     assert_eq!(reused_forward_at_fail_closed(false).await, (0, 0, true));
 }
+
+/// A Tailscale CLI whose first `off` waits on a gate; once applied, someone else puts the same forward back.
+struct SlowOff {
+    config: Mutex<Value>,
+    offs: AtomicUsize,
+    entered: Notify,
+    gate: Notify,
+}
+
+impl SlowOff {
+    async fn run(self: Arc<Self>, args: Vec<String>) -> Result<Vec<u8>, String> {
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        match a.as_slice() {
+            ["serve", "status", "--json"] => {
+                Ok(serde_json::to_vec(&*self.config.lock().unwrap()).unwrap())
+            }
+            ["serve", "--bg", tcp, to] => {
+                let p = tcp.strip_prefix("--tcp=").unwrap().to_owned();
+                self.config.lock().unwrap()["TCP"] =
+                    json!({p: {"TCPForward": to.strip_prefix("tcp://").unwrap()}});
+                Ok(Vec::new())
+            }
+            ["serve", tcp, "off"] => {
+                if self.offs.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.entered.notify_one();
+                    self.gate.notified().await;
+                    // applied; then another program adds the same forward on that port (not this node's)
+                    let p = tcp.strip_prefix("--tcp=").unwrap().to_owned();
+                    let mut c = self.config.lock().unwrap();
+                    let fwd = c["TCP"][&p].clone();
+                    c["TCP"] = json!({p: fwd});
+                    return Ok(Vec::new());
+                }
+                self.config.lock().unwrap()["TCP"] = json!({});
+                Ok(Vec::new())
+            }
+            _ => Err(format!("unexpected {a:?}")),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_stop_waits_for_a_removal_under_way_and_sends_no_second_off() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let fake = Arc::new(SlowOff {
+        config: Mutex::new(json!({})),
+        offs: AtomicUsize::new(0),
+        entered: Notify::new(),
+        gate: Notify::new(),
+    });
+    let mut o = opts();
+    o.windows = true;
+    o.direct_lan = format!(":{port}");
+    o.interfaces = Some(Arc::new(|| {
+        vec![IfaceAddr::new(
+            "Tailscale",
+            1280,
+            "100.101.102.103".parse().unwrap(),
+        )]
+    }));
+    let f = Arc::clone(&fake);
+    o.tailscale = Some(Arc::new(move |args| Box::pin(Arc::clone(&f).run(args))));
+    let s = scratch(&[]);
+    let lane = DiscoveryLane::new(o);
+    let r = start(&s, s.options(), &[&lane]).await;
+    let on: Value = serde_json::from_slice(
+        &call_verified(&s.sock(), b"{\"op\":\"direct.set\",\"mode\":\"tailnet\"}\n").await,
+    )
+    .unwrap();
+    assert_eq!(on["direct"], json!(format!("100.101.102.103:{port}")));
+    let sock = s.sock();
+    let off = tokio::spawn(async move {
+        call_verified(&sock, b"{\"op\":\"direct.set\",\"mode\":\"off\"}\n").await
+    });
+    // the op's removal is under way (its route still named), and the node fails closed
+    tokio::time::timeout(WAIT, fake.entered.notified())
+        .await
+        .unwrap();
+    r.core
+        .enter_fail_closed("test: fail closed during a route removal");
+    fake.gate.notify_one();
+    tokio::time::timeout(WAIT, off).await.unwrap().unwrap();
+    r.core.stop(StopReason::Signal);
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(fake.offs.load(Ordering::SeqCst), 1, "one off for one route");
+    assert!(!s.path(SERVE_OWNER_FILE).exists());
+    // the forward another program put back afterwards is left alone
+    assert_eq!(
+        fake.config.lock().unwrap()["TCP"][port.to_string()],
+        json!({"TCPForward": format!("127.0.0.1:{port}")})
+    );
+}

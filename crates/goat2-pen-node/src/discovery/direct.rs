@@ -575,6 +575,11 @@ impl Direct {
             let bound = bound.max(Duration::from_secs(1));
             self.keep_pending(tokio::spawn(async move {
                 let work = async {
+                    // After every operation under way: their Tailscale calls end with the run, and a removal they
+                    // already started (`direct.set off`) finishes and forgets its route first, so the sweep never
+                    // reads a route that is being removed and never sends a second `off` (Go's `endDirect` takes
+                    // `op`). Taken here, in the task, never under the link lifecycle lock.
+                    let _op = me.op.lock().await;
                     if let Some(a) = adding {
                         me.finish_adding(&core, a).await;
                     }
