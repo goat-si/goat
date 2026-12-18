@@ -59,6 +59,19 @@ fn raw_all(store: &Store, t: &goat2_thread_store::contract::ThreadId) -> Vec<Str
     }
 }
 
+/// Waits on a pause barrier for at most 30 s, so a compaction that never reaches its pause (or a
+/// worker that died) fails the test instead of hanging it.
+fn bounded(barrier: &Arc<Barrier>, what: &str) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let barrier = barrier.clone();
+    std::thread::spawn(move || {
+        barrier.wait();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|_| panic!("{what} within 30 s"));
+}
+
 /// Runs `f` on its own thread; `Ok` when it finished within `limit`.
 fn finishes_within<T: Send + 'static>(
     limit: Duration,
@@ -94,10 +107,10 @@ fn append_returns_while_its_compaction_runs_on_the_worker() {
         })
     };
     // The compaction this append planned is paused right before its segment write.
-    reached.wait();
+    bounded(&reached, "the compaction reached its pause");
     testing::pause_compactions(&store, None);
     let outcome = appended;
-    release.wait();
+    bounded(&release, "the paused compaction took its release");
     let seq = outcome
         .expect("append must return while its compaction is still paused")
         .unwrap();
@@ -130,7 +143,7 @@ fn a_queued_compaction_never_holds_up_a_delete_of_its_thread() {
         let store = store.clone();
         std::thread::spawn(move || store.append(&tid("busy"), full_run("r1", "i1", "go")))
     };
-    reached.wait();
+    bounded(&reached, "the compaction reached its pause");
     testing::pause_compactions(&store, None);
     // ... so the compaction "gone" plans waits in the queue.
     store
@@ -143,7 +156,7 @@ fn a_queued_compaction_never_holds_up_a_delete_of_its_thread() {
             store.delete_thread(&tid("gone"))
         })
     };
-    release.wait();
+    bounded(&release, "the paused compaction took its release");
     deleted
         .expect("the delete takes the queued compaction back instead of waiting for the worker")
         .unwrap();
@@ -170,7 +183,7 @@ fn a_queued_compaction_never_blocks_a_recovery_boundary() {
         let store = store.clone();
         std::thread::spawn(move || store.append(&tid("busy"), full_run("r1", "i1", "go")))
     };
-    reached.wait();
+    bounded(&reached, "the compaction reached its pause");
     testing::pause_compactions(&store, None);
     store.append(&tid("t"), full_run("r1", "i1", "go")).unwrap();
     assert_eq!(testing::queued_compactions(&store), 1);
@@ -185,7 +198,7 @@ fn a_queued_compaction_never_blocks_a_recovery_boundary() {
         .ok()
         .map(|lower| store.recovery_scan(&tid("t"), lower));
     let after_scan = testing::queued_compactions(&store);
-    release.wait();
+    bounded(&release, "the paused compaction took its release");
     let boundary = boundary.expect("recovery boundary with only a queued compaction");
     assert_eq!((taken_back, queued_again, after_scan), (0, 1, 0));
     let (upper, lines) = scan
@@ -218,7 +231,7 @@ fn stopping_the_worker_drops_queued_plans_and_waits_for_the_running_one() {
         let store = store.clone();
         std::thread::spawn(move || store.append(&tid("busy"), full_run("r1", "i1", "go")))
     };
-    reached.wait();
+    bounded(&reached, "the compaction reached its pause");
     testing::pause_compactions(&store, None);
     store
         .append(&tid("queued"), full_run("r1", "i1", "go"))
@@ -240,7 +253,7 @@ fn stopping_the_worker_drops_queued_plans_and_waits_for_the_running_one() {
         std::thread::yield_now();
     }
     let early = stopped.try_recv();
-    release.wait();
+    bounded(&release, "the paused compaction took its release");
     assert!(
         early.is_err(),
         "the stop returned while a compaction was still running"

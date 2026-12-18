@@ -91,8 +91,9 @@ enum LogSink {
 
 enum WriterMsg {
     Line(String),
-    /// Answered once every line queued before it is written.
-    Flush(std::sync::mpsc::Sender<()>),
+    /// Answered once every line queued before it is written: with the kind of the first write
+    /// error, if the log stopped or a line could not be written.
+    Flush(std::sync::mpsc::Sender<Result<(), std::io::ErrorKind>>),
 }
 
 /// The log file as the writer thread holds it.
@@ -101,6 +102,8 @@ struct LogFile {
     max_bytes: u64,
     /// The open log and how many bytes it holds; None once the log stopped.
     file: Option<(fs::File, u64)>,
+    /// The first write, rotation or reopen error, reported to every later flush.
+    failed: Option<std::io::ErrorKind>,
     #[cfg(test)]
     hold_writes: WriteGate,
 }
@@ -132,24 +135,30 @@ impl LogFile {
         // fails stops the log; a reopen that fails stops it too (the open handle would point at
         // the older file).
         match crate::util::make_log_room(&self.path, *len, add, self.max_bytes) {
-            Err(_) => {
+            Err(err) => {
                 self.file = None;
+                self.failed.get_or_insert(err.kind());
                 return;
             }
             Ok(true) => {
-                self.file = OpenOptions::new()
+                let reopened = OpenOptions::new()
                     .create(true)
                     .append(true)
-                    .open(&self.path)
-                    .ok()
-                    .map(|fresh| (fresh, 0));
+                    .open(&self.path);
+                if let Err(err) = &reopened {
+                    self.failed.get_or_insert(err.kind());
+                }
+                self.file = reopened.ok().map(|fresh| (fresh, 0));
             }
             Ok(false) => {}
         }
-        if let Some((file, len)) = self.file.as_mut()
-            && file.write_all(text.as_bytes()).is_ok()
-        {
-            *len += add;
+        if let Some((file, len)) = self.file.as_mut() {
+            match file.write_all(text.as_bytes()) {
+                Ok(()) => *len += add,
+                Err(err) => {
+                    self.failed.get_or_insert(err.kind());
+                }
+            }
         }
     }
 }
@@ -160,7 +169,7 @@ fn write_lines(mut log: LogFile, queue: Receiver<WriterMsg>) {
         match msg {
             WriterMsg::Line(text) => log.write(&text),
             WriterMsg::Flush(done) => {
-                let _ = done.send(());
+                let _ = done.send(log.failed.map_or(Ok(()), Err));
             }
         }
     }
@@ -198,6 +207,7 @@ impl StallRecorder {
                     path,
                     max_bytes,
                     file: Some((file, len)),
+                    failed: None,
                     #[cfg(test)]
                     hold_writes: hold_writes.clone(),
                 })),
@@ -272,7 +282,8 @@ impl StallRecorder {
 
     /// [Self::flush] with its own deadline, which covers both queueing the request behind a full
     /// queue and the writer's answer. `TimedOut` when the writer did not get there in time;
-    /// `BrokenPipe` when it has ended. A recorder that never wrote has nothing to wait for.
+    /// `BrokenPipe` when it has ended; the kind of the first write error when the log stopped or a
+    /// line was lost. A recorder that never wrote has nothing to wait for.
     pub fn flush_within(&self, wait: Duration) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind};
         let deadline = Instant::now() + wait;
@@ -298,13 +309,15 @@ impl StallRecorder {
                 }
             }
         }
-        done.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|err| match err {
-                std::sync::mpsc::RecvTimeoutError::Timeout => Error::from(ErrorKind::TimedOut),
-                std::sync::mpsc::RecvTimeoutError::Disconnected => {
-                    Error::from(ErrorKind::BrokenPipe)
-                }
-            })
+        match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(written) => written.map_err(Error::from),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(Error::from(ErrorKind::TimedOut))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(Error::from(ErrorKind::BrokenPipe))
+            }
+        }
     }
 
     /// Records left out of the file because the writer thread fell [WRITE_QUEUE] lines behind
@@ -464,12 +477,13 @@ mod tests {
         for i in 0..200 {
             rec.record("actor", 150, json!({ "n": i }));
         }
-        rec.flush().unwrap();
+        // The flush reports that the log stopped.
+        assert!(rec.flush().is_err());
         let len = fs::metadata(logs.join("stalls.ndjson")).unwrap().len();
         assert!(len <= 1000, "{len}");
         let stopped = len;
         rec.record("actor", 150, json!({ "n": "after" }));
-        rec.flush().unwrap();
+        assert!(rec.flush().is_err());
         assert_eq!(
             fs::metadata(logs.join("stalls.ndjson")).unwrap().len(),
             stopped

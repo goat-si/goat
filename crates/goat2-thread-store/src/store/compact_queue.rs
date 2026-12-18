@@ -116,10 +116,10 @@ impl Store {
     }
 
     /// Blocks until no compaction is queued or running (tests, and callers that read segment
-    /// files directly).
+    /// files directly). After a stop, queued plans are gone but a running one is still waited for.
     pub fn wait_for_compactions(&self) {
         let mut state = self.compact_queue.state();
-        while !state.stopping && (state.running.is_some() || !state.order.is_empty()) {
+        while state.running.is_some() || (!state.stopping && !state.order.is_empty()) {
             state = self.compact_queue.wait(state);
         }
     }

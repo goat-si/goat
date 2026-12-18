@@ -522,6 +522,9 @@ pub struct PenLinks {
     relay_samples: AtomicU64,
     #[cfg(test)]
     probe_sweeps: AtomicU64,
+    /// Status refreshes the status monitor ran (quiet cadence tests).
+    #[cfg(test)]
+    status_refreshes: AtomicU64,
 }
 
 struct Member {
@@ -690,6 +693,8 @@ impl PenLinks {
             retire_hook: Mutex::new(None),
             #[cfg(test)]
             timer_wakes: AtomicU64::new(0),
+            #[cfg(test)]
+            status_refreshes: AtomicU64::new(0),
             #[cfg(test)]
             relay_samples: AtomicU64::new(0),
             #[cfg(test)]

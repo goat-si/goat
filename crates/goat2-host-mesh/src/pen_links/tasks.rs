@@ -188,19 +188,25 @@ pub(super) async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, d
         let now = tokio::time::Instant::now();
         if !was_connected {
             was_connected = true;
-            due = due.max(now + STATUS_REFRESH_INTERVAL);
+            // The connect fetched the status: the next refresh is one interval after it, whatever
+            // slower cadence was set before the machine went away.
+            due = now + STATUS_REFRESH_INTERVAL;
+            last_fetch = Some(now);
         }
         if now >= due {
             let _ = this
                 .fetch_host_status_for_member_inner(&pen_node_id, &device_id, false)
                 .await;
+            #[cfg(test)]
+            this.status_refreshes.fetch_add(1, Ordering::Relaxed);
             // Slower for a machine whose statuses stay quiet and that no one has in focus.
             let fetched = tokio::time::Instant::now();
             last_fetch = Some(fetched);
             due = fetched + this.status_refresh_interval_for(&pen_node_id);
         }
         drop(this);
-        focus_rx.borrow_and_update();
+        // A focus tick is only marked seen by `changed()` below, so one that came while the
+        // cadence was read (or before) still shortens the wait.
         tokio::select! {
             () = tokio::time::sleep_until(due) => {}
             changed = focus_rx.changed() => {

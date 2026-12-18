@@ -159,11 +159,11 @@ async fn focus_wakes_a_monitor_sleeping_on_the_quiet_cadence() {
     ));
     // The first refresh runs at once; the next is 60 s out (quiet, only visible).
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let first = opens.load(Ordering::SeqCst);
-    assert!(first > 0, "the first refresh dialed");
+    let first = pen.status_refreshes.load(Ordering::SeqCst);
+    assert_eq!(first, 1, "the first refresh ran at once");
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!(
-        opens.load(Ordering::SeqCst),
+        pen.status_refreshes.load(Ordering::SeqCst),
         first,
         "no refresh before the quiet cadence"
     );
@@ -176,8 +176,81 @@ async fn focus_wakes_a_monitor_sleeping_on_the_quiet_cadence() {
         .send_modify(|tick| *tick = tick.wrapping_add(1));
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(
-        opens.load(Ordering::SeqCst) > first,
+        pen.status_refreshes.load(Ordering::SeqCst) > first,
         "focus brought the refresh forward (21 s after the last one)"
+    );
+    monitor.abort();
+    pen.stop();
+}
+
+/// A machine that went away while its status refresh was slowed comes back on the 15 s cadence,
+/// and a focus given while it was away is not lost.
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_or_a_focus_given_while_away_restores_the_fast_cadence() {
+    struct Counting(Arc<AtomicUsize>);
+    impl PeerTransport for Counting {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+    let opens = Arc::new(AtomicUsize::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(Counting(opens.clone())),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let set_connected = |connected: bool| {
+        {
+            let mut held = pen.members.lock().unwrap();
+            let m = held.get_mut(A).unwrap();
+            m.connected = connected;
+            m.last_hello = Some(hello("device-a"));
+            m.quiet_polls = 4;
+        }
+        pen.notify_change();
+    };
+    set_connected(true);
+    pen.interests
+        .lock()
+        .unwrap()
+        .set_interest(1, "device-a", MachineInterest::Visible);
+    let monitor = tokio::spawn(status_monitor(
+        Arc::downgrade(&pen),
+        A.to_owned(),
+        "device-a".to_owned(),
+    ));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let first = pen.status_refreshes.load(Ordering::SeqCst);
+    assert_eq!(first, 1, "the first refresh ran at once");
+
+    // Away, focused while away, back: the next refresh is 15 s after the reconnect, not 60.
+    set_connected(false);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    pen.interests
+        .lock()
+        .unwrap()
+        .set_interest(1, "device-a", MachineInterest::Focus);
+    pen.focus_tx
+        .send_modify(|tick| *tick = tick.wrapping_add(1));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    set_connected(true);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(
+        pen.status_refreshes.load(Ordering::SeqCst),
+        first,
+        "no refresh right at the reconnect"
+    );
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(
+        pen.status_refreshes.load(Ordering::SeqCst) > first,
+        "the refresh came 15 s after the reconnect"
     );
     monitor.abort();
     pen.stop();
