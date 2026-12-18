@@ -5,6 +5,26 @@ use crate::guards::validate_open_url;
 use crate::protocol::{ClipboardAction, ClipboardCapabilityScope, MAX_CLIPBOARD_BYTES};
 
 impl CommandEngine {
+    /// Probes the local driver's live screen context (`foregroundBundle`, `orientation`) right
+    /// before a screenshot capture so callers can detect mid-capture app switches or rotations.
+    pub(crate) async fn probe_screen_context(&self, device_id: &str) -> Option<Value> {
+        let driver = {
+            let state = self.state.lock().await;
+            state.sessions.get(device_id).map(|s| Arc::clone(&s.driver))
+        }?;
+        let obs = driver.observe(device_id).await.ok()?;
+        let orientation = match obs.orientation {
+            crate::protocol::Orientation::Portrait => "portrait",
+            crate::protocol::Orientation::PortraitUpsideDown => "portrait_upside_down",
+            crate::protocol::Orientation::LandscapeLeft => "landscape_left",
+            crate::protocol::Orientation::LandscapeRight => "landscape_right",
+        };
+        Some(json!({
+            "foregroundBundle": obs.foreground_bundle,
+            "orientation": orientation,
+        }))
+    }
+
     /// Executes `phone.openUrl` with strict URL scheme validation, lock/curtain/secure-screen
     /// fences, and protected-app handler blocking (fail-closed on unknown/denied handlers).
     pub(super) async fn execute_open_url(
@@ -28,7 +48,8 @@ impl CommandEngine {
             }
         };
 
-        if self.privacy_curtain.is_active(device_id) {
+        let curtain_before = self.privacy_curtain.snapshot(device_id);
+        if curtain_before.active {
             return refused(
                 None,
                 "privacy_curtain_active",
@@ -157,47 +178,58 @@ impl CommandEngine {
             return denial;
         }
 
-        // Also check the live foreground surface so a switch into a protected or secure app
-        // between observations never slips past `phone.openUrl`.
-        if let Ok(live_obs) = driver.observe(device_id).await {
-            if live_obs.locked != Some(false) {
+        // Require a live non-locked, non-secure observation of a known allowed foreground app so
+        // app switches or lock transitions between observations never slip past `phone.openUrl`.
+        let live_obs = match driver.observe(device_id).await {
+            Ok(obs) => obs,
+            Err(_) => {
                 return refused(
                     active_snapshot,
-                    "device_locked",
-                    json!({ "method": method }),
+                    "foreground_app_unknown",
+                    json!({ "method": method, "code": "foreground_app_unknown" }),
                 );
             }
-            if live_obs.secure_screen_detected {
-                return refused(
-                    active_snapshot,
-                    "secure_screen_detected",
-                    json!({ "method": method, "code": "secure_screen_detected" }),
-                );
-            }
-            if let Some(fg) = live_obs
-                .foreground_bundle
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && let Some(denial) = self.check_bundle_denied(
-                    device_id,
-                    platform,
-                    fg,
-                    method,
-                    active_snapshot.clone(),
-                )
-            {
-                return denial;
-            }
-        } else if let Some(fg) = last_obs
-            .as_ref()
-            .and_then(|o| o.foreground_bundle.as_deref())
+        };
+        if live_obs.locked != Some(false) {
+            return refused(
+                active_snapshot,
+                "device_locked",
+                json!({ "method": method }),
+            );
+        }
+        if live_obs.secure_screen_detected {
+            return refused(
+                active_snapshot,
+                "secure_screen_detected",
+                json!({ "method": method, "code": "secure_screen_detected" }),
+            );
+        }
+        let Some(fg) = live_obs
+            .foreground_bundle
+            .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            && let Some(denial) =
-                self.check_bundle_denied(device_id, platform, fg, method, active_snapshot.clone())
+        else {
+            return refused(
+                active_snapshot,
+                "foreground_app_unknown",
+                json!({ "method": method, "code": "foreground_app_unknown" }),
+            );
+        };
+        if let Some(denial) =
+            self.check_bundle_denied(device_id, platform, fg, method, active_snapshot.clone())
         {
             return denial;
+        }
+
+        // Re-check curtain epoch right before dispatch to close TOCTOU window across awaits.
+        let curtain_pre_dispatch = self.privacy_curtain.snapshot(device_id);
+        if curtain_pre_dispatch.active || curtain_pre_dispatch != curtain_before {
+            return refused(
+                active_snapshot,
+                "privacy_curtain_active",
+                json!({ "method": method, "reason": "privacy curtain changed before openUrl" }),
+            );
         }
 
         let detail = json!({
@@ -441,6 +473,11 @@ impl CommandEngine {
                             "textLength": content.chars().count(),
                         }),
                     },
+                    Err(PhoneError::Unimplemented(_)) => refused(
+                        active_snapshot,
+                        "clipboard_unsupported",
+                        json!({ "method": method, "code": "clipboard_unsupported" }),
+                    ),
                     Err(err) => refused(
                         active_snapshot,
                         error_code_for(&err),
@@ -455,11 +492,22 @@ impl CommandEngine {
                     "action": "write",
                     "textLength": payload.chars().count(),
                 });
+                let curtain_pre_dispatch = self.privacy_curtain.snapshot(device_id);
+                if curtain_pre_dispatch.active || curtain_pre_dispatch != curtain_before {
+                    return refused(
+                        active_snapshot,
+                        "privacy_curtain_active",
+                        json!({ "method": method }),
+                    );
+                }
                 let res = driver
                     .write_clipboard(device_id, &payload, active_epoch)
                     .await;
                 // Never echo clipboard payload text from a driver error.
                 let res = match res {
+                    Err(PhoneError::Unimplemented(_)) => {
+                        return refused(active_snapshot, "clipboard_unsupported", detail);
+                    }
                     Err(err) if !matches!(err, PhoneError::Transport(_)) => {
                         return refused(active_snapshot, error_code_for(&err), detail);
                     }

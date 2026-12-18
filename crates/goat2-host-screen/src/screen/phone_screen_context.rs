@@ -106,6 +106,7 @@ pub enum ScreenContextMismatch {
     ForegroundAppChanged,
     ActiveWindowChanged,
     ImageDimensionsMismatch,
+    MalformedPreCaptureContext,
 }
 
 impl ScreenContextMismatch {
@@ -118,6 +119,7 @@ impl ScreenContextMismatch {
             Self::ForegroundAppChanged => "foreground_app_changed",
             Self::ActiveWindowChanged => "active_window_changed",
             Self::ImageDimensionsMismatch => "image_dimensions_mismatch",
+            Self::MalformedPreCaptureContext => "malformed_pre_capture_context",
         }
     }
 }
@@ -149,10 +151,27 @@ fn positive_u32(value: &Value, keys: &[&str]) -> Option<u32> {
 }
 
 fn extract_declared_pixel_dims(value: &Value) -> (Option<u32>, Option<u32>) {
-    let direct_w = positive_u32(value, &["pixelWidth", "pixel_width", "widthPx", "width_px"]);
+    let direct_w = positive_u32(
+        value,
+        &[
+            "pixelWidth",
+            "pixel_width",
+            "screenWidthPx",
+            "screen_width_px",
+            "widthPx",
+            "width_px",
+        ],
+    );
     let direct_h = positive_u32(
         value,
-        &["pixelHeight", "pixel_height", "heightPx", "height_px"],
+        &[
+            "pixelHeight",
+            "pixel_height",
+            "screenHeightPx",
+            "screen_height_px",
+            "heightPx",
+            "height_px",
+        ],
     );
     if direct_w.is_some() && direct_h.is_some() {
         return (direct_w, direct_h);
@@ -161,13 +180,23 @@ fn extract_declared_pixel_dims(value: &Value) -> (Option<u32>, Option<u32>) {
         if let Some(obj) = value.get(container) {
             let w = positive_u32(
                 obj,
-                &["pixelWidth", "pixel_width", "widthPx", "width_px", "width"],
+                &[
+                    "pixelWidth",
+                    "pixel_width",
+                    "screenWidthPx",
+                    "screen_width_px",
+                    "widthPx",
+                    "width_px",
+                    "width",
+                ],
             );
             let h = positive_u32(
                 obj,
                 &[
                     "pixelHeight",
                     "pixel_height",
+                    "screenHeightPx",
+                    "screen_height_px",
                     "heightPx",
                     "height_px",
                     "height",
@@ -232,12 +261,28 @@ pub fn extract_screen_context(value: &Value, image_dims: Option<(u32, u32)>) -> 
 }
 
 /// Extracts an embedded `preCaptureContext` / `pre_capture_context` object from an observe reply.
-pub fn extract_pre_capture_context(value: &Value) -> Option<ScreenContext> {
-    let raw = value
+/// Fails closed with [`ScreenContextMismatch::MalformedPreCaptureContext`] when the field is
+/// present and non-null, yet not a populated JSON object.
+pub fn extract_pre_capture_context(
+    value: &Value,
+) -> Result<Option<ScreenContext>, ScreenContextMismatch> {
+    let Some(raw) = value
         .get("preCaptureContext")
-        .or_else(|| value.get("pre_capture_context"))?;
+        .or_else(|| value.get("pre_capture_context"))
+    else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    if !raw.is_object() {
+        return Err(ScreenContextMismatch::MalformedPreCaptureContext);
+    }
     let ctx = extract_screen_context(raw, None);
-    ctx.is_populated().then_some(ctx)
+    if !ctx.is_populated() {
+        return Err(ScreenContextMismatch::MalformedPreCaptureContext);
+    }
+    Ok(Some(ctx))
 }
 
 /// Validates that `pre` and `post` [`ScreenContext`] snapshots (and optional decoded `image_dims`)
@@ -262,10 +307,10 @@ pub fn validate_screen_context_consistency(
         (Some(a), Some(b)) if a != b => {
             return Err(ScreenContextMismatch::ActiveWindowChanged);
         }
-        (Some(_), None) | (None, Some(_)) => {
+        (Some(_), None) => {
             return Err(ScreenContextMismatch::ActiveWindowChanged);
         }
-        (Some(_), Some(_)) | (None, None) => {}
+        (Some(_), Some(_)) | (None, Some(_)) | (None, None) => {}
     }
 
     match (pre.orientation, post.orientation) {
@@ -275,20 +320,17 @@ pub fn validate_screen_context_consistency(
             }
             return Err(ScreenContextMismatch::OrientationChanged);
         }
-        (Some(_), None) | (None, Some(_)) => {
+        (Some(_), None) => {
             return Err(ScreenContextMismatch::OrientationChanged);
         }
-        (Some(_), Some(_)) | (None, None) => {}
+        (Some(_), Some(_)) | (None, Some(_)) | (None, None) => {}
     }
 
     match (pre.width_px, pre.height_px, post.width_px, post.height_px) {
         (Some(pw), Some(ph), Some(qw), Some(qh)) if pw != qw || ph != qh => {
             return Err(ScreenContextMismatch::DimensionsChanged);
         }
-        (Some(_), Some(_), None, _)
-        | (Some(_), Some(_), _, None)
-        | (None, _, Some(_), Some(_))
-        | (_, None, Some(_), Some(_)) => {
+        (Some(_), Some(_), None, _) | (Some(_), Some(_), _, None) => {
             return Err(ScreenContextMismatch::DimensionsChanged);
         }
         _ => {}
@@ -365,7 +407,13 @@ fn norm_device(device_id: &str) -> String {
 struct CacheInner {
     entries: BTreeMap<CacheKey, CachedPhoneScreenshot>,
     order: VecDeque<CacheKey>,
+    global_eviction_gen: u64,
+    device_eviction_gen: BTreeMap<String, u64>,
 }
+
+/// Monotonic eviction generation token (`global_gen`, `device_gen`) used to close concurrent
+/// eviction-vs-`put` races when a capture is in flight.
+pub type CacheEvictionGen = (u64, u64);
 
 /// Bounded per-caller isolated screenshot cache with strict [`ScreenContext`] validation and
 /// immediate eviction hooks for pause, lock, privacy curtain, and protected-app transitions.
@@ -379,17 +427,45 @@ impl CallerScreenshotCache {
         Self::default()
     }
 
+    /// Snapshots the current `(global_gen, device_gen)` eviction generation for `device_id`.
+    pub fn device_generation(&self, device_id: &str) -> CacheEvictionGen {
+        let dev = norm_device(device_id);
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let dev_gen = guard.device_eviction_gen.get(&dev).copied().unwrap_or(0);
+        (guard.global_eviction_gen, dev_gen)
+    }
+
     /// Stores a verified screenshot scoped strictly to `(caller, device_id)`.
     pub fn put(&self, caller: &ScreenshotCallerKey, device_id: &str, entry: CachedPhoneScreenshot) {
+        let current_gen = self.device_generation(device_id);
+        let _ = self.put_if_generation(caller, device_id, current_gen, entry);
+    }
+
+    /// Stores a verified screenshot ONLY if no eviction occurred for `device_id` (or globally)
+    /// since `expected_gen` was snapshotted before capture began. Returns `true` if stored.
+    pub fn put_if_generation(
+        &self,
+        caller: &ScreenshotCallerKey,
+        device_id: &str,
+        expected_gen: CacheEvictionGen,
+        entry: CachedPhoneScreenshot,
+    ) -> bool {
         let dev = norm_device(device_id);
         if dev.is_empty() {
-            return;
+            return false;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let current_gen = (
+            guard.global_eviction_gen,
+            guard.device_eviction_gen.get(&dev).copied().unwrap_or(0),
+        );
+        if current_gen != expected_gen {
+            return false;
         }
         let key = CacheKey {
             caller: caller.clone(),
             device_id: dev,
         };
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = guard.order.iter().position(|k| k == &key) {
             guard.order.remove(pos);
         }
@@ -402,6 +478,7 @@ impl CallerScreenshotCache {
                 break;
             }
         }
+        true
     }
 
     /// Retrieves a cached screenshot ONLY if owned by `caller`, curtain is clear at the exact
@@ -455,6 +532,8 @@ impl CallerScreenshotCache {
             return;
         }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let counter = guard.device_eviction_gen.entry(dev.clone()).or_insert(0);
+        *counter = counter.saturating_add(1);
         guard.entries.retain(|k, _| k.device_id != dev);
         guard.order.retain(|k| k.device_id != dev);
     }
@@ -484,6 +563,7 @@ impl CallerScreenshotCache {
     /// Evicts every cached screenshot across all callers and devices (on global emergency stop).
     pub fn evict_all(&self) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.global_eviction_gen = guard.global_eviction_gen.saturating_add(1);
         guard.entries.clear();
         guard.order.clear();
     }

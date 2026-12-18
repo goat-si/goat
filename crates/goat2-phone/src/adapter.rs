@@ -528,6 +528,7 @@ impl Goat2PhoneAdapter {
 
 mod actions;
 mod actions_batch;
+mod actions_secret;
 mod actions_surface;
 mod foreground;
 mod gestures;

@@ -4,7 +4,7 @@ use goat2_phone::{ClipboardAction, ClipboardCapabilityScope, validate_open_url};
 
 use super::*;
 
-fn is_cache_evicting_refusal(code: Option<&str>) -> bool {
+pub(super) fn is_cache_evicting_refusal(code: Option<&str>) -> bool {
     matches!(
         code,
         Some(
@@ -90,7 +90,12 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_privacy_curtain(&binding.device_id)?;
-        let raw_url = parse_nonempty_str(args, "url", "href")?;
+        let raw_url = match args.get("url").or_else(|| args.get("href")) {
+            Some(Value::String(s)) => s.clone(),
+            _ => {
+                return Err(invalid_arg("phone.openUrl requires a nonempty URL string."));
+            }
+        };
         let url_policy = self.adapter.url_policy();
         let validated =
             validate_open_url(&raw_url, &url_policy).map_err(|err| refusal(err.code()))?;
@@ -130,8 +135,8 @@ impl Goat2PhoneEngine {
                 },
             )
             .await;
-        if receipt.verdict != CommandVerdict::Confirmed
-            && is_cache_evicting_refusal(receipt.error_code.as_deref())
+        if receipt.verdict == CommandVerdict::Confirmed
+            || is_cache_evicting_refusal(receipt.error_code.as_deref())
         {
             self.screenshot_cache.evict_device(&binding.device_id);
         }

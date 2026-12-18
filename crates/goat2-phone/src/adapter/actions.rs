@@ -93,7 +93,9 @@ impl Goat2PhoneAdapter {
         secret_override: Option<Arc<dyn SecretProvider>>,
         in_batch: bool,
     ) -> CommandReceipt {
-        if command.is_mutating() && self.is_adapter_tainted(&target.device_id) {
+        if (command.is_mutating() || matches!(command, PhoneCommand::Clipboard { .. }))
+            && self.is_adapter_tainted(&target.device_id)
+        {
             return CommandReceipt {
                 verdict: CommandVerdict::Refused,
                 effect: ActionEffect::NotSent,
@@ -208,11 +210,27 @@ impl Goat2PhoneAdapter {
         let method = command.method_name();
         let mut command = command;
         let mut receipt = if self.use_sidecar_for(&device_id).await {
-            if let Some(refusal) = self
-                .preflight_sidecar_surface_command(&target, &mut command)
-                .await
-            {
-                return refusal;
+            match command {
+                PhoneCommand::OpenUrl {
+                    url,
+                    target_bundle_id,
+                } => {
+                    self.note_sidecar_device(&device_id);
+                    return self
+                        .execute_sidecar_open_url(&target, url, target_bundle_id)
+                        .await;
+                }
+                PhoneCommand::Clipboard {
+                    action,
+                    text,
+                    scope,
+                } => {
+                    self.note_sidecar_device(&device_id);
+                    return self
+                        .execute_sidecar_clipboard(&target, action, text, scope)
+                        .await;
+                }
+                _ => {}
             }
             if is_mutating && let Some(refusal) = self.sidecar_wait_auth_refusal(&device_id, method)
             {

@@ -391,3 +391,155 @@ async fn screenshot_cache_isolates_callers_and_evicts_on_pause_lock_curtain_and_
     let _ = engine.emergency_stop_all().await;
     assert!(engine.screenshot_cache().is_empty());
 }
+
+#[test]
+fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_capture() {
+    let clear = CurtainSnapshot {
+        active: false,
+        epoch: 1,
+    };
+
+    // 1. Declared screenWidthPx/screenHeightPx (390x844) contradicting decoded 32x64 PNG must withhold.
+    let mut dim_conflict =
+        observe_reply_with_png(32, 64, "portrait", "com.example.shop", "ShopMain");
+    dim_conflict
+        .value
+        .as_object_mut()
+        .unwrap()
+        .insert("screenWidthPx".into(), json!(390));
+    dim_conflict
+        .value
+        .as_object_mut()
+        .unwrap()
+        .insert("screenHeightPx".into(), json!(844));
+    observe_image::attach_observe_image_with_context(
+        &mut dim_conflict,
+        true,
+        clear,
+        clear,
+        2 * 1024 * 1024,
+        None,
+    )
+    .unwrap();
+    assert!(dim_conflict.image.is_none());
+    assert_eq!(
+        dim_conflict.value["contextMismatchReason"],
+        json!("image_dimensions_mismatch")
+    );
+
+    // 2. Malformed non-null preCaptureContext (string / empty object) must fail closed.
+    for bad in [json!("not-an-object"), json!({}), json!(123)] {
+        let mut malformed =
+            observe_reply_with_png(32, 64, "portrait", "com.example.shop", "ShopMain");
+        malformed
+            .value
+            .as_object_mut()
+            .unwrap()
+            .insert("preCaptureContext".into(), bad);
+        observe_image::attach_observe_image_with_context(
+            &mut malformed,
+            true,
+            clear,
+            clear,
+            2 * 1024 * 1024,
+            None,
+        )
+        .unwrap();
+        assert!(malformed.image.is_none());
+        assert_eq!(malformed.value["contextMismatch"], json!(true));
+        assert_eq!(
+            malformed.value["contextMismatchReason"],
+            json!("malformed_pre_capture_context")
+        );
+    }
+
+    // 3. Matching preCaptureContext with screenWidthPx/screenHeightPx passes cleanly.
+    let mut matched = observe_reply_with_png(32, 64, "portrait", "com.example.shop", "ShopMain");
+    matched.value.as_object_mut().unwrap().insert(
+        "preCaptureContext".into(),
+        json!({
+            "foregroundBundle": "com.example.shop",
+            "activeWindow": "ShopMain",
+            "orientation": "portrait",
+            "screenWidthPx": 32,
+            "screenHeightPx": 64,
+        }),
+    );
+    observe_image::attach_observe_image_with_context(
+        &mut matched,
+        true,
+        clear,
+        clear,
+        2 * 1024 * 1024,
+        None,
+    )
+    .unwrap();
+    assert!(matched.image.is_some());
+    assert!(matched.value.get("contextMismatch").is_none());
+}
+
+#[test]
+fn screenshot_cache_put_if_generation_blocks_concurrent_eviction_race() {
+    let cache = CallerScreenshotCache::new();
+    let caller = ScreenshotCallerKey::from_ids(&ThreadId::new("t-race"), &RunId::new("r-race"));
+    let device_id = "dev-race-1";
+    let gen_before = cache.device_generation(device_id);
+
+    // Simulate concurrent pause / human input / control revoke while capture was in flight.
+    cache.evict_device(device_id);
+
+    let stored = cache.put_if_generation(
+        &caller,
+        device_id,
+        gen_before,
+        CachedPhoneScreenshot {
+            image: AppImage {
+                image_ref: "img-stale".into(),
+                mime_type: "image/png",
+                bytes: make_png_bytes(32, 64),
+            },
+            context: ScreenContext {
+                width_px: Some(32),
+                height_px: Some(64),
+                orientation: Some(ScreenOrientation::Portrait),
+                foreground_bundle: Some("com.example.shop".into()),
+                active_window: None,
+            },
+            snapshot_id: Some("snap-stale".into()),
+            curtain_epoch: 0,
+            image_dims: (32, 64),
+        },
+    );
+    assert!(
+        !stored,
+        "stale capture after concurrent eviction must not be cached"
+    );
+    assert!(cache.is_empty());
+
+    // Fresh generation after eviction succeeds.
+    let gen_after = cache.device_generation(device_id);
+    let stored_fresh = cache.put_if_generation(
+        &caller,
+        device_id,
+        gen_after,
+        CachedPhoneScreenshot {
+            image: AppImage {
+                image_ref: "img-fresh".into(),
+                mime_type: "image/png",
+                bytes: make_png_bytes(32, 64),
+            },
+            context: ScreenContext {
+                width_px: Some(32),
+                height_px: Some(64),
+                orientation: Some(ScreenOrientation::Portrait),
+                foreground_bundle: Some("com.example.shop".into()),
+                active_window: None,
+            },
+            snapshot_id: Some("snap-fresh".into()),
+            curtain_epoch: 0,
+            image_dims: (32, 64),
+        },
+    );
+    assert!(stored_fresh);
+    assert_eq!(cache.len(), 1);
+}

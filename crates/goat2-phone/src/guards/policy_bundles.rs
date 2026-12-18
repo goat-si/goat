@@ -389,31 +389,39 @@ pub fn migrate_protected_apps_once(
     let mut imported_added_count = 0usize;
     let mut skipped_invalid_count = 0usize;
 
-    if let Some(v1) = legacy {
-        for raw in &v1.blocked_bundles {
-            let Some(norm) = normalize_bundle_id(raw) else {
-                skipped_invalid_count += 1;
-                continue;
-            };
-            let covered_by_defaults = DEFAULT_SENSITIVE_PHONE_BUNDLES.contains(&norm.as_str())
-                || is_immutable_protected(&norm);
-            if covered_by_defaults {
-                // Keep covered by defaults; also strip any conflicting exclusion so migration
-                // never weakens previously blocked apps.
-                config.excluded.remove(&norm);
-                continue;
-            }
-            if config.added.contains(&norm) {
-                continue;
-            }
-            if config.added.len() >= MAX_CUSTOM_PROTECTED_APP_ENTRIES {
-                skipped_invalid_count += 1;
-                continue;
-            }
+    let Some(v1) = legacy else {
+        config.schema_version = PROTECTED_APPS_SCHEMA_VERSION;
+        return ProtectedAppsMigrationResult {
+            config: config.normalized(),
+            migrated: false,
+            imported_added_count: 0,
+            skipped_invalid_count: 0,
+        };
+    };
+
+    for raw in &v1.blocked_bundles {
+        let Some(norm) = normalize_bundle_id(raw) else {
+            skipped_invalid_count += 1;
+            continue;
+        };
+        let covered_by_defaults = DEFAULT_SENSITIVE_PHONE_BUNDLES.contains(&norm.as_str())
+            || is_immutable_protected(&norm);
+        if covered_by_defaults {
+            // Keep covered by defaults; also strip any conflicting exclusion so migration
+            // never weakens previously blocked apps.
             config.excluded.remove(&norm);
-            config.added.insert(norm);
-            imported_added_count += 1;
+            continue;
         }
+        if config.added.contains(&norm) {
+            continue;
+        }
+        if config.added.len() >= MAX_CUSTOM_PROTECTED_APP_ENTRIES {
+            skipped_invalid_count += 1;
+            continue;
+        }
+        config.excluded.remove(&norm);
+        config.added.insert(norm);
+        imported_added_count += 1;
     }
 
     config.schema_version = PROTECTED_APPS_SCHEMA_VERSION;

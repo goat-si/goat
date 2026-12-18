@@ -166,7 +166,17 @@ impl Goat2PhoneEngine {
                 .get("includeMedia")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+        let cache_gen_before = self.screenshot_cache.device_generation(&binding.device_id);
         let curtain_before = self.adapter.privacy_curtain().snapshot(&binding.device_id);
+        let pre_context = if include_image {
+            self.adapter
+                .probe_pre_capture_context(&binding.device_id)
+                .await
+                .map(|raw| super::super::observe_image::extract_screen_context(&raw, None))
+                .filter(super::super::observe_image::ScreenContext::is_populated)
+        } else {
+            None
+        };
         let receipt = self
             .adapter
             .observe_with_image(Self::command_target(binding), include_image)
@@ -252,13 +262,18 @@ impl Goat2PhoneEngine {
         if fg_is_protected && let Some(obj) = reply.value.as_object_mut() {
             obj.insert("privacyCurtainActive".into(), json!(true));
         }
+        let has_pw_or_redacted = reply.value.get("hasPasswordField").and_then(Value::as_bool)
+            == Some(true)
+            || reply.value.get("tierBRedacted").and_then(Value::as_bool) == Some(true);
         let locked_or_curtained_or_protected = curtain_before.active
             || curtain_after.active
             || curtain_before != curtain_after
             || !flag_false(&reply.value, "locked")
             || !flag_false(&reply.value, "secureScreenDetected")
             || !flag_false(&reply.value, "privacyCurtainActive")
-            || fg_is_protected;
+            || fg_is_protected
+            || has_pw_or_redacted
+            || fg_bundle.is_none();
         if locked_or_curtained_or_protected {
             self.screenshot_cache.evict_device(&binding.device_id);
         } else if let Some(fg) = fg_bundle.as_deref() {
@@ -272,13 +287,16 @@ impl Goat2PhoneEngine {
             curtain_before,
             curtain_after,
             ctx.limits.image_bytes,
-            None,
+            pre_context.as_ref(),
         )?;
-        if reply.value.get("contextMismatch").and_then(Value::as_bool) == Some(true) {
+        let post_has_pw_or_redacted = reply.value.get("hasPasswordField").and_then(Value::as_bool)
+            == Some(true)
+            || reply.value.get("tierBRedacted").and_then(Value::as_bool) == Some(true);
+        if reply.value.get("contextMismatch").and_then(Value::as_bool) == Some(true)
+            || post_has_pw_or_redacted
+        {
             self.screenshot_cache.evict_device(&binding.device_id);
         } else if !locked_or_curtained_or_protected
-            && reply.value.get("hasPasswordField").and_then(Value::as_bool) != Some(true)
-            && reply.value.get("tierBRedacted").and_then(Value::as_bool) != Some(true)
             && let Some(ref img) = reply.image
             && let Some(dims) = super::super::observe_image::image_pixel_dimensions(&img.bytes)
         {
@@ -293,9 +311,10 @@ impl Goat2PhoneEngine {
                 .get("snapshotId")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            self.screenshot_cache.put(
+            let _ = self.screenshot_cache.put_if_generation(
                 &caller,
                 &binding.device_id,
+                cache_gen_before,
                 super::super::observe_image::CachedPhoneScreenshot {
                     image: img.clone(),
                     context: screen_ctx,

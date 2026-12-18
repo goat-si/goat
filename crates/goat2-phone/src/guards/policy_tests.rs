@@ -210,6 +210,16 @@ fn one_time_protected_apps_migration_is_idempotent_and_fail_closed() {
     assert!(!second.migrated);
     assert_eq!(second.imported_added_count, 0);
     assert!(!second.config.added.contains("com.custom.bank"));
+
+    // Calling migrate_protected_apps_once(None, None) before legacy config loads must NOT
+    // prematurely mark `migrated_v1 = true`, so a later legacy payload still migrates once.
+    let no_legacy = migrate_protected_apps_once(None, None);
+    assert!(!no_legacy.migrated);
+    assert!(!no_legacy.config.migrated_v1);
+    let later = migrate_protected_apps_once(Some(no_legacy.config), Some(&legacy));
+    assert!(later.migrated);
+    assert!(later.config.migrated_v1);
+    assert!(later.config.added.contains("com.custom.bank"));
 }
 
 #[test]
@@ -251,6 +261,18 @@ fn url_open_policy_allows_safe_http_https_and_rejects_dangerous_schemes() {
     for invalid in [
         "",
         "   ",
+        " https://example.com/leading-space",
+        "https://example.com/trailing-space ",
+        "\r\nhttps://example.com/crlf",
+        "https://pay.alipay.com\u{200B}/checkout",
+        "https://example.com/\u{202E}evil",
+        "https://\u{FEFF}example.com",
+        "https://[]",
+        "https://[::1]junk/path",
+        "https://[not-ipv6]/path",
+        "https://example.com:notaport",
+        "https://example.com:80:443",
+        "https://example.com:0/path",
         "https://",
         "https:///no-host",
         "https://user:pass@example.com",
@@ -259,8 +281,15 @@ fn url_open_policy_allows_safe_http_https_and_rejects_dangerous_schemes() {
         "https://evil.com\\@example.com",
     ] {
         let err = validate_open_url(invalid, &policy).expect_err(invalid);
-        assert_eq!(err.code(), "invalid_url", "for {invalid}");
+        assert_eq!(err.code(), "invalid_url", "for {invalid:?}");
     }
+    assert_eq!(
+        validate_open_url("https://[::1]:8443/ok", &policy)
+            .expect("valid IPv6 with port allowed")
+            .host
+            .as_deref(),
+        Some("[::1]")
+    );
 
     // Hard-blocked schemes can NEVER be whitelisted via with_vetted_scheme.
     let custom = UrlOpenPolicy::default()

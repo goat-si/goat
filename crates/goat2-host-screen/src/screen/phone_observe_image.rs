@@ -81,7 +81,13 @@ pub(super) fn attach_observe_image_with_context(
         return Ok(());
     }
 
-    let embedded_pre = extract_pre_capture_context(&reply.value);
+    let embedded_pre = match extract_pre_capture_context(&reply.value) {
+        Ok(ctx) => ctx,
+        Err(mismatch) => {
+            withhold_reply_image(reply, Some(mismatch));
+            return Ok(());
+        }
+    };
     let effective_pre = pre_context.or(embedded_pre.as_ref());
 
     let curtain_clear = !curtain_before.active

@@ -3101,13 +3101,13 @@ const __phone = (bound) => {
       return phoneCall('phone_open_app', { bundleId: bundleId.trim() });
     },
     openUrl: (url, opts = {}) => {
-      if (typeof url !== 'string' || url.trim().length === 0 || url.trim().length > 2048)
+      if (typeof url !== 'string' || url.length === 0 || url.length > 2048)
         throw new ScreenError('invalid_argument', 'phone.openUrl(url, opts?) requires a nonempty URL string; nothing was sent.', true);
       const checked = __only('phone openUrl options', opts, ['targetBundleId']);
       if (checked.targetBundleId !== undefined && (typeof checked.targetBundleId !== 'string' || checked.targetBundleId.trim().length === 0 || checked.targetBundleId.trim().length > 256))
         throw new ScreenError('invalid_argument', 'phone.openUrl targetBundleId must be a nonempty string; nothing was sent.', true);
       return phoneCall('phone_open_url', {
-        url: url.trim(),
+        url,
         ...(checked.targetBundleId !== undefined ? { targetBundleId: checked.targetBundleId.trim() } : {}),
       });
     },
