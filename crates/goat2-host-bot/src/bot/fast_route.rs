@@ -5,45 +5,17 @@
 //! ([super::frame_turn]) are unchanged.
 
 use goat2_contracts::{
-    InputId, ModelSelection, ProviderOptionDescriptor, QueuedInput, RunId, ServerProviderEntry,
-    ThreadCard, ThreadId, ThreadKind,
+    ModelSelection, ProviderOptionDescriptor, QueuedInput, RunId, ServerProviderEntry, ThreadCard,
+    ThreadId, ThreadKind,
 };
 use goat2_host_ports::bot::fast_route::{
-    self, CatalogModel, CatalogOption, EFFORT_OPTION_ID, FastRoute, FastRouteLatch, FastRouteTurn,
+    self, CatalogModel, CatalogOption, EFFORT_OPTION_ID, FastRoute, FastRouteTurn,
 };
 
 use goat2_host_ports::core::queue_policy::is_person_message;
 
-use super::{HostBots, fast_tier, from_person, model_policy};
+use super::{fast_tier, from_person, model_policy};
 use crate::core::Host;
-
-/// Latches a fast route the provider refused before anything ran (it is never picked again in
-/// this host process); `once`, the refused input, runs its next start on the thread's own model.
-pub(crate) fn refused(
-    state: &super::BotState,
-    thread: &ThreadId,
-    once: Option<&InputId>,
-    route: &FastRoute,
-) {
-    if let Some(input) = once {
-        state
-            .fast_route_primary_once
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(thread.clone(), input.clone());
-    }
-    let key = FastRouteLatch::key(route);
-    if state
-        .fast_route_latch
-        .latch(&route.selection.instance_id, &key)
-    {
-        tracing::info!(target: "goat2_host_core::bot",
-            instance = %route.selection.instance_id,
-            %key,
-            "fast route refused by the provider; latched"
-        );
-    }
-}
 
 /// The same instance, model and options (in any order).
 fn same_selection(a: &ModelSelection, b: &ModelSelection) -> bool {
@@ -121,22 +93,6 @@ pub(crate) fn fast_route(
     let [q] = batch else {
         return None;
     };
-    // The refused input runs on the thread's own model (the model plan is asked more than once
-    // per start, so the mark stays until another input leads the queue).
-    {
-        let mut once = host
-            .bot_services()
-            .fast_route_primary_once
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match once.get(&card.id) {
-            Some(input) if *input == q.input_id => return None,
-            Some(_) => {
-                once.remove(&card.id);
-            }
-            None => {}
-        }
-    }
     let bot = super::registry::bot_of_thread(host, &card.id)?;
     let config = bot.fast_routing.clone().filter(|c| c.enabled)?;
     let own = &card.engine.model_selection;
@@ -180,19 +136,8 @@ pub(crate) fn fast_route(
     let list = host.providers_service().current()?;
     let entry = list.iter().find(|e| e.instance_id == primary.instance_id)?;
     let catalog = catalog_of(&list, entry);
-    let latch = &host.bot_services().fast_route_latch;
-    let route = fast_route::resolve_fast_route(
-        &config,
-        &turn,
-        primary,
-        &entry.instance_id,
-        &catalog,
-        |instance, model| latch.is_latched(instance, model),
-    )?;
-    // An effort fallback the provider refused before is latched under its own key.
-    if latch.is_latched(&primary.instance_id, &FastRouteLatch::key(&route)) {
-        return None;
-    }
+    let route =
+        fast_route::resolve_fast_route(&config, &turn, primary, &entry.instance_id, &catalog)?;
     tracing::info!(target: "goat2_host_core::bot",
         bot = %bot.bot_id,
         thread = %card.id,

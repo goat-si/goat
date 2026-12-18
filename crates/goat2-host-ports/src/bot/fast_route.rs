@@ -13,7 +13,7 @@
 //!   continuation phrase ([CONTINUATION_PHRASES]: "yes", "ok", "continue", "계속", ...), which
 //!   usually asks the bot to carry on with real work;
 //! - no candidate passes: an explicit [BotFastRoutingConfig::fast_model] must be in the same
-//!   instance's catalog, not refused and not latched; otherwise the first non-custom,
+//!   instance's catalog and not refused; otherwise the first non-custom,
 //!   non-refused catalog model whose slug carries a fast marker ([FAST_MODEL_MARKERS]) as a
 //!   whole token is taken. Either way the session's context must fit in
 //!   [MAX_CONTEXT_SHARE] of the candidate's context window. Never another instance, never a
@@ -23,9 +23,6 @@
 //! only options the candidate offers. The effort-only fallback ([FastRouteKind::EffortDowngrade])
 //! needs [BotFastRoutingConfig::allow_effort_downgrade], no effort the person pinned, and a
 //! `low` (else `none`) value the model's catalog offers.
-
-use std::collections::HashSet;
-use std::sync::Mutex;
 
 use goat2_contracts::{
     BotFastRoutingConfig, FallbackKind, FallbackReason, ModelSelection, ProviderInstanceId,
@@ -207,24 +204,19 @@ fn carried_options(
 
 /// Decides the fast route of one turn (see the module docs); None keeps the primary.
 /// `catalog_instance` names the instance `catalog` belongs to: any other instance than the
-/// primary's answers None. `latched` says whether a provider refused a fast model earlier.
+/// primary's answers None.
 pub fn resolve_fast_route(
     config: &BotFastRoutingConfig,
     turn: &FastRouteTurn<'_>,
     primary: &ModelSelection,
     catalog_instance: &ProviderInstanceId,
     catalog: &[CatalogModel],
-    latched: impl Fn(&ProviderInstanceId, &str) -> bool,
 ) -> Option<FastRoute> {
     if skip_reason(config, turn).is_some() || *catalog_instance != primary.instance_id {
         return None;
     }
-    let usable = |m: &&CatalogModel| {
-        m.slug != primary.model
-            && !m.refused
-            && !latched(&primary.instance_id, &m.slug)
-            && fits(m, turn.used_tokens)
-    };
+    let usable =
+        |m: &&CatalogModel| m.slug != primary.model && !m.refused && fits(m, turn.used_tokens);
     let candidate = match &config.fast_model {
         Some(explicit) => catalog.iter().filter(|m| &m.slug == explicit).find(usable),
         // A primary that is already a fast model has no faster sibling to look for.
@@ -298,63 +290,6 @@ fn effort_downgrade(
             options: Some(options),
         },
         kind: FastRouteKind::EffortDowngrade,
-    })
-}
-
-/// Fast models a provider refused in this host process: `(instance, model)` pairs the routing
-/// never picks again until the host restarts. A refusal latches the pair and the reply runs once
-/// more on the primary.
-#[derive(Debug, Default)]
-pub struct FastRouteLatch {
-    refused: Mutex<HashSet<(ProviderInstanceId, String)>>,
-}
-
-impl FastRouteLatch {
-    /// The key a route is latched under: the model, or the model at its lowered effort.
-    pub fn key(route: &FastRoute) -> String {
-        match route.kind {
-            FastRouteKind::SiblingModel => route.selection.model.clone(),
-            FastRouteKind::EffortDowngrade => {
-                let effort = route
-                    .selection
-                    .options
-                    .iter()
-                    .flatten()
-                    .find(|o| o.id == EFFORT_OPTION_ID)
-                    .and_then(|o| option_value_str(&o.value))
-                    .unwrap_or_default();
-                format!("{}@{effort}", route.selection.model)
-            }
-        }
-    }
-
-    /// Latches the pair; true when it was not latched before.
-    pub fn latch(&self, instance: &ProviderInstanceId, model: &str) -> bool {
-        self.refused
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert((instance.clone(), model.to_owned()))
-    }
-
-    pub fn is_latched(&self, instance: &ProviderInstanceId, model: &str) -> bool {
-        self.refused
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&(instance.clone(), model.to_owned()))
-    }
-}
-
-/// The fast route a run took, read back from the run's selection and `FallbackReason` (None:
-/// the run was not fast-routed). The same model as the thread's own means a lowered effort.
-pub fn route_of_run(selection: &ModelSelection, why: Option<&FallbackReason>) -> Option<FastRoute> {
-    let why = why.filter(|why| why.kind == FallbackKind::FastRoute)?;
-    Some(FastRoute {
-        selection: selection.clone(),
-        kind: if selection.model == why.default_selection.model {
-            FastRouteKind::EffortDowngrade
-        } else {
-            FastRouteKind::SiblingModel
-        },
     })
 }
 

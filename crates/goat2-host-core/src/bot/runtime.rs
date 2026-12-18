@@ -124,8 +124,6 @@ pub trait BotRuntime: Send + Sync + 'static {
     ) -> Option<FastPick> {
         None
     }
-    /// B-13: the provider refused a fast-routed start; `once` runs next on the thread's model.
-    fn fast_route_refused(&self, _thread: &ThreadId, _once: Option<&InputId>, _pick: &FastPick) {}
     /// B-13: an engine of this host serves cache keepwarm and expiry compaction.
     fn cache_keepwarm_supported(&self, _host: &Host) -> bool {
         false

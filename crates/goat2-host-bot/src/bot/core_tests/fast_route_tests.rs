@@ -1,9 +1,8 @@
 //! B-13 Part A on a live host with the bot services: the opt-in fast route of a bot's quick
-//! message (same provider instance only), recorded on run.accepted, and the refusal latch with
-//! one retry on the bot's own model.
+//! message (same provider instance only), recorded on run.accepted; a declined fast start keeps
+//! the usual resend hold (Stage 1: no automatic resend after a send).
 
 use crate::api::WsHost;
-use crate::bot::HostBots;
 use crate::core::Host;
 use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_contracts::{
@@ -291,69 +290,7 @@ async fn an_opted_in_quick_message_runs_on_the_same_instance_fast_sibling() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_proven_model_refusal_is_latched_and_retried_once_on_the_bot_model() {
-    let dir = tempfile::tempdir().unwrap();
-    let (host, codex) = host_with_models(
-        dir.path(),
-        |_| {},
-        &["claude-opus-5", "claude-haiku-4", "claude-flash-5"],
-    )
-    .await;
-    let bot = member(&host);
-    let tid = bot.session_thread_id.clone();
-    command(
-        &host,
-        json!({
-            "type": "update_bot", "reqId": "fe", "clientRequestId": "fe", "botId": bot.bot_id,
-            "fastRouting": {"enabled": true, "allowEffortDowngrade": true}
-        }),
-    )
-    .await
-    .unwrap();
-    say(&host, &tid, "r-1", "hello").await;
-    eventually("first turn", || turn_models(&codex, &tid).len() == 1).await;
-    finish(&host, &codex, &tid, "Hi.").await;
-    codex.push_turn_result(
-        &tid,
-        crate::engine::TurnStartResult::Declined {
-            reason: crate::engine::model_refused("claude-haiku-4 is not on this plan"),
-        },
-    );
-    say(&host, &tid, "r-2", "고마워").await;
-    // The declined fast start is not listed (the fake lists accepted starts); its input runs once
-    // more on the bot's own model with its own options: no other sibling, no lowered effort.
-    eventually("the retry", || turn_models(&codex, &tid).len() == 2).await;
-    assert_eq!(
-        turn_models(&codex, &tid),
-        ["claude-opus-5", "claude-opus-5"]
-    );
-    assert_eq!(
-        accepted_kinds(&host, &tid),
-        [None, None],
-        "the retry is not fast-routed"
-    );
-    let lines = host.store().read_after(&tid, 0).unwrap();
-    assert!(
-        !lines
-            .iter()
-            .any(|l| matches!(&l.event, LogEvent::RequestOpened(_))),
-        "no resend request"
-    );
-    assert!(
-        host.bot_services()
-            .fast_route_latch
-            .is_latched(&"codex".into(), "claude-haiku-4")
-    );
-    finish(&host, &codex, &tid, "천만에.").await;
-    // The next quick message takes the other sibling; the latched one is never picked again.
-    say(&host, &tid, "r-3", "고마워!").await;
-    eventually("third turn", || turn_models(&codex, &tid).len() == 3).await;
-    assert_eq!(turn_models(&codex, &tid)[2], "claude-flash-5");
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn any_other_declined_fast_start_keeps_the_resend_hold_and_latches_nothing() {
+async fn a_declined_fast_start_keeps_the_resend_hold_and_never_resends_by_itself() {
     let dir = tempfile::tempdir().unwrap();
     let (host, codex) = host_with_catalog(dir.path(), |_| {}).await;
     let bot = member(&host);
@@ -384,12 +321,6 @@ async fn any_other_declined_fast_start_keeps_the_resend_hold_and_latches_nothing
         turn_models(&codex, &tid),
         ["claude-opus-5"],
         "nothing retried on its own"
-    );
-    assert!(
-        !host
-            .bot_services()
-            .fast_route_latch
-            .is_latched(&"codex".into(), "claude-haiku-4")
     );
     // The person's Resend is still a quick message: it may run on the fast sibling.
     command(

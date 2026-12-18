@@ -70,16 +70,12 @@ fn catalog() -> Vec<CatalogModel> {
     ]
 }
 
-fn never(_: &ProviderInstanceId, _: &str) -> bool {
-    false
-}
-
 #[test]
 fn off_by_default_and_every_hard_skip_keeps_the_primary() {
     let primary = sel("claude", "claude-opus-5", Some("high"));
     let cat = catalog();
     let route = |config: &BotFastRoutingConfig, turn: &FastRouteTurn<'_>| {
-        resolve_fast_route(config, turn, &primary, &codex(), &cat, never)
+        resolve_fast_route(config, turn, &primary, &codex(), &cat)
     };
     assert!(
         route(&BotFastRoutingConfig::default(), &quick("thanks")).is_none(),
@@ -171,8 +167,7 @@ fn auto_pick_is_same_instance_first_fast_marker_and_drops_effort() {
         model("claude-haiku-4", 200_000),
         model("gpt-5-mini", 400_000),
     ];
-    let route =
-        resolve_fast_route(&on(), &quick("thanks"), &primary, &codex(), &cat, never).unwrap();
+    let route = resolve_fast_route(&on(), &quick("thanks"), &primary, &codex(), &cat).unwrap();
     assert_eq!(route.kind, FastRouteKind::SiblingModel);
     assert_eq!(route.selection.model, "claude-haiku-4");
     assert_eq!(route.selection.instance_id, primary.instance_id);
@@ -192,33 +187,27 @@ fn auto_pick_is_same_instance_first_fast_marker_and_drops_effort() {
             &quick("thanks"),
             &primary,
             &ProviderInstanceId::from("claude-2"),
-            &cat,
-            never
+            &cat
         )
         .is_none()
     );
-    // A latched model is skipped for the next one.
-    let latched = |_: &ProviderInstanceId, m: &str| m == "claude-haiku-4";
-    let next =
-        resolve_fast_route(&on(), &quick("thanks"), &primary, &codex(), &cat, latched).unwrap();
-    assert_eq!(next.selection.model, "gpt-5-mini");
     // Context must fit in 60% of the candidate's window; unknown usage never fits.
     cat.retain(|m| m.slug != "gpt-5-mini");
     let full = FastRouteTurn {
         used_tokens: Some(120_001),
         ..quick("thanks")
     };
-    assert!(resolve_fast_route(&on(), &full, &primary, &codex(), &cat, never).is_none());
+    assert!(resolve_fast_route(&on(), &full, &primary, &codex(), &cat).is_none());
     let edge = FastRouteTurn {
         used_tokens: Some(120_000),
         ..quick("thanks")
     };
-    assert!(resolve_fast_route(&on(), &edge, &primary, &codex(), &cat, never).is_some());
+    assert!(resolve_fast_route(&on(), &edge, &primary, &codex(), &cat).is_some());
     let unknown = FastRouteTurn {
         used_tokens: None,
         ..quick("thanks")
     };
-    assert!(resolve_fast_route(&on(), &unknown, &primary, &codex(), &cat, never).is_none());
+    assert!(resolve_fast_route(&on(), &unknown, &primary, &codex(), &cat).is_none());
 }
 
 #[test]
@@ -235,21 +224,12 @@ fn explicit_fast_model_must_be_in_the_same_catalog() {
         &primary,
         &codex(),
         &cat,
-        never,
     )
     .unwrap();
     assert_eq!(route.selection.model, "claude-haiku-4");
     assert_eq!(route.selection.options, None);
     assert!(
-        resolve_fast_route(
-            &pick("gpt-5-mini"),
-            &quick("hi"),
-            &primary,
-            &codex(),
-            &cat,
-            never
-        )
-        .is_none()
+        resolve_fast_route(&pick("gpt-5-mini"), &quick("hi"), &primary, &codex(), &cat).is_none()
     );
     assert!(
         resolve_fast_route(
@@ -257,8 +237,7 @@ fn explicit_fast_model_must_be_in_the_same_catalog() {
             &quick("hi"),
             &primary,
             &codex(),
-            &cat,
-            never
+            &cat
         )
         .is_none()
     );
@@ -296,7 +275,7 @@ fn a_fast_primary_looks_for_no_sibling() {
         model("claude-haiku-4", 200_000),
         model("claude-haiku-5", 200_000),
     ];
-    assert!(resolve_fast_route(&on(), &quick("hi"), &primary, &codex(), &cat, never).is_none());
+    assert!(resolve_fast_route(&on(), &quick("hi"), &primary, &codex(), &cat).is_none());
 }
 
 #[test]
@@ -304,14 +283,14 @@ fn effort_downgrade_needs_opt_in_no_pin_and_a_catalog_value() {
     let primary = sel("claude", "claude-opus-5", Some("high"));
     let cat = vec![model("claude-opus-5", 200_000)];
     assert!(
-        resolve_fast_route(&on(), &quick("hi"), &primary, &codex(), &cat, never).is_none(),
+        resolve_fast_route(&on(), &quick("hi"), &primary, &codex(), &cat).is_none(),
         "off"
     );
     let allow = BotFastRoutingConfig {
         allow_effort_downgrade: true,
         ..on()
     };
-    let route = resolve_fast_route(&allow, &quick("hi"), &primary, &codex(), &cat, never).unwrap();
+    let route = resolve_fast_route(&allow, &quick("hi"), &primary, &codex(), &cat).unwrap();
     assert_eq!(route.kind, FastRouteKind::EffortDowngrade);
     assert_eq!(route.selection.model, "claude-opus-5");
     let options = route.selection.options.unwrap();
@@ -327,22 +306,14 @@ fn effort_downgrade_needs_opt_in_no_pin_and_a_catalog_value() {
         effort_pinned: true,
         ..quick("hi")
     };
-    assert!(resolve_fast_route(&allow, &pinned, &primary, &codex(), &cat, never).is_none());
+    assert!(resolve_fast_route(&allow, &pinned, &primary, &codex(), &cat).is_none());
     // Already low: nothing to lower.
     let low = sel("claude", "claude-opus-5", Some("low"));
-    assert!(resolve_fast_route(&allow, &quick("hi"), &low, &codex(), &cat, never).is_none());
+    assert!(resolve_fast_route(&allow, &quick("hi"), &low, &codex(), &cat).is_none());
     // "none" when the catalog has no "low".
     let mut only_none = model("claude-opus-5", 200_000);
     only_none.options[0].choices = Some(vec!["none".into(), "high".into()]);
-    let route = resolve_fast_route(
-        &allow,
-        &quick("hi"),
-        &primary,
-        &codex(),
-        &[only_none],
-        never,
-    )
-    .unwrap();
+    let route = resolve_fast_route(&allow, &quick("hi"), &primary, &codex(), &[only_none]).unwrap();
     assert!(
         route
             .selection
@@ -354,46 +325,5 @@ fn effort_downgrade_needs_opt_in_no_pin_and_a_catalog_value() {
     // No effort option in the catalog: no fallback.
     let mut bare = model("claude-opus-5", 200_000);
     bare.options.clear();
-    assert!(resolve_fast_route(&allow, &quick("hi"), &primary, &codex(), &[bare], never).is_none());
-}
-
-#[test]
-fn the_latch_remembers_refusals() {
-    let latch = FastRouteLatch::default();
-    let claude = codex();
-    assert!(!latch.is_latched(&claude, "claude-haiku-4"));
-    assert!(latch.latch(&claude, "claude-haiku-4"));
-    assert!(
-        !latch.latch(&claude, "claude-haiku-4"),
-        "second latch is a no-op"
-    );
-    assert!(latch.is_latched(&claude, "claude-haiku-4"));
-    assert!(!latch.is_latched(&ProviderInstanceId::from("claude-2"), "claude-haiku-4"));
-}
-
-#[test]
-fn a_run_reads_back_its_route_and_latch_key() {
-    let own = sel("claude", "claude-opus-5", Some("high"));
-    let why = |kind: goat2_contracts::FallbackKind| goat2_contracts::FallbackReason {
-        kind,
-        default_selection: own.clone(),
-        unavailable: None,
-    };
-    let haiku = sel("claude", "claude-haiku-4", None);
-    let fast = why(goat2_contracts::FallbackKind::FastRoute);
-    let route = route_of_run(&haiku, Some(&fast)).unwrap();
-    assert_eq!(route.kind, FastRouteKind::SiblingModel);
-    assert_eq!(FastRouteLatch::key(&route), "claude-haiku-4");
-    let low = sel("claude", "claude-opus-5", Some("low"));
-    let route = route_of_run(&low, Some(&fast)).unwrap();
-    assert_eq!(route.kind, FastRouteKind::EffortDowngrade);
-    assert_eq!(FastRouteLatch::key(&route), "claude-opus-5@low");
-    assert!(route_of_run(&haiku, None).is_none());
-    assert!(
-        route_of_run(
-            &haiku,
-            Some(&why(goat2_contracts::FallbackKind::ReplyOverride))
-        )
-        .is_none()
-    );
+    assert!(resolve_fast_route(&allow, &quick("hi"), &primary, &codex(), &[bare]).is_none());
 }

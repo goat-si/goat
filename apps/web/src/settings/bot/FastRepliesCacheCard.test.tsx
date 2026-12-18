@@ -16,6 +16,9 @@ import { CardCommandsProvider } from "./ui.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+const remoteScope = vi.hoisted(() => ({ value: null as unknown }));
+vi.mock("./RemoteBotsScope.tsx", () => ({ useRemoteBots: () => remoteScope.value }));
+
 const SCOUT: BotProfile = {
   botId: "scout", name: "Scout", purpose: "Finds things",
   face: { shape: "round", color: "slate", goat: false }, role: "member", sessionThreadId: "t-scout",
@@ -32,7 +35,7 @@ const providerPort = (entries: ReadonlyArray<ServerProviderEntry>): HostProvider
 let cleanup: (() => void) | null = null;
 let restore: (() => void) | null = null;
 beforeEach(() => { restore = installTimelineDomShims(); });
-afterEach(() => { cleanup?.(); cleanup = null; restore?.(); restore = null; });
+afterEach(() => { cleanup?.(); cleanup = null; restore?.(); restore = null; remoteScope.value = null; });
 
 async function flush() {
   await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -82,6 +85,13 @@ function clickSwitch(scope: HTMLElement | null, label: string) {
 describe("Settings > Bots > Advanced > Fast replies and cache (B-13)", () => {
   it.each([{}, { botTurnEconomy: false }])("stays absent and sends nothing without botTurnEconomy (%o)", async (status) => {
     const { host, transport } = await mount(status);
+    expect(card(host)).toBeNull();
+    expect(updates(transport)).toEqual([]);
+  });
+
+  it("stays hidden for another machine's bot, whose host support this host cannot read", async () => {
+    remoteScope.value = { machine: { nodeId: "node-b", name: "Studio" }, bots: {}, loaded: true, error: null };
+    const { host, transport } = await mount({ botTurnEconomy: true, botCacheKeepwarm: true });
     expect(card(host)).toBeNull();
     expect(updates(transport)).toEqual([]);
   });

@@ -57,15 +57,12 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
   effort = the thread's effort differs from the bot's default effort; the bot-level
   `allowEffortDowngrade` switch is the person's consent to lower the default effort. A primary that is
   itself a fast model looks for no sibling. Unknown context usage never fits a candidate.
-- Refusal latch: before a send, a fast model the catalog check refuses is never picked (zero side
-  effects). After a send, only a proven pre-effect model rejection counts: a driver declines with
-  `engine_api::model_refused(..)` (`is_model_refused`). Then, decided inside the existing write-fenced
-  `end_unstarted_run` closure, if nothing reached the engine the model is latched (`(instance, model)`
-  or `model@effort`) and that input runs once more on the thread's own model only (bound to the
-  refused input id, so neither another sibling nor a lowered effort); if something did, the usual
-  maybe-delivered resend hold applies. Every other declined start keeps the resend hold and latches
-  nothing. (C-Gate rounds 1-2: the first cut retried on any `Declined` with a check outside the
-  fence; the second never retried.) No driver emits `model_refused` yet.
+- Refused fast models (Stage 1, Fleet Hub decision Option (a), 2026-12-18): the zero-side-effect
+  fallback is the pre-send check. A candidate the model check (`model_policy::classify` on the same
+  instance's catalog) refuses now is never picked, so the turn runs on the primary without sending
+  anything. After a send, a declined fast start keeps the usual fail-closed resend hold: nothing is
+  resent automatically and nothing is latched. The earlier latch, the `engine_api::model_refused`
+  reason prefix and the automatic retry were removed (C-Gate rounds 1-3).
 - "From a person" uses `queue_policy::is_person_message` (a usage-limit retry keeps the person's
   source but is not their message). "Pinned" compares the chat's whole selection (model, effort,
   variant) with the bot's default.
@@ -105,13 +102,19 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
 
 ## Known gaps
 
+- **Open gap (Stage 2 follow-up)**: an automatic post-send retry on the bot's own model after a
+  provider rejects a fast model needs a driver-owned typed result (e.g. `TurnStartResult::ModelRefused`)
+  returned by the real refusal paths (Codex, ACP `ModelWrite::Unavailable`) and engine-side
+  side-effect tracking for early-published runs (MCP actions, `ChildStarted`, `UserNotified`), so a
+  retry is proven side-effect free. Until then a declined fast start waits behind the resend request.
 - Part B ships behind a switch: no engine driver implements the cache operations yet, so
   `host_status.botCacheKeepwarm` is false on every host today and the cache settings stay hidden.
   The scheduler, dual-clock guard, budget, status, dispatch checks and card overlay are wired and
   tested (fake port; live fake host for the port, gating and overlay). A Claude driver implementing
-  `cache_keepwarm_ping` / `cache_expiry_compact` turns it on with no further host change.
-- P2 fix-forward: the web card reads the home host's capabilities; for a remote bot (Settings scope of
-  another machine) it should read that machine's.
+  `cache_keepwarm_ping` / `cache_expiry_compact` turns it on with no further host change; before that,
+  dispatch should also revalidate the exact allowed target and the armed session (C-Gate P2).
+- The web card is hidden for another machine's bot (Settings scoped to a remote machine): this host's
+  capabilities say nothing about that machine's host, and no remote host status is read yet.
 - No provider serializer emits OpenAI tool schemas yet; Part C resolves None on every live route.
 
 ## C-Gate (Astra 6.3, high effort, default tier)
@@ -131,35 +134,13 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
   P2s open: stop-held `queued_run.start` retry selection; the retry marker can be cleared by another
   input leading a speculative plan; dispatch should revalidate the exact allowed target and armed
   session before a live driver ships; the web card reads home capabilities for a remote bot.
-- The same failure has now repeated for three rounds, so per LOOP-PESSIMIST-01 the lane stopped and
-  reported BLOCKED. The two ways forward are an owner decision: (a) accept the round-2 design
-  (pre-send catalog check is the zero-side-effect retry; a post-send decline latches nothing and keeps
-  the resend hold), or (b) authorize driver work (typed `TurnStartResult` variant across engines and
-  side-effect tracking for early-published runs) in this lane or a follow-up lane.
+- The same path failed three rounds running, so the lane stopped (LOOP-PESSIMIST-01) and asked
+  the Fleet Hub, which approved Option (a) for Stage 1 (above) and the Stage 2 open gap. Applied on
+  top of `df17c81d`: post-send retry, latch and reason prefix removed; `begin_run.rs` is byte-identical
+  to base; the web card hides for remote bots. The P2s on the retry marker and the stop-held
+  `queued_run.start` retry no longer apply.
+- Round 4 (final, against the Option (a) contract): see below.
 
 ## Verification (fresh, this VM)
 
-Observed:
-- `cargo test -p goat2-host-bot --lib -- cache_keepwarm cache_lifecycle core_tests::fast_route_tests
-  bot::fast_route`: 35 passed, 0 failed; repeated 10/10 green under load (before the last
-  fake-engine lock change, which `cargo check -p goat2-host-engines --features test-support` then
-  compiled clean).
-- `cargo test -p goat2-engine-api --test model_refused`: 1 passed.
-- `cargo test -p goat2-contracts --test generated` (bless): 7 passed; TS and schemas regenerated.
-- `node scripts/check-ratchets.ts`: exit 0 (host-core production lines net 0 vs base; facade 0;
-  unwrap/expect 0). `python3 scripts/check-layers.py --manifests`: ok, 74 crates, 0 violations.
-- `cargo test -p goat2-host --test bot_runtime a_quick_message_carries_the_fast_tier_hint_and_the_model_stays`:
-  1 passed on an earlier tree of this branch; the test file and `fast_tier.rs` are byte-identical to
-  base on every commit.
-- Web: `vitest run src/settings/bot/FastRepliesCacheCard.test.tsx
-  src/slot-features/bot-inspector/CacheKeepWarmRow.test.tsx`: 24 passed; `packages/goat2-client
-  vitest run src/computerUsePermissions.test.ts`: 10 passed. Kimi's earlier full `pnpm --filter
-  @goat2/web test`: 9,322 passed, 17 failed; the persistent failures (developer diagnostics bundle,
-  proof timeline, live voice; 6 tests) fail identically on the base commit `7bb52514` on this VM.
-- Linking the `goat2` binary on this VM needs a `libstdc++.so` dev symlink; tests linked through
-  `LIBRARY_PATH` pointing at a scratch symlink (no system change).
-
-NOT RUN on the final head: full `cargo test -p goat2-host-ports -p goat2-host-bot -p goat2-host-core
--p goat2-engine-api` and the protected `bot_runtime` test (running in the background when the lane
-stopped); full `pnpm --filter @goat2/web test` after the round-1 web change; clippy; a packaged Dev app
-or live-host probe; `scripts/disk-preflight.sh` (refuses on this VM without kache).
+(final run below)

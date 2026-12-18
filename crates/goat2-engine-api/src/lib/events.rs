@@ -493,19 +493,3 @@ pub const SEND_REFUSED_MEMORY_WITHDRAWN: &str =
 pub fn is_send_refused(reason: &str) -> bool {
     reason == SEND_REFUSED_MEMORY_WITHDRAWN
 }
-
-/// B-13: the start of a `TurnStartResult::Declined` reason a driver gives only when the provider
-/// rejected the requested model (unavailable, unsupported) before anything ran: nothing reached the
-/// conversation, so the host may run the same input once more on another model. Build it with
-/// [model_refused]; any other declined start is held behind a resend request as before.
-pub const MODEL_REFUSED_PREFIX: &str = "model refused before anything ran: ";
-
-/// A [MODEL_REFUSED_PREFIX] reason.
-pub fn model_refused(detail: &str) -> String {
-    format!("{MODEL_REFUSED_PREFIX}{detail}")
-}
-
-/// Whether a declined start is a proven pre-effect model rejection ([model_refused]).
-pub fn is_model_refused(reason: &str) -> bool {
-    reason.starts_with(MODEL_REFUSED_PREFIX)
-}

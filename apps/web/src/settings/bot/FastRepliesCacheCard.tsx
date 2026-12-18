@@ -8,6 +8,7 @@ import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { useProviderEntries } from "../../providers/context.tsx";
 import { Button, INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
+import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { BotCard, InlineError, useCardCommand } from "./ui.tsx";
 
 const CACHE_WINDOWS = [
@@ -63,6 +64,9 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
   const ids = useId();
   const client = useClient();
   const supported = useHostCapability(client, "botTurnEconomy");
+  // Another machine's bot: this host's capabilities say nothing about that machine's host, so the
+  // card stays hidden until its own support can be read.
+  const remote = useRemoteBots() !== null;
   // The cache section needs an engine that serves the cache requests (B-13 Part B).
   const cacheSupported = useHostCapability(client, "botCacheKeepwarm") === true;
   const entries = useProviderEntries();
@@ -81,7 +85,7 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
   const models = (provider?.probe.models ?? []).filter((model) => model.slug !== bot.defaultModelSelection.model);
   const providerName = provider?.displayName?.trim() || bot.defaultModelSelection.instanceId;
 
-  if (supported !== true) return null;
+  if (supported !== true || remote) return null;
 
   const changeFast = (next: BotFastRoutingConfig) => {
     setFastDraft(next);

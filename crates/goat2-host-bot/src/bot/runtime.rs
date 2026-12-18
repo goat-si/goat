@@ -373,17 +373,6 @@ impl BotRuntime for BotService {
         Some((route.selection, why))
     }
 
-    fn fast_route_refused(
-        &self,
-        thread: &ThreadId,
-        once: Option<&InputId>,
-        (ran, why): &goat2_host_ports::bot::fast_route::FastPick,
-    ) {
-        if let Some(route) = goat2_host_ports::bot::fast_route::route_of_run(ran, Some(why)) {
-            super::fast_route::refused(&self.state, thread, once, &route);
-        }
-    }
-
     fn cache_keepwarm_supported(&self, host: &Host) -> bool {
         super::cache_lifecycle::supported(host)
     }
