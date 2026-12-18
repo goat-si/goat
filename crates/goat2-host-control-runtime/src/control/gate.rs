@@ -10,18 +10,19 @@
 //!   (person runs only) / Decline and return `SurfaceResult::NeedsHuman` without burning
 //!   `clientRequestId`.
 //! - `bot.create`, `bot.update`: dedicated single-call scope `bot.write`
-//!   (`bot.write:create:<digest>` and `bot.write:update:<botId>:<digest>`). ALWAYS requires
-//!   explicit person approval regardless of runtime mode (including `RuntimeMode::FullAccess`),
-//!   offers `Accept` / `Decline` only (never `AcceptForSession`, and never silently covered by a
-//!   prior `settings.write` "Always allow"), and names `botId` in the `bot.update` approval
-//!   prompt.
+//!   (`bot.write:create:<digest>` and `bot.write:update:<botId>:<digest>`). Inside
+//!   `RuntimeMode::FullAccess`, executes directly (respecting any prior same-run `Decline`);
+//!   outside `full-access`, requires explicit single-call person approval, offers `Accept` /
+//!   `Decline` only (never `AcceptForSession`, and never silently covered by a prior
+//!   `settings.write` "Always allow"), and names `botId` in the `bot.update` approval prompt.
 //! - `machine.forget`: isolated scope `machine.forget` (`Accept` / `Decline` only; never silently
 //!   covered by a prior `settings.write` "Always allow"). Inside `RuntimeMode::FullAccess`,
 //!   executes directly.
-//! - `machine.trust`: ALWAYS requires explicit person approval regardless of runtime mode
-//!   (including `RuntimeMode::FullAccess`), offers `Accept` / `Decline` only (never
-//!   `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding, and
-//!   names both identifiers in the approval prompt.
+//! - `machine.trust`: isolated single-call scope `machine.trust:<penNodeId>:<deviceId>`. Inside
+//!   `RuntimeMode::FullAccess`, executes directly (respecting any prior same-run `Decline`);
+//!   outside `full-access`, requires explicit person approval, offers `Accept` / `Decline` only
+//!   (never `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding,
+//!   and names both identifiers in the approval prompt.
 
 use std::collections::{HashMap, HashSet};
 
@@ -76,11 +77,11 @@ impl GatePolicy {
                 };
                 Ok(Self {
                     scope: format!("{BOT_WRITE_SCOPE}:create:{digest}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow this agent to create a bot?".to_owned(),
                     detail: "The agent wants to create a new bot via bot.create. Approve only if you verified the requested bot configuration; approval applies only to this exact single call.".to_owned(),
-                    handoff_title: "Creating a bot always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
+                    handoff_title: "Creating a bot outside full-access requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
                 })
             }
             "bot.update" => {
@@ -159,14 +160,14 @@ impl GatePolicy {
                     .unwrap_or_default();
                 Ok(Self {
                     scope: format!("{BOT_WRITE_SCOPE}:update:{bot_id}:{digest}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow this agent to update bot configuration?".to_owned(),
                     detail: format!(
                         "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, instructions, or runtime mode changes).{mode_detail}{machine_detail} Approve only if you verified the requested changes."
                     ),
                     handoff_title: format!(
-                        "Updating bot '{bot_id}' always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Updating bot '{bot_id}' outside full-access requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
                     ),
                 })
             }
@@ -191,14 +192,14 @@ impl GatePolicy {
                 }
                 Ok(Self {
                     scope: format!("machine.trust:{pen_node_id}:{device_id}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Trust changed machine identity?".to_owned(),
                     detail: format!(
                         "The agent wants to bind device '{device_id}' to Pen node '{pen_node_id}' via machine.trust, replacing any previous binding. Approve only if you verified this machine's identity on the alert."
                     ),
                     handoff_title: format!(
-                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' always requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' outside full-access requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
                     ),
                 })
             }
@@ -741,6 +742,34 @@ pub async fn fence_and_authorize_write(
         return Err(plan_mode_read_only(path));
     }
     if policy.full_access_bypass && matches!(runtime_mode, RuntimeMode::FullAccess) {
+        // Respect any explicit person Decline already recorded for this scope in the current run
+        // (e.g. if the thread was declined in ApprovalRequired/Auto and switched to FullAccess).
+        let cloned_host = host.clone();
+        let thread = caller.thread_id.clone();
+        let run = caller.run_id.clone();
+        let policy_for_check = policy.clone();
+        let cell_scope = active_code_cell
+            .as_ref()
+            .map(CodeCellGateScope::from_active);
+        let (fenced, is_declined) = tokio::task::spawn_blocking(move || {
+            let declined = cloned_host
+                .gate_logs()
+                .with_events(cloned_host.store().as_ref(), &thread, |events| {
+                    standing_in(events, &thread, &run, &policy_for_check, None)
+                        == Standing::Declined
+                        || cell_scope.as_ref().is_some_and(|scope| {
+                            standing_in(events, &thread, &run, &policy_for_check, Some(scope))
+                                == Standing::Declined
+                        })
+                })
+                .map_err(|_| ());
+            (fenced, declined)
+        })
+        .await
+        .map_err(|_| unavailable())?;
+        if is_declined.map_err(|_| unavailable())? {
+            return Err(declined(&policy.scope));
+        }
         return Ok(fenced);
     }
 

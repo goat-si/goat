@@ -1,17 +1,18 @@
-//! A person's grants for an agent's tools (owner decision 2026-12-01: terminal.* mirrors GOAT 1
-//! and computer use). v1 gated every terminal tool behind an explicit terminal:read or
-//! terminal:operate grant a person approved (apps/server/src/mcp/AgentWorkspaceTerminalAccess.ts:
-//! 64-76,113-150 @ 916b5ccc1b2); GOAT 2 asks for it on the needs-you card, like the computer use
-//! desk (cua/desk.rs):
+//! A person's grants for an agent's tools (`terminal.*`).
 //!
-//! - The request is a RequestKind::Approval opened by the host (origin engine), so only a person
-//!   can answer it (bot::decisions::human_required). Full-access mode never stands in for it.
+//! - Outside `RuntimeMode::FullAccess`, `terminal:read` asks on the needs-you card
+//!   (`RequestKind::Approval`, `RequestOrigin::Engine`) so only a person can answer it
+//!   (`bot::decisions::human_required`), and `terminal:operate` is refused (`capability_denied`).
+//! - Inside `RuntimeMode::FullAccess` (and not Plan mode for `terminal:operate`), operational
+//!   `terminal.*` calls execute directly without popping an approval card, while still enforcing
+//!   live-run fencing, non-archived thread checks, Plan mode read-only protection, signed handle
+//!   and opener ownership isolation, and any explicit `Decline` already recorded in the current run.
 //! - Approve (Accept) allows this run only. Always allow (AcceptForSession) allows every later
 //!   run of this thread until revoked, but only a person-started run may give or use it: in a run
 //!   no person started (a bot's, a child's, a scheduled one), it counts for that run only.
 //! - Decline refuses for this run; cancel, withdrawal and the run's end decide nothing, and the
 //!   run's end closes an open request (core/actor.rs finish_run).
-//! - terminal:operate also needs full-access mode (v1 :127-136) and covers terminal:read.
+//! - terminal:operate requires full-access mode (v1 :127-136) and covers terminal:read.
 //!
 //! GOAT 2 has no per-project Agent tools setting (v1 agentTerminalAccess) and no thread
 //! interaction mode yet, so neither is checked; revocation comes with its contract slice.
@@ -78,7 +79,37 @@ impl Host {
         // two calls of one run serialize per thread, and finish_run / end_unstarted_run cannot
         // end the run between the check and the append (which would orphan an open request).
         let fenced = self.fence_lock(&caller.thread_id).lock_owned().await;
-        self.check_grant_preconditions(caller, grant)?;
+        let runtime_mode = self.check_grant_preconditions(caller, grant)?;
+        if runtime_mode == RuntimeMode::FullAccess {
+            // In RuntimeMode::FullAccess, operational terminal.* calls run without popping a
+            // human approval card, while still honoring any explicit Decline already recorded in
+            // the current run (e.g. thread started in ApprovalRequired/Auto, was declined, then
+            // switched to FullAccess mid-run).
+            let host = self.clone();
+            let thread = caller.thread_id.clone();
+            let run = caller.run_id.clone();
+            let scope_for_check = cell_scope.clone();
+            let is_declined = tokio::task::spawn_blocking(move || {
+                let _fenced = fenced;
+                host.inner
+                    .gate_logs
+                    .with_events(host.inner.store.as_ref(), &thread, |events| {
+                        standing_in_scoped(events, &thread, &run, grant, None) == Standing::Declined
+                            || scope_for_check.as_ref().is_some_and(|scope| {
+                                standing_in_scoped(events, &thread, &run, grant, Some(scope))
+                                    == Standing::Declined
+                            })
+                    })
+                    .map_err(|_| ())
+            })
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+            if is_declined {
+                return Err(declined(grant));
+            }
+            return Ok(());
+        }
         let host = self.clone();
         let thread = caller.thread_id.clone();
         let run = caller.run_id.clone();
@@ -186,7 +217,7 @@ impl Host {
         &self,
         caller: &Caller,
         grant: Grant,
-    ) -> Result<(), SurfaceResult> {
+    ) -> Result<RuntimeMode, SurfaceResult> {
         if !self.caller_live(caller) {
             return Err(no_active_run());
         }
@@ -208,7 +239,7 @@ impl Host {
                 "Terminal operations require full access mode.".to_owned(),
             ));
         }
-        Ok(())
+        Ok(card.engine.runtime_mode)
     }
 
     /// The standing from the thread's log; when nothing is open or decided, opens the request
