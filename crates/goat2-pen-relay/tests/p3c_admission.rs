@@ -615,14 +615,17 @@ async fn p3c_close_ends_a_stream_whose_client_stopped_reading() {
     }
     assert_eq!(p.revocations().subscribers(), 1);
     p.close();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while p.revocations().subscribers() != 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the stream kept its subscription after Close"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    for _ in 0..64 {
+        if p.revocations().subscribers() == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
     }
+    assert_eq!(
+        p.revocations().subscribers(),
+        0,
+        "the stream kept its subscription after Close"
+    );
     drop(body);
 }
 
