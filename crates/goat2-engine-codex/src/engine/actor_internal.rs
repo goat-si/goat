@@ -112,9 +112,9 @@ impl Actor {
                 goal_rev,
                 result,
             } => {
-                // Drain queued notifications first, then compare against spawn-time `goal_rev` so
-                // a newer terminal goal notification (in this drain or an earlier turn) is never
-                // clobbered back to `goal_active = true`.
+                // Drain queued notifications first; ignore a pre-activation transient Paused
+                // notification while refusing to clobber any post-answer or terminal goal state.
+                let revision_before = self.goal_revision;
                 while let Ok(inbound) = self.inbound.try_recv() {
                     Box::pin(self.on_inbound_event(Some(inbound))).await;
                     if self.exited {
@@ -143,7 +143,16 @@ impl Actor {
                         if value.pointer("/goal/status").and_then(Value::as_str)
                             == Some("active") =>
                     {
-                        if self.goal_revision == goal_rev {
+                        let drained_newer = self.goal_revision != revision_before;
+                        let terminal_while_activating = self.goal_revision != goal_rev
+                            && match self.held_goal.as_ref() {
+                                Some(None) => true,
+                                Some(Some(goal)) => {
+                                    goal.status != goat2_contracts::ProviderGoalStatus::Paused
+                                }
+                                None => false,
+                            };
+                        if !drained_newer && !terminal_while_activating {
                             self.goal_active = true;
                             if let Some(goal) = value.get("goal").and_then(provider_goal) {
                                 self.held_goal = Some(goal);
