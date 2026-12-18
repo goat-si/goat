@@ -713,42 +713,30 @@ mod tests {
     }
 
     #[test]
-    fn close_waits_for_a_summary_holding_taken_bytes() {
-        // Go's summary lock spans collection to output (traffic.go:43-45,396-419): Close's last summary cannot run
-        // while a timer summary holds bytes it took from sessions, so those bytes reach the log.
+    fn summaries_collect_under_the_summary_lock() {
+        // Go's summary lock spans collection to output (traffic.go:43-45,396-419), so Close's last summary cannot run
+        // while another summary holds bytes it took from sessions. Checked directly: each collector runs with the
+        // summary lock held (a try_lock from inside it fails), and the bytes it took reach the log.
         let clock = Arc::new(Fixed(
             SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600),
         ));
         let t = Traffic::new(clock);
         let sink = Sink::default();
         t.start(Box::new(sink.clone()), None, None);
-        let (taken_tx, taken_rx) = mpsc::channel();
-        let (go_tx, go_rx) = mpsc::channel::<()>();
-        let go_rx = Mutex::new(go_rx);
-        let timer = {
-            let t = Arc::clone(&t);
-            std::thread::spawn(move || {
-                t.summarize_from(&|| {
-                    taken_tx.send(()).unwrap();
-                    go_rx.lock().unwrap().recv().unwrap();
-                    vec![LiveBytes {
-                        node: "n".into(),
-                        listed: false,
-                        to: 23,
-                        from: 0,
-                    }]
-                });
-            })
-        };
-        taken_rx.recv().unwrap();
-        let closer = {
-            let t = Arc::clone(&t);
-            std::thread::spawn(move || t.stop(Duration::from_secs(10), &Vec::new))
-        };
-        std::thread::sleep(Duration::from_millis(100));
-        go_tx.send(()).unwrap();
-        timer.join().unwrap();
-        closer.join().unwrap();
+        let held = |t: &Traffic| t.summary.try_lock().is_err();
+        t.summarize_from(&|| {
+            assert!(held(&t), "a summary collects under the summary lock");
+            vec![LiveBytes {
+                node: "n".into(),
+                listed: false,
+                to: 23,
+                from: 0,
+            }]
+        });
+        t.stop(Duration::from_secs(10), &|| {
+            assert!(held(&t), "Close's summaries collect under the summary lock");
+            Vec::new()
+        });
         let out = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
         assert!(out.contains("\"event\":\"relay\",\"toNode\":23,"), "{out}");
         assert_eq!(t.lines_dropped(), 0);

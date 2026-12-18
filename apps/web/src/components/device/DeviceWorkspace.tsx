@@ -66,6 +66,7 @@ async function runPhysicalControlRequest(
 
 export function DeviceWorkspace(props: {
   environmentId: EnvironmentId;
+  threadId?: string | undefined;
   device: DeviceSummary;
   hostLabel: string;
   hostKind: DeviceHostSummary["kind"] | undefined;
@@ -317,6 +318,8 @@ export function DeviceWorkspace(props: {
         <div className="min-h-0 flex-1">
           <DeviceLiveView
             environmentId={props.environmentId}
+            threadId={props.threadId}
+            humanInput={deviceMeta.paused === true}
             platform={props.device.platform}
             deviceName={props.device.name}
             deviceDescription={`${props.hostLabel} · ${props.device.version}`}

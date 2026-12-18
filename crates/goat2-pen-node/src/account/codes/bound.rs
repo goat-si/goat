@@ -110,14 +110,13 @@ fn new_bound_invite(
 ) -> Result<Invite, String> {
     let mut secret = Zeroizing::new([0u8; 32]);
     fill_random(secret.as_mut()).map_err(|e| e.to_string())?;
-    Ok(Invite {
-        id: invite_id(acct.core.channel(), secret.as_ref()),
-        secret: Some(secret.to_vec()),
-        expires_at,
-        subject: Some(sub),
-        mint_id: mint.into(),
-        ..Invite::default()
-    })
+    let mut inv = Invite::default();
+    inv.id = invite_id(acct.core.channel(), secret.as_ref());
+    inv.secret = Some(secret.to_vec());
+    inv.expires_at = expires_at;
+    inv.subject = Some(sub);
+    inv.mint_id = mint.into();
+    Ok(inv)
 }
 
 /// `CreateBoundNotify`: an invite that admits only `sub`, valid until `expires_at` (Unix ms); `hook` hears its end.

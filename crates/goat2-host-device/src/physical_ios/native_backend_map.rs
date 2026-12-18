@@ -134,6 +134,7 @@ pub(crate) fn descriptor_to_info(desc: DeviceDescriptor) -> PhysicalDeviceInfo {
         transport,
         paired_wifi: matches!(transport, TransportKind::Wifi),
         locked: desc.locked,
+        developer_mode: None,
         paused: false,
         allow_control: false,
         orientation: map_orientation(desc.orientation),
@@ -323,6 +324,11 @@ pub(crate) fn map_phone_error(err: PhoneError) -> PhysicalIosError {
         PhoneError::PolicyDenied { code, .. } if code == "launch_rejected" => {
             PhysicalIosError::LaunchRejected
         }
+        PhoneError::PolicyDenied { code, reason }
+            if goat2_phone::is_developer_mode_disabled_error(&code, &reason) =>
+        {
+            PhysicalIosError::DeveloperModeDisabled
+        }
         PhoneError::PolicyDenied { code, .. } if code.contains("blocked") => {
             PhysicalIosError::BlockedBundle
         }
@@ -353,6 +359,12 @@ pub(crate) fn map_receipt_error(receipt: &CommandReceipt) -> Result<(), Physical
         Some("incoming_call_active") => Err(PhysicalIosError::IncomingCallActive),
         Some("launch_rejected") => Err(PhysicalIosError::LaunchRejected),
         Some("blocked_bundle" | "policy_denied") => Err(PhysicalIosError::BlockedBundle),
+        Some(code)
+            if receipt.effect == ActionEffect::NotSent
+                && goat2_phone::is_developer_mode_disabled_code(code) =>
+        {
+            Err(PhysicalIosError::DeveloperModeDisabled)
+        }
         Some(code) if goat2_phone::is_transient_busy_code(code) => {
             Err(PhysicalIosError::DeviceBusy)
         }
@@ -360,18 +372,21 @@ pub(crate) fn map_receipt_error(receipt: &CommandReceipt) -> Result<(), Physical
         // code; `PhysicalIosError::public_detail` sanitizes it before anyone sees it (#6351).
         other => {
             let code = other.unwrap_or("command_failed");
-            Err(PhysicalIosError::UpstreamError(
-                match receipt
-                    .detail
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|reason| !reason.is_empty())
-                {
-                    Some(reason) => format!("{code}: {reason}"),
-                    None => code.to_owned(),
-                },
-            ))
+            let reason = receipt
+                .detail
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty());
+            if receipt.effect == ActionEffect::NotSent
+                && reason.is_some_and(goat2_phone::is_developer_mode_disabled_text)
+            {
+                return Err(PhysicalIosError::DeveloperModeDisabled);
+            }
+            Err(PhysicalIosError::UpstreamError(match reason {
+                Some(reason) => format!("{code}: {reason}"),
+                None => code.to_owned(),
+            }))
         }
     }
 }

@@ -37,6 +37,8 @@ export interface ThreadPopoutWindowOptions {
   readonly icon?: string | undefined;
   readonly isQuittingForUpdate: () => boolean;
   readonly zoom: (direction: MainWindowZoomDirection, win: BrowserWindow) => void;
+  /** Attaches the shared idle memory reclaimer so popout windows reclaim memory when hidden or under pressure. */
+  readonly idleReclaim?: { attach(win: BrowserWindow): void };
 }
 
 export interface ThreadPopoutInstallDeps extends ThreadPopoutWindowOptions {
@@ -65,6 +67,7 @@ export function installThreadPopouts(deps: ThreadPopoutInstallDeps): ThreadPopou
       return main !== undefined && !main.isDestroyed() ? main.webContents : undefined;
     },
     secretCapture: deps.secretCapture,
+    ...(deps.idleReclaim ? { idleReclaim: deps.idleReclaim } : {}),
     onClosed: deps.onClosed,
     log: deps.log,
   });

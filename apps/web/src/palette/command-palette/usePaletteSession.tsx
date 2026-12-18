@@ -34,7 +34,7 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../../state/environments";
-import { useProjects, useServerConfigs } from "../../state/entities";
+import { useProjects, useServerConfig } from "../../state/entities";
 import { useCanPromoteThread, usePromoteThread } from "../../components/promoteThread";
 import { useForkPaletteItems } from "../../hooks/useForkPaletteItems";
 import { useSidebarActivityToggle } from "../../components/sidebar/SidebarViewToggles";
@@ -140,9 +140,7 @@ export function usePaletteSession(props: OpenCommandPaletteDialogProps) {
         ? scopeThreadRef(activeThread.environmentId, activeThread.id)
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
-  const activeThreadServerConfig = useServerConfigs().get(
-    activeThread?.environmentId ?? ("" as EnvironmentId),
-  );
+  const activeThreadServerConfig = useServerConfig(activeThread?.environmentId ?? null);
   const canPromoteActiveThread = useCanPromoteThread(activeThread);
   const forkPaletteItems = useForkPaletteItems(activeThread ?? null);
   const promoteThread = usePromoteThread();

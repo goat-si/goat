@@ -63,6 +63,17 @@ pub fn trim_space(mut b: &[u8]) -> &[u8] {
     b
 }
 
+/// `strings.TrimLeftFunc(s, unicode.IsSpace)` over bytes.
+pub fn trim_left_space(mut b: &[u8]) -> &[u8] {
+    loop {
+        let (r, n) = first_rune(b);
+        if n == 0 || !is_space_rune(r) {
+            return b;
+        }
+        b = &b[n..];
+    }
+}
+
 /// `strings.TrimSpace` of a string.
 pub fn trim(s: &str) -> &str {
     s.trim_matches(is_space_rune)

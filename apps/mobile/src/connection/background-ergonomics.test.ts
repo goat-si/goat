@@ -33,7 +33,7 @@ const IOS_WIDGET_PRESENCE_PATH = fileURLToPath(
 );
 const ANDROID_WIDGET_PRESENCE_PATH = fileURLToPath(
   new URL(
-    "../../modules/goat-widget-expiry/android/src/main/java/expo/modules/goatwidgetexpiry/WidgetPresenceGate.kt",
+    "../../../../native/android/libs/goat-widget-expiry-core/src/main/java/si/goat/mobile/widgetexpiry/WidgetPresenceGate.kt",
     import.meta.url,
   ),
 );

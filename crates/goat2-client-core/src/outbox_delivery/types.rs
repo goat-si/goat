@@ -1,0 +1,199 @@
+//! Owned data types, validation, and byte-cost helpers for [`crate::outbox_delivery`].
+
+use serde::{Deserialize, Serialize};
+
+use crate::composer::validate_attachment_path;
+use crate::contracts::CoreContractError;
+use crate::outbox_delivery::{OutboxDeliveryError, OutboxEntryKind, OutboxEntryStatus};
+
+const OUTBOX_CHANGE_OVERHEAD_BYTES: u64 = 128;
+
+/// Request payload to enqueue an outbound item into [`crate::outbox_delivery::OutboxDeliveryEngine`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxEnqueueRequest {
+    pub entry_id: String,
+    pub client_request_id: String,
+    pub environment_id: String,
+    pub scope_id: String,
+    pub kind: OutboxEntryKind,
+    pub payload_json: String,
+    pub attachment_paths: Vec<String>,
+    /// Optional monotonic epoch checked against the environment's offline approval tombstone floor.
+    pub tombstone_epoch: Option<u64>,
+}
+
+/// Active outbox entry tracked by [`crate::outbox_delivery::OutboxDeliveryEngine`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxEntry {
+    pub entry_id: String,
+    pub client_request_id: String,
+    pub environment_id: String,
+    pub scope_id: String,
+    pub kind: OutboxEntryKind,
+    pub status: OutboxEntryStatus,
+    pub payload_json: String,
+    pub attachment_paths: Vec<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub attempt_count: u32,
+    /// Total dispatch attempts across the lifetime of this `client_request_id` (never reset by manual retry).
+    pub lifetime_attempts: u32,
+    /// True while the composer holds an edit reservation on this queued entry (blocks dispatch).
+    pub is_editing: bool,
+    pub next_retry_at_ms: Option<u64>,
+    pub in_flight_socket_generation: Option<u64>,
+    pub last_error: Option<String>,
+    pub sequence_order: u64,
+    pub tombstone_epoch: Option<u64>,
+}
+
+/// Outcome of an idempotent enqueue call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum OutboxEnqueueOutcome {
+    Enqueued {
+        entry: Box<OutboxEntry>,
+    },
+    DuplicateIgnored {
+        entry_id: String,
+        client_request_id: String,
+        status: OutboxEntryStatus,
+    },
+}
+
+/// Incremental change emitted by [`crate::outbox_delivery::OutboxDeliveryEngine`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OutboxChange {
+    EntryUpdated {
+        entry: Box<OutboxEntry>,
+        rev: u64,
+    },
+    EntryDelivered {
+        entry_id: String,
+        client_request_id: String,
+        environment_id: String,
+        scope_id: String,
+        rev: u64,
+    },
+    EntryCancelled {
+        entry_id: String,
+        client_request_id: String,
+        environment_id: String,
+        scope_id: String,
+        rev: u64,
+    },
+}
+
+/// Byte-budgeted change batch returned by [`crate::outbox_delivery::OutboxDeliveryEngine::drain_changes`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxChangeBatch {
+    pub revision: u64,
+    pub changes: Vec<OutboxChange>,
+    pub has_more: bool,
+    pub approx_bytes: u64,
+}
+
+pub(crate) fn validate_enqueue_request(
+    request: &OutboxEnqueueRequest,
+) -> Result<(), OutboxDeliveryError> {
+    if request.entry_id.trim().is_empty() {
+        return Err(OutboxDeliveryError::Contract(
+            CoreContractError::InvalidInput {
+                field: "entry_id".into(),
+                reason: "entry_id must not be empty".into(),
+            },
+        ));
+    }
+    if request.client_request_id.trim().is_empty() {
+        return Err(OutboxDeliveryError::Contract(
+            CoreContractError::InvalidInput {
+                field: "client_request_id".into(),
+                reason: "client_request_id must not be empty".into(),
+            },
+        ));
+    }
+    if request.environment_id.trim().is_empty() {
+        return Err(OutboxDeliveryError::Contract(
+            CoreContractError::InvalidInput {
+                field: "environment_id".into(),
+                reason: "environment_id must not be empty".into(),
+            },
+        ));
+    }
+    if request.scope_id.trim().is_empty() {
+        return Err(OutboxDeliveryError::Contract(
+            CoreContractError::InvalidInput {
+                field: "scope_id".into(),
+                reason: "scope_id must not be empty".into(),
+            },
+        ));
+    }
+    validate_payload_and_attachments(&request.payload_json, &request.attachment_paths)
+}
+
+pub(crate) fn validate_payload_and_attachments(
+    payload_json: &str,
+    attachment_paths: &[String],
+) -> Result<(), OutboxDeliveryError> {
+    if payload_json.trim().is_empty() {
+        return Err(OutboxDeliveryError::Contract(
+            CoreContractError::InvalidJson {
+                context: "outbox.payload_json".into(),
+                reason: "payload_json must not be empty".into(),
+            },
+        ));
+    }
+    serde_json::from_str::<serde_json::Value>(payload_json).map_err(|err| {
+        OutboxDeliveryError::Contract(CoreContractError::InvalidJson {
+            context: "outbox.payload_json".into(),
+            reason: err.to_string(),
+        })
+    })?;
+    for path in attachment_paths {
+        validate_attachment_path(path).map_err(|err| {
+            OutboxDeliveryError::Contract(CoreContractError::InvalidInput {
+                field: "attachment_paths".into(),
+                reason: err.to_string(),
+            })
+        })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn estimate_change_bytes(change: &OutboxChange) -> u64 {
+    let payload = match change {
+        OutboxChange::EntryUpdated { entry, .. } => {
+            let att: usize = entry.attachment_paths.iter().map(String::len).sum();
+            let err_len = entry.last_error.as_ref().map_or(0, String::len);
+            (entry.entry_id.len()
+                + entry.client_request_id.len()
+                + entry.environment_id.len()
+                + entry.scope_id.len()
+                + entry.payload_json.len()
+                + att
+                + err_len) as u64
+        }
+        OutboxChange::EntryDelivered {
+            entry_id,
+            client_request_id,
+            environment_id,
+            scope_id,
+            ..
+        }
+        | OutboxChange::EntryCancelled {
+            entry_id,
+            client_request_id,
+            environment_id,
+            scope_id,
+            ..
+        } => {
+            (entry_id.len() + client_request_id.len() + environment_id.len() + scope_id.len())
+                as u64
+        }
+    };
+    OUTBOX_CHANGE_OVERHEAD_BYTES.saturating_add(payload)
+}

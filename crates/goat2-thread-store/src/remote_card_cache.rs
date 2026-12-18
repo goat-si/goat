@@ -62,6 +62,8 @@ pub struct SavedRemoteCursor {
     pub last_synced_at_ms: i64,
     pub detached: bool,
     pub detached_at_ms: Option<i64>,
+    /// Cards evicted from SQLite by LRU/protected cap since the last full snapshot.
+    pub omitted_count: u64,
 }
 
 /// A cached machine and the source cursor stored with its cards.
@@ -160,9 +162,10 @@ impl RemoteCardCache {
     pub fn list_machines(&self) -> Result<Vec<CachedMachine>> {
         let mut stmt = self.conn.prepare(
             "SELECT node_id, name, generation, remote_epoch, remote_seq, local_seq, \
-             last_synced_at_ms, detached, detached_at_ms FROM remote_machines ORDER BY node_id",
+             last_synced_at_ms, detached, detached_at_ms, counts_json FROM remote_machines ORDER BY node_id",
         )?;
         let rows = stmt.query_map([], |row| {
+            let counts_json: Option<String> = row.get(9)?;
             Ok(CachedMachine {
                 node_id: row.get(0)?,
                 name: row.get(1)?,
@@ -174,6 +177,7 @@ impl RemoteCardCache {
                     last_synced_at_ms: row.get(6)?,
                     detached: row.get(7)?,
                     detached_at_ms: row.get(8)?,
+                    omitted_count: parse_omitted_count(counts_json.as_deref()),
                 },
             })
         })?;
@@ -444,6 +448,10 @@ impl RemoteCardCache {
         }
         let at_ms = now_ms();
         save_cursor(&tx, node_id, generation, new_epoch, remote_seq, at_ms)?;
+        tx.execute(
+            "UPDATE remote_machines SET counts_json = NULL WHERE node_id = ?1",
+            [node_id],
+        )?;
         update_name(&tx, node_id, snapshot)?;
         if !same_stream {
             tx.execute(
@@ -511,13 +519,34 @@ impl RemoteCardCache {
         Ok(())
     }
 
-    /// Trims oldest idle/failed cards by updated time, preserving pinned and active cards.
-    /// The machine may remain above budget if all remaining cards are protected.
+    /// Maximum non-pinned protected cards retained above `max_cards` per machine before oldest
+    /// protected entries (active first, then inbox) are evicted to bound worst-case disk/memory use.
+    pub const MAX_PROTECTED_OVERFLOW: usize = 2_048;
+
+    /// Trims oldest quiet idle/failed cards by updated time down to `max_cards`, preserving pinned,
+    /// inbox (`needsYou`/`openAsks`/`openResends`), and active (`running`/`queued`/`activeRunId`)
+    /// cards up to `max_cards + MAX_PROTECTED_OVERFLOW`.
     pub fn evict_lru_cards(&mut self, node_id: &str, max_cards: usize) -> Result<usize> {
+        self.evict_lru_cards_with_protected_cap(
+            node_id,
+            max_cards,
+            max_cards.saturating_add(Self::MAX_PROTECTED_OVERFLOW),
+        )
+    }
+
+    /// Like [`Self::evict_lru_cards`], with an explicit upper ceiling `max_protected` for non-pinned
+    /// protected cards (evicts quiet cards down to `max_cards`, then non-inbox active cards, then
+    /// oldest inbox cards only if non-pinned rows still exceed `max_protected`).
+    pub fn evict_lru_cards_with_protected_cap(
+        &mut self,
+        node_id: &str,
+        max_cards: usize,
+        max_protected: usize,
+    ) -> Result<usize> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let evicted = evict_cards(&tx, node_id, max_cards)?;
+        let evicted = evict_cards(&tx, node_id, max_cards, max_protected)?;
         tx.commit()?;
         Ok(evicted)
     }
@@ -531,21 +560,76 @@ fn finish_peer(conn: &Connection, node_id: &str, name: &str, max_cards: usize) -
     {
         return Err(CacheError::UnknownMachine);
     }
-    evict_cards(conn, node_id, max_cards)?;
+    evict_cards(
+        conn,
+        node_id,
+        max_cards,
+        max_cards.saturating_add(RemoteCardCache::MAX_PROTECTED_OVERFLOW),
+    )?;
     Ok(())
 }
 
-fn evict_cards(conn: &Connection, node_id: &str, max_cards: usize) -> Result<usize> {
-    let max_cards = i64::try_from(max_cards)?;
-    let evicted = conn.execute(
+fn evict_cards(
+    conn: &Connection,
+    node_id: &str,
+    max_cards: usize,
+    max_protected: usize,
+) -> Result<usize> {
+    let max_cards_i64 = i64::try_from(max_cards)?;
+    let max_protected_i64 = i64::try_from(max_protected.max(max_cards))?;
+    let mut evicted = conn.execute(
         "DELETE FROM remote_cards WHERE node_id = ?1 AND thread_id IN (
             SELECT thread_id FROM remote_cards
             WHERE node_id = ?1 AND pinned = 0 AND status IN ('idle', 'failed')
+              AND json_extract(card_json, '$.needsYou') IS NULL
+              AND coalesce(json_extract(card_json, '$.openAsks'), 0) = 0
+              AND coalesce(json_extract(card_json, '$.openResends'), 0) = 0
+              AND json_extract(card_json, '$.activeRunId') IS NULL
             ORDER BY updated_at_ms ASC, thread_id DESC
             LIMIT (SELECT max(0, count(*) - ?2) FROM remote_cards WHERE node_id = ?1)
          )",
-        params![node_id, max_cards],
+        params![node_id, max_cards_i64],
     )?;
+    // Hard ceiling on non-pinned protected rows: evict non-inbox active cards first, then
+    // oldest inbox cards only if still above `max_protected`.
+    evicted += conn.execute(
+        "DELETE FROM remote_cards WHERE node_id = ?1 AND thread_id IN (
+            SELECT thread_id FROM remote_cards
+            WHERE node_id = ?1 AND pinned = 0
+            ORDER BY
+              CASE
+                WHEN status = 'needs_you'
+                  OR json_extract(card_json, '$.needsYou') IS NOT NULL
+                  OR coalesce(json_extract(card_json, '$.openAsks'), 0) > 0
+                  OR coalesce(json_extract(card_json, '$.openResends'), 0) > 0
+                THEN 2
+                WHEN status IN ('running', 'queued')
+                  OR json_extract(card_json, '$.activeRunId') IS NOT NULL
+                THEN 1
+                ELSE 0
+              END ASC,
+              updated_at_ms ASC,
+              thread_id DESC
+            LIMIT (SELECT max(0, count(*) - ?2) FROM remote_cards WHERE node_id = ?1 AND pinned = 0)
+         )",
+        params![node_id, max_protected_i64],
+    )?;
+    if evicted > 0 {
+        let prev: Option<String> = conn
+            .query_row(
+                "SELECT counts_json FROM remote_machines WHERE node_id = ?1",
+                [node_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let next_omitted = parse_omitted_count(prev.as_deref()).saturating_add(evicted as u64);
+        let encoded = format!("{{\"omitted\":{next_omitted}}}");
+        conn.execute(
+            "UPDATE remote_machines SET counts_json = ?2 WHERE node_id = ?1",
+            params![node_id, encoded],
+        )?;
+    }
     bump_revision(conn, node_id, evicted != 0)?;
     Ok(evicted)
 }
@@ -568,13 +652,24 @@ fn read_seq(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
     u64::try_from(seq).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, seq))
 }
 
+fn parse_omitted_count(counts_json: Option<&str>) -> u64 {
+    let Some(raw) = counts_json else {
+        return 0;
+    };
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("omitted").and_then(|n| n.as_u64()))
+        .unwrap_or(0)
+}
+
 fn load_cursor(conn: &Connection, node_id: &str) -> Result<Option<SavedRemoteCursor>> {
     Ok(conn
         .query_row(
             "SELECT generation, remote_epoch, remote_seq, local_seq, last_synced_at_ms,
-                detached, detached_at_ms FROM remote_machines WHERE node_id = ?1",
+                detached, detached_at_ms, counts_json FROM remote_machines WHERE node_id = ?1",
             [node_id],
             |row| {
+                let counts_json: Option<String> = row.get(7)?;
                 Ok(SavedRemoteCursor {
                     generation: row.get(0)?,
                     remote_epoch: row.get(1)?,
@@ -583,6 +678,7 @@ fn load_cursor(conn: &Connection, node_id: &str) -> Result<Option<SavedRemoteCur
                     last_synced_at_ms: row.get(4)?,
                     detached: row.get(5)?,
                     detached_at_ms: row.get(6)?,
+                    omitted_count: parse_omitted_count(counts_json.as_deref()),
                 })
             },
         )

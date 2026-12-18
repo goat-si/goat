@@ -4,12 +4,18 @@
 //! while the host has runs, and [StallRecorder::time] around actor message handlers (blocking
 //! handlers). The total stalled time is also kept in memory so UI connections can leave host
 //! stalls out of "silent" checks.
+//!
+//! [StallRecorder::record] runs on async runtime threads (the ticker, actor handlers): it only
+//! queues the line. The file writes and rotations happen on the recorder's own writer thread
+//! (`goat2-stall-log`, started by the first record), so a slow disk never stalls the runtime the
+//! recorder measures. [StallRecorder::flush] waits for the queued lines.
 
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +32,9 @@ const KEEP: usize = 1024;
 /// `<dataDir>/logs` itself. With the desktop app's caps (`desktop.log` 20 MiB, the captured
 /// `host.log` 50 MiB, lane G) the folder stays under 88 MiB, inside the owner's 100 MB.
 pub const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// Lines waiting for the writer thread at most; a record past this is left out of the file (and
+/// counted, [StallRecorder::dropped_records]) rather than wait.
+const WRITE_QUEUE: usize = 1024;
 
 /// System 1m/5m/15m load averages (rounded to 2 decimal places), or `None` when unavailable.
 pub fn system_load_avg() -> Option<[f64; 3]> {
@@ -56,13 +65,114 @@ struct Inner {
     path: PathBuf,
     /// (when, ms, from the event-loop ticker).
     recent: Mutex<VecDeque<(Instant, u64, bool)>>,
-    max_bytes: u64,
-    /// The open log and how many bytes it holds.
-    file: Mutex<Option<(fs::File, u64)>>,
+    /// Where records go: the open log until the first record starts the writer thread.
+    sink: Mutex<LogSink>,
+    /// Records left out of the file because the writer's queue was full.
+    dropped: AtomicU64,
     /// Ticker wake-ups so far ([StallRecorder::ticks]).
     ticks: AtomicU64,
     /// Commands in flight ([StallRecorder::busy]); the ticker also runs while this is above 0.
     busy: tokio::sync::watch::Sender<usize>,
+    /// Test hook: every log write waits on this barrier first (shared with the writer thread).
+    #[cfg(test)]
+    hold_writes: WriteGate,
+}
+
+#[cfg(test)]
+type WriteGate = Arc<(Mutex<bool>, std::sync::Condvar)>;
+
+enum LogSink {
+    /// No record yet: the writer thread is not started.
+    Unstarted(LogFile),
+    Started(SyncSender<WriterMsg>),
+    /// The writer thread could not be started or has ended: records stay in memory only.
+    Stopped,
+}
+
+enum WriterMsg {
+    Line(String),
+    /// Answered once every line queued before it is written: with the kind of the first write
+    /// error, if the log stopped or a line could not be written.
+    Flush(std::sync::mpsc::Sender<Result<(), std::io::ErrorKind>>),
+}
+
+/// The log file as the writer thread holds it.
+struct LogFile {
+    path: PathBuf,
+    max_bytes: u64,
+    /// The open log and how many bytes it holds; None once the log stopped.
+    file: Option<(fs::File, u64)>,
+    /// The first write, rotation or reopen error, reported to every later flush.
+    failed: Option<std::io::ErrorKind>,
+    #[cfg(test)]
+    hold_writes: WriteGate,
+}
+
+impl LogFile {
+    fn write(&mut self, text: &str) {
+        #[cfg(test)]
+        {
+            // Held by a test (bounded, so a test that never lets go cannot hang the writer).
+            let (held, changed) = &*self.hold_writes;
+            let mut held = held.lock().expect("stall");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while *held {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                held = changed.wait_timeout(held, left).expect("stall").0;
+            }
+        }
+        let Some((_, len)) = self.file.as_ref() else {
+            return;
+        };
+        let add = text.len() as u64;
+        if add > self.max_bytes {
+            return; // never happens for a stall record; skip it rather than stop the log
+        }
+        // Room is made before the write, so neither file goes over the cap. A rotation that
+        // fails stops the log; a reopen that fails stops it too (the open handle would point at
+        // the older file).
+        match crate::util::make_log_room(&self.path, *len, add, self.max_bytes) {
+            Err(err) => {
+                self.file = None;
+                self.failed.get_or_insert(err.kind());
+                return;
+            }
+            Ok(true) => {
+                let reopened = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.path);
+                if let Err(err) = &reopened {
+                    self.failed.get_or_insert(err.kind());
+                }
+                self.file = reopened.ok().map(|fresh| (fresh, 0));
+            }
+            Ok(false) => {}
+        }
+        if let Some((file, len)) = self.file.as_mut() {
+            match file.write_all(text.as_bytes()) {
+                Ok(()) => *len += add,
+                Err(err) => {
+                    self.failed.get_or_insert(err.kind());
+                }
+            }
+        }
+    }
+}
+
+/// The writer thread: ends when the recorder (every sender) is gone.
+fn write_lines(mut log: LogFile, queue: Receiver<WriterMsg>) {
+    for msg in queue {
+        match msg {
+            WriterMsg::Line(text) => log.write(&text),
+            WriterMsg::Flush(done) => {
+                let _ = done.send(log.failed.map_or(Ok(()), Err));
+            }
+        }
+    }
 }
 
 /// One command in flight, from [StallRecorder::busy]; dropping it ends that command.
@@ -87,14 +197,25 @@ impl StallRecorder {
         let path = dir.join("stalls.ndjson");
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         let len = file.metadata()?.len();
+        #[cfg(test)]
+        let hold_writes = WriteGate::default();
         Ok(Self {
             inner: Arc::new(Inner {
-                path,
+                path: path.clone(),
                 recent: Mutex::new(VecDeque::new()),
-                max_bytes,
-                file: Mutex::new(Some((file, len))),
+                sink: Mutex::new(LogSink::Unstarted(LogFile {
+                    path,
+                    max_bytes,
+                    file: Some((file, len)),
+                    failed: None,
+                    #[cfg(test)]
+                    hold_writes: hold_writes.clone(),
+                })),
+                dropped: AtomicU64::new(0),
                 ticks: AtomicU64::new(0),
                 busy: tokio::sync::watch::channel(0).0,
+                #[cfg(test)]
+                hold_writes,
             }),
         })
     }
@@ -103,7 +224,8 @@ impl StallRecorder {
         &self.inner.path
     }
 
-    /// Append one record `{at, kind, ms, ...fields}`.
+    /// Append one record `{at, kind, ms, ...fields}`: kept in memory at once, queued for the
+    /// writer thread (never written on the caller's thread).
     pub fn record(&self, kind: &str, ms: u64, fields: Value) {
         let mut line = json!({ "at": now_rfc3339(), "kind": kind, "ms": ms });
         if let Some(obj) = line.as_object_mut() {
@@ -124,38 +246,97 @@ impl StallRecorder {
                 recent.pop_front();
             }
         }
-        let mut slot = self.inner.file.lock().expect("stall");
-        let Some((_, len)) = slot.as_ref() else {
+        let mut sink = self.inner.sink.lock().expect("stall");
+        if matches!(*sink, LogSink::Unstarted(_))
+            && let LogSink::Unstarted(log) = std::mem::replace(&mut *sink, LogSink::Stopped)
+        {
+            let (tx, rx) = sync_channel(WRITE_QUEUE);
+            match std::thread::Builder::new()
+                .name("goat2-stall-log".into())
+                .spawn(move || write_lines(log, rx))
+            {
+                Ok(_) => *sink = LogSink::Started(tx),
+                Err(err) => tracing::warn!(
+                    %err,
+                    "the stall log writer did not start: stalls stay in memory only"
+                ),
+            }
+        }
+        let LogSink::Started(tx) = &*sink else {
             return;
         };
-        let text = format!("{line}\n");
-        let add = text.len() as u64;
-        if add > self.inner.max_bytes {
-            return; // never happens for a stall record; skip it rather than stop the log
-        }
-        // Room is made before the write, so neither file goes over the cap. A rotation that
-        // fails stops the log; a reopen that fails stops it too (the open handle would point at
-        // the older file).
-        match crate::util::make_log_room(&self.inner.path, *len, add, self.inner.max_bytes) {
-            Err(_) => {
-                *slot = None;
-                return;
+        match tx.try_send(WriterMsg::Line(format!("{line}\n"))) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                self.inner.dropped.fetch_add(1, Ordering::Relaxed);
             }
-            Ok(true) => {
-                *slot = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.inner.path)
-                    .ok()
-                    .map(|fresh| (fresh, 0));
-            }
-            Ok(false) => {}
+            Err(TrySendError::Disconnected(_)) => *sink = LogSink::Stopped,
         }
-        if let Some((file, len)) = slot.as_mut()
-            && file.write_all(text.as_bytes()).is_ok()
+    }
+
+    /// Wait until every record made so far is in the log file, up to 5 s in all. Blocking: for
+    /// tests, diagnostics and shutdown, never an async runtime thread.
+    pub fn flush(&self) -> std::io::Result<()> {
+        self.flush_within(Duration::from_secs(5))
+    }
+
+    /// [Self::flush] with its own deadline, which covers both queueing the request behind a full
+    /// queue and the writer's answer. `TimedOut` when the writer did not get there in time;
+    /// `BrokenPipe` when it has ended; the kind of the first write error when the log stopped or a
+    /// line was lost. A recorder that never wrote has nothing to wait for.
+    pub fn flush_within(&self, wait: Duration) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let deadline = Instant::now() + wait;
+        let tx = match &*self
+            .inner
+            .sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
         {
-            *len += add;
+            LogSink::Started(tx) => tx.clone(),
+            LogSink::Unstarted(_) => return Ok(()),
+            LogSink::Stopped => return Err(Error::from(ErrorKind::BrokenPipe)),
+        };
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let mut msg = WriterMsg::Flush(done_tx);
+        loop {
+            match tx.try_send(msg) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => {
+                    return Err(Error::from(ErrorKind::BrokenPipe));
+                }
+                Err(TrySendError::Full(back)) => {
+                    if Instant::now() >= deadline {
+                        return Err(Error::from(ErrorKind::TimedOut));
+                    }
+                    msg = back;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
         }
+        match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(written) => written.map_err(Error::from),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(Error::from(ErrorKind::TimedOut))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(Error::from(ErrorKind::BrokenPipe))
+            }
+        }
+    }
+
+    /// Records left out of the file because the writer thread fell [WRITE_QUEUE] lines behind
+    /// (they still count in memory).
+    pub fn dropped_records(&self) -> u64 {
+        self.inner.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Test hook: while held, every log write waits (up to 10 s) first.
+    #[cfg(test)]
+    fn hold_writes(&self, hold: bool) {
+        let (held, changed) = &*self.inner.hold_writes;
+        *held.lock().expect("stall") = hold;
+        changed.notify_all();
     }
 
     /// A note without stall time (memory warnings, startup timings).
@@ -266,6 +447,7 @@ mod tests {
             rec.record("actor", 150, json!({ "n": i }));
         }
         let logs = dir.path().join("logs");
+        rec.flush().unwrap();
         let current = fs::metadata(logs.join("stalls.ndjson")).unwrap().len();
         let older = fs::metadata(logs.join("stalls.ndjson.1")).unwrap().len();
         // Room is made before each write: neither file ever passes the cap.
@@ -283,6 +465,7 @@ mod tests {
         fs::write(logs.join("stalls.ndjson.1"), "y".repeat(5000)).unwrap();
         let rec = StallRecorder::open_capped(dir.path(), 1000).unwrap();
         rec.record("actor", 150, json!({ "n": 1 }));
+        rec.flush().unwrap();
         let current = fs::read_to_string(logs.join("stalls.ndjson")).unwrap();
         assert!(
             current.starts_with('{') && current.len() < 1000,
@@ -299,10 +482,13 @@ mod tests {
         for i in 0..200 {
             rec.record("actor", 150, json!({ "n": i }));
         }
+        // The flush reports that the log stopped.
+        assert!(rec.flush().is_err());
         let len = fs::metadata(logs.join("stalls.ndjson")).unwrap().len();
         assert!(len <= 1000, "{len}");
         let stopped = len;
         rec.record("actor", 150, json!({ "n": "after" }));
+        assert!(rec.flush().is_err());
         assert_eq!(
             fs::metadata(logs.join("stalls.ndjson")).unwrap().len(),
             stopped
@@ -321,6 +507,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         tokio::time::sleep(Duration::from_millis(120)).await;
         ticker.abort();
+        rec.flush().unwrap();
         let text = fs::read_to_string(rec.path()).unwrap();
         let line: Value = serde_json::from_str(text.lines().next().expect("a stall line")).unwrap();
         assert_eq!(line["kind"], "event_loop");
@@ -368,6 +555,7 @@ mod tests {
             "at most one tick after the last run: {stopped}"
         );
         ticker.abort();
+        rec.flush().unwrap();
         assert!(!rec.path().exists() || fs::read_to_string(rec.path()).unwrap().is_empty());
     }
 
@@ -415,6 +603,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(120)).await;
         drop(guard);
         ticker.abort();
+        rec.flush().unwrap();
         assert!(
             rec.longest_event_loop_stall_ms_since(start) >= 150,
             "{}",
@@ -440,12 +629,56 @@ mod tests {
         );
     }
 
+    /// The ticker and actor handlers call `record` on async runtime threads: it only queues the
+    /// line, and the file write (and any rotation) happens on the recorder's own writer thread.
+    #[test]
+    fn record_never_waits_for_the_log_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let start = Instant::now();
+        rec.hold_writes(true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let caller = rec.clone();
+        std::thread::spawn(move || {
+            caller.record("event_loop", 420, json!({}));
+            let _ = tx.send(());
+        });
+        let returned = rx.recv_timeout(Duration::from_secs(5));
+        // Let the held write go either way, so a failure never hangs the test.
+        rec.hold_writes(false);
+        returned.expect("record returned while its log write was held");
+        assert_eq!(rec.longest_event_loop_stall_ms_since(start), 420);
+        rec.flush().unwrap();
+        let text = fs::read_to_string(rec.path()).unwrap();
+        assert!(text.contains("\"ms\":420"), "{text}");
+    }
+
+    /// A writer that cannot keep up never blocks a record (the line is counted as dropped) and a
+    /// flush gives up at its deadline instead of waiting on the full queue.
+    #[test]
+    fn a_stuck_writer_drops_records_and_a_flush_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        rec.hold_writes(true);
+        for n in 0..WRITE_QUEUE + 16 {
+            rec.record("actor", 150, json!({ "n": n }));
+        }
+        assert!(rec.dropped_records() >= 15, "{}", rec.dropped_records());
+        let err = rec.flush_within(Duration::from_millis(100)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        rec.hold_writes(false);
+        rec.flush().unwrap();
+        let lines = fs::read_to_string(rec.path()).unwrap().lines().count() as u64;
+        assert_eq!(lines + rec.dropped_records(), WRITE_QUEUE as u64 + 16);
+    }
+
     #[test]
     fn stall_records_carry_load_avg_and_zero_ms_notes_do_not() {
         let dir = tempfile::tempdir().unwrap();
         let rec = StallRecorder::open(dir.path()).unwrap();
         rec.note("startup", json!({ "threads": 3 }));
         rec.record("actor", 180, json!({ "msg": "input" }));
+        rec.flush().unwrap();
         let text = fs::read_to_string(rec.path()).unwrap();
         let lines: Vec<Value> = text
             .lines()
@@ -484,6 +717,7 @@ mod tests {
             || json!({"msg": "slow"}),
             || std::thread::sleep(Duration::from_millis(120)),
         );
+        rec.flush().unwrap();
         let text = fs::read_to_string(rec.path()).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("\"slow\""));

@@ -40,9 +40,16 @@ const DOT_LEGEND: ReadonlyArray<{ readonly state: LaunchDotState; readonly label
   { state: "finished", label: () => "sidebar.launch.dot.done", color: "sidebar.launch.color.green" },
 ];
 
+const dotCounts = new WeakMap<readonly LaunchDotState[], Record<LaunchDotState, number>>();
 function launchDotCounts(states: readonly LaunchDotState[], t: Translate) {
+  let counts = dotCounts.get(states);
+  if (!counts) {
+    counts = { attention: 0, working: 0, failed: 0, finished: 0 };
+    for (const state of states) counts[state] += 1;
+    dotCounts.set(states, counts);
+  }
   return DOT_LEGEND.flatMap(({ state, label, color }) => {
-    const count = states.filter((candidate) => candidate === state).length;
+    const count = counts[state];
     return count > 0 ? [{ state, count, label: t(label(count), { count }), color: t(color) }] : [];
   });
 }
@@ -103,6 +110,7 @@ export function useLaunchControls<T extends LaunchFoldThread>(
     readonly toggle: (key: string) => void;
     readonly showAll: (key: string) => void;
   },
+  remaining: (key: string) => number = () => 0,
 ) {
   const current = useLatestRef(groups);
   const [{ closed, toggle, more }] = useState(() => ({
@@ -111,8 +119,10 @@ export function useLaunchControls<T extends LaunchFoldThread>(
     more: (key: string) => current.current.showAll(key),
   }));
   const control = (parentKey: string, depth: number, renderChild?: (child: T) => ReactNode) => {
-    const summary = summaries.get(parentKey);
-    if (!summary) return undefined;
+    const original = summaries.get(parentKey);
+    if (!original) return undefined;
+    const extra = remaining(parentKey);
+    const summary = extra ? { ...original, count: original.count + extra } : original;
     const expanded = groups.isExpanded(parentKey);
     if (!expanded && closed.has(summary)) return closed.get(summary);
     // Only plain and grouped views nest children. LegendList places the

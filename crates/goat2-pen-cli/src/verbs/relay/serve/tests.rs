@@ -671,28 +671,31 @@ fn p3d_flag_syntax_errors_print_go_usage_and_fail() {
 }
 
 #[test]
-fn p3d_a_valid_command_line_without_the_core_is_refused_with_exit_2() {
-    for a in [
-        &["serve", "--plain", "--listen", "127.0.0.1:0"][..],
-        &[
-            "serve",
-            "--autocert",
-            "relay.example.com",
-            "--cache",
-            "/nonexistent/acme",
-        ],
-    ] {
-        assert_eq!(
-            run_relay(a),
-            (
-                2,
-                String::new(),
-                "pen: relay serve is not supported by goat2-pen-rust yet\n".into()
-            ),
-            "{a:?}"
-        );
-    }
-    // A bad one fails as Go's does, before that.
+fn p3int_valid_command_line_starts_real_relay_and_shuts_down_cleanly() {
+    let open = || -> Result<Home, String> { panic!("the verb opened the home") };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut io = Io {
+        channel: ChannelTag::Release,
+        open: &open,
+        out: &mut out,
+        err: &mut err,
+    };
+    let env = ServeEnv {
+        core: relay_core(),
+        shutdown: Box::new(|| Box::pin(async {})),
+        log: Arc::new(|_| {}),
+        traffic_writer: None,
+        getenv: Some(Arc::new(|_| String::new())),
+    };
+    let code = run_with(&args(&["--plain", "--listen", "127.0.0.1:0"]), &mut io, env);
+    let out = String::from_utf8(out).unwrap();
+    let err = String::from_utf8(err).unwrap();
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(
+        out.starts_with("goat2-pen relay listening on 127.0.0.1:") && out.ends_with(" (plain)\n"),
+        "unexpected stdout: {out:?}"
+    );
+    // A bad command line still fails as Go's does, without opening the home.
     let (code, out, err) = run_relay(&["serve"]);
     assert_eq!((code, out.as_str()), (1, ""));
     assert_eq!(

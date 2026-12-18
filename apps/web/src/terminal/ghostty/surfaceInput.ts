@@ -498,6 +498,7 @@ export abstract class SurfaceInput {
       return;
     }
     // Ghostty emits release codes only for Kitty report-event-types sessions.
+    if (!this.core.isKittyReleaseReporting()) return;
     const data = this.core.encodeKey(event, "release");
     if (data.length === 0) return;
     event.preventDefault();

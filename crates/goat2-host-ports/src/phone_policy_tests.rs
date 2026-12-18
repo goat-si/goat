@@ -38,6 +38,7 @@ impl PhysicalIosBackend for StubPhysicalIosBackend {
             transport: TransportKind::Usb,
             paired_wifi: false,
             locked: Some(false),
+            developer_mode: None,
             paused: false,
             allow_control: false,
             orientation: Orientation::Portrait,

@@ -506,37 +506,46 @@ async function pickComposerFilesNow(input: {
         continue;
       }
       try {
-        const { File } = await loadFileSystem();
-        const original = await new File(attachment.fileUri).base64();
         const candidate = await fitComposerImage({
           uri: attachment.fileUri,
           mimeType,
-          base64: original,
         });
         renderedUri = candidate?.uri ?? null;
         const fitted =
           candidate !== null &&
-          estimateBase64ByteSize(candidate.base64) <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+          candidate.sizeBytes > 0 &&
+          candidate.sizeBytes <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
             ? candidate
             : null;
-        const base64 = fitted?.base64 ?? original;
-        const sizeBytes = estimateBase64ByteSize(base64);
+        let finalFileUri = attachment.fileUri;
+        let sizeBytes = attachment.sizeBytes;
+        if (fitted !== null) {
+          finalFileUri = await persistComposerAttachmentFile(
+            fitted.uri,
+            name,
+            PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+          );
+          sizeBytes = fitted.sizeBytes;
+          if (finalFileUri !== attachment.fileUri) {
+            await removePersistedComposerAttachmentFile(attachment.fileUri);
+          }
+        }
         if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+          await removePersistedComposerAttachmentFile(finalFileUri);
           throw new Error(`'${name}' exceeds the 10 MB attachment limit.`);
         }
-        const dataUrl = `data:${mimeType};base64,${base64}`;
         attachments.push({
           id: attachment.id,
           type: "image",
           name,
           mimeType,
           sizeBytes,
-          dataUrl,
-          // The bytes are in the data URL, so the render file is deleted below.
-          previewUri: dataUrl,
+          fileUri: finalFileUri,
+          previewUri: finalFileUri,
         });
-      } finally {
+      } catch (cause) {
         await removePersistedComposerAttachmentFile(attachment.fileUri);
+        throw cause;
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : `Could not read '${name}'.`;
@@ -561,24 +570,29 @@ async function loadPhotoPicker() {
   }
 }
 
-/** Re-renders a photo to a bounded, upright JPEG, the form HEIC and oversized picks take. */
+/** Re-renders a photo to a bounded, upright JPEG file, the form HEIC and oversized picks take. */
 async function renderComposerPhoto(uri: string, name: string) {
   const rendered = await renderPhoto(uri);
   return {
-    base64: rendered.base64,
+    uri: rendered.uri,
+    sizeBytes: rendered.sizeBytes,
     mimeType: "image/jpeg",
     name: /\.jpe?g$/i.test(name) ? name : `${name.replace(/\.[^.]+$/, "")}.jpg`,
-    previewUri: rendered.uri,
   };
 }
 
-/** The image attachment for read bytes, or the size-limit message when they do not fit. */
-function composerImageAttachment(
+/** Validates image size and creates a file-backed image attachment (no base64 copy in JS heap). */
+function composerImageFileAttachment(
   sourceName: string,
-  image: { base64: string; mimeType: string; name: string; previewUri: string },
+  image: {
+    readonly fileUri: string;
+    readonly previewUri: string;
+    readonly sizeBytes: number;
+    readonly mimeType: string;
+    readonly name: string;
+  },
 ): DraftComposerImageAttachment | string {
-  const sizeBytes = estimateBase64ByteSize(image.base64);
-  if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+  if (image.sizeBytes <= 0 || image.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
     return `'${sourceName}' exceeds the 10 MB attachment limit.`;
   }
   return {
@@ -586,10 +600,34 @@ function composerImageAttachment(
     type: "image",
     name: image.name,
     mimeType: image.mimeType,
-    sizeBytes,
-    dataUrl: `data:${image.mimeType};base64,${image.base64}`,
+    sizeBytes: image.sizeBytes,
+    fileUri: image.fileUri,
     previewUri: image.previewUri,
   };
+}
+
+async function persistBase64ComposerAttachmentFile(
+  base64: string,
+  name: string,
+): Promise<string> {
+  const { Directory, File, Paths } = await loadFileSystem();
+  const directory = new Directory(Paths.document, COMPOSER_ATTACHMENT_DIRECTORY);
+  directory.create({ idempotent: true, intermediates: true });
+  const safeName = name.replace(/[^\w. -]/g, "-") || "file";
+  const prefix = `${uuidv4()}-`;
+  const destination = new File(directory, prefix + safeName.slice(-(255 - prefix.length)));
+  try {
+    destination.create();
+    await destination.write(base64, { encoding: "base64" });
+    return destination.uri;
+  } catch (error) {
+    try {
+      if (destination.exists) destination.delete();
+    } catch (cleanupError) {
+      console.warn("[composer-attachments] could not remove a partial pasted image", cleanupError);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -690,8 +728,9 @@ async function awaitCameraResult(
 }
 
 /**
- * Renders a camera shot to an upright JPEG under the image limit and deletes the camera's file and
- * the render: the attachment keeps its bytes and previews from them, so no file is left to own.
+ * Renders a camera shot to an upright JPEG under the image limit, persists it to the owned
+ * composer attachments folder without reading base64 into JS, and deletes the camera's file and
+ * the temporary manipulator render.
  */
 async function attachCameraShot(asset: {
   readonly uri: string;
@@ -707,13 +746,32 @@ async function attachCameraShot(asset: {
     } catch {
       return { attachment: null, error: `Failed to read '${name}'.` };
     }
-    renderedUri = image.previewUri;
-    const attachment = composerImageAttachment(name, image);
-    if (typeof attachment === "string") return { attachment: null, error: attachment };
-    return {
-      attachment: { ...attachment, previewUri: attachment.dataUrl ?? image.previewUri },
-      error: null,
-    };
+    renderedUri = image.uri;
+    if (image.sizeBytes <= 0 || image.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+      return { attachment: null, error: `'${name}' exceeds the 10 MB attachment limit.` };
+    }
+    let fileUri: string;
+    try {
+      fileUri = await persistComposerAttachmentFile(
+        image.uri,
+        image.name,
+        PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+      );
+    } catch {
+      return { attachment: null, error: `Failed to read '${name}'.` };
+    }
+    const attachment = composerImageFileAttachment(name, {
+      fileUri,
+      previewUri: fileUri,
+      sizeBytes: image.sizeBytes,
+      mimeType: image.mimeType,
+      name: image.name,
+    });
+    if (typeof attachment === "string") {
+      await removePersistedComposerAttachmentFile(fileUri);
+      return { attachment: null, error: attachment };
+    }
+    return { attachment, error: null };
   } finally {
     const { File } = await loadFileSystem();
     for (const uri of renderedUri === null ? [asset.uri] : [asset.uri, renderedUri]) {
@@ -938,6 +996,25 @@ export async function pickComposerImages(input: { readonly existingCount: number
 }
 
 /**
+ * Library photos for an attachment that a draft keeps (review comments). Each photo is copied into
+ * the composer attachment folder, so the stale temp sweep never removes a draft's only copy; the
+ * caller retains and releases those files like pasted images.
+ */
+export async function pickComposerDraftImages(input: { readonly existingCount: number }): Promise<{
+  readonly images: ReadonlyArray<DraftComposerImageAttachment>;
+  readonly error: string | null;
+}> {
+  // Without maxVideoBytes the library offers photos only.
+  const result = await usingComposerTempFiles(() =>
+    pickLibraryMedia({ existingCount: input.existingCount }, { keepPreviewFiles: false }),
+  );
+  return {
+    images: result.attachments.filter((attachment) => attachment.type === "image"),
+    error: result.error,
+  };
+}
+
+/**
  * Photos and videos from the library for a message. Photos preview from their bytes, like a camera
  * shot, so the picker's cache copies and every render are deleted once read.
  */
@@ -1068,43 +1145,79 @@ async function pickLibraryMedia(
           ? mimeType
           : null;
 
-      let image: { base64: string; mimeType: string; name: string; previewUri: string };
+      let image: { uri: string; sizeBytes: number; mimeType: string; name: string };
       try {
         if (originalMimeType !== null) {
           const { File } = await loadFileSystem();
-          const base64 = await new File(asset.uri).base64();
+          if (!new File(asset.uri).exists) {
+            throw new Error("missing file");
+          }
           const fitted = await fitComposerImage({
             uri: asset.uri,
             mimeType: originalMimeType,
-            base64,
           });
           if (fitted !== null) renderedUris.push(fitted.uri);
           image = {
-            base64: fitted?.base64 ?? base64,
+            uri: fitted?.uri ?? asset.uri,
+            sizeBytes: fitted?.sizeBytes ?? sourceBytes!,
             mimeType: originalMimeType,
             name,
-            previewUri: fitted?.uri ?? asset.uri,
           };
         } else {
           image = await renderComposerPhoto(asset.uri, name);
-          renderedUris.push(image.previewUri);
+          renderedUris.push(image.uri);
         }
       } catch {
         error = `Failed to read '${name}'.`;
         continue;
       }
 
-      const attachment = composerImageAttachment(name, image);
-      if (typeof attachment === "string") {
-        error = attachment;
+      if (image.sizeBytes <= 0 || image.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+        error = `'${name}' exceeds the 10 MB attachment limit.`;
         continue;
       }
       if (options.keepPreviewFiles) {
-        keptPreviewUri = image.previewUri;
+        keptPreviewUri = image.uri;
         retainedPickedPreviewUris.add(keptPreviewUri);
+        const attachment = composerImageFileAttachment(name, {
+          fileUri: keptPreviewUri,
+          previewUri: keptPreviewUri,
+          sizeBytes: image.sizeBytes,
+          mimeType: image.mimeType,
+          name: image.name,
+        });
+        if (typeof attachment === "string") {
+          keptPreviewUri = null;
+          retainedPickedPreviewUris.delete(image.uri);
+          error = attachment;
+          continue;
+        }
         attachments.push(attachment);
       } else {
-        attachments.push({ ...attachment, previewUri: attachment.dataUrl ?? image.previewUri });
+        let persistedFileUri: string;
+        try {
+          persistedFileUri = await persistComposerAttachmentFile(
+            image.uri,
+            image.name,
+            PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+          );
+        } catch {
+          error = `Failed to read '${name}'.`;
+          continue;
+        }
+        const attachment = composerImageFileAttachment(name, {
+          fileUri: persistedFileUri,
+          previewUri: persistedFileUri,
+          sizeBytes: image.sizeBytes,
+          mimeType: image.mimeType,
+          name: image.name,
+        });
+        if (typeof attachment === "string") {
+          await removePersistedComposerAttachmentFile(persistedFileUri);
+          error = attachment;
+          continue;
+        }
+        attachments.push(attachment);
       }
     } finally {
       await discardRenderedImages(renderedUris.filter((uri) => uri !== keptPreviewUri));
@@ -1168,34 +1281,40 @@ async function pasteComposerClipboardNow(input: { readonly existingCount: number
       mimeType: "image/png",
       base64: pastedBase64,
     });
-    // The paste previews from its data URL, so the render's file is not read again.
-    await discardRenderedImages([fitted?.uri]);
-    const base64 = fitted?.base64 ?? pastedBase64;
-    const dataUrl = fitted ? `data:image/png;base64,${base64}` : image.data;
-    const sizeBytes = estimateBase64ByteSize(base64);
-    if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+    try {
+      const sizeBytes = fitted ? fitted.sizeBytes : estimateBase64ByteSize(pastedBase64);
+      if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+        return {
+          images: [],
+          text: null,
+          error: "Clipboard image exceeds the 10 MB attachment limit.",
+        };
+      }
+      const fileUri = fitted
+        ? await persistComposerAttachmentFile(
+            fitted.uri,
+            "pasted-image.png",
+            PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+          )
+        : await persistBase64ComposerAttachmentFile(pastedBase64, "pasted-image.png");
       return {
-        images: [],
+        images: [
+          {
+            id: uuidv4(),
+            type: "image",
+            name: "pasted-image.png",
+            mimeType: "image/png",
+            sizeBytes,
+            fileUri,
+            previewUri: fileUri,
+          },
+        ],
         text: null,
-        error: "Clipboard image exceeds the 10 MB attachment limit.",
+        error: null,
       };
+    } finally {
+      await discardRenderedImages([fitted?.uri]);
     }
-
-    return {
-      images: [
-        {
-          id: uuidv4(),
-          type: "image",
-          name: "pasted-image.png",
-          mimeType: "image/png",
-          sizeBytes,
-          dataUrl,
-          previewUri: dataUrl,
-        },
-      ],
-      text: null,
-      error: null,
-    };
   }
 
   if (await clipboard.hasStringAsync()) {
@@ -1289,6 +1408,9 @@ async function convertPastedImagesToAttachmentsNow(input: {
         continue;
       }
       const file = new File(uri);
+      if (!file.exists) {
+        throw new Error("missing file");
+      }
       const reportedMimeType = file.type;
       const sourceMimeType = reportedMimeType?.startsWith("image/")
         ? reportedMimeType
@@ -1297,38 +1419,57 @@ async function convertPastedImagesToAttachmentsNow(input: {
         ? sourceMimeType
         : "image/jpeg";
       const rendered = mimeType === sourceMimeType ? null : await renderPhoto(uri);
-      const pastedBase64 = rendered?.base64 ?? (await file.base64());
-      const fitted = rendered ?? (await fitComposerImage({ uri, mimeType, base64: pastedBase64 }));
+      const fitted = rendered ?? (await fitComposerImage({ uri, mimeType }));
       if (fitted !== null) {
         temporaryUris.push(fitted.uri);
       }
-      let base64 = fitted?.base64 ?? pastedBase64;
-      if (
-        rendered === null &&
-        estimateBase64ByteSize(base64) > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
-      ) {
+      let candidateUri = fitted?.uri ?? uri;
+      let sizeBytes = fitted?.sizeBytes ?? file.size;
+      let persistedFileUri: string | null = null;
+      if (sizeBytes === null) {
+        persistedFileUri = await persistComposerAttachmentFile(
+          candidateUri,
+          `pasted-image.${mimeType.split("/")[1] ?? "png"}`,
+        );
+        sizeBytes = new File(persistedFileUri).size ?? 0;
+      }
+      if (rendered === null && sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+        if (persistedFileUri !== null) {
+          await removePersistedComposerAttachmentFile(persistedFileUri);
+          persistedFileUri = null;
+        }
         const jpeg = await renderPhoto(uri);
         temporaryUris.push(jpeg.uri);
         mimeType = "image/jpeg";
-        base64 = jpeg.base64;
+        candidateUri = jpeg.uri;
+        sizeBytes = jpeg.sizeBytes;
       }
-      const sizeBytes = estimateBase64ByteSize(base64);
       if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+        if (persistedFileUri !== null) {
+          await removePersistedComposerAttachmentFile(persistedFileUri);
+        }
         error =
           sizeBytes > 0
             ? "A pasted image exceeds the 10 MB attachment limit."
             : "Could not read a pasted image.";
         continue;
       }
-      const dataUrl = `data:${mimeType};base64,${base64}`;
+      const name = `pasted-image.${mimeType.split("/")[1] ?? "png"}`;
+      const fileUri =
+        persistedFileUri ??
+        (await persistComposerAttachmentFile(
+          candidateUri,
+          name,
+          PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+        ));
       attachments.push({
         id: uuidv4(),
         type: "image",
-        name: `pasted-image.${mimeType.split("/")[1] ?? "png"}`,
+        name,
         mimeType,
         sizeBytes,
-        dataUrl,
-        previewUri: dataUrl,
+        fileUri,
+        previewUri: fileUri,
       });
     } catch (cause) {
       console.warn("Failed to read pasted image", uri, cause);

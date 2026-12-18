@@ -65,7 +65,10 @@ import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
 } from "../../native/v5-workspace-context";
-import { ThreadListPaneVisibleContext } from "../threads/thread-list-pane-clock";
+import {
+  THREAD_LIST_ROW_VIEWABILITY_CONFIG,
+  ThreadListPaneVisibleContext,
+} from "../threads/thread-list-pane-clock";
 import { nativeHeaderScrollEdgeEffects } from "../../native/scrollEdgeEffects";
 import {
   useNativeColumnLayoutMetrics,
@@ -672,7 +675,7 @@ function HomeThreadList(props: HomeScreenProps) {
     }
     const thread = item.item.thread;
     return (
-      <ThreadListV2Nested depth={item.item.depth ?? 0}>
+      <ThreadListV2Nested depth={item.item.depth ?? 0} rowKey={item.key}>
         <ThreadListV2Row
           pane={primaryColumn ? "sidebar" : "screen"}
           selected={scopedThreadKey(thread.environmentId, thread.id) === selectedThreadKey}
@@ -680,6 +683,7 @@ function HomeThreadList(props: HomeScreenProps) {
           onNewThreadOnBranch={props.onNewThreadOnBranch}
           thread={thread}
           variant={item.item.variant}
+          depth={item.item.depth ?? 0}
           hasQueuedMessages={item.hasQueuedMessages}
           snoozed={item.item.snoozed}
           pinned={item.item.pinned}
@@ -1056,6 +1060,7 @@ function HomeThreadList(props: HomeScreenProps) {
                 itemsAreEqual={threadListV2ListItemsAreEqual}
                 estimatedItemSize={ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT}
                 drawDistance={THREAD_LIST_V2_DRAW_DISTANCE}
+                viewabilityConfig={THREAD_LIST_ROW_VIEWABILITY_CONFIG}
                 recycleItems
                 extraData={v2ExtraData}
                 ListHeaderComponent={v2ListHeader}

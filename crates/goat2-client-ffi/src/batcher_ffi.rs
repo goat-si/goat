@@ -1,5 +1,8 @@
 //! Synchronous socket batching. Callers supply monotonic milliseconds and
 //! schedule a single wakeup at the earliest pending deadline.
+//!
+//! The default config delivers the first frame of a quiet socket at once and folds a burst into one
+//! batch per 48 ms; with an active scope set, other threads and sockets wait 250 ms.
 
 use goat2_client_core::{CoalescedBatch, CoalescedFrameBatcher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -10,6 +13,8 @@ pub struct FfiBatcherConfig {
     pub max_bytes: u32,
     pub window_ms: u64,
     pub idle_fast_path: bool,
+    /// Window for frames outside the active scope (set_active_scope); never below window_ms.
+    pub offscreen_window_ms: u64,
 }
 
 #[uniffi::export]
@@ -17,8 +22,9 @@ pub fn default_frame_batcher_config() -> FfiBatcherConfig {
     FfiBatcherConfig {
         max_frames: 64,
         max_bytes: 256 * 1024,
-        window_ms: 8,
+        window_ms: 48,
         idle_fast_path: true,
+        offscreen_window_ms: 250,
     }
 }
 
@@ -46,6 +52,9 @@ pub struct FfiBatcherStats {
     pub barrier_flushes: u64,
     pub size_flushes: u64,
     pub window_flushes: u64,
+    pub merged_frames: u64,
+    pub superseded_frames: u64,
+    pub scope_flushes: u64,
 }
 
 #[derive(uniffi::Object)]
@@ -69,11 +78,14 @@ impl FrameBatcherHandle {
             CoalescedFrameBatcher::new
         };
         Arc::new(Self {
-            inner: Mutex::new(build(
-                config.max_frames as usize,
-                config.max_bytes as usize,
-                config.window_ms,
-            )),
+            inner: Mutex::new(
+                build(
+                    config.max_frames as usize,
+                    config.max_bytes as usize,
+                    config.window_ms,
+                )
+                .with_offscreen_window(config.offscreen_window_ms),
+            ),
         })
     }
 
@@ -114,6 +126,24 @@ impl FrameBatcherHandle {
         self.lock().drop_socket(&socket_id, generation);
     }
 
+    /// The frames a person is looking at: thread_id, and frames without a thread on socket_ids.
+    /// Returns the queued batches that came into view; they go out at once.
+    pub fn set_active_scope(
+        &self,
+        socket_ids: Vec<String>,
+        thread_id: Option<String>,
+        now_ms: u64,
+    ) -> Vec<FfiFrameBatch> {
+        let batches = self.lock().set_active_scope(socket_ids, thread_id, now_ms);
+        batches.into_iter().map(Into::into).collect()
+    }
+
+    /// Nothing is focused: every socket uses the active window again.
+    pub fn clear_active_scope(&self, now_ms: u64) -> Vec<FfiFrameBatch> {
+        let batches = self.lock().clear_active_scope(now_ms);
+        batches.into_iter().map(Into::into).collect()
+    }
+
     pub fn next_deadline_ms(&self) -> Option<u64> {
         self.lock().next_deadline_ms()
     }
@@ -126,6 +156,9 @@ impl FrameBatcherHandle {
             barrier_flushes: stats.barrier_flushes,
             size_flushes: stats.size_flushes,
             window_flushes: stats.window_flushes,
+            merged_frames: stats.merged_frames,
+            superseded_frames: stats.superseded_frames,
+            scope_flushes: stats.scope_flushes,
         }
     }
 }

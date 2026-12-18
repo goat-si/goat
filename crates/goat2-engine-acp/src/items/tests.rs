@@ -2120,3 +2120,72 @@ fn v2_array_agent_message_and_leading_whitespace_guard() {
         .collect();
     assert_eq!(streamed, items[0].1);
 }
+
+/// Bug report 2026-12-18 (bot-host-noreply-harden): Antigravity's model ended its reply with
+/// NO_REPLY and went on writing its own template of the next prompt (`user`, `<USER_REQUEST>` with
+/// GOAT's watchdog wake, `<ADDITIONAL_METADATA>`), all as `agent_message_chunk` without a
+/// `messageId`. The projector put all of it into the assistant item, live and completed.
+#[test]
+fn an_echoed_prompt_template_turn_never_reaches_the_assistant_item() {
+    let chunk = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+    for (chunks, want) in [
+        (
+            vec![
+                "NO_REPLY",
+                "\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH] Your worker for \"x\" (thr_1) stopped at 2026-12-18T01:02:03Z without reporting a result.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-18T10:02:03+09:00.\n</ADDITIONAL_METADATA>",
+            ],
+            "NO_REPLY\n",
+        ),
+        // Text after the closed envelopes is kept (the role line before it is the echo's).
+        (
+            vec![
+                "NO_REPLY\nus",
+                "er\n<USER_",
+                "REQUEST>\n[GOAT watchdog: SILENT_DEATH] x\n</USER_REQUEST>",
+                "\n<ADDITIONAL_METADATA>t</ADDITIONAL_METADATA>\nmodel\nRetrying.",
+            ],
+            "NO_REPLY\nRetrying.",
+        ),
+    ] {
+        let mut p = projector();
+        let mut out = Vec::new();
+        for text in &chunks {
+            p.apply(&chunk(text), &mut out);
+        }
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let streamed: String = out
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(!streamed.contains("USER_REQUEST"), "{streamed:?}");
+        assert!(!streamed.contains("watchdog"), "{streamed:?}");
+        let completed: Vec<&str> = out
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                    TurnItemBody::AssistantMessage { text, .. } => Some(text.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completed, vec![want], "{chunks:?}");
+        assert_eq!(p.answer, want);
+    }
+}
+
+/// Text held back while it could still start an echo is released, in the item and in the answer.
+#[test]
+fn text_held_for_a_possible_echo_is_kept_when_it_is_none() {
+    let chunk = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&chunk("Names:\nuser"), &mut out);
+    p.apply(&chunk("\nadmin"), &mut out);
+    p.apply(&chunk("\nus"), &mut out);
+    p.finish(TurnItemStatus::Completed, &mut out);
+    assert_eq!(p.answer, "Names:\nuser\nadmin\nus");
+}

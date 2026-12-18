@@ -1055,6 +1055,248 @@
     {
       "input": "https://example.test/search?aid=1&token=[REDACTED]leaked_tail",
       "output": "https://example.test/search?aid=1&token=[REDACTED]"
+    },
+    {
+      "input": "https://alice:s3cr3tpass@example.com/v1/items?a=1",
+      "output": "https://alice:[REDACTED]@example.com/v1/items?a=1"
+    },
+    {
+      "input": "postgres://db_admin:my_pg_pw_99@db.internal:5432/prod",
+      "output": "postgres://db_admin:[REDACTED]@db.internal:5432/prod"
+    },
+    {
+      "input": "redis://:redis_secret_token@[::1]:6379/0",
+      "output": "redis://:[REDACTED]@[::1]:6379/0"
+    },
+    {
+      "input": "DATABASE_URL=postgresql://app:p%40ssword@10.0.0.5:5432/app",
+      "output": "DATABASE_URL=postgresql://app:[REDACTED]@10.0.0.5:5432/app"
+    },
+    {
+      "input": "ssh://git@github.com/org/repo.git and https://example.com:8080/user@example.com",
+      "output": "ssh://git@github.com/org/repo.git and https://example.com:8080/user@example.com"
+    },
+    {
+      "input": "https://a:pass1@one.example,https://b:pass2@two.example",
+      "output": "https://a:[REDACTED]@one.example,https://b:[REDACTED]@two.example"
+    },
+    {
+      "input": "token=supersecret123 secret=my_val_456 password=hunter2",
+      "output": "token=[REDACTED] secret=[REDACTED] password=[REDACTED]"
+    },
+    {
+      "input": "OPENAI_API_KEY=plain_api_secret accessToken=tok_999 clientSecret='two words' auth_token=\"quoted val\"",
+      "output": "OPENAI_API_KEY=[REDACTED] accessToken=[REDACTED] clientSecret='[REDACTED]' auth_token=\"[REDACTED]\""
+    },
+    {
+      "input": "keep token_file=/etc/goat/token tokens=5 bearer_token_env_var=GOAT_MCP_TOKEN key=value token=\"\" secret=''",
+      "output": "keep token_file=/etc/goat/token tokens=5 bearer_token_env_var=GOAT_MCP_TOKEN key=value token=\"\" secret=''"
+    },
+    {
+      "inputParts": ["token=abc-", "sk", "-proj-ABCDEFGHIJKLMNOP1234"],
+      "output": "token=[REDACTED]"
+    },
+    {
+      "inputParts": ["token=pre-", "AK", "IA1234567890123456 and secret=pre:", "gh", "p_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"],
+      "output": "token=[REDACTED] and secret=[REDACTED]"
+    },
+    {
+      "inputParts": ["Bearer pre-", "gh", "p_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345 ok"],
+      "output": "Bearer [REDACTED] ok"
+    },
+    {
+      "inputParts": ["https://alice:pre-", "sk", "-proj-ABCDEFGHIJKLMNOP1234@example.com/v1"],
+      "output": "https://alice:[REDACTED]@example.com/v1"
+    },
+    {
+      "input": "token=pre-4111 1111 1111 1111 done",
+      "output": "token=[REDACTED] done"
+    },
+    {
+      "inputParts": ["Set token=abc-", "sk", "-proj-ABCDEFGHIJKLMNOP1234. Next."],
+      "output": "Set token=[REDACTED]. Next."
+    },
+    {
+      "inputParts": ["Use token=", "ey", "JhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl. Done."],
+      "output": "Use token=[REDACTED]. Done."
+    },
+    {
+      "inputParts": [
+        "Authorization: -----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+        "D PRI",
+        "VATE KEY-----\ndone"
+      ],
+      "output": "Authorization: [REDACTED]\ndone"
+    },
+    {
+      "inputParts": [
+        "token=-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+      ],
+      "output": "token=[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+        "D PRI",
+        "VATE KEY-----",
+        "sk",
+        "-proj-ABCDEFGHIJKLMNOP1234"
+      ],
+      "output": "[REDACTED][REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+        "D PRI",
+        "VATE KEY-----token=supersecret123"
+      ],
+      "output": "[REDACTED]token=[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "{\"secret\":\"prefix -----BE",
+        "GIN PRI",
+        "VATE KEY-----\\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\\n-----EN",
+        "D PRI",
+        "VATE KEY----- suffix\"}"
+      ],
+      "output": "{\"secret\":\"[REDACTED]\"}"
+    },
+    {
+      "input": "[token=abc123] (secret=xyz789) {password=hunter2}",
+      "output": "[token=[REDACTED]] (secret=[REDACTED]) {password=[REDACTED]}"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+        "D PRI",
+        "VATE KEY-----Authorization: -----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]Authorization: [REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+        "D PRI",
+        "VATE KEY-----https://alice:s3cr3t@example.com/v1"
+      ],
+      "output": "[REDACTED]https://alice:[REDACTED]@example.com/v1"
+    },
+    {
+      "input": "http://localhost:8080,https://alice:supersecret@real.com",
+      "output": "http://localhost:8080,https://alice:[REDACTED]@real.com"
+    },
+    {
+      "input": "[http://localhost:8080](https://alice:supersecret@real.com)",
+      "output": "[http://localhost:8080](https://alice:[REDACTED]@real.com)"
+    },
+    {
+      "input": "proxy=http://localhost:8080&url=https://alice:supersecret@real.com",
+      "output": "proxy=http://localhost:8080&url=https://alice:[REDACTED]@real.com"
+    },
+    {
+      "input": "http://localhost:8080:https://alice:supersecret@real.com",
+      "output": "http://localhost:8080:https://alice:[REDACTED]@real.com"
+    },
+    {
+      "input": "http://localhost:8080,alice@example.com and http://example.com,mailto:alice@example.com",
+      "output": "http://localhost:8080,alice@example.com and http://example.com,mailto:alice@example.com"
+    },
+    {
+      "input": "{\"cmd\": \"export OPENAI_API_KEY=\\\"plain_api_secret\\\"\"}",
+      "output": "{\"cmd\": \"export OPENAI_API_KEY=\\\"[REDACTED]\\\"\"}"
+    },
+    {
+      "input": "{\"cmd\": \"export OPENAI_API_KEY=\\\"unclosed_secret\"}",
+      "output": "{\"cmd\": \"export OPENAI_API_KEY=\\\"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"cmd\": \"echo token=\"} and {\"cmd\": \"token=\", \"other\": \"val\"}",
+      "output": "{\"cmd\": \"echo token=\"} and {\"cmd\": \"token=\", \"other\": \"val\"}"
+    },
+    {
+      "input": "token=\"unclosed_secret_value",
+      "output": "token=\"[REDACTED]"
+    },
+    {
+      "input": "token='unclosed_secret_value",
+      "output": "token='[REDACTED]"
+    },
+    {
+      "input": "SECRET_KEY=django_secret_123 JWT_SECRET_KEY=\"jwt_sec_456\"",
+      "output": "SECRET_KEY=[REDACTED] JWT_SECRET_KEY=\"[REDACTED]\""
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----Authorization: x"
+      ],
+      "output": "[REDACTED]Authorization: x"
+    },
+    {
+      "inputParts": [
+        "AK",
+        "IA1234567890123456",
+        "sk",
+        "-proj-ABCDEFGHIJKLMNOP1234"
+      ],
+      "output": "[REDACTED][REDACTED]"
+    },
+    {
+      "inputParts": [
+        "AK",
+        "IA1234567890123456",
+        "h",
+        "f_AbCdEfGhIjKlMnOpQrStUvWxYz12345678"
+      ],
+      "output": "[REDACTED][REDACTED]"
+    },
+    {
+      "inputParts": [
+        "4111111111111111",
+        "sk",
+        "-proj-ABCDEFGHIJKLMNOP1234"
+      ],
+      "output": "[REDACTED][REDACTED]"
+    },
+    {
+      "input": "{\"cmd\": \"token=\" } and {\"cmd\": \"token=\" , \"other\": \"val\"} and [\"token=\" ]",
+      "output": "{\"cmd\": \"token=\" } and {\"cmd\": \"token=\" , \"other\": \"val\"} and [\"token=\" ]"
+    },
+    {
+      "input": "format!(\"token=\") console.log(\"password=\"); const a = \"token=\" + v; const b = 'token=' + v; if (x.startsWith(\"token=\")) return; echo \"set token=\" && echo \"ok\" && echo 'set token=' && echo 'ok'",
+      "output": "format!(\"token=\") console.log(\"password=\"); const a = \"token=\" + v; const b = 'token=' + v; if (x.startsWith(\"token=\")) return; echo \"set token=\" && echo \"ok\" && echo 'set token=' && echo 'ok'"
+    },
+    {
+      "input": "{\"cmd\": \"console.log(\\\"token=\\\")\"} and {\"cmd\": \"OPENAI_API_KEY=\\\"plain_api_secret\\\"\"}",
+      "output": "{\"cmd\": \"console.log(\\\"token=\\\")\"} and {\"cmd\": \"OPENAI_API_KEY=\\\"[REDACTED]\\\"\"}"
+    },
+    {
+      "input": "password=\",secret123\" password=\"}secret123\" password=',secret123'",
+      "output": "password=\"[REDACTED]\" password=\"[REDACTED]\" password='[REDACTED]'"
+    },
+    {
+      "input": "https://alice:pass@https://bob:supersecret@real.com",
+      "output": "https://alice:[REDACTED]@https://bob:[REDACTED]@real.com"
     }
   ],
   "diagnosticTexts": [

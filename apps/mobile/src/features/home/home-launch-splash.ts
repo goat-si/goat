@@ -80,16 +80,19 @@ export function useLaunchSplashHomeRowsPending(): boolean {
 }
 
 /**
- * Whether the native splash can hide: immediately once appearance preferences and the
- * synchronous L1 hot-shell snapshot read are ready (never blocking on N-way SQLite reads).
+ * Whether the native splash can hide: immediately once either full appearance preferences or
+ * the synchronous hot-shell boot mirror is ready (never blocking on full Runtime.layer/DB/Relay
+ * or exceeding FRAME_ZERO_SPLASH_GUARD_MS).
  */
 export function splashCanHide(input: {
   readonly preferencesReady: boolean;
+  readonly bootAppearanceReady?: boolean;
   readonly hotShellReady?: boolean;
   readonly homeRowsPending: boolean;
   readonly waitEnded?: boolean;
 }): boolean {
-  if (!input.preferencesReady) return false;
+  const appearanceReady = input.preferencesReady || input.bootAppearanceReady === true;
+  if (!appearanceReady && !input.waitEnded) return false;
   if (input.hotShellReady === false && !input.waitEnded) return false;
   return Boolean(input.waitEnded) || !input.homeRowsPending;
 }

@@ -33,6 +33,8 @@ pub(super) struct Segment {
     /// True once a newly projected tool call occurred after this segment opened; consecutive
     /// `messageId` switches without intervening work coalesce into one continuous reply.
     pub(super) work_intervened: bool,
+    /// Cuts a prompt-template turn the agent echoed into its reply (assistant segments only).
+    pub(super) echo: super::echo_guard::EchoGuard,
 }
 
 /// Most text a held segment takes after the tool that would have closed it (owner decision G19).

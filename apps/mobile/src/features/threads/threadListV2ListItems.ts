@@ -129,25 +129,30 @@ export function threadListV2ListItemsAreEqual(
   item: ThreadListV2ListItem,
 ): boolean {
   switch (item.type) {
-    case "v2-thread":
+    case "v2-thread": {
+      if (previous.type !== "v2-thread") return false;
+      const depth = item.item.depth ?? 0;
+      const expandedChild = depth > 0;
       return (
-        previous.type === "v2-thread" &&
         previous.key === item.key &&
         previous.item.thread === item.item.thread &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
         previous.item.wokeAt === item.item.wokeAt &&
-        (previous.item.depth ?? 0) === (item.item.depth ?? 0) &&
+        (previous.item.depth ?? 0) === depth &&
         (previous.item.lift ?? null) === (item.item.lift ?? null) &&
-        previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
-        previous.timeLabel === item.timeLabel &&
-        previous.snoozePresetMinute === item.snoozePresetMinute &&
+        // Expanded launch child rows own their own visibility-gated minute clock so offscreen
+        // children skip re-renders on minute ticks (including snooze wake labels and preset times).
+        (expandedChild || previous.snoozeWakeLabelText === item.snoozeWakeLabelText) &&
+        (expandedChild || previous.timeLabel === item.timeLabel) &&
+        (expandedChild || previous.snoozePresetMinute === item.snoozePresetMinute) &&
         previous.showTrailingDivider === item.showTrailingDivider &&
         previous.hasQueuedMessages === item.hasQueuedMessages &&
         previous.canMoveUp === item.canMoveUp &&
         previous.canMoveDown === item.canMoveDown
       );
+    }
     case "v2-pending":
       return (
         previous.type === "v2-pending" &&
@@ -217,11 +222,20 @@ export function threadListV2ListItemsAreEqual(
   }
 }
 
+export function resolveThreadListV2RelativeTimeTimestamp(
+  item: Pick<ThreadListV2Item, "thread" | "variant" | "snoozed">,
+): string {
+  const { thread, variant, snoozed } = item;
+  const settledTimestamp =
+    variant === "slim" && !snoozed ? resolveSettledThreadTimestamp(thread) : null;
+  return settledTimestamp ?? resolveThreadActivityTimestamp(thread) ?? thread.createdAt;
+}
+
 function resolveThreadListV2ItemTimeLabel(
   item: ThreadListV2Item,
   showSnoozeWakeLabel: boolean,
 ): string {
-  const { thread, variant, snoozed } = item;
+  const { thread, variant } = item;
   if (showSnoozeWakeLabel) return "";
   if (
     variant === "card" &&
@@ -231,11 +245,7 @@ function resolveThreadListV2ItemTimeLabel(
       threadHasUnseenCompletion(thread))
   )
     return "";
-  const settledTimestamp =
-    variant === "slim" && !snoozed ? resolveSettledThreadTimestamp(thread) : null;
-  return relativeTime(
-    settledTimestamp ?? resolveThreadActivityTimestamp(thread) ?? thread.createdAt,
-  );
+  return relativeTime(resolveThreadListV2RelativeTimeTimestamp(item));
 }
 
 export function buildThreadListV2ListItems(input: {

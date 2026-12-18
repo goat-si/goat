@@ -78,23 +78,26 @@ pub fn cleanup_legacy_agent_device_artifacts(data_dir: &Path) {
 pub fn physical_ios_recovery_hint(code: &str) -> Option<&'static str> {
     Some(match code {
         "sensor_conflict_9022" => {
-            "Another live view holds the iPhone's media sensor (CoreDevice 9022): call stop-all-streams for this device, then retry once."
+            "Another live view holds the iOS device's media sensor (CoreDevice 9022): call stop-all-streams for this device, then retry once."
         }
         "device_locked" => {
-            "The iPhone is locked: ask the person to unlock it, call wait-auth, then observe again before acting."
+            "The iOS device is locked: ask the person to unlock it, call wait-auth, then observe again before acting."
         }
         "lock_state_unknown" => {
-            "The iPhone's lock state could not be confirmed: retry in a moment; ask the person to unlock only when device_locked is reported."
+            "The iOS device's lock state could not be confirmed: retry in a moment; ask the person to unlock only when device_locked is reported."
         }
-        "device_busy" => "Another capture of this iPhone is in progress: retry shortly.",
+        "device_busy" => "Another capture of this iOS device is in progress: retry shortly.",
         "privacy_curtain_active" => {
-            "The privacy curtain is holding the iPhone's screen back (a secret fill or a pause in progress, or no confirmed observation yet): call observe, then retry; if observe fails, its error names the cause; if the person paused the device, wait until they resume it."
+            "The privacy curtain is holding the iOS device's screen back (a secret fill or a pause in progress, or no confirmed observation yet): call observe, then retry; if observe fails, its error names the cause; if the person paused the device, wait until they resume it."
+        }
+        "developer_mode_disabled" => {
+            "Enable Developer Mode on the iOS device: Settings -> Privacy & Security -> Developer Mode, restart the device and confirm, then retry."
         }
         "stale_screen" => {
             "The screen changed since your observation: call observe again and act on the new observation id."
         }
         "control_disabled" => {
-            "Control is off for this iPhone (read-only): stop device actions and ask the person to allow control in the Device panel."
+            "Control is off for this iOS device (read-only): stop device actions and ask the person to allow control in the Device panel."
         }
         "device_paused" => {
             "The person paused this device: stop device actions and wait until they resume it from the Device panel."
@@ -149,7 +152,7 @@ pub fn device_quick_start(device: &DeviceSummary) -> String {
         "  await phone.releaseControl();                         // 0 args when done".to_owned(),
         "Prefer @eN refs from phone.observe() over raw coordinates. Use goat_device_screenshot for standalone PNG captures. simctl, adb, and xcrun remain available only as fallbacks for anything screen.phone() does not cover.".to_owned(),
         "For remote hosts, arrange builds, app installation, and any Metro reverse forwarding yourself. GOAT provides discovery, streaming, and control only.".to_owned(),
-        "Tier 1 (Default — Hands-Free Execution): Assume the user cannot touch their keyboard, mouse, phone, or iPad. Never punt taps, gestures, typing, navigation, or verification to the user; exhaust permitted tools to execute and visually verify end-to-end. Sensitive-app blocking is on by default: while a password manager, authenticator, Wallet or system authentication sheet is in front, screen.phone() refuses input and reads with hard_denied_app; hand that step to the person. The Settings -> Devices sensitive-app switch also blocks banking/wallet launches on physical iPhones (blocked_bundle).".to_owned(),
+        "Tier 1 (Default — Hands-Free Execution): Assume the user cannot touch their keyboard, mouse, phone, or iPad. Never punt taps, gestures, typing, navigation, or verification to the user; exhaust permitted tools to execute and visually verify end-to-end. Sensitive-app blocking is on by default: while a password manager, authenticator, Wallet or system authentication sheet is in front, screen.phone() refuses input and reads with hard_denied_app; hand that step to the person. The Settings -> Devices sensitive-app switch also blocks banking/wallet launches on physical iOS devices (blocked_bundle).".to_owned(),
         "Tier 2 (Approval-Gated Actions): For payments, external sends/posts, or irreversible deletes, ask only for a lightweight Yes/No approval using decision.request; once approved, execute every tap and step yourself.".to_owned(),
         "Tier 3 (Hard OS/Platform Human Boundaries ONLY): Pause with a minimal one-step prompt only for Face ID, Touch ID, device passcode, or CAPTCHA; never bypass these boundaries, and resume automatically once cleared.".to_owned(),
         ime_and_platform_guidance.to_owned(),

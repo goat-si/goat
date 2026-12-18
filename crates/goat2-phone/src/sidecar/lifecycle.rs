@@ -22,6 +22,7 @@ const FORCE_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone)]
 pub struct StderrRingBuffer {
     inner: Arc<StdMutex<StderrTail>>,
+    max_bytes: usize,
 }
 
 impl Default for StderrRingBuffer {
@@ -38,7 +39,13 @@ impl StderrRingBuffer {
     pub fn with_max_bytes(max_bytes: usize) -> Self {
         Self {
             inner: Arc::new(StdMutex::new(StderrTail::with_max_bytes(max_bytes))),
+            max_bytes,
         }
+    }
+
+    pub fn clear(&self) {
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) =
+            StderrTail::with_max_bytes(self.max_bytes);
     }
 
     pub fn push(&self, chunk: &[u8]) {

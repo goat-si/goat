@@ -34,7 +34,7 @@ import {
   threadRuntimeIsActive,
 } from "@goat2/client-runtime/state/models";
 import { AuthOrchestrationOperateScope, type EnvironmentMachineKind } from "@goat2/contracts";
-import { canSnooze } from "@goat2/client-runtime/state/thread-settled";
+import { canSnooze, snoozeWakeLabel } from "@goat2/client-runtime/state/thread-settled";
 import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ComponentProps } from "react";
 import {
@@ -52,10 +52,12 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
 import { useNowAfter } from "../../lib/clock";
 import { cn } from "../../lib/cn";
+import { relativeTime } from "../../lib/time";
 import { useSafeGT } from "../../i18n/safeGT";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/session";
+import { useVisibleNowMinuteMs } from "../../state/use-visible-minute-clock";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import {
   resolveThreadPrBadgeAction,
@@ -92,6 +94,8 @@ import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldRecedeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import { ThreadListV2Duration } from "./thread-list-pane-clock";
+import { useThreadListRowVisible } from "./thread-list-row-visibility";
+import { resolveThreadListV2RelativeTimeTimestamp } from "./threadListV2ListItems";
 import {
   STATUS_LABEL_BY_STATUS,
   ThreadListV2RowOrigin,
@@ -313,6 +317,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
             shouldOpenOnLongPress
           >
             <RowPressable
+              accessible
               accessibilityHint={
                 isDraft
                   ? `Opens the draft in the new task composer. Swipe left to ${deleteLabel.toLowerCase()}.`
@@ -326,6 +331,10 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
               interactionClassName={rowAppearance.interactionClassName}
               interactionOpacity={rowAppearance.interactionOpacity}
               onPress={() => onSelectPendingTask(pendingTask)}
+              onAccessibilityTap={() => onSelectPendingTask(pendingTask)}
+              onAccessibilityAction={(event) => {
+                if (event.nativeEvent.actionName === "activate") onSelectPendingTask(pendingTask);
+              }}
               style={rowAppearance.cardStyle}
             >
               {sidebarPane ? (
@@ -349,6 +358,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly thread: EnvironmentThreadShell;
   readonly variant: "card" | "slim";
+  readonly depth?: number;
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
@@ -484,8 +494,37 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
   );
+  const isExpandedChild = (props.depth ?? 0) > 0;
+  const rowVisible = useThreadListRowVisible();
+  const snoozedUntil = thread.snoozedUntil;
+  const childShowsRelativeTime =
+    isExpandedChild && !pendingSync && !snoozedRow && (variant === "slim" || (!showsWoke && !statusLabel));
+  const childShowsSnoozeWakeLabel =
+    isExpandedChild && !pendingSync && snoozedRow && snoozedUntil != null;
+  // Subscribe to the shared minute clock ONLY when an expanded launch child row is in the viewport.
+  const childNowMinuteMs = useVisibleNowMinuteMs(
+    isExpandedChild &&
+      rowVisible &&
+      !pendingSync &&
+      (childShowsRelativeTime || childShowsSnoozeWakeLabel || props.snoozeSupported),
+  );
+  const effectiveSnoozeWakeLabelText =
+    childShowsSnoozeWakeLabel && snoozedUntil != null
+      ? snoozeWakeLabel(snoozedUntil, { now: new Date(childNowMinuteMs).toISOString() })
+      : props.snoozeWakeLabelText;
   const isRegeneratingTitle = thread.titleRegeneration != null;
-  const timeLabel = pendingSync ? "Waiting to sync" : props.timeLabel;
+  const timeLabel = pendingSync
+    ? "Waiting to sync"
+    : childShowsRelativeTime
+      ? relativeTime(
+          resolveThreadListV2RelativeTimeTimestamp({
+            thread,
+            variant,
+            snoozed: snoozedRow,
+          }),
+          childNowMinuteMs,
+        )
+      : props.timeLabel;
   const persistent = persistenceEnabled(thread.modelSelection);
   const paused = persistent && !!thread.persistencePausedRunId && !thread.runtime?.activeRunId;
   const persistenceIcon = persistent ? (
@@ -511,7 +550,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             : isUnread
               ? "Unread"
               : undefined)),
-    timeLabel: !pendingSync && snoozedRow ? (props.snoozeWakeLabelText ?? timeLabel) : timeLabel,
+    timeLabel: !pendingSync && snoozedRow ? (effectiveSnoozeWakeLabelText ?? timeLabel) : timeLabel,
   });
 
   const rowAccessibilityLabel = persistent
@@ -621,11 +660,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
     snoozed: snoozedRow,
   });
+  const effectiveSnoozePresetMinute = isExpandedChild
+    ? String(childNowMinuteMs)
+    : props.snoozePresetMinute;
   const snoozePresets = useMemo(
     // oxlint-disable-next-line react/purity -- The memo recomputes on the snoozePresetMinute tick, so preset times refresh every minute.
     () => resolveThreadListV2SnoozePresets(swipeActions.secondary, new Date(), props.snoozePresets),
     // oxlint-disable-next-line react/memo-dependencies -- The minute tick refreshes relative snooze times while the row remains mounted.
-    [props.snoozePresetMinute, props.snoozePresets, swipeActions.secondary],
+    [effectiveSnoozePresetMinute, props.snoozePresets, swipeActions.secondary],
   );
   const snoozePresetActions = useMemo<MenuAction[]>(
     () => [
@@ -1229,10 +1271,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     cardContent
   );
 
-  const rowContent = (close: () => void) =>
-    variant === "card" ? (
+  const rowContent = (close: () => void) => {
+    const activateThread = () => {
+      close();
+      selectThread();
+    };
+    return variant === "card" ? (
       <RowPressable
         key={`${thread.environmentId}:${thread.id}`}
+        accessible
         interactionClassName={rowAppearance.interactionClassName}
         interactionOpacity={rowAppearance.interactionOpacity}
         className={rowAppearance.className}
@@ -1241,14 +1288,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         accessibilityRole="button"
         accessibilityState={{ selected }}
         accessibilityActions={rowAccessibilityActions}
+        onAccessibilityTap={activateThread}
         onAccessibilityAction={(event) => {
+          if (event.nativeEvent.actionName === "activate") activateThread();
           if (event.nativeEvent.actionName === "openPullRequests") handleOpenPullRequests();
           if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
         }}
-        onPress={() => {
-          close();
-          selectThread();
-        }}
+        onPress={activateThread}
         style={rowAppearance.cardStyle}
       >
         {sidebarPane ? (
@@ -1265,17 +1311,19 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ) : (
       <RowPressable
         key={`${thread.environmentId}:${thread.id}`}
+        accessible
         interactionClassName={rowAppearance.interactionClassName}
         interactionOpacity={rowAppearance.interactionOpacity}
         accessibilityHint={swipeAccessibilityHint}
         accessibilityLabel={rowAccessibilityLabel}
         accessibilityRole="button"
         accessibilityState={{ selected }}
-        className={rowAppearance.className}
-        onPress={() => {
-          close();
-          selectThread();
+        onAccessibilityTap={activateThread}
+        onAccessibilityAction={(event) => {
+          if (event.nativeEvent.actionName === "activate") activateThread();
         }}
+        className={rowAppearance.className}
+        onPress={activateThread}
         style={rowAppearance.style}
       >
         <View
@@ -1309,8 +1357,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               numberOfLines={1}
               style={{ fontFamily: MONO_FONT }}
             >
-              {!pendingSync && snoozedRow && props.snoozeWakeLabelText !== undefined
-                ? props.snoozeWakeLabelText
+              {!pendingSync && snoozedRow && effectiveSnoozeWakeLabelText !== undefined
+                ? effectiveSnoozeWakeLabelText
                 : timeLabel}
             </Text>
           </View>
@@ -1318,6 +1366,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         </View>
       </RowPressable>
     );
+  };
 
   const rowMenuActions: MenuAction[] = remoteThread
     ? [

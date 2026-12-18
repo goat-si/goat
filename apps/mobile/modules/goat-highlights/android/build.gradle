@@ -12,6 +12,7 @@ android {
   defaultConfig {
     minSdkVersion rootProject.ext.minSdkVersion
     targetSdkVersion rootProject.ext.targetSdkVersion
+    consumerProguardFiles '../../../../../native/android/libs/goat-highlights-core/consumer-rules.pro'
 
     def requestedArchitectures = project.findProperty('reactNativeArchitectures')
     if (requestedArchitectures) {
@@ -21,9 +22,15 @@ android {
     }
   }
 
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-highlights-core/src/main/java']
+    }
+  }
+
   externalNativeBuild {
     cmake {
-      path 'src/main/cpp/CMakeLists.txt'
+      path '../../../../../native/android/libs/goat-highlights-core/src/main/cpp/CMakeLists.txt'
       version '3.22.1'
     }
   }

@@ -1989,3 +1989,233 @@ describe("Pen media disk trim keeps what a view may still use", () => {
     expect(await trimPenMediaDiskCache()).toEqual({ deletedFiles: 1, trackedBytes: 0 });
   });
 });
+
+describe("penAwareFetch large-body spill (> 64 KiB) and cleanup", () => {
+  it("spills binary bodies over 64 KiB to a temp file without base64 JSON and deletes the spill file on success, error, and abort", async () => {
+    const largeBinary = new Uint8Array(70 * 1024);
+    for (let i = 0; i < largeBinary.length; i += 1) largeBinary[i] = i & 0xff;
+
+    let observedSourcePath: string | undefined;
+    let observedSpillBytes: Uint8Array | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string; bodyBase64?: string }) => {
+      expect(opts.bodyBase64).toBeUndefined();
+      expect(opts.sourcePath).toMatch(/^file:\/\/\/cache\/pen-http-req-/);
+      observedSourcePath = opts.sourcePath;
+      observedSpillBytes = opts.sourcePath ? mocks.files.get(opts.sourcePath) : undefined;
+      return { status: 201, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+
+    const okResponse = await penAwareFetch(
+      "http://pen.invalid/api/upload/bin",
+      { method: "POST", body: largeBinary },
+      vi.fn(),
+      { target: penTarget },
+    );
+    expect(okResponse.status).toBe(201);
+    expect(observedSpillBytes?.byteLength).toBe(largeBinary.byteLength);
+    expect(observedSpillBytes?.[1234]).toBe(largeBinary[1234]);
+    expect(observedSourcePath && mocks.files.has(observedSourcePath)).toBe(false);
+
+    // Spill file is also cleaned up on upload failure.
+    let failedSpillPath: string | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string }) => {
+      failedSpillPath = opts.sourcePath;
+      expect(failedSpillPath && mocks.files.has(failedSpillPath)).toBe(true);
+      throw new Error("pen stream reset");
+    });
+    await expect(
+      penAwareFetch(
+        "http://pen.invalid/api/upload/fail",
+        { method: "POST", body: largeBinary },
+        vi.fn(),
+        { target: penTarget },
+      ),
+    ).rejects.toThrow("pen stream reset");
+    expect(failedSpillPath && mocks.files.has(failedSpillPath)).toBe(false);
+
+    // Spill file is also cleaned up on AbortSignal abort during upload.
+    const controller = new AbortController();
+    let abortedSpillPath: string | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string }) => {
+      abortedSpillPath = opts.sourcePath;
+      expect(abortedSpillPath && mocks.files.has(abortedSpillPath)).toBe(true);
+      controller.abort();
+      throw Object.assign(new Error("canceled"), { name: "AbortError" });
+    });
+    await expect(
+      penAwareFetch(
+        "http://pen.invalid/api/upload/abort",
+        { method: "POST", body: largeBinary, signal: controller.signal },
+        vi.fn(),
+        { target: penTarget },
+      ),
+    ).rejects.toThrow();
+    expect(abortedSpillPath && mocks.files.has(abortedSpillPath)).toBe(false);
+  });
+
+  it("spills text bodies over 64 KiB to a temp file and sweeps orphaned pen-http-req-* files on trim", async () => {
+    const largeText = "x".repeat(70 * 1024);
+    let spillPath: string | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string; bodyText?: string }) => {
+      expect(opts.bodyText).toBeUndefined();
+      expect(opts.sourcePath).toMatch(/^file:\/\/\/cache\/pen-http-req-/);
+      spillPath = opts.sourcePath;
+      return { status: 200, headers: {}, contentType: "application/json", body: "{}" };
+    });
+
+    const resp = await penAwareFetch(
+      "http://pen.invalid/api/upload/text",
+      { method: "POST", body: largeText },
+      vi.fn(),
+      { target: penTarget },
+    );
+    expect(resp.status).toBe(200);
+    expect(spillPath && mocks.files.has(spillPath)).toBe(false);
+
+    mocks.files.set("file:///cache/pen-http-req-previous-launch-1", new Uint8Array(32));
+    expect((await trimPenMediaDiskCache()).deletedFiles).toBe(1);
+    expect(mocks.files.has("file:///cache/pen-http-req-previous-launch-1")).toBe(false);
+  });
+
+  it("uses native uploadBytes (Vec<u8> FFI) for <= 64 KiB binary bodies and routes throttled progress events", async () => {
+    const listeners = new Set<(event: { requestId: string; bytesSent: number; totalBytes: number }) => void>();
+    const remove = vi.fn((listener: (event: { requestId: string; bytesSent: number; totalBytes: number }) => void) => {
+      listeners.delete(listener);
+    });
+    const uploadBytes = vi.fn(async (json: string, body: Uint8Array, requestId: string) => {
+      const parsed = JSON.parse(json) as { bodyBase64?: string; sourcePath?: string; requestId: string };
+      expect(parsed.bodyBase64).toBeUndefined();
+      expect(parsed.sourcePath).toBeUndefined();
+      expect(requestId).toBe(parsed.requestId);
+      expect(body.byteLength).toBe(1024);
+      for (const listener of listeners) {
+        listener({ requestId, bytesSent: 512, totalBytes: 1024 });
+        listener({ requestId: "other-request", bytesSent: 1, totalBytes: 10 });
+        listener({ requestId, bytesSent: 1024, totalBytes: 1024 });
+      }
+      return JSON.stringify({ status: 201, headers: {}, contentType: "text/plain", body: "bin-ok" });
+    });
+    const uploadWithProgress = vi.fn(async (json: string, requestId: string) => {
+      const parsed = JSON.parse(json) as { sourcePath?: string; requestId: string };
+      expect(parsed.sourcePath).toBe("file:///documents/clip.mp4");
+      for (const listener of listeners) {
+        listener({ requestId, bytesSent: 2048, totalBytes: 4096 });
+        listener({ requestId, bytesSent: 4096, totalBytes: 4096 });
+      }
+      return JSON.stringify({ status: 204, headers: {}, contentType: "", body: "" });
+    });
+
+    setPenHttpMediaNativeForTests({
+      ...fakeHttpMedia(),
+      uploadBytes,
+      uploadWithProgress,
+      onUploadProgress: (listener) => {
+        listeners.add(listener);
+        return { remove: () => remove(listener) };
+      },
+    });
+
+    const binProgress: Array<{ bytesSent: number; totalBytes: number }> = [];
+    const binRes = await uploadPenBody({
+      target: penTarget,
+      path: "/api/upload/small-bin",
+      bodyBytes: new Uint8Array(1024),
+      onProgress: (event) => binProgress.push(event),
+    });
+    expect(binRes.body).toBe("bin-ok");
+    expect(uploadBytes).toHaveBeenCalledTimes(1);
+    expect(binProgress).toEqual([
+      { bytesSent: 512, totalBytes: 1024 },
+      { bytesSent: 1024, totalBytes: 1024 },
+    ]);
+    expect(listeners.size).toBe(0);
+
+    const fileProgress: Array<{ bytesSent: number; totalBytes: number }> = [];
+    const fileRes = await uploadPenFile({
+      target: penTarget,
+      path: "/api/upload/file",
+      sourcePath: "file:///documents/clip.mp4",
+      onProgress: (event) => fileProgress.push(event),
+    });
+    expect(fileRes.status).toBe(204);
+    expect(uploadWithProgress).toHaveBeenCalledTimes(1);
+    expect(fileProgress).toEqual([
+      { bytesSent: 2048, totalBytes: 4096 },
+      { bytesSent: 4096, totalBytes: 4096 },
+    ]);
+    expect(listeners.size).toBe(0);
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Pen body uploads keep the request the caller started", () => {
+  it("refuses a spilled body whose owner retired while it was written, and deletes the spill file", async () => {
+    const large = new Uint8Array(64 * 1024 + 1);
+    const request = uploadPenBody({ target: accountTarget, path: "/api/upload/retired", bodyBytes: large });
+    // The retirement lands while the body is still being spilled to disk.
+    const retire = retirePenOwnerMedia(ACCOUNT_REF);
+    await expect(request).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    await retire;
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect([...mocks.files.keys()].some((uri) => uri.includes("pen-http-req-"))).toBe(false);
+  });
+
+  it("refuses an inline body whose owner retired before dispatch, like a spilled one", async () => {
+    const request = uploadPenBody({
+      target: accountTarget,
+      path: "/api/upload/retired-inline",
+      bodyBytes: new Uint8Array(64 * 1024),
+    });
+    const retire = retirePenOwnerMedia(ACCOUNT_REF);
+    await expect(request).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    await retire;
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it("sends the bytes the caller passed even if it reuses the buffer after starting the request", async () => {
+    let spilled: Uint8Array | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string }) => {
+      spilled = opts.sourcePath ? mocks.files.get(opts.sourcePath)?.slice() : undefined;
+      return { status: 201, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+    const buffer = new Uint8Array(70 * 1024).fill(7);
+    const request = uploadPenBody({ target: penTarget, path: "/api/upload/reused", bodyBytes: buffer });
+    buffer.fill(9);
+    expect((await request).status).toBe(201);
+    expect(spilled?.byteLength).toBe(buffer.byteLength);
+    expect(spilled?.every((byte) => byte === 7)).toBe(true);
+
+    let inlineBase64: string | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { bodyBase64?: string }) => {
+      inlineBase64 = opts.bodyBase64;
+      return { status: 201, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+    const small = new Uint8Array(3).fill(7);
+    const inline = uploadPenBody({ target: penTarget, path: "/api/upload/reused-inline", bodyBytes: small });
+    small.fill(9);
+    await inline;
+    expect(inlineBase64).toBe("BwcH");
+  });
+
+  it("spills a text body whose escaped JSON form passes 64 KiB although its raw size does not", async () => {
+    // 48 KiB of control characters: each becomes a six byte \u escape in the request JSON.
+    const controlText = "\u0001".repeat(48 * 1024);
+    let observed: { sourcePath?: string; bodyText?: string } | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string; bodyText?: string }) => {
+      observed = opts;
+      return { status: 200, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+    await uploadPenBody({ target: penTarget, path: "/api/upload/escaped", bodyText: controlText });
+    expect(observed?.bodyText).toBeUndefined();
+    expect(observed?.sourcePath).toMatch(/^file:\/\/\/cache\/pen-http-req-/);
+
+    // Plain text of the same raw size still goes inline.
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string; bodyText?: string }) => {
+      observed = opts;
+      return { status: 200, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+    await uploadPenBody({ target: penTarget, path: "/api/upload/plain", bodyText: "x".repeat(48 * 1024) });
+    expect(observed?.sourcePath).toBeUndefined();
+    expect(observed?.bodyText?.length).toBe(48 * 1024);
+  });
+});

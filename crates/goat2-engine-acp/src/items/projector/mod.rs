@@ -379,7 +379,10 @@ impl TurnProjector {
         phase: Option<AssistantMessagePhase>,
         out: &mut Vec<EngineEvent>,
     ) {
-        if let Some(segment) = self.assistant.take() {
+        if let Some(mut segment) = self.assistant.take() {
+            // Text held back while it could still start an echo is reply text after all.
+            let held = segment.echo.flush();
+            segment.text.push_str(&held);
             if segment.text.trim().is_empty() {
                 return;
             }
@@ -577,6 +580,7 @@ impl TurnProjector {
                 scan: MarkdownScan::new(),
                 held: None,
                 work_intervened: false,
+                echo: Default::default(),
             });
             if reasoning {
                 self.reasoning = segment;
@@ -592,6 +596,15 @@ impl TurnProjector {
             trimmed
         } else {
             text
+        };
+        // An echoed prompt-template turn never becomes reply text (echo_guard.rs).
+        let unechoed;
+        let effective_text = match self.assistant.as_mut() {
+            Some(segment) if !reasoning => {
+                unechoed = segment.echo.push(&segment.text, effective_text);
+                unechoed.as_str()
+            }
+            _ => effective_text,
         };
         let had_visible = {
             let segment = if reasoning {

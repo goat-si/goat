@@ -12,6 +12,7 @@ import {
   ProviderInstanceId,
   isUnconfiguredDefaultInstanceEnabled,
 } from "@goat2/contracts";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
 import type { ProviderPortMethod, ProviderPortStream } from "./surfaces.types.ts";
@@ -198,10 +199,110 @@ export function decodeServerProviders(entries: ReadonlyArray<Goat2ProviderEntry>
   return out;
 }
 
+export function reuseUnchanged<T>(previous: unknown, next: T): T {
+  if (Object.is(previous, next)) return next;
+  if (
+    typeof previous !== "object" ||
+    typeof next !== "object" ||
+    previous === null ||
+    next === null ||
+    Array.isArray(previous) !== Array.isArray(next)
+  ) {
+    return next;
+  }
+  if (Array.isArray(next)) {
+    const before = previous as ReadonlyArray<unknown>;
+    let merged: Array<unknown> | undefined = before.length === next.length ? undefined : [];
+    for (let index = 0; index < next.length; index += 1) {
+      const reused = reuseUnchanged(before[index], next[index]);
+      if (merged !== undefined) merged.push(reused);
+      else if (reused !== before[index]) {
+        merged = before.slice(0, index);
+        merged.push(reused);
+      }
+    }
+    return (merged === undefined ? previous : merged) as T;
+  }
+  if (Equal.isEqual(next)) return (Equal.equals(previous, next) ? previous : next) as T;
+  if (Object.getPrototypeOf(next) !== Object.prototype) return next;
+  const before = previous as Record<string, unknown>;
+  const after = next as Record<string, unknown>;
+  let afterKeys = 0;
+  let merged: Record<string, unknown> | undefined;
+  for (const key in after) {
+    if (!Object.hasOwn(after, key)) continue;
+    afterKeys += 1;
+    const reused = reuseUnchanged(before[key], after[key]);
+    if (merged !== undefined) merged[key] = reused;
+    else if (reused !== before[key] || !Object.hasOwn(before, key)) {
+      merged = {};
+      for (const earlier in after) {
+        if (earlier === key) break;
+        if (Object.hasOwn(after, earlier)) merged[earlier] = before[earlier];
+      }
+      merged[key] = reused;
+    }
+  }
+  if (merged !== undefined) return merged as T;
+  let beforeKeys = 0;
+  for (const key in before) if (Object.hasOwn(before, key)) beforeKeys += 1;
+  if (beforeKeys === afterKeys) return previous as T;
+  const shrunk: Record<string, unknown> = {};
+  for (const key in after) if (Object.hasOwn(after, key)) shrunk[key] = before[key];
+  return shrunk as T;
+}
+
+const PROVIDER_CHECK_STAMP_KEYS: ReadonlySet<string> = new Set(["checkedAt", "cliCheckedAt"]);
+
+function differsOnlyInCheckStamps(previous: unknown, next: unknown): boolean {
+  if (
+    typeof previous !== "object" ||
+    typeof next !== "object" ||
+    previous === null ||
+    next === null ||
+    Array.isArray(previous) ||
+    Array.isArray(next)
+  ) {
+    return false;
+  }
+  const before = previous as Record<string, unknown>;
+  const after = next as Record<string, unknown>;
+  for (const key in after) {
+    if (!Object.hasOwn(after, key) || PROVIDER_CHECK_STAMP_KEYS.has(key)) continue;
+    if (!Object.hasOwn(before, key) || before[key] !== after[key]) return false;
+  }
+  for (const key in before) {
+    if (!Object.hasOwn(before, key) || PROVIDER_CHECK_STAMP_KEYS.has(key)) continue;
+    if (!Object.hasOwn(after, key)) return false;
+  }
+  return true;
+}
+
+export function reuseUnchangedProviders<T>(previous: unknown, next: T): T {
+  const reused = reuseUnchanged(previous, next);
+  if (reused === previous || !Array.isArray(previous) || !Array.isArray(reused)) return reused;
+  const before = previous as ReadonlyArray<unknown>;
+  const after = reused as ReadonlyArray<unknown>;
+  let merged: Array<unknown> | undefined = before.length === after.length ? undefined : [];
+  for (let index = 0; index < after.length; index += 1) {
+    const item =
+      after[index] !== before[index] && differsOnlyInCheckStamps(before[index], after[index])
+        ? before[index]
+        : after[index];
+    if (merged !== undefined) merged.push(item);
+    else if (item !== before[index]) {
+      merged = before.slice(0, index);
+      merged.push(item);
+    }
+  }
+  return (merged === undefined ? previous : merged) as T;
+}
+
 /** The host's provider list as v1 ServerProviders; null until the first list arrives. */
 export const goat2ProvidersAtom: Atom.Atom<ReadonlyArray<ServerProviderType> | null> = Atom.make(
   (get): ReadonlyArray<ServerProviderType> | null => {
     let unsubscribe = () => {};
+    let previous: ReadonlyArray<ServerProviderType> | null = null;
     const attach = () => {
       unsubscribe();
       unsubscribe = port
@@ -227,7 +328,10 @@ export const goat2ProvidersAtom: Atom.Atom<ReadonlyArray<ServerProviderType> | n
               }
             }
             get.set(goat2SettingsAtom, withHostInstances(get.once(goat2SettingsAtom), validEntries));
-            get.setSelf<ReadonlyArray<ServerProviderType> | null>(decoded);
+            const next = previous !== null ? reuseUnchanged(previous, decoded) : decoded;
+            if (next === previous) return;
+            previous = next;
+            get.setSelf<ReadonlyArray<ServerProviderType> | null>(next);
           })
         : () => {};
     };

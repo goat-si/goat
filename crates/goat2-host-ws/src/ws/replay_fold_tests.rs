@@ -261,6 +261,126 @@ fn phased(text: &str, phase: &str) -> Value {
     json!({"type": "assistant_message", "messageId": "m", "text": text, "streaming": false, "phase": phase})
 }
 
+/// A log event from its wire JSON (the `type` tag and fields of a log line).
+fn event(body: Value) -> LogEvent {
+    let mut value = json!({"v": 1, "seq": 1, "at": T0});
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(body.as_object().unwrap().clone());
+    serde_json::from_value::<LogLine>(value).unwrap().event
+}
+
+/// #6296: a settled turn where the agent wrote a draft as commentary, then asked about it with
+/// request.ask (a question with choices). The question opens, then resolves with `outcome`; a
+/// short final reply ends the turn.
+fn asked_turn(seq: &mut u64, run: &str, outcome: &str) -> Vec<(LogLine, usize)> {
+    let question = json!({
+        "type": "user_input_request",
+        "requestId": "req-ask",
+        "questions": [{
+            "id": "review", "header": "Draft", "question": "Does this draft work?",
+            "options": [
+                {"label": "Looks good", "description": "Send it as written"},
+                {"label": "I have edits", "description": "Change it first"}
+            ]
+        }]
+    });
+    let resolved = if outcome == "answered" {
+        json!({"type": "request.resolved", "requestId": "req-ask", "outcome": outcome, "answers": {"review": "I have edits"}})
+    } else {
+        json!({"type": "request.resolved", "requestId": "req-ask", "outcome": outcome})
+    };
+    let events = vec![
+        started(run),
+        item(run, "look", phased("Reading the ticket.", "commentary")),
+        item(
+            run,
+            "ticket",
+            json!({"type": "command_execution", "input": "goat ticket show 42", "exitCode": 0}),
+        ),
+        item(
+            run,
+            "draft",
+            phased(
+                "Draft reply: thanks for the report, the export fix ships Monday.",
+                "commentary",
+            ),
+        ),
+        item(run, "item_req-ask", question),
+        event(
+            json!({"type": "request.opened", "requestId": "req-ask", "runId": null, "itemId": "item_req-ask", "kind": "question", "origin": "agent", "summary": "Does this draft work?"}),
+        ),
+        event(resolved),
+        item(
+            run,
+            "final",
+            phased("Tell me what to change.", "final_answer"),
+        ),
+        finished(run),
+        checkpoint(),
+    ];
+    events
+        .into_iter()
+        .map(|event| {
+            *seq += 1;
+            line(*seq, T0, event)
+        })
+        .collect()
+}
+
+#[test]
+fn an_answered_question_keeps_the_draft_before_it_in_a_folded_turn() {
+    let mut seq = 0;
+    let mut lines = asked_turn(&mut seq, "run_1", "answered");
+    lines.extend(settled_turn(&mut seq, "run_2", &"Long answer. ".repeat(40)));
+    let (kept, digests) = fold_settled_turns(lines);
+    let kept = types(&kept);
+    assert_eq!(digests[0].run_id.as_str(), "run_1");
+    assert!(
+        kept.contains(&"item:draft".to_owned()),
+        "the draft stays: {kept:?}"
+    );
+    assert!(kept.contains(&"item:item_req-ask".to_owned()));
+    assert!(
+        !kept.contains(&"item:look".to_owned()),
+        "earlier commentary still folds"
+    );
+    assert!(
+        !kept.contains(&"item:ticket".to_owned()),
+        "the tool still folds"
+    );
+}
+
+#[test]
+fn an_open_question_keeps_the_draft_before_it_in_a_folded_turn() {
+    let mut seq = 0;
+    let mut lines: Vec<_> = asked_turn(&mut seq, "run_1", "answered")
+        .into_iter()
+        .filter(|(line, _)| !matches!(line.event, LogEvent::RequestResolved(_)))
+        .collect();
+    lines.extend(settled_turn(&mut seq, "run_2", &"Long answer. ".repeat(40)));
+    let kept = types(&fold_settled_turns(lines).0);
+    assert!(
+        kept.contains(&"item:draft".to_owned()),
+        "the draft stays: {kept:?}"
+    );
+}
+
+#[test]
+fn a_question_closed_without_an_answer_folds_the_draft() {
+    for outcome in ["cancel", "expired", "withdrawn"] {
+        let mut seq = 0;
+        let mut lines = asked_turn(&mut seq, "run_1", outcome);
+        lines.extend(settled_turn(&mut seq, "run_2", &"Long answer. ".repeat(40)));
+        let kept = types(&fold_settled_turns(lines).0);
+        assert!(
+            !kept.contains(&"item:draft".to_owned()),
+            "{outcome}: {kept:?}"
+        );
+    }
+}
+
 /// A steered run: a short reply the engine marked final before the steer, a substantive unphased
 /// reply (an older engine's) before a tool, explicit commentary, thin narration and the final answer.
 fn steered_turn(seq: &mut u64, run: &str) -> Vec<(LogLine, usize)> {
@@ -463,4 +583,85 @@ fn fold_charge_frees_only_lines_the_fold_leaves_out() {
     assert_eq!(charge.charge(&line(finished("a")), 10), 10);
     assert_eq!(charge.charge(&line(reasoning()), 100), 100);
     assert_eq!(charge.pending_bytes(), 0);
+}
+
+#[test]
+fn only_an_accepted_steer_between_the_draft_and_the_question_folds_the_draft() {
+    for (outcome, draft_stays) in [("declined", true), ("refused", true), ("accepted", false)] {
+        let mut seq = 0;
+        let mut lines = asked_turn(&mut seq, "run_1", "answered");
+        let question = lines
+            .iter()
+            .position(|(line, _)| matches!(&line.event, LogEvent::ItemCompleted(c) if c.item.id.as_str() == "item_req-ask"))
+            .unwrap();
+        let steer = event(
+            json!({"type": "input.delivered", "inputId": "steer-1", "runId": "run_1", "as": "steer", "outcome": outcome}),
+        );
+        lines.insert(question, line(lines[question].0.seq, T0, steer));
+        lines.extend(settled_turn(&mut seq, "run_2", &"Long answer. ".repeat(40)));
+        let kept = types(&fold_settled_turns(lines).0);
+        assert_eq!(
+            kept.contains(&"item:draft".to_owned()),
+            draft_stays,
+            "{outcome}: {kept:?}"
+        );
+    }
+}
+
+/// An engine question whose item request id differs from the host request that names the item.
+fn engine_question_turn(
+    seq: &mut u64,
+    run: &str,
+    item_request: &str,
+    host_request: &str,
+    outcome: &str,
+) -> Vec<(LogLine, usize)> {
+    let events = vec![
+        started(run),
+        item(
+            run,
+            "ticket",
+            json!({"type": "command_execution", "input": "ls", "exitCode": 0}),
+        ),
+        item(
+            run,
+            &format!("draft-{run}"),
+            phased("Draft for this run.", "commentary"),
+        ),
+        item(
+            run,
+            "q",
+            json!({"type": "user_input_request", "requestId": item_request, "questions": [{
+                "id": "review", "header": "Draft", "question": "Does this draft work?",
+                "options": [{"label": "Yes", "description": "Send it"}, {"label": "No", "description": "Change it"}]
+            }]}),
+        ),
+        event(
+            json!({"type": "request.opened", "requestId": host_request, "runId": run, "itemId": "q", "kind": "question", "summary": "Does this draft work?"}),
+        ),
+        event(json!({"type": "request.resolved", "requestId": host_request, "outcome": outcome})),
+        item(run, "final", phased("Done.", "final_answer")),
+        finished(run),
+        checkpoint(),
+    ];
+    events
+        .into_iter()
+        .map(|event| {
+            *seq += 1;
+            line(*seq, T0, event)
+        })
+        .collect()
+}
+
+#[test]
+fn a_reused_item_id_in_a_later_run_does_not_take_over_an_earlier_answer() {
+    let mut seq = 0;
+    let mut lines = engine_question_turn(&mut seq, "run_1", "native-1", "host-1", "answered");
+    lines.extend(engine_question_turn(
+        &mut seq, "run_2", "native-2", "host-2", "cancel",
+    ));
+    lines.extend(settled_turn(&mut seq, "run_3", &"Long answer. ".repeat(40)));
+    let kept = types(&fold_settled_turns(lines).0);
+    assert!(kept.contains(&"item:draft-run_1".to_owned()), "{kept:?}");
+    assert!(!kept.contains(&"item:draft-run_2".to_owned()), "{kept:?}");
 }

@@ -32,6 +32,7 @@ function deriveTimelineTurnFolds(input: TimelineFoldInput) {
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
     retainedAssistantReplyEntryIds: retainedAssistantReplyEntryIds(timelineEntries),
     openRequestIds: input.openRequestIds,
+    answeredRequestIds: input.answeredRequestIds,
   });
 }
 

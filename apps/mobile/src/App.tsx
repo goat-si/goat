@@ -327,7 +327,7 @@ function DeferredHostAppearanceBridge() {
 }
 
 function ActiveSplashScreenCoordinator({ onHidden }: { readonly onHidden: () => void }) {
-  const { isReady } = useAppearancePreferences();
+  const { isReady, isBootAppearanceReady } = useAppearancePreferences();
   const homeRowsPending = useLaunchSplashHomeRowsPending();
   const [waitEnded, setWaitEnded] = useState(false);
   const hidden = useRef(false);
@@ -341,6 +341,7 @@ function ActiveSplashScreenCoordinator({ onHidden }: { readonly onHidden: () => 
   useEffect(() => {
     const canHide = splashCanHide({
       preferencesReady: isReady,
+      bootAppearanceReady: isBootAppearanceReady,
       // readHotShellSnapshotSync() already completed synchronously at module load
       // (returning either cached state or null on fresh install).
       hotShellReady: true,
@@ -352,7 +353,7 @@ function ActiveSplashScreenCoordinator({ onHidden }: { readonly onHidden: () => 
     settleLaunchSplashHomeRows();
     void SplashScreen.hide();
     onHidden();
-  }, [isReady, homeRowsPending, waitEnded, onHidden]);
+  }, [isReady, isBootAppearanceReady, homeRowsPending, waitEnded, onHidden]);
 
   return null;
 }

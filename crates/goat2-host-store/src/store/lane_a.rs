@@ -329,6 +329,22 @@ impl ThreadStore for LaneAStore {
         self.store.index_complete()
     }
 
+    fn card_status_counts(&self) -> CardStatusCounts {
+        self.store.card_status_counts()
+    }
+
+    fn stop_background_work(&self) -> bool {
+        // A running compaction finishes (its swap must not be cut short); queued ones are
+        // dropped and planned again at the thread's next checkpoint after a restart.
+        let stopped = self
+            .store
+            .stop_background_compaction(std::time::Duration::from_secs(30));
+        if !stopped {
+            tracing::warn!("a thread compaction was still running when the host stopped");
+        }
+        stopped
+    }
+
     fn flush(&self) -> StoreResult<()> {
         self.store.flush()
     }

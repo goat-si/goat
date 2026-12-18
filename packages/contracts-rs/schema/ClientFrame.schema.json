@@ -5377,6 +5377,10 @@
               "const": "initial",
               "type": "string"
             },
+            "launchChildren": {
+              "description": "Also page quiet launched threads: each launcher keeps its newest\n[LAUNCH_PAGE_INITIAL], and a `card_page` with `parentThreadId` counts the rest\n([LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
+              "type": "boolean"
+            },
             "sort": {
               "description": "Defaults to updated_at. Also supports created_at and settled.",
               "maxLength": 256,
@@ -5496,6 +5500,98 @@
           "required": [
             "kind",
             "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Up to [LAUNCH_PAGE_STEP] more quiet threads launched by one thread on one machine\n([LAUNCH_PAGES_CAPABILITY]), newest update first.",
+          "properties": {
+            "before": {
+              "description": "Opaque page cursor from the launcher's last `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "children",
+              "type": "string"
+            },
+            "nodeId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "parentThreadId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "parentThreadId",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cursor-paged listing of all threads across this host and (when `includeRemote` is true)\nall linked remote machines, or scoped to one machine (`nodeId`), with optional status,\ntitle query, sort, and page size ([FLEET_THREAD_PAGES_CAPABILITY]).",
+          "properties": {
+            "before": {
+              "description": "Opaque keyset cursor from the previous `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Page size (default [FLEET_LIST_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "localOnly": {
+              "description": "Restrict to this host's local threads only (ignored when `nodeId` is set). Omitted when false.",
+              "type": "boolean"
+            },
+            "nodeId": {
+              "description": "Restrict to one remote machine (requires `includeRemote: true`). Omit for all machines.",
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "query": {
+              "description": "Optional case-insensitive title substring filter.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "sort": {
+              "description": "Defaults to `updated_at`. Also supports `created_at` and `settled`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "status": {
+              "description": "Optional status filter: `all` (default), `needs_you`, `active`, or `quiet`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         }

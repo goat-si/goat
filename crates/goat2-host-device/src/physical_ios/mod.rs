@@ -157,6 +157,10 @@ pub enum PhysicalIosError {
     /// an emergency stop, or the device's until a confirmed observation), or the curtain moved while
     /// the capture was in flight. Retryable; never a statement that control is off (#6351).
     PrivacyCurtainActive,
+    /// Developer Mode is disabled on this physical iPhone or iPad (iOS 16+): the person must turn
+    /// it on in Settings -> Privacy & Security -> Developer Mode, restart the device and confirm
+    /// before GOAT can observe or control it (#6351).
+    DeveloperModeDisabled,
     UpstreamError(String),
     /// A person's control change could not be saved (`config.json`); a Disable stays in effect.
     SettingsFailed(String),
@@ -173,7 +177,7 @@ impl PhysicalIosError {
             Self::NeedsSetup(PhysicalIosRecovery::UsbmuxdUnreachable)
         } else {
             Self::SidecarUnavailable(
-                "usbmuxd is not reachable, so attached iPhones cannot be seen".into(),
+                "usbmuxd is not reachable, so attached iOS devices cannot be seen".into(),
             )
         }
     }
@@ -219,6 +223,7 @@ impl PhysicalIosError {
             Self::DeviceBusy => "device_busy",
             Self::LockStateUnknown => "lock_state_unknown",
             Self::PrivacyCurtainActive => "privacy_curtain_active",
+            Self::DeveloperModeDisabled => goat2_phone::DEVELOPER_MODE_DISABLED_CODE,
             Self::UpstreamError(_) => "upstream_error",
             Self::SettingsFailed(_) => "settings_failed",
         }
@@ -228,6 +233,7 @@ impl PhysicalIosError {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::InvalidInput(_) | Self::RemoteVpnBlocked => StatusCode::BAD_REQUEST,
             Self::UnsupportedIosVersion => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::DeveloperModeDisabled => StatusCode::PRECONDITION_FAILED,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Forbidden | Self::OperatorOnly | Self::ControlDisabled | Self::BlockedBundle => {
                 StatusCode::FORBIDDEN
@@ -281,6 +287,7 @@ impl PhysicalIosError {
             Self::PrivacyCurtainActive => {
                 "The screen is held back by the privacy curtain; retry shortly"
             }
+            Self::DeveloperModeDisabled => "Developer Mode is off on this iOS device.",
             Self::UpstreamError(_) => "Device operation failed",
             Self::SettingsFailed(_) => "The device control setting could not be saved",
         }
@@ -466,6 +473,11 @@ pub trait PhysicalIosBackend: Send + Sync {
         _udid: &str,
     ) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
         self.list_devices().await
+    }
+    /// Pre-open readiness check for `device.open` (#6351). Fails closed with
+    /// [`PhysicalIosError::DeveloperModeDisabled`] when Developer Mode is known to be off.
+    async fn check_open_readiness(&self, _udid: &str) -> Result<(), PhysicalIosError> {
+        Ok(())
     }
     async fn foreground_state(&self, udid: &str) -> Result<ForegroundState, PhysicalIosError>;
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError>;
@@ -891,9 +903,10 @@ impl PhysicalIosService {
             return;
         };
         // Keyed like a person's choice (`validate_udid` upper-cases), so both meet in one policy.
+        // Never auto-grant USB control to a device whose Developer Mode is disabled (#6351).
         let usb: std::collections::HashSet<String> = devices
             .iter()
-            .filter(|d| d.transport == TransportKind::Usb)
+            .filter(|d| d.transport == TransportKind::Usb && d.developer_mode != Some(false))
             .map(|d| d.udid.to_ascii_uppercase())
             .collect();
         let allowed: Vec<&String> = usb.iter().filter(|udid| decide(udid)).collect();
@@ -955,7 +968,7 @@ impl PhysicalIosService {
         for d in &mut devices {
             let p = self.device_policy(&d.udid);
             d.paused = p.paused || self.backend.is_privacy_curtain_active(&d.udid);
-            d.allow_control = p.allow_control;
+            d.allow_control = p.allow_control && d.developer_mode != Some(false);
             if let Some(host) = self
                 .wifi_hosts
                 .lock()
@@ -966,6 +979,45 @@ impl PhysicalIosService {
             }
         }
         Ok(devices)
+    }
+
+    /// Checks whether a physical iOS device is ready to open (`device.open`), refusing with
+    /// [`PhysicalIosError::DeveloperModeDisabled`] when Developer Mode is off (#6351).
+    pub async fn check_open_readiness(&self, id: &str) -> Result<(), PhysicalIosError> {
+        let _activity = self.activity_gate.read().await;
+        let id = validate_udid(id)?;
+        self.ensure_running()?;
+        let res = self.backend.check_open_readiness(&id).await;
+        if matches!(res, Err(PhysicalIosError::DeveloperModeDisabled)) {
+            let revoked = {
+                let mut policies = self.policies.lock().unwrap_or_else(|p| p.into_inner());
+                policies.get_mut(&id).is_some_and(|policy| {
+                    if policy.auto_usb && policy.allow_control {
+                        policy.allow_control = false;
+                        true
+                    } else {
+                        false
+                    }
+                })
+            };
+            if revoked {
+                let epoch = self.bump_control_epoch(&id);
+                self.clear_active_live_touches_for_device(&id);
+                self.leases
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .revoke_udid(&id);
+                self.revoke();
+                if let Err(err) = self.backend.revoke_control(&id, epoch).await {
+                    tracing::warn!(
+                        error = %err,
+                        "ending automatic USB control after developer_mode_disabled failed at the sidecar"
+                    );
+                }
+                let _ = self.backend.release_hid(&id).await;
+            }
+        }
+        res
     }
     pub(crate) async fn operator_screenshot(
         &self,

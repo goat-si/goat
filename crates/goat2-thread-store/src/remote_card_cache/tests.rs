@@ -645,3 +645,143 @@ fn cold_start_recovers_wal_after_abrupt_writer_exit() {
     let cursor = cache.load_machine_cursor("n").unwrap().unwrap();
     assert_eq!((cursor.remote_epoch.as_str(), cursor.remote_seq), ("e", 2));
 }
+
+#[test]
+fn evict_lru_cards_preserves_idle_card_with_needs_you_or_open_resends() {
+    let (_dir, mut cache) = open();
+    let mut needs_card = card("needs-old", 1, ThreadStatus::Idle, "2026-01-01T00:00:00Z");
+    needs_card.needs_you = Some(goat2_contracts::NeedsYou {
+        kind: goat2_contracts::RequestKind::Approval,
+        summary: "approve".into(),
+    });
+    let mut resend_card = card(
+        "resend-old",
+        2,
+        ThreadStatus::Failed,
+        "2026-01-02T00:00:00Z",
+    );
+    resend_card.open_resends = Some(1);
+    let mut active_run_card = card(
+        "active-run-old",
+        3,
+        ThreadStatus::Idle,
+        "2026-01-03T00:00:00Z",
+    );
+    active_run_card.active_run_id = Some(goat2_contracts::RunId::new("run-42"));
+    let newer_idle = card("idle-new", 4, ThreadStatus::Idle, "2026-12-01T00:00:00Z");
+    cache
+        .upsert_cards(
+            "n",
+            "g",
+            "e",
+            4,
+            &[needs_card, resend_card, active_run_card, newer_idle],
+        )
+        .unwrap();
+    cache.evict_lru_cards("n", 1).unwrap();
+    let kept: Vec<String> = cache
+        .load_machine_cards("n")
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id.0)
+        .collect();
+    assert!(
+        kept.contains(&"needs-old".to_owned())
+            && kept.contains(&"resend-old".to_owned())
+            && kept.contains(&"active-run-old".to_owned()),
+        "LRU eviction must never drop needs_you/open_resends/activeRunId cards: {kept:?}"
+    );
+    assert!(!kept.contains(&"idle-new".to_owned()));
+}
+
+#[test]
+fn evict_lru_cards_enforces_hard_protected_ceiling_preferring_inbox_over_running() {
+    let (_dir, mut cache) = open();
+    let mut ask_old = card("ask-old", 1, ThreadStatus::NeedsYou, "2026-01-01T00:00:00Z");
+    ask_old.needs_you = Some(goat2_contracts::NeedsYou {
+        kind: goat2_contracts::RequestKind::Approval,
+        summary: "approve".into(),
+    });
+    let mut ask_new = card("ask-new", 2, ThreadStatus::NeedsYou, "2026-01-02T00:00:00Z");
+    ask_new.needs_you = Some(goat2_contracts::NeedsYou {
+        kind: goat2_contracts::RequestKind::Approval,
+        summary: "approve 2".into(),
+    });
+    let run_old = card("run-old", 3, ThreadStatus::Running, "2026-11-01T00:00:00Z");
+    let run_new = card("run-new", 4, ThreadStatus::Running, "2026-12-01T00:00:00Z");
+    cache
+        .upsert_cards("n", "g", "e", 4, &[ask_old, ask_new, run_old, run_new])
+        .unwrap();
+    assert_eq!(
+        cache.evict_lru_cards_with_protected_cap("n", 1, 3).unwrap(),
+        1
+    );
+    let mut kept: Vec<String> = cache
+        .load_machine_cards("n")
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id.0)
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["ask-new", "ask-old", "run-new"]);
+    assert_eq!(
+        cache.evict_lru_cards_with_protected_cap("n", 1, 1).unwrap(),
+        2
+    );
+    let kept: Vec<String> = cache
+        .load_machine_cards("n")
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id.0)
+        .collect();
+    assert_eq!(kept, ["ask-new"]);
+}
+
+#[test]
+fn evicted_omitted_count_persists_across_reopen_and_resets_on_full_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("remote-cards.sqlite");
+    {
+        let mut cache = RemoteCardCache::open(&db).unwrap();
+        let cards = vec![
+            card("t1", 1, ThreadStatus::Idle, "2026-01-01T00:00:00Z"),
+            card("t2", 2, ThreadStatus::Idle, "2026-01-02T00:00:00Z"),
+            card("t3", 3, ThreadStatus::Idle, "2026-01-03T00:00:00Z"),
+        ];
+        cache.atomic_replace_machine("n", "e1", 3, &cards).unwrap();
+        assert_eq!(cache.evict_lru_cards("n", 1).unwrap(), 2);
+        assert_eq!(
+            cache
+                .load_machine_cursor("n")
+                .unwrap()
+                .unwrap()
+                .omitted_count,
+            2
+        );
+    }
+    // Reopen simulates Hub restart: persisted omitted_count must survive hydration.
+    let mut reopened = RemoteCardCache::open(&db).unwrap();
+    assert_eq!(
+        reopened
+            .load_machine_cursor("n")
+            .unwrap()
+            .unwrap()
+            .omitted_count,
+        2
+    );
+    assert_eq!(reopened.list_machines().unwrap()[0].cursor.omitted_count, 2);
+
+    // Authoritative full snapshot resets persisted omitted_count back to 0.
+    let fresh = vec![card("t3", 3, ThreadStatus::Idle, "2026-01-03T00:00:00Z")];
+    reopened
+        .atomic_replace_machine("n", "e2", 3, &fresh)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .load_machine_cursor("n")
+            .unwrap()
+            .unwrap()
+            .omitted_count,
+        0
+    );
+}

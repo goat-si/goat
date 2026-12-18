@@ -21,7 +21,7 @@ import {
   parseLiveHtmlFenceMeta,
   stepLiveVisualHeight,
   trimIncompleteHtmlTail,
-} from "../liveVisualShell.ts";
+} from "~/lib/liveVisual/liveVisualShell.ts";
 import { RenderErrorBoundary } from "../../RenderErrorBoundary.tsx";
 import ChatMarkdown from "../../ChatMarkdown.tsx";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";

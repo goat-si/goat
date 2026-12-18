@@ -1,0 +1,60 @@
+//! Connection catalog, 1-hop socket governor, lifecycle coordination, and route racing (`M1-A`).
+//!
+//! Disjoint lane ownership: `M1-A` owns `crates/goat2-client-core/src/supervisor/**` and
+//! `crates/goat2-client-ffi/src/supervisor_ffi.rs`.
+//!
+//! Pure deterministic state machines with zero I/O, zero wall-clock calls, and zero FFI/platform
+//! dependencies, directly reusable across Web/WASM, iOS, and Android.
+
+pub mod backoff;
+pub mod catalog;
+pub mod coordinator;
+mod coordinator_transport;
+pub mod drain;
+pub mod events;
+pub mod governor;
+mod governor_lifecycle;
+mod governor_slot_timers;
+mod governor_slots;
+pub mod route_race;
+pub mod types;
+
+#[cfg(test)]
+mod tests_catalog;
+#[cfg(test)]
+mod tests_governor;
+#[cfg(test)]
+mod tests_r2_regressions;
+#[cfg(test)]
+mod tests_r3_regressions;
+#[cfg(test)]
+mod tests_regressions;
+
+pub use backoff::{BackoffController, DeterministicRng};
+pub use catalog::{
+    CatalogHostInput, DIRECT_HINTS_SCHEMA_VERSION, DirectHintsPersistencePayload, HostCatalog,
+    MAX_DIRECT_HINTS_JSON_BYTES, PersistedHostDirectHints,
+};
+pub use coordinator::ConnectionSupervisor;
+pub use drain::{EventDrainQueue, event_byte_cost};
+pub use events::{
+    GovernorHostState, NetworkConnectivity, RouteCandidate, SocketEventDisposition,
+    SocketEvictionReason, SocketRole, SubscriptionFreezeReason, SupervisorCommand, SupervisorEvent,
+    SupervisorEventBatch, SupervisorStats,
+};
+pub use governor::ConnectionGovernor;
+pub use route_race::{PlannedRaceLeg, RaceWinOutcome, RouteRaceEngine, StickyWinner};
+pub use types::{
+    BETTER_ROUTE_COOLDOWN_MS, CatalogDiff, CatalogHostEntry, CatalogMachineSummary,
+    ConnectionStatus, DEFAULT_CIRCUIT_COOLDOWN_MS, DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+    DIRECT_HEAD_START_MS, DIRECT_SOCKET_BACKGROUND_CLOSE_MS, DIRECT_SOCKET_LAN_IDLE_CLOSE_MS,
+    DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS, DIRECT_SOCKET_SWITCH_GRACE_MS, DirectAddressHint,
+    DrainState, HYSTERESIS_RTT_MARGIN_MS, HostRole, KEEPALIVE_ACTIVE_INTERVAL_MS,
+    KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, MAX_ACTIVE_MOBILE_SOCKETS, MAX_CATALOG_HOSTS,
+    MAX_DIRECT_ADDRESSES_PER_HOST, MAX_QUEUED_SUPERVISOR_EVENTS, MAX_RACING_MOBILE_SOCKETS,
+    MOBILE_RESUME_SETTLE_MS, MachineConnectionKind, PEN_OVER_CAP_BACKOFF_MS,
+    PEN_OVER_CAP_CLOSE_CODE, PeerReachability, QUIET_RESUME_MS, RECONNECT_BASE_DELAY_MS,
+    RECONNECT_HEALTHY_RESET_MS, RECONNECT_MAX_DELAY_MS, RouteKind, RoutePreference,
+    STICKY_WINNER_HYSTERESIS_MS, SUPERVISOR_EVENT_OVERHEAD_BYTES, SupervisorConfig,
+    SupervisorError,
+};

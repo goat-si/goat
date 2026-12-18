@@ -564,6 +564,7 @@ export class PenSocket implements Socket.WebSocketLike {
         path: "/ws",
         timeoutMs: 120000,
         requestId: this.requestId,
+        environmentId: this.options.environmentId ?? this.options.nodeId,
         ...(this.options.purpose !== undefined ? { purpose: this.options.purpose } : {}),
         // A racing socket may take the one slot past the native machine socket cap (goat-pen openSocket racer).
         ...(this.options.racing === true ? { racer: true } : {}),

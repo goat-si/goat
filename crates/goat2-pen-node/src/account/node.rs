@@ -170,10 +170,10 @@ impl Account {
             .all(self.core.now_ms())
             .into_iter()
             .map(|p| crate::dashboard::DashPending {
-                id: p.id,
-                name: p.name,
-                node_id: p.node_id,
-                email: p.email,
+                id: p.id.clone(),
+                name: p.name.clone(),
+                node_id: p.node_id.clone(),
+                email: p.email.clone(),
                 at: p.at,
             })
             .collect()

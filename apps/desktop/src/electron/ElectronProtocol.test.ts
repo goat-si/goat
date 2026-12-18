@@ -11,6 +11,7 @@ import { isSameOriginRendererNavigation } from "../window/rendererNavigation.ts"
 import {
   LIVE_VISUAL_SHELL_PATH,
   contentSecurityPolicyForDesktopPath,
+  desktopSchemePrivileges,
   makeDesktopContentSecurityPolicy,
   securityHeadersForDesktopPath,
   makeLiveVisualShellContentSecurityPolicy,
@@ -138,5 +139,15 @@ describe("serveDesktopAsset under nested routes", () => {
       assert.equal((await get(root, "goat2://app/assets/theme-boot.js")).status, 404);
       assert.equal((await get(root, "goat2://app/settings/providers/assets/app.js")).status, 404);
     });
+  });
+});
+
+describe("desktopSchemePrivileges", () => {
+  it("enables V8 codeCache on both production and nightly schemes while leaving dev off", () => {
+    const schemes = desktopSchemePrivileges();
+    const byScheme = new Map(schemes.map((entry) => [entry.scheme, entry.privileges]));
+    assert.equal(byScheme.get("goat2")?.codeCache, true);
+    assert.equal(byScheme.get("goat2-nightly")?.codeCache, true);
+    assert.notEqual(byScheme.get("goat2-dev")?.codeCache, true);
   });
 });

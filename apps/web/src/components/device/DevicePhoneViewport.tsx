@@ -7,6 +7,7 @@ import {
   type DeviceModelSource,
   type DeviceShapeProfile,
   type PhoneViewer,
+  type ProjectedScreenRect,
 } from "~/features/phone";
 import type { DeviceScreenSize, DeviceStreamClient } from "~/device/stream.ts";
 import { mountDeviceViewer } from "./mountDeviceViewer";
@@ -37,6 +38,7 @@ interface DevicePhoneViewportProps {
   readonly client: DeviceStreamClient;
   readonly screen: DeviceScreenSize | null;
   readonly foldAngle: number | null;
+  readonly onScreenRect?: (rect: ProjectedScreenRect | null) => void;
   readonly onUnavailable: () => void;
 }
 
@@ -60,6 +62,7 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
   const onDirectFrameSinkRef = useRef(props.onDirectFrameSink);
   const onInputCancelRef = useRef(props.onInputCancel);
   const onResetReadyRef = useRef(props.onResetReady);
+  const onScreenRectRef = useRef(props.onScreenRect);
   const onUnavailableRef = useRef(props.onUnavailable);
 
   useLayoutEffect(() => {
@@ -68,6 +71,7 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
     onDirectFrameSinkRef.current = props.onDirectFrameSink;
     onInputCancelRef.current = props.onInputCancel;
     onResetReadyRef.current = props.onResetReady;
+    onScreenRectRef.current = props.onScreenRect;
     onUnavailableRef.current = props.onUnavailable;
   }, [
     props.client,
@@ -75,6 +79,7 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
     props.onDirectFrameSink,
     props.onInputCancel,
     props.onResetReady,
+    props.onScreenRect,
     props.onUnavailable,
   ]);
 
@@ -99,7 +104,7 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
     (canvas: HTMLCanvasElement | null) => {
       const host = canvas?.parentElement;
       if (!canvas || !host) return;
-      return mountDeviceViewer(canvas, host, {
+      const unmount = mountDeviceViewer(canvas, host, {
         load: () =>
           loadPhoneViewer().then(
             ({ createPhoneViewer }) =>
@@ -108,6 +113,7 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
                   canvas,
                   source,
                   onUnavailable: () => onUnavailableRef.current(),
+                  onScreenRect: (rect) => onScreenRectRef.current?.(rect),
                   onModelError: (cause) => console.warn("Device 3D asset could not load", cause),
                   profile: profileRef.current,
                   model: modelRef.current,
@@ -132,6 +138,10 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
           };
         },
       });
+      return () => {
+        onScreenRectRef.current?.(null);
+        unmount();
+      };
     },
     [source],
   );

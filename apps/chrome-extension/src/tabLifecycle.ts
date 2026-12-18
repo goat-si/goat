@@ -17,6 +17,7 @@ import {
   type TabRemovedFrame,
   type TabUpdatedFrame,
 } from "./protocol.ts";
+import { activateTabWithoutFocusSteal } from "./debuggerPolicy.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 
 export const AGENT_TAB_GROUP_TITLE = "GOAT";
@@ -27,6 +28,10 @@ export interface TabLifecycleChromeApi {
   readonly getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
   readonly queryTabs: (query: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>;
   readonly createTab: (props: chrome.tabs.CreateProperties) => Promise<chrome.tabs.Tab>;
+  readonly updateTab?: (
+    tabId: number,
+    props: { readonly active?: boolean },
+  ) => Promise<chrome.tabs.Tab | null | undefined>;
   readonly removeTab: (tabId: number) => Promise<void>;
   readonly groupTabs: (options: chrome.tabs.GroupOptions) => Promise<number>;
   readonly ungroupTab: (tabId: number) => Promise<void>;
@@ -315,6 +320,43 @@ export class TabLifecycleManager {
       decision.normalizedOrigin,
       tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE ? tab.groupId : null,
     );
+  }
+
+  /**
+   * Activate a tab inside its current browser window via `chrome.tabs.update(tabId, { active: true })`
+   * without calling `chrome.windows.update({ focused: true })` so background automation never steals OS focus.
+   */
+  async activateTab(externalTabId: number): Promise<void> {
+    const tab = await this.api.getTab(externalTabId);
+    if (!tab || tab.id === undefined) {
+      throw new BridgeOperationError({
+        code: "tab_closed",
+        message: `Tab ${externalTabId} no longer exists.`,
+        nothingSent: true,
+      });
+    }
+    if (tab.discarded === true) {
+      throw new BridgeOperationError({
+        code: "tab_discarded",
+        message: `Tab ${externalTabId} is discarded. Reload or navigate before activating.`,
+        nothingSent: true,
+      });
+    }
+    const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
+    const decision = this.urlGuard.checkTab(tab, { allowFileScheme, allowAboutBlank: true });
+    if (!decision.allowed) {
+      throw new BridgeOperationError({
+        code: decision.code,
+        message: decision.message,
+        nothingSent: true,
+      });
+    }
+    try {
+      await activateTabWithoutFocusSteal(externalTabId, this.api.updateTab);
+    } catch (err) {
+      if (err instanceof BridgeOperationError) throw err;
+      throw new BridgeOperationError({ code: "cdp_error", message: err instanceof Error ? err.message : String(err), nothingSent: false });
+    }
   }
 
   /**

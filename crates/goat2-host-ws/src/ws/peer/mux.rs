@@ -99,9 +99,8 @@ pub(super) async fn mux_connection(
                                 let resp = PeerMuxResponse {
                                     req_id: extract_peer_req_id(&text).unwrap_or_default(),
                                     ok: false,
-                                    status: None,
-                                    live_heads: None,
                                     error: Some("Invalid peer mux request".to_owned()),
+                                    ..Default::default()
                                 };
                                 if let Ok(encoded) = serde_json::to_string(&resp)
                                     && out_tx.try_send(encoded).is_err()
@@ -127,9 +126,8 @@ pub(super) async fn mux_connection(
                             let resp = PeerMuxResponse {
                                 req_id: req.req_id,
                                 ok: false,
-                                status: None,
-                                live_heads: None,
                                 error: Some("Too many in-flight peer mux requests on this stream".to_owned()),
+                                ..Default::default()
                             };
                             if let Ok(encoded) = serde_json::to_string(&resp)
                                 && out_tx.try_send(encoded).is_err()
@@ -145,50 +143,69 @@ pub(super) async fn mux_connection(
                         let handle = tokio::spawn(async move {
                             let _permit = permit;
                             let resp = match req.op {
-                                PeerMuxOp::HostStatus => PeerMuxResponse {
-                                    req_id: req.req_id,
-                                    ok: true,
-                                    status: Some(build_peer_host_status_with_telemetry(
+                                PeerMuxOp::HostStatus => {
+                                    let status = build_peer_host_status_with_telemetry(
                                         host.as_ref(),
                                         machine,
                                         access.reported_drain_state(),
                                         host.relay_telemetry(),
-                                    )),
-                                    live_heads: None,
-                                    error: None,
-                                },
+                                    );
+                                    // The asker already holds this status's slow-changing part:
+                                    // send only the rest.
+                                    let hash = peer_status_hash(&status);
+                                    let unchanged = hash.is_some() && req.if_status_hash == hash;
+                                    PeerMuxResponse {
+                                        req_id: req.req_id,
+                                        ok: true,
+                                        status: Some(if unchanged { status.without_stable_part() } else { status }),
+                                        status_hash: hash,
+                                        status_unchanged: unchanged,
+                                        ..Default::default()
+                                    }
+                                }
                                 PeerMuxOp::Ping => PeerMuxResponse {
                                     req_id: req.req_id,
                                     ok: true,
-                                    status: None,
-                                    live_heads: None,
-                                    error: None,
+                                    ..Default::default()
                                 },
-                                PeerMuxOp::LiveHeads => match host.live_heads_digest() {
-                                    Some(digest) => PeerMuxResponse {
-                                        req_id: req.req_id,
-                                        ok: true,
-                                        status: None,
-                                        live_heads: Some(digest),
-                                        error: None,
-                                    },
-                                    None => PeerMuxResponse {
-                                        req_id: req.req_id,
-                                        ok: false,
-                                        status: None,
-                                        live_heads: None,
-                                        error: Some("Live heads are not known on this host yet".to_owned()),
-                                    },
-                                },
+                                PeerMuxOp::LiveHeads => {
+                                    // What changed since the version the asker holds, when this
+                                    // host still keeps every delta; else the whole digest.
+                                    let deltas = req
+                                        .live_heads_since
+                                        .and_then(|since| host.live_heads_deltas_since(since.store_epoch, since.digest_seq))
+                                        .filter(|deltas| !deltas.is_empty());
+                                    if let Some(deltas) = deltas {
+                                        PeerMuxResponse {
+                                            req_id: req.req_id,
+                                            ok: true,
+                                            live_head_deltas: deltas,
+                                            ..Default::default()
+                                        }
+                                    } else if let Some(digest) = host.live_heads_digest() {
+                                        PeerMuxResponse {
+                                            req_id: req.req_id,
+                                            ok: true,
+                                            live_heads: Some(digest),
+                                            ..Default::default()
+                                        }
+                                    } else {
+                                        PeerMuxResponse {
+                                            req_id: req.req_id,
+                                            ok: false,
+                                            error: Some("Live heads are not known on this host yet".to_owned()),
+                                            ..Default::default()
+                                        }
+                                    }
+                                }
                             };
                             let encoded = match serde_json::to_string(&resp) {
                                 Ok(s) if s.len() <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES => s,
                                 Ok(_) => serde_json::to_string(&PeerMuxResponse {
                                     req_id: resp.req_id,
                                     ok: false,
-                                    status: None,
-                                    live_heads: None,
                                     error: Some("Peer mux response exceeded maximum frame size".to_owned()),
+                                    ..Default::default()
                                 })
                                 .unwrap_or_default(),
                                 Err(_) => return,

@@ -144,10 +144,16 @@ async fn raw(addr: SocketAddr, request: &[u8]) -> String {
     let mut s = TcpStream::connect(addr).await.unwrap();
     s.write_all(request).await.unwrap();
     let mut out = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out))
+    match tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out))
         .await
         .expect("the server neither answered nor closed")
-        .expect("reading the answer");
+    {
+        Ok(_) => {}
+        // When the server rejects oversized headers and closes with unread request bytes still in flight,
+        // macOS/BSD sends TCP RST immediately after delivering the HTTP/1.1 431 response.
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset && !out.is_empty() => {}
+        Err(e) => panic!("reading the answer: {e:?}"),
+    }
     String::from_utf8_lossy(&out).into_owned()
 }
 

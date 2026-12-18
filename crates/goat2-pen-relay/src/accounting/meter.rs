@@ -182,17 +182,31 @@ impl AccountState {
     }
 }
 
+/// The rooms that hold an account (Go's `rooms` and `roomSet` on the account, guarded by `meterMu`): read and written
+/// only with the book's lock held, so the lock order is the book, then these, then the counts.
+#[derive(Debug, Default)]
+pub(super) struct Refs {
+    rooms: usize,
+    room_set: HashSet<RoomId>,
+}
+
 /// One account's counts (`account`).
 #[derive(Debug, Default)]
 pub struct Account {
     state: Mutex<AccountState>,
+    refs: Mutex<Refs>,
 }
 
 impl Account {
     pub(super) fn with_state(st: AccountState) -> Self {
         Account {
             state: Mutex::new(st),
+            refs: Mutex::new(Refs::default()),
         }
+    }
+
+    fn refs(&self) -> MutexGuard<'_, Refs> {
+        self.refs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, AccountState> {
@@ -315,15 +329,9 @@ impl RoomBilling {
     }
 }
 
-struct Entry {
-    acct: Arc<Account>,
-    rooms: usize,
-    room_set: HashSet<RoomId>,
-}
-
 #[derive(Default)]
 pub(super) struct BookInner {
-    accounts: HashMap<String, Entry>,
+    accounts: HashMap<String, Arc<Account>>,
     pruned: GoTime,
     prunes: u64,
 }
@@ -342,7 +350,7 @@ pub struct MeterBook {
 pub enum Forward {
     Go,
     /// Past the cap: end the session `4430`, every metered session of the room, and (outside the room lock) the
-    /// metered sessions of [`MeterBook::sibling_rooms`].
+    /// metered sessions of [`MeterBook::sibling_rooms`] for the room's account.
     OverCap,
 }
 
@@ -408,66 +416,61 @@ impl MeterBook {
                 b.pruned = now;
                 b.prunes += 1;
                 let base = self.meter;
-                b.accounts
-                    .retain(|_, e| !(e.rooms == 0 && e.acct.idle(now, base)));
+                b.accounts.retain(|_, a| {
+                    let held = a.refs().rooms;
+                    !(held == 0 && a.idle(now, base))
+                });
             }
             if b.accounts.len() >= self.max_accounts {
                 return None;
             }
             b.accounts.insert(
                 id.to_owned(),
-                Entry {
-                    acct: Arc::new(Account::with_state(AccountState::default())),
-                    rooms: 0,
-                    room_set: HashSet::new(),
-                },
+                Arc::new(Account::with_state(AccountState::default())),
             );
         }
-        let e = b.accounts.get_mut(id)?;
-        e.rooms += 1;
-        if let Some(r) = room {
-            e.room_set.insert(r);
+        let a = Arc::clone(b.accounts.get(id)?);
+        let mut r = a.refs();
+        r.rooms += 1;
+        if let Some(room) = room {
+            r.room_set.insert(room);
         }
-        Some(Arc::clone(&e.acct))
+        drop(r);
+        Some(a)
     }
 
-    /// `dropAccountLocked`: `room` lets go of the account; an idle one no room holds is forgotten.
+    /// `dropAccountLocked`: `room` lets go of the account (on the account itself, as Go); an idle one no room holds is
+    /// forgotten if the book still lists it under `id`.
     pub fn drop_account(&self, id: &str, room: Option<RoomId>, acct: &Arc<Account>) {
         let now = self.now();
         let mut b = self.lock();
-        let Some(e) = b
-            .accounts
-            .get_mut(id)
-            .filter(|e| Arc::ptr_eq(&e.acct, acct))
-        else {
-            return;
-        };
-        if let Some(r) = room {
-            e.room_set.remove(&r);
+        let mut r = acct.refs();
+        if let Some(room) = room {
+            r.room_set.remove(&room);
         }
-        e.rooms = e.rooms.saturating_sub(1);
-        if e.rooms > 0 {
+        r.rooms = r.rooms.saturating_sub(1);
+        if r.rooms > 0 {
             return;
         }
-        if e.acct.idle(now, self.meter) {
+        drop(r);
+        if acct.idle(now, self.meter) && b.accounts.get(id).is_some_and(|a| Arc::ptr_eq(a, acct)) {
             b.accounts.remove(id);
         }
     }
 
-    /// The rooms other than `exclude` sharing the account of `id` (`overCapSiblings`' list).
-    pub fn sibling_rooms(&self, id: &str, exclude: RoomId) -> Vec<RoomId> {
-        let b = self.lock();
-        let mut out: Vec<RoomId> = b
-            .accounts
-            .get(id)
-            .map(|e| {
-                e.room_set
-                    .iter()
-                    .copied()
-                    .filter(|r| *r != exclude)
-                    .collect()
-            })
-            .unwrap_or_default();
+    /// The rooms holding `acct` other than `exclude` (`overCapSiblings`' list). Takes the account handle the caller
+    /// captured, so a delayed sibling kick reaches the rooms of that account even if the room has since moved to another;
+    /// account rooms (P3-D) pass no room to exclude (`accountroom.go:396,404`).
+    pub fn sibling_rooms(&self, acct: &Arc<Account>, exclude: Option<RoomId>) -> Vec<RoomId> {
+        let mut out: Vec<RoomId> = {
+            let _book = self.lock();
+            acct.refs()
+                .room_set
+                .iter()
+                .copied()
+                .filter(|r| Some(*r) != exclude)
+                .collect()
+        };
         out.sort_unstable();
         out
     }
@@ -591,7 +594,7 @@ impl MeterBook {
                 node_billing_key(account),
             ]
             .iter()
-            .find_map(|k| b.accounts.get(k).map(|e| Arc::clone(&e.acct)))
+            .find_map(|k| b.accounts.get(k).map(Arc::clone))
         }?;
         Some(a.usage(self.now()))
     }
@@ -611,7 +614,7 @@ impl MeterBook {
             let b = self.lock();
             b.accounts
                 .iter()
-                .map(|(k, e)| (k.clone(), Arc::clone(&e.acct)))
+                .map(|(k, a)| (k.clone(), Arc::clone(a)))
                 .collect()
         };
         all.sort_by(|x, y| x.0.cmp(&y.0));
@@ -625,16 +628,7 @@ impl MeterBook {
         }
         b.accounts = accounts
             .into_iter()
-            .map(|(k, st)| {
-                (
-                    k,
-                    Entry {
-                        acct: Arc::new(Account::with_state(st)),
-                        rooms: 0,
-                        room_set: HashSet::new(),
-                    },
-                )
-            })
+            .map(|(k, st)| (k, Arc::new(Account::with_state(st))))
             .collect();
         Ok(())
     }
@@ -703,6 +697,36 @@ mod tests {
     }
 
     #[test]
+    fn siblings_follow_the_captured_account() {
+        // overCapSiblings walks the account object's rooms (meter.go:253-267); an account room passes no room to
+        // exclude (accountroom.go:396,404), and a room that moved to another account is no longer a sibling.
+        let b = book(100, 10.0, 0);
+        let ent = |a: &str| Entitlement {
+            account_id: a.into(),
+            ..Entitlement::default()
+        };
+        let mut r1 = RoomBilling::new(1, "n1");
+        let mut r2 = RoomBilling::new(2, "n2");
+        b.bind_room_account(&mut r1, Some(&ent("a")));
+        b.bind_room_account(&mut r2, Some(&ent("a")));
+        let a = r1.acct.clone().unwrap();
+        assert_eq!(b.sibling_rooms(&a, Some(1)), vec![2]);
+        assert_eq!(b.sibling_rooms(&a, None), vec![1, 2]);
+        b.bind_room_account(&mut r2, Some(&ent("b")));
+        assert_eq!(
+            b.sibling_rooms(&a, None),
+            vec![1],
+            "room 2 moved to account b"
+        );
+        let peer = b.account("acct:a", None).unwrap();
+        assert!(Arc::ptr_eq(&peer, &a), "an account room shares the account");
+        assert_eq!(b.sibling_rooms(&peer, None), vec![1]);
+        b.drop_account("acct:a", None, &peer);
+        b.drop_account("acct:a", Some(1), &a);
+        assert!(b.sibling_rooms(&a, None).is_empty());
+    }
+
+    #[test]
     fn entitlements_rebind_and_full_books_refuse_metered_sessions() {
         let b = book(100, 10.0, 1);
         let mut rm = RoomBilling::new(1, "n1");
@@ -716,7 +740,9 @@ mod tests {
         assert_eq!(b.admit(&mut rm, false), Ok(()), "ultra lifts the cap");
         let mut other = RoomBilling::new(2, "n2");
         assert_eq!(b.admit(&mut other, false), Err(close_code::CAPS));
-        assert_eq!(b.sibling_rooms("acct:a", 2), vec![1]);
+        let acct = rm.acct.clone().unwrap();
+        assert_eq!(b.sibling_rooms(&acct, Some(2)), vec![1]);
+        assert_eq!(b.sibling_rooms(&acct, None), vec![1]);
         b.bind_room_account(&mut rm, None);
         assert_eq!(rm.account_id, "node:n1");
         assert_eq!(strip_billing_prefix("acct:a"), "a");

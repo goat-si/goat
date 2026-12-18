@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   compactTabs: false,
   bottomInsets: [] as number[],
   selectedTargets: [] as Array<{ environmentId: string; entry: { target: { _tag: string } } }>,
+  fleetMachines: [] as Array<{ readonly environmentId: string }>,
 }));
 
 vi.mock("react-native", () => ({
@@ -44,6 +45,14 @@ vi.mock("../cloud/publicConfig", () => ({ hasCloudPublicConfig: () => false }));
 vi.mock("../../state/environments", () => ({ useEnvironments: () => ({ environments: [] }) }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: mocks.savedConnectionsById }),
+}));
+vi.mock("../../state/use-fleet-machine-counts", () => ({
+  useFleetMachineCounts: () => ({
+    pairedTotal: Object.keys(mocks.savedConnectionsById).length,
+    pairedOnline: Object.keys(mocks.savedConnectionsById).length,
+    fleetTotal: mocks.fleetMachines.length,
+    fleetOnline: mocks.fleetMachines.length,
+  }),
 }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
@@ -178,6 +187,7 @@ describe("Settings root list", () => {
     mocks.savedConnectionsById = {};
     mocks.botSupported = false;
     mocks.selectedTargets = [];
+    mocks.fleetMachines = [];
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -187,19 +197,37 @@ describe("Settings root list", () => {
     container.remove();
   });
 
-  it("names paired machines the way the rest of GOAT 2 does and says None when nothing is paired", () => {
+  it("names paired hosts clearly and says None when nothing is paired", () => {
     render();
     expect(sections()[0]).toEqual({
       title: "Connections",
-      rows: ["Account", "Machines · None", "Notifications"],
+      rows: ["Account", "Paired hosts · None", "Notifications"],
     });
     expect(container.textContent).not.toContain("Environments");
   });
 
-  it("counts paired machines", () => {
+  it("counts paired hosts directly when no relayed fleet exists", () => {
     mocks.savedConnectionsById = { a: {}, b: {} };
+    mocks.fleetMachines = [{ environmentId: "a" }, { environmentId: "b" }];
     render();
-    expect(sections()[0]?.rows).toEqual(["Account", "Machines · 2", "Notifications"]);
+    expect(sections()[0]?.rows).toEqual(["Account", "Paired hosts · 2", "Notifications"]);
+  });
+
+  it("distinguishes 1 paired Hub from 21 fleet machines in both English and Korean", () => {
+    mocks.savedConnectionsById = { hub: {} };
+    mocks.fleetMachines = Array.from({ length: 21 }, (_, index) => ({
+      environmentId: index === 0 ? "hub" : `remote:hub:peer-${index}`,
+    }));
+    render();
+    expect(sections()[0]?.rows).toEqual([
+      "Account",
+      "Paired hosts · 1 · 21 in fleet",
+      "Notifications",
+    ]);
+
+    mocks.gt = catalogTranslate(ko);
+    render();
+    expect(sections()[0]?.rows).toContain("연결된 호스트 · 1 · 전체 21대");
   });
 
   it("offers Memory for a GOAT 2 host under Projects & threads", () => {
@@ -237,7 +265,7 @@ describe("Settings root list", () => {
     const text = container.textContent ?? "";
     expect(text).not.toContain("[missing:");
     for (const english of [
-      "Machines",
+      "Paired hosts",
       "Interface",
       "Automations",
       "Projects & threads",
@@ -268,5 +296,27 @@ describe("Settings root list", () => {
     render();
     expect(mocks.bottomInsets.at(-1)).toBe(98);
     mocks.compactTabs = false;
+  });
+
+  it("matches the renamed Paired hosts row via localized former Machines query (e.g. Korean 기기)", async () => {
+    const { filterSettingsSections } = await import("./settings-search");
+    const koTranslate = catalogTranslate(ko);
+    const results = filterSettingsSections(
+      [
+        {
+          title: koTranslate("Connections"),
+          rows: [
+            {
+              id: "SettingsEnvironments",
+              label: koTranslate("Paired hosts"),
+              searchTerms: [koTranslate("Machines")],
+            },
+          ],
+        },
+      ],
+      "기기",
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]?.rows[0]?.id).toBe("SettingsEnvironments");
   });
 });

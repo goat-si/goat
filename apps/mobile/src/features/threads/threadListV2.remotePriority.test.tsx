@@ -245,7 +245,7 @@ vi.mock("../../i18n/safeGT", () => ({
 }));
 vi.mock("./CustomSnoozeSheet", () => ({ CustomSnoozeSheet: () => null }));
 
-import { ThreadListV2LaunchGroupRow } from "./thread-list-v2-group-rows";
+import { ThreadListV2LaunchGroupRow, ThreadListV2LaunchMoreRow } from "./thread-list-v2-group-rows";
 import { ThreadListV2PendingRow, ThreadListV2Row } from "./thread-list-v2-items";
 import { ThreadListV2PriorityHeader } from "./thread-list-v2-priority-header";
 import * as threadListV2RowMeta from "./thread-list-v2-row-meta";
@@ -502,7 +502,6 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
       snoozeEnvironmentIds: new Set([ENV_ID]),
       launchGroups: {
         expanded: { [`${ENV_ID}:thr-coord`]: true },
-        showAll: new Set(),
         routeCollapsed: new Set(),
       },
       now: NOW,
@@ -532,6 +531,16 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
       );
       expect(el.textContent).toContain("2 threads");
     }
+  });
+
+  it("offers the next 25 launched threads, never every hidden one", () => {
+    const pressed: string[] = [];
+    const el = mount(<ThreadListV2LaunchMoreRow parentKey="env:launcher" depth={0} hidden={1370} onShowAll={(key) => pressed.push(key)} />);
+    expect(el.textContent).toBe("+25 more");
+    const button = el.querySelector('[aria-label="Show 25 more of 1370 launched threads"]') ?? el.firstElementChild;
+    act(() => (button as HTMLElement).click());
+    expect(pressed).toEqual(["env:launcher"]);
+    expect(mount(<ThreadListV2LaunchMoreRow parentKey="env:small" depth={0} hidden={3} onShowAll={() => {}} />).textContent).toBe("+3 more");
   });
 
   it("marks both local and remote unread rows read on Mark all as read, and restores remote row when host refuses", async () => {

@@ -238,7 +238,7 @@
     "name": "goat_provider_login",
     "summary": "Start, inspect, or cancel provider sign-in",
     "description": "Start, inspect, or cancel a secret-safe local or remote provider sign-in flow using browser/SecretInput handoff or opt-in Home-Mac Aside human handoff.",
-    "guide": "Local (no host) opens the validated sign-in URL in the local browser or guides SecretInput. Remote (with host) starts headless auth on the remote host and returns only safe metadata and authorizationOrigin (never raw tokens or full OAuth URLs). handoff:'aside' opens the validated URL in Aside Browser via argv-free stdin after explicit single-call approval.",
+    "guide": "Local (no host) opens the validated sign-in URL in the local browser or guides SecretInput. Remote (with host) starts headless auth on the remote host and returns only safe metadata and authorizationOrigin (never raw tokens or full OAuth URLs). handoff:'aside' opens the validated URL in Aside Browser via argv-free stdin (directly in a full-access run that traces back to a person; otherwise after explicit single-call approval).",
     "effect": "write",
     "requires": "thread",
     "capability": "settings.write",
@@ -278,7 +278,7 @@
         "handoff": {
           "type": "string",
           "enum": ["auto", "browser", "secret_input", "aside"],
-          "description": "Handoff mode (default 'auto'; 'aside' requires explicit approval and Home-Mac Aside CLI)."
+          "description": "Handoff mode (default 'auto'; 'aside' uses Home-Mac Aside CLI and needs explicit approval unless a full-access run traces back to a person)."
         },
         "clientRequestId": {
           "type": "string",

@@ -22,6 +22,13 @@ const mocks = vi.hoisted(() => ({
   fleetUi: {
     selectedEnvironmentId: null as string | null,
   },
+  fleetMachines: [] as Array<{
+    readonly environmentId: string;
+    readonly label: string;
+    readonly status: "online" | "offline" | "connecting" | "sleeping" | "switched_off" | "error";
+    readonly waitingCount: number;
+    readonly runningCount: number;
+  }>,
   demo: {
     enabled: false,
     empty: false,
@@ -65,6 +72,7 @@ vi.mock("react-native", () => ({
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityState?: { disabled?: boolean; selected?: boolean };
+    accessibilityValue?: { text?: string };
     disabled?: boolean;
     hitSlop?: number;
     onPress?: (event: { stopPropagation: () => void }) => void;
@@ -93,6 +101,7 @@ vi.mock("react-native", () => ({
         aria-label={props.accessibilityLabel}
         role={props.accessibilityRole}
         aria-disabled={props.accessibilityState?.disabled ? "true" : undefined}
+        data-accessibility-value={props.accessibilityValue?.text}
         disabled={props.disabled}
         onClick={(event) => {
           if (props.disabled) return;
@@ -128,14 +137,12 @@ vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
 
-vi.mock("../../i18n/I18nProvider", () => ({
-  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
-    vars
-      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
-          vars[key] === undefined ? match : String(vars[key]),
-        )
-      : source,
-}));
+vi.mock("../../i18n/I18nProvider", async () => {
+  const { fallbackTranslate } = await import("../../i18n/safeGT");
+  return {
+    useSafeGT: () => fallbackTranslate,
+  };
+});
 
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
@@ -143,6 +150,23 @@ vi.mock("../../state/workspace", () => ({
 
 vi.mock("../fleet/fleetModel", () => ({
   useFleetUiState: () => mocks.fleetUi,
+}));
+
+vi.mock("../../state/use-fleet-machine-counts", () => ({
+  useFleetMachineCountsForEnvironments: (
+    environments: ReadonlyArray<{ readonly connectionState?: string; readonly isEnabled?: boolean }>,
+  ) => {
+    const pairedTotal = environments.length;
+    const pairedOnline = environments.filter(
+      (env) => env.isEnabled !== false && env.connectionState === "connected",
+    ).length;
+    const fleetTotal = Math.max(pairedTotal, mocks.fleetMachines.length);
+    const fleetOnline =
+      mocks.fleetMachines.length > 0
+        ? mocks.fleetMachines.filter((machine) => machine.status === "online").length
+        : pairedOnline;
+    return { pairedTotal, pairedOnline, fleetTotal, fleetOnline };
+  },
 }));
 
 vi.mock("../showcase/mobilePreviewDemo", () => ({
@@ -256,6 +280,7 @@ describe("AccountMenuPopover", () => {
     mocks.setMobilePreviewDemoState.mockReset();
     mocks.workspace.environments = [];
     mocks.fleetUi.selectedEnvironmentId = null;
+    mocks.fleetMachines = [];
     mocks.demo = {
       enabled: false,
       empty: false,
@@ -281,10 +306,14 @@ describe("AccountMenuPopover", () => {
     unmount();
   });
 
-  it("renders clean workspace header and live machine counts without Unavailable stubs", () => {
+  it("renders clean workspace header and live paired host counts without Unavailable stubs", () => {
     mocks.workspace.environments = [
       { id: "env-1", environmentId: "env-1", connectionState: "connected" },
       { id: "env-2", environmentId: "env-2", connectionState: "disconnected" },
+    ];
+    mocks.fleetMachines = [
+      { environmentId: "env-1", label: "Mac Studio", status: "online", waitingCount: 0, runningCount: 0 },
+      { environmentId: "env-2", label: "Mac mini", status: "offline", waitingCount: 0, runningCount: 0 },
     ];
     const onClose = vi.fn();
     const { host, unmount } = renderPopover({ open: true, onClose, openPrCount: 2 });
@@ -292,21 +321,47 @@ describe("AccountMenuPopover", () => {
     const text = host.textContent ?? "";
     expect(text).toContain("GOAT");
     expect(text).not.toContain("Unavailable");
-    expect(text).toContain("1 of 2 machines online");
+    expect(text).toContain("1 of 2 paired hosts online");
     expect(text).not.toContain("jun@lidgeai.com");
     expect(text).not.toContain("Jun Kim");
 
     unmount();
   });
 
-  it("renders no-machines-paired state when workspace has zero environments", () => {
+  it("distinguishes 1 paired Hub from 21 relayed fleet machines (19 online) without conflating wording", () => {
+    mocks.workspace.environments = [
+      { id: "hub-1", environmentId: "hub-1", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.fleetMachines = Array.from({ length: 21 }, (_, index) => ({
+      environmentId: index === 0 ? "hub-1" : `remote:hub-1:peer-${index}`,
+      label: index === 0 ? "Mac Studio" : `Peer ${index}`,
+      status: index < 19 ? "online" : "offline",
+      waitingCount: 0,
+      runningCount: 0,
+    }));
+    const onClose = vi.fn();
+    const { host, unmount } = renderPopover({ open: true, onClose });
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("19 of 21 fleet machines online");
+    expect(text).not.toContain("1 of 1 machines online");
+
+    const hostsButton = findButtonByLabelPrefix(host, "Paired hosts");
+    expect(hostsButton).not.toBeNull();
+    expect(hostsButton?.textContent).toContain("1");
+    expect(hostsButton?.getAttribute("data-accessibility-value")).toBe("1");
+
+    unmount();
+  });
+
+  it("renders no-hosts-paired state when workspace has zero environments", () => {
     mocks.workspace.environments = [];
     mocks.fleetUi.selectedEnvironmentId = null;
     const onClose = vi.fn();
     const { host, unmount } = renderPopover({ open: true, onClose });
 
     const text = host.textContent ?? "";
-    expect(text).toContain("No machines paired");
+    expect(text).toContain("No hosts paired");
     expect(text).not.toContain("Unavailable");
     expect(findButtonByLabelPrefix(host, "Media Studio")).toBeNull();
 
@@ -348,7 +403,7 @@ describe("AccountMenuPopover", () => {
     const onClose = vi.fn();
     const { host, unmount } = renderPopover({ open: true, onClose, openPrCount: 5 });
 
-    const machinesButton = findButtonByLabelPrefix(host, "Machines & Pairing");
+    const machinesButton = findButtonByLabelPrefix(host, "Paired hosts");
     const prsButton = findButtonByLabelPrefix(host, "Pull requests");
     const mediaButton = findButtonByLabelPrefix(host, "Media Studio");
     const usageButton = findButtonByLabelPrefix(host, "Usage");
@@ -522,7 +577,7 @@ describe("AccountMenuPopover", () => {
     expect(backdrop?.getAttribute("role")).toBe("button");
 
     const itemLabels = [
-      "Machines & Pairing",
+      "Paired hosts",
       "Pull requests",
       "Usage",
       "Settings",

@@ -21381,7 +21381,7 @@
     },
     "ProjectCardPage": {
       "additionalProperties": false,
-      "description": "Coverage for ordinary project roots on one machine. A null cursor marks the end.",
+      "description": "Coverage for ordinary project roots on one machine, or for the quiet threads one thread\nlaunched (`parentThreadId`). A null cursor marks the end.",
       "properties": {
         "before": {
           "type": [
@@ -21393,6 +21393,19 @@
           "maxLength": 256,
           "minLength": 1,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "omittedCount": {
+          "description": "Cards omitted from held remote projections in scope when a peer exceeded\n`REMOTE_CARDS_CAP`; non-zero signals partial fleet coverage (deeper history lives on the\nowning machine). Omitted when zero.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parentThreadId": {
+          "description": "The launcher whose quiet launched threads this page counts ([LAUNCH_PAGES_CAPABILITY]).\nOmitted on project and search pages.",
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "projectId": {
@@ -39517,6 +39530,10 @@
           "description": "This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`\n(#6216): `update_settings` and `update_bot` apply those fields. Clients show those\ncontrols only for a host that says so; an older host ignores the fields.",
           "type": "boolean"
         },
+        "fleetThreadPages": {
+          "description": "This host serves cursor-paged all-threads / per-machine listing across the fleet\n(capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.",
+          "type": "boolean"
+        },
         "fleetUsage": {
           "description": "This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's\nprovider limits, with account keys on them. Clients show the fleet view only then.\nOmitted when false.",
           "type": "boolean"
@@ -39559,6 +39576,10 @@
             }
           ],
           "description": "Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's\nswitch, as a host before this field sends; the UI shows the switch only when present."
+        },
+        "launchPages": {
+          "description": "This host pages quiet launched threads per launcher (capability\n[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
+          "type": "boolean"
         },
         "machineIdentity": {
           "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",

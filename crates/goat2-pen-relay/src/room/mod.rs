@@ -10,8 +10,11 @@
 
 use crate::contract::{ACTIVE_MAX, PENDING_MAX, or_default};
 
+mod forward;
+mod policy_ops;
 mod sock;
 mod state;
+mod tunnel_host;
 
 pub use sock::{Sock, SockId};
 pub use state::{

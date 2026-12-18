@@ -35,7 +35,7 @@ use goat2_pen_store::offers::{
     INVITE_ABSENT, INVITE_BURNED, INVITE_CANCELLED, INVITE_EXPIRED, INVITE_LIVE, Invite, Offers,
 };
 use tokio::sync::watch;
-use zeroize::Zeroize as _;
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// What ended a live invite its maker waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,15 +146,14 @@ fn wipe_offers(o: &mut Offers) {
 }
 
 fn terminal(x: &Invite, state: &str, at: i64, nonce: &str) -> Invite {
-    Invite {
-        id: x.id.clone(),
-        subject: x.subject.clone(),
-        mint_id: x.mint_id.clone(),
-        state: state.into(),
-        nonce: nonce.into(),
-        at,
-        ..Invite::default()
-    }
+    let mut inv = Invite::default();
+    inv.id = x.id.clone();
+    inv.subject = x.subject.clone();
+    inv.mint_id = x.mint_id.clone();
+    inv.state = state.into();
+    inv.nonce = nonce.into();
+    inv.at = at;
+    inv
 }
 
 impl InviteBook {
@@ -252,15 +251,13 @@ impl InviteBook {
         since: u64,
         deleting: impl FnOnce() -> bool,
     ) -> Result<Invite, String> {
-        let mut secret = [0u8; 32];
-        fill_random(&mut secret).map_err(|e| e.to_string())?;
-        let mut x = Invite {
-            id: invite_id(self.home.channel(), &secret),
-            secret: Some(secret.to_vec()),
-            expires_at: now.saturating_add(ttl_ms),
-            ..Invite::default()
-        };
-        secret.zeroize();
+        let mut secret = Zeroizing::new([0u8; 32]);
+        fill_random(secret.as_mut()).map_err(|e| e.to_string())?;
+        let mut x = Invite::default();
+        x.id = invite_id(self.home.channel(), secret.as_ref());
+        x.secret = Some(secret.to_vec());
+        x.expires_at = now.saturating_add(ttl_ms);
+        drop(secret);
         let mut st = self.lock();
         if st.retired {
             wipe_invite(&mut x);

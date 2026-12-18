@@ -1,19 +1,9 @@
-//! Who may open a socket, with no entitlement verifier, JWT verifier or revocation store wired in: Go's answers when
-//! `Server.Entitlements` and `Server.JWTVerifier` are nil (`verifyUplinkEntitlement`, `verifyClientOrTunnelAuth`,
-//! `verifyClientEntitlement`, `extractEntitlementToken`, `hasForbiddenAuthQuery`, `parseTunnelSubprotocols`;
-//! `relayserver.go:1004-1060`, `entitlement.go:822-832`, `ws_ticket.go:143-186,425-442`). A relay that requires
-//! entitlements then refuses everyone, as Go's does.
-//!
-//! The verifier itself, tickets, revocations and owner lineage are lane P3-C's (`policy/`); wiring it in replaces
-//! these answers with its verdicts.
+//! Helpers for extracting credentials and validating account IDs on socket routes. Full entitlement, ticket,
+//! revocation and owner-lineage verdicts are handled by [`crate::policy::Policy`].
 
-use hyper::Response;
-use hyper::StatusCode;
 use hyper::header::HeaderMap;
 
-use super::http::{header_get, header_values, http_error, query_pairs};
-use crate::hooks::Role;
-use crate::service::Body;
+use super::http::{header_get, header_values, query_pairs};
 
 /// `reasonEntitlementRequired`.
 pub const REASON_ENTITLEMENT_REQUIRED: &str = "relay entitlement required";
@@ -90,39 +80,6 @@ pub fn tunnel_subprotocols(h: &HeaderMap) -> (bool, String, Option<&'static str>
     (has_pen_v2, ticket, None)
 }
 
-/// An uplink's refusal before the upgrade, if any (`verifyUplinkEntitlement` with no verifier).
-pub fn uplink(h: &HeaderMap, require_entitlement: bool) -> Option<Response<Body>> {
-    if entitlement_token(h).is_empty() {
-        return require_entitlement
-            .then(|| http_error(StatusCode::FORBIDDEN, REASON_ENTITLEMENT_REQUIRED, &[]));
-    }
-    Some(http_error(StatusCode::FORBIDDEN, REASON_NO_VERIFIER, &[]))
-}
-
-/// A client's refusal, closed after the upgrade with a code and reason (`verifyClientOrTunnelAuth` with no verifier).
-pub fn client(
-    query: Option<&str>,
-    h: &HeaderMap,
-    role: Role,
-    require_entitlement: bool,
-) -> Option<(u16, &'static str)> {
-    use goat2_pen_proto::wire::close_code::{NOT_ADMITTED, RELAY_AUTH};
-    let (_, ticket, proto_err) = tunnel_subprotocols(h);
-    if has_forbidden_auth_query(query) {
-        return Some((RELAY_AUTH, "query auth forbidden"));
-    }
-    if let Some(reason) = proto_err {
-        return Some((RELAY_AUTH, reason));
-    }
-    if !ticket.is_empty() && role != Role::Tunnel {
-        return Some((RELAY_AUTH, "ws ticket only valid on tunnel"));
-    }
-    if entitlement_token(h).is_empty() {
-        return require_entitlement.then_some((NOT_ADMITTED, REASON_ENTITLEMENT_REQUIRED));
-    }
-    Some((NOT_ADMITTED, REASON_NO_VERIFIER))
-}
-
 /// Whether an account room id is well formed (`ValidAccountID`): 1-128 bytes of letters, digits, `_-.:`, starting
 /// with a letter or digit, with no `..`.
 pub fn valid_account_id(id: &str) -> bool {
@@ -175,23 +132,40 @@ mod tests {
 
     #[test]
     fn clients_are_refused_as_go_refuses_them_without_a_verifier() {
+        use std::sync::Arc;
+
+        use crate::clock::SystemClock;
+        use crate::hooks::Role;
+        use crate::policy::{Policy, PolicyConfig, PolicyHandles};
+
+        let check = |query: Option<&str>, h: &HeaderMap, role: Role, req: bool| {
+            let cfg = PolicyConfig {
+                require_entitlement: req,
+                ..PolicyConfig::default()
+            };
+            let p = Policy::new(cfg, false, Arc::new(SystemClock), PolicyHandles::default());
+            p.verify_client_or_tunnel_auth(h, query, role, "aaaaaaaaaaaaaaaaaaaaaaaaaa", "")
+                .result
+                .err()
+                .map(|c| (c.code, c.reason))
+        };
         let none = HeaderMap::new();
-        assert_eq!(client(None, &none, Role::Client, false), None);
+        assert_eq!(check(None, &none, Role::Client, false), None);
         assert_eq!(
-            client(Some("channel=control"), &none, Role::Client, false),
+            check(Some("channel=control"), &none, Role::Client, false),
             None
         );
         assert_eq!(
-            client(None, &none, Role::Client, true),
+            check(None, &none, Role::Client, true),
             Some((4401, "relay entitlement required"))
         );
         assert_eq!(
-            client(Some("Token=x"), &none, Role::Client, false),
+            check(Some("Token=x"), &none, Role::Client, false),
             Some((4403, "query auth forbidden"))
         );
         let ticket = headers(&[("sec-websocket-protocol", "pen-v2, pen-ticket.abc")]);
         assert_eq!(
-            client(None, &ticket, Role::Client, false),
+            check(None, &ticket, Role::Client, false),
             Some((4403, "ws ticket only valid on tunnel"))
         );
         let twice = headers(&[
@@ -199,12 +173,12 @@ mod tests {
             ("sec-websocket-protocol", "pen-ticket.b"),
         ]);
         assert_eq!(
-            client(None, &twice, Role::Client, false),
+            check(None, &twice, Role::Client, false),
             Some((4403, "duplicate ws ticket"))
         );
         let bearer = headers(&[("authorization", "Bearer t")]);
         assert_eq!(
-            client(None, &bearer, Role::Client, false),
+            check(None, &bearer, Role::Client, false),
             Some((4401, "relay entitlement verifier not configured"))
         );
     }

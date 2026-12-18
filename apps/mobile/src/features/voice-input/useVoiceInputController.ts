@@ -24,7 +24,7 @@ export function useVoiceInputController(
 ) {
   const live = useLiveCall();
   const global = useGlobalVoiceInput();
-  const { setOwnerFocused, session } = global;
+  const { setOwnerFocused, session, requestAvailability } = global;
   const sendRequest = useRef<{ ownerKey: string; text: string | null } | null>(null);
   const latestInput = useRef(input);
   useLayoutEffect(() => {
@@ -33,10 +33,11 @@ export function useVoiceInputController(
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
+    requestAvailability?.();
     return () => {
       mounted.current = false;
     };
-  }, []);
+  }, [requestAvailability]);
 
   useFocusEffect(
     useCallback(() => {

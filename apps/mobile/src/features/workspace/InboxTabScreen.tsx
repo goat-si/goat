@@ -856,6 +856,7 @@ function FocusedInboxContent(props: {
             {!props.demo.enabled && queue.length > 0 ? (
               <View
                 testID="inbox-view-mode-toggle"
+                accessibilityRole="tablist"
                 className="flex-row rounded-full border border-border bg-grouped-card p-0.5"
               >
                 {(
