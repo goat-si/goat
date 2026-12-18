@@ -114,6 +114,52 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
   another machine) it should read that machine's.
 - No provider serializer emits OpenAI tool schemas yet; Part C resolves None on every live route.
 
-## Verification
+## C-Gate (Astra 6.3, high effort, default tier)
 
-(see the final section below)
+- Round 1 (`8d2ba4f3`): FAIL, 8 P1. Fixed in `14bd768c` (see Decisions).
+- Round 2 (`14bd768c`): FAIL, 1 P1: with no automatic retry a provider model refusal gets none.
+  Fixed in `df17c81d` with a typed reason prefix and a fenced decision.
+- Round 3 (`df17c81d`): FAIL, 2 P1, both on the same post-send retry path:
+  1. A reason prefix on free-form `Declined` text is not typed proof (Codex forwards RPC error text
+     verbatim), and no production driver builds `model_refused`. Required: a driver-owned typed
+     result (e.g. a new `TurnStartResult` kind) wired in real refusal paths (ACP
+     `ModelWrite::Unavailable`, Codex), with a test that matching RPC text stays an ordinary decline.
+  2. "Nothing reached the engine" is inferred from the fold's `active_run_reached_engine`, which
+     `ChildStarted` / `UserNotified` never set and which an early-published run can bypass with MCP
+     actions. Required: a matching active run plus a proven untouched start gate or explicit
+     side-effect tracking.
+  P2s open: stop-held `queued_run.start` retry selection; the retry marker can be cleared by another
+  input leading a speculative plan; dispatch should revalidate the exact allowed target and armed
+  session before a live driver ships; the web card reads home capabilities for a remote bot.
+- The same failure has now repeated for three rounds, so per LOOP-PESSIMIST-01 the lane stopped and
+  reported BLOCKED. The two ways forward are an owner decision: (a) accept the round-2 design
+  (pre-send catalog check is the zero-side-effect retry; a post-send decline latches nothing and keeps
+  the resend hold), or (b) authorize driver work (typed `TurnStartResult` variant across engines and
+  side-effect tracking for early-published runs) in this lane or a follow-up lane.
+
+## Verification (fresh, this VM)
+
+Observed:
+- `cargo test -p goat2-host-bot --lib -- cache_keepwarm cache_lifecycle core_tests::fast_route_tests
+  bot::fast_route`: 35 passed, 0 failed; repeated 10/10 green under load (before the last
+  fake-engine lock change, which `cargo check -p goat2-host-engines --features test-support` then
+  compiled clean).
+- `cargo test -p goat2-engine-api --test model_refused`: 1 passed.
+- `cargo test -p goat2-contracts --test generated` (bless): 7 passed; TS and schemas regenerated.
+- `node scripts/check-ratchets.ts`: exit 0 (host-core production lines net 0 vs base; facade 0;
+  unwrap/expect 0). `python3 scripts/check-layers.py --manifests`: ok, 74 crates, 0 violations.
+- `cargo test -p goat2-host --test bot_runtime a_quick_message_carries_the_fast_tier_hint_and_the_model_stays`:
+  1 passed on an earlier tree of this branch; the test file and `fast_tier.rs` are byte-identical to
+  base on every commit.
+- Web: `vitest run src/settings/bot/FastRepliesCacheCard.test.tsx
+  src/slot-features/bot-inspector/CacheKeepWarmRow.test.tsx`: 24 passed; `packages/goat2-client
+  vitest run src/computerUsePermissions.test.ts`: 10 passed. Kimi's earlier full `pnpm --filter
+  @goat2/web test`: 9,322 passed, 17 failed; the persistent failures (developer diagnostics bundle,
+  proof timeline, live voice; 6 tests) fail identically on the base commit `7bb52514` on this VM.
+- Linking the `goat2` binary on this VM needs a `libstdc++.so` dev symlink; tests linked through
+  `LIBRARY_PATH` pointing at a scratch symlink (no system change).
+
+NOT RUN on the final head: full `cargo test -p goat2-host-ports -p goat2-host-bot -p goat2-host-core
+-p goat2-engine-api` and the protected `bot_runtime` test (running in the background when the lane
+stopped); full `pnpm --filter @goat2/web test` after the round-1 web change; clippy; a packaged Dev app
+or live-host probe; `scripts/disk-preflight.sh` (refuses on this VM without kache).
