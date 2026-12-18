@@ -6,9 +6,9 @@
 //! list, an invite book lookup, an account slot) stay with the caller, as in Go.
 //!
 //! Client admission (`Route::Client`) and account-assertion or temporary-web admission depend on the payload's
-//! `assertion` and `tempWebGrant`, which the Phase 1 facade's `SessionPayload` drops (blueprint X-1). A node must not
-//! admit clients through this route until the post-X-1 `SessionPayload` change gives it those members; until then
-//! `Route::Client` only names the path.
+//! `assertion` and `tempWebGrant`, which `SessionPayload` carries since X-2 (`SessionPayload::client_credential`).
+//! Checking them is the admitting lane's (P2-G, P2-H), and a node's length check does not cover a grant
+//! (`goat2-pen-node` `respond::canonical`), so `Route::Client` only names the path.
 
 use crate::identity::{valid_node_name, valid_service_name};
 use crate::noise::{KIND_ACCOUNT, KIND_JOIN, KIND_SESSION, SessionPayload};
@@ -140,6 +140,8 @@ mod tests {
             invite: None,
             name: None,
             refusal: None,
+            assertion: None,
+            temp_web_grant: None,
             pq: None,
             rekey: None,
         }

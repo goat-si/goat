@@ -1241,13 +1241,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     </RowTooltip>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-xs">
-                      {isCompletedDone ? (
-                        <CheckIcon
-                          aria-hidden
-                          data-row-status-icon="done"
-                          className="size-3 shrink-0 text-muted-foreground opacity-70"
-                        />
-                      ) : null}
                       <RelativeTimeLabel
                         timestamp={
                           variantAction === "unsettle"
@@ -1522,12 +1515,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         </TooltipTrigger>
                         </RowTooltip>
                       )
-                    ) : isCompletedDone ? (
-                      <CheckIcon
-                        aria-hidden
-                        data-row-status-icon="done"
-                        className="size-3 shrink-0 text-muted-foreground opacity-70"
-                      />
                     ) : null}
                   </span>
                   {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (

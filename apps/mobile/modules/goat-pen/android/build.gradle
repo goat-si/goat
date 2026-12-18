@@ -14,6 +14,8 @@ dependencies {
   implementation project(':goat-native-controls')
   compileOnly files('libs/goatpen.aar')
   testImplementation 'junit:junit:4.13.2'
+  // Real android.content classes on the JVM: an unattached ContextWrapper throws like MainActivity.<init>() on a device.
+  testImplementation 'org.robolectric:robolectric:4.16.1'
 }
 // Android libraries cannot bundle local AAR dependencies; the app packages it.
 rootProject.project(':app').dependencies.add('implementation', files('libs/goatpen.aar'))

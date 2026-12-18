@@ -142,6 +142,8 @@ fn bare_payload(stream: &str) -> SessionPayload {
         invite: None,
         name: None,
         refusal: None,
+        assertion: None,
+        temp_web_grant: None,
         pq: None,
         rekey: None,
     }

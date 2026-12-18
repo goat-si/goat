@@ -761,8 +761,18 @@ export function parseReleaseCliArgs(argv: readonly string[]): ReleaseCutInput {
   };
 }
 
+/**
+ * Node's spawnSync caps captured stdout/stderr at 1 MiB by default and fails with ENOBUFS past it. The slurped
+ * goat2-releases list passed 2.39 MiB on 2026-12-18 and keeps growing, so every spawn here allows 64 MiB.
+ */
+const SPAWN_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+
+function capturedSpawnOptions(cwd: string): NodeChildProcess.SpawnSyncOptionsWithStringEncoding {
+  return { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: SPAWN_MAX_BUFFER_BYTES };
+}
+
 function execChecked(command: string, args: readonly string[], cwd: string): string {
-  const result = NodeChildProcess.spawnSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const result = NodeChildProcess.spawnSync(command, args, capturedSpawnOptions(cwd));
   if (result.error) throw new ReleaseGateError(`Failed to run ${command}: ${result.error.message}`);
   if (result.status !== 0) {
     const stderr = (result.stderr ?? "").trim();
@@ -773,7 +783,7 @@ function execChecked(command: string, args: readonly string[], cwd: string): str
 
 function ghApiJson(endpoint: string, cwd: string, options: { allowNotFound?: boolean; paginate?: boolean } = {}): unknown {
   const args = options.paginate ? ["api", "--paginate", "--slurp", endpoint] : ["api", endpoint];
-  const result = NodeChildProcess.spawnSync("gh", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const result = NodeChildProcess.spawnSync("gh", args, capturedSpawnOptions(cwd));
   if (result.error) throw new ReleaseGateError(`Failed to run gh api: ${result.error.message}`);
   if (result.status !== 0) {
     const stderr = (result.stderr ?? "").trim();
@@ -822,9 +832,7 @@ export function createLiveReleaseGatePorts(input: {
       return { status: raw.status, aheadBy: raw.ahead_by, behindBy: raw.behind_by };
     },
     isLocalAncestorOfOriginGoat2: async (sha: string) =>
-      NodeChildProcess.spawnSync("git", ["merge-base", "--is-ancestor", sha, "origin/goat2"], {
-        cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-      }).status === 0,
+      NodeChildProcess.spawnSync("git", ["merge-base", "--is-ancestor", sha, "origin/goat2"], capturedSpawnOptions(cwd)).status === 0,
     listCiRunsForSha: async (sha: string) => {
       const raw = ghApiJson(`repos/${input.repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=100`, cwd);
       if (!isRecord(raw) || !Array.isArray(raw.workflow_runs)) {
@@ -856,7 +864,7 @@ export function createLiveReleaseGatePorts(input: {
       dirty: execChecked("git", ["status", "--porcelain"], cwd).trim().length > 0,
     }),
     runLocalGate: async (gate: LocalGateSpec) => {
-      const result = NodeChildProcess.spawnSync(gate.command, gate.args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      const result = NodeChildProcess.spawnSync(gate.command, gate.args, capturedSpawnOptions(cwd));
       if (result.error) return { ok: false, detail: result.error.message };
       if (result.status !== 0) {
         const stderr = (result.stderr ?? "").trim();
@@ -894,9 +902,7 @@ export function createLiveReleaseGatePorts(input: {
       ghApiPaginatedArray(`repos/${input.repo}/issues?labels=release-blocker&state=open&per_page=100`, cwd)
         .filter((e) => isRecord(e) && e.pull_request === undefined).length,
     tagExistsLocally: async (tag: string) =>
-      NodeChildProcess.spawnSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], {
-        cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-      }).status === 0,
+      NodeChildProcess.spawnSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], capturedSpawnOptions(cwd)).status === 0,
     tagExistsOnOrigin: async (tag: string) =>
       execChecked("git", ["ls-remote", "--tags", "origin", `refs/tags/${tag}`], cwd).trim().length > 0,
     createAnnotatedTag: async (tag: string, sha: string, message: string) => {

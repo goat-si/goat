@@ -63,6 +63,7 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "pen/internal/cli/browser_darwin.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },
   "pen/internal/cli/browser_other.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },
   "pen/internal/cli/browser_windows.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },
+  "crates/goat2-pen-cli/src/verbs/dashboard.rs": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed (Rust port of pen/internal/cli/browser_*.go)" },
   "pen/internal/cli/forward.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "goat2-pen forward listens on 127.0.0.1" },
   "pen/internal/cli/relaycmd.go": { maxMatches: 2, rules: "OS-LISTEN", reason: "goat2-pen relay serve: an operator's explicit relay server command (wildcard :443 by design)" },
   "pen/internal/cli/service.go": { maxMatches: 1, rules: "OS-BACKGROUND", reason: "OPEN (docs/backlog/P3.md 'goat2-pen up/login install a background service by default'): ordinary up/login write the LaunchAgent / user unit unless --no-service; the host-supervised daemon never runs this path" },

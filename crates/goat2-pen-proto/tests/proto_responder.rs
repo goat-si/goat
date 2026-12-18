@@ -5,9 +5,10 @@
 //! length (which tells the classical, rekey-echo and hybrid answers apart).
 //!
 //! The only allowed differences are the non-canonical payloads of blueprint X-1 (devlog P1-A-D3). The facade's
-//! `SessionPayload` decodes message 1 with serde (exact member names, an error on a repeated member, typed ranges, no
-//! `assertion` or `tempWebGrant`), Go with `encoding/json` (names matched case-insensitively, the last repeated member
-//! wins, `assertion` and `tempWebGrant` decoded and checked). That splits into two lists, both pinned here:
+//! `SessionPayload` decodes message 1 with serde (exact member names, an error on a repeated member, typed ranges), Go
+//! with `encoding/json` (names matched case-insensitively, the last repeated member wins). Both decode and check
+//! `assertion` and `tempWebGrant` alike since X-2 (`tests/proto_session_payload.rs`), so an undecodable credential closes
+//! 4400 on both sides. The rest splits into two lists, both pinned here:
 //! [`RUST_REFUSES`] (Rust closes 4400, Go decodes) and [`RUST_ANSWERS`] (Rust reaches admission with the payload's
 //! exact-name members, Go closes 4400). No canonical payload differs, and the node never runs this responder before X-1
 //! gives the facade the raw line (devlog Open Gaps 1).
@@ -32,13 +33,10 @@ const RUST_REFUSES: &[&str] = &[
 ];
 
 /// Payloads Go refuses (4400) and Rust takes to admission with their exact-name members: a case-variant member Go reads
-/// last (`V`, `Port`), or an `assertion` / `tempWebGrant` Go fails to decode, which the facade drops. Each grants
-/// nothing a canonical payload with the same exact-name members would not.
+/// last (`V`, `Port`), which the facade drops. Each grants nothing a canonical payload with the same exact-name members
+/// would not. Since X-2 an `assertion` / `tempWebGrant` Go fails to decode (cases 23 to 25) closes 4400 here too.
 const RUST_ANSWERS: &[&str] = &[
     r#"raw 20 {"v":1,"stream":"mesh","V":2}"#,
-    r#"raw 23 {"v":1,"stream":"mesh","assertion":5}"#,
-    r#"raw 24 {"v":1,"stream":"mesh","assertion":{"body":"!","sig":"!"}}"#,
-    r#"raw 25 {"v":1,"stream":"mesh","tempWebGrant":"x"}"#,
     r#"raw 26 {"v":1,"stream":"mesh","Port":"22"}"#,
 ];
 
