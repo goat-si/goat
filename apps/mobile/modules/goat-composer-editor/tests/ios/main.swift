@@ -9,7 +9,7 @@ func check(_ passed: @autoclosure () -> Bool, _ message: String) {
 }
 
 private extension GoatComposerEditorView {
-  var editor: ComposerTextView { subviews.compactMap { $0 as? ComposerTextView }.first! }
+  var editor: ComposerTextView { core.subviews.compactMap { $0 as? ComposerTextView }.first! }
   var text: String { editor.serializedText() }
 
   func chip(at location: Int) -> ComposerTextAttachment? {
