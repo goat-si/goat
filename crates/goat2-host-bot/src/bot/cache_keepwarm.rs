@@ -8,7 +8,7 @@
 //! budget or the provider say the window is over.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -30,6 +30,10 @@ const KEEPWARM_OUTPUT_ALLOWANCE: u64 = 1_024;
 
 /// Settled keepwarm spend older than this no longer counts against the cap.
 const ROLLING_HOUR: Duration = Duration::from_secs(3_600);
+
+#[path = "cache_keepwarm_budget.rs"]
+mod budget;
+use budget::{BudgetReservation, KeepwarmBudget, lock};
 
 /// Wall time the manager reads. Tests supply a clock that follows paused tokio time.
 pub trait WallClock: Send + Sync {
@@ -149,133 +153,6 @@ fn rfc3339(time: SystemTime) -> String {
 
 fn ping_estimate(used_tokens: u64) -> u64 {
     used_tokens.saturating_add(KEEPWARM_OUTPUT_ALLOWANCE)
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-struct Spend {
-    at: SystemTime,
-    tokens: u64,
-}
-
-struct KeepwarmBudget {
-    cap: u64,
-    reserved: u64,
-    settled: Vec<Spend>,
-}
-
-impl KeepwarmBudget {
-    fn new(cap: u64) -> Self {
-        Self {
-            cap,
-            reserved: 0,
-            settled: Vec::new(),
-        }
-    }
-
-    fn prune(&mut self, now: SystemTime) {
-        self.settled
-            .retain(|spend| match now.duration_since(spend.at) {
-                Ok(age) => age < ROLLING_HOUR,
-                Err(_) => true,
-            });
-    }
-
-    fn settled_sum(&self) -> u64 {
-        self.settled
-            .iter()
-            .fold(0u64, |total, spend| total.saturating_add(spend.tokens))
-    }
-
-    fn try_reserve(&mut self, estimate: u64, now: SystemTime) -> bool {
-        self.prune(now);
-        let used = self.settled_sum().saturating_add(self.reserved);
-        if used.saturating_add(estimate) > self.cap {
-            return false;
-        }
-        self.reserved = self.reserved.saturating_add(estimate);
-        true
-    }
-
-    fn commit(&mut self, estimate: u64, actual: u64, now: SystemTime) {
-        self.reserved = self.reserved.saturating_sub(estimate);
-        if actual > 0 {
-            self.settled.push(Spend {
-                at: now,
-                tokens: actual,
-            });
-        }
-        self.prune(now);
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReserveState {
-    Held,
-    Dispatched,
-    Closed,
-}
-
-/// Outstanding hold on the shared cap.
-///
-/// [`BudgetReservation::release`] records nothing because the request never left. [`Drop`] after
-/// [`BudgetReservation::mark_dispatched`] records the estimate, including when the task is aborted
-/// while the ping is in flight. [`BudgetReservation::settle`] records the provider's total.
-struct BudgetReservation {
-    shared: Arc<Shared>,
-    estimate: u64,
-    state: ReserveState,
-}
-
-impl BudgetReservation {
-    fn try_new(shared: &Arc<Shared>, estimate: u64, now: SystemTime) -> Option<Self> {
-        if !lock(&shared.budget).try_reserve(estimate, now) {
-            return None;
-        }
-        Some(Self {
-            shared: Arc::clone(shared),
-            estimate,
-            state: ReserveState::Held,
-        })
-    }
-
-    fn mark_dispatched(&mut self) {
-        if self.state == ReserveState::Held {
-            self.state = ReserveState::Dispatched;
-        }
-    }
-
-    fn settle(mut self, actual: u64) {
-        self.close(actual);
-    }
-
-    fn release(mut self) {
-        self.close(0);
-    }
-
-    fn close(&mut self, actual: u64) {
-        if self.state == ReserveState::Closed {
-            return;
-        }
-        let now = self.shared.clock.now();
-        lock(&self.shared.budget).commit(self.estimate, actual, now);
-        self.state = ReserveState::Closed;
-    }
-}
-
-impl Drop for BudgetReservation {
-    fn drop(&mut self) {
-        match self.state {
-            ReserveState::Closed => {}
-            ReserveState::Held => self.close(0),
-            ReserveState::Dispatched => {
-                let estimate = self.estimate;
-                self.close(estimate);
-            }
-        }
-    }
 }
 
 #[derive(Default)]

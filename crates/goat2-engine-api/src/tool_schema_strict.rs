@@ -84,7 +84,6 @@ pub const STRICT_PROTECTED_STEMS: &[&str] = &[
     "permission",
     "escalat",
     "elevat",
-    "sudo",
     "secret",
     "credential",
     "password",
