@@ -279,10 +279,16 @@ it('turns the working rows spinners in shared steps without a compositor animati
 // PERF-P0-04: the timeline's 40px bottom fade was a mask on its composited scroller, which made Chromium draw the whole
 // timeline through an offscreen surface (2 layers, 6 GPU shared images on macOS Metal). It is now a gradient to the
 // timeline's own background over the viewport: on that opaque background it draws the mask's pixels.
+// #6317: the fade is drawn only while more of the conversation sits below (V1ThreadTimeline's data-timeline-more-below).
+// This short demo thread fits its viewport, so the comparison turns the fade on itself to compare it with the mask.
 for (const scheme of ['light', 'dark'] as const) {
   it('draws the timeline bottom fade as the mask drew it (' + scheme + ')', async () => {
     const scroller = document.querySelector<HTMLElement>('[data-goat2-timeline-root] .messages-timeline-scroll')!
     expect(getComputedStyle(scroller).maskImage).toBe('none')
+    const timelineRoot = scroller.closest<HTMLElement>('[data-goat2-timeline-root]')!
+    expect(getComputedStyle(scroller.parentElement!, '::after').content, 'no fade with nothing below').toBe('none')
+    timelineRoot.setAttribute('data-timeline-more-below', '')
+    expect(getComputedStyle(scroller.parentElement!, '::after').content).not.toBe('none')
     const root = document.documentElement
     const wasDark = root.classList.contains('dark')
     root.classList.toggle('dark', scheme === 'dark')
@@ -317,6 +323,7 @@ for (const scheme of ['light', 'dark'] as const) {
     } finally {
       band.remove()
       still.remove()
+      timelineRoot.removeAttribute('data-timeline-more-below')
       root.classList.toggle('dark', wasDark)
       await frames(3)
     }

@@ -23,6 +23,21 @@ const onHardReloadChord = (platform: string) =>
   );
 
 describe("forwardedPreviewShortcuts hard reload claim", () => {
+  it("keeps forwarding Cmd/Ctrl+W and Cmd/Ctrl+Shift+T to the right panel while the bot chat holds focus (#6310)", () => {
+    document.body.innerHTML = '<div data-bot-chat-column><textarea id="composer"></textarea></div>';
+    document.getElementById("composer")!.focus();
+    try {
+      for (const platform of ["MacIntel", "Win32"]) {
+        const forwarded = forwardedPreviewShortcuts([], getResolvedKeybindings(), true, platform);
+        expect(forwarded.some(({ command }) => String(command).startsWith("botTab."))).toBe(false);
+        expect(forwarded).toContainEqual({ command: "rightPanel.close", shortcut: expect.objectContaining({ key: "w", modKey: true, shiftKey: false }) });
+        expect(forwarded).toContainEqual({ command: "view.reopenClosed", shortcut: expect.objectContaining({ key: "t", modKey: true, shiftKey: true }) });
+      }
+    } finally {
+      document.body.innerHTML = "";
+    }
+  });
+
   it("forwards nothing on the chord with the default keybindings", () => {
     expect(onHardReloadChord("MacIntel")).toEqual([]);
     expect(onHardReloadChord("Win32")).toEqual([]);

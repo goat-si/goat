@@ -99,7 +99,7 @@ impl PenDirectHintCache {
     }
     #[allow(
         clippy::too_many_arguments,
-        reason = "flat gomobile dial report protocol"
+        reason = "flat dial report protocol shared with the Swift and Kotlin bridges"
     )]
     pub fn observe_shared(
         &self,

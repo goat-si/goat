@@ -47,18 +47,20 @@ import { ReadResponseButton } from "../AssistantReader";
 import { canReadResponse } from "./assistantReader";
 import { AssistantForkButton } from "../AssistantForkButton";
 import { resolveUserMessageIntentBadge } from "../userMessageIntentBadge";
-import {
-  AgentMessageFoldHeader,
-  AgentMessageSentByLabel,
-  OpenSenderThreadButton,
-} from "../AgentMessageFold";
 import { MarkdownImageAvailableWidthContext } from "../ThreadMarkdownImage";
 import { USER_BUBBLE_HORIZONTAL_PADDING, WIDE_MARKDOWN_BLOCK_OPTIONS } from "./constants";
 import { MessageAttachmentFile, MessageAttachmentList } from "./MessageAttachments";
 import { ThreadAutomationMessageRow } from "./ThreadAutomationMessageRow";
 import { PrWatchEventRow } from "./PrWatchEventRow";
 import { BoardWakeEventRow } from "./BoardWakeEventRow";
+import { InternalSystemMessageRow } from "./InternalSystemMessageRow";
 import { isBoardWakeText } from "../../../lib/threadBoardEntry";
+import {
+  classifyMobileInternalTurn,
+  isSuppressedMobileAssistantMessage,
+  sanitizeMobileAssistantText,
+  stripMobileInternalEnvelope,
+} from "../../../lib/mobileInternalTurnNotice";
 import { parsePrWatchWake } from "@goat2/client";
 import type { FeedEntryRenderProps } from "./types";
 import { UserMessageContent } from "./UserMessageContent";
@@ -173,9 +175,24 @@ export function renderMessageEntry(
       />
     );
   }
+  // Classify internal/cross-thread/watchdog/remote_reports/runtime-note turns so none ever renders
+  // as a right-aligned "sent by me" user bubble.
+  const internalTurn = isUser
+    ? classifyMobileInternalTurn({
+        text: message.text,
+        createdBy: message.createdBy,
+        senderThreadId: message.senderThreadId,
+        creationSource: message.creationSource,
+        scheduledTaskId: presentation.scheduledTaskId,
+        hasGuest: presentation.attribution === "guest",
+      })
+    : null;
   // A report from a thread this one launched arrives framed for the agent; the phone draws clean report cards.
   const remoteReports =
-    isUser && (presentation.attribution === "agent" || presentation.attribution === "t3code")
+    isUser &&
+    (internalTurn?.kind === "remote_reports" ||
+      presentation.attribution === "agent" ||
+      presentation.attribution === "t3code")
       ? parseRemoteReports(presentation.text)
       : null;
   if (remoteReports !== null) {
@@ -215,18 +232,71 @@ export function renderMessageEntry(
       </Animated.View>
     );
   }
+  if (
+    isUser &&
+    (internalTurn !== null ||
+      presentation.attribution === "agent" ||
+      presentation.attribution === "t3code")
+  ) {
+    const kind = internalTurn?.kind ?? "cross_thread";
+    const rowId = `internal:${message.id}`;
+    const expanded = props.expandedWorkRows[rowId] ?? false;
+    const stripped = stripMobileInternalEnvelope(
+      replaceComposerContextReferences(presentation.text, (ref) => ref.label),
+    );
+    const bodyText = renderAssistantCitationsAsText(stripped.body);
+    return (
+      <InternalSystemMessageRow
+        kind={kind}
+        watchdogCode={internalTurn?.watchdogCode}
+        isGoatSystemAttribution={presentation.attribution === "t3code"}
+        environmentId={props.environmentId}
+        senderThreadId={message.senderThreadId}
+        remoteSender={message.context?.remoteSender}
+        summary={stripped.summary}
+        copyText={stripped.body}
+        timestampLabel={timestampLabel}
+        expanded={expanded}
+        onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
+        iconSubtleColor={iconSubtleColor}
+        attachments={
+          attachments.length > 0 ? (
+            <MessageAttachmentList
+              attachments={attachments}
+              environmentId={props.environmentId}
+              onPressPreview={props.onPressPreview}
+              onPlaybackStart={props.onPlaybackStart}
+            />
+          ) : null
+        }
+        standingInstructions={
+          presentation.standingInstructions ? (
+            <StandingInstructionsRow block={presentation.standingInstructions} />
+          ) : null
+        }
+        renderBody={() =>
+          bodyText.trim().length > 0 ? (
+            <UserMessageContent
+              text={bodyText}
+              environmentId={props.environmentId}
+              context={message.context}
+              markdownStyles={markdownStyles.assistant}
+              reviewCommentColors={props.reviewCommentColors}
+              skills={props.skills}
+              linkHandlers={props.markdownLinkHandlers}
+              renderImage={props.renderMarkdownImage}
+            />
+          ) : null
+        }
+      />
+    );
+  }
   if (isUser) {
     const enterAnimated = isFreshTimestamp(message.createdAt);
-    const foldRowId = presentation.attribution === "agent" ? `agent:${message.id}` : null;
-    const foldExpanded = foldRowId !== null && (props.expandedWorkRows[foldRowId] ?? false);
-    const bubbleBodyVisible = foldRowId === null || foldExpanded;
-    const intentBadge =
-      foldRowId !== null
-        ? null
-        : resolveUserMessageIntentBadge(
-            message.inputIntent,
-            message.projectedItem?.item.status === "pending",
-          );
+    const intentBadge = resolveUserMessageIntentBadge(
+      message.inputIntent,
+      message.projectedItem?.item.status === "pending",
+    );
     const referenceIds = new Set(
       collectComposerContextReferences(message.text).map((reference) => reference.contextId),
     );
@@ -245,14 +315,6 @@ export function renderMessageEntry(
         className="mb-5 mt-2 items-end"
         {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
       >
-        {foldRowId !== null ? (
-          <AgentMessageSentByLabel
-            environmentId={props.environmentId}
-            senderThreadId={message.senderThreadId}
-            remoteSender={message.context?.remoteSender}
-          />
-        ) : null}
-        {presentation.attribution === "t3code" ? <SentByGoatLabel /> : null}
         {presentation.guestName !== undefined ? (
           <GuestMessageName name={presentation.guestName} />
         ) : null}
@@ -261,31 +323,15 @@ export function renderMessageEntry(
           style={{
             backgroundColor: userBubbleColor,
             maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
-            ...(!bubbleBodyVisible
-              ? null
-              : hasReviewCommentContext
-                ? { width: props.reviewCommentBubbleWidth }
-                : hasWideBlock || foldExpanded
-                  ? { width: props.duoColumns ? "85%" : props.userBubbleMaxWidth }
-                  : null),
+            ...(hasReviewCommentContext
+              ? { width: props.reviewCommentBubbleWidth }
+              : hasWideBlock
+                ? { width: props.duoColumns ? "85%" : props.userBubbleMaxWidth }
+                : null),
           }}
         >
           {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
-          {foldRowId !== null ? (
-            <AgentMessageFoldHeader
-              summary={
-                replaceComposerContextReferences(presentation.text, (ref) => ref.label)
-                  .split(/\r?\n/)
-                  .find((line) => line.trim().length > 0)
-                  ?.trim() ?? ""
-              }
-              expanded={foldExpanded}
-              onToggle={() => props.onToggleWorkRow(foldRowId, entry.id)}
-              iconSubtleColor={iconSubtleColor}
-            />
-          ) : null}
-          {bubbleBodyVisible ? (
-            <View className={cn("gap-2 px-3.5 pb-2.5", foldRowId === null && "pt-2.5")}>
+          <View className="gap-2 px-3.5 pb-2.5 pt-2.5">
               {entry.pendingMessage?.attachments.map((attachment, index) =>
                 attachment.type === "image" && attachment.uploadedAttachmentId ? (
                   <MessageAttachmentImage
@@ -458,7 +504,7 @@ export function renderMessageEntry(
                   value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
                 >
                   <CollapsibleUserMessageBody
-                    collapsible={foldRowId === null}
+                    collapsible
                     expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
                     onToggle={() => props.onToggleWorkRow(`message:${message.id}`, entry.id)}
                     bubbleColor={userBubbleColor}
@@ -477,17 +523,8 @@ export function renderMessageEntry(
                 </MarkdownImageAvailableWidthContext>
               ) : null}
             </View>
-          ) : null}
         </View>
-        {bubbleBodyVisible ? (
-          <View className="mt-1 flex-row items-center justify-end gap-1 pr-0.5">
-            {foldRowId !== null ? (
-              <OpenSenderThreadButton
-                environmentId={props.environmentId}
-                senderThreadId={message.senderThreadId}
-                remoteSender={message.context?.remoteSender}
-              />
-            ) : null}
+        <View className="mt-1 flex-row items-center justify-end gap-1 pr-0.5">
             {intentBadge ? (
               <View
                 accessible
@@ -544,7 +581,6 @@ export function renderMessageEntry(
               />
             ) : null}
           </View>
-        ) : null}
         {entry.pendingMessage && !entry.acknowledged ? (
           <PendingMessageWaitReason messageId={entry.pendingMessage.messageId} />
         ) : null}
@@ -552,12 +588,22 @@ export function renderMessageEntry(
     );
   }
 
-  if (!message.streaming && renderedText.trim().length === 0 && attachments.length === 0) {
+  if (!message.streaming && isSuppressedMobileAssistantMessage(message.text, false) && attachments.length === 0) {
+    return null;
+  }
+  const sanitizedAssistantText = sanitizeMobileAssistantText(message.text);
+  const assistantRenderedText =
+    sanitizedAssistantText === message.text
+      ? renderedText
+      : renderAssistantCitationsAsText(sanitizedAssistantText);
+  if (!message.streaming && assistantRenderedText.trim().length === 0 && attachments.length === 0) {
     return null;
   }
 
   const enterAnimated = isFreshTimestamp(message.createdAt);
-  const responseText = showAssistantMeta ? (props.turnCopyTextByTerminalId?.get(message.id) ?? renderedText) : null;
+  const responseText = showAssistantMeta
+    ? sanitizeMobileAssistantText(props.turnCopyTextByTerminalId?.get(message.id) ?? assistantRenderedText)
+    : null;
   return (
     <Animated.View
       className={cn(
@@ -568,12 +614,12 @@ export function renderMessageEntry(
       )}
       {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
     >
-      {message.streaming || renderedText.trim().length > 0 ? (
+      {message.streaming || assistantRenderedText.trim().length > 0 ? (
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <LiveAssistantMarkdownContent
             detailRef={props.detailRef}
             projectedItem={message.projectedItem}
-            fallbackText={message.text}
+            fallbackText={sanitizedAssistantText}
             streaming={message.streaming}
             environmentId={props.environmentId}
             markdownStyles={styles}
@@ -655,15 +701,6 @@ function AssistantStatusBadge(props: { readonly status: string }) {
         {localizeThreadStatus(props.status, gt)}
       </Text>
     </View>
-  );
-}
-
-function SentByGoatLabel() {
-  const gt = useSafeGT();
-  return (
-    <Text className="mb-1 pr-1 font-goat-medium text-2xs text-foreground-muted">
-      {gt("Sent by GOAT")}
-    </Text>
   );
 }
 

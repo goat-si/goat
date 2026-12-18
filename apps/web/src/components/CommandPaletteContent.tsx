@@ -66,12 +66,15 @@ export function CommandPaletteContent({
           {inputAccessory}
         </div>
         <CommandPanel
+          data-panel-size={panelSize}
           className={
             panelSize === "fill"
               ? "flex min-h-0 flex-1 flex-col"
               : panelSize === "tall-list"
                 ? "max-h-[min(34rem,76vh)]"
-                : "flex max-h-[min(28rem,70vh)] min-h-0 flex-col"
+                : // A definite height keeps the palette's silhouette fixed: results, a short list and the empty
+                  // state all fill the same panel (the dialog's max height trims it), so typing never resizes it.
+                  "flex h-[min(28rem,70vh)] max-h-[min(28rem,70vh)] min-h-0 flex-col"
           }
         >
           {children}

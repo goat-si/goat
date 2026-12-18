@@ -13,8 +13,8 @@ import (
 )
 
 // rust_vectors.json is written by the Rust phone core (crates/goat2-mobile-transport tests/svc_l2cd_go_interop.rs).
-// These checks read only its envelopes, so they keep running once pen/mobile, which also checks the outbox and sleep
-// queue state in it, is deleted.
+// These checks read only its envelopes (the Go phone client that also checked the outbox and sleep queue state in it
+// was deleted in mobile Pen L3-B).
 const svcL2CDRustVectors = "../../../crates/goat2-mobile-transport/tests/fixtures/svc_l2cd/rust_vectors.json"
 
 type svcL2CDRust struct {

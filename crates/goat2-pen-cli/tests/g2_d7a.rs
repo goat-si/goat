@@ -199,7 +199,13 @@ fn g2_d7a_a_batch_with_a_binding_and_a_revocation_fails_the_rust_node_closed_dur
         &["--node", &idb, "--noise", &b.noise_pub(), "@echo"],
     );
     assert!(live.err_line().starts_with("pen-ready v1 "));
-    assert_eq!(live.err_line().trim_end(), "pen-path v1 direct lan");
+    // the path class follows the address b serves on (`DirectClass`, both Pens): "lan" for a private one, "other"
+    // when the default route has a public address, as on a self-hosted runner with a public interface
+    let direct_url = format!("ws://{}", std::net::SocketAddr::new(ip, port));
+    assert_eq!(
+        live.err_line().trim_end(),
+        goat2_pen_node::services::path_line("direct", &direct_url)
+    );
     assert_eq!(live.echo(b"live direct session"), b"live direct session");
     assert!(b.ls().get("account").is_none());
 

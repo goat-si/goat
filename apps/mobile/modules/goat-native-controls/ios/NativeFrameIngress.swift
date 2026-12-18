@@ -27,8 +27,8 @@ public protocol NativeFrameSink: AnyObject, Sendable {
   func socketClosed(socketId: String)
 }
 
-/// Socket id -> its sink, read by GoatPenModule's reader threads. Empty unless the Rust client core is on: a socket
-/// without a sink delivers every frame to JavaScript exactly as before. Android twin: NativeFrameIngress.kt.
+/// Socket id -> its sink, read by the Pen socket reader threads (goat-pen-rs). Empty unless the Rust client core is
+/// on: a socket without a sink delivers every frame to JavaScript exactly as before. Android twin: NativeFrameIngress.kt.
 public final class NativeFrameIngress: @unchecked Sendable {
   public static let shared = NativeFrameIngress()
 
@@ -39,7 +39,7 @@ public final class NativeFrameIngress: @unchecked Sendable {
 
   public init() {}
 
-  /// GoatPenModule's call when a socket opened, before its reader starts.
+  /// The socket owner's call when a socket opened, before its reader starts.
   public func opened(socketId: String) {
     lock.lock()
     open.insert(socketId)

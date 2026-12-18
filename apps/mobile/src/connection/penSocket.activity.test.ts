@@ -45,9 +45,6 @@ const fakes = vi.hoisted(() => {
   };
   return { native, emit, socketIds, closes };
 });
-vi.mock("@goat/mobile-pen-native", () => {
-  throw new Error("the Go Pen module was loaded");
-});
 vi.mock("expo", () => ({
   requireOptionalNativeModule: (name: string) => (name === "GoatPenRs" ? fakes.native : null),
 }));

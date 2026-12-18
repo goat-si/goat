@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 35] = [
+pub const PERSON_ONLY_KEYS: [&str; 36] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -190,10 +190,11 @@ pub const PERSON_ONLY_KEYS: [&str; 35] = [
     "cliProxyEnabled",
     "cliProxyEndpoint",
     "providerOrder",
+    "modelFavorites",
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 56] = [
+pub const ALL_KNOWN_KEYS: [&str; 57] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -246,6 +247,7 @@ pub const ALL_KNOWN_KEYS: [&str; 56] = [
     "cliProxyEnabled",
     "cliProxyEndpoint",
     "providerOrder",
+    "modelFavorites",
     "remoteLiveAccess",
     "notifications",
     "proactiveBot",
@@ -262,7 +264,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 56] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 57] = [
     SettingDescriptor {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -576,6 +578,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 56] = [
         description: "Provider instance ids in the order Settings > Providers and the model picker show them ([] is the built-in order).",
     },
     SettingDescriptor {
+        key: "modelFavorites",
+        value_type: "array",
+        agent_writable: false,
+        description: "Models the person starred in the model picker ({provider, model} each, in the order starred).",
+    },
+    SettingDescriptor {
         key: "remoteLiveAccess",
         value_type: "object",
         agent_writable: false,
@@ -661,6 +669,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         }
         "memorySemanticEnabled" => "Local semantic memory embeddings toggle is person-only.",
         "providerOrder" => "The order of providers is chosen by a person in Settings > Providers.",
+        "modelFavorites" => "A person stars models in the model picker.",
         "remoteLiveAccess" => {
             "A person chooses how far other devices see and control this machine live."
         }
@@ -1311,6 +1320,7 @@ pub fn build_update_frame(
         memory_semantic_enabled: None,
         automatic_git_fetch_interval,
         provider_order: None,
+        set_model_favorites: None,
         remote_live_access: None,
         notifications: None,
         proactive_bot: None,
@@ -1376,6 +1386,7 @@ pub fn text_generation_update_frame(
         memory_semantic_enabled: None,
         automatic_git_fetch_interval: None,
         provider_order: None,
+        set_model_favorites: None,
         remote_live_access: None,
         notifications: None,
         proactive_bot: None,
@@ -1522,6 +1533,11 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_provider_order(key, value)?;
             Ok(())
         }
+        "modelFavorites" => {
+            serde_json::from_value::<Vec<goat2_contracts::ModelFavorite>>(value.clone())
+                .map_err(|_| invalid_value_error(key))?;
+            Ok(())
+        }
         "memoryDreamAuthorizedProviders" => {
             parse_dream_authorized_providers(key, value)?;
             Ok(())
@@ -1645,6 +1661,15 @@ pub fn build_human_update_frame(
             ErrorCode::InvalidRequest,
             "routing_settings_requires_dedicated_endpoint",
             "Proxy routing settings must be updated through the local UI routing endpoint (/api/fleet/routing-settings).",
+            false,
+        )));
+    }
+    // goat-si/goat#6330: stars change one at a time (update_settings.setModelFavorites), never as a whole list.
+    if patch.contains_key("modelFavorites") {
+        return Err(Box::new(SurfaceError::new(
+            ErrorCode::InvalidRequest,
+            "model_favorites_requires_star",
+            "Model favorites are starred and unstarred in the model picker.",
             false,
         )));
     }
@@ -1955,6 +1980,7 @@ pub fn build_human_update_frame(
         mcp_eager_servers,
         disabled_built_in_skills,
         provider_order,
+        set_model_favorites: None,
         remote_live_access,
         notifications,
         proactive_bot,
@@ -2158,6 +2184,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "worktreeCleanup"
             | "snoozePresets"
             | "providerOrder"
+            | "modelFavorites"
             | "memoryDreamModel"
             | "memoryDreamAuthorizedProviders"
             | "blockedBrowserHosts"
@@ -2205,6 +2232,34 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
             Some(json!(settings.sidebar_auto_settle_keep_pull_requests))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod model_favorites_tests {
+    //! goat-si/goat#6330: stars are a person's setting that changes one star at a time
+    //! (update_settings.setModelFavorites); no settings patch, agent or person, replaces the list.
+    use super::*;
+
+    #[test]
+    fn model_favorites_are_person_only_and_never_written_as_a_whole_list() {
+        assert!(is_known_key("modelFavorites"));
+        assert!(is_person_only("modelFavorites"));
+        assert!(!is_agent_writable("modelFavorites"));
+        let mut patch = Map::new();
+        patch.insert(
+            "modelFavorites".to_owned(),
+            json!([{ "provider": "codex", "model": "gpt-6-luna" }]),
+        );
+        assert!(validate_human_patch(&patch).is_ok());
+        let refused = build_human_update_frame("r".into(), "c".into(), &patch)
+            .expect_err("a whole list is refused");
+        assert_eq!(refused.reason, "model_favorites_requires_star");
+        patch.insert(
+            "modelFavorites".to_owned(),
+            json!([{ "provider": "codex" }]),
+        );
+        assert!(validate_human_patch(&patch).is_err());
     }
 }
 

@@ -1,4 +1,4 @@
-//! MagicDNS names as direct candidates (Go `pen/mobile/magicnames.go`).
+//! MagicDNS names as direct candidates (ported from the Go phone client's `magicnames.go`, deleted in mobile Pen L3-B).
 //!
 //! A person may give a paired machine a route by its tailnet name (`studio.tail1234.ts.net:47021`). Names never reach
 //! the race or the system resolver: this cache resolves them through Tailscale's resolver only

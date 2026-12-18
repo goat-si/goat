@@ -44,7 +44,9 @@ use tokio::sync::Semaphore;
 
 use crate::core::Host;
 use crate::runner::Runner;
-use crate::team_routines::{TEAM_ROUTINE_INLINE_PREFIX, TEAM_ROUTINE_REF_PREFIX};
+/// Whether a prompt is a team routine (reference or inline definition), parsed as a whole by
+/// `team_routines::resolve_team_routine_from_prompt`; shared with the WebSocket schedule checks.
+pub use goat2_host_ports::scheduled_tasks::edit::is_team_routine_prompt;
 
 /// Default minimum gap between two MCP-event firings of one routine.
 pub const DEFAULT_MIN_FIRE_GAP_MS: i64 = 10_000;
@@ -383,13 +385,6 @@ fn neutralize(input: &str) -> Result<String, ScheduleError> {
             }
         })
         .into_owned())
-}
-
-/// Whether `prompt` is a team routine (reference or inline definition), parsed as a whole by
-/// `team_routines::resolve_team_routine_from_prompt`.
-pub fn is_team_routine_prompt(prompt: &str) -> bool {
-    let trimmed = prompt.trim();
-    trimmed.starts_with(TEAM_ROUTINE_INLINE_PREFIX) || trimmed.starts_with(TEAM_ROUTINE_REF_PREFIX)
 }
 
 /// The prompt a firing for `event` sends: the routine prompt with the framed event appended

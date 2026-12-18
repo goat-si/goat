@@ -89,6 +89,25 @@ export function enrichedLinkVariantPattern(url: string) {
   return `^${url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
 }
 
+/** Web's cap for a thread chip in prose: min(24rem, 100%) (`ContextChip.tsx`, the neutral pill). */
+const LINK_PILL_MAX_WIDTH = 384;
+/**
+ * The share of the text column a pill may take. Native pills otherwise grow to the full text width,
+ * and line breaking keeps the punctuation around a link on its line (`(` before, `):` after),
+ * so a long thread title left `(` and `):` on lines of their own. The rest of the column
+ * covers nested list indents and that punctuation.
+ */
+const LINK_PILL_WINDOW_SHARE = 0.6;
+
+/**
+ * The widest a thread pill draws in a text column this wide (the window where the column is
+ * unknown); its label ends in an ellipsis past it. 0 lets native use the text width.
+ */
+export function enrichedLinkPillMaxWidth(columnWidth: number): number {
+  if (!Number.isFinite(columnWidth) || columnWidth <= 0) return 0;
+  return Math.floor(Math.min(LINK_PILL_MAX_WIDTH, columnWidth * LINK_PILL_WINDOW_SHARE));
+}
+
 export const ENRICHED_INLINE_FILE_LINK_REGEX =
   /^(?!\S*:\/\/)(?:(?:\.{1,2}[\\/]|~[\\/]|\/(?:Users|home|tmp|var|etc|opt|mnt|Volumes|private|root|usr|bin|sbin|lib|lib64|srv|dev|proc|sys|run|boot|media|workspace|workspaces)\/|[A-Za-z]:[\\/])[^\s`]+|(?:[\p{L}\p{M}\p{N}._-]+[\\/])+[\p{L}\p{M}\p{N}._-]+\.[A-Za-z0-9_-]+(?::\d+(?::\d+|-\d+)?)?|[\p{L}\p{M}\p{N}._-]+\.[A-Za-z0-9_-]+:\d+(?::\d+|-\d+)?)$/u;
 

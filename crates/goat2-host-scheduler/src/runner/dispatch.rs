@@ -352,6 +352,7 @@ impl Runner {
             .unwrap_or_else(|| crate::util::new_id("fire"));
         let requested_at = format_rfc3339_ms(now_ms);
         let mut effective_prompt = task.prompt.clone();
+        let mut outer_gate_output: Option<String> = None;
 
         // 0-token `gate_script` pre-check: runs BEFORE thread creation or LLM turn admission.
         if let Some(script) = task.gate_script.as_deref() {
@@ -419,25 +420,20 @@ impl Runner {
                     return Err(ScheduleError::InvalidRequest(error));
                 }
                 crate::gate_script::GateDecision::Proceed { output } => {
-                    if let Some(out) = output {
-                        let nonce = uuid::Uuid::new_v4().simple().to_string();
-                        effective_prompt = crate::gate_script::append_framed_gate_output(
-                            &effective_prompt,
-                            &out,
-                            &nonce,
-                        );
-                    }
+                    outer_gate_output = output;
                 }
             }
         }
 
         // Declarative team routine dispatch (`goat-team-routine/v1\n...` or `team-routine:<id>`).
+        // Resolve from the unmodified `task.prompt` so outer `gate_script` stdout never corrupts
+        // the team routine reference or inline JSON/TOML body; forward stdout into `{{gate.output}}`.
         if let Some(team_spec) = crate::team_routines::resolve_team_routine_from_prompt(
             &host.options().data_dir,
-            &effective_prompt,
+            &task.prompt,
         )? {
             let (team_cwd, effective_mode) = resolve_gate_context(host, &task);
-            let record = crate::team_routines::TeamRoutineExecutor::execute(
+            let record = crate::team_routines::TeamRoutineExecutor::execute_with_gate_output(
                 self,
                 host,
                 &team_spec,
@@ -445,6 +441,7 @@ impl Runner {
                 &firing_id,
                 std::path::Path::new(&team_cwd),
                 &effective_mode,
+                outer_gate_output,
             )
             .await?;
             let completed_at = Some(format_rfc3339_ms(self.now_ms()));
@@ -543,6 +540,12 @@ impl Runner {
                     Err(ScheduleError::InvalidRequest(err_msg))
                 }
             };
+        }
+
+        if let Some(out) = outer_gate_output {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            effective_prompt =
+                crate::gate_script::append_framed_gate_output(&effective_prompt, &out, &nonce);
         }
 
         let is_fresh_thread = task.bound_thread_id.is_none();

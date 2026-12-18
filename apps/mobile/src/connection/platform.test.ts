@@ -68,7 +68,6 @@ vi.mock("./penShell", () => ({
     addNetworkPathListener: (listener: (event: { summary: string; satisfied: boolean }) => void) => native.addNetworkPathListener(listener),
     addLanCandidateListener: (listener: (event: { nodeId: string }) => void) => native.addLanCandidateListener(listener),
     addBackgroundQuiesceListener: (listener: () => void) => native.addBackgroundQuiesceListener(listener),
-    goNativeEntries: () => [],
   }),
   goFreeLanCandidates: async () => [],
 }));

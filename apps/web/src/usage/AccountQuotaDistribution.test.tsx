@@ -211,6 +211,13 @@ describe("AccountQuotaDistribution in V1UsageScreen", () => {
     // Clicking a machine pill scopes to that machine
     const pill = container.querySelector<HTMLButtonElement>('[data-usage-machine-pill="node-a-1"]');
     expect(pill?.textContent).toContain("cc-a-1");
+    // Machines read as quiet text buttons inside the bordered account card: no bordered pill per machine.
+    for (const control of [pill, toggleA]) {
+      const classes = control?.className.split(/\s+/) ?? [];
+      expect(classes).not.toContain("border");
+      expect(classes.some((name) => name.startsWith("border-"))).toBe(false);
+      expect(classes).toContain("hover:bg-(--surface-row-hover)");
+    }
     act(() => {
       pill?.click();
     });

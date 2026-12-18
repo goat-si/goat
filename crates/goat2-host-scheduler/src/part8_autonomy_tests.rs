@@ -550,3 +550,116 @@ prompt = "Nested answer only"
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn outer_gate_script_stdout_preserves_team_routine_resolution_and_forwards_gate_output() {
+    use goat2_contracts::LogEvent;
+    let (dir, host, _fake) = open_test_host(true).await;
+    let cwd = dir.path().display().to_string();
+    let bot_tid = host
+        .bot(&goat2_contracts::BotId::new("goat"))
+        .unwrap()
+        .session_thread_id;
+
+    // 1. File-referenced `team-routine:<id>` with an outer `gate_script` that prints stdout.
+    let routines_dir = dir.path().join("team-routines");
+    std::fs::create_dir_all(&routines_dir).unwrap();
+    std::fs::write(
+        routines_dir.join("gated-ref.toml"),
+        r#"
+id = "gated-ref"
+name = "Gated Ref Team"
+[schedule]
+type = "interval"
+everyMs = 300000
+[[steps]]
+id = "check"
+prompt = "Inspect ref gate: {{gate.output}}"
+"#,
+    )
+    .unwrap();
+
+    let ref_task = host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Gated ref team".into(),
+            prompt: "team-routine:gated-ref".into(),
+            bound_thread_id: None,
+            schedule: StoredSchedule::Interval { every_ms: 300_000 },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            creator_runtime_mode: Some(RuntimeMode::FullAccess),
+            creator_cwd: Some(cwd.clone()),
+            gate_script: Some("echo outer-ref-signal".into()),
+            gate_timeout_ms: Some(5_000),
+            ..Default::default()
+        })
+        .unwrap();
+    let seq_before_ref = host.store().last_seq(&bot_tid).unwrap_or(0);
+    let ref_outcome = host
+        .scheduled_tasks()
+        .run_now(&host, &ref_task.scheduled_task_id, None)
+        .await
+        .expect("outer gate stdout must not break team-routine:<id> resolution");
+    assert_eq!(ref_outcome.dispatch_status, "accepted");
+    let ref_inputs: Vec<String> = host
+        .store()
+        .read_after(&bot_tid, seq_before_ref)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(ev) => Some(ev.text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        ref_inputs
+            .iter()
+            .any(|text| text.contains("outer-ref-signal") && text.contains("step=\"gate\"")),
+        "expected forwarded outer gate output in ref step prompt, got: {ref_inputs:?}"
+    );
+
+    // 2. Inline `goat-team-routine/v1\n{...}` with an outer `gate_script` that prints stdout.
+    let inline_prompt = "goat-team-routine/v1\n{\"id\":\"gated-inline\",\"name\":\"Gated Inline\",\"schedule\":{\"type\":\"interval\",\"everyMs\":300000},\"steps\":[{\"id\":\"check\",\"prompt\":\"Inspect inline gate: {{gate.output}}\"}]}";
+    let inline_task = host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Gated inline team".into(),
+            prompt: inline_prompt.into(),
+            bound_thread_id: None,
+            schedule: StoredSchedule::Interval { every_ms: 300_000 },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            creator_runtime_mode: Some(RuntimeMode::FullAccess),
+            creator_cwd: Some(cwd),
+            gate_script: Some("echo outer-inline-signal".into()),
+            gate_timeout_ms: Some(5_000),
+            ..Default::default()
+        })
+        .unwrap();
+    let seq_before_inline = host.store().last_seq(&bot_tid).unwrap_or(0);
+    let inline_outcome = host
+        .scheduled_tasks()
+        .run_now(&host, &inline_task.scheduled_task_id, None)
+        .await
+        .expect("outer gate stdout must not break inline team routine JSON resolution");
+    assert_eq!(inline_outcome.dispatch_status, "accepted");
+    let inline_inputs: Vec<String> = host
+        .store()
+        .read_after(&bot_tid, seq_before_inline)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(ev) => Some(ev.text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        inline_inputs
+            .iter()
+            .any(|text| text.contains("outer-inline-signal") && text.contains("step=\"gate\"")),
+        "expected forwarded outer gate output in inline step prompt, got: {inline_inputs:?}"
+    );
+
+    host.shutdown().await;
+}

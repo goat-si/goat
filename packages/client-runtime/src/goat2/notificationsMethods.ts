@@ -15,8 +15,11 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import type { HostSettings } from "@goat2/contracts-rs";
 import type { HostFrame } from "./frames.ts";
+import { goat2ModelFavoriteChanges } from "./phonePolicy.ts";
 import type { Goat2Wire } from "./threadRegistry.ts";
+import { Goat2WireError } from "./wire.ts";
 
 const presenceSeqByWire = new WeakMap<object, number>();
 
@@ -194,3 +197,72 @@ export const registerGoat2NotificationsMethods = () => ({
       Effect.orElseSucceed(() => false),
     ),
 });
+
+// Model picker stars (goat-si/goat#6330): a phone's v1 `server.updateSettings` that changes only model favorites
+// becomes one `update_settings { setModelFavorites }`, a phone-safe field under `settings:write`. The settings feed
+// then carries the saved list back as HostSettings.modelFavorites, which the session projects to v1 `settings.favorites`.
+/** Shown when the computer's GOAT predates HostSettings.modelFavorites and cannot keep stars. */
+export const GOAT2_MODEL_FAVORITES_OUTDATED_MESSAGE =
+  "Update GOAT on this computer to save favorite models from your phone.";
+
+/** The phone_hello capability of a host that keeps model picker stars (crates/goat2-host-ws/src/ws/phone_live_view.rs). */
+export const GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES = "model_favorites" as const;
+
+/** Shown for any other settings change: those stay on the computer's own GOAT window. */
+export const GOAT2_SETTINGS_LOCAL_ONLY_MESSAGE = "This action is only available on the host desktop app.";
+
+/** The host's current settings, from the first frame of its settings feed. */
+function readHostSettings(wire: Goat2Wire): Effect.Effect<HostSettings, Goat2WireError> {
+  return wire.subscribe({ type: "subscribe_settings" }).pipe(
+    Stream.filter((frame) => frame.type === "settings"),
+    Stream.take(1),
+    Stream.runHead,
+    Effect.timeoutOption("5 seconds"),
+    Effect.mapError(
+      (error: unknown) =>
+        new Goat2WireError({
+          message:
+            typeof (error as { message?: unknown })?.message === "string"
+              ? (error as { message: string }).message
+              : "The computer did not return its settings.",
+        }),
+    ),
+    Effect.flatMap((first) => {
+      const frame = Option.flatten(first);
+      return Option.isSome(frame) && frame.value.type === "settings"
+        ? Effect.succeed(frame.value.settings)
+        : Effect.fail(new Goat2WireError({ message: "The computer did not return its settings." }));
+    }),
+  );
+}
+
+/**
+ * `server.updateSettings` on a GOAT 2 host: stars and unstars models, refuses everything else. Answers the
+ * host's settings read back after the change, projected by `project` (the session's v1 shape), as v1 answered
+ * the updated settings (apps/server/src/ws.ts:2482-2488 @916b5ccc1b2).
+ */
+export function updateGoat2ModelFavorites<A>(
+  wire: Goat2Wire,
+  input: unknown,
+  project: (settings: HostSettings, keepsFavorites: boolean) => A,
+): Effect.Effect<A, Goat2WireError | unknown> {
+  return Effect.gen(function* () {
+    const changes = goat2ModelFavoriteChanges(input);
+    if (changes === null) {
+      return yield* Effect.fail(new Goat2WireError({ message: GOAT2_SETTINGS_LOCAL_ONLY_MESSAGE }));
+    }
+    const hello = yield* wire.hello;
+    const keepsFavorites = hello.hello.capabilities.includes(GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES);
+    // Nothing to send: a v1 migration of phone-kept stars has nothing to move, the host's list is the record.
+    if (changes.length === 0) return project(yield* readHostSettings(wire), keepsFavorites);
+    if (!keepsFavorites) {
+      return yield* Effect.fail(new Goat2WireError({ message: GOAT2_MODEL_FAVORITES_OUTDATED_MESSAGE }));
+    }
+    yield* wire.command({
+      type: "update_settings",
+      setModelFavorites: changes.map(({ provider, model, favorite }) => ({ provider, model, favorite })),
+    });
+    // The host saves before it publishes, so this read already holds the change (and any other client's).
+    return project(yield* readHostSettings(wire), true);
+  });
+}

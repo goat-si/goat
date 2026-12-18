@@ -229,7 +229,7 @@ ES256 JWT + `fetch`, zero extra dependencies):
   `ASC_ISSUER_ID`, upload still succeeds and exits `0` while printing an actionable notice showing
   how to configure `~/.appstoreconnect/goat2.env` or run `--distribute-only --build-number <N>`
   later. Partial API key configuration (setting only one or two of the three variables) fails fast.
-- **`--distribute-only`**: Skips `expo prebuild`, `GoatPen.xcframework`, archive, export, and upload,
+- **`--distribute-only`**: Skips `expo prebuild`, the goat-pen-rs build, archive, export, and upload,
   and runs only the App Store Connect external distribution step. Requires an explicit
   `--build-number <N>`, explicit build identity (`--short-version <X.Y.Z>` or
   `--asc-build-id <id>`), and complete ASC API credentials.

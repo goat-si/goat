@@ -14,6 +14,7 @@ const FEATURE_CONTEXTS = [
   "modelPickerOpen",
   "composerFocus",
   "rightPanelOpen",
+  "botChatFocus",
 ];
 
 function isFeatureScoped(when: string | undefined): boolean {

@@ -1,0 +1,143 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import "./app.css";
+import "./index.css";
+import "./lift-entry.css";
+import { MediaStudioMode } from "./slot-features/media-studio/MediaStudioMode.tsx";
+
+// Media Studio keeps its silhouette: the prompt bar's option chips and the sidebar's Ratio and Quality sections keep
+// their slots for a model with no choices (dimmed Auto), and the providers pane fits the studio's width instead of a
+// fixed 288px column that squeezed the stage.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const BASE = { kind: "image", operations: ["generate_image", "edit_image"], configured: true, maxReferenceImages: 4, supportsTransparentBackground: true, supportsMask: false, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, durationsSeconds: [] };
+const CAPABILITIES = {
+  models: [
+    { ...BASE, provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", routeDetail: "codex CLI", aspectRatios: [], resolutions: [] },
+    { ...BASE, provider: "openai", modelId: "gpt-image-test", displayName: "GPT Image Test", routeKind: "byok", routeDetail: "OPENAI_API_KEY", requiredSecretName: "OPENAI_API_KEY", aspectRatios: ["1:1", "16:9"], resolutions: ["1K", "2K"] },
+  ],
+  providers: [
+    { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "codex CLI", cliAuth: "signed_in" },
+    { provider: "openai", displayName: "OpenAI", routeKind: "byok", detected: true, enabled: true, ready: true, secretName: "OPENAI_API_KEY", hasStoredKey: true, routeDetail: "OPENAI_API_KEY" },
+  ],
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:41234/ws", token: "tok-silhouette" };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const body = String(input).endsWith("/api/media-gen/capabilities") ? CAPABILITIES : { items: [], total: 0 };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+});
+
+afterEach(() => {
+  delete window.goat2Host;
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+async function mountStudio(width: number) {
+  await page.viewport(width, 820);
+  const host = document.createElement("div");
+  host.style.width = width + "px";
+  host.style.height = "820px";
+  host.style.display = "flex";
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={(c) => c} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
+  });
+  return {
+    host,
+    async unmount() {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+const chipSlots = (host: HTMLElement) =>
+  [...host.querySelectorAll<HTMLElement>("[data-media-prompt-bar] [data-media-chip]")].map((chip) => chip.dataset.mediaChip);
+
+async function pickModel(host: HTMLElement, modelId: string) {
+  await expect.poll(() => host.querySelector(`[data-media-sidebar] [data-media-model="${modelId}"]`)).not.toBeNull();
+  await act(async () => {
+    host.querySelector<HTMLElement>(`[data-media-sidebar] [data-media-model="${modelId}"]`)!.click();
+  });
+  await expect.poll(() => host.querySelector(`[data-media-sidebar] [data-media-model="${modelId}"]`)?.getAttribute("aria-checked")).toBe("true");
+}
+
+describe("Media Studio silhouette", () => {
+  it("keeps every option chip and sidebar section in place when the model offers no choices", async () => {
+    const studio = await mountStudio(1280);
+    try {
+      const { host } = studio;
+      await pickModel(host, "gpt-image-test");
+      const withChoices = chipSlots(host);
+      expect(withChoices).toEqual(["mode", "reference", "model", "ratio", "quality", "count"]);
+      expect(host.querySelectorAll("[data-media-chip-unavailable]")).toHaveLength(0);
+      expect(host.querySelectorAll("[data-media-option-unavailable]")).toHaveLength(0);
+
+      await pickModel(host, "codex-cli-image");
+      expect(chipSlots(host)).toEqual(withChoices);
+      const unavailable = [...host.querySelectorAll<HTMLElement>("[data-media-chip-unavailable]")];
+      expect(unavailable.map((chip) => chip.dataset.mediaChip)).toEqual(["ratio", "quality"]);
+      for (const chip of unavailable) {
+        expect(chip.getAttribute("aria-disabled")).toBe("true");
+        expect(chip.textContent).toBe("Auto");
+        expect(Number(getComputedStyle(chip).opacity)).toBeLessThan(1);
+        // Inert: pressing it opens no option menu.
+        await act(async () => chip.click());
+        expect(host.querySelector(".ms-menu")).toBeNull();
+      }
+      for (const section of ["ratio", "quality"]) {
+        const el = host.querySelector(`[data-media-side-section="${section}"]`);
+        expect(el, section).not.toBeNull();
+        expect(el!.querySelector("[data-media-option-unavailable]"), section).not.toBeNull();
+        expect(el!.textContent).toContain("Set by the model");
+      }
+    } finally {
+      await studio.unmount();
+    }
+  });
+
+  it("sizes the providers pane to the studio: a side column when wide, the studio's whole width when narrow", async () => {
+    for (const width of [1280, 760]) {
+      const studio = await mountStudio(width);
+      try {
+        const { host } = studio;
+        await expect.poll(() => host.querySelector("[data-media-providers-toggle]")).not.toBeNull();
+        await act(async () => host.querySelector<HTMLElement>("[data-media-providers-toggle]")!.click());
+        await expect.poll(() => host.querySelector("[data-media-providers-panel]")).not.toBeNull();
+        const paneEl = host.querySelector<HTMLElement>("[data-media-providers-panel]")!;
+        // Measure after the pane's entrance animation settles.
+        await Promise.all(paneEl.getAnimations().map((animation) => animation.finished));
+        const body = host.querySelector<HTMLElement>(".ms-body")!.getBoundingClientRect();
+        const stage = host.querySelector<HTMLElement>(".ms-stage")!.getBoundingClientRect();
+        const pane = paneEl.getBoundingClientRect();
+        expect(pane.right, `${width}: pane stays inside the studio`).toBeLessThanOrEqual(body.right + 0.5);
+        if (body.width > 720) {
+          expect(getComputedStyle(paneEl).position).toBe("static");
+          expect(pane.width).toBeLessThanOrEqual(288);
+          expect(pane.width).toBeGreaterThanOrEqual(240);
+          expect(stage.width + pane.width).toBeLessThanOrEqual(body.width + 0.5);
+        } else {
+          // The pane takes the studio's place; the stage, its prompt bar and menus leave the page and the focus
+          // order until the pane closes, so nothing sits half hidden under it.
+          expect(Math.abs(pane.width - body.width)).toBeLessThanOrEqual(0.5);
+          expect(getComputedStyle(host.querySelector<HTMLElement>(".ms-stage")!).display).toBe("none");
+          const prompt = host.querySelector<HTMLTextAreaElement>("[data-media-prompt-input]")!;
+          prompt.focus();
+          expect(document.activeElement).not.toBe(prompt);
+          await act(async () => host.querySelector<HTMLElement>("[data-media-providers-close]")!.click());
+          await expect.poll(() => getComputedStyle(host.querySelector<HTMLElement>(".ms-stage")!).display).toBe("flex");
+        }
+      } finally {
+        await studio.unmount();
+      }
+    }
+  });
+});

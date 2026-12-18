@@ -195,14 +195,30 @@
   border-bottom-color: transparent;
 }
 
-[data-v1]:is([data-composer-style="minimal"] *) [data-slot="composer-host"] {
-  border-color: transparent;
-  background-color: transparent;
+/* #6317: every composer style keeps one bounded card (fill plus edge) whether or not a banner is attached. With a banner
+   attached the card moves from Host to Main (ComposerSurface.tsx), so each style styles both places the same way.
+   Docked: Host goes fully clear, and Main draws the docked edge (top and sides, open bottom) as offset rings, so it never
+   shows a fill without an edge or Host's highlight above the banner. */
+[data-v1]:is([data-composer-style="docked"] *) [data-slot="composer-shell"]:has([data-composer-banner-surface="attached"]) [data-slot="composer-host"] {
   box-shadow: none;
 }
 
-[data-v1]:is([data-composer-style="minimal"] *) [data-chat-composer-body] {
-  border-bottom: 1px solid var(--border-bevel-inner);
+[data-v1]:is([data-composer-style="docked"] *) [data-slot="composer-shell"]:has([data-composer-banner-surface="attached"]) [data-chat-composer-main-surface] {
+  box-shadow:
+    0 -1px 0 0 var(--border-bevel-inner),
+    -1px 0 0 0 var(--border-bevel-inner),
+    1px 0 0 0 var(--border-bevel-inner),
+    inset 0 1px 0 var(--bevel-highlight);
+}
+
+/* Minimal: the same card as floating, flat (no lift shadow, no bevel highlight). It used to clear Host and draw only a
+   line under the input, so the composer was a box while a status line was attached and a bare line otherwise (#6317). */
+[data-v1]:is([data-composer-style="minimal"] *) [data-slot="composer-host"] {
+  box-shadow: none;
+}
+
+[data-v1]:is([data-composer-style="minimal"] *) [data-slot="composer-shell"]:has([data-composer-banner-surface="attached"]) [data-chat-composer-main-surface] {
+  box-shadow: 0 0 0 1px var(--border-bevel-inner);
 }
 
 [data-v1]:is([data-toolbar-density="compact"] *) [data-chat-composer-body] {
@@ -349,8 +365,10 @@
 /* The timeline's 40px bottom fade (d4751eb9fb), drawn as a gradient to the timeline's own background over its viewport
    (the scroller's positioned parent, the same box). The timeline sits on opaque bg-background, so fading toward
    --background gives the mask's pixels: content (and the scrollbar) blend into the same color over the same 40px. The
-   minimap (z-40) and the scroll-to-end pill (outside the viewport) stay above it; it never takes pointer events. */
-[data-v1] [data-goat2-timeline-root] [data-assistant-citation-viewport]::after {
+   minimap (z-40) and the scroll-to-end pill (outside the viewport) stay above it; it never takes pointer events.
+   Only while more of the conversation sits below (V1ThreadTimeline's data-timeline-more-below): at the very end it faded
+   the last message, so a finished chat looked cut off (#6317). */
+[data-v1] [data-goat2-timeline-root][data-timeline-more-below] [data-assistant-citation-viewport]::after {
   content: "";
   position: absolute;
   inset-inline: 0;

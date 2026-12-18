@@ -1,7 +1,7 @@
 //! Pen 2 `PathRace` candidate deduplication, head-start scheduling, `RelayWinnerCache`,
 //! pure race-decision state machine, MagicDNS Quad100 tailnet-only validation, and
 //! identity/epoch-bound direct-address caches (`pen/internal/pathrace/pathrace.go`,
-//! `pen/internal/magicdns/resolve.go`, `pen/mobile/direct_addrs.go`).
+//! `pen/internal/magicdns/resolve.go`, the deleted Go phone client's `direct_addrs.go`).
 
 use crate::pen::wire::{close_code, is_allowed_qr_direct_ip, relay_key};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -71,7 +71,7 @@ pub fn validate_direct_socket_addr(raw: &str, allow_loopback: bool) -> Option<So
     None
 }
 
-/// A cached direct candidate another transport's cache handed over (`pen/mobile`
+/// A cached direct candidate another transport's cache handed over (the deleted Go phone client's
 /// `DirectAddrCache.SharedHints`): accepted only in its canonical bare `ip:port` form and only when
 /// this transport dials it (`pen/conformance-vectors/06-direct-hint-handoff.json`).
 pub fn shared_direct_candidate(raw: &str, allow_loopback: bool) -> Option<SocketAddr> {
@@ -200,7 +200,7 @@ pub fn path_generation() -> u64 {
 
 /// After a network path change (a VPN or Tailscale coming up, Wi-Fi to cellular): every relay winner of the process and
 /// every resolved MagicDNS name is forgotten, so the next dial to every node gives its direct candidates their head start
-/// again and resolves names on the new path (Go `pen/mobile/magicnames.go` `ForgetRelayWinners`, which clears
+/// again and resolves names on the new path (the deleted Go phone client's `ForgetRelayWinners`, which cleared
 /// `pathrace`'s process set and `magicNames`). Rust keeps one winner set per service; the generation reaches them all.
 pub fn forget_paths() {
     PATH_GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -315,7 +315,7 @@ impl RelayWinnerCache {
     }
 }
 
-/// Identity- and epoch-bound direct-address cache (`pen/mobile/direct_addrs.go:403-515`).
+/// Identity- and epoch-bound direct-address cache (ported from the deleted Go phone client's `direct_addrs.go`).
 /// Keyed by `(node_id, noise_pub)` with a monotonic unpair/clear epoch so stale async writes after
 /// unpairing a machine are silently dropped.
 #[derive(Debug, Default)]

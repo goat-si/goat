@@ -46,7 +46,7 @@ const mocks = vi.hoisted(() => ({
     accountEmail: "",
   },
   workspace: {
-    state: { isLoadingConnections: false as boolean },
+    state: { isLoadingConnections: false as boolean, hasConnectingEnvironment: false as boolean },
     environments: [] as Array<{
       readonly environmentId: string;
       readonly environmentLabel: string;
@@ -69,6 +69,9 @@ const mocks = vi.hoisted(() => ({
     listedBots: [] as Array<{ readonly name: string }>,
     connected: true,
     canRetryBots: true,
+    loadingBots: false,
+    connecting: false,
+    machinesConnecting: false,
     error: null as string | null,
     retryBots: vi.fn(),
     bots: [{ kind: "main" as const, profile: null }] as Array<
@@ -559,6 +562,10 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.connected = true;
     mocks.roster.error = null;
     mocks.roster.canRetryBots = true;
+    mocks.roster.loadingBots = false;
+    mocks.roster.connecting = false;
+    mocks.roster.machinesConnecting = false;
+    mocks.workspace.state.hasConnectingEnvironment = false;
     mocks.workspace.environments = [];
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
@@ -684,6 +691,108 @@ describe("BotsTabScreen live production data", () => {
       await act(async () => vi.advanceTimersByTimeAsync(3_000));
       expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
       expect(screen.host.textContent).toContain("Bots did not answer in time.");
+    } finally { screen.unmount(); vi.useRealTimers(); }
+  });
+
+  // Owner report: a slow first load on the phone showed a failure while it was still loading.
+  it.each(["read", "Home connection", "unchosen Home", "entry machine outside the view"] as const)("keeps the skeleton calm while the roster %s is in progress, then bounds it", async (busy) => {
+    vi.useFakeTimers();
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac",
+      connectionState: busy === "read" ? "connected" : "connecting" }];
+    mocks.roster.waitingForRoster = true;
+    mocks.roster.rosterPending = true;
+    mocks.roster.bots = [];
+    if (busy === "read") mocks.roster.loadingBots = true;
+    else {
+      // A supervisor that keeps reconnecting the selected Home, or several machines still
+      // connecting before one is chosen as Home (no selected entry, so no Home connecting flag).
+      mocks.roster.connected = false;
+      mocks.roster.canRetryBots = false;
+      if (busy === "Home connection") mocks.roster.connecting = true;
+      else if (busy === "unchosen Home") { mocks.roster.environmentId = null; mocks.workspace.state.hasConnectingEnvironment = true; }
+      else {
+        // A cold launch dials only the stored entry machine, which the workspace scope may not show.
+        mocks.roster.environmentId = null;
+        mocks.roster.machinesConnecting = true;
+      }
+    }
+    const screen = renderBots();
+    const calm = () => {
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).not.toBeNull();
+      expect(screen.host.querySelector('[data-testid="bots-connection-status-strip"]')).toBeNull();
+      expect(screen.host.textContent).not.toContain("Bots did not answer in time.");
+      expect(screen.host.querySelector('button[aria-label="Try again"]')).toBeNull();
+    };
+    try {
+      calm();
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      calm();
+      await act(async () => vi.advanceTimersByTimeAsync(12_000));
+      calm();
+      if (busy !== "read") {
+        // A connection that never completes still ends the empty screen after one full attempt.
+        await act(async () => vi.advanceTimersByTimeAsync(29_999));
+        calm();
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
+        expect(screen.host.textContent).toContain("Bots did not answer in time.");
+        return;
+      }
+      // The read ended without bots or an error of its own: the screen is still bounded.
+      mocks.roster.loadingBots = false;
+      screen.redraw();
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
+      expect(screen.host.textContent).toContain("Bots did not answer in time.");
+      expect(screen.host.querySelector('button[aria-label="Try again"]')).not.toBeNull();
+    } finally { screen.unmount(); vi.useRealTimers(); }
+  });
+
+  it("ends the empty screen one connection attempt after it began waiting, however often connecting flaps", async () => {
+    vi.useFakeTimers();
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connecting" }];
+    mocks.roster.waitingForRoster = true;
+    mocks.roster.rosterPending = true;
+    mocks.roster.bots = [];
+    mocks.roster.canRetryBots = false;
+    const screen = renderBots();
+    const failed = () => screen.host.textContent?.includes("Bots did not answer in time.") === true;
+    try {
+      // Ten seconds connecting, two connected with no owner or read yet, again and again.
+      for (let cycle = 0; cycle < 3; cycle++) {
+        mocks.roster.connecting = true;
+        mocks.roster.connected = false;
+        screen.redraw();
+        await act(async () => vi.advanceTimersByTimeAsync(10_000));
+        mocks.roster.connecting = false;
+        mocks.roster.connected = true;
+        screen.redraw();
+        await act(async () => vi.advanceTimersByTimeAsync(2_000));
+        expect(failed()).toBe(false);
+      }
+      mocks.roster.connecting = true;
+      mocks.roster.connected = false;
+      screen.redraw();
+      await act(async () => vi.advanceTimersByTimeAsync(8_999));
+      expect(failed()).toBe(false);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(failed()).toBe(true);
+    } finally { screen.unmount(); vi.useRealTimers(); }
+  });
+
+  it("keeps kept bots with a quiet syncing line and no Try again while the roster retries by itself", async () => {
+    vi.useFakeTimers();
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.displayOnlyRefresh = true;
+    mocks.roster.loadingBots = true;
+    mocks.roster.bots.push({ kind: "member", profile: { botId: "one", name: "Scout" } });
+    const screen = renderBots();
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      expect(screen.host.textContent).toContain("Scout");
+      const notice = screen.host.querySelector('[data-testid="bots-roster-notice"]');
+      expect(notice?.textContent).toContain("Syncing your bots and recent activity.");
+      expect(screen.host.querySelector('button[aria-label="Try again"]')).toBeNull();
     } finally { screen.unmount(); vi.useRealTimers(); }
   });
 

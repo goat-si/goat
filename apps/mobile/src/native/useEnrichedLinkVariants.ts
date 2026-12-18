@@ -1,7 +1,8 @@
-import { useMemo } from "react";
-import { Image } from "react-native";
+import { use, useMemo } from "react";
+import { Image, useWindowDimensions } from "react-native";
 import type { LinkPillContent, MarkdownStyle } from "react-native-enriched-markdown";
 import type { ComposerContextRecord } from "@goat2/contracts";
+import { MarkdownImageAvailableWidthContext } from "../components/markdown/markdownMediaContext";
 import { contextChipAccent, contextChipPresentation } from "../lib/composerChipPresentation";
 import { CONTEXT_CHIP_ICON_SOURCES } from "../lib/contextChipIcons.generated";
 import { FONT_FAMILIES } from "../lib/fontFamilies";
@@ -16,6 +17,7 @@ import type {
 } from "./SelectableMarkdownText.types";
 import {
   enrichedContextLinkPresentation,
+  enrichedLinkPillMaxWidth,
   enrichedLinkVariantPattern,
   enrichedSkillDisplayName,
   enrichedSkillReference,
@@ -100,6 +102,12 @@ export function useEnrichedLinkVariants(
 ) {
   const { linkCustomization, skills, textStyle, fileEmbedLabel } = props;
   const theme = useUniwindTheme();
+  // The feed passes its text column; elsewhere the window bounds it.
+  const columnWidth = use(MarkdownImageAvailableWidthContext);
+  const windowWidth = useWindowDimensions().width;
+  const neutralPillMaxWidth = enrichedLinkPillMaxWidth(
+    columnWidth > 0 ? Math.min(columnWidth, windowWidth) : windowWidth,
+  );
   const links = useMemo(() => {
     const byUrl = new Map<string, MarkdownLinkCustomization>();
     for (const url of urls) {
@@ -145,6 +153,8 @@ export function useEnrichedLinkVariants(
                 borderRadius: 6,
                 paddingHorizontal: isNeutralPill ? 6 : 5,
                 paddingVertical: 2,
+                // A thread chip shows a title of any length; leave its line room for the punctuation around it.
+                ...(isNeutralPill ? { maxWidth: neutralPillMaxWidth } : {}),
               },
               fontFamily: isNeutralPill || chipForeground ? FONT_FAMILIES.medium : textStyle.fontFamily,
               color: isNeutralPill
@@ -156,7 +166,7 @@ export function useEnrichedLinkVariants(
           ];
         }),
       ),
-    [chipForegrounds, links, textStyle],
+    [chipForegrounds, links, neutralPillMaxWidth, textStyle],
   );
   const linkPillContent = useMemo<Record<string, LinkPillContent>>(
     () =>

@@ -89,13 +89,6 @@ function autolinkedAndroidProject(packageName: string): string | undefined {
 }
 
 describe("goat-pen-rs linking", () => {
-  it("keeps the Go cache file behind the native owner decision", () => {
-    const bridge = NodePath.join(MODULE_DIR, "../goat-pen/go");
-    for (const name of NodeFS.readdirSync(bridge).filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))) {
-      expect(read(bridge, name), name).not.toMatch(/^func SetDirectAddrCacheFile\(/m);
-    }
-  });
-
   it("registers module classes that exist, under the names JS looks up", () => {
     expect(config.apple.modules).toEqual(["GoatPenRsModule", "GoatConversationCacheModule"]);
     for (const name of config.apple.modules) {

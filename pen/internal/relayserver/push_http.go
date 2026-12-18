@@ -32,13 +32,13 @@ const (
 )
 
 // PushRegisterMessage is the byte string a phone signs for PUT /v1/push/devices/{deviceId}
-// (identical to pen/mobile.PushRegisterMessage).
+// (the phone signs the same bytes: goat2-mobile-transport svc/push.rs push_register_message).
 func PushRegisterMessage(deviceID, accountID, platform, pushToken, environment string, tsMs int64) []byte {
 	return pushMessage("pen-push/1 register", deviceID, accountID, platform, pushToken, environment, strconv.FormatInt(tsMs, 10))
 }
 
 // PushUnregisterMessage is the byte string a phone signs for DELETE /v1/push/devices/{deviceId}
-// (identical to pen/mobile.PushUnregisterMessage).
+// (the phone signs the same bytes: goat2-mobile-transport svc/push.rs push_unregister_message).
 func PushUnregisterMessage(deviceID, accountID string, tsMs int64) []byte {
 	return pushMessage("pen-push/1 unregister", deviceID, accountID, strconv.FormatInt(tsMs, 10))
 }

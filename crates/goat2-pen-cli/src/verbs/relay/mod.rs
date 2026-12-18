@@ -1,14 +1,13 @@
-//! `relay add|rm <url>`, `relay ls` and `relay download [url]`: change or list this node's relays. P3-0 adds
-//! `relay serve` and `relay check` as `serve.rs` and `check.rs` in this folder (`relaycmd.go` serve,
-//! `relaycmd_security.go`, `relaypush.go`, `relaycmd_sighup_*.go`; `relaycheck.go`); until then they answer
-//! unsupported.
+//! `relay add|rm <url>`, `relay ls` and `relay download [url]`: change or list this node's relays. `relay serve`
+//! (`serve.rs`, lane P3-D) and `relay check` (`check.rs`, lane P3-E) have their own files here since P3-0; each
+//! answers unsupported until its lane lands.
 //!
 //! Each verb writes to the given streams and opens the home only after its arguments passed, as Go's, so the tests
 //! drive them on scratch homes. A running daemon is reached over a checked connection: a Go daemon is refused
 //! (exit 1, nothing changed), as every goat2-pen-rust client verb does.
 //!
-//! Owner: lane P2-C (links). Ports: `pen/internal/cli/relaycmd.go:37-187,762-830` (`RunRelay`, `runRelayEdit`,
-//! `runRelayLs`, `runRelayDownload`).
+//! Owner: lane P2-C (links), except `serve.rs` and `check.rs`. Ports: `pen/internal/cli/relaycmd.go:37-185,761-825`
+//! (`RunRelay`, `runRelayEdit`, `runRelayLs`, `runRelayDownload`, `downloadOrigin`, `dnsName`).
 //! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2", "Phase 3").
 
 use std::io::Write;
@@ -17,12 +16,14 @@ use goat2_pen_proto::control::goquote::go_quote;
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
 
+use super::Invocation;
 use super::common::{open_state, tag};
-use super::{Invocation, unsupported};
 
+mod check;
 mod download;
 mod edit;
 mod ls;
+mod serve;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -52,13 +53,10 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         out: &mut out,
         err: &mut err,
     };
-    match inv.args.first().map(String::as_str) {
-        Some("serve" | "check") => unsupported(inv),
-        _ => dispatch(inv.args, &mut io),
-    }
+    dispatch(inv.args, &mut io)
 }
 
-/// `RunRelay` for the verbs this lane ports.
+/// `RunRelay`.
 pub(super) fn dispatch(args: &[String], io: &mut Io<'_>) -> i32 {
     let Some((sub, rest)) = args.split_first() else {
         let _ = writeln!(
@@ -68,9 +66,11 @@ pub(super) fn dispatch(args: &[String], io: &mut Io<'_>) -> i32 {
         return 2;
     };
     match sub.as_str() {
+        "serve" => serve::run(rest, io),
         "add" | "rm" => edit::run(sub, rest, io),
         "ls" => ls::run(io),
         "download" => download::run(rest, io),
+        "check" => check::run(rest, io),
         _ => {
             let _ = writeln!(
                 io.err,

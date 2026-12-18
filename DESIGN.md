@@ -1,6 +1,6 @@
 # GOAT 2 Design Philosophy, System & IA Specification
 
-> **Status:** Canonical UI Single Source of Truth — **Recessed Precision Canon (2026-12-18, Phase 18 Final Integration Gate Signed Off)**; all 16 implementation PRs (`#6234`, `#6241`, `#6246`, `#6247`, `#6248`, `#6249`, `#6255`, `#6257`, `#6260`, `#6267`, `#6268`, `#6276`, `#6277`, `#6278`, `#6281`, `#6283`) are merged on `goat2` and locked by permanent CI ratchets and Phase 18 integration gates.
+> **Status:** Canonical UI Single Source of Truth — **Recessed Precision Canon (2026-12-18, Phase 18 Final Integration Gate Signed Off)** with the owner-approved GOAT Design Philosophy `PHIL-01..07` (§1.3, 2026-12-18); all 16 implementation PRs (`#6234`, `#6241`, `#6246`, `#6247`, `#6248`, `#6249`, `#6255`, `#6257`, `#6260`, `#6267`, `#6268`, `#6276`, `#6277`, `#6278`, `#6281`, `#6283`) are merged on `goat2` and locked by permanent CI ratchets and Phase 18 integration gates.
 > **Applies to:** `apps/web/`, `apps/desktop/`, `packages/provider-icons/`, `packages/bot-face/`, `packages/goat2-client/`, `packages/shared/`, Inline Visualize Runtime (`crates/goat2-host-assets/`), and `apps/mobile/`
 > **Related:** [Motion & Live Orbs specification](docs/MOTION.md) · [Phase 01 Canon & 18-Phase Roadmap](docs/design/devlog/2026-12-17-recessed-precision-phase01-canon-and-baseline.md) · [Architecture & product decisions](docs/DECISIONS.md) · [Design skill reference](.agents/skills/goat2/references/design-system.md)
 
@@ -46,6 +46,69 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
 5. **Lineless Topbar Alignment & Frozen Chrome:** Topbar controls align cleanly with the sidebar boundary without vertical divider bars; right 4-chip order is frozen; no notification bell in the topbar.
 6. **Tokens, Not Literals (`FE-COLOR-TOKEN-01`, `FE-COLOR-FALLBACK-01`):** Screens consume semantic/component CSS tokens only — zero hardcoded hex, rgb, or arbitrary pixel literals in view code. Define Hex fallbacks before `@supports (color: oklch(...))` declarations where OKLCH is used.
 7. **Operate vs Configure Clarity (`IA-RULE-01`):** Daily operational workspaces (including the unified `Fleet` control center) live on the 44px Left Rail. Persistent policies, credentials, integrations, and host permissions live in Settings. Contextual creation/switching uses lightweight sheets or popovers.
+
+### 1.3 GOAT Design Philosophy (`PHIL-01`..`PHIL-07`, Owner-Approved 2026-12-18)
+
+The owner distilled these seven principles on 2026-12-18 from the desktop composer rounds (v1 to v23, Wave 5E `#6332`), the mobile model and effort picker (Wave 5F), the review of the vertical effort fader on real hardware, and the Usage screen (Wave 5H `#6339`). Sections §1.2 and §2–§3 decide the material (tokens, surfaces, radii, depth). These seven decide how controls are composed on that material. Both bind every UI change on desktop, web and mobile, and every review asks the question in the last column for each surface it touches.
+
+| ID | Principle | Rule | Review question |
+|---|---|---|---|
+| `PHIL-01` | **One Floating Hero, Zero Nested Pill Soup** (선과 종이를 버리고 단 하나의 주인공만 띄운다) | Recess the outer tray quietly and raise only the single surface the person is working on. | Is exactly one thing raised here, and is every chosen row marked only once? |
+| `PHIL-02` | **Default Is Silent** (기본값은 침묵한다) | Default and normal states show nothing on primary rails. A monochrome indicator appears only when the state deviates from the default. | What does this surface show when every setting is at its default? It should show nothing extra. |
+| `PHIL-03` | **Tactile Monochrome** (색으로 소리치지 않고, 명암과 꽉 차는 촉감으로 말한다) | Emphasis comes from depth, concentric geometry and full-bodied monochrome ink fills. Color is kept for data series and genuine danger or status. | Would this control still read correctly in grayscale, and does its fill reach the rim at the maximum? |
+| `PHIL-04` | **Invariant Silhouette** (옵션이 달라져도 그릇의 모양은 흔들리지 않는다) | The surface fixes popover, sheet and button geometry. Option count never does. Unavailable controls dim in place. | Does anything move or resize when the model, data or option count changes? |
+| `PHIL-05` | **One Control Grammar per Surface** (한 표면에서는 하나의 조작 문법으로 통일한다) | One primary control per surface, secondary controls in one grammar, optional controls in symmetric floating corner sub-cards. | How many kinds of control (switch, segmented pill, dropdown, slider) share this bar or group? It should be one secondary kind. |
+| `PHIL-06` | **Optical Rhythm Over Uniform Gaps** (간격도 정보량이다) | Fuse the parts of one phrase tightly and leave clear room between distinct action groups. | Can you see the groups from the spacing alone, with no padding counted twice? |
+| `PHIL-07` | **Same Soul, Native Geometry — Data Before Lists** (같은 정신, 다른 기하학 — 목록보다 핵심 지표 먼저) | Keep the visual language identical and adapt geometry to pointer or thumb. Summaries and trend charts come before long lists. | Was this layout designed for its device, and does the key number or chart come before the list? |
+
+#### `PHIL-01` One Floating Hero, Zero Nested Pill Soup
+
+- Each screen raises one working surface: the composer card, the open picker's list card, the active keycap row. Its surroundings stay recessed and flat (§3.4 depth budget).
+- A chosen row is marked once. Use the selected fill on lists and pickers, or a right `✓` on an otherwise flat menu row (§5.1), and never both on the same row.
+- Never stack box-in-box or pill-in-pill (`INV-03`, §3.4 `NO 6`). A card inside a card, a bordered chip inside a bordered row, or a bordered segmented track inside a bordered panel all count.
+- Never draw a rule line under every row and around every group so the screen reads like lined paper. Separate groups with space and one tonal step, and keep hairlines for real boundaries such as a table or a list that scrolls on its own.
+- Reference: `apps/web/src/providers/ModelPickerPanel.tsx` (one raised list card on a recessed tray, no check marks, Wave 5E `#6332`).
+
+#### `PHIL-02` Default Is Silent
+
+- A primary rail, composer footer, row or header shows no indicator for a default value. Examples from the composer are no `⚡` at `Standard` speed, the permission control as its icon alone (no `Full access` text, no micro-dot), `∞` only while `Persistent` is on, no signal bar glyphs (`▁▃▅▇`) and no boxed badges such as `[1M]`.
+- When a state deviates from its default, show one quiet monochrome indicator, for example the small neutral dot on the options corner (`data-effort-corner-dot` in `apps/web/src/providers/ComposerEffortPopover.tsx`).
+- Lists follow the same rule. Labels such as `Healthy`, `Connected`, `Enabled` or `Default` repeated on every row are noise, so rows surface only the exceptions. This never hides security, approval, sign-in or failure states (`UX-STATE-01`), which always show.
+- Reference: `apps/web/src/providers/ModelChip.tsx` (the rail shows the bolt only at `Fast` and `Ultrafast`, and `∞` replaces the effort label only while Persistent).
+
+#### `PHIL-03` Tactile Monochrome & Full-Bodied Tactility
+
+- Never use primary yellow, blue or green to make a control louder. Chromatic hue stays where §1.2 item 1 and §2.2 allow it: data series (`--chart-1..6`), live signals, danger, focus rings, links, and Fleet health telemetry.
+- Build emphasis from depth (recessed track against raised card), from concentric pill geometry (`INV-05`), and from full-bodied monochrome ink. That means a light porcelain fill in Dark and a deep graphite fill in Light that reach 100% flush to the rim at the maximum stop, like a hardware fader or a Control Center slider.
+- Never ship thin wireframe sliders (a hairline track with a floating knob) or murky low-opacity bars (an `opacity-40` fill or a `/20` tint standing in for a level).
+- Reference: `apps/web/src/providers/EffortSliders.tsx` and `apps/web/src/providers/composerControls.css` (full-pill concentric effort fader).
+
+#### `PHIL-04` Invariant Silhouette
+
+- Width, height and every button coordinate of a popover, sheet, panel or toolbar stay the same when the person switches to a model with fewer options or none (for example Haiku or a model without reasoning), when a list becomes empty, or while data loads.
+- Unavailable controls stay where they are, dimmed (`aria-disabled`, `--fg-faint`), with the reason in their tooltip or long-press. Empty lists keep their frame and show the empty-state line inside it.
+- Reference: `apps/web/src/providers/ComposerControls.browser.test.tsx` (fixed silhouette across Opus, Haiku and thinking-switch models).
+
+#### `PHIL-05` Unified Surface Grammar & Symmetrical Sub-cards
+
+- Never mix switches, segmented pills and dropdowns inside one bar, footer, toolbar, popover or settings row group.
+- Give the surface one primary control (for example the effort slider) and express every secondary choice in one grammar (for example monochrome `▾` dropdowns).
+- Absorb a toggle that overlaps the primary control into a natural stop of it. Claude `Ultracode` is the top effort stop and has no switch of its own.
+- Put optional controls into symmetric floating corner sub-cards (speed in the top-left corner, options in the top-right corner) that open above the card.
+- A Settings page may use a switch on a yes/no row and a `▾` select on a choice row, because each row is its own surface. One row never carries two grammars, and a settings group never adds segmented pills beside them.
+- Reference: `apps/web/src/providers/ComposerEffortPopover.tsx` and the dropdown footer of `apps/web/src/providers/ModelPickerPanel.tsx`.
+
+#### `PHIL-06` Optical Rhythm Over Uniform Gaps
+
+- Spacing tells the person which parts belong together. Fuse the parts of one phrase tightly (`⚡ · provider logo · model · effort` reads as one phrase), and leave clear breathing room between distinct action groups (the context and model phrase, then the microphone, then send).
+- Never space every control with one mechanical `gap`, and never count padding twice (a container `gap` around buttons that already carry their own horizontal padding).
+- Reference: the Wave 5E composer rail (`apps/web/src/providers/composerControls.css`, `#6332`).
+
+#### `PHIL-07` Same Soul, Native Geometry — Data Before Lists
+
+- Keep 100% of the visual language (tokens, monochrome ink, depth budget, glyphs) on every platform, and adapt geometry to the input. Desktop uses pointer geometry with a vertical scroll rail and a vertical fader. A phone uses one sheet that expands in two stages, a horizontal dock, and controls anchored in the bottom thumb zone.
+- Never shrink a desktop multi-column layout onto a 390pt phone. Side-by-side columns become a pushed screen or a second sheet stage, and a hover action becomes a visible control or a long-press menu.
+- On analytics and dashboard views, primary summaries and trend charts come before long, variable-length lists (Usage `Daily tokens` above `By machine`, Wave 5H `#6339`).
 
 ---
 
@@ -265,19 +328,19 @@ The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2
 
 ### 5.1 Unified Single-Layer Composer (Threads & Bots)
 
-Threads and Bots share **one** unified composer component (`ComposerSurface` / `V1ThreadComposer`). Bots hide only the thread-specific `Full access` slot.
+Threads and Bots share **one** unified composer component (`ComposerSurface` / `V1ThreadComposer`). Bots hide only the thread-specific permission slot.
 
 - **Card Geometry:** Single-layer `14px` (`var(--well-radius)`) card (`--surface-bevel-inner` / `surfaceRaised`, `§2.1`), uniform `1px` border (`--border-bevel-inner`), interior `1px` top catchlight, subtle `--composer-float`, floating `20px` above the bottom edge at `z-index: 30`. Attached banners share `var(--well-radius)` (zero `16px`/`14px` shoulder mismatch) and context strips render as a borderless `10px` recessed tray. Never wrap in a second outer frame.
 - **Two-Row Layout:** Row 1 = editor (resting height 1 line, grows with content); Row 2 = frozen control bar.
-- **Frozen Control Order:**
-  - **Left:** `[+]` -> `[Full access]` *(thread-only)*
-  - **Right:** `[Context Ring]` -> `[Provider SVG + Model]` -> `[Effort]` *(or unified Model/Effort/Speed panel)* -> `[Mic]` -> `[Send / Stop]` (`26×26px` monochrome ink keycap, `--fg-primary` fill / `--fg-on-primary` glyph, `ms-[3px]`).
+- **Frozen Control Order (composer controls v23, Wave 5E `#6332`, `PHIL-02`/`PHIL-06`):**
+  - **Left:** `[+]` -> `[permission icon]` *(thread-only, icon alone, no `Full access` text)*
+  - **Right:** one fused phrase `[⚡ (Fast/Ultrafast only)] [Provider SVG] [Model] [Effort or ∞]` -> `[Context Ring]` -> `[Mic]` -> `[Send / Stop]` (`26×26px` monochrome ink keycap, `--fg-primary` fill / `--fg-on-primary` glyph). The model opens the 3-column picker (`ModelPickerPanel.tsx`) and the effort label opens the compact effort popover (`ComposerEffortPopover.tsx`).
   - Provider weekly quota rings do **not** appear in the composer (Usage screen only).
 - **Compact Footer Spacing:** Outer padding `ps-1.25 pe-1.5 pb-1.25` (`5/6/5px`), left group `gap-0`, right group `ms-0 gap-0.5`, inner controls `gap-0.75 px-1 h-[26px]` (icon buttons `24px`, borderless at rest, flat `:hover` tint).
-- **2-Line Description Menus, Pickers & Effort Segmented Control (Wave 3D `#6276`):**
-  - 2-line option rows (runtime mode menu, composer pickers, model/option menus) align onto a fixed **`16px` left icon gutter**, vertically aligned **`13px` semibold Title** (`--fg-primary`) + **`12px` muted Description** (`--fg-muted`, `leading-[1.4]`), and a right-aligned checkmark (`✓`).
+- **2-Line Description Menus, Pickers & Effort Controls (Wave 3D `#6276`, Wave 5E `#6332`):**
+  - 2-line option rows (runtime mode menu, composer pickers, model/option menus) align onto a fixed **`16px` left icon gutter**, vertically aligned **`13px` semibold Title** (`--fg-primary`) + **`12px` muted Description** (`--fg-muted`, `leading-[1.4]`). A flat menu row marks its choice with a right-aligned checkmark (`✓`). A row that already shows a selected fill (the model picker list, pickers, lists) carries no checkmark (`PHIL-01`).
   - Menus and popovers follow concentric **`12px` outer / `4px` padding / `8px` row** geometry (`INV-05`) and **`:focus-visible`-only** focus rings (never sticking focus rings onto mouse clicks).
-  - Reasoning/effort controls use a unified recessed segmented control (`EffortSegmentedControl`: `role="radiogroup"` / `role="radio"`, roving `tabIndex`, `--surface-bevel-outer` track / `--surface-row-active` active segment + `1px` inset hairline) instead of chunky pill sliders.
+  - Reasoning effort uses one full-bodied concentric slider (`EffortSliders.tsx`, `PHIL-03`). It is horizontal in the compact effort popover and a vertical fader on the picker tray, with Claude `Ultracode` as its top stop and the circular Persistent (`∞`) switch beside it (`PHIL-05`). Wave 5E retired `EffortSegmentedControl`.
 
 ### 5.2 New Chat Empty State & `NEW-CHAT-MODEL-01`
 
@@ -457,10 +520,11 @@ Verification gates for every UI PR:
 - [x] **Control Order Freeze:** Topbar, 44px rail, Threads sidebar, and composer footer preserve existing control order and behavior (`#6248`, `#6276`).
 - [x] **Flush-Dock Shell & Seam Grammar (`INV-04`, `INV-05`, `INV-06`):** 3-step Rail -> Sidebar -> Well (`#6241`, `#6248`), `0px` outer margin, double bottom-left `14px` left-arc seams + `--hairline-width` (`0.5px` Retina), concentric `14 - 6 = 8px` `Terminals` tray with zero horizontal cut line (`#6248`), bounded resize handle (`54px/14px` in Threads, `14px/14px` in frame sidebars), 100% opaque default overlays (`#6247`, `#6267`, Phase 18 `KeybindingsSettings.tsx` & `SpacesChip.tsx`; Liquid Glass opt-in only), intact `KEYCAP-DEPTH-01`.
 - [x] **Monochrome, Zero AI-Slop SVGs & Iconography (`INV-01`, `INV-02`, `INV-03`, `INV-09`):** Zero chromatic primary buttons/tabs, zero `border-s-2` side-accent bars (`#6255`, `#6283`), zero nested pill borders (`#6255`, `#6276`), zero AI-slop SVGs (`✨`, `👻`, `🚀`, `🧠`, `⌘`-for-terminal), unified `1.75px` geometric UI SVGs + `1.5px` `›_` terminal / 6-kind work-log micro-glyphs (`#6246`, `#6283`), `@goat2/provider-icons` on all model surfaces, unified seamless `@goat2/bot-face` with zero medallion backing (`#6249`, `#6260`, `#6277`; app icon & brand mark stay 2D).
-- [x] **2-Line Menus, Segmented Effort & Progressive Disclosure (`UX-STATE-01`):** Fixed `16px` icon gutter + `13px` semibold Title / `12px` muted Description + right checkmark (`✓`), `12px`/`4px`/`8px` concentric geometry, `EffortSegmentedControl`, `:focus-visible`-only rings (`#6276`), 1-line Settings summaries with raw paths inside `Details` and security/approval exceptions always surfaced (`#6278`).
+- [x] **2-Line Menus, Effort Slider & Progressive Disclosure (`UX-STATE-01`):** Fixed `16px` icon gutter + `13px` semibold Title / `12px` muted Description + right checkmark (`✓`) on flat menu rows only, `12px`/`4px`/`8px` concentric geometry, `:focus-visible`-only rings (`#6276`), full-bodied concentric effort slider with `EffortSegmentedControl` retired (`#6332`), 1-line Settings summaries with raw paths inside `Details` and security/approval exceptions always surfaced (`#6278`).
 - [x] **Typography & Truncation (`INV-07`):** `>= 12px` hard reading floor clamped across `12px`/`14px`/`16px` root sizes (`#6257`, `#6268`, `#6283`, Phase 18 web sweep; non-reading icon-corner indicator badges `--text-4xs`/`--text-5xs` and 13px `RailBadge` are the sole documented badge exceptions), Korean sans stack + bold `>= 600`, `12px` 1-line truncated launch fold, strict 2-line sidebar rows (`ROW-TRUNCATE-01`), `400/500/600` weights only.
 - [x] **Motion, Orbs & Stability (`INV-10`):** Pure CSS `:hover` (`0ms`/`90ms`), `55ms` unified resize handles, `80ms` (`12 × 30°`, `960ms` full rotation, single shared timer, zero compositor layers) discrete sidebar running ring, zero CSS `transition: all` / standing `will-change` on `ui/button.tsx` & `ui/dialog-styles.ts` / `box-shadow` transitions across web CSS and `components/ui/*.tsx` (`#6283`, Phase 18), `<= 1` moving bot face per runtime screen (`#6249`, `#6260`; `Face Picker` / `Gallery` `alwaysAnimate` previews are the sole documented exception), Live Voice velvet sphere with `450ms` silence-stop + offscreen `IntersectionObserver` pause gate + reduced-motion stillness (`#6249`, `#6283`), `timeline/rowVisibility.css` `content-visibility: auto`, zero streaming remount/opacity flicker (`RENDER-STABILITY-01`), zero bot-send scroll jump (`RENDER-STABILITY-02`).
 - [x] **Settings, Memory & Content Hygiene:** 4 groups · 13 pages, `720px` single-column stack + `>` drill-down, open TipTap 3 Live WYSIWYG Memory, AA syntax/diff washes (`11–13%`), unified inline thread reference pills (`INLINE-THREAD-REF-01`), synced Web/Rust Inline Visualize bootstrap (`#6255`, `#6267`), zero `redesign:`/`redesignEnabled` web debt, `pnpm check:ratchets` (incl. `recessed-precision-web-invariants` `0 / 0`) and `pnpm check:i18n` green.
+- [ ] **GOAT Design Philosophy (`PHIL-01..07`, §1.3):** Every changed surface answers the seven review questions in §1.3 on desktop, web and mobile. Open findings and their follow-up bundles live in `docs/design/devlog/2026-12-18-goat-design-philosophy-full-audit.md`.
 - [x] **Mobile Navigation Unification (Wave 3F, `#6281`):** Single fixed native header (`Stack.Screen` / `AppBar`) across every route with zero scrolling-away back buttons inside scroll views, `>= 44×44pt` hit targets, and preserved swipe-back / unsaved / fullscreen guards.
 - [x] **Phase 18 Final Integration Gate & Measured Production Baseline (2026-12-18):**
   - **Permanent CI Regression Guards:** `recessed-precision-web-invariants` (`0 / 0` in `scripts/ratchets.json`), `apps/web/src/__tests__/recessedPrecisionGate.test.ts` (`768 / 768` WCAG 2.2 AA pairs across 6 palettes × Light/Dark, 1:1 synced with `@goat2/client/theme-palettes`), and `apps/web/src/__tests__/recessedPrecisionGate.browser.test.tsx`.
