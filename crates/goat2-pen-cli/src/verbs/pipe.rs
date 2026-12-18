@@ -51,6 +51,7 @@ const ORPHANED: &str =
     "nothing reads its output any more (the program that started it ended); session closed";
 const ERR_WATCH_DROPPED: &str = "the pen daemon hung up before it could watch for revocations (it may be stopping or leaving the mesh); run this again once goat2-pen ls answers";
 /// How often a pipe checks that something still reads its output (`readerCheckEvery`).
+#[cfg(unix)]
 const READER_CHECK_EVERY: Duration = Duration::from_millis(250);
 
 /// What dialing a member needs, read from the home (`peer`).

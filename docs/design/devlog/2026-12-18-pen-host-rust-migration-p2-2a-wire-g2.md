@@ -70,6 +70,20 @@ The integration lives in one new module, `crates/goat2-pen-node/src/wiring/` (`m
    of Go's; the first `watch.snapshot` frame masks `gen` (a positive count of publications; Rust's lanes publish their
    first state separately).
 
+10. **A token join is held at the gate** (review round 1, P1). `Dialer::open_join` registers with `Core::admit` before
+   its first dial; the gate's close (fail-closed, stop) fires a cancel that ends the relay race, the handshake (its
+   confirmation included) and the 4404 retry waits at once, and closes a claimed link (Go's `ctx`, `push.go:213,
+   292-296`). Membership holds the returned link itself (`membership/join.rs:421-435`), whose admission is refused
+   once the node failed closed.
+11. **One close per session, counted from the view change** (round 1, P2). Every closer of a session awaits the same
+   close (`Cut::close_conn`, a shared once-cell), so a close that lost the race returns only once the frame is out, and
+   the first cut's code is the one sent; the view change that dooms sessions takes a `WireCloseGuard` under the hub
+   lock, before the view is visible, held until each doomed session's own close is counted.
+12. **Round 1 P2/P3 taken:** the addrs push subscribes at install and restarts its counter in a new mesh; membership's
+   dialer holds the shared state weakly (no ownership cycle; `tests/wiring_lifecycle.rs`); `service.dial`'s sessions
+   are metered into the traffic window under the path that won (`servicedial.go:238-242`); the CLI opener keeps one
+   relay-winner cache for the process (`pathrace.go:126-159`).
+
 Not wired, by scope: the `addrs` desk and client admission (P2-H), account and code joins (P2-G), `ls --until-revoked`
 (P2-A Open Gap 2), the service invite's direct candidates (`ServicesConfig::direct_candidates`, P2-H), entitlements.
 
@@ -93,14 +107,17 @@ Topology matrix: each scenario runs Go-Go, Go-Rust, Rust-Go and Rust-Rust at onc
 | direct LAN path over the relay once enabled | `g2_paths::g2_direct_lan_path_chosen_over_the_relay_in_every_topology` | pass | pass | pass | pass |
 | saved `pq-require` refuses a classical session | `g2_paths::g2_a_home_requiring_pq_refuses_a_classical_session_in_every_topology` | pass | pass | pass | pass |
 
-D7a (`g2_d7a.rs`, Rust node with Go and Rust peers): a joined home with `entitlement.token`, `delete_intent.json`,
+D7a (`g2_d7a.rs`, Rust node with Go and Rust peers; four tests): a joined home with `entitlement.token`, `delete_intent.json`,
 `account-signed-out` or an account `account_state.json` is refused (exit 1 naming the file, home unchanged, no socket),
 then serves again without it; five bound-invite request shapes and `invite.cancel`/`status`/`ack` answer Go's
 `unknown op` with no offers.json and mesh.json unchanged, and a plain invite still admits; a Go member's batch carrying
 an account binding and a revocation, pushed while a Go CLI holds a live direct session to the Rust node, fails it
-closed (the Go push reads 4507), the live session ends, mesh.json is byte-identical (nothing committed), every uplink is
-`fail-closed`, `name`, `push`, `invite`, `revoke`, `direct.set` and `service.dial` answer `this node failed closed:
-<reason>`, `ls` exits 1 with it, a new direct session is not delivered, and `down` still stops it.
+closed (the Go member's push is not taken: it reads 4404 or 4507, depending on which of its two pushes, the one when its
+uplink comes up or the `push` op, carried the batch), the live session ends, mesh.json is byte-identical (nothing committed), every uplink is
+`fail-closed` (the configured relay listed, halted), `name`, `push`, `invite`, `revoke`, `direct.set` and `service.dial` answer `this node failed closed:
+<reason>`, `ls` exits 1 with it, a new direct session is not delivered, and `down` still stops it; a Rust node whose join is in its 4404 retries when
+it fails closed ends the join at once and dials nothing more (fails without decision 10: the join runs its retries to
+the inviter's 4404).
 
 Ported Go scenarios (process level, Rust node under test, Go peer, mirror where cheap):
 
@@ -114,6 +131,12 @@ The `g2_daemon`, `g2_services` and `g2_clientops` ports were drafted by a Codex 
 worktree (19 of 22 scenarios); `daemon_test.go:308`, `services_test.go:461` and `servicedial_test.go:523` and the
 header tables were added by the lane. Go internals no socket shows are left out and named at each test (traffic
 counters, slot counts, the dashboard path, Go's 3 MiB payload).
+
+Review round 1 regressions: `g2_daemon::a_cancelled_join_stops_dialing_during_its_retries` (`open_join`'s cancel
+through a counting proxy; fails when the waits ignore it), `g2_services::service_dial_stream_and_early_bytes` now
+checks both ends count 5 bytes each way under the relay (fails without the dialer's meter), `wiring_lifecycle` (fails
+when the shared state is kept). The harness now owns every child before its readiness check, reaps daemons itself
+(never by raw pid), bounds every CLI run, stops its listener threads with their owner and requires a forward's EOF.
 
 Findings in Go itself (D4: for the Pen owner, no Go change here): a member leaving a mesh that it leaves with one other
 member can be told "no member took the leave": the last member's zero-relay gate halts its uplink as soon as it merges
@@ -150,7 +173,16 @@ On `goat/6ed5ad53` (macOS arm64, Go oracle and relay built from this checkout):
 
 ## Review
 
-Code review: Codex `gpt-6.3-astra` (high, default tier); see below as rounds complete.
+Code review, Codex `gpt-6.3-astra` (high, default tier). A first attempt on `c0751488a2` was stopped by the provider's
+content filter before it reported anything; it was asked again with a rephrased brief.
+
+Round 1 on `c0751488a2`: CHANGES REQUESTED, 1 P1, 7 P2, 1 P3 (232 tests passed in its run). Taken: the P1 (decision
+10), close ordering (decision 11), the addrs push, the ownership cycle, outgoing metering with two-ended assertions,
+the harness cleanup and deadlines, the D7a assertions (the push result and the halted relay are asserted; the claim
+is narrowed to what is observed), the winner cache (decision 12). Fixed forward: a relay change by membership
+(`reconnect`, a join's new relays) and its forget of learned relays are two steps under the relay-change lock where Go
+holds `relaysMu` across both (`control.go:420-431`, `ops.go:329-340`), so a relay learned in between can be forgotten
+and relearned later (Open Gap 4).
 
 ## Open Gaps
 
@@ -158,3 +190,5 @@ Code review: Codex `gpt-6.3-astra` (high, default tier); see below as rounds com
 2. The Go leave race and the direct head start under load (Findings) go to the Pen owner.
 3. P2-G/P2-H/P2-I wiring (`addrs` desk, client and account admission, dashboard) lands with those lanes through
    `NodeLanes`.
+4. (P2, round 1) Membership's relay change and P2-C's forget of learned relays: one transaction needs a hook that
+   runs P2-B's config change under P2-C's relay-change lock (`links/ops.rs:130-159` already does it for `reconnect`).
