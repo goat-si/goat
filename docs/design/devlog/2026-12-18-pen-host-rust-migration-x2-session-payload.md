@@ -241,6 +241,12 @@ func TestZZGenX2(t *testing.T) {
   weakened relative to Go. What Go does that this slice does not: the live-registration, slot, grant and same-account
   admission of `clients.go:180-245`, which P2-G and P2-H own.
 
+## Code review round 2 (same reviewer, on `ddaecf03f5`): 0 P0, 0 P1, approved
+
+The reviewer checked that `canonical` excludes every decoded grant and that `accept.rs` turns such an admission into
+4400, and that the assertion side of the length proof holds (both wire members must parse, and the signed bytes are
+written back as strict unpadded base64url).
+
 ## Verification
 
 Fail first: with only `tests/proto_responder.rs` changed (cases 23 to 25 removed from `RUST_ANSWERS`), the test failed on
@@ -260,7 +266,7 @@ Gates on the final tree (Linux, 2026-12-18):
 - `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and
   `python3 scripts/check-layers.py --manifests` -> `check-layers: ok, 73 crates, 0 without a layer, 0 layer violations`.
 - `pnpm check:ratchets` -> exit 0, no `FAIL` row.
-- `node scripts/check-discipline.ts origin/goat2 HEAD` and `git diff --check origin/goat2` -> see the PR body.
+- `node scripts/check-discipline.ts bc2c9baf40 HEAD` -> `discipline: 0 finding(s)`; `git diff --check bc2c9baf40 HEAD` -> clean.
 
 NOT RUN: the Go suites (`pen/**` is unchanged), Windows and macOS builds (no platform code changed).
 
