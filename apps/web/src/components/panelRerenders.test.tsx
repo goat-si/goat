@@ -20,7 +20,7 @@ import { memoryStorage } from "../host/outbox";
 import type { ConnectionState, Transport } from "../host/transport";
 import type { HostFrame } from "../host/wire";
 import { installForgePort, type ForgePort } from "../forge/forgePort";
-import { goat2SettingsAtom, installProviderPort, type Goat2ProviderEntry } from "../providerPort";
+import { goat2ProvidersAtom, goat2SettingsAtom, installProviderPort, type Goat2ProviderEntry } from "../providerPort";
 import { setGoat2HostProjects } from "../newThreadDraft";
 import { PopoverCreateHandle } from "./ui/popover";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
@@ -530,13 +530,13 @@ describe("web panel re-render elimination", () => {
   });
 
   it("ProjectScriptsControl and HtmlRenderDocument do not re-render on provider or settings changes", () => {
-    let pushProviders: ((entries: ReadonlyArray<Goat2ProviderEntry>) => void) | null = null;
+    const portState: { push: ((entries: ReadonlyArray<Goat2ProviderEntry>) => void) | null } = { push: null };
     installProviderPort({
       subscribe: (listener) => {
-        pushProviders = listener;
+        portState.push = listener;
         listener([makeProviderEntry("codex", "codex", "2026-12-18T00:00:00.000Z", ["gpt-6"])]);
         return () => {
-          pushProviders = null;
+          portState.push = null;
         };
       },
       watch: () => () => {},
@@ -544,6 +544,7 @@ describe("web panel re-render elimination", () => {
     });
 
     const registry = AtomRegistry.make();
+    const unmountProviders = registry.mount(goat2ProvidersAtom);
     const scriptsRender = vi.fn();
     const htmlRender = vi.fn();
     const noop = () => {};
@@ -554,6 +555,7 @@ describe("web panel re-render elimination", () => {
     const root = createRoot(container);
     cleanup = () => {
       act(() => root.unmount());
+      unmountProviders();
       container.remove();
     };
 
@@ -587,18 +589,23 @@ describe("web panel re-render elimination", () => {
       );
     });
 
+    expect(portState.push).not.toBeNull();
     const s0 = scriptsRender.mock.calls.length;
     const h0 = htmlRender.mock.calls.length;
 
-    // Semantic provider update + settings update must not re-render either component.
+    // Semantic provider update + settings update must land in goat2ProvidersAtom
+    // while not re-rendering either component.
     act(() => {
-      pushProviders?.([makeProviderEntry("codex", "codex", "2026-12-18T00:10:00.000Z", ["gpt-6", "gpt-6-pro"])]);
+      portState.push!([makeProviderEntry("codex", "codex", "2026-12-18T00:10:00.000Z", ["gpt-6", "gpt-6-pro"])]);
       registry.set(goat2SettingsAtom, {
         ...DEFAULT_SERVER_SETTINGS,
         enableAssistantStreaming: false,
       });
     });
 
+    expect(
+      registry.get(goat2ProvidersAtom)?.find((p) => p.instanceId === "codex")?.models,
+    ).toHaveLength(2);
     expect(scriptsRender.mock.calls.length).toBe(s0);
     expect(htmlRender.mock.calls.length).toBe(h0);
   });

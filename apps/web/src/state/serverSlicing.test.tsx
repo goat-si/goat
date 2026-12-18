@@ -7,7 +7,7 @@ import { AtomRegistry } from "effect/reactivity";
 import { DEFAULT_SERVER_SETTINGS, EnvironmentId, type ServerProvider } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { installForgePort, type ForgePort } from "../forge/forgePort";
-import { goat2SettingsAtom, installProviderPort, type Goat2ProviderEntry } from "../providerPort";
+import { goat2ProvidersAtom, goat2SettingsAtom, installProviderPort, type Goat2ProviderEntry } from "../providerPort";
 import { resetDesktopEditorsCacheForTest } from "./shell";
 import { primaryServerProvidersAtom, serverEnvironment } from "./server";
 import { useEnvironment, useEnvironmentProviders } from "./environments";
@@ -137,6 +137,7 @@ describe("web server/environments config & provider slicing", () => {
     });
 
     const registry = AtomRegistry.make();
+    const unmountProviders = registry.mount(goat2ProvidersAtom);
     const editorsSeen: Array<unknown> = [];
     const keybindingsSeen: Array<unknown> = [];
     const revealSeen: Array<unknown> = [];
@@ -158,17 +159,22 @@ describe("web server/environments config & provider slicing", () => {
     );
 
     try {
+      expect(portState.push).not.toBeNull();
       expect(editorsSeen).toHaveLength(1);
       expect(keybindingsSeen).toHaveLength(1);
       expect(revealSeen).toHaveLength(1);
 
-      // Semantic provider update + settings update must not notify editors/keybindings/reveal atoms.
-      portState.push?.([makeEntry("codex", "2026-12-18T00:12:00.000Z", ["gpt-6", "gpt-6-pro"])]);
+      // Semantic provider update + settings update must actually land in goat2ProvidersAtom
+      // while not notifying editors/keybindings/reveal atoms.
+      portState.push!([makeEntry("codex", "2026-12-18T00:12:00.000Z", ["gpt-6", "gpt-6-pro"])]);
       registry.set(goat2SettingsAtom, {
         ...DEFAULT_SERVER_SETTINGS,
         enableAssistantStreaming: false,
       });
 
+      expect(
+        registry.get(goat2ProvidersAtom)?.find((p) => p.instanceId === "codex")?.models,
+      ).toHaveLength(2);
       expect(editorsSeen).toHaveLength(1);
       expect(keybindingsSeen).toHaveLength(1);
       expect(revealSeen).toHaveLength(1);
@@ -176,6 +182,7 @@ describe("web server/environments config & provider slicing", () => {
       unsub1();
       unsub2();
       unsub3();
+      unmountProviders();
     }
   });
 

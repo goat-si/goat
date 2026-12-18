@@ -41,7 +41,7 @@ import {
   pullRequestKey,
   resolveThreadPullRequests,
   summaryToRef,
-  useForgeCapability,
+  useEnabledForgePort,
   type ForgePort,
 } from "../forge/forgePort";
 import { watchPullRequestRefreshRevision } from "../forge/pullRequestRefreshRevision";
@@ -531,9 +531,9 @@ export function useSharedPullRequestSummary(
   const normalized = environmentId === null ? null : normalizePullRequestInput(reference);
   const client = useOptionalHostClient() ?? appAtomRegistry.get(timelineHostAtom);
   const liveForge = live && normalized !== null;
-  const enabled = useForgeCapability(client, liveForge);
-  const port = getForgePort(client);
-  const cwd = liveForge && enabled ? resolveForgeCwd(normalized, client) : null;
+  const enabledPort = useEnabledForgePort(client, liveForge);
+  const port = enabledPort ?? getForgePort(client);
+  const cwd = liveForge && enabledPort !== null ? resolveForgeCwd(normalized, client) : null;
   const key =
     normalized === null
       ? null
@@ -543,7 +543,7 @@ export function useSharedPullRequestSummary(
           number: normalized.number,
         });
   return useSyncExternalStore(
-    stablePullRequestSubscriber(port, enabled && liveForge, cwd, normalized, client),
+    stablePullRequestSubscriber(port, enabledPort !== null && liveForge, cwd, normalized, client),
     () => (key === null ? null : readObservedSummary(key)),
     () => null,
   );

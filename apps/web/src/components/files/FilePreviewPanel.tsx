@@ -1454,7 +1454,11 @@ export default function FilePreviewPanel({
               <OpenInPicker
                 environmentId={environmentId}
                 keybindings={keybindings}
-                availableEditors={environmentAvailableEditors ?? availableEditors}
+                availableEditors={
+                  environmentAvailableEditors && environmentAvailableEditors.length > 0
+                    ? environmentAvailableEditors
+                    : availableEditors
+                }
                 enableShortcut={openInShortcutEnabled}
                 openInCwd={absolutePath}
                 openInCwdIsFile={file.isFile}

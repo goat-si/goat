@@ -353,8 +353,7 @@ const providersValueAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => (environmentId === GOAT2_ENVIRONMENT_ID ? get(goat2ProvidersAtom) : null)),
 );
 
-const providersIgnoringCheckedAtAtom = Atom.family((environmentId: EnvironmentId | null) => {
-  if (environmentId !== GOAT2_ENVIRONMENT_ID) return EMPTY_PROVIDERS_ATOM;
+const localProvidersIgnoringCheckedAtAtom = (() => {
   const previousByRegistry = new WeakMap<
     AtomRegistry.AtomRegistry,
     ReadonlyArray<ServerProvider> | null
@@ -372,8 +371,17 @@ const providersIgnoringCheckedAtAtom = Atom.family((environmentId: EnvironmentId
         : next;
     previousByRegistry.set(get.registry, reused);
     return reused;
-  }).pipe(Atom.withLabel(`environment-data:server:providers-ignoring-checked-at:${environmentId}`));
-});
+  }).pipe(
+    Atom.withLabel(
+      `environment-data:server:providers-ignoring-checked-at:${GOAT2_ENVIRONMENT_ID}`,
+    ),
+  );
+})();
+
+const providersIgnoringCheckedAtAtom = (environmentId: EnvironmentId | null) =>
+  environmentId === GOAT2_ENVIRONMENT_ID
+    ? localProvidersIgnoringCheckedAtAtom
+    : EMPTY_PROVIDERS_ATOM;
 
 const settingsValueAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => (environmentId === GOAT2_ENVIRONMENT_ID ? get(goat2SettingsAtom) : null)),
@@ -510,46 +518,51 @@ const removeKeybindingCommand: EnvironmentAtomCommand<
   },
 };
 
-const availableEditorsAtom = Atom.family((environmentId: EnvironmentId | null) => {
-  if (environmentId !== GOAT2_ENVIRONMENT_ID) return EMPTY_AVAILABLE_EDITORS_ATOM;
-  return Atom.make((get): ReadonlyArray<EditorId> | null => get(desktopEditorsSnapshotAtom).editors).pipe(
-    Atom.withEquality(
-      (a: ReadonlyArray<EditorId> | null, b: ReadonlyArray<EditorId> | null) =>
-        a === b ||
-        (a !== null &&
-          b !== null &&
-          a.length === b.length &&
-          a.every((editor, index) => editor === b[index])),
-    ),
-    Atom.withLabel(`environment-data:server:available-editors:${environmentId}`),
-  );
-});
+const localAvailableEditorsAtom = Atom.make(
+  (get): ReadonlyArray<EditorId> | null => get(desktopEditorsSnapshotAtom).editors,
+).pipe(
+  Atom.withEquality(
+    (a: ReadonlyArray<EditorId> | null, b: ReadonlyArray<EditorId> | null) =>
+      a === b ||
+      (a !== null &&
+        b !== null &&
+        a.length === b.length &&
+        a.every((editor, index) => editor === b[index])),
+  ),
+  Atom.withLabel(`environment-data:server:available-editors:${GOAT2_ENVIRONMENT_ID}`),
+);
 
-const keybindingsAtom = Atom.family((environmentId: EnvironmentId | null) => {
-  if (environmentId !== GOAT2_ENVIRONMENT_ID) return EMPTY_KEYBINDINGS_ATOM;
-  return Atom.make((get): ResolvedKeybindingsConfig | null => get(primaryServerKeybindingsAtom)).pipe(
-    Atom.withLabel(`environment-data:server:keybindings:${environmentId}`),
-  );
-});
+const availableEditorsAtom = (environmentId: EnvironmentId | null) =>
+  environmentId === GOAT2_ENVIRONMENT_ID ? localAvailableEditorsAtom : EMPTY_AVAILABLE_EDITORS_ATOM;
 
-const shellRevealInFileManagerAtom = Atom.family((environmentId: EnvironmentId | null) => {
-  if (environmentId !== GOAT2_ENVIRONMENT_ID) return FALSE_REVEAL_IN_FILE_MANAGER_ATOM;
-  return Atom.make((get): boolean => {
-    // Re-evaluate alongside desktop editor bridge initialization without depending on providers/settings.
-    void get(desktopEditorsSnapshotAtom);
-    return hasDesktopRevealInFinder();
-  }).pipe(Atom.withLabel(`environment-data:server:shell-reveal-in-file-manager:${environmentId}`));
-});
+const localKeybindingsAtom = Atom.make(
+  (get): ResolvedKeybindingsConfig | null => get(primaryServerKeybindingsAtom),
+).pipe(Atom.withLabel(`environment-data:server:keybindings:${GOAT2_ENVIRONMENT_ID}`));
+
+const keybindingsAtom = (environmentId: EnvironmentId | null) =>
+  environmentId === GOAT2_ENVIRONMENT_ID ? localKeybindingsAtom : EMPTY_KEYBINDINGS_ATOM;
+
+const localShellRevealInFileManagerAtom = Atom.make((get): boolean => {
+  // Re-evaluate alongside desktop editor bridge initialization without depending on providers/settings.
+  void get(desktopEditorsSnapshotAtom);
+  return hasDesktopRevealInFinder();
+}).pipe(
+  Atom.withLabel(`environment-data:server:shell-reveal-in-file-manager:${GOAT2_ENVIRONMENT_ID}`),
+);
+
+const shellRevealInFileManagerAtom = (environmentId: EnvironmentId | null) =>
+  environmentId === GOAT2_ENVIRONMENT_ID
+    ? localShellRevealInFileManagerAtom
+    : FALSE_REVEAL_IN_FILE_MANAGER_ATOM;
 
 const EMPTY_CONFIG_ATOM = Atom.make<Goat2ServerConfig | null>(null).pipe(
   Atom.withLabel("environment-data:server:config:empty"),
 );
 
-const configValueAtom = Atom.family((environmentId: EnvironmentId | null) => {
-  if (environmentId !== GOAT2_ENVIRONMENT_ID) return EMPTY_CONFIG_ATOM;
+const configValueAtom = (() => {
   const previousByRegistry = new WeakMap<AtomRegistry.AtomRegistry, Goat2ServerConfig | null>();
-  return Atom.make((get): Goat2ServerConfig | null => {
-    const providers = get(providersIgnoringCheckedAtAtom(environmentId));
+  const localConfigAtom = Atom.make((get): Goat2ServerConfig | null => {
+    const providers = get(providersIgnoringCheckedAtAtom(GOAT2_ENVIRONMENT_ID));
     if (providers === null) {
       previousByRegistry.set(get.registry, null);
       return null;
@@ -559,7 +572,7 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) => {
     const next: Goat2ServerConfig = {
       availableEditors: desktopEditors.editors,
       environment: {
-        environmentId,
+        environmentId: GOAT2_ENVIRONMENT_ID,
         label: localMachineLabel(),
         platform: goat2Platform(),
         capabilities: {
@@ -587,7 +600,9 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) => {
     previousByRegistry.set(get.registry, reused);
     return reused;
   });
-});
+  return (environmentId: EnvironmentId | null) =>
+    environmentId === GOAT2_ENVIRONMENT_ID ? localConfigAtom : EMPTY_CONFIG_ATOM;
+})();
 
 // wp7 (TimelineUserMessageRow): automation prompts look up their scheduled task; GOAT 2 has no scheduled tasks, so the
 // query stays empty (v1 shows the prompt text then).
