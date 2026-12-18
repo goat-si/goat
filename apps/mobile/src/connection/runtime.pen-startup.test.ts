@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 // Keep the real lazy loader, compiled-list promise, transport switch, shell and Rust adapter. Only the Expo endpoints are
-// fake. Each test represents a separate process launch. Mobile Pen L3-A: the first dial runs on Rust only; the Go-linked
-// module (requireNativeModule("GoatPen")) is never asked for anything.
+// fake. Each test represents a separate process launch. Mobile Pen L3-A: the first dial runs on Rust only, and no required
+// native module is asked for (the Go-linked module L3-B deleted was the last one).
 const compiled = ["https://relay.example"];
 type Dial = { relays: string[]; direct?: string[]; socketId: string; generation: number };
 
@@ -23,7 +23,6 @@ async function launch(options: {
     lanDiscoveryStatus: vi.fn(async () => ({})),
     networkPathSummary: vi.fn(async () => null),
     localTailnet: vi.fn(async () => false),
-    goNativeEntries: vi.fn(() => []),
   };
   const rust = {
     addListener(name: string, listener: (data: unknown) => void) {

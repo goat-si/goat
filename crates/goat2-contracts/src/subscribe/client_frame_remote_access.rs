@@ -54,6 +54,14 @@ macro_rules! client_frame_remote_access {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 fresh_session: Option<bool>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 4000))]
+                gate_script: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(range(min = 100, max = 120_000))]
+                gate_timeout_ms: Option<u32>,
             },
             /// Partially update an existing scheduled task on this host.
             #[serde(deserialize_with = "closed_update_scheduled_task")]
@@ -95,6 +103,22 @@ macro_rules! client_frame_remote_access {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 fresh_session: Option<bool>,
+                #[serde(
+                    default,
+                    deserialize_with = "crate::serde_util::present_nullable",
+                    skip_serializing_if = "Option::is_none"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::serde_util::Nullable<String>")]
+                gate_script: Option<Option<String>>,
+                #[serde(
+                    default,
+                    deserialize_with = "crate::serde_util::present_nullable",
+                    skip_serializing_if = "Option::is_none"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::serde_util::Nullable<u32>")]
+                gate_timeout_ms: Option<Option<u32>>,
             },
             /// Permanently delete a scheduled task on this host.
             #[serde(deserialize_with = "closed_delete_scheduled_task")]
@@ -121,6 +145,44 @@ macro_rules! client_frame_remote_access {
                 client_request_id: String,
                 #[schemars(length(min = 1, max = 256))]
                 scheduled_task_id: String,
+            },
+            /// List active durable `bot.wait_until` waits and pending wakes on this host.
+            #[serde(deserialize_with = "closed_list_bot_waits")]
+            #[schemars(extend("additionalProperties" = false))]
+            ListBotWaits {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                bot_id: Option<crate::BotId>,
+            },
+            /// Cancel an active durable `bot.wait_until` wait by waitId.
+            #[serde(deserialize_with = "closed_cancel_bot_wait")]
+            #[schemars(extend("additionalProperties" = false))]
+            CancelBotWait {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                wait_id: String,
+            },
+            /// List declarative multi-bot team routines stored under `<dataDir>/team-routines/`.
+            #[serde(deserialize_with = "closed_list_team_routines")]
+            #[schemars(extend("additionalProperties" = false))]
+            ListTeamRoutines {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
             },
             /// Auto-bootstrap or upgrade a remote headless `goat2-host` server over key-only SSH and
             /// diagnose its provider CLIs.

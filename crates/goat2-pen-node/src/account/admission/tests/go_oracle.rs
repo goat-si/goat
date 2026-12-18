@@ -180,7 +180,9 @@ fn target_tmp() -> PathBuf {
 /// Builds the oracle (the daemon package's tests with the overlay file) into the target's `tmp` folder.
 fn build_oracle() -> PathBuf {
     let pen = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen");
-    let pen = pen.canonicalize().unwrap();
+    // Plain on Windows: Go matches overlay keys against its own (plain) file names, so a verbatim `\\?\C:\...` key
+    // never replaces anything and the oracle test is silently missing from the build.
+    let pen = goat2_engine_api::verbatim::plain_path(&pen.canonicalize().unwrap()).into_owned();
     let dir = target_tmp();
     std::fs::create_dir_all(&dir).unwrap();
     let src = dir.join("zz_p2g_oracle_test.go");

@@ -1110,6 +1110,24 @@ describe("UsageRouteScreen machines (query_usage machine / fleet)", () => {
       expect(text).toContain("Machines not asked: 2");
       // The merged ledger's own totals, not the connected machine's summary.
       expect(text).toContain("4.50M");
+      // By machine is the last section: a long fleet list never pushes the chart, providers, totals or models away.
+      const chart = view.container.querySelector('[data-testid="usage-daily-chart"], [data-testid="usage-token-heatmap"]');
+      const walker = document.createTreeWalker(view.container, NodeFilter.SHOW_TEXT);
+      let byMachineNode: Node | null = null;
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (node.textContent?.includes("By machine")) {
+          byMachineNode = node;
+          break;
+        }
+      }
+      expect(chart).not.toBeNull();
+      expect(byMachineNode).not.toBeNull();
+      expect(chart!.compareDocumentPosition(byMachineNode!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const byMachine = text.indexOf("By machine");
+      for (const title of ["Providers", "Totals", "Cost", "By model"]) {
+        expect(text.lastIndexOf(title), title).toBeGreaterThanOrEqual(0);
+        expect(text.lastIndexOf(title), title).toBeLessThan(byMachine);
+      }
     } finally {
       view.cleanup();
     }

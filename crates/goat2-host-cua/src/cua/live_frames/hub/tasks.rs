@@ -26,6 +26,7 @@ impl LiveFramesHub {
                 last_helper_unavailable: HashMap::new(),
                 started_at: Instant::now(),
                 needs_retry: false,
+                last_delivered: HashMap::new(),
             })),
             provider,
             source,

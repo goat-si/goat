@@ -248,7 +248,8 @@ vi.mock("./CustomSnoozeSheet", () => ({ CustomSnoozeSheet: () => null }));
 import { ThreadListV2LaunchGroupRow } from "./thread-list-v2-group-rows";
 import { ThreadListV2PendingRow, ThreadListV2Row } from "./thread-list-v2-items";
 import { ThreadListV2PriorityHeader } from "./thread-list-v2-priority-header";
-import { DONE_STATUS_LABEL, STATUS_LABEL_BY_STATUS } from "./thread-list-v2-row-meta";
+import * as threadListV2RowMeta from "./thread-list-v2-row-meta";
+import { STATUS_LABEL_BY_STATUS } from "./thread-list-v2-row-meta";
 import { buildThreadListV2Items, buildThreadListV2ListItems } from "./threadListV2";
 import { resolveThreadListV2WokeAt } from "./threadListV2LaunchFold";
 import { encodeRemoteMachineThreadId } from "@goat2/client";
@@ -710,10 +711,16 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
       },
     };
 
-    // Per-state colors restored, while Working stays grey (blue reserved for needs you only).
+    // Working stays grey; needs-you states (Input, Request) share the needs-you signal (PHIL-03, INV-08).
     expect(STATUS_LABEL_BY_STATUS.working?.className).toBe("text-foreground-muted");
     expect(STATUS_LABEL_BY_STATUS.waiting?.className).toBe("text-foreground-muted");
-    expect(DONE_STATUS_LABEL.className).toBe("text-adaptive-emerald-700-300");
+    for (const status of ["input", "request"] as const) {
+      expect(STATUS_LABEL_BY_STATUS[status]?.className).toBe("text-focus");
+      expect(STATUS_LABEL_BY_STATUS[status]?.iconTintClassName).toBe("accent-focus");
+    }
+    // No decorative hue is left in the row status table, and finished rows carry no Done label.
+    expect(JSON.stringify(STATUS_LABEL_BY_STATUS)).not.toMatch(/adaptive-(?:indigo|fuchsia|emerald)/);
+    expect("DONE_STATUS_LABEL" in threadListV2RowMeta).toBe(false);
     expect(STATUS_LABEL_BY_STATUS.approval?.className).not.toBe(
       STATUS_LABEL_BY_STATUS.input?.className,
     );
@@ -744,7 +751,19 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
     // Bold status words + live elapsed durations visible on rows.
     expect(el.textContent).toContain("Working 3m");
     expect(el.textContent).toContain("Waiting 2m");
-    expect(el.textContent).toContain("Done");
+    // Unread finished rows: weight 600 title only, no green check-circle Done label (INV-08).
+    expect(el.textContent).not.toContain("Done");
+    expect(el.querySelector('[data-symbol="checkmark.circle"]')).toBeNull();
+    expect(el.querySelector('[data-tint*="emerald"]')).toBeNull();
+    const titleSpan = (title: string) =>
+      Array.from(el.querySelectorAll("span")).find((node) => node.textContent === title);
+    expect(titleSpan("Finished task")?.className).toContain("font-goat-semibold");
+    expect(titleSpan("Remote unread")?.className).toContain("font-goat-semibold");
+    expect(titleSpan("Remote idle")?.className).toContain("font-goat-medium");
+    expect(titleSpan("Remote idle")?.className).not.toContain("font-goat-semibold");
+    const rowLabels = Array.from(mocks.menuActionsByLabel.keys());
+    expect(rowLabels.some((label) => label.startsWith("Finished task, Unread"))).toBe(true);
+    expect(rowLabels.some((label) => label.startsWith("Remote idle, Unread"))).toBe(false);
     // No "Manage this thread on …" footer line on remote rows.
     expect(el.textContent).not.toContain("Manage this thread on");
 

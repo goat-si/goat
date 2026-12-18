@@ -62,12 +62,6 @@ public final class GoatPenShellModule: Module {
     AsyncFunction("localTailnet") { () -> Bool in
       PenShell.shared.localTailnet()
     }.runOnQueue(queue)
-    Function("goTransportUsed") { () -> Bool in
-      PenGoUse.shared.transportUsed
-    }
-    Function("goNativeEntries") { () -> [String] in
-      PenGoUse.shared.entries
-    }
     // A pairing dial's identity-bound direct addresses and relays from the Rust store (mobile Pen L3-A); read only.
     AsyncFunction("cachedNodeHints") { (nodeId: String, noisePub: String) -> [String: [String]] in
       let hints = PenDirectHintOwnership.shared.cachedHints(nodeId: nodeId, noisePubB64: noisePub)

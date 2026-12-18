@@ -181,7 +181,7 @@ it.effect("a 4401 from a registration that ended recovers on its own once GOAT r
 );
 
 // GOAT 1 #3472/#3473 (P1-01.5): a Pen node of contract v1.8 answers a phone its GOAT no longer lists with a definite
-// "unlisted" (the native bridge's ERR_PEN_REFUSED: ERR_PEN_UNLISTED: ..., apps/mobile/modules/goat-pen/go/refused.go).
+// "unlisted" (the native bridge's ERR_PEN_REFUSED: ERR_PEN_UNLISTED: ..., apps/mobile/src/connection/penTransportBridge.ts).
 // That one is the refusal GOAT 1 shows ("GOAT on Studio did not accept this device"): blocked, so the phone hides what
 // it kept from Studio until Studio accepts it again. A plain 4401 keeps the transient recheck above.
 it("the node's unlisted answer at dial blocks as a refusal by GOAT on that machine; a plain 4401 does not", async () => {

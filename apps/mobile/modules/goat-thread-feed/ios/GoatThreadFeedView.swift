@@ -66,6 +66,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     collectionView.contentInsetAdjustmentBehavior = .never
     collectionView.keyboardDismissMode = .none
     collectionView.alwaysBounceVertical = true
+    // A chat keeps the reader's place. A tap near the transparent thread header lands on the status bar, and
+    // UIKit's status-bar scroll-to-top would throw a long thread or GOAT Bot chat to its oldest row (IMG_3454).
+    collectionView.scrollsToTop = false
     collectionView.delegate = self
     addSubview(collectionView)
     for kind in FeedKind.allCases {

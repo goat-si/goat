@@ -324,6 +324,7 @@ pub(super) async fn execute_9(
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             provider_order,
+            set_model_favorites,
             remote_live_access,
             notifications,
             proactive_bot,
@@ -331,6 +332,13 @@ pub(super) async fn execute_9(
             ..
         } => {
             let cleanup_settings_changed = storage_cleanup.is_some() || worktree_cleanup.is_some();
+            // goat-si/goat#6330: refuse a star past the cap before anything in the frame is saved.
+            if let Some(changes) = set_model_favorites.as_deref() {
+                let mut favorites = host.inner.settings.get().model_favorites;
+                if let Err(why) = goat2_contracts::model_favorites::apply(&mut favorites, changes) {
+                    return Err(command_error(Reason::InvalidRequest, why).into());
+                }
+            }
             let (github_account_choice_patch, github_account_choices) =
                 goat2_host_ports::control::settings::validate_update_settings_extras(
                     github_account_choices,
@@ -340,6 +348,7 @@ pub(super) async fn execute_9(
                 )?;
             let mut next_memory_settings = None;
             let mut next_dream_model = None;
+            let mut favorites_refusal = None;
             let mut prev_auto_settle_on_merge = false;
             // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
             // carry memory to finish and holds new ones until the change is stored and the
@@ -410,29 +419,13 @@ pub(super) async fn execute_9(
                     if let Some(text) = thread_title_instructions {
                         s.thread_title_instructions = text;
                     }
-                    if let Some(disabled) = disabled_global_skills {
-                        s.disabled_global_skills = disabled;
-                    }
-                    if let Some(listing) = agent_tool_listing {
-                        s.agent_tool_listing = listing;
-                    }
-                    if let Some(on) = mcp_lazy_start_servers {
-                        s.mcp_lazy_start_servers = on;
-                    }
-                    if let Some(eager) = mcp_eager_servers {
-                        s.mcp_eager_servers = eager;
-                    }
-                    if let Some(on) = enable_agent_theme_writes {
-                        s.enable_agent_theme_writes = on;
-                    }
-                    if let Some(disabled) = disabled_built_in_skills {
-                        s.disabled_built_in_skills = disabled;
-                    }
-                    // goat-si/goat#4257: a person's setting; this UI-socket frame is the only way to
-                    // change it. The frame decoder already refused a malformed list.
-                    if let Some(order) = provider_order {
-                        s.provider_order = order;
-                    }
+                    // goat-si/goat#6330: a person's stars, from the local UI or a paired phone. The
+                    // decoder refused a malformed change and the check above a full list; a list that
+                    // filled up since is left unchanged and the command answers the refusal below.
+                    favorites_refusal = set_model_favorites.as_deref().and_then(|changes| {
+                        goat2_contracts::model_favorites::apply(&mut s.model_favorites, changes)
+                            .err()
+                    });
                     if let Some(patch) = storage_cleanup {
                         patch.apply(&mut s.storage_cleanup);
                     }
@@ -478,6 +471,15 @@ pub(super) async fn execute_9(
                         s.remote_live_access = s.remote_live_access.apply(&patch);
                     }
                     assign_opt!(
+                        disabled_global_skills,
+                        agent_tool_listing,
+                        mcp_lazy_start_servers,
+                        mcp_eager_servers,
+                        enable_agent_theme_writes,
+                        disabled_built_in_skills,
+                        // goat-si/goat#4257: a person's setting; this UI-socket frame is the only way
+                        // to change it. The frame decoder already refused a malformed list.
+                        provider_order,
                         snooze_limited_threads,
                         auto_resume_limited_threads,
                         sidebar_auto_settle_on_merge,
@@ -586,6 +588,9 @@ pub(super) async fn execute_9(
             // Off stops suggesting at once: every shown suggestion goes and no fallback starts.
             if prompt_suggestions == Some(false) {
                 host.clear_prompt_suggestions();
+            }
+            if let Some(why) = favorites_refusal {
+                return Err(command_error(Reason::InvalidRequest, why).into());
             }
             Ok(CommandValue::default())
         }

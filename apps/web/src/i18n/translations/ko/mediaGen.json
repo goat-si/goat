@@ -139,6 +139,7 @@
   "mediaGen.studio.ratio": "비율",
   "mediaGen.studio.reference": "참조",
   "mediaGen.studio.removeReference": "제거",
+  "mediaGen.studio.setByModel": "모델이 결정",
   "mediaGen.studio.source": "원본",
   "mediaGen.studio.upload": "업로드",
   "mediaGen.studio.uploadFailed": "업로드 실패"

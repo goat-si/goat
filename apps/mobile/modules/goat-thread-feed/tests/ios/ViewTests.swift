@@ -32,6 +32,23 @@ func atBottom(_ feed: GoatThreadFeedView) -> Bool {
   return abs(view.contentOffset.y - bottom) <= 1
 }
 
+/// IMG_3454: a tap near the transparent thread header lands on the status bar, and UIKit's status-bar
+/// scroll-to-top threw a long pinned chat to its oldest row. UIKit only does that for a scroll view whose
+/// scrollsToTop is on and whose delegate does not refuse it; the feed must be neither.
+private func checkStatusBarTapKeepsReadingPosition() {
+  let feed = makeFeed(height: 480)
+  feed.setContentInsets(top: 118, bottom: 90)
+  let rows = (0..<40).map { index in
+    #"{"id":"s\#(index)","kind":"assistant","text":{"base":0,"value":"\#(String(repeating: "Long thread words ", count: 6))"}}"#
+  }.joined(separator: ",")
+  feed.apply(batch(0, 1, #"{"op":"resetWindow","rows":[\#(rows)]}"#))
+  let view = feed.collectionView
+  view.layoutIfNeeded()
+  check(atBottom(feed), "long feed rests on its newest row")
+  let statusBarScrollsFeed = view.scrollsToTop && (view.delegate?.scrollViewShouldScrollToTop?(view) ?? true)
+  check(!statusBarScrollsFeed, "a status-bar tap must not scroll the chat feed to its oldest row")
+}
+
 private func checkShortFeedInsets() {
   let feed = makeFeed()
   let view = feed.collectionView
@@ -128,6 +145,7 @@ private func checkVisibleRangeDeltaCoalescing() {
 }
 
 func runViewTests() {
+  checkStatusBarTapKeepsReadingPosition()
   checkFormulaReentry()
   checkShortFeedInsets()
   checkVisibleRangeDeltaCoalescing()

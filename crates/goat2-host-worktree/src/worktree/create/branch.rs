@@ -176,16 +176,31 @@ pub struct RemoteBranch {
     pub branch_name: String,
 }
 
-/// `GitVcsDriverCore.ts:4543-4581`: the remote branch a base ref follows — its upstream when it
-/// is a local branch with one, `<remote>/<branch>` when it names a remote ref, else
-/// `origin/<ref>`; `None` when that remote is not configured.
+/// Resolve the remote branch a base ref follows: a local branch's upstream when configured,
+/// `refs/remotes/<remote>/<branch>` or `<remote>/<branch>` when it names a remote ref, else
+/// `<primary-remote>/<ref>` (`origin` when present, otherwise the first configured remote).
 pub async fn resolve_worktree_base_remote(
     git: &Git,
     cwd: &Path,
     ref_name: &str,
 ) -> Result<Option<RemoteBranch>, GitCommandError> {
-    let ref_name = ref_name.strip_prefix("refs/heads/").unwrap_or(ref_name);
     let remotes = remote_names(git, cwd).await?;
+    if let Some(rest) = ref_name.strip_prefix("refs/remotes/") {
+        return Ok(parse_remote_ref(rest, &longest_first(&remotes)).and_then(
+            |(remote_name, branch_name)| {
+                (remotes.contains(&remote_name) && is_safe_fetch_branch_name(&branch_name))
+                    .then_some(RemoteBranch {
+                        remote_name,
+                        branch_name,
+                    })
+            },
+        ));
+    }
+    let ref_name = match ref_name.strip_prefix("refs/heads/") {
+        Some(b) => b,
+        None if ref_name.starts_with("refs/") => return Ok(None),
+        None => ref_name,
+    };
     let local_ref = format!("refs/heads/{ref_name}");
     let listing = git
         .stdout(
@@ -206,7 +221,6 @@ pub async fn resolve_worktree_base_remote(
         Some(parts) => {
             let remote = parts.get(1).copied().unwrap_or_default();
             let merge = parts.get(2).copied().unwrap_or_default();
-            // A remote of "." tracks another local branch; it is not a remote.
             match merge.strip_prefix("refs/heads/") {
                 Some(b) if remotes.iter().any(|r| r == remote) => {
                     Some((remote.to_string(), b.to_string()))
@@ -216,17 +230,25 @@ pub async fn resolve_worktree_base_remote(
         }
         None => parse_remote_ref(ref_name, &longest_first(&remotes)),
     };
-    let (remote_name, branch_name) = target.unwrap_or(("origin".into(), ref_name.to_string()));
-    if branch_name.starts_with('-') || !is_plain_branch_name(&branch_name) {
+    let (remote_name, branch_name) = match target {
+        Some(pair) => pair,
+        None => {
+            if looks_like_commit_oid(ref_name) {
+                return Ok(None);
+            }
+            let Some(primary) = primary_remote(&remotes) else {
+                return Ok(None);
+            };
+            (primary, ref_name.to_string())
+        }
+    };
+    if !is_safe_fetch_branch_name(&branch_name) {
         return Ok(None);
     }
-    // v1 `servedRemoteBranch` (`primaryDefaultBranch.ts:29-33`).
-    Ok(
-        (remotes.contains(&remote_name) && branch_name != "HEAD").then_some(RemoteBranch {
-            remote_name,
-            branch_name,
-        }),
-    )
+    Ok(remotes.contains(&remote_name).then_some(RemoteBranch {
+        remote_name,
+        branch_name,
+    }))
 }
 
 /// v1's refusal of `[\x00-\x20\x7f~^:?*[\]\\]|\.\.|@\{` (`GitVcsDriverCore.ts:4579`).
@@ -285,7 +307,7 @@ type FetchMutex = tokio::sync::Mutex<()>;
 static FETCHES: LazyLock<Mutex<HashMap<PathBuf, Weak<FetchMutex>>>> =
     LazyLock::new(Default::default);
 
-fn fetch_mutex(key: PathBuf) -> Arc<FetchMutex> {
+pub(super) fn fetch_mutex(key: PathBuf) -> Arc<FetchMutex> {
     let mut active = FETCHES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -359,6 +381,7 @@ pub async fn fetch_with_stall(
                         .collect(),
                     allow_non_zero_exit: true,
                     stall: Some(stall),
+                    timeout: Some(WORKTREE_BASE_FETCH_TOTAL),
                     on_line,
                     stderr_watch: Some(&missing),
                     hold_until_exit: Some(held.clone()),

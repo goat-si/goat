@@ -11,8 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
  * Function runs on the JS thread and a view's AsyncFunction on the main thread. So:
  *
  * 1. Every native entry point in apps/mobile/modules records the thread it runs on and why it cannot stall it.
- *    A new or moved entry fails here until it is reviewed. GoatPen has its own, stricter guard
- *    (modules/goat-pen/native-queue.test.ts) and is left to it.
+ *    A new or moved entry fails here until it is reviewed.
  * 2. No module source blocks a thread on purpose (main-queue sync, runBlocking, sleeps, semaphores, latches).
  * 3. Code highlighting expands every line into token objects on the JS thread: each caller is listed with the
  *    bound that keeps it small.
@@ -20,8 +19,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 const MOBILE_ROOT = NodePath.resolve(__dirname, "..");
 const MODULES_ROOT = NodePath.join(MOBILE_ROOT, "modules");
-const SELF_GUARDED_MODULES = new Set(["goat-pen"]);
-
 const KNOWN_P2 = "known P2, mobile freeze audit 2026-12-10";
 const MAIN_UI = "UIKit or Android view work that must run on main, constant time";
 const VIEW_MAIN = "view function: runs on main";
@@ -253,15 +250,11 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios async-own-queue networkPathSummary": "the shell's own serial queue reads the last path summary under a lock held only to read it",
   "goat-native-controls/ios async-own-queue localTailnet": "the shell's own serial queue walks getifaddrs once (no network I/O)",
   "goat-native-controls/ios async-own-queue cachedNodeHints": "the shell's own serial queue reads the Rust hint store's snapshot for one node, waiting at most 300 ms (LOAD_WAIT) for its first file load, never on the JS thread; no network I/O, never claims",
-  "goat-native-controls/ios sync goTransportUsed": "reads one flag under a lock held only to read or write the Go-use record",
-  "goat-native-controls/ios sync goNativeEntries": "copies a handful of entry names under a lock held only to read or write the Go-use record",
   "goat-native-controls/android sync lanCandidates": "reads LAN discovery's published snapshot (a volatile field) and posts a browse window to the discovery thread, no I/O (as GoatPen's lanCandidates did)",
   "goat-native-controls/android async-own-queue lanDiscoveryStatus": "the shell's own single-thread scope reads LAN discovery's published snapshot",
   "goat-native-controls/android async-own-queue networkPathSummary": "the shell's own single-thread scope reads the last path summary under a monitor held only to read it",
   "goat-native-controls/android async-own-queue localTailnet": "the shell's own single-thread scope enumerates NetworkInterface addresses once (no network I/O)",
   "goat-native-controls/android async-own-queue cachedNodeHints": "the shell's own single-thread scope reads the Rust hint store's snapshot for one node, waiting at most 300 ms (LOAD_WAIT) for its first file load, never on the JS thread; no network I/O, never claims",
-  "goat-native-controls/android sync goTransportUsed": "reads one flag under a monitor held only to read or write the Go-use record",
-  "goat-native-controls/android sync goNativeEntries": "copies a handful of entry names under a monitor held only to read or write the Go-use record",
   "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   ...reviewedPenTransport("android"),
@@ -474,9 +467,8 @@ function appSources(dir: string): string[] {
 }
 
 describe("mobile freeze guard", () => {
-  it("every native entry point outside GoatPen is reviewed for the thread it runs on", () => {
+  it("every native entry point is reviewed for the thread it runs on", () => {
     const found = moduleSources()
-      .filter((source) => !SELF_GUARDED_MODULES.has(source.moduleName))
       .flatMap((source) => nativeEntries(source.file, `${source.moduleName}/${source.platform}`));
     expect(found.length).toBeGreaterThan(40);
     const unreviewed = found

@@ -356,8 +356,33 @@ pub(crate) fn map_receipt_error(receipt: &CommandReceipt) -> Result<(), Physical
         Some(code) if goat2_phone::is_transient_busy_code(code) => {
             Err(PhysicalIosError::DeviceBusy)
         }
-        other => Err(PhysicalIosError::UpstreamError(
-            other.unwrap_or("command_failed").to_owned(),
-        )),
+        // Keep the device side's reason (`detail.reason`, e.g. a transport error's text) with the
+        // code; `PhysicalIosError::public_detail` sanitizes it before anyone sees it (#6351).
+        other => {
+            let code = other.unwrap_or("command_failed");
+            Err(PhysicalIosError::UpstreamError(
+                match receipt
+                    .detail
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                {
+                    Some(reason) => format!("{code}: {reason}"),
+                    None => code.to_owned(),
+                },
+            ))
+        }
     }
+}
+
+/// [`map_receipt_error`] for an observation: a refusal by the privacy curtain is
+/// `privacy_curtain_active` there, not `control_disabled` (#6351).
+pub(crate) fn map_observe_receipt_error(receipt: &CommandReceipt) -> Result<(), PhysicalIosError> {
+    if receipt.verdict != CommandVerdict::Confirmed
+        && receipt.error_code.as_deref() == Some("privacy_curtain_active")
+    {
+        return Err(PhysicalIosError::PrivacyCurtainActive);
+    }
+    map_receipt_error(receipt)
 }

@@ -571,16 +571,39 @@ impl Goat2PhoneAdapter {
             } else {
                 verified_fg.as_ref().and_then(|v| v.bundle.as_deref())
             };
-            let expected_peer = verified_fg.as_ref().and_then(|v| v.expected_peer);
+            // The daemon instance an `openApp` goes to: its dispatch is bound to it, so a settling
+            // readback from the same instance speaks for the launch (#6349).
+            let dispatch_peer = match command {
+                PhoneCommand::OpenApp { .. } => self.sidecar_capabilities_with_peer().await.1,
+                _ => None,
+            };
+            let expected_peer = verified_fg
+                .as_ref()
+                .and_then(|v| v.expected_peer)
+                .or(dispatch_peer);
             if let PhoneCommand::ScrollUntilVisible { ref options } = command {
                 self.scroll_until_visible_sidecar(&target, options, act_fg, expected_peer)
                     .await
             } else {
-                match self
+                let dispatch_started = std::time::Instant::now();
+                let result = self
                     .sidecar
                     .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
-                    .await
-                {
+                    .await;
+                let result = match &command {
+                    PhoneCommand::OpenApp { bundle_id } => {
+                        self.settle_open_app(
+                            &target,
+                            bundle_id,
+                            dispatch_started,
+                            dispatch_peer,
+                            result,
+                        )
+                        .await
+                    }
+                    _ => result,
+                };
+                match result {
                     Ok(r) => {
                         if effect_bearing && r.effect.is_tainting() {
                             self.mark_adapter_tainted(&device_id);

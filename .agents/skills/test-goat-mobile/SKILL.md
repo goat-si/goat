@@ -36,9 +36,8 @@ recipes and the rebuild circuit breaker are in the built-in phone-use skill (`re
    @goat/mobile ios:dev` / `android:dev` run `expo prebuild --clean` and a full native build, so do not use them
    per edit. Prebuild again only when `apps/mobile/plugins/**`, `app.config.*`, podspecs or the set of native
    dependencies changed; Swift or Kotlin edits under `apps/mobile/modules/**` need only the incremental build of tier 3;
-   a `pen/**` change needs `GoatPen.xcframework` bound again with
-   `PEN_CHANNEL=dev apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh ios` (the script defaults to `release`,
-   which cannot pair with a Dev host). On iOS build into the lane's DerivedData folder (`APP_VARIANT=development` for
+   a change to the phone's Rust Pen crates (`crates/goat2-mobile-transport`, `crates/goat2-client-ffi`) needs the
+   goat-pen-rs artifacts built again with `apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios`. On iOS build into the lane's DerivedData folder (`APP_VARIANT=development` for
    every step, Metro included: Xcode build phases read `app.config.ts` again):
 
    ```sh
@@ -75,8 +74,7 @@ recipes and the rebuild circuit breaker are in the built-in phone-use skill (`re
 4. **Tier 4, evidence, once per pushed head.** Release-only code paths (the #4433 splash crash) run only in a Release
    Hermes bundle, so build the head once in Release for the simulator, still as the Dev variant: the Pen channel
    follows `appVariant` (`apps/mobile/src/features/connection/pairingClipboard.ts`), and the Dev host refuses a
-   release-channel phone. Keep the dev-channel `GoatPen.xcframework` (`modules/goat-pen/ios/Vendor/GoatPen.channel` reads `dev`), and sign ad hoc
-   as `SIMULATOR_SIGNING_SETTINGS` in `scripts/mobile-testflight.ts` does, so Keychain pairing works (#4772):
+   release-channel phone. Sign ad hoc as `SIMULATOR_SIGNING_SETTINGS` in `scripts/mobile-testflight.ts` does, so Keychain pairing works (#4772):
 
    ```sh
    cd apps/mobile

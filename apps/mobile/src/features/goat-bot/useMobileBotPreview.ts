@@ -15,6 +15,11 @@ import { channelEnvironment } from "../../state/channels";
 import { useThreadShell } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentQuery } from "../../state/query";
+import {
+  filterMobileBotTurnItems,
+  isHiddenInMobileBotChat,
+  isSuppressedMobileAssistantMessage,
+} from "../../lib/mobileInternalTurnNotice";
 import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import type { ExpectedPoolOwner } from "./mobilePoolOwner";
 import { useComputerReadable, useKeptPerComputer } from "./useKeptPerComputer";
@@ -68,7 +73,7 @@ export function useMobileBotPreview(
   return useMemo(() => {
     if (!readable) return null;
     const rows = buildGoatBotTimeline({
-      visibleTurnItems: previewItems(items),
+      visibleTurnItems: previewItems(filterMobileBotTurnItems(items)),
       pendingInputs: [],
       readers: goatBotItemReaders,
       taskId: null,
@@ -95,10 +100,14 @@ function previewItems(items: Items): Items {
     if (item.type !== "user_message" && item.type !== "assistant_message") continue;
     if (item.channel !== undefined) return items;
     if (item.type === "user_message") {
-      if (botInputNotice(item) || (!item.text.trim() && item.attachments.length === 0)) continue;
-    } else if (!item.text.trim() || (item.streaming
-      ? couldBeBotNoReplyPlaceholderPrefix(item.text)
-      : isBotNoReplyPlaceholder(item.text))) continue;
+      if (botInputNotice(item) || isHiddenInMobileBotChat(item) || (!item.text.trim() && item.attachments.length === 0)) continue;
+    } else if (
+      !item.text.trim() ||
+      (item.streaming
+        ? couldBeBotNoReplyPlaceholderPrefix(item.text)
+        : isBotNoReplyPlaceholder(item.text)) ||
+      isSuppressedMobileAssistantMessage(item.text, item.streaming)
+    ) continue;
     const at = DateTime.toEpochMillis(item.startedAt ?? item.updatedAt);
     if (at >= newestAt) {
       newestAt = at;

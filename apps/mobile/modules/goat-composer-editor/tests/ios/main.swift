@@ -328,6 +328,51 @@ do {
   print("Hangul wraps by syllable passed")
 }
 
+// JS (`compactEditorWrapWidth`) reads a single line wider than the compact editor less 4 pt per side
+// as wrapped in the compact slot. A line that wrapped there must report more than that once the
+// editor widens, or the composer collapses, wraps again and rises again in a loop.
+do {
+  let compactWidth: CGFloat = 192
+  // A short line reports its own width; `usedRect(for:)` spans the whole text container.
+  let short = makeEditor("a")
+  short.frame = CGRect(x: 0, y: 0, width: compactWidth, height: 200)
+  short.layoutIfNeeded()
+  let shortWidth = short.onComposerContentSizeChange.payloads.last?["width"] as? CGFloat ?? 0
+  check(shortWidth > 0 && shortWidth < 20, "A one-glyph line reported \(shortWidth) wide in a \(compactWidth) editor")
+  let jsWrapWidth = compactWidth - 2 * 4
+  for glyph in ["가", "a", "i", "W", "漢"] {
+    let view = makeEditor("")
+    view.frame = CGRect(x: 0, y: 0, width: compactWidth, height: 200)
+    view.setLineHeight(22)
+    view.layoutIfNeeded()
+    var draft = ""
+    var fittedWidth: CGFloat = 0
+    while true {
+      draft += glyph
+      view.apply(draft, tokensJson: "[]")
+      view.layoutIfNeeded()
+      let size = view.onComposerContentSizeChange.payloads.last
+      guard let height = size?["height"] as? CGFloat, height <= 22.5 else { break }
+      fittedWidth = size?["width"] as? CGFloat ?? 0
+      check(draft.count < 200, "Harness never wrapped \(glyph)")
+    }
+    check(
+      fittedWidth <= compactWidth - 2 * ComposerTextView.caretGutter,
+      "A line \(fittedWidth) wide fitted a \(compactWidth) editor past its caret gutters"
+    )
+    view.frame = CGRect(x: 0, y: 0, width: 372, height: 200)
+    view.layoutIfNeeded()
+    let wide = view.onComposerContentSizeChange.payloads.last
+    check((wide?["height"] as? CGFloat ?? 0) <= 22.5, "The widened editor still wrapped \(glyph)")
+    let wrappedWidth = wide?["width"] as? CGFloat ?? 0
+    check(
+      wrappedWidth > jsWrapWidth,
+      "A line that wrapped at \(compactWidth) reported \(wrappedWidth) wide, within JS's wrap width \(jsWrapWidth)"
+    )
+  }
+  print("A wrapped line reports wider than the JS compact wrap width passed")
+}
+
 private let gifBytes = Data(base64Encoded: "R0lGODlhAQABAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAAIBAABBAQAIfkEAAoAAAAsAAAAAAEAAQCBAP8AAAAAAAAAAAAACAQAAQQEADs=")!
 private let gifProvider = NSItemProvider()
 gifProvider.registerDataRepresentation(forTypeIdentifier: UTType.gif.identifier, visibility: .all) { completion in

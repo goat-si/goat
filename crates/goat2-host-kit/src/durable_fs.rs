@@ -597,6 +597,180 @@ fn try_macos_fclonefileat(
     Ok(Some(BackupMethod::Clonefile))
 }
 
+/// Checks that `dir` is a regular directory without following a symlink at `dir`.
+///
+/// Returns `Ok(false)` when `dir` does not exist, `Ok(true)` when it is a regular directory, and
+/// `Err(InvalidInput)` when `dir` is a symlink or non-directory.
+pub fn ensure_regular_dir_nofollow(dir: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(true),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path must be a regular directory (symlinks are not allowed)",
+        )),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// Reads a single regular UTF-8 file `file_name` directly inside `dir` without following symlinks
+/// at `dir` or `file_name`, rejecting non-regular files and payloads larger than `max_bytes`.
+pub fn read_confined_utf8_file(
+    dir: &Path,
+    file_name: &str,
+    max_bytes: usize,
+) -> io::Result<String> {
+    use std::io::Read;
+
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains('\0')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file name must be a single path component",
+        ));
+    }
+
+    let file = open_confined_regular_file(dir, file_name)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file exceeds maximum allowed size",
+        ));
+    }
+    String::from_utf8(buf)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file is not valid UTF-8"))
+}
+
+#[cfg(unix)]
+fn open_confined_regular_file(dir: &Path, file_name: &str) -> io::Result<File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir_c = CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "directory path contains NUL"))?;
+    let name_c = CString::new(file_name.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "file name contains NUL"))?;
+
+    // SAFETY: `dir_c` is NUL-terminated; O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC refuses symlinked
+    // directories without path traversal after open.
+    let dir_fd_raw = unsafe {
+        libc::open(
+            dir_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if dir_fd_raw < 0 {
+        let err = io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "directory must be a regular directory (symlinks are not allowed)",
+            ));
+        }
+        return Err(err);
+    }
+    // SAFETY: `dir_fd_raw >= 0` is a newly opened descriptor owned here.
+    let dir_fd = unsafe { OwnedFd::from_raw_fd(dir_fd_raw) };
+
+    // SAFETY: `dir_fd` is a valid directory fd and `name_c` is a NUL-terminated single component.
+    // O_NOFOLLOW refuses symlinks; O_NONBLOCK prevents blocking if target is a FIFO before fstat.
+    let file_fd_raw = unsafe {
+        libc::openat(
+            dir_fd.as_raw_fd(),
+            name_c.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if file_fd_raw < 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file must be a regular file (symlinks are not allowed)",
+            ));
+        }
+        return Err(err);
+    }
+    // SAFETY: `file_fd_raw >= 0` is a newly opened descriptor owned by `file`.
+    let file = unsafe { File::from_raw_fd(file_fd_raw) };
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file must be a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn pin_regular_dir(dir: &Path) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    // MS-FSA 2.1.5.1.2.2: Windows enforces delete-sharing conflicts only when a handle requests a
+    // data right (FILE_LIST_DIRECTORY on a directory), not FILE_READ_ATTRIBUTES alone. Omitting
+    // FILE_SHARE_DELETE pins `dir` against rename/replacement while this handle stays open.
+    let dir_handle = OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)?;
+    let dir_meta = dir_handle.metadata()?;
+    if !dir_meta.is_dir() || (dir_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory must be a regular directory (symlinks are not allowed)",
+        ));
+    }
+    Ok(dir_handle)
+}
+
+#[cfg(windows)]
+fn open_confined_regular_file(dir: &Path, file_name: &str) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let dir_handle = pin_regular_dir(dir)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.join(file_name))?;
+    let file_meta = file.metadata()?;
+    drop(dir_handle);
+    if !file_meta.is_file()
+        || (file_meta.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+            != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file must be a regular file (symlinks are not allowed)",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_confined_regular_file(_dir: &Path, _file_name: &str) -> io::Result<File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "confined no-follow file reads are not supported on this platform",
+    ))
+}
+
 #[cfg(test)]
 #[path = "durable_fs_tests.rs"]
 mod tests;

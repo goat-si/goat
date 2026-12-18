@@ -263,20 +263,7 @@ function sameEvent(lastAtMs: number | null, nowMs: number, windowMs: number): bo
 function notifyResumeListeners(nowMs: number): void {
   if (sameEvent(lastResumeNotifyAtMs, nowMs, RESUME_NOTIFY_COALESCE_MS)) return;
   lastResumeNotifyAtMs = nowMs;
-  reportPenGoUse();
   for (const listener of [...resumeListeners]) listener();
-}
-
-/**
- * Mobile Pen L3-A: the app makes no Go Pen call, so the native record of Go use (GoatPenShell goNativeEntries) stays
- * empty. A device run logs "[pen-go-use]" on a foreground return or a network change if it is not (or cannot be read).
- */
-export function reportPenGoUse(): void {
-  void loadPenShell().then((shell) => {
-    const entries = shell.goNativeEntries();
-    if (entries !== null && entries.length === 0) return;
-    console.warn("[pen-go-use] native=" + (entries === null ? "unknown" : entries.length + " [" + entries.join(",") + "]"));
-  }, () => undefined);
 }
 
 function notifySleepWakeListeners(nowMs: number): void {
@@ -556,7 +543,6 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       const networkChanged = (
         info: { readonly transportChanged: boolean; readonly forgotten?: Promise<void> } = { transportChanged: true },
       ) => {
-        reportPenGoUse();
         resetPenSocketBackoffOnNetworkChange();
         if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
           mobileSocketGovernor.onNetworkPathChanged();
@@ -658,7 +644,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
 
 const wakeupChanges = Stream.mergeAll(
     [
-      Stream.callback<"application-active-probe" | "application-active-long">((queue) =>
+      Stream.callback<"application-active-probe" | "application-active-long" | "background">((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
             setMobileFleetHidden(AppState.currentState !== "active");
@@ -668,6 +654,8 @@ const wakeupChanges = Stream.mergeAll(
             let wakeWatchTimer: ReturnType<typeof setInterval> | null = null;
             let lastActiveTickMs = Date.now();
             let open = true;
+            /** Moves on every return to the background: a foreground wake still waiting on eviction is then stale. */
+            let backgroundTransitions = 0;
             /**
              * Tells the connections about a wake once the tunnel eviction this wake started has settled (bounded by
              * PEN_TUNNEL_EVICTION_WAIT_MS). Their probes, resume-race replacements and redials dial Pen streams over
@@ -675,16 +663,18 @@ const wakeupChanges = Stream.mergeAll(
              * suspension and hang until its open timeout.
              */
             const offerAfterEviction = (wakeup: "application-active-probe" | "application-active-long") => {
+              const transition = backgroundTransitions;
               void penTunnelEvictionSettled().then(() => {
-                if (open) Queue.offerUnsafe(queue, wakeup);
+                if (open && transition === backgroundTransitions) Queue.offerUnsafe(queue, wakeup);
               });
             };
             const offerAfterBackgroundRoam = (wakeup: "application-active-probe" | "application-active-long") => {
+              const transition = backgroundTransitions;
               void Promise.all([
                 forgetAllRelayWinnersBounded(PEN_TUNNEL_EVICTION_WAIT_MS),
                 penTunnelEvictionSettled(),
               ]).then(() => {
-                if (open) Queue.offerUnsafe(queue, wakeup);
+                if (open && transition === backgroundTransitions) Queue.offerUnsafe(queue, wakeup);
               });
             };
 
@@ -739,6 +729,10 @@ const wakeupChanges = Stream.mergeAll(
                 inactiveAtMs = null;
                 foregroundHandoff = isForegroundHandoffActive();
                 syncActiveAccountRoomsNetworkState("background");
+                // Every machine's redial timers and health checks wait for the return (sockets stay open). A foreground
+                // wake still waiting on tunnel eviction from before is dropped, so it cannot undo this.
+                backgroundTransitions += 1;
+                Queue.offerUnsafe(queue, "background");
                 return;
               }
               if (state === "inactive") {

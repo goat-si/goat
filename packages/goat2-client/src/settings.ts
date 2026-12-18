@@ -24,6 +24,8 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "memoryDreamAuthorizedProviders",
   "allowedModelProviders",
   "enableComputerScreenCapture",
+  // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
+  "modelFavorites",
 ] as const;
 
 type HostSettingsAbsentByDefault = (typeof HOST_SETTINGS_ABSENT_BY_DEFAULT)[number];

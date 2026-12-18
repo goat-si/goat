@@ -12,6 +12,7 @@ import {
 } from "react";
 
 import { foregroundResumeCoordinator } from "./foreground-resume-coordinator";
+import { usePaneGate } from "../lib/paneVisibility";
 
 function readOptionalExport<T, K extends keyof T>(mod: T, key: K): T[K] | undefined {
   try {
@@ -41,6 +42,7 @@ function useAtomValueWhileVisibleWithRegistry<A>(
   registryContext: Context<AtomRegistry.AtomRegistry>,
 ): A {
   const registry = useContext(registryContext);
+  const pane = usePaneGate();
   // Store `{ visible, paused }` in React state and read the coordinator inside state updaters
   // (matching lib/clock.ts) so Metro's React Compiler never caches `paused` solely on `visible`
   // while hidden (`visible === false`) consumers hold zero coordinator subscriptions.
@@ -78,10 +80,12 @@ function useAtomValueWhileVisibleWithRegistry<A>(
     readonly atom: Atom.Atom<A>;
     readonly value: A;
   } | null>(null);
-  const subscribe = useCallback(
+  const subscribeWhileActive = useCallback(
     (onChange: () => void) => (active ? registry.subscribe(atom, onChange) : () => undefined),
     [registry, atom, active],
   );
+  // A hidden workspace pane drops the subscription too, the same as `visible === false`, without a re-render.
+  const subscribe = pane.gate(subscribeWhileActive);
   const getSnapshot = () => {
     if (
       active ||
@@ -102,10 +106,12 @@ function useAtomValueFallback<A>(atom: Atom.Atom<A>): A {
 
 /**
  * Subscribes to `atom` only while `visible` is true AND the app is not background-paused
- * (backgrounded or in Frame 0 of warm resume before `afterPaint`).
+ * (backgrounded or in Frame 0 of warm resume before `afterPaint`) AND its workspace pane is shown.
  *
  * - Keeps lazy derived atoms unsubscribed while hidden/backgrounded so they perform zero
  *   recomputations on streaming/reconnect bursts.
+ * - A hidden pane (a retained tab that is not selected) unsubscribes without a re-render and,
+ *   when shown again, re-reads the atom once and renders only if its value changed.
  * - Hidden (`visible === false`) consumers hold zero coordinator subscriptions and perform
  *   zero re-renders across backgrounding, Frame 0, and `afterPaint`.
  * - Preserves synchronous reveal when `visible` flips `false -> true` during active foreground
@@ -118,4 +124,31 @@ export const useAtomValueWhileVisible: <A>(atom: Atom.Atom<A>, visible: boolean)
     ? useAtomValueFallback
     : function useAtomValueVisible<A>(atom: Atom.Atom<A>, visible: boolean): A {
         return useAtomValueWhileVisibleWithRegistry(atom, visible, REGISTRY_CONTEXT);
+      };
+
+function useAtomValueHeldWithRegistry<A>(
+  atom: Atom.Atom<A>,
+  registryContext: Context<AtomRegistry.AtomRegistry>,
+): A {
+  const registry = useContext(registryContext);
+  const pane = usePaneGate();
+  const subscribe = useCallback(
+    (onChange: () => void) => registry.subscribe(atom, onChange),
+    [registry, atom],
+  );
+  const read = useCallback(() => registry.get(atom), [registry, atom]);
+  return useSyncExternalStore(pane.gate(subscribe, "hold"), read, read);
+}
+
+/**
+ * useAtomValue that stays subscribed (the atom keeps its state and running work) but renders
+ * nothing while its workspace pane is hidden; when the pane shows again it renders once if the
+ * atom changed meanwhile. For atoms that must not be torn down while a retained tab is hidden.
+ * Outside a pane it behaves as useAtomValue.
+ */
+export const useAtomValueHeldWhileHidden: <A>(atom: Atom.Atom<A>) => A =
+  REGISTRY_CONTEXT === undefined
+    ? useAtomValueFallback
+    : function useAtomValueHeld<A>(atom: Atom.Atom<A>): A {
+        return useAtomValueHeldWithRegistry(atom, REGISTRY_CONTEXT);
       };

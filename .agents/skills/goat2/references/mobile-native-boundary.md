@@ -37,8 +37,7 @@ Verified at `origin/goat2` (`c004b72b986` / `50edc027577` / `f1705a93bbe`): **13
 | `goat-composer-editor` | Expo module | iOS, Android | Native text/IME composer input, revisioned document state, mention/paste hooks. |
 | `goat-highlights` | Expo module | iOS, Android | Native C/wasm2c syntax highlighter (`Vendor/highlights`). |
 | `goat-native-controls` | Expo module | iOS, Android | Native chrome & system bridge: iOS `SidebarTabBar`, `ScrollEdgeBleed`, `LayoutMetricsView`, `SegmentedControlView`, `ImageViewerController`, media/file presentation, keyboard commands, quiesce/live audio, `PenShell`; Android `GoatWorkspaceNavigation` (Compose rail/bar), `GoatFoldPosture`, `GoatSecretInput`, `GoatMemoryPressure`, `PenShell`. |
-| `goat-pen` | Expo module | iOS, Android | Legacy Go `GoatPen.xcframework` / AAR transport + Apple Sign-In (`GoatPenAppleSignInModule`). |
-| `goat-pen-rs` | Expo module | iOS, Android | Rust Pen transport + `GoatConversationCacheModule` (target single Pen backend per service). |
+| `goat-pen-rs` | Expo module | iOS, Android | Rust Pen transport and services (the only Pen backend since mobile Pen L3-B deleted the Go module) + `GoatConversationCacheModule`. |
 | `goat-review-diff` | Expo module | iOS, Android | Native code review diff renderer, hunk layout, and line-tap interaction. |
 | `goat-terminal` | Expo module | iOS, Android | Native `libghostty` (`GhosttyKit.xcframework`) terminal surface, hardware key map, resize convergence. |
 | `goat-thread-feed` | Expo module | iOS, Android | Native thread/bot timeline collection view, markdown/math cells, text selection, WebView pool. |

@@ -6,12 +6,6 @@ import {
   computeDevicePubKeyHashBase64Url,
 } from "@goat2/shared/qrApproval";
 
-vi.mock("@goat/mobile-pen-native", () => ({
-  getApprovalSigningKeyStatus: vi.fn(),
-  provisionApprovalSigningKey: vi.fn(),
-  signApprovalTranscript: vi.fn(),
-}));
-
 import {
   decodeBase64Url,
   encodeBase64Url,

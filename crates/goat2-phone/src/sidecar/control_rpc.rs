@@ -8,6 +8,41 @@ use crate::guards::{ControlLockDenied, ControlLockLease, ControlLockState, Emerg
 use crate::protocol::{PhoneError, SnapshotId};
 
 impl SidecarTransport {
+    /// The daemon's own `lock_state` answer (`{lockState: "locked" | "unlocked" | "unknown"}`),
+    /// bound to `expected_peer` and to `timeout`. It does not read the foreground app's
+    /// accessibility tree, so it still answers while that app is hung (#6367). `Some(true)` is
+    /// locked, `Some(false)` unlocked; any other answer, including a daemon without the method,
+    /// is `None` (not known).
+    pub(crate) async fn device_lock_state_bound(
+        &self,
+        device_id: &str,
+        expected_peer: Option<super::UdsPeerIdentity>,
+        timeout: std::time::Duration,
+    ) -> Result<(Option<bool>, super::UdsPeerIdentity), PhoneError> {
+        let (resp, peer) = self
+            .call_raw_bound_with_timeout(
+                "lock_state",
+                json!({ "deviceId": device_id }),
+                expected_peer,
+                timeout,
+            )
+            .await?;
+        if !resp.ok {
+            return Ok((None, peer));
+        }
+        let locked = match resp
+            .result
+            .as_ref()
+            .and_then(|v| v.get("lockState"))
+            .and_then(Value::as_str)
+        {
+            Some("locked") => Some(true),
+            Some("unlocked") => Some(false),
+            _ => None,
+        };
+        Ok((locked, peer))
+    }
+
     pub async fn claim_control(
         &self,
         device_id: &str,

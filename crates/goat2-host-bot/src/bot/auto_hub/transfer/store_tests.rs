@@ -119,3 +119,74 @@ fn sealed_copy_is_persistent_and_identical_replay_only() {
     assert!(db.save("sender", "one", b"conflict", &bytes).is_err());
     assert_eq!(db.load("sender", "one").unwrap().1, bytes);
 }
+
+fn pragma(db: &Store, name: &str) -> i64 {
+    db.0.pragma_query_value(None, name, |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_new_spool_is_incremental_and_shrinks_when_a_slot_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DB_NAME);
+    let large = vec![3; 48 * CHUNK];
+    let small = vec![9; CHUNK + 5];
+    let mut db = Store::open(dir.path()).unwrap();
+    assert_eq!(pragma(&db, "auto_vacuum"), 2, "auto_vacuum = INCREMENTAL");
+    db.save("sender", "one", b"meta", &large).unwrap();
+    let full = std::fs::metadata(&path).unwrap().len();
+    assert!(full >= large.len() as u64);
+
+    // A later revision of the same slot replaces the old blocks: the file follows it down.
+    db.save("sender", "two", b"meta", &small).unwrap();
+    assert_eq!(db.load("sender", "two").unwrap().1, small);
+    let shrunk = std::fs::metadata(&path).unwrap().len();
+    assert!(
+        shrunk < full / 4,
+        "spool kept {shrunk} of {full} bytes after the slot shrank"
+    );
+    // A resumable stream that restarts smaller frees its tail the same way.
+    db.start("replica", "a", b"m", &hash(&large), large.len())
+        .unwrap();
+    for (i, block) in large.chunks(CHUNK).enumerate() {
+        db.append("replica", "a", i, block, &hash(block)).unwrap();
+    }
+    let streamed = std::fs::metadata(&path).unwrap().len();
+    db.start("replica", "b", b"m", &hash(&small), small.len())
+        .unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() < streamed / 2);
+    assert!(pragma(&db, "freelist_count") * 20 <= pragma(&db, "page_count") + 20);
+}
+
+#[test]
+fn a_legacy_spool_is_converted_once_and_keeps_its_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DB_NAME);
+    let body = vec![6; 3 * CHUNK + 1];
+    {
+        let mut db = Store::open(dir.path()).unwrap();
+        db.save("replica", "rev", b"meta", &body).unwrap();
+    }
+    {
+        // What older builds left: auto_vacuum NONE and pages freed by earlier revisions.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA auto_vacuum = NONE; VACUUM;
+             CREATE TABLE junk (b BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+             INSERT INTO junk SELECT zeroblob(3500) FROM n;
+             DROP TABLE junk;",
+        )
+        .unwrap();
+        let mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, 0);
+    }
+    let legacy = std::fs::metadata(&path).unwrap().len();
+    let db = Store::open(dir.path()).unwrap();
+    assert_eq!(pragma(&db, "auto_vacuum"), 2);
+    assert_eq!(pragma(&db, "freelist_count"), 0);
+    assert_eq!(db.load("replica", "rev").unwrap(), (b"meta".to_vec(), body));
+    assert!(std::fs::metadata(&path).unwrap().len() + 250 * 4096 <= legacy);
+}

@@ -18,8 +18,6 @@ function shellNative(overrides: Record<string, unknown> = {}) {
     lanDiscoveryStatus: vi.fn(async () => ({ permission: "granted", browsing: true, lastResult: "bogus" })),
     networkPathSummary: vi.fn(async () => null),
     localTailnet: vi.fn(async () => true),
-    goTransportUsed: vi.fn(() => false),
-    goNativeEntries: vi.fn(() => []),
     ...overrides,
   };
 }
@@ -39,7 +37,6 @@ describe("penShell (mobile Pen L1-E; Go-free only since L3-A)", () => {
       permission: "granted", browsing: true, advertised: false, resolved: false, lastResult: "",
     });
     expect(await shell.localTailnet()).toBe(true);
-    expect(shell.goNativeEntries()).toEqual([]);
     shell.addNetworkPathListener(() => undefined);
     shell.addLanCandidateListener(() => undefined);
     shell.addBackgroundQuiesceListener(() => undefined);
@@ -47,17 +44,6 @@ describe("penShell (mobile Pen L1-E; Go-free only since L3-A)", () => {
       "onPenShellNetworkPath", "onPenShellLanCandidate", "onPenShellBackgroundQuiesce",
     ]);
     expect(native.lookups).toEqual(["GoatPenShell"]);
-  });
-
-  it("reports the native Go record as read, and unknown when it cannot be read", async () => {
-    native.shell = shellNative({ goNativeEntries: vi.fn(() => ["relayList"]) });
-    expect((await loadPenShell()).goNativeEntries()).toEqual(["relayList"]);
-    resetPenShellForTests();
-    native.shell = shellNative({ goNativeEntries: vi.fn(() => { throw new Error("registry unavailable"); }) });
-    expect((await loadPenShell()).goNativeEntries()).toBeNull();
-    resetPenShellForTests();
-    native.shell = shellNative({ goNativeEntries: vi.fn(() => ["dial", 3]) });
-    expect((await loadPenShell()).goNativeEntries()).toBeNull();
   });
 
   it("rejects on a native build without the shell, and never falls back to GoatPen", async () => {

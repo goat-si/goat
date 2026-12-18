@@ -248,6 +248,13 @@ pub fn create_thread_with_workspace_and_capabilities(
         }
         None => None,
     };
+    // A fenced call's thread is never created after its brain deadline (staging may have waited).
+    if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+        if staged_launch {
+            crate::worktree::wiring::rollback_staged_workspace(host, &id);
+        }
+        return Err(StoreError::InvalidEvent(BRAIN_PERMIT_RAN_OUT.into()));
+    }
     let appended = match host.create(
         &id,
         ThreadCreated {
