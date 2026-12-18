@@ -21,7 +21,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::Options;
-use super::dial::AccountDialer;
+use super::dial::{AccountDialer, DialCtx};
 use super::seams::{LoginErr, Seams, StateGuard};
 use crate::account::admission::AccountOutcome;
 use crate::account::client::{
@@ -31,7 +31,7 @@ use crate::account::client::{
 use crate::account::local::{DeleteIntent, LocalAccountState};
 use crate::account::{Account, AccountLane, AccountOptions};
 use crate::membership::{JoinError, MeshLink, SessionError};
-use crate::runtime::{Core, Daemon, Options as RtOptions};
+use crate::runtime::{Daemon, Options as RtOptions};
 use goat2_pen_proto::control::answers::AccountStatus;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -454,7 +454,7 @@ impl PipeDialer {
 impl AccountDialer for PipeDialer {
     fn open_account<'a>(
         &'a self,
-        _c: &'a Arc<Core>,
+        _c: DialCtx,
         _id: &'a Arc<PenIdentity>,
         _r: &'a [String],
         _e: Option<&'a str>,
@@ -476,7 +476,7 @@ impl AccountDialer for PipeDialer {
     }
     fn open_mesh<'a>(
         &'a self,
-        _c: &'a Arc<Core>,
+        _c: DialCtx,
         _id: &'a Arc<PenIdentity>,
         _d: &'a [String],
         _r: &'a [String],

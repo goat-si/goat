@@ -35,7 +35,7 @@ use crate::account::local::{
     DeleteIntent, LocalAccountState, SetStateError, push_revoke_context, resolve_login_url,
     valid_push_gateway_url,
 };
-use crate::membership::{JoinError, MeshLink, SessionError};
+use crate::membership::{JoinError, MeshLink};
 
 /// The errors of the flows here: the login service client's (each with Go's text), the flights' own, and any other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,19 +459,14 @@ pub trait Seams: Send + Sync {
         assertion: &'a [u8],
         deadline: tokio::time::Instant,
     ) -> BoxFuture<'a, Result<AccountOutcome, JoinError>> {
-        Box::pin(async move {
-            let raw = goat2_pen_proto::strictjson::parse(assertion)
-                .map_err(|e| JoinError::Session(SessionError::other(e.to_string())))?;
-            crate::account::admission::account_join(
-                link.as_ref(),
-                &acct.id,
-                acct.core.channel(),
-                name,
-                &raw,
-                deadline,
-            )
-            .await
-        })
+        Box::pin(super::race::protocol_account_join(
+            link,
+            &acct.id,
+            acct.core.channel(),
+            name,
+            assertion,
+            deadline,
+        ))
     }
 
     /// `func mesh.RefreshAccountQR(ctx, l Link) (AccountOutcome, error)`.

@@ -30,8 +30,10 @@ use goat2_pen_proto::responder::HANDSHAKE_TIMEOUT;
 use goat2_pen_proto::wire::close_code;
 use tokio::time::{Instant, timeout_at};
 
+use goat2_pen_proto::noise::PqMode;
+use goat2_pen_proto::wire::ChannelTag;
+
 use crate::membership::{MeshLink, SessionError};
-use crate::runtime::Core;
 use crate::sessions::race::{Initiator, Target};
 use crate::sessions::secure::{Cut, Secure};
 
@@ -51,6 +53,14 @@ pub(crate) fn payload(stream: &str, name: &str) -> SessionPayload {
     }
 }
 
+/// What the joiner's handshakes need from the process: the channel and the PQ policy (a daemon's from its settings,
+/// the CLI's from `GOAT2_PEN_PQ` and `--require-pq`, as Go's process-wide `session` mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialCtx {
+    pub channel: ChannelTag,
+    pub pq: PqMode,
+}
+
 /// The joiner's dials (see the module docs).
 #[allow(clippy::too_many_arguments)]
 pub trait AccountDialer: Send + Sync {
@@ -58,7 +68,7 @@ pub trait AccountDialer: Send + Sync {
     /// Name: name}))`: a confirmed kind 0x04 session to `node_id` through the first relay that answers.
     fn open_account<'a>(
         &'a self,
-        core: &'a Arc<Core>,
+        dc: DialCtx,
         id: &'a Arc<PenIdentity>,
         relays: &'a [String],
         entitlement: Option<&'a str>,
@@ -73,7 +83,7 @@ pub trait AccountDialer: Send + Sync {
     /// `*directPathError` (a direct winner that failed after its handshake).
     fn open_mesh<'a>(
         &'a self,
-        core: &'a Arc<Core>,
+        dc: DialCtx,
         id: &'a Arc<PenIdentity>,
         direct: &'a [String],
         relays: &'a [String],
@@ -123,16 +133,16 @@ fn start_err(e: &StartError) -> SessionError {
 
 /// `session.Initiate` of kind `kind` on `conn` with a confirmed key: message 1, message 2, then the confirmation.
 pub(crate) async fn initiate(
-    core: &Core,
+    dc: DialCtx,
     id: &PenIdentity,
     conn: BoxConn,
     kind: u8,
     target: &Target,
     payload: SessionPayload,
 ) -> Result<Secure, StartError> {
-    let pq = core.settings().pq_mode;
+    let pq = dc.pq;
     let (hs, m1) = match InitiatorHandshake::start(
-        core.channel(),
+        dc.channel,
         kind,
         &target.node_id,
         target.noise_pub,
@@ -205,7 +215,7 @@ impl NetAccountDialer {
     #[allow(clippy::too_many_arguments)]
     async fn open_any(
         &self,
-        core: &Arc<Core>,
+        dc: DialCtx,
         id: &PenIdentity,
         relays: &[String],
         entitlement: Option<&str>,
@@ -227,16 +237,7 @@ impl NetAccountDialer {
                 Ok(x) => x,
                 Err(e) => return Err(last.unwrap_or_else(|| e.into())),
             };
-            match initiate(
-                core,
-                id,
-                conn.clone(),
-                KIND_ACCOUNT,
-                target,
-                payload.clone(),
-            )
-            .await
-            {
+            match initiate(dc, id, conn.clone(), KIND_ACCOUNT, target, payload.clone()).await {
                 Ok(sec) => return Ok(Arc::new(sec)),
                 Err(e) => {
                     conn.close(close_code::NORMAL).await;
@@ -259,7 +260,7 @@ impl NetAccountDialer {
 impl AccountDialer for NetAccountDialer {
     fn open_account<'a>(
         &'a self,
-        core: &'a Arc<Core>,
+        dc: DialCtx,
         id: &'a Arc<PenIdentity>,
         relays: &'a [String],
         entitlement: Option<&'a str>,
@@ -274,7 +275,7 @@ impl AccountDialer for NetAccountDialer {
                 noise_pub: noise,
             };
             tokio::select! {
-                r = self.open_any(core, id, relays, entitlement, &target, payload("account", name), cancel) => r,
+                r = self.open_any(dc, id, relays, entitlement, &target, payload("account", name), cancel) => r,
                 () = cancel.cancelled() => Err(SessionError::other("context canceled")),
             }
         })
@@ -282,7 +283,7 @@ impl AccountDialer for NetAccountDialer {
 
     fn open_mesh<'a>(
         &'a self,
-        core: &'a Arc<Core>,
+        dc: DialCtx,
         id: &'a Arc<PenIdentity>,
         direct: &'a [String],
         relays: &'a [String],
@@ -294,9 +295,9 @@ impl AccountDialer for NetAccountDialer {
         Box::pin(async move {
             let race_cancel = cancel.child();
             let initiator = Initiator {
-                channel: core.channel(),
+                channel: dc.channel,
                 identity: Arc::clone(id),
-                pq: core.settings().pq_mode,
+                pq: dc.pq,
                 cancel: race_cancel.clone(),
             };
             let target = Target {

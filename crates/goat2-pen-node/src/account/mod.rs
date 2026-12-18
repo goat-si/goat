@@ -45,17 +45,18 @@ pub mod ports;
 
 pub use node::{Account, AccountLane, AccountOptions, Hooks, Shared};
 
-// What the CLI's login verb calls (Go's `cli/login.go` reaches these in packages `daemon` and `login`; the login client
-// and its types are [`client`]), and what the integrator configures.
+// What the CLI's login verb calls (Go's `cli/login.go` reaches these in packages `daemon` and `login`: `JoinCtx` with
+// `account_join`, `sync_approved`, `sync_with_members` and `finish_join`, built without a daemon; `check_joined`; the
+// login client and its types are [`client`]), and what the integrator configures.
 pub use admission::{AccountOutcome, Options as AdmissionOptions};
 pub use codes::Options as CodesOptions;
 pub use goat2_pen_store::dirs::LEFT_MARKER;
 pub use goat2_pen_store::mesh_file::JOINED_FILE;
 pub use joiner::{
     AccountDialer, AccountLoginResult, AccountMeshJoinStatus, DELETE_ACCOUNT_CONFIRM_PHRASE,
-    DeleteAccountOptions, DeleteAccountResult, DeleteAccountStep, ERR_NO_MEMBER_ONLINE,
-    ERR_NOT_APPROVED, JoinFail, LoginErr, NetAccountDialer, Options as JoinerOptions,
-    Reach as JoinReach, Seams, solo_mesh_blocker_message,
+    DeleteAccountOptions, DeleteAccountResult, DeleteAccountStep, DialCtx, ERR_NO_MEMBER_ONLINE,
+    ERR_NOT_APPROVED, JoinCtx, JoinFail, LoginErr, NetAccountDialer, Options as JoinerOptions,
+    Reach as JoinReach, Seams, check_joined, solo_mesh_blocker_message,
 };
 pub use local::{
     ACCOUNT_DELETED_HOLD_FILE, ACCOUNT_SIGNED_OUT_FILE, ACCOUNT_STATE_FILE, DELETE_INTENT_FILE,

@@ -25,10 +25,10 @@ use super::super::protocol::serve_account;
 use super::super::store::AccountStore as _;
 use super::fixture::{Fx, Setup};
 use crate::account::client::{Client, Ctx, OfferedMember, Token};
-use crate::account::joiner::{AccountDialer, JoinFail, Reach, check_joined};
+use crate::account::joiner::{AccountDialer, DialCtx, JoinFail, Reach, check_joined};
 use crate::account::{Account, AccountLane, AccountOptions, JoinerOptions};
 use crate::membership::{MeshLink, SessionError};
-use crate::runtime::{Core, Daemon, Options as RtOptions};
+use crate::runtime::{Daemon, Options as RtOptions};
 
 const SUB: &str = "p2g-sub";
 const EMAIL: &str = "p2g@example.test";
@@ -142,7 +142,7 @@ impl MemberDialer {
 impl AccountDialer for MemberDialer {
     fn open_account<'a>(
         &'a self,
-        _c: &'a Arc<Core>,
+        _c: DialCtx,
         id: &'a Arc<PenIdentity>,
         _r: &'a [String],
         _e: Option<&'a str>,
@@ -169,7 +169,7 @@ impl AccountDialer for MemberDialer {
 
     fn open_mesh<'a>(
         &'a self,
-        _c: &'a Arc<Core>,
+        _c: DialCtx,
         _id: &'a Arc<PenIdentity>,
         _d: &'a [String],
         _r: &'a [String],

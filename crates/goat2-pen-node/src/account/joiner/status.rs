@@ -404,7 +404,7 @@ impl Account {
             .joiner
             .dialer
             .open_account(
-                &self.core,
+                self.dial_ctx(),
                 &self.joiner.identity,
                 &relays,
                 ent.as_deref(),

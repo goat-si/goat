@@ -44,10 +44,10 @@ use goat2_pen_net::clock::Cancel;
 pub use delete::{
     DELETE_ACCOUNT_CONFIRM_PHRASE, DeleteAccountOptions, DeleteAccountResult, DeleteAccountStep,
 };
-pub use dial::{AccountDialer, NetAccountDialer};
+pub use dial::{AccountDialer, DialCtx, NetAccountDialer};
 pub use login::AccountLoginResult;
-pub(crate) use meshsync::check_joined;
-pub use race::{ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, JoinFail, RaceHook, Reach};
+pub use meshsync::check_joined;
+pub use race::{ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, JoinCtx, JoinFail, RaceHook, Reach};
 pub use seams::{LoginErr, Seams};
 pub use status::{AccountMeshJoinStatus, solo_mesh_blocker_message};
 

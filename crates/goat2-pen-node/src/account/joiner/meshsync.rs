@@ -165,7 +165,7 @@ pub(crate) async fn check_with(
 }
 
 /// `mesh.CheckJoined`: the joined set, verified, with its founding record for `mesh_id` and `self_key` a member.
-pub(crate) fn check_joined(
+pub fn check_joined(
     channel: ChannelTag,
     self_key: &str,
     mesh_id: &str,

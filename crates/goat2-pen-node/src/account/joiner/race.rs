@@ -2,23 +2,31 @@
 //! offered members for a kind 0x04 session, `SyncApproved` fetches the mesh once a locked mesh admitted this node,
 //! `FinishJoin` syncs the joined records with every member and every listed machine before they are adopted.
 //!
+//! In Go these are package functions over the relays and an identity, which `goat2-pen login` calls without a daemon.
+//! Here they are methods of [`JoinCtx`] (the channel, the PQ policy, the identity, the dialer): an installed
+//! [`Account`] builds one for itself (its seams, race hooks and dialer), and the CLI builds one from a home's identity
+//! and a [`super::NetAccountDialer`] with [`JoinCtx::new`], with no daemon or `Core`.
+//!
 //! Owner: lane P2-G (account), part `joiner`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_net::direct::DIRECT_LABEL;
 use goat2_pen_proto::control::go_quote;
-use goat2_pen_proto::identity::valid_node_id;
+use goat2_pen_proto::identity::{PenIdentity, valid_node_id};
 use goat2_pen_proto::login::Assertion;
 use goat2_pen_proto::mesh::b64::decode_key;
 use goat2_pen_proto::mesh::set::RecordSet;
-use goat2_pen_proto::wire::close_code;
+use goat2_pen_proto::noise::PqMode;
+use goat2_pen_proto::wire::{ChannelTag, close_code};
 use tokio::time::Instant;
 
+use super::dial::{AccountDialer, DialCtx};
 use super::meshsync::{check_joined, check_with, sync_initiate};
 use crate::account::Account;
 use crate::account::admission::AccountOutcome;
@@ -152,7 +160,178 @@ async fn bounded<T>(
 /// Test hooks run around each machine's dial in an account join race (Go's `raceHooks`).
 pub type RaceHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// The protocol step of an account join on a confirmed kind 0x04 session (Go's `mesh.AccountJoin`): `assertion` is the
+/// assertion's JSON. An installed node routes it through its seams (unit tests replace it); [`JoinCtx::new`] runs the
+/// protocol itself.
+pub(crate) trait JoinStep: Send + Sync {
+    fn account_join<'a>(
+        &'a self,
+        link: MeshLink,
+        id: &'a PenIdentity,
+        ch: ChannelTag,
+        name: &'a str,
+        assertion: &'a [u8],
+        deadline: Instant,
+    ) -> BoxFuture<'a, Result<AccountOutcome, JoinError>>;
+}
+
+/// `mesh.AccountJoin` itself.
+pub(crate) struct Protocol;
+
+/// `mesh.AccountJoin` over `link`: `assertion`, the assertion's JSON, parsed and sent.
+pub(crate) async fn protocol_account_join(
+    link: MeshLink,
+    id: &PenIdentity,
+    ch: ChannelTag,
+    name: &str,
+    assertion: &[u8],
+    deadline: Instant,
+) -> Result<AccountOutcome, JoinError> {
+    let raw = goat2_pen_proto::strictjson::parse(assertion)
+        .map_err(|e| JoinError::Session(SessionError::other(e.to_string())))?;
+    crate::account::admission::account_join(link.as_ref(), id, ch, name, &raw, deadline).await
+}
+
+impl JoinStep for Protocol {
+    fn account_join<'a>(
+        &'a self,
+        link: MeshLink,
+        id: &'a PenIdentity,
+        ch: ChannelTag,
+        name: &'a str,
+        assertion: &'a [u8],
+        deadline: Instant,
+    ) -> BoxFuture<'a, Result<AccountOutcome, JoinError>> {
+        Box::pin(protocol_account_join(
+            link, id, ch, name, assertion, deadline,
+        ))
+    }
+}
+
+/// An installed node's step: its seams' `mesh_account_join`.
+struct SeamStep<'a>(&'a Account);
+
+impl JoinStep for SeamStep<'_> {
+    fn account_join<'a>(
+        &'a self,
+        link: MeshLink,
+        _id: &'a PenIdentity,
+        _ch: ChannelTag,
+        name: &'a str,
+        assertion: &'a [u8],
+        deadline: Instant,
+    ) -> BoxFuture<'a, Result<AccountOutcome, JoinError>> {
+        self.0
+            .joiner
+            .seams
+            .mesh_account_join(self.0, link, name, assertion, deadline)
+    }
+}
+
+static NO_HOOKS: (Option<RaceHook>, Option<RaceHook>) = (None, None);
+
+/// What reaching an account's members needs besides a [`Reach`]: Go's `AccountJoin`, `SyncApproved`, `SyncWith` and
+/// `FinishJoin` take the identity, and run their handshakes with the process's channel and PQ policy. No daemon state:
+/// the CLI builds one with [`JoinCtx::new`].
+pub struct JoinCtx<'a> {
+    pub channel: ChannelTag,
+    pub pq: PqMode,
+    pub identity: &'a Arc<PenIdentity>,
+    pub dialer: &'a dyn AccountDialer,
+    race_hooks: &'a (Option<RaceHook>, Option<RaceHook>),
+    step: &'a dyn JoinStep,
+}
+
+impl<'a> JoinCtx<'a> {
+    /// A context over `identity` and `dialer` with the protocol's own join step and no race hooks.
+    pub fn new(
+        channel: ChannelTag,
+        pq: PqMode,
+        identity: &'a Arc<PenIdentity>,
+        dialer: &'a dyn AccountDialer,
+    ) -> Self {
+        JoinCtx {
+            channel,
+            pq,
+            identity,
+            dialer,
+            race_hooks: &NO_HOOKS,
+            step: &Protocol,
+        }
+    }
+
+    fn dial(&self) -> DialCtx {
+        DialCtx {
+            channel: self.channel,
+            pq: self.pq,
+        }
+    }
+}
+
 impl Account {
+    /// This node's [`JoinCtx`]: its channel, PQ policy, identity, dialer and race hooks, with `step` (its seams).
+    fn join_ctx<'a>(&'a self, step: &'a SeamStep<'a>) -> JoinCtx<'a> {
+        JoinCtx {
+            channel: self.core.channel(),
+            pq: self.core.settings().pq_mode,
+            identity: &self.joiner.identity,
+            dialer: self.joiner.dialer.as_ref(),
+            race_hooks: &self.joiner.opts.race_hooks,
+            step,
+        }
+    }
+
+    /// The handshake settings of this node's dials.
+    pub(crate) fn dial_ctx(&self) -> DialCtx {
+        DialCtx {
+            channel: self.core.channel(),
+            pq: self.core.settings().pq_mode,
+        }
+    }
+
+    /// [`JoinCtx::account_join`] with this node's context.
+    pub async fn account_join(
+        &self,
+        r: &Reach,
+        name: &str,
+        a: Option<&Assertion>,
+        members: &[OfferedMember],
+    ) -> (Result<AccountOutcome, JoinFail>, OfferedMember) {
+        let step = SeamStep(self);
+        self.join_ctx(&step).account_join(r, name, a, members).await
+    }
+
+    /// [`JoinCtx::sync_approved`] with this node's context.
+    pub async fn sync_approved(
+        &self,
+        r: &Reach,
+        member: &OfferedMember,
+        mesh_id: &str,
+    ) -> Result<RecordSet, JoinFail> {
+        let step = SeamStep(self);
+        self.join_ctx(&step).sync_approved(r, member, mesh_id).await
+    }
+
+    /// [`JoinCtx::sync_with_members`] with this node's context.
+    pub async fn sync_with_members(&self, r: &Reach, s: &Mutex<RecordSet>) -> (usize, usize) {
+        let step = SeamStep(self);
+        self.join_ctx(&step).sync_with_members(r, s).await
+    }
+
+    /// [`JoinCtx::finish_join`] with this node's context.
+    pub async fn finish_join(
+        &self,
+        r: &Reach,
+        s: &Mutex<RecordSet>,
+        listed: &[OfferedMember],
+        a: Option<&Assertion>,
+    ) -> (usize, usize, Result<(), String>) {
+        let step = SeamStep(self);
+        self.join_ctx(&step).finish_join(r, s, listed, a).await
+    }
+}
+
+impl JoinCtx<'_> {
     /// `AccountJoin`: races the offered members for a kind 0x04 session and runs the join on the first that answers.
     /// A machine that refuses as not a member of its mesh is left out and the race runs again among the rest. The
     /// outcome and the member that served it (also on failure, as Go returns it).
@@ -205,8 +384,8 @@ impl Account {
         };
         let race = r.cancel.child();
         let deadline = r.within(Duration::from_secs(24 * 3600));
-        let hooks = &self.joiner.opts.race_hooks;
-        let self_node = self.id.node_id();
+        let hooks = &self.race_hooks;
+        let self_node = self.identity.node_id();
         let mut dials = FuturesUnordered::new();
         for m in members {
             let Some(noise) = decode_key(&m.noise_pub) else {
@@ -220,9 +399,9 @@ impl Account {
                 if let Some(h) = &hooks.0 {
                     h(&m.node_id);
                 }
-                let dial = self.joiner.dialer.open_account(
-                    &self.core,
-                    &self.joiner.identity,
+                let dial = self.dialer.open_account(
+                    self.dial(),
+                    self.identity,
                     &r.relays,
                     r.entitlement.as_deref(),
                     &m.node_id,
@@ -266,9 +445,15 @@ impl Account {
             return (Err(JoinFail::NoMemberOnline), OfferedMember::default());
         };
         let out = self
-            .joiner
-            .seams
-            .mesh_account_join(self, Arc::clone(&link), name, &raw, deadline)
+            .step
+            .account_join(
+                Arc::clone(&link),
+                self.identity,
+                self.channel,
+                name,
+                &raw,
+                deadline,
+            )
             .await
             .map_err(join_fail);
         link.close(close_code::NORMAL).await;
@@ -288,11 +473,10 @@ impl Account {
         };
         let deadline = r.within(Duration::from_secs(24 * 3600));
         let opened = bounded(r, deadline, async {
-            self.joiner
-                .dialer
+            self.dialer
                 .open_mesh(
-                    &self.core,
-                    &self.joiner.identity,
+                    self.dial(),
+                    self.identity,
                     &[],
                     &r.relays,
                     r.entitlement.as_deref(),
@@ -309,7 +493,7 @@ impl Account {
             Err(e) => return Err(session_fail(e)),
             Ok(x) => x,
         };
-        let s = Mutex::new(RecordSet::new(self.core.channel(), mesh_id));
+        let s = Mutex::new(RecordSet::new(self.channel, mesh_id));
         let synced = bounded(r, deadline, sync_initiate(link.as_ref(), &s, deadline)).await;
         link.close(close_code::NORMAL).await;
         match synced {
@@ -318,7 +502,7 @@ impl Account {
             Ok(()) => {}
         }
         let recs = s.into_inner().unwrap_or_else(|e| e.into_inner()).records();
-        check_joined(self.core.channel(), &self.id.sign_pub_b64(), mesh_id, &recs)
+        check_joined(self.channel, &self.identity.sign_pub_b64(), mesh_id, &recs)
             .map_err(JoinFail::Other)
     }
 
@@ -335,11 +519,10 @@ impl Account {
         let pdl = r.within(PUSH_TIMEOUT);
         let opened = bounded(r, pdl, async {
             match self
-                .joiner
                 .dialer
                 .open_mesh(
-                    &self.core,
-                    &self.joiner.identity,
+                    self.dial(),
+                    self.identity,
                     direct,
                     &r.relays,
                     r.entitlement.as_deref(),
@@ -378,11 +561,10 @@ impl Account {
             // The direct path won the handshake but failed after it: the relays may still sync, or carry the member's
             // own refusal.
             let retry = bounded(r, pdl, async {
-                self.joiner
-                    .dialer
+                self.dialer
                     .open_mesh(
-                        &self.core,
-                        &self.joiner.identity,
+                        self.dial(),
+                        self.identity,
                         &[],
                         &r.relays,
                         r.entitlement.as_deref(),
@@ -419,7 +601,7 @@ impl Account {
             .unwrap_or_else(|e| e.into_inner())
             .compute_view()
             .sorted_members();
-        let self_node = self.id.node_id();
+        let self_node = self.identity.node_id();
         let mut others = 0;
         let mut syncs = Vec::new();
         for m in members {
@@ -476,7 +658,7 @@ impl Account {
             .unwrap_or_else(|e| e.into_inner())
             .compute_view()
             .members
-            .contains_key(&self.id.sign_pub_b64());
+            .contains_key(&self.identity.sign_pub_b64());
         if !member {
             let e = "after syncing with the other members this machine is not a member (revoked); nothing was changed here";
             return (taken, others, Err(e.into()));
@@ -503,10 +685,10 @@ impl Account {
         let view = s.lock().unwrap_or_else(|e| e.into_inner()).compute_view();
         let me = view
             .members
-            .get(&self.id.sign_pub_b64())
+            .get(&self.identity.sign_pub_b64())
             .map(|m| m.name.clone())
             .unwrap_or_default();
-        let self_node = self.id.node_id();
+        let self_node = self.identity.node_id();
         let mut checks = Vec::new();
         for m in listed {
             if m.node_id == self_node || view.members.contains_key(&m.sign_pub) {
@@ -519,11 +701,10 @@ impl Account {
             checks.push(async move {
                 let pdl = r.within(PUSH_TIMEOUT);
                 let opened = bounded(r, pdl, async {
-                    self.joiner
-                        .dialer
+                    self.dialer
                         .open_mesh(
-                            &self.core,
-                            &self.joiner.identity,
+                            self.dial(),
+                            self.identity,
                             &[],
                             &r.relays,
                             r.entitlement.as_deref(),
@@ -577,11 +758,10 @@ impl Account {
         raw: &[u8],
     ) -> Result<(), SessionError> {
         let link = bounded(r, deadline, async {
-            self.joiner
-                .dialer
+            self.dialer
                 .open_account(
-                    &self.core,
-                    &self.joiner.identity,
+                    self.dial(),
+                    self.identity,
                     &r.relays,
                     r.entitlement.as_deref(),
                     &m.node_id,
