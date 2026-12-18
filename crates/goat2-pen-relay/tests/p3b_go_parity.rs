@@ -93,7 +93,9 @@ impl GoRelay {
                 line.clear();
             }
         });
-        let line = rx.recv_timeout(Duration::from_secs(60)).expect("listening line");
+        let line = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("listening line");
         let addr = line
             .strip_prefix("goat2-pen relay listening on ")
             .and_then(|r| r.split_whitespace().next())
@@ -156,7 +158,12 @@ impl GoSock {
                     code: CloseCode::from(code),
                     reason: "".into(),
                 };
-                let _ = self.tx.as_mut().unwrap().send(Message::Close(Some(frame))).await;
+                let _ = self
+                    .tx
+                    .as_mut()
+                    .unwrap()
+                    .send(Message::Close(Some(frame)))
+                    .await;
             }
             None => {
                 self.reader.abort();
@@ -206,7 +213,10 @@ async fn read_events(mut rx: SplitStream<Ws>, tx: mpsc::UnboundedSender<Ev>) {
 
 async fn dial(url: &str, path: &str) -> Ws {
     let u = wire::websocket_url(url, path).unwrap();
-    tokio_tungstenite::connect_async(u).await.expect("dial the Go relay").0
+    tokio_tungstenite::connect_async(u)
+        .await
+        .expect("dial the Go relay")
+        .0
 }
 
 /// An authenticated uplink for a fresh node, and its node id. The relay says nothing when the answer is accepted, so
@@ -330,12 +340,12 @@ async fn differential(name: &str, steps: Vec<Step>) {
             );
             compared += want_up.len();
         }
-        for t in 0..tunnels.len() {
+        for (t, sock) in tunnels.iter_mut().enumerate() {
             let want = rm.take_tunnel(t);
-            if skip_tunnel == Some(t) || tunnels[t].gone {
+            if skip_tunnel == Some(t) || sock.gone {
                 continue;
             }
-            let got = tunnels[t].take(want.len()).await;
+            let got = sock.take(want.len()).await;
             assert_eq!(
                 sorted(got),
                 sorted(want.clone()),
@@ -343,7 +353,7 @@ async fn differential(name: &str, steps: Vec<Step>) {
             );
             compared += want.len();
             if want.iter().any(|e| matches!(e, Ev::Closed(_))) {
-                tunnels[t].gone = true;
+                sock.gone = true;
             }
         }
     }
@@ -352,7 +362,11 @@ async fn differential(name: &str, steps: Vec<Step>) {
     }
     for (t, sock) in tunnels.iter_mut().enumerate() {
         if !sock.gone {
-            assert_eq!(sock.quiet().await, [], "{name}: tunnel {t} got more from Go");
+            assert_eq!(
+                sock.quiet().await,
+                [],
+                "{name}: tunnel {t} got more from Go"
+            );
         }
     }
     assert!(compared > 0, "{name}: compared nothing");
