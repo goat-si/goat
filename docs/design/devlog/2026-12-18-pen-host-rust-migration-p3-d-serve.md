@@ -38,7 +38,7 @@ Baseline: `goat2` at `95d70101` (#6354), which includes P3-0 (#6333) and the rem
   connection ends) and, when metering, a `MeterState` (`RestoreMeter`, `TakeMeterChange`, `MarkMeterChanged`,
   `WriteMeter`).
 - **`relay serve` until the core lands.** `verbs/relay/serve.rs` parses and checks every flag exactly as Go
-  (`p3d_relay_serve_diff` compares 66 command lines byte for byte with the Go binary), then asks
+  (`p3d_relay_serve_diff` compares 66 command lines with the Go binary: exit code, stdout and stderr byte for byte, except serde_json's own words after `invalid JSON: `), then asks
   `relay_core()`, which returns `None` until P3-A's wiring PR returns its factory there. With none, a valid
   command line answers `pen: relay serve is not supported by goat2-pen-rust yet` (exit 2) as before; a bad one
   fails as Go's does (exit 1, the flag package's usage where Go prints it). The verb never opens the home. That
@@ -147,6 +147,9 @@ Round 3, same reviewer, on `8154b6f9`: 0 P0, 1 P1, 1 P2; the round-2 shutdown an
   differential cases).
 - P2 the server tests' read helper accepts only a reset as a read error, and the upgraded echo read is bounded.
 
+Round 4, same reviewer, on `e2cfeeb7`: APPROVE, 0 P0, 0 P1, 0 P2, 1 P3 (the devlog called the differential test
+byte for byte although it masks the JSON decoder's wording; reworded above).
+
 ## Verification Proofs
 
 On the rebased branch (base `goat2` `a8a8b7db`, which includes P3-B #6365), Linux x86_64, Go 1.26.11 on `PATH`
@@ -155,7 +158,7 @@ for the oracles (the machine's default Go 1.22 cannot build `pen/`):
 - `cargo test --locked -p goat2-pen-relay -p goat2-pen-cli` -> exit 0, 430 passed, 0 failed, 0 ignored:
   `goat2-pen-relay` lib 255, `p3d_account_room` 14, `p3d_account_room_http` 5, `p3d_acme` 11, `p3d_acme_http`
   5, `p3d_acme_issue` 5, `p3d_push_apns` 3, `p3d_push_fcm` 2, `p3d_push_http` 1, P3-B's `p3b_go_parity` 3 and
-  `p3b_tunnel` 20; `goat2-pen-cli` lib 60, `p3d_relay_serve_diff` 1 (66 command lines byte for byte against the Go
+  `p3b_tunnel` 20; `goat2-pen-cli` lib 60, `p3d_relay_serve_diff` 1 (66 command lines against the Go
   binary), and the existing harness suites (`checked_client` 2, `control` 3, `g2_clientops` 4, `g2_d7a` 4,
   `g2_daemon` 11, `g2_mesh` 3, `g2_paths` 3, `g2_services` 9, `oracle` 1, `p2g_login_diff` 2, `t3_control` 3).
 - `cargo clippy --locked -p goat2-pen-relay -p goat2-pen-cli --all-targets -- -D warnings` -> exit 0.
