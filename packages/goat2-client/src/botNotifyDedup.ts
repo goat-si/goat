@@ -119,24 +119,203 @@ function unwrapWholeCodeMarker(trimmed: string): string {
   return trimmed;
 }
 
-/**
- * Whether a bot's whole message says nothing for the person: a silent marker (`NO_REPLY`, `[SILENT]`,
- * `nothing_to_do`, inline `` `NO_REPLY` ``, or fenced ```` ```\nNO_REPLY\n``` ````) or a placeholder such as
- * "No response." or "(no reply)" that a model told to end its turn silently writes instead of nothing.
- * On a bot thread such a message is never a bubble. Only the whole reply matches ("No response from the server yet."
- * is an answer). Host twin: goat2-host-kit `push::silence::is_no_reply_placeholder`.
- */
-export function isBotNoReplyPlaceholder(text: string): boolean {
+/** Quotes and emphasis that may wrap a silent marker ("[SILENT]", **NO_REPLY**); brackets stay ([SILENT] keeps its own). */
+const MARKER_QUOTE_CHARS = new Set(['"', "'", "*", "\u201c", "\u201d", "\u2018", "\u2019"]);
+/** Closing punctuation after a silent marker (NO_REPLY.). */
+const MARKER_CLOSING_CHARS = new Set([".", "!", "\u3002", "\u2026"]);
+/** The longest text (in characters) {@link unquoteMarker} looks at: a quoted marker is short. */
+const QUOTED_MARKER_MAX_CHARS = 128;
+
+function isSpace(char: string): boolean {
+  return /\s/u.test(char);
+}
+
+/** `text` without quotes or emphasis around it and closing punctuation after it (short texts only). */
+function unquoteMarker(text: string): string {
+  if (text.length > QUOTED_MARKER_MAX_CHARS) return text;
+  const quoted = (char: string) => isSpace(char) || MARKER_QUOTE_CHARS.has(char);
+  let start = 0;
+  let end = text.length;
+  while (start < end && quoted(text.charAt(start))) start += 1;
+  while (end > start && quoted(text.charAt(end - 1))) end -= 1;
+  while (end > start && (isSpace(text.charAt(end - 1)) || MARKER_CLOSING_CHARS.has(text.charAt(end - 1)))) end -= 1;
+  while (end > start && quoted(text.charAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
+/** A silent marker alone (exact, ASCII case-insensitive), or `[SILENT]` with an optional reason. */
+function isSilentMarkerText(trimmed: string): boolean {
+  if (trimmed.length <= SILENT_EXACT_MAX_LENGTH && isAscii(trimmed) && SILENT_EXACT.has(trimmed.toLowerCase())) {
+    return true;
+  }
+  return trimmed === SILENT_PREFIX || /^\[SILENT\]\s/u.test(trimmed);
+}
+
+/** {@link isBotNoReplyPlaceholder} without the leaked-echo rule. Host twin: `is_whole_placeholder`. */
+function isWholeNoReplyPlaceholder(text: string): boolean {
   const rawTrimmed = text.trim();
   if (rawTrimmed.length === 0) return false;
   const trimmed = unwrapWholeCodeMarker(rawTrimmed);
   if (trimmed.length === 0) return false;
-  if (trimmed.length <= SILENT_EXACT_MAX_LENGTH && isAscii(trimmed) && SILENT_EXACT.has(trimmed.toLowerCase())) {
-    return true;
-  }
-  if (trimmed === SILENT_PREFIX || /^\[SILENT\]\s/u.test(trimmed)) return true;
+  if (isSilentMarkerText(trimmed)) return true;
+  const unquoted = unquoteMarker(trimmed);
+  if (unquoted.length > 0 && unquoted.length !== trimmed.length && isSilentMarkerText(unquoted)) return true;
   if (exceedsNoReplyCoreBudget(trimmed)) return false;
   return NO_REPLY_PHRASES.has(noReplyCore(stripNoReplyWrapping(trimmed)));
+}
+
+// A leaked turn echo (bug report 2026-12-18): a model ends its turn with NO_REPLY and goes on writing its prompt
+// template for the next turn (Antigravity: "user", "<USER_REQUEST>...", "<ADDITIONAL_METADATA>..."). Host twin:
+// goat2-host-kit push::silence (TURN_ECHO_ROLES, TURN_ECHO_TAGS, classify_turn_echo).
+const TURN_ECHO_ROLES = ["user", "assistant", "system", "model", "human", "developer"] as const;
+const TURN_ECHO_TAGS = [
+  "user_request",
+  "additional_metadata",
+  "user_query",
+  "user_input",
+  "user_message",
+  "user_instructions",
+  "system-reminder",
+  "system_reminder",
+  "environment_context",
+  "remote_reports",
+  "conversation_summary",
+  "user_prompt",
+] as const;
+/** The opening of a system message GOAT wakes a bot with ("[GOAT watchdog: ...]", "[GOAT work queue]"). */
+const GOAT_WAKE_PREFIX = "[GOAT ";
+
+/** `part` equals `word` (lowercase ASCII) ignoring ASCII case. */
+function asciiEqualsLower(part: string, word: string): boolean {
+  return part.length === word.length && isAscii(part) && part.toLowerCase() === word;
+}
+
+/** `part` starts `word` (lowercase ASCII) ignoring ASCII case. */
+function asciiPrefixOfLower(part: string, word: string): boolean {
+  return part.length <= word.length && isAscii(part) && word.startsWith(part.toLowerCase());
+}
+
+function isTurnEchoRoleLine(line: string): boolean {
+  let body = line.trim();
+  if (body.endsWith(":")) body = body.slice(0, -1).trimEnd();
+  return TURN_ECHO_ROLES.some((role) => asciiEqualsLower(body, role));
+}
+
+/** Whether `line` opens (or closes) one of the template tags: <USER_REQUEST>, </USER_REQUEST>, <user_query id="1">. */
+function isTurnEchoTagLine(line: string): boolean {
+  const body = line.trimStart();
+  if (!body.startsWith("<")) return false;
+  let rest = body.slice(1);
+  if (rest.startsWith("/")) rest = rest.slice(1);
+  let end = 0;
+  while (end < rest.length && rest.charAt(end) !== ">" && !isSpace(rest.charAt(end))) end += 1;
+  if (end === rest.length) return false;
+  const name = rest.slice(0, end);
+  return TURN_ECHO_TAGS.some((tag) => asciiEqualsLower(name, tag));
+}
+
+function isGoatWakeLine(line: string): boolean {
+  return line.trimStart().startsWith(GOAT_WAKE_PREFIX);
+}
+
+/** Whether an unfinished line may still become a template tag or a GOAT wake line, or (before a role line) a role line. */
+function mayStartEchoLine(partial: string, afterRole: boolean): boolean {
+  if (utf8ByteLength(partial, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
+  const body = partial.trim();
+  if (body.length === 0) return true;
+  const role = body.endsWith(":") ? body.slice(0, -1) : body;
+  if (!afterRole && TURN_ECHO_ROLES.some((word) => asciiPrefixOfLower(role, word))) return true;
+  if (body.startsWith("<")) {
+    let name = body.slice(1);
+    if (name.startsWith("/")) name = name.slice(1);
+    if (TURN_ECHO_TAGS.some((tag) => asciiPrefixOfLower(name, tag))) return true;
+  }
+  return GOAT_WAKE_PREFIX.startsWith(body);
+}
+
+type TurnEcho = "no" | "possible" | "confirmed";
+/** How much of one line {@link classifyTurnEcho} reads. */
+const CLASSIFY_LINE_HEAD = 4096;
+
+/**
+ * Classifies `rest`, what follows a no-reply marker line: a leaked turn echo is a template tag or a GOAT wake opening its
+ * first non-empty line, or a role line whose next non-empty line is one. A role line alone is not enough
+ * ("No response.\nUser:\nPlease retry" is an answer). Reads only up to the first decisive line.
+ */
+function classifyTurnEcho(rest: string): TurnEcho {
+  let afterRole = false;
+  let pos = 0;
+  while (pos < rest.length) {
+    const nl = rest.indexOf("\n", pos);
+    const complete = nl >= 0;
+    // Only a line's start decides (a role line is short, a tag or a wake opens its line): a long streamed line is not
+    // copied whole on every delta.
+    const lineEnd = complete ? nl + 1 : rest.length;
+    const raw = rest.slice(pos, Math.min(lineEnd, pos + CLASSIFY_LINE_HEAD));
+    pos = complete ? nl + 1 : rest.length;
+    const line = raw.trim();
+    if (line.length === 0) {
+      if (complete) continue;
+      return "possible";
+    }
+    if (isTurnEchoTagLine(line) || isGoatWakeLine(line)) return "confirmed";
+    if (!complete) return mayStartEchoLine(raw, afterRole) ? "possible" : "no";
+    if (!afterRole && isTurnEchoRoleLine(line)) {
+      afterRole = true;
+      continue;
+    }
+    return "no";
+  }
+  return "possible";
+}
+
+/** The first non-empty line of `text` (trimmed) and everything after it, when a line break follows that line. */
+function firstLineAndRest(text: string): readonly [string, string] | null {
+  const body = text.trimStart();
+  const nl = body.indexOf("\n");
+  if (nl < 0) return null;
+  return [body.slice(0, nl).trim(), body.slice(nl + 1)];
+}
+
+/**
+ * Whether a bot's whole message says nothing for the person: a silent marker (`NO_REPLY`, `[SILENT]`,
+ * `nothing_to_do`, inline `` `NO_REPLY` ``, fenced ```` ```\nNO_REPLY\n``` ````, quoted "[SILENT]", NO_REPLY.) or a
+ * placeholder such as "No response." or "(no reply)" that a model told to end its turn silently writes instead of
+ * nothing, or such a first line followed by a leaked turn echo (`user` then `<USER_REQUEST>...`, or a
+ * `[GOAT watchdog: ...]` wake). On a bot thread such a message is never a bubble. Only the whole reply matches ("No
+ * response from the server yet." is an answer). Host twin: goat2-host-kit `push::silence::is_no_reply_placeholder`;
+ * both run the shared vectors in botNotifyDedup.parity.json.
+ */
+export function isBotNoReplyPlaceholder(text: string): boolean {
+  if (isWholeNoReplyPlaceholder(text)) return true;
+  const split = firstLineAndRest(text);
+  return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1]) === "confirmed";
+}
+
+/** A streamed reply that starts with a complete placeholder line may still become a leaked turn echo (bounded). */
+function couldBeMarkerThenEchoPrefix(text: string): boolean {
+  const split = firstLineAndRest(text);
+  if (split === null || !isWholeNoReplyPlaceholder(split[0])) return false;
+  const echo = classifyTurnEcho(split[1]);
+  if (echo === "confirmed") return true;
+  return echo === "possible" && utf8ByteLength(split[1], 2 * BOT_NO_REPLY_HOLD_MAX_BYTES) <= 2 * BOT_NO_REPLY_HOLD_MAX_BYTES;
+}
+
+/** A streamed reply that opens with quotes or emphasis may still become a quoted silent marker ("[SIL, **NO_REP). */
+function couldBeQuotedMarkerPrefix(text: string): boolean {
+  const body = text.trimStart();
+  if (body.length === 0 || !MARKER_QUOTE_CHARS.has(body.charAt(0))) return false;
+  let start = 0;
+  let end = body.length;
+  while (start < end && (isSpace(body.charAt(start)) || MARKER_QUOTE_CHARS.has(body.charAt(start)))) start += 1;
+  while (
+    end > start &&
+    (isSpace(body.charAt(end - 1)) || MARKER_QUOTE_CHARS.has(body.charAt(end - 1)) || MARKER_CLOSING_CHARS.has(body.charAt(end - 1)))
+  ) {
+    end -= 1;
+  }
+  const inner = body.slice(start, end);
+  return inner.length === 0 || couldBeSilentPrefix(inner);
 }
 
 function couldBeSilentPrefix(text: string): boolean {
@@ -222,9 +401,14 @@ function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
  * Host twin: goat2-host-kit `push::silence::could_be_no_reply_placeholder_prefix`.
  */
 export function couldBeBotNoReplyPlaceholderPrefix(text: string): boolean {
-  if (isBotNoReplyPlaceholder(text)) return true;
+  if (isBotNoReplyPlaceholder(text) || couldBeMarkerThenEchoPrefix(text)) return true;
   if (utf8ByteLength(text, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
-  return couldBeSilentPrefix(text) || couldBeNoReplyPhrasePrefix(text) || couldBeCodeWrappedNoReplyPrefix(text);
+  return (
+    couldBeSilentPrefix(text) ||
+    couldBeNoReplyPhrasePrefix(text) ||
+    couldBeCodeWrappedNoReplyPrefix(text) ||
+    couldBeQuotedMarkerPrefix(text)
+  );
 }
 
 /**

@@ -186,3 +186,26 @@ fn prefix_check_holds_marker_then_echo_prefixes_only() {
         );
     }
 }
+
+/// The vectors `@goat2/client` runs too (packages/goat2-client/src/botNotifyDedup.test.ts): Rust
+/// and TypeScript answer the same for every one.
+#[test]
+fn shared_rust_ts_parity_vectors() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../packages/goat2-client/src/botNotifyDedup.parity.json"
+    ))
+    .expect("parity vectors");
+    let checks: [(&str, fn(&str) -> bool); 2] = [
+        ("placeholder", is_no_reply_placeholder),
+        ("holdPrefix", could_be_no_reply_placeholder_prefix),
+    ];
+    for (key, check) in checks {
+        let cases = vectors[key].as_array().expect("cases");
+        assert!(cases.len() > 50, "{key}");
+        for case in cases {
+            let text = case[0].as_str().expect("text");
+            let want = case[1].as_bool().expect("expected");
+            assert_eq!(check(text), want, "{key} {text:?}");
+        }
+    }
+}

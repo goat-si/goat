@@ -283,75 +283,110 @@ const NO_REPLY_PHRASES: [&str; 8] = [
     "답변 없음",
 ];
 
-/// Characters that may wrap a placeholder: brackets, emphasis, quotes and closing punctuation (never
-/// backticks: a marker quoted as code is ordinary text, as in [is_silent_reply]).
+/// Characters that may wrap a placeholder phrase: brackets, emphasis, quotes and closing
+/// punctuation (code is [unwrap_whole_code_marker]'s).
 const NO_REPLY_WRAPPING: &[char] = &[
     '(', ')', '[', ']', '<', '>', '*', '_', '"', '\'', '.', '!', '…', '-', '—', '–', '。',
 ];
 
-/// What may wrap a silent marker in a bot reply ([is_no_reply_placeholder]): backticks, quotes and
-/// emphasis on both sides, closing punctuation after it. Brackets stay (`[SILENT]` keeps its own).
-const MARKER_WRAPPING: &[char] = &['`', '"', '\'', '*', '“', '”', '‘', '’'];
+/// Quotes and emphasis that may wrap a silent marker (`"[SILENT]"`, `**NO_REPLY**`), and closing
+/// punctuation after one (`NO_REPLY.`). Brackets stay (`[SILENT]` keeps its own).
+const MARKER_QUOTES: &[char] = &['"', '\'', '*', '“', '”', '‘', '’'];
 const MARKER_CLOSING: &[char] = &['.', '!', '。', '…'];
+/// The longest text (in characters) [unquote_marker] looks at: a quoted marker is short.
+const QUOTED_MARKER_MAX_CHARS: usize = 128;
 
-/// `text` with a code fence (``` or ~~~, with or without a language) or backticks, quotes and
-/// emphasis around it, and closing punctuation after it, taken off.
-fn unwrap_marker(text: &str) -> &str {
-    let mut inner = text.trim();
-    for fence in ["```", "~~~"] {
-        if let Some(body) = inner.strip_prefix(fence)
-            && let Some(body) = body.trim_end().strip_suffix(fence)
-        {
-            // The opening line may name a language (```text); the body is on the lines after it.
-            inner = match body.split_once('\n') {
-                Some((lang, rest)) if !lang.trim().contains(char::is_whitespace) => rest,
-                _ => body,
-            };
-            break;
+/// The inside of one pair of inline backticks (`` `NO_REPLY` ``) or of one fenced code block that
+/// is the whole text (its first closing fence ends the text); `trimmed` itself otherwise.
+/// Client twin: `@goat2/client` `unwrapWholeCodeMarker`.
+fn unwrap_whole_code_marker(trimmed: &str) -> &str {
+    if trimmed.len() >= 6 && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+        let ch = trimmed.as_bytes()[0];
+        let open = trimmed.bytes().take_while(|c| *c == ch).count();
+        let Some(nl) = trimmed[open..].find('\n').map(|i| i + open) else {
+            return trimmed;
+        };
+        let info = trimmed[open..nl].trim();
+        if !info.is_empty() && info.contains(|c: char| c.is_whitespace() || c == '`') {
+            return trimmed;
+        }
+        let mut pos = nl + 1;
+        while pos < trimmed.len() {
+            let line_end = trimmed[pos..].find('\n').map_or(trimmed.len(), |i| i + pos);
+            let line = trimmed[pos..line_end].trim();
+            let close = line.bytes().take_while(|c| *c == ch).count();
+            if close >= open && close == line.len() {
+                let trailing = trimmed.get(line_end + 1..).unwrap_or("").trim();
+                if !trailing.is_empty() {
+                    return trimmed;
+                }
+                return trimmed[nl + 1..pos].trim();
+            }
+            pos = line_end + 1;
+        }
+        return trimmed;
+    }
+    if trimmed.len() >= 2
+        && trimmed.starts_with('`')
+        && trimmed.ends_with('`')
+        && !trimmed.starts_with("``")
+    {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        if !inner.contains(['`', '\n']) {
+            return inner.trim();
         }
     }
-    inner
-        .trim_matches(|c: char| c.is_whitespace() || MARKER_WRAPPING.contains(&c))
+    trimmed
+}
+
+/// `text` without quotes or emphasis around it and closing punctuation after it (short texts only).
+fn unquote_marker(text: &str) -> &str {
+    if text.chars().nth(QUOTED_MARKER_MAX_CHARS).is_some() {
+        return text;
+    }
+    let quoted = |c: char| c.is_whitespace() || MARKER_QUOTES.contains(&c);
+    text.trim_matches(quoted)
         .trim_end_matches(|c: char| c.is_whitespace() || MARKER_CLOSING.contains(&c))
-        .trim_matches(|c: char| c.is_whitespace() || MARKER_WRAPPING.contains(&c))
+        .trim_matches(quoted)
 }
 
 /// Whether a bot's whole final message says nothing for the person: a silent marker
-/// ([is_silent_reply]) or a placeholder such as "No response." or "(no reply)". Such a message is
-/// never sent as the bot's reply. Only the whole reply matches: "No response from the server yet."
-/// is an answer. The bot chat applies the same rule (`@goat2/client` `isBotNoReplyPlaceholder`).
+/// ([is_silent_reply]'s markers) or a placeholder such as "No response." or "(no reply)". Such a
+/// message is never sent as the bot's reply. Only the whole reply matches: "No response from the
+/// server yet." is an answer.
 ///
-/// A marker may be wrapped (``NO_REPLY``, a fenced `NO_REPLY`, `"[SILENT]"`, `NO_REPLY.`), and a
-/// message whose first line is such a marker followed by a leaked turn echo
+/// A marker may be wrapped (`` `NO_REPLY` ``, a whole fenced block, `"[SILENT]"`, `NO_REPLY.`), and
+/// a message whose first line is a placeholder followed by a leaked turn echo
 /// ([starts_with_turn_echo]: `user` then `<USER_REQUEST>...`, or a `[GOAT watchdog: ...]` wake) is
 /// silent as a whole: the model ended its turn and then wrote out the next prompt.
+/// Client twin: `@goat2/client` `isBotNoReplyPlaceholder`; both run the shared vectors in
+/// `packages/goat2-client/src/botNotifyDedup.parity.json`.
 pub fn is_no_reply_placeholder(text: &str) -> bool {
-    if is_whole_placeholder(text) {
-        return true;
-    }
-    if first_line_and_rest(text)
-        .is_some_and(|(first, rest)| is_whole_placeholder(first) && starts_with_turn_echo(rest))
-    {
-        return true;
-    }
-    let stripped = strip_leaked_turn_echo(text);
-    stripped.len() != text.len() && is_whole_placeholder(stripped)
+    is_whole_placeholder(text)
+        || first_line_and_rest(text)
+            .is_some_and(|(first, rest)| is_whole_placeholder(first) && starts_with_turn_echo(rest))
 }
 
-/// [is_no_reply_placeholder] without the leaked-echo rules.
+/// [is_no_reply_placeholder] without the leaked-echo rule.
 fn is_whole_placeholder(text: &str) -> bool {
-    if is_silent_reply(text) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let inner = unwrap_whole_code_marker(trimmed);
+    if inner.is_empty() {
+        return false;
+    }
+    if is_silent_marker_text(inner) {
         return true;
     }
-    let unwrapped = unwrap_marker(text);
-    if !unwrapped.is_empty() && is_silent_marker_text(unwrapped) {
+    let unquoted = unquote_marker(inner);
+    if !unquoted.is_empty() && unquoted.len() != inner.len() && is_silent_marker_text(unquoted) {
         return true;
     }
-    let core = text
-        .trim_matches(|c: char| c.is_whitespace() || c == '`' || NO_REPLY_WRAPPING.contains(&c))
-        .replace(['_', '-'], " ")
-        .to_lowercase();
-    let core = core.split_whitespace().collect::<Vec<_>>().join(" ");
+    let core = normalize_no_reply_core(
+        inner.trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c)),
+    );
     NO_REPLY_PHRASES.contains(&core.as_str())
 }
 
@@ -481,44 +516,80 @@ fn could_be_no_reply_phrase_prefix(buf: &str) -> bool {
 /// incomplete prefixes are bounded by [BOT_NO_REPLY_HOLD_MAX_BYTES].
 /// Client twin: `@goat2/client` `couldBeBotNoReplyPlaceholderPrefix`.
 pub fn could_be_no_reply_placeholder_prefix(buf: &str) -> bool {
-    if is_no_reply_placeholder(buf) {
-        return true;
-    }
-    if could_be_marker_then_echo_prefix(buf) {
+    if is_no_reply_placeholder(buf) || could_be_marker_then_echo_prefix(buf) {
         return true;
     }
     if buf.len() > BOT_NO_REPLY_HOLD_MAX_BYTES {
         return false;
     }
-    if could_be_silent_prefix(buf) || could_be_no_reply_phrase_prefix(buf) {
-        return true;
-    }
-    // A marker may come wrapped (`[is_no_reply_placeholder]`): hold its opening too.
-    marker_opening_rest(buf).is_some_and(|inner| {
-        // The closing wrap may be arriving (`NO_REPLY\n``).
-        let inner = inner.trim_end_matches(|c: char| {
-            c.is_whitespace()
-                || c == '~'
-                || MARKER_WRAPPING.contains(&c)
-                || MARKER_CLOSING.contains(&c)
-        });
-        inner.is_empty() || could_be_silent_prefix(inner) || could_be_no_reply_phrase_prefix(inner)
-    })
+    could_be_silent_prefix(buf)
+        || could_be_no_reply_phrase_prefix(buf)
+        || could_be_code_wrapped_prefix(buf)
+        || could_be_quoted_marker_prefix(buf)
 }
 
-/// What follows the opening a wrapped marker may start with: backticks, quotes or emphasis, or a
-/// whole code fence line (```, ```text). `Some("")` while only such an opening has arrived
-/// (a fence line still open: short and without spaces); None when `buf` has no such opening.
-fn marker_opening_rest(buf: &str) -> Option<&str> {
-    let t = buf.trim_start();
-    if fence_of(t).is_some() {
-        return match t.split_once('\n') {
-            Some((_, rest)) => Some(rest),
-            None => (t.len() <= 16 && !t.contains(char::is_whitespace)).then_some(""),
-        };
+/// Whether a streamed reply that opens with backticks or a code fence may still become a whole
+/// wrapped placeholder (`` `NO ``, `````text\nNO_REP``, `````\nNO_REPLY\n````).
+/// Client twin: `@goat2/client` `couldBeCodeWrappedNoReplyPrefix`.
+fn could_be_code_wrapped_prefix(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with('`') && !trimmed.starts_with('~') {
+        return false;
     }
-    let inner = t.trim_start_matches(|c: char| c.is_whitespace() || MARKER_WRAPPING.contains(&c));
-    (inner.len() != t.len()).then_some(inner)
+    if trimmed.starts_with('`') && !trimmed.starts_with("``") {
+        let rest = &trimmed[1..];
+        if let Some(close) = rest.find('`') {
+            if !rest[close + 1..].trim().is_empty() {
+                return false;
+            }
+            return is_no_reply_placeholder(&rest[..close]);
+        }
+        if rest.contains('\n') {
+            return false;
+        }
+        return could_be_silent_prefix(rest) || could_be_no_reply_phrase_prefix(rest);
+    }
+    let ch = trimmed.as_bytes()[0];
+    let open = trimmed.bytes().take_while(|c| *c == ch).count();
+    if open < 3 {
+        return open == trimmed.len();
+    }
+    let odd_info = |info: &str| info.contains(|c: char| c.is_whitespace() || c == '`');
+    let Some(nl) = trimmed[open..].find('\n').map(|i| i + open) else {
+        let info = trimmed[open..].trim();
+        return info.is_empty() || (!odd_info(info) && info.len() <= 16);
+    };
+    let info = trimmed[open..nl].trim();
+    if !info.is_empty() && odd_info(info) {
+        return false;
+    }
+    let body = trimmed[nl + 1..].trim_start();
+    if body.is_empty() {
+        return true;
+    }
+    let Some(inner_nl) = body.find('\n') else {
+        return could_be_silent_prefix(body) || could_be_no_reply_phrase_prefix(body);
+    };
+    if !is_no_reply_placeholder(&body[..inner_nl]) {
+        return false;
+    }
+    let after = body[inner_nl + 1..].trim();
+    after.is_empty() || after.bytes().all(|c| c == ch)
+}
+
+/// Whether a streamed reply that opens with quotes or emphasis may still become a quoted silent
+/// marker (`"[SIL`, `**NO_REP`). Client twin: `@goat2/client` `couldBeQuotedMarkerPrefix`.
+fn could_be_quoted_marker_prefix(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with(MARKER_QUOTES) {
+        return false;
+    }
+    let inner = trimmed
+        .trim_start_matches(|c: char| c.is_whitespace() || MARKER_QUOTES.contains(&c))
+        .trim_end_matches(|c: char| {
+            c.is_whitespace() || MARKER_QUOTES.contains(&c) || MARKER_CLOSING.contains(&c)
+        });
+    inner.is_empty() || could_be_silent_prefix(inner)
 }
 
 /// What follows a complete marker line at the start of a streamed reply ([classify_turn_echo]);

@@ -4,6 +4,7 @@ import {
   couldBeBotNoReplyPlaceholderPrefix,
   isBotNoReplyPlaceholder,
 } from "./botNotifyDedup.ts";
+import parityVectors from "./botNotifyDedup.parity.json" with { type: "json" };
 
 // Shared parity vectors mirrored identically in crates/goat2-host-kit/src/push/silence.rs.
 const HOLD_PREFIX_CASES: ReadonlyArray<readonly [string, boolean]> = [
@@ -99,6 +100,40 @@ describe("couldBeBotNoReplyPlaceholderPrefix (Rust/TS parity vectors)", () => {
   });
 });
 
+// The vectors goat2-host-kit runs too (crates/goat2-host-kit/src/push/silence_echo_tests.rs
+// `shared_rust_ts_parity_vectors`): Rust and TypeScript answer the same for every one.
+type ParityVectors = {
+  placeholder: ReadonlyArray<readonly [string, boolean]>;
+  holdPrefix: ReadonlyArray<readonly [string, boolean]>;
+};
+const PARITY = parityVectors as unknown as ParityVectors;
+
+describe("shared Rust/TS no-reply vectors (botNotifyDedup.parity.json)", () => {
+  it("isBotNoReplyPlaceholder matches goat2-host-kit is_no_reply_placeholder", () => {
+    expect(PARITY.placeholder.length).toBeGreaterThan(50);
+    for (const [input, expected] of PARITY.placeholder) {
+      expect(isBotNoReplyPlaceholder(input), JSON.stringify(input)).toBe(expected);
+    }
+  });
+
+  it("couldBeBotNoReplyPlaceholderPrefix matches goat2-host-kit could_be_no_reply_placeholder_prefix", () => {
+    expect(PARITY.holdPrefix.length).toBeGreaterThan(50);
+    for (const [input, expected] of PARITY.holdPrefix) {
+      expect(couldBeBotNoReplyPlaceholderPrefix(input), JSON.stringify(input)).toBe(expected);
+    }
+  });
+
+  it("never shows the bug report's leaked NO_REPLY echo, streamed in any two pieces", () => {
+    // Bug report 2026-12-18: NO_REPLY, then the agent's own template of the next prompt (GOAT's watchdog wake inside).
+    const leaked =
+      "NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH] Your worker stopped without reporting a result.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>";
+    expect(isBotNoReplyPlaceholder(leaked)).toBe(true);
+    for (let i = 1; i <= leaked.length; i++) {
+      expect(couldBeBotNoReplyPlaceholderPrefix(leaked.slice(0, i)), `prefix of ${i}`).toBe(true);
+    }
+  });
+});
+
 // Long whole placeholders: arbitrary wrapping, separators and whitespace runs, Korean, and `[SILENT] ...`.
 const LONG_PLACEHOLDERS = [
   `no${" ".repeat(5000)}response`,
@@ -114,6 +149,8 @@ const LONG_ANSWERS = [
   `**No response yet from the staging server**, so I retried. ${"Details follow. ".repeat(3000)}`,
   `${"😀".repeat(40)} answer ${"🎉".repeat(20000)}`,
   `\`NO_REPLY\` ${"code line();\n".repeat(4000)}`,
+  // A placeholder line, then a long real answer (no leaked turn echo): released after its first line.
+  `NO_REPLY\n${"Here is the real answer after all. ".repeat(3000)}`,
 ];
 
 // The hot callers (client-runtime threadDetail.ts / threadMethod.ts, web BotChat.tsx) run the hold on every streamed
