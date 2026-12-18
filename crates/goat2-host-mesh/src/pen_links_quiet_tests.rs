@@ -152,11 +152,17 @@ async fn focus_wakes_a_monitor_sleeping_on_the_quiet_cadence() {
         .lock()
         .unwrap()
         .set_interest(1, "device-a", MachineInterest::Visible);
-    let monitor = tokio::spawn(status_monitor(
-        Arc::downgrade(&pen),
-        A.to_owned(),
-        "device-a".to_owned(),
-    ));
+    // The one monitor of the member is the one reconcile starts for a visible machine.
+    pen.reconcile_links();
+    assert!(
+        pen.members
+            .lock()
+            .unwrap()
+            .get(A)
+            .unwrap()
+            .status_task
+            .is_some()
+    );
     // The first refresh runs at once; the next is 60 s out (quiet, only visible).
     tokio::time::sleep(Duration::from_secs(1)).await;
     let first = pen.status_refreshes.load(Ordering::SeqCst);
@@ -179,7 +185,6 @@ async fn focus_wakes_a_monitor_sleeping_on_the_quiet_cadence() {
         pen.status_refreshes.load(Ordering::SeqCst) > first,
         "focus brought the refresh forward (21 s after the last one)"
     );
-    monitor.abort();
     pen.stop();
 }
 
@@ -221,11 +226,17 @@ async fn a_reconnect_or_a_focus_given_while_away_restores_the_fast_cadence() {
         .lock()
         .unwrap()
         .set_interest(1, "device-a", MachineInterest::Visible);
-    let monitor = tokio::spawn(status_monitor(
-        Arc::downgrade(&pen),
-        A.to_owned(),
-        "device-a".to_owned(),
-    ));
+    // The one monitor of the member is the one reconcile starts for a visible machine.
+    pen.reconcile_links();
+    assert!(
+        pen.members
+            .lock()
+            .unwrap()
+            .get(A)
+            .unwrap()
+            .status_task
+            .is_some()
+    );
     tokio::time::sleep(Duration::from_secs(1)).await;
     let first = pen.status_refreshes.load(Ordering::SeqCst);
     assert_eq!(first, 1, "the first refresh ran at once");
@@ -252,6 +263,5 @@ async fn a_reconnect_or_a_focus_given_while_away_restores_the_fast_cadence() {
         pen.status_refreshes.load(Ordering::SeqCst) > first,
         "the refresh came 15 s after the reconnect"
     );
-    monitor.abort();
     pen.stop();
 }
