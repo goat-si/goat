@@ -58,14 +58,9 @@ fn now_ms() -> u64 {
 }
 
 impl Host {
-    /// Installs the outbound event bus; fails when one is installed already.
-    pub fn set_outbound_webhooks(&self, bus: OutboundEventBus) -> Result<(), OutboundEventBus> {
-        self.inner.outbound_webhooks.set(bus)
-    }
-
     /// The outbound event bus, once [install] ran.
     pub fn outbound_webhooks(&self) -> Option<&OutboundEventBus> {
-        self.inner.outbound_webhooks.get()
+        self.inner.outbound_webhooks.get().map(|d| d.bus())
     }
 
     /// Publishes the outbound events in a live batch of one thread's log lines.
@@ -139,7 +134,9 @@ pub fn install_with(
 ) -> Result<Arc<OutboundWebhookDispatcher>, String> {
     let (dispatcher, rx) = OutboundWebhookDispatcher::new(store, guard, clock, config)
         .map_err(|e| e.code().to_owned())?;
-    host.set_outbound_webhooks(dispatcher.bus().clone())
+    host.inner
+        .outbound_webhooks
+        .set(Arc::clone(&dispatcher))
         .map_err(|_| "outbound webhooks already installed".to_owned())?;
     host.board().effects().register(Arc::new(BoardAlertTap {
         bus: dispatcher.bus().clone(),
@@ -147,6 +144,14 @@ pub fn install_with(
     }));
     dispatcher.spawn(rx);
     Ok(dispatcher)
+}
+
+/// Host shutdown: stops the worker and waits for it, so no attempt outlives the host and a
+/// restart's recovery never races a send (accepted events are persisted first).
+pub(crate) async fn shutdown(host: &Host) {
+    if let Some(dispatcher) = host.inner.outbound_webhooks.get() {
+        dispatcher.shutdown().await;
+    }
 }
 
 #[derive(Clone)]

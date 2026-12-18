@@ -456,7 +456,8 @@ impl OutboundWebhookStore {
 
     /// Fans an event out: one pending delivery (due at `now_ms`) per enabled subscription whose
     /// events include `kind`; a (subscription, event id) pair is inserted at most once. Returns
-    /// how many were inserted. Refuses past [MAX_QUEUED_DELIVERIES] pending and in-flight rows.
+    /// how many were inserted. Refuses an event whose fan-out would take the pending and in-flight
+    /// rows past [MAX_QUEUED_DELIVERIES].
     pub fn enqueue_event(
         &self,
         event_id: &str,
@@ -476,11 +477,6 @@ impl OutboundWebhookStore {
                 |row| row.get(0),
             )
             .map_err(|_| GatewayStoreError::Sqlite)?;
-        if queued >= MAX_QUEUED_DELIVERIES {
-            return Err(GatewayStoreError::CorruptData(
-                "outbound webhook queue capacity reached",
-            ));
-        }
         let subscriptions = {
             let mut stmt = tx
                 .prepare(
@@ -495,11 +491,21 @@ impl OutboundWebhookStore {
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|_| GatewayStoreError::Sqlite)?
         };
-        let mut inserted = 0usize;
+        let mut matching = Vec::new();
         for (subscription_id, events_json) in subscriptions {
-            if !decode_events(&events_json)?.contains(&kind) {
-                continue;
+            if decode_events(&events_json)?.contains(&kind) {
+                matching.push(subscription_id);
             }
+        }
+        let incoming = i64::try_from(matching.len())
+            .map_err(|_| GatewayStoreError::CorruptData("subscription count overflow"))?;
+        if incoming > 0 && queued.saturating_add(incoming) > MAX_QUEUED_DELIVERIES {
+            return Err(GatewayStoreError::CorruptData(
+                "outbound webhook queue capacity reached",
+            ));
+        }
+        let mut inserted = 0usize;
+        for subscription_id in matching {
             inserted += tx
                 .execute(
                     "INSERT OR IGNORE INTO outbound_webhook_deliveries (
@@ -544,6 +550,8 @@ impl OutboundWebhookStore {
                             last_error, last_latency_ms
                      FROM outbound_webhook_deliveries
                      WHERE status = 'pending' AND next_attempt_at_ms <= ?1
+                       AND subscription_id IN (
+                           SELECT id FROM outbound_webhook_subscriptions WHERE enabled = 1)
                      ORDER BY next_attempt_at_ms, id LIMIT ?2",
                 )
                 .map_err(|_| GatewayStoreError::Sqlite)?;
@@ -653,6 +661,29 @@ impl OutboundWebhookStore {
         Ok(())
     }
 
+    /// Returns a claimed delivery to pending, due at `next_attempt_at_ms`, without counting an
+    /// attempt (its subscription was disabled after the claim, or its attempt could not be
+    /// logged). False when the delivery is no longer in flight.
+    pub fn release_claim(
+        &self,
+        delivery_id: &str,
+        next_attempt_at_ms: u64,
+    ) -> Result<bool, GatewayStoreError> {
+        let next = sql_timestamp(next_attempt_at_ms)?;
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let released = conn
+            .execute(
+                "UPDATE outbound_webhook_deliveries
+                 SET status = 'pending', next_attempt_at_ms = ?2
+                 WHERE id = ?1 AND status = 'in_flight'",
+                params![delivery_id, next],
+            )
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        tighten_sqlite_files_best_effort(&self.path);
+        Ok(released == 1)
+    }
+
     /// Startup recovery: in-flight deliveries a crash interrupted become pending, due now.
     pub fn recover_in_flight(&self, now_ms: u64) -> Result<usize, GatewayStoreError> {
         let now = sql_timestamp(now_ms)?;
@@ -675,7 +706,9 @@ impl OutboundWebhookStore {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let next = conn
             .query_row(
-                "SELECT min(next_attempt_at_ms) FROM outbound_webhook_deliveries WHERE status = 'pending'",
+                "SELECT min(next_attempt_at_ms) FROM outbound_webhook_deliveries
+                 WHERE status = 'pending' AND subscription_id IN (
+                     SELECT id FROM outbound_webhook_subscriptions WHERE enabled = 1)",
                 [],
                 |row| row.get::<_, Option<i64>>(0),
             )

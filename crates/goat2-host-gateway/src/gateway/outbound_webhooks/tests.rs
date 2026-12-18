@@ -202,7 +202,7 @@ fn routine_payload_and_envelope() {
             thread_id: "thr_9",
             run_id: Some("run_9"),
             dispatch_status: "accepted",
-            automatic: true,
+            trigger: "schedule",
         },
         T0,
         &no_redact,
@@ -752,7 +752,7 @@ async fn bus_events_reach_subscribers_through_the_worker() {
         })
         .unwrap();
     assert!(dispatcher.bus().is_active());
-    let worker = dispatcher.spawn(rx);
+    dispatcher.spawn(rx);
     let alert = board_alert_event(
         &board_event(BoardEventKind::Blocked, false, "stuck"),
         T0,
@@ -766,7 +766,10 @@ async fn bus_events_reach_subscribers_through_the_worker() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].header(EVENT_HEADER), Some("board.alert"));
     assert_eq!(seen[0].body, alert.body());
-    worker.abort();
+    dispatcher.shutdown().await;
+    // After shutdown the bus turns publishers away and nothing more is sent.
+    assert!(!dispatcher.bus().is_active());
+    assert!(!dispatcher.bus().publish(alert));
 }
 
 #[tokio::test]
@@ -924,4 +927,85 @@ async fn subscription_validation_and_lifecycle() {
     assert_eq!(h.dispatcher.run_due().await, 0);
     assert!(receiver.requests().is_empty());
     let _ = &h.rx;
+}
+
+#[tokio::test]
+async fn disabling_pauses_queued_retries_and_resuming_sends_them() {
+    let receiver = Receiver::start().await.unwrap();
+    receiver.push_response(503, &[]);
+    let h = harness();
+    let sub = h.subscribe(&receiver.url("/pause"), &["run.completed"]);
+    h.dispatcher.ingest(&completed_event("run_1")).unwrap();
+    assert_eq!(h.dispatcher.run_due().await, 1);
+    let retry_at = h.only_delivery(&sub).next_attempt_at_ms;
+    h.dispatcher.set_enabled(&sub, false).unwrap();
+    h.advance_to(retry_at + BACKOFF_CAP_MS);
+    // Paused: the due retry is neither claimed nor sent.
+    assert_eq!(h.dispatcher.run_due().await, 0);
+    assert_eq!(receiver.requests().len(), 1);
+    let paused = h.only_delivery(&sub);
+    assert_eq!(paused.status, DeliveryStatus::Pending);
+    assert_eq!(paused.attempts, 1);
+    // Resumed: it goes out.
+    h.dispatcher.set_enabled(&sub, true).unwrap();
+    assert_eq!(h.dispatcher.run_due().await, 1);
+    assert_eq!(receiver.requests().len(), 2);
+    assert_eq!(h.only_delivery(&sub).status, DeliveryStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn a_delivery_claimed_before_a_disable_is_handed_back_unsent() {
+    let receiver = Receiver::start().await.unwrap();
+    let h = harness();
+    let sub = h.subscribe(&receiver.url("/race"), &["run.completed"]);
+    h.dispatcher.ingest(&completed_event("run_1")).unwrap();
+    let claimed = h.dispatcher.store().claim_due(T0, 1).unwrap();
+    assert_eq!(claimed.len(), 1);
+    h.dispatcher.set_enabled(&sub, false).unwrap();
+    h.dispatcher
+        .attempt(claimed.into_iter().next().unwrap())
+        .await;
+    assert!(receiver.requests().is_empty());
+    let d = h.only_delivery(&sub);
+    assert_eq!(d.status, DeliveryStatus::Pending);
+    assert_eq!(d.attempts, 0);
+    assert!(h.dispatcher.store().attempts_for(&d.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn shutdown_persists_accepted_events_and_stops_the_worker() {
+    let receiver = Receiver::start().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (dispatcher, rx) = OutboundWebhookDispatcher::new(
+        open_store(&dir.path().join("o.sqlite"), &dir.path().join("secrets")),
+        NetGuard::isolated_test_loopback(),
+        dispatcher::system_clock(),
+        DispatcherConfig::default(),
+    )
+    .unwrap();
+    let sub = dispatcher
+        .create_subscription(CreateSubscription {
+            name: None,
+            url: receiver.url("/stop"),
+            events: vec!["run.completed".into()],
+            secret: Some(SECRET.into()),
+            enabled: true,
+        })
+        .unwrap()
+        .subscription
+        .id;
+    dispatcher.spawn(rx);
+    for run in ["run_a", "run_b", "run_c"] {
+        assert!(dispatcher.bus().publish(completed_event(run)));
+    }
+    dispatcher.shutdown().await;
+    // Every accepted event was persisted before the worker stopped, sent or not.
+    assert_eq!(dispatcher.deliveries(&sub, 10).unwrap().len(), 3);
+    let sent = receiver.requests().len();
+    // Stopped for good: publishers are turned away and passes do nothing.
+    assert!(!dispatcher.bus().publish(completed_event("run_d")));
+    assert_eq!(dispatcher.run_due().await, 0);
+    assert_eq!(receiver.requests().len(), sent);
+    // Idempotent.
+    dispatcher.shutdown().await;
 }

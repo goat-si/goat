@@ -307,7 +307,8 @@ pub struct RoutineFiring<'a> {
     pub thread_id: &'a str,
     pub run_id: Option<&'a str>,
     pub dispatch_status: &'a str,
-    pub automatic: bool,
+    /// What fired it: `schedule`, `manual` or `webhook`.
+    pub trigger: &'a str,
 }
 
 /// `routine.fired` for a dispatched routine firing.
@@ -328,15 +329,7 @@ pub fn routine_fired_event(
         data.insert("runId".into(), run.into());
     }
     data.insert("dispatchStatus".into(), firing.dispatch_status.into());
-    data.insert(
-        "trigger".into(),
-        if firing.automatic {
-            "schedule"
-        } else {
-            "manual"
-        }
-        .into(),
-    );
+    data.insert("trigger".into(), firing.trigger.into());
     OutboundEvent::new(
         OutboundEventKind::RoutineFired,
         &[firing.task_id, firing.firing_id],

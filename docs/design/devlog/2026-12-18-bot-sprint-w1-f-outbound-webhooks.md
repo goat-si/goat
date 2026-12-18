@@ -92,6 +92,20 @@ Lane W1-F decisions, made from the brief and the code above:
 12. **Delegation.** The SSRF guard was written by a Grok 4.7 subagent and the SQLite store by a Kimi
     3.1 subagent against fixed signatures; both were reviewed and re-tested in the full crate run.
 13. Host start fails if the delivery log cannot be opened, the same as the inbound gateway store.
+14. **Worker lifecycle** (C-gate round 1, P1). The dispatcher owns two tasks: one persists
+    published events as they arrive (so persistence and fan-out never wait behind network
+    attempts), one attempts due deliveries. `Host::shutdown` calls
+    `crate::gateway::outbound::shutdown` after engines and merges stopped: the bus turns publishers
+    away, accepted events are persisted, running attempts are aborted and awaited, and both tasks are
+    joined (5 s budget each, then aborted). Aborted attempts stay in flight and the next start sends
+    them again (at-least-once; receivers dedupe on `x-goat-delivery`).
+15. **Disable means pause** (C-gate round 1, P1). Deliveries of a disabled subscription stay queued
+    and are neither claimed nor counted as due; a delivery claimed just before the disable is handed
+    back without an attempt. Re-enabling wakes the worker and they go out. Deleting drops them.
+16. Subscription changes are serialized with the bus's active flag they refresh; an attempt whose log
+    write fails is handed back for another attempt after the base backoff instead of staying in
+    flight; `routine.fired` carries `trigger` `schedule`, `manual` or `webhook`; the queue
+    cap refuses an event whose whole fan-out would pass it.
 
 ## Active Branches/SHAs
 
@@ -112,4 +126,3 @@ PROOFS_PLACEHOLDER
 3. SQLite calls run on the async worker (as in the inbound gateway store). Volumes are small; move
    to `spawn_blocking` if the log grows hot.
 4. No manual redelivery or test-ping route yet.
-

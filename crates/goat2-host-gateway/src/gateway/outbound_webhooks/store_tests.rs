@@ -841,3 +841,84 @@ fn unknown_stored_event_kind_is_corrupt_data() {
         GatewayStoreError::CorruptData("unknown outbound webhook event")
     );
 }
+
+#[test]
+fn queue_capacity_counts_the_whole_fan_out() {
+    let fixture = Fixture::new();
+    for id in ["owh_cap_a", "owh_cap_b"] {
+        create_subscription(
+            &fixture.store,
+            &subscription(id, 1, vec![OutboundEventKind::RunCompleted], true),
+        );
+    }
+    // One slot left, two subscribers: the event is refused whole, never 10 001 rows.
+    insert_bulk_deliveries(&fixture.store, "owh_cap_a", MAX_QUEUED_DELIVERIES - 1, true);
+    assert_eq!(
+        fixture
+            .store
+            .enqueue_event("evt-fan-out", OutboundEventKind::RunCompleted, b"{}", 2)
+            .unwrap_err(),
+        GatewayStoreError::CorruptData("outbound webhook queue capacity reached")
+    );
+    // An event nobody subscribes to is not refused.
+    assert_eq!(
+        fixture
+            .store
+            .enqueue_event("evt-board", OutboundEventKind::BoardAlert, b"{}", 2)
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn disabled_subscriptions_are_never_claimed_until_resumed() {
+    let fixture = Fixture::new();
+    let record = subscription("owh_pause", 1, vec![OutboundEventKind::RunCompleted], true);
+    create_subscription(&fixture.store, &record);
+    fixture
+        .store
+        .enqueue_event("evt-queued", OutboundEventKind::RunCompleted, b"{}", 10)
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .set_subscription_enabled(&record.id, false, 11)
+            .unwrap()
+    );
+    assert!(fixture.store.claim_due(1_000, 10).unwrap().is_empty());
+    assert_eq!(fixture.store.next_due_at().unwrap(), None);
+    assert!(
+        fixture
+            .store
+            .set_subscription_enabled(&record.id, true, 12)
+            .unwrap()
+    );
+    assert_eq!(fixture.store.next_due_at().unwrap(), Some(10));
+    assert_eq!(fixture.store.claim_due(1_000, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn release_claim_returns_an_in_flight_delivery_without_counting_an_attempt() {
+    let fixture = Fixture::new();
+    let record = subscription(
+        "owh_release",
+        1,
+        vec![OutboundEventKind::RunCompleted],
+        true,
+    );
+    create_subscription(&fixture.store, &record);
+    fixture
+        .store
+        .enqueue_event("evt-release", OutboundEventKind::RunCompleted, b"{}", 10)
+        .unwrap();
+    let claimed = fixture.store.claim_due(10, 1).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(fixture.store.release_claim(&claimed[0].id, 500).unwrap());
+    let delivery = fixture.store.get_delivery(&claimed[0].id).unwrap().unwrap();
+    assert_eq!(delivery.status, DeliveryStatus::Pending);
+    assert_eq!(delivery.attempts, 0);
+    assert_eq!(delivery.next_attempt_at_ms, 500);
+    // Only an in-flight delivery is released.
+    assert!(!fixture.store.release_claim(&claimed[0].id, 900).unwrap());
+    assert!(!fixture.store.release_claim("odl_missing", 900).unwrap());
+}

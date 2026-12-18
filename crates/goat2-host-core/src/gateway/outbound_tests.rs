@@ -227,7 +227,9 @@ async fn live_publish_path_and_board_hub_reach_the_subscriber() {
     // The replayed and the routine board post were never queued: three deliveries in all.
     let subscription = &dispatcher.list_subscriptions().unwrap()[0].id;
     assert_eq!(dispatcher.deliveries(subscription, 10).unwrap().len(), 3);
+    // Host shutdown stops the worker: the bus turns publishers away afterwards.
     host.shutdown().await;
+    assert!(!host.outbound_webhooks().unwrap().is_active());
 }
 
 struct Api {

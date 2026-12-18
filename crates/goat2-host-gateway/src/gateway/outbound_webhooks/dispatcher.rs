@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, mpsc};
-use tokio::task::JoinSet;
+use std::sync::Mutex;
+
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::net_guard::{NetGuard, NetGuardError};
 use super::store::{
@@ -16,10 +18,10 @@ use super::store::{
     SubscriptionRecord, SubscriptionSecrets,
 };
 use super::{
-    ATTEMPT_HEADER, BUS_CAPACITY, DELIVERY_HEADER, EVENT_HEADER, EVENT_ID_HEADER, MAX_ATTEMPTS,
-    MAX_SECRET_BYTES, MIN_SECRET_BYTES, OutboundEvent, OutboundEventBus, OutboundEventKind,
-    RETRY_AFTER_CAP_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER, USER_AGENT, is_retryable_status,
-    retry_delay_ms, sign_payload,
+    ATTEMPT_HEADER, BACKOFF_BASE_MS, BUS_CAPACITY, DELIVERY_HEADER, EVENT_HEADER, EVENT_ID_HEADER,
+    MAX_ATTEMPTS, MAX_SECRET_BYTES, MIN_SECRET_BYTES, OutboundEvent, OutboundEventBus,
+    OutboundEventKind, RETRY_AFTER_CAP_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER, USER_AGENT,
+    is_retryable_status, retry_delay_ms, sign_payload,
 };
 use crate::gateway::store::GatewayStoreError;
 use crate::gateway::webhooks::WebhookSecret;
@@ -33,6 +35,8 @@ pub const MAX_NAME_CHARS: usize = 120;
 pub const MAX_LIST_DELIVERIES: usize = 200;
 /// How often the worker prunes the delivery log.
 const PRUNE_INTERVAL_MS: u64 = 60 * 60_000;
+/// How long [OutboundWebhookDispatcher::shutdown] waits for each worker task before aborting it.
+pub const SHUTDOWN_BUDGET: Duration = Duration::from_secs(5);
 
 /// Worker limits.
 #[derive(Debug, Clone)]
@@ -254,6 +258,15 @@ impl SendResult {
     }
 }
 
+/// Resolves once [OutboundWebhookDispatcher::shutdown] has started (or the dispatcher is gone).
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopped| *stopped).await;
+}
+
+fn is_stopped(stop: &watch::Receiver<bool>) -> bool {
+    *stop.borrow()
+}
+
 /// The outbound webhook service: subscription API, bus and delivery worker.
 pub struct OutboundWebhookDispatcher {
     store: Arc<OutboundWebhookStore>,
@@ -262,6 +275,11 @@ pub struct OutboundWebhookDispatcher {
     clock: Clock,
     config: DispatcherConfig,
     wake: Notify,
+    /// Set once by [Self::shutdown]; the worker tasks and running passes watch it.
+    stop: watch::Sender<bool>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Serializes subscription changes with the bus's active flag they refresh.
+    admin: Mutex<()>,
 }
 
 impl std::fmt::Debug for OutboundWebhookDispatcher {
@@ -300,6 +318,9 @@ impl OutboundWebhookDispatcher {
             clock,
             config,
             wake: Notify::new(),
+            stop: watch::channel(false).0,
+            tasks: Mutex::new(Vec::new()),
+            admin: Mutex::new(()),
         });
         dispatcher.refresh_active()?;
         Ok((dispatcher, rx))
@@ -366,6 +387,7 @@ impl OutboundWebhookDispatcher {
         }
         let secret =
             WebhookSecret::new(secret_bytes).map_err(|_| OutboundWebhookError::InvalidSecret)?;
+        let _admin = self.admin.lock().unwrap_or_else(|p| p.into_inner());
         let now = self.now();
         let record = SubscriptionRecord {
             id: format!("owh_{}", uuid::Uuid::new_v4().simple()),
@@ -399,6 +421,7 @@ impl OutboundWebhookDispatcher {
         id: &str,
         enabled: bool,
     ) -> Result<SubscriptionView, OutboundWebhookError> {
+        let _admin = self.admin.lock().unwrap_or_else(|p| p.into_inner());
         if !self
             .store
             .set_subscription_enabled(id, enabled, self.now())?
@@ -406,6 +429,10 @@ impl OutboundWebhookDispatcher {
             return Err(OutboundWebhookError::NotFound);
         }
         self.refresh_active()?;
+        if enabled {
+            // Deliveries queued while it was paused are due again.
+            self.wake.notify_one();
+        }
         self.store
             .get_subscription(id)?
             .map(Into::into)
@@ -413,6 +440,7 @@ impl OutboundWebhookDispatcher {
     }
 
     pub fn delete_subscription(&self, id: &str) -> Result<(), OutboundWebhookError> {
+        let _admin = self.admin.lock().unwrap_or_else(|p| p.into_inner());
         if !self.store.delete_subscription(id)? {
             return Err(OutboundWebhookError::NotFound);
         }
@@ -476,10 +504,16 @@ impl OutboundWebhookDispatcher {
     }
 
     /// One pass: claims due deliveries and attempts each (at most [DispatcherConfig::max_concurrency]
-    /// at once). Returns how many attempts were made.
+    /// at once). Returns how many attempts finished. When [Self::shutdown] starts, attempts still
+    /// running are aborted and awaited before this returns; their deliveries stay in flight and the
+    /// next start sends them again (at-least-once).
     pub async fn run_due(self: &Arc<Self>) -> usize {
+        let mut stop = self.stop.subscribe();
         let mut total = 0;
         loop {
+            if is_stopped(&stop) {
+                return total;
+            }
             let claimed = match self
                 .store
                 .claim_due(self.now(), self.config.claim_batch.max(1))
@@ -501,7 +535,16 @@ impl OutboundWebhookDispatcher {
                     let this = Arc::clone(self);
                     set.spawn(async move { this.attempt(delivery).await });
                 }
-                match set.join_next().await {
+                let joined = tokio::select! {
+                    biased;
+                    () = stopped(&mut stop) => {
+                        set.abort_all();
+                        while set.join_next().await.is_some() {}
+                        return total;
+                    }
+                    joined = set.join_next() => joined,
+                };
+                match joined {
                     Some(Ok(())) => total += 1,
                     Some(Err(_)) => {
                         tracing::error!("outbound webhook attempt task failed");
@@ -512,19 +555,34 @@ impl OutboundWebhookDispatcher {
         }
     }
 
-    /// Runs the worker until the bus closes: persists published events, attempts due deliveries,
-    /// sleeps until the next retry is due (at most [DispatcherConfig::idle_poll]) and prunes the log.
-    pub fn spawn(
-        self: &Arc<Self>,
-        mut rx: mpsc::Receiver<OutboundEvent>,
-    ) -> tokio::task::JoinHandle<()> {
+    /// Starts the worker: one task persists published events as they arrive, another attempts due
+    /// deliveries, sleeps until the next retry is due (at most [DispatcherConfig::idle_poll]) and
+    /// prunes the log. Both stop on [Self::shutdown].
+    pub fn spawn(self: &Arc<Self>, mut rx: mpsc::Receiver<OutboundEvent>) {
         let this = Arc::clone(self);
-        tokio::spawn(async move {
-            let mut last_prune = 0u64;
+        let mut stop = self.stop.subscribe();
+        let ingest = tokio::spawn(async move {
             loop {
-                while let Ok(event) = rx.try_recv() {
-                    this.ingest_logged(&event);
+                tokio::select! {
+                    biased;
+                    () = stopped(&mut stop) => break,
+                    received = rx.recv() => match received {
+                        Some(event) => this.ingest_logged(&event),
+                        None => break,
+                    },
                 }
+            }
+            // Events accepted before the stop are persisted, not lost.
+            rx.close();
+            while let Ok(event) = rx.try_recv() {
+                this.ingest_logged(&event);
+            }
+        });
+        let this = Arc::clone(self);
+        let mut stop = self.stop.subscribe();
+        let deliver = tokio::spawn(async move {
+            let mut last_prune = 0u64;
+            while !is_stopped(&stop) {
                 this.run_due().await;
                 let now = this.now();
                 if now.saturating_sub(last_prune) >= PRUNE_INTERVAL_MS {
@@ -539,15 +597,40 @@ impl OutboundWebhookDispatcher {
                 }
                 .min(this.config.idle_poll);
                 tokio::select! {
-                    received = rx.recv() => match received {
-                        Some(event) => this.ingest_logged(&event),
-                        None => break,
-                    },
+                    biased;
+                    () = stopped(&mut stop) => break,
                     () = this.wake.notified() => {}
                     () = tokio::time::sleep(wait) => {}
                 }
             }
-        })
+        });
+        self.tasks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend([ingest, deliver]);
+    }
+
+    /// Stops the worker: publishers are turned away, events already accepted are persisted,
+    /// running attempts are aborted, and both tasks are awaited (each bounded by
+    /// [SHUTDOWN_BUDGET], then aborted). Idempotent.
+    pub async fn shutdown(&self) {
+        self.bus.set_active(false);
+        self.stop.send_replace(true);
+        let tasks: Vec<_> = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain(..)
+            .collect();
+        for mut task in tasks {
+            if tokio::time::timeout(SHUTDOWN_BUDGET, &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+                let _ = task.await;
+            }
+        }
     }
 
     fn ingest_logged(&self, event: &OutboundEvent) {
@@ -560,7 +643,15 @@ impl OutboundWebhookDispatcher {
         }
     }
 
-    async fn attempt(&self, delivery: DeliveryRecord) {
+    pub(super) async fn attempt(&self, delivery: DeliveryRecord) {
+        // Disabled after the claim: hand it back untouched; it resumes with its subscription.
+        match self.store.get_subscription(&delivery.subscription_id) {
+            Ok(Some(subscription)) if !subscription.enabled => {
+                let _ = self.store.release_claim(&delivery.id, self.now());
+                return;
+            }
+            _ => {}
+        }
         let attempt = delivery.attempts.saturating_add(1);
         let started_at_ms = self.now();
         let started = Instant::now();
@@ -595,8 +686,13 @@ impl OutboundWebhookDispatcher {
             error: result.error,
         };
         if let Err(error) = self.store.record_attempt(&record, next) {
-            // The delivery stays in flight until the next start recovers it: at-least-once.
+            // Never strand the delivery in flight: hand it back for another attempt after the
+            // base backoff (at-least-once; receivers dedupe on the delivery id).
             tracing::warn!(kind = error.kind(), "outbound webhook attempt not recorded");
+            let retry_at = self.now().saturating_add(BACKOFF_BASE_MS);
+            if self.store.release_claim(&delivery.id, retry_at).is_err() {
+                tracing::warn!("outbound webhook delivery left in flight until the next start");
+            }
         }
     }
 

@@ -510,7 +510,7 @@ impl Runner {
                         dispatch_status: "accepted".to_owned(),
                         task: view,
                     };
-                    note_routine_fired(host, &outcome, &task.title, automatic);
+                    note_routine_fired(host, &outcome, &task.title, webhook_id, automatic);
                     Ok(outcome)
                 }
                 crate::team_routines::TeamRoutineRunStatus::Failed => {
@@ -818,13 +818,26 @@ impl Runner {
             dispatch_status: "accepted".to_owned(),
             task: view,
         };
-        note_routine_fired(host, &outcome, &task.title, automatic);
+        note_routine_fired(host, &outcome, &task.title, webhook_id, automatic);
         Ok(outcome)
     }
 }
 
 /// Outbound webhooks (B-07): a firing that reached its thread or ran its team routine.
-fn note_routine_fired(host: &Host, outcome: &RunNowOutcome, title: &str, automatic: bool) {
+fn note_routine_fired(
+    host: &Host,
+    outcome: &RunNowOutcome,
+    title: &str,
+    webhook_id: Option<&str>,
+    automatic: bool,
+) {
+    let trigger = if webhook_id.is_some() {
+        "webhook"
+    } else if automatic {
+        "schedule"
+    } else {
+        "manual"
+    };
     host.publish_routine_fired(crate::gateway::outbound_webhooks::RoutineFiring {
         task_id: &outcome.scheduled_task_id,
         task_name: title,
@@ -832,7 +845,7 @@ fn note_routine_fired(host: &Host, outcome: &RunNowOutcome, title: &str, automat
         thread_id: &outcome.thread_id,
         run_id: outcome.run_id.as_deref(),
         dispatch_status: &outcome.dispatch_status,
-        automatic,
+        trigger,
     });
 }
 
