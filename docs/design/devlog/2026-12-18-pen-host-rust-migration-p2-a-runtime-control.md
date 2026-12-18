@@ -132,6 +132,49 @@ Gates: `cargo test --locked -p goat2-pen-node -p goat2-pen-cli`; `cargo clippy -
 --all-targets -- -D warnings`; `cargo fmt --all --check`; `python3 scripts/check-layers.py` and `--manifests`;
 `pnpm check:ratchets`; `node scripts/check-discipline.ts`; `git diff --check`.
 
+## Decisions (after the plan audit)
+
+The plan audit (below) found five P1 gaps; the build closes each in P2-A's files:
+
+1. **Revoke and fail-closed are enforced, not only announced.** Every live handle (a P2-D session, a P2-F listener, a
+   P2-E stream) registers with the admission gate, `Core::admit` (`runtime/hub.rs`), under the same lock that
+   publishes a view and that enters the fail-closed state, as Go's `register` and `viewChanged` share `d.mu`
+   (`pen/internal/daemon/daemon.go:1280-1360`). A new view sweeps the handles it no longer keeps; the fail-closed state
+   takes all of them and ends every watch stream; both close them after the lock is released and only then emit the
+   bus event. A registration after the fact is refused (`AdmitError::FailClosed`, `NotMember`, `Stopping`).
+2. **The mesh writer keeps Go's save-failure rule** (`runtime/mesh.rs`). `Core::commit_mesh` judges a copy's freshly
+   computed view with `check_view`, saves with the store's guard (the union with mesh.json under the state lock), and a
+   D7a refusal from either commits nothing and fails the node closed. Any other save failure keeps the change in memory
+   and published (received revocations take effect), returns `save_error` so the sync is not acknowledged, shows it in
+   `ls` (`saveError`) and is retried every minute (`daemon.go:1245-1277`). `self_key` is restored on every commit. A
+   commit sequence keeps an older view from overwriting a newer one, and close callbacks never run under the writer lock.
+3. **Owned connections with a separate dial pool** (`control/conn.rs`). A handler owns its `ControlConn`: the buffered
+   reader (pipelined bytes reach a holder or a stream), the bounded writer, the control slot. `into_parts` moves the
+   slot to a long-lived holder (P2-E's registration keeps it until drained); `take_dial_slot` takes a slot of the
+   512-slot dial pool and frees the control slot before any network work (`servicedial.go:113-135`).
+4. **Lanes attach through `Lane` / `Install`** (`runtime/install.rs`): control ops (P2-A's six and duplicates refused),
+   the bound-invite handler, the link driver, the invite book and other reach policies, traffic and session sources,
+   advertised features (D9) and tasks that start once the socket serves and are drained on stop. The integrator adds one
+   `daemon.install(&lane)` line to `goat2-pen-cli`'s `up`.
+5. **Go's reach rule** (`runtime/reach.rs`): a signed-out node may open uplinks when it is a member and its view has
+   another member, or a reach policy says so (P2-A's default reads the live invites of the loaded `offers.json`);
+   `StrictRelayEntitlement` keeps the gate closed (D7a refuses every entitlement); `--zero-relay-anonymous=false` opens
+   it. A closed gate halts as `anonymous` and lists the configured relays (none listed: still `anonymous`). An open gate
+   with configured relays and no P2-C driver refuses the start before `daemon.lock` (`goat2-pen-rust cannot open relay
+   uplinks yet ...`), and fails the node closed if it opens while running; it never reports a fake `connecting`.
+
+Wire deviations from Go, all Rust-only additions the host already tolerates (`crates/goat2-mesh/src/pen/control.rs`
+parses only `impl`, `version`, `pid`, `features`; `pen_lan.rs` reads `direct` failures): `"impl":"rust"` first in
+`status` and every `watch.snapshot` frame; `features` absent from `status` while no installed lane serves one of Go's
+features, and `[]` in the compact reply (D9); `failClosed` as the last `status` member and `fail-closed` as the uplink
+state only while the node is failed closed (a failed-closed node lists no relay, like Go's non-gate halts); a node asked
+for a direct listener (`GOAT2_PEN_DIRECT`) reports Go's `failed` state in the requested mode with a reason naming the
+missing listener, until P2-F. The `impl.yield` answer is `{"t":"yielding"}`. Shutdown also ends a connection still
+waiting for its request line (Go's `ctx` does the same through `wg.Wait`).
+
+`CheckConfig` calls the proto crate's `valid_relay_list` (Go's `ValidRelays` is `mesh.ValidRelayList`), so P2-C's
+`ValidRelays` / `CleanRelays` stay P2-C's. The `awake` clock is ported (`runtime/awake.rs`) for P2-C's wake check.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -140,13 +183,53 @@ Gates: `cargo test --locked -p goat2-pen-node -p goat2-pen-cli`; `cargo clippy -
 
 ## Verification Proofs
 
-Pending (Build and Check phases).
+On `goat/f2e4beb1`, base `ccac1f19f1` (macOS, Go 1.27.4 oracle built from this checkout):
+
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 6, `tests/switch.rs` 5, `tests/lanes.rs` 4,
+  `tests/failclosed.rs` 4; CLI lib 7, `tests/control.rs` 3 and `tests/oracle.rs` (`t2_go_oracle`) unchanged and green,
+  `tests/t3_control.rs` 3.
+- T3 (`t3_go_and_rust_serve_the_same_home_alike`): one home founded by Go, then served by Rust from a copy; byte-equal
+  `status` (pid masked; Rust `impl` removed, Go `features` removed), `ls`, first `watch` line (`at` masked), first
+  `watch.snapshot` frame (Rust `impl` removed), `unknown op` and `bad request` answers; byte-equal CLI output and exit
+  codes for `ls`, `ls --json` (daemon and offline), `identity`, `identity --json`, `down` (`stopped pen`) and
+  `down` with no daemon; the Rust CLI refuses the Go daemon (exit 1).
+- Rollback (`rollback_yield_then_go_on_the_same_home`): `goat2-pen-rust yield` stops the Rust daemon with no `down`
+  marker and Go starts on the same home. D7a through the binary: `entitlement.token` refuses `up --foreground` (also
+  with `--require-pq`) with exit 1 naming the file, the home's names, bytes and modes unchanged; a start that needs
+  uplinks is refused before any socket.
+- Switch (`tests/switch.rs`): compact reply under 4 KiB with exactly `impl`, `version`, `pid`, `features`; one more
+  request then the connection ends; a repeated `continue` on a verified connection is a full status; 56+ side-effect
+  ops of `GO_OPS`, the holder ops, `bogus`, `""` and five bound-invite line shapes refused `impl_unverified` with no
+  effect; verified unknown and bound ops get Go's `unknown op`; `impl.yield` stops without `down`; `stop` writes it.
+- Lanes, limits, D7a, fail-closed (`tests/lanes.rs`, `tests/failclosed.rs`): a test lane's op (verified only), feature
+  and task (drained by the stop itself, the drain bound raised to 60 s so a hang would fail); dial hand-over with
+  pipelined bytes, control slot cap 1 (over the cap closed at once, freed slot serves), dial pool cap, snapshot cap; the
+  gate with and without a link driver and with strict entitlement; every D7a presence file and a signed-in
+  `account_state.json` refused by `preflight` and `Daemon::new` with the folder unchanged; commit with sweep of an
+  admitted handle, save failure kept in memory then retried, lock-on refused with mesh.json unchanged and the node failed
+  closed; `signout.pending` fails the node closed (handles closed, snapshot stream ended, only `status`, `stop`,
+  `impl.yield`); shutdown closes admitted handles.
+- `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings` and `cargo fmt --all --check`
+  -> exit 0.
+- `python3 scripts/check-layers.py --manifests` and `cargo metadata ... | python3 scripts/check-layers.py` -> `ok, 73
+  crates, 0 without a layer, 0 layer violations`. `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 132 / 134
+  (largest new file `crates/goat2-pen-cli/src/verbs/common.rs`, 605 lines). `node scripts/check-discipline.ts` -> 0
+  findings. No change to `Cargo.toml` or `Cargo.lock`.
 
 ## Review
 
-Pending: plan audit and code review by Codex `gpt-6.3-astra` (high, default tier).
+Plan audit, Codex `gpt-6.3-astra` (high, default tier), on `be36adb3b3`: CHANGES REQUESTED, 0 P0 and 5 P1, all accepted
+and closed by the build (Decisions 1 to 5). Its P2 and P3 items were taken too: the D7a test compares names, bytes and
+modes through the real binary and checks no PQ marker is written; bound lines are gated before decoding; T3 seeds one
+home for both implementations and compares bytes; the deviations are listed above.
 
 ## Open Gaps
 
-Pending.
-
+1. The integrator line for each later lane (`daemon.install(&lane)` in `goat2-pen-cli/src/verbs/up.rs`) lands with that
+   lane.
+2. `ls --until-revoked` waits for P2-B's `Resolve` (`resolve.go`) and answers exit 2 until then.
+3. Not ported in P2-A by design: `known_hosts` and the ssh config written on every view (`hostkeys.go`, P2-I), the
+   direct listener and LAN advice (P2-F), sessions and traffic (P2-D), `pruneInvites` (P2-B), the refused-start record
+   of the Windows logon task (`noteRefused`, only with a service Rust does not install).
+4. The native Windows job (`windows-pen-tests`) lists `goat2-pen-cli` but not `goat2-pen-node`, so the node compiles
+   there but its own tests do not run; adding it is a workflow change for the coordinator (P2-0 Open Gap 4).
