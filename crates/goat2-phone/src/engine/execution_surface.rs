@@ -157,8 +157,39 @@ impl CommandEngine {
             return denial;
         }
 
-        // Also refuse when the current foreground app is protected.
-        if let Some(fg) = last_obs
+        // Also check the live foreground surface so a switch into a protected or secure app
+        // between observations never slips past `phone.openUrl`.
+        if let Ok(live_obs) = driver.observe(device_id).await {
+            if live_obs.locked != Some(false) {
+                return refused(
+                    active_snapshot,
+                    "device_locked",
+                    json!({ "method": method }),
+                );
+            }
+            if live_obs.secure_screen_detected {
+                return refused(
+                    active_snapshot,
+                    "secure_screen_detected",
+                    json!({ "method": method, "code": "secure_screen_detected" }),
+                );
+            }
+            if let Some(fg) = live_obs
+                .foreground_bundle
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Some(denial) = self.check_bundle_denied(
+                    device_id,
+                    platform,
+                    fg,
+                    method,
+                    active_snapshot.clone(),
+                )
+            {
+                return denial;
+            }
+        } else if let Some(fg) = last_obs
             .as_ref()
             .and_then(|o| o.foreground_bundle.as_deref())
             .map(str::trim)
@@ -328,24 +359,28 @@ impl CommandEngine {
             }
         }
 
-        // Must have a non-locked, non-secure, non-password observation of an allowed foreground app.
-        let Some(obs) = last_obs.as_ref() else {
-            return refused(
-                None,
-                "foreground_app_unknown",
-                json!({ "method": method, "code": "foreground_app_unknown" }),
-            );
+        // Require a live non-locked, non-secure, non-password observation of an allowed foreground
+        // app so app switches or password prompts after an earlier observe never leak clipboard data.
+        let live_obs = match driver.observe(device_id).await {
+            Ok(obs) => obs,
+            Err(_) => {
+                return refused(
+                    active_snapshot,
+                    "foreground_app_unknown",
+                    json!({ "method": method, "code": "foreground_app_unknown" }),
+                );
+            }
         };
-        if obs.locked != Some(false) {
+        if live_obs.locked != Some(false) {
             return refused(
                 active_snapshot,
                 "device_locked",
                 json!({ "method": method }),
             );
         }
-        if obs.secure_screen_detected
-            || obs.has_password_field
-            || obs.elements.iter().any(|el| el.is_secure)
+        if live_obs.secure_screen_detected
+            || live_obs.has_password_field
+            || live_obs.elements.iter().any(|el| el.is_secure)
         {
             return refused(
                 active_snapshot,
@@ -353,7 +388,7 @@ impl CommandEngine {
                 json!({ "method": method, "code": "secure_screen_detected" }),
             );
         }
-        let Some(fg) = obs
+        let Some(fg) = live_obs
             .foreground_bundle
             .as_deref()
             .map(str::trim)

@@ -27,6 +27,8 @@ pub(super) fn sends_input(method: PhoneMethod) -> bool {
             | PhoneMethod::PhoneSwipe
             | PhoneMethod::PhonePress
             | PhoneMethod::PhoneOpenApp
+            | PhoneMethod::PhoneOpenUrl
+            | PhoneMethod::PhoneClipboard
             | PhoneMethod::PhoneFillSecret
             | PhoneMethod::PhoneFillLogin
             | PhoneMethod::PhonePressKey
