@@ -267,7 +267,11 @@ impl Core {
     /// `markSeen` (P2-D): a member's session went online or offline (`noise_pub` base64url); `via` is its relay
     /// ("" keeps the last one). A change of `online` is published in the snapshot.
     pub fn mark_seen(&self, noise_pub: &str, online: bool, via: &str) {
-        let Some(sign_pub) = self.view().member_by_noise(noise_pub).map(|m| m.sign_pub.clone()) else {
+        let Some(sign_pub) = self
+            .view()
+            .member_by_noise(noise_pub)
+            .map(|m| m.sign_pub.clone())
+        else {
             return;
         };
         let now = self.now_ms();
@@ -308,9 +312,7 @@ impl Core {
 
     /// Publishes a snapshot after a change only the snapshot shows (the direct board, P2-F).
     pub fn publish_snapshot(&self) {
-        self.hub
-            .lock()
-            .publish_snapshot(|s| self.snapshot_line(s));
+        self.hub.lock().publish_snapshot(|s| self.snapshot_line(s));
     }
 
     /// Sets one uplink's state (P2-C) and publishes it.
@@ -385,4 +387,3 @@ impl Core {
         self.snapshot_line(&st)
     }
 }
-

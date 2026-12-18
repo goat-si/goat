@@ -17,7 +17,9 @@ use goat2_pen_store::Home;
 use serde_json::Value;
 
 use super::Invocation;
-use super::common::{Dialed, Flags, answer_error, dial_checked, fail, local_view, open_state, sanitize, short};
+use super::common::{
+    Dialed, Flags, answer_error, dial_checked, fail, local_view, open_state, sanitize, short,
+};
 
 /// `daemon.ErrNotRunning`.
 const NOT_RUNNING: &str = "the pen daemon is not running (goat2-pen up starts it)";
@@ -26,7 +28,11 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     let mut f = Flags::new("ls")
         .bool("json", false, "print JSON")
         .bool("watch", false, "print a line on every view change")
-        .string("until-revoked", "", "with --watch: exit 0 once this member is revoked");
+        .string(
+            "until-revoked",
+            "",
+            "with --watch: exit 0 once this member is revoked",
+        );
     if f.parse(inv.args).is_err() {
         return 2;
     }
@@ -67,7 +73,11 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             } else {
                 let at = w["at"].as_i64().unwrap_or(0);
                 let t = chrono::DateTime::from_timestamp_millis(at)
-                    .map(|t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%H:%M:%S")
+                            .to_string()
+                    })
                     .unwrap_or_default();
                 println!(
                     "{t} members: {}; revoked: {}",
@@ -105,7 +115,10 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         return fail("invalid answer from the daemon");
     };
     let alias = format!("{}-pen-", goat2_pen_store::dirs::product(home.channel()));
-    print!("{}", print_members(&ls, &home.dir().display().to_string(), &alias));
+    print!(
+        "{}",
+        print_members(&ls, &home.dir().display().to_string(), &alias)
+    );
     0
 }
 
@@ -116,10 +129,18 @@ fn ref_names(rs: &Value) -> String {
         .flatten()
         .map(|r| {
             let id = r["nodeId"].as_str().unwrap_or("");
-            format!("{}({})", or_dash(r["name"].as_str().unwrap_or("")), short(id))
+            format!(
+                "{}({})",
+                or_dash(r["name"].as_str().unwrap_or("")),
+                short(id)
+            )
         })
         .collect();
-    if names.is_empty() { "-".into() } else { names.join(", ") }
+    if names.is_empty() {
+        "-".into()
+    } else {
+        names.join(", ")
+    }
 }
 
 fn fingerprint_of(noise_pub: &str) -> String {
@@ -299,7 +320,11 @@ fn via(m: &Value) -> String {
 
 /// `text/tabwriter` with minwidth 2, tabwidth 4, padding 2, blanks: every row has the same cells.
 fn tabulate(rows: &[Vec<String>]) -> String {
-    let cols = rows.iter().map(|r| r.len().saturating_sub(1)).max().unwrap_or(0);
+    let cols = rows
+        .iter()
+        .map(|r| r.len().saturating_sub(1))
+        .max()
+        .unwrap_or(0);
     let widths: Vec<usize> = (0..cols)
         .map(|j| {
             rows.iter()
@@ -351,7 +376,10 @@ fn print_members(ls: &Value, state_dir: &str, alias: &str) -> String {
         w.push_str(&format!("state    cannot be written ({}): records other members send are not kept and their syncs fail; free disk space or fix the folder's permissions\n", sanitize(str_of(ls, "saveError"))));
     }
     if !str_of(ls, "hostKeysError").is_empty() {
-        w.push_str(&format!("ssh      {}\n", sanitize(str_of(ls, "hostKeysError"))));
+        w.push_str(&format!(
+            "ssh      {}\n",
+            sanitize(str_of(ls, "hostKeysError"))
+        ));
     }
     let records = ls["records"].as_u64().unwrap_or(0) as usize;
     if records >= MAX_ORDINARY {
@@ -362,10 +390,12 @@ fn print_members(ls: &Value, state_dir: &str, alias: &str) -> String {
     }
     let members: Vec<&Value> = ls["members"].as_array().into_iter().flatten().collect();
     let revoked: Vec<&Value> = ls["revoked"].as_array().into_iter().flatten().collect();
-    let mut rows = vec!["NAME\tNODE\tFINGERPRINT\tPATH\tLAST SEEN\tVIA\tADMITTED BY\t24H IN/OUT"
-        .split('\t')
-        .map(str::to_owned)
-        .collect::<Vec<_>>()];
+    let mut rows = vec![
+        "NAME\tNODE\tFINGERPRINT\tPATH\tLAST SEEN\tVIA\tADMITTED BY\t24H IN/OUT"
+            .split('\t')
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+    ];
     for m in &members {
         let last = m["lastSeen"].as_i64().unwrap_or(0);
         let mut name = str_of(m, "name").to_owned();
@@ -384,24 +414,59 @@ fn print_members(ls: &Value, state_dir: &str, alias: &str) -> String {
         } else {
             str_of(m, "admittedByName").to_owned()
         };
-        rows.push(vec![name, short(str_of(m, "nodeId")).into(), str_of(m, "fingerprint").into(), "relay".into(), seen, via(m), by, in_out(&m["traffic24h"])]);
+        rows.push(vec![
+            name,
+            short(str_of(m, "nodeId")).into(),
+            str_of(m, "fingerprint").into(),
+            "relay".into(),
+            seen,
+            via(m),
+            by,
+            in_out(&m["traffic24h"]),
+        ]);
     }
     for m in &revoked {
-        rows.push(vec![or_dash(str_of(m, "name")).into(), short(str_of(m, "nodeId")).into(), fingerprint_of(str_of(m, "noisePub")), "-".into(), "revoked".into(), via(m), "-".into(), in_out(&m["traffic24h"])]);
+        rows.push(vec![
+            or_dash(str_of(m, "name")).into(),
+            short(str_of(m, "nodeId")).into(),
+            fingerprint_of(str_of(m, "noisePub")),
+            "-".into(),
+            "revoked".into(),
+            via(m),
+            "-".into(),
+            in_out(&m["traffic24h"]),
+        ]);
     }
     w.push_str(&tabulate(&rows));
     for r in ls["relays24h"].as_array().into_iter().flatten() {
         let url = str_of(r, "url");
-        let url = if url.is_empty() { "other relays".to_owned() } else { sanitize(url) };
-        w.push_str(&format!("relay    {url}: {} in, {} out in 24 h\n", human_bytes(r["in"].as_u64().unwrap_or(0)), human_bytes(r["out"].as_u64().unwrap_or(0))));
+        let url = if url.is_empty() {
+            "other relays".to_owned()
+        } else {
+            sanitize(url)
+        };
+        w.push_str(&format!(
+            "relay    {url}: {} in, {} out in 24 h\n",
+            human_bytes(r["in"].as_u64().unwrap_or(0)),
+            human_bytes(r["out"].as_u64().unwrap_or(0))
+        ));
     }
     let since = ls["trafficSince"].as_i64().unwrap_or(0);
     if since != 0 && chrono::Utc::now().timestamp_millis() - since < 23 * 3600 * 1000 {
-        let t = chrono::DateTime::from_timestamp_millis(since).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+        let t = chrono::DateTime::from_timestamp_millis(since)
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
         w.push_str(&format!("traffic  counted since {t}, when the daemon started; goat2-pen pipe, goat2-pen forward and sessions this machine accepted\n"));
     }
     let me = str_of(ls, "self");
-    if !members.iter().any(|m| m["self"].as_bool() == Some(true) || str_of(m, "nodeId") == me) {
+    if !members
+        .iter()
+        .any(|m| m["self"].as_bool() == Some(true) || str_of(m, "nodeId") == me)
+    {
         let why = if revoked.iter().any(|m| str_of(m, "nodeId") == me) {
             "it was revoked"
         } else {
@@ -411,7 +476,9 @@ fn print_members(ls: &Value, state_dir: &str, alias: &str) -> String {
     }
     let bare: Vec<String> = members
         .iter()
-        .filter(|m| m["self"].as_bool() != Some(true) && m["hostKeys"].as_array().is_none_or(Vec::is_empty))
+        .filter(|m| {
+            m["self"].as_bool() != Some(true) && m["hostKeys"].as_array().is_none_or(Vec::is_empty)
+        })
         .map(|m| sanitize(str_of(m, "name")))
         .collect();
     if !bare.is_empty() {
@@ -420,8 +487,16 @@ fn print_members(ls: &Value, state_dir: &str, alias: &str) -> String {
     let week = 7 * 24 * 3600 * 1000;
     for m in &members {
         let since = m["since"].as_i64().unwrap_or(0);
-        if m["via"].as_str() == Some(VIA_GOOGLE) && chrono::Utc::now().timestamp_millis() - since < week {
-            w.push_str(&format!("{} joined via Google {}, fingerprint {} ({})\n", str_of(m, "name"), sanitize(str_of(m, "email")), str_of(m, "fingerprint"), ago(since)));
+        if m["via"].as_str() == Some(VIA_GOOGLE)
+            && chrono::Utc::now().timestamp_millis() - since < week
+        {
+            w.push_str(&format!(
+                "{} joined via Google {}, fingerprint {} ({})\n",
+                str_of(m, "name"),
+                sanitize(str_of(m, "email")),
+                str_of(m, "fingerprint"),
+                ago(since)
+            ));
         }
     }
     w
@@ -434,7 +509,10 @@ mod tests {
     #[test]
     fn indent_matches_go() {
         assert_eq!(
-            String::from_utf8(indent(b"{\"a\":[],\"b\":{},\"c\":[1,{\"d\":\"x,:{\"}],\"e\":null}\n")).unwrap(),
+            String::from_utf8(indent(
+                b"{\"a\":[],\"b\":{},\"c\":[1,{\"d\":\"x,:{\"}],\"e\":null}\n"
+            ))
+            .unwrap(),
             "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    {\n      \"d\": \"x,:{\"\n    }\n  ],\n  \"e\": null\n}"
         );
         assert_eq!(human_bytes(999), "999 B");
@@ -453,4 +531,3 @@ mod tests {
         assert_eq!(tabulate(&rows), "NAME  X     tail\na     long  t\n");
     }
 }
-

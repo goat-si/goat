@@ -124,4 +124,3 @@ impl StopSignal {
         self.0.borrow().is_some()
     }
 }
-

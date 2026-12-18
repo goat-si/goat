@@ -49,8 +49,11 @@ impl AwakeClock {
         }
         #[cfg(windows)]
         {
-            Duration::from_nanos(unbiased_100ns().saturating_sub(self.start).saturating_mul(100))
+            Duration::from_nanos(
+                unbiased_100ns()
+                    .saturating_sub(self.start)
+                    .saturating_mul(100),
+            )
         }
     }
 }
-

@@ -63,7 +63,11 @@ impl Core {
 }
 
 /// `signOutLoop`.
-pub(crate) async fn signout_loop(core: Arc<Core>, every: std::time::Duration, mut stop: StopSignal) {
+pub(crate) async fn signout_loop(
+    core: Arc<Core>,
+    every: std::time::Duration,
+    mut stop: StopSignal,
+) {
     let mut t = tokio::time::interval(every);
     t.tick().await;
     loop {
@@ -73,4 +77,3 @@ pub(crate) async fn signout_loop(core: Arc<Core>, every: std::time::Duration, mu
         }
     }
 }
-

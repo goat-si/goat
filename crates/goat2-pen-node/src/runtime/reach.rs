@@ -19,7 +19,7 @@ use goat2_pen_store::offers::Offers;
 
 use super::Core;
 use super::bus::StopSignal;
-use super::ports::{RelayPlan, ReachPolicy};
+use super::ports::{ReachPolicy, RelayPlan};
 use super::relays::{Slot, halt};
 
 /// The default invite book: the live invites of the `offers.json` the daemon loaded (`AnyLive`). P2-B replaces it
@@ -139,10 +139,10 @@ pub(crate) async fn reach_loop(core: Arc<Core>, every: Duration, mut stop: StopS
             _ = stop.stopped() => return,
         }
         let halted = core.relays().halted();
-        let settled = halted == halt::STOPPED || halted == halt::LEFT || halted == halt::FAIL_CLOSED;
+        let settled =
+            halted == halt::STOPPED || halted == halt::LEFT || halted == halt::FAIL_CLOSED;
         if !settled && core.gate_changed() {
             core.start_uplinks();
         }
     }
 }
-

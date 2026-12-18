@@ -31,7 +31,9 @@ fn dial(call: OpCall) -> OpFuture {
     Box::pin(async move {
         let mut conn = call.conn;
         if !conn.take_dial_slot(call.core.dial_slots()) {
-            let _ = conn.write(b"{\"error\":\"too many service streams\"}\n").await;
+            let _ = conn
+                .write(b"{\"error\":\"too many service streams\"}\n")
+                .await;
             return;
         }
         assert!(!conn.holds_control_slot());
@@ -53,8 +55,14 @@ impl Lane for Fake {
     fn install(&self, at: &mut Install<'_>) -> Result<(), String> {
         at.op("fake.echo", Arc::new(echo))?;
         at.op("fake.dial", Arc::new(dial))?;
-        assert!(at.op("status", Arc::new(echo)).is_err(), "built-in ops stay P2-A's");
-        assert!(at.op("fake.echo", Arc::new(echo)).is_err(), "one handler per op");
+        assert!(
+            at.op("status", Arc::new(echo)).is_err(),
+            "built-in ops stay P2-A's"
+        );
+        assert!(
+            at.op("fake.echo", Arc::new(echo)).is_err(),
+            "one handler per op"
+        );
         at.advertise("fake/1");
         let (started, drained) = (Arc::clone(&self.started), Arc::clone(&self.drained));
         at.task(Box::new(move |_core, mut stop| {
@@ -76,17 +84,33 @@ async fn lane_ops_features_and_tasks() {
     // a stop that waited for the drain bound would miss WAIT: every handler and task must end on the stop itself
     o.limits = limits(|l| l.drain = Duration::from_secs(60));
     let d = start(&s, o, &[&lane]).await;
-    assert_eq!(call_verified(&s.sock(), b"{\"op\":\"fake.echo\"}\n").await, b"{\"echo\":true}\n");
-    assert_eq!(call(&s.sock(), b"{\"op\":\"fake.echo\"}\n").await, UNVERIFIED);
+    assert_eq!(
+        call_verified(&s.sock(), b"{\"op\":\"fake.echo\"}\n").await,
+        b"{\"echo\":true}\n"
+    );
+    assert_eq!(
+        call(&s.sock(), b"{\"op\":\"fake.echo\"}\n").await,
+        UNVERIFIED
+    );
     let mut c = Client::connect(&s.sock()).await;
     c.send(CHECK).await;
     assert_eq!(c.json().await["features"], serde_json::json!(["fake/1"]));
-    let st: serde_json::Value = serde_json::from_slice(&call(&s.sock(), b"{\"op\":\"status\"}\n").await).unwrap();
+    let st: serde_json::Value =
+        serde_json::from_slice(&call(&s.sock(), b"{\"op\":\"status\"}\n").await).unwrap();
     assert_eq!(st["features"], serde_json::json!(["fake/1"]));
     until(|| lane.started.load(Ordering::SeqCst)).await;
-    assert_eq!(call_verified(&s.sock(), b"{\"op\":\"stop\"}\n").await, b"{\"ok\":true}\n");
-    assert_eq!(tokio::time::timeout(WAIT, d.task).await.unwrap().unwrap(), Ok(StopReason::Stopped));
-    assert!(lane.drained.load(Ordering::SeqCst), "shutdown waits for lane tasks");
+    assert_eq!(
+        call_verified(&s.sock(), b"{\"op\":\"stop\"}\n").await,
+        b"{\"ok\":true}\n"
+    );
+    assert_eq!(
+        tokio::time::timeout(WAIT, d.task).await.unwrap().unwrap(),
+        Ok(StopReason::Stopped)
+    );
+    assert!(
+        lane.drained.load(Ordering::SeqCst),
+        "shutdown waits for lane tasks"
+    );
 }
 
 #[tokio::test]
@@ -102,9 +126,17 @@ async fn dials_take_the_dial_pool_and_free_the_control_slot() {
     let mut a = Client::verified(&s.sock()).await;
     a.send(b"{\"op\":\"fake.dial\"}\nhello\n").await;
     assert_eq!(a.line().await, b"{\"t\":\"ready\"}\n");
-    assert_eq!(a.line().await, b"hello\n", "pipelined bytes are handed over");
+    assert_eq!(
+        a.line().await,
+        b"hello\n",
+        "pipelined bytes are handed over"
+    );
     // the one control slot is free again although the dial runs
-    assert!(call(&s.sock(), b"{\"op\":\"status\"}\n").await.starts_with(b"{\"impl\""));
+    assert!(
+        call(&s.sock(), b"{\"op\":\"status\"}\n")
+            .await
+            .starts_with(b"{\"impl\"")
+    );
     // the dial pool is full
     assert_eq!(
         call_verified(&s.sock(), b"{\"op\":\"fake.dial\"}\n").await,
@@ -113,12 +145,18 @@ async fn dials_take_the_dial_pool_and_free_the_control_slot() {
     // an idle connection holds the one control slot: the next is closed at once
     let idle = Client::connect(&s.sock()).await;
     let mut over = Client::connect(&s.sock()).await;
-    assert!(over.line().await.is_empty(), "over the cap: closed without an answer");
+    assert!(
+        over.line().await.is_empty(),
+        "over the cap: closed without an answer"
+    );
     drop(idle);
     // the slot comes back once the idle connection is gone
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
-        if call(&s.sock(), b"{\"op\":\"status\"}\n").await.starts_with(b"{\"impl\"") {
+        if call(&s.sock(), b"{\"op\":\"status\"}\n")
+            .await
+            .starts_with(b"{\"impl\"")
+        {
             break;
         }
         assert!(tokio::time::Instant::now() < deadline);
@@ -136,7 +174,11 @@ async fn snapshot_watchers_are_capped() {
     for _ in 0..2 {
         let mut c = Client::connect(&s.sock()).await;
         c.send(b"{\"op\":\"watch.snapshot\"}\n").await;
-        assert!(c.line().await.starts_with(b"{\"impl\":\"rust\",\"t\":\"snapshot\""));
+        assert!(
+            c.line()
+                .await
+                .starts_with(b"{\"impl\":\"rust\",\"t\":\"snapshot\"")
+        );
         held.push(c);
     }
     assert_eq!(
@@ -201,7 +243,10 @@ async fn the_zero_relay_gate_and_the_link_driver() {
     let mut d = goat2_pen_node::Daemon::new(s.options()).unwrap();
     d.install(&OnlyReach).unwrap();
     let e = d.run(std::future::pending()).await.unwrap_err().to_string();
-    assert!(e.starts_with("goat2-pen-rust cannot open relay uplinks yet"), "{e}");
+    assert!(
+        e.starts_with("goat2-pen-rust cannot open relay uplinks yet"),
+        "{e}"
+    );
     assert!(!s.sock().exists() && !s.path("daemon.lock").exists());
     // --zero-relay-anonymous off, no relays: runs, nothing to open
     let s = scratch(&[]);
@@ -219,16 +264,37 @@ async fn the_zero_relay_gate_and_the_link_driver() {
     let s = scratch(&["https://relay.example"]);
     let links = Arc::new(Links::default());
     let d = start(&s, s.options(), &[&WithLinks(Arc::clone(&links), true)]).await;
-    assert_eq!(links.plans.lock().unwrap()[0].configured, vec!["https://relay.example".to_owned()]);
+    assert_eq!(
+        links.plans.lock().unwrap()[0].configured,
+        vec!["https://relay.example".to_owned()]
+    );
     let mut c = Client::connect(&s.sock()).await;
     c.send(b"{\"op\":\"watch.snapshot\"}\n").await;
-    assert!(String::from_utf8(c.line().await).unwrap().contains("\"uplink\":\"connecting\""));
+    assert!(
+        String::from_utf8(c.line().await)
+            .unwrap()
+            .contains("\"uplink\":\"connecting\"")
+    );
     d.core.set_uplink("https://relay.example", "up");
-    assert!(String::from_utf8(c.line().await).unwrap().contains("\"uplink\":\"up\""));
-    let st: serde_json::Value = serde_json::from_slice(&call(&s.sock(), b"{\"op\":\"status\"}\n").await).unwrap();
+    assert!(
+        String::from_utf8(c.line().await)
+            .unwrap()
+            .contains("\"uplink\":\"up\"")
+    );
+    let st: serde_json::Value =
+        serde_json::from_slice(&call(&s.sock(), b"{\"op\":\"status\"}\n").await).unwrap();
     assert_eq!(st["uplink"], "up");
-    assert_eq!(call_verified(&s.sock(), b"{\"op\":\"stop\"}\n").await, b"{\"ok\":true}\n");
-    tokio::time::timeout(WAIT, d.task).await.unwrap().unwrap().unwrap();
-    assert!(links.stops.load(Ordering::SeqCst) >= 1, "the driver is stopped with the daemon");
+    assert_eq!(
+        call_verified(&s.sock(), b"{\"op\":\"stop\"}\n").await,
+        b"{\"ok\":true}\n"
+    );
+    tokio::time::timeout(WAIT, d.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        links.stops.load(Ordering::SeqCst) >= 1,
+        "the driver is stopped with the daemon"
+    );
 }
-

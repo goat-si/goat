@@ -19,7 +19,14 @@ use super::conn::ControlConn;
 use crate::runtime::Core;
 
 /// The ops P2-A serves itself; no lane may register them.
-pub const BUILT_IN_OPS: &[&str] = &["status", "ls", "watch", "watch.snapshot", "stop", "impl.yield"];
+pub const BUILT_IN_OPS: &[&str] = &[
+    "status",
+    "ls",
+    "watch",
+    "watch.snapshot",
+    "stop",
+    "impl.yield",
+];
 
 /// A handler's future.
 pub type OpFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -97,4 +104,3 @@ impl Registry {
         self.bound.clone()
     }
 }
-

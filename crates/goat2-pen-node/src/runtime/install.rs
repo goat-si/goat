@@ -108,4 +108,3 @@ impl Install<'_> {
         self.tasks.push((self.lane, start));
     }
 }
-

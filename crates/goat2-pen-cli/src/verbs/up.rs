@@ -42,7 +42,8 @@ fn flags() -> Flags {
         .bool("default-relays", false, "when config.json has no relay and none was removed on purpose (goat2-pen relay rm), use this build's relays (also GOAT2_PEN_DEFAULT_RELAYS=1)")
 }
 
-const NO_SERVICE: &str = "pen: goat2-pen-rust installs no OS service before Phase 4; use up --foreground";
+const NO_SERVICE: &str =
+    "pen: goat2-pen-rust installs no OS service before Phase 4; use up --foreground";
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     if !inv.args.iter().any(|a| a == "--foreground") {
@@ -106,7 +107,9 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     };
     match home.has(LEFT_MARKER) {
         Ok(true) => {
-            return refused(&"this node left its mesh; run goat2-pen up or goat2-pen join to start again");
+            return refused(
+                &"this node left its mesh; run goat2-pen up or goat2-pen join to start again",
+            );
         }
         Ok(false) => {}
         Err(e) => return fail(e),
@@ -115,7 +118,12 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         Ok((id, _)) => id,
         Err(e) => return fail(e),
     };
-    let cfg = match start_config(&home, &f.get_multi("relay"), &f.get_str("name"), default_relays) {
+    let cfg = match start_config(
+        &home,
+        &f.get_multi("relay"),
+        &f.get_str("name"),
+        default_relays,
+    ) {
         Ok(c) => c,
         Err(e) => return fail(e),
     };
@@ -172,7 +180,10 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
 }
 
 fn run_foreground(opts: Options) -> i32 {
-    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => return fail(e),
     };
@@ -297,4 +308,3 @@ fn start_config(
     .map_err(|e| e.to_string())?;
     bad.map_or(Ok(out), Err)
 }
-

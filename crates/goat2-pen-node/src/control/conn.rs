@@ -61,7 +61,10 @@ impl ConnReader {
             line.extend_from_slice(look);
             self.inner.consume(n);
             if line.len() >= cap {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "request line over the cap"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "request line over the cap",
+                ));
             }
         }
     }
@@ -189,4 +192,3 @@ impl ControlConn {
         }
     }
 }
-

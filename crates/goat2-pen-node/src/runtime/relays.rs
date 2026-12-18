@@ -270,4 +270,3 @@ mod tests {
         assert_eq!(RelayBoard::default().uplink_state(), "stopped");
     }
 }
-

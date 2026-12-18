@@ -20,7 +20,8 @@ use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 
 pub const CHECK: &[u8] = b"{\"op\":\"status\",\"continue\":true}\n";
-pub const UNVERIFIED: &[u8] = b"{\"error\":\"pen impl: unverified client\",\"code\":\"impl_unverified\"}\n";
+pub const UNVERIFIED: &[u8] =
+    b"{\"error\":\"pen impl: unverified client\",\"code\":\"impl_unverified\"}\n";
 /// Bound on any wait in these tests (only after the daemon reported ready).
 pub const WAIT: Duration = Duration::from_secs(10);
 
@@ -32,8 +33,16 @@ pub struct Scratch {
 }
 
 pub fn scratch(relays: &[&str]) -> Scratch {
-    let dir = tempfile::Builder::new().prefix("p2a-").tempdir_in("/tmp").unwrap();
-    let home = Home::open_dir_with(ChannelTag::Release, &dir.path().join("pen"), Some(dir.path())).unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p2a-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = Home::open_dir_with(
+        ChannelTag::Release,
+        &dir.path().join("pen"),
+        Some(dir.path()),
+    )
+    .unwrap();
     let (id, _) = home.ensure_identity().unwrap();
     let mut c = Config {
         name: "node-a".into(),
@@ -41,7 +50,14 @@ pub fn scratch(relays: &[&str]) -> Scratch {
     };
     c.set_relays(&relays.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
     home.save_config(&c).unwrap();
-    MeshFile::found(&home, record::EPOCH_SHARED, &id, "node-a", 1_700_000_000_000).unwrap();
+    MeshFile::found(
+        &home,
+        record::EPOCH_SHARED,
+        &id,
+        "node-a",
+        1_700_000_000_000,
+    )
+    .unwrap();
     Scratch { dir, home, id }
 }
 
@@ -137,7 +153,11 @@ impl Client {
         let mut c = Client::connect(sock).await;
         c.send(CHECK).await;
         let l = c.line().await;
-        assert!(l.starts_with(b"{\"impl\":\"rust\","), "{}", String::from_utf8_lossy(&l));
+        assert!(
+            l.starts_with(b"{\"impl\":\"rust\","),
+            "{}",
+            String::from_utf8_lossy(&l)
+        );
         c
     }
 }
@@ -160,8 +180,10 @@ pub async fn call_verified(sock: &Path, line: &[u8]) -> Vec<u8> {
 pub async fn until(mut f: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !f() {
-        assert!(tokio::time::Instant::now() < deadline, "condition not reached in time");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition not reached in time"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
-

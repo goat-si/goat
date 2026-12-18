@@ -187,4 +187,3 @@ pub(crate) fn watch_line(v: &View, at_ms: i64) -> Vec<u8> {
         crate::control::status::refs(&v.sorted_revoked()),
     )
 }
-

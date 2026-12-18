@@ -387,7 +387,9 @@ pub(super) fn sanitize(s: &str) -> String {
 pub(super) fn local_view(home: &Home) -> Result<View, String> {
     match MeshFile::load(home) {
         Ok(Some(m)) => Ok(m.set.compute_view()),
-        Ok(None) => Err("no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up".into()),
+        Ok(None) => Err(
+            "no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up".into(),
+        ),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -454,9 +456,19 @@ fn read_line(stream: &mut Stream, buf: &mut Vec<u8>, deadline: Instant) -> io::R
         let _ = stream.set_read_timeout(Some(left));
         let mut chunk = [0u8; 4096];
         match stream.read(&mut chunk) {
-            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the daemon closed the connection")),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the daemon closed the connection",
+                ));
+            }
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "deadline"));
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -475,12 +487,15 @@ pub(super) fn dial_checked(home: &Home) -> Result<Dialed, String> {
         Err(_) => return Ok(Dialed::NotRunning),
     };
     let bad = |e: &dyn std::fmt::Display| format!("daemon implementation check failed: {e}");
-    stream.set_write_timeout(Some(CHECK_DEADLINE)).map_err(|e| bad(&e))?;
+    stream
+        .set_write_timeout(Some(CHECK_DEADLINE))
+        .map_err(|e| bad(&e))?;
     stream
         .write_all(b"{\"op\":\"status\",\"continue\":true}\n")
         .map_err(|e| bad(&e))?;
     let mut buf = Vec::new();
-    let line = read_line(&mut stream, &mut buf, Instant::now() + CHECK_DEADLINE).map_err(|e| bad(&e))?;
+    let line =
+        read_line(&mut stream, &mut buf, Instant::now() + CHECK_DEADLINE).map_err(|e| bad(&e))?;
     // A Rust daemon answers the check and then waits for the request: anything after the line is not one.
     if !buf.is_empty() {
         return Err(bad(&"unexpected data after the status"));
@@ -527,7 +542,8 @@ impl Checked {
 /// An answer's `error` member, if it is one.
 pub(super) fn answer_error(line: &[u8]) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(line).ok()?;
-    v.get("error").map(|e| e.as_str().map_or_else(|| e.to_string(), str::to_owned))
+    v.get("error")
+        .map(|e| e.as_str().map_or_else(|| e.to_string(), str::to_owned))
 }
 
 #[cfg(test)]
@@ -546,7 +562,17 @@ mod tests {
             .string("name", "", "this node's name")
             .bool("zero", true, "z");
         let pos = f
-            .parse(&args(&["a", "--json", "-relay", "r1", "--relay=r2", "b", "-zero=false", "--", "-x"]))
+            .parse(&args(&[
+                "a",
+                "--json",
+                "-relay",
+                "r1",
+                "--relay=r2",
+                "b",
+                "-zero=false",
+                "--",
+                "-x",
+            ]))
             .unwrap();
         assert_eq!(pos, args(&["a", "b", "-x"]));
         assert!(f.get_bool("json") && !f.get_bool("zero") && f.passed("zero"));
@@ -557,7 +583,12 @@ mod tests {
             "Usage of pen t:\n  -json\n    \tprint JSON\n  -name string\n    \tthis node's name\n  -relay value\n    \trelay URL\n  -zero\n    \tz (default true)\n"
         );
         assert!(Flags::new("t").parse(&args(&["--nope"])).is_err());
-        assert!(Flags::new("t").string("n", "", "").parse(&args(&["-n"])).is_err());
+        assert!(
+            Flags::new("t")
+                .string("n", "", "")
+                .parse(&args(&["-n"]))
+                .is_err()
+        );
     }
 
     #[test]
@@ -572,4 +603,3 @@ mod tests {
         assert_eq!(short("abcdefghij"), "abcdefgh");
     }
 }
-

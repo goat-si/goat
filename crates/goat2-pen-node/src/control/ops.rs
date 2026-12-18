@@ -140,4 +140,3 @@ async fn watch_snapshot(core: Arc<Core>, mut conn: ControlConn) {
         }
     }
 }
-

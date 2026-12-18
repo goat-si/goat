@@ -78,8 +78,12 @@ fn wait_exit(pid: i64, d: Duration) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0};
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
         let Ok(pid) = u32::try_from(pid) else {
             return true;
         };
@@ -96,4 +100,3 @@ fn wait_exit(pid: i64, d: Duration) -> bool {
         }
     }
 }
-

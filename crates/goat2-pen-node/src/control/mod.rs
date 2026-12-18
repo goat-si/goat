@@ -24,4 +24,3 @@ pub use ops::YIELDING_LINE;
 pub use registry::{BUILT_IN_OPS, OpCall, OpFuture, OpHandler, Registry};
 pub use server::fail_closed_line;
 pub use status::{COMPACT_STATUS_MAX, MemberJson};
-

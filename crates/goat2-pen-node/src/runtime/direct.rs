@@ -17,7 +17,8 @@ pub const MODE_LAN: &str = "lan";
 pub const MODE_TAILNET: &str = "tailnet";
 
 /// Why a P2-A node reports `failed` when asked for a listener.
-pub const NOT_PORTED: &str = "goat2-pen-rust has no direct listener yet; this node runs on its relays";
+pub const NOT_PORTED: &str =
+    "goat2-pen-rust has no direct listener yet; this node runs on its relays";
 
 /// What `GOAT2_PEN_DIRECT` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,7 +121,10 @@ mod tests {
         let r = ChannelTag::Release;
         assert_eq!(DirectRequest::from_env(" OFF ", r), DirectRequest::Off);
         assert_eq!(DirectRequest::from_env("", r), DirectRequest::Off);
-        assert_eq!(DirectRequest::from_env("Tailnet", r), DirectRequest::Tailnet);
+        assert_eq!(
+            DirectRequest::from_env("Tailnet", r),
+            DirectRequest::Tailnet
+        );
         assert_eq!(
             DirectRequest::from_env("on", ChannelTag::Dev),
             DirectRequest::Listen {
@@ -141,4 +145,3 @@ mod tests {
         assert_eq!((s.state.as_str(), s.mode.as_str()), ("failed", "tailnet"));
     }
 }
-

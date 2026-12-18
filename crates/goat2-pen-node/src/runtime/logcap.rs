@@ -63,4 +63,3 @@ mod tests {
         assert_eq!(fs::read(d.path().join("daemon.log.1")).unwrap(), b"12345");
     }
 }
-

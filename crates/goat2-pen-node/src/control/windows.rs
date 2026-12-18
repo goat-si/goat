@@ -54,7 +54,9 @@ impl Listener {
                             return;
                         }
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_SLICE),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(ACCEPT_SLICE)
+                    }
                     Err(e) => {
                         if tx.blocking_send(Err(e)).is_err() {
                             return;
@@ -109,7 +111,11 @@ fn bridge(sock: Socket, handle: &tokio::runtime::Handle) -> io::Result<tokio::io
                         break;
                     }
                 }
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
                 Err(_) => break,
             }
         }
@@ -133,4 +139,3 @@ fn bridge(sock: Socket, handle: &tokio::runtime::Handle) -> io::Result<tokio::io
     });
     Ok(ours)
 }
-

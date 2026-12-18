@@ -73,7 +73,9 @@ pub struct Daemon {
 
 impl std::fmt::Debug for Daemon {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Daemon").field("core", &self.core).finish_non_exhaustive()
+        f.debug_struct("Daemon")
+            .field("core", &self.core)
+            .finish_non_exhaustive()
     }
 }
 
@@ -105,8 +107,10 @@ impl Daemon {
             fingerprint: id.fingerprint(),
         };
         let core = Arc::new(Core::new(&opts, keys, cfg, mesh));
-        core.ports.write().unwrap_or_else(|e| e.into_inner()).invites =
-            Some(Arc::new(SavedInvites(offers)));
+        core.ports
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .invites = Some(Arc::new(SavedInvites(offers)));
         Ok(Daemon {
             core,
             registry: Registry::default(),
@@ -136,7 +140,10 @@ impl Daemon {
     }
 
     /// Serves until the node is told to stop or `shutdown` resolves (SIGINT/SIGTERM in the CLI).
-    pub async fn run(self, shutdown: impl Future<Output = ()> + Send) -> Result<StopReason, DaemonError> {
+    pub async fn run(
+        self,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<StopReason, DaemonError> {
         let core = self.core;
         if let Some(why) = core.uplinks_unsupported() {
             return Err(DaemonError::Other(why));
@@ -163,8 +170,16 @@ impl Daemon {
         for (_, start) in self.tasks {
             tasks.spawn(start(Arc::clone(&core), core.stop_signal()));
         }
-        tasks.spawn(signout_loop(Arc::clone(&core), self.signout_every, core.stop_signal()));
-        tasks.spawn(reach_loop(Arc::clone(&core), self.reach_every, core.stop_signal()));
+        tasks.spawn(signout_loop(
+            Arc::clone(&core),
+            self.signout_every,
+            core.stop_signal(),
+        ));
+        tasks.spawn(reach_loop(
+            Arc::clone(&core),
+            self.reach_every,
+            core.stop_signal(),
+        ));
         tasks.spawn(housekeeping(Arc::clone(&core), self.housekeeping_every));
         if let Some(ready) = self.ready {
             ready();
@@ -234,4 +249,3 @@ async fn housekeeping(core: Arc<Core>, every: Duration) {
         }
     }
 }
-

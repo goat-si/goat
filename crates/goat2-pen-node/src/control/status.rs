@@ -131,7 +131,11 @@ pub fn status(core: &Core) -> Status {
     s.version = core.settings().version.clone();
     s.features = core.features();
     s.owner = owner_status(core);
-    s.sessions = core.ports().sessions.map(|p| p.meters()).unwrap_or_default();
+    s.sessions = core
+        .ports()
+        .sessions
+        .map(|p| p.meters())
+        .unwrap_or_default();
     s
 }
 
@@ -172,11 +176,7 @@ pub fn ls(core: &Core) -> LsReply<MemberJson> {
     let uplink = core.relays().uplink_state();
     let cfg = core.config();
     let extras = core.ls_extras();
-    let traffic = core
-        .ports()
-        .traffic
-        .map(|t| t.totals())
-        .unwrap_or_default();
+    let traffic = core.ports().traffic.map(|t| t.totals()).unwrap_or_default();
     let me = &core.keys().node_id;
     let revoked = v
         .sorted_revoked()
@@ -191,7 +191,11 @@ pub fn ls(core: &Core) -> LsReply<MemberJson> {
         .into_iter()
         .map(|m| {
             let is_self = &m.node_id == me;
-            let seen = if is_self { None } else { core.seen(&m.sign_pub) };
+            let seen = if is_self {
+                None
+            } else {
+                core.seen(&m.sign_pub)
+            };
             let admitted_by_name = v
                 .members
                 .get(&m.admitted_by)
@@ -238,4 +242,3 @@ pub fn ls(core: &Core) -> LsReply<MemberJson> {
 pub fn ls_line(core: &Core) -> Vec<u8> {
     encoder_line(&ls(core))
 }
-

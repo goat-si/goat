@@ -16,4 +16,3 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         }
     }
 }
-

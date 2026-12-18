@@ -22,7 +22,11 @@ struct IdentityReply {
 }
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {
-    let mut f = Flags::new("identity").bool("json", false, "print {nodeId, signPub, noisePub} as one JSON line");
+    let mut f = Flags::new("identity").bool(
+        "json",
+        false,
+        "print {nodeId, signPub, noisePub} as one JSON line",
+    );
     let Ok(pos) = f.parse(inv.args) else {
         return 2;
     };
@@ -37,7 +41,9 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     let id = match home.ensure_identity_unless(LEFT_MARKER) {
         Ok((id, _)) => id,
         Err(StoreError::Refused(m)) if m == "state: marker present" => {
-            return fail("a goat2-pen leave has not finished on this machine; run goat2-pen leave again first");
+            return fail(
+                "a goat2-pen leave has not finished on this machine; run goat2-pen leave again first",
+            );
         }
         Err(e) => return fail(e),
     };
@@ -47,7 +53,10 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         noise_pub: id.noise_pub_b64(),
     };
     if f.get_bool("json") {
-        print!("{}", String::from_utf8_lossy(&goat2_pen_proto::control::goencode::encoder_line(&r)));
+        print!(
+            "{}",
+            String::from_utf8_lossy(&goat2_pen_proto::control::goencode::encoder_line(&r))
+        );
         return 0;
     }
     print!(
@@ -56,4 +65,3 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     );
     0
 }
-

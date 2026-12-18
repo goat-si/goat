@@ -38,10 +38,9 @@ pub use self::daemon::{DAEMON_JSON, Daemon, DaemonError, ERR_NO_IDENTITY, SOCKET
 pub use self::failclosed::SIGNOUT_REASON;
 pub use self::hub::{AdmitError, CloseWhy, Live, LiveKey, Seen};
 pub use self::install::{Install, Lane, TaskFuture, TaskStart};
-pub use self::mesh::{CommitError, Committed};
 pub(crate) use self::mesh::watch_line as watch_line_of;
+pub use self::mesh::{CommitError, Committed};
 pub use self::options::{ControlLimits, Options, VERSION};
 pub use self::reach::SavedInvites;
 pub use self::start::{ConfigError, check_config, preflight};
 pub use bus::{Bus, Event, StopReason, StopSignal};
-

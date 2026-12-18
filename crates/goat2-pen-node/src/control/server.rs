@@ -105,7 +105,12 @@ fn op_of(line: &[u8]) -> String {
     op
 }
 
-async fn serve_request(core: Arc<Core>, registry: Arc<Registry>, mut conn: ControlConn, mut line: Vec<u8>) {
+async fn serve_request(
+    core: Arc<Core>,
+    registry: Arc<Registry>,
+    mut conn: ControlConn,
+    mut line: Vec<u8>,
+) {
     let mut verified = false;
     loop {
         if is_bound_op(&line) {
@@ -136,7 +141,11 @@ async fn serve_request(core: Arc<Core>, registry: Arc<Registry>, mut conn: Contr
             return;
         };
         if !verified && req.op == "status" && req.continue_ {
-            if conn.write(&super::status::compact_line(&core)).await.is_err() {
+            if conn
+                .write(&super::status::compact_line(&core))
+                .await
+                .is_err()
+            {
                 return;
             }
             verified = true;
@@ -152,14 +161,13 @@ async fn serve_request(core: Arc<Core>, registry: Arc<Registry>, mut conn: Contr
             let _ = conn.write(IMPL_UNVERIFIED).await;
             return;
         }
-        if let Some(r) = core.fail_closed() {
-            if !matches!(req.op.as_str(), "status" | "stop" | "impl.yield") {
-                let _ = conn.write(&fail_closed_line(&r)).await;
-                return;
-            }
+        if let Some(r) = core.fail_closed()
+            && !matches!(req.op.as_str(), "status" | "stop" | "impl.yield")
+        {
+            let _ = conn.write(&fail_closed_line(&r)).await;
+            return;
         }
         ops::serve(core, &registry, conn, req, line, verified).await;
         return;
     }
 }
-

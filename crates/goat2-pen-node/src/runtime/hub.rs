@@ -214,4 +214,3 @@ impl HubState {
         self.snap_watchers.remove(&key);
     }
 }
-

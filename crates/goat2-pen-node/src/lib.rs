@@ -34,4 +34,6 @@ pub mod runtime;
 pub mod services;
 pub mod sessions;
 
-pub use runtime::{Core, Daemon, DaemonError, Event, Install, Lane, Options, StopReason, preflight};
+pub use runtime::{
+    Core, Daemon, DaemonError, Event, Install, Lane, Options, StopReason, preflight,
+};
