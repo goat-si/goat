@@ -176,8 +176,8 @@ export function HtmlRenderDocument(props: {
   useEffect(postTheme, [theme]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const environmentKeybindings = useAtomValue(
-    serverEnvironment.configValueAtom(props.threadRef?.environmentId ?? null),
-  )?.keybindings;
+    serverEnvironment.keybindingsAtom(props.threadRef?.environmentId ?? null),
+  );
   // Replay only Cmd/Ctrl chords exclusive to allowed commands regardless of when; live resolution could
   // otherwise type in the composer.
   const mac = isMacPlatform(navigator.platform);

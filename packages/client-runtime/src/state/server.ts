@@ -57,7 +57,11 @@ import type { RpcSession } from "../rpc/session.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import { createOpenCodexSyncAtoms } from "./opencodexSync.ts";
 import { createStorageEnvironmentAtoms } from "./storage.ts";
-import { reuseUnchanged, type ServerConfigProjection } from "./serverConfigProjection.ts";
+import {
+  reuseUnchanged,
+  reuseUnchangedProviders,
+  type ServerConfigProjection,
+} from "./serverConfigProjection.ts";
 
 import {
   serverConfigStateChanges,
@@ -87,7 +91,11 @@ export {
   makeEnvironmentServerConfigState,
   type ServerConfigSubscriptionOptions,
 } from "./serverConfigState.ts";
-export type { ServerConfigProjection } from "./serverConfigProjection.ts";
+export {
+  reuseUnchanged,
+  reuseUnchangedProviders,
+  type ServerConfigProjection,
+} from "./serverConfigProjection.ts";
 export * from "./serverUpdate.ts";
 
 export type ServerUpdateStage = "downloading" | "installing" | "resuming";
@@ -388,11 +396,23 @@ export function createServerEnvironmentAtoms<R, E>(
   const emptyConfigAtom = Atom.make<ServerConfig | null>(null).pipe(
     Atom.withLabel("environment-data:server:config:empty"),
   );
+  const emptyProvidersAtom = Atom.make<ServerConfig["providers"] | null>(null).pipe(
+    Atom.withLabel("environment-data:server:providers:empty"),
+  );
+  const emptyAvailableEditorsAtom = Atom.make<ServerConfig["availableEditors"] | null>(null).pipe(
+    Atom.withLabel("environment-data:server:available-editors:empty"),
+  );
+  const emptyKeybindingsAtom = Atom.make<ServerConfig["keybindings"] | null>(null).pipe(
+    Atom.withLabel("environment-data:server:keybindings:empty"),
+  );
+  const emptyCapabilitiesAtom = Atom.make<ServerConfig["environment"]["capabilities"] | null>(
+    null,
+  ).pipe(Atom.withLabel("environment-data:server:capabilities:empty"));
   const configValueAtom = Atom.family((environmentId: EnvironmentId | null) => {
     if (environmentId === null) {
       return emptyConfigAtom;
     }
-    let previousProviders: ServerConfig["providers"] | undefined;
+    const previousByRegistry = new WeakMap<AtomRegistry.AtomRegistry, ServerConfig | null>();
     return Atom.make((get): ServerConfig | null => {
       const projection = Option.getOrNull(
         AsyncResult.value(get(configProjection({ environmentId, input: {} }))),
@@ -401,15 +421,26 @@ export function createServerEnvironmentAtoms<R, E>(
         projection,
         get(options.initialConfigValueAtom(environmentId)),
       );
-      if (config === null) return null;
+      if (config === null) {
+        previousByRegistry.set(get.registry, null);
+        return null;
+      }
       const merged = withFetchedWorkspaceSnapshots(
         config,
         get(fetchedWorkspaceSnapshotsAtom(environmentId)),
       );
-      if (merged === config) return config;
-      // Keep provider identities stable across config events; the projection already reuses the rest.
-      previousProviders = reuseUnchanged(previousProviders, merged.providers);
-      return { ...merged, providers: previousProviders };
+      const previous = previousByRegistry.get(get.registry);
+      if (previous === undefined || previous === null) {
+        previousByRegistry.set(get.registry, merged);
+        return merged;
+      }
+      // Keep provider identities stable across check-stamp-only ticks and workspace snapshot merges.
+      const providers = reuseUnchangedProviders(previous.providers, merged.providers);
+      const candidate =
+        providers === merged.providers ? merged : { ...merged, providers };
+      const reused = reuseUnchanged(previous, candidate);
+      previousByRegistry.set(get.registry, reused);
+      return reused;
     }).pipe(Atom.withLabel(`environment-data:server:config:${environmentId}`));
   });
   const updateStateValueAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -761,6 +792,87 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:providers:${environmentId}`),
     ),
   );
+  const providersIgnoringCheckedAtAtom = Atom.family((environmentId: EnvironmentId | null) => {
+    if (environmentId === null) return emptyProvidersAtom;
+    const previousByRegistry = new WeakMap<
+      AtomRegistry.AtomRegistry,
+      ServerConfig["providers"] | null
+    >();
+    return Atom.make((get): ServerConfig["providers"] | null => {
+      const next = get(providersValueAtom(environmentId));
+      if (next === null) {
+        previousByRegistry.set(get.registry, null);
+        return null;
+      }
+      const previous = previousByRegistry.get(get.registry);
+      const reused =
+        previous !== undefined && previous !== null
+          ? reuseUnchangedProviders(previous, next)
+          : next;
+      previousByRegistry.set(get.registry, reused);
+      return reused;
+    }).pipe(
+      Atom.withLabel(`environment-data:server:providers-ignoring-checked-at:${environmentId}`),
+    );
+  });
+  const availableEditorsAtom = Atom.family((environmentId: EnvironmentId | null) => {
+    if (environmentId === null) return emptyAvailableEditorsAtom;
+    return Atom.make(
+      (get): ServerConfig["availableEditors"] | null =>
+        get(configValueAtom(environmentId))?.availableEditors ?? null,
+    ).pipe(
+      Atom.withEquality(
+        (
+          a: ServerConfig["availableEditors"] | null,
+          b: ServerConfig["availableEditors"] | null,
+        ) =>
+          a === b ||
+          (a !== null &&
+            b !== null &&
+            a.length === b.length &&
+            a.every((editor, index) => editor === b[index])),
+      ),
+      Atom.withLabel(`environment-data:server:available-editors:${environmentId}`),
+    );
+  });
+  const keybindingsAtom = Atom.family((environmentId: EnvironmentId | null) => {
+    if (environmentId === null) return emptyKeybindingsAtom;
+    const previousByRegistry = new WeakMap<
+      AtomRegistry.AtomRegistry,
+      ServerConfig["keybindings"] | null
+    >();
+    return Atom.make((get): ServerConfig["keybindings"] | null => {
+      const next = get(configValueAtom(environmentId))?.keybindings ?? null;
+      if (next === null) {
+        previousByRegistry.set(get.registry, null);
+        return null;
+      }
+      const previous = previousByRegistry.get(get.registry);
+      const reused =
+        previous !== undefined && previous !== null ? reuseUnchanged(previous, next) : next;
+      previousByRegistry.set(get.registry, reused);
+      return reused;
+    }).pipe(Atom.withLabel(`environment-data:server:keybindings:${environmentId}`));
+  });
+  const capabilitiesAtom = Atom.family((environmentId: EnvironmentId | null) => {
+    if (environmentId === null) return emptyCapabilitiesAtom;
+    const previousByRegistry = new WeakMap<
+      AtomRegistry.AtomRegistry,
+      ServerConfig["environment"]["capabilities"] | null
+    >();
+    return Atom.make((get): ServerConfig["environment"]["capabilities"] | null => {
+      const next = get(configValueAtom(environmentId))?.environment.capabilities ?? null;
+      if (next === null) {
+        previousByRegistry.set(get.registry, null);
+        return null;
+      }
+      const previous = previousByRegistry.get(get.registry);
+      const reused =
+        previous !== undefined && previous !== null ? reuseUnchanged(previous, next) : next;
+      previousByRegistry.set(get.registry, reused);
+      return reused;
+    }).pipe(Atom.withLabel(`environment-data:server:capabilities:${environmentId}`));
+  });
   const welcomeStateFamily = Atom.family((environmentId: EnvironmentId) =>
     runtime
       .atom(serverWelcomeStateChanges(environmentId), { initialValue: null })
@@ -950,6 +1062,10 @@ export function createServerEnvironmentAtoms<R, E>(
     settingsValueAtom,
     usageModelFilterAtom,
     providersValueAtom,
+    providersIgnoringCheckedAtAtom,
+    availableEditorsAtom,
+    keybindingsAtom,
+    capabilitiesAtom,
     providerAuthState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:provider:auth-state",
       tag: WS_METHODS.providerAuthSubscribe,

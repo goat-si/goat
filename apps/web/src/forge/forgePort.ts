@@ -946,13 +946,11 @@ function subscriberForClient(client: HostClient | null): (onStoreChange: () => v
   return subscribe;
 }
 
+const NO_FORGE_SUB = () => () => {};
+const FALSE_FORGE = () => false;
 /** Reactive boolean: true only when forge capability is advertised by the host (or installed override). */
-export function useForgeCapability(client: HostClient | null): boolean {
-  return useSyncExternalStore(
-    subscriberForClient(client),
-    () => resolvePort(client).isEnabled(),
-    () => false,
-  );
+export function useForgeCapability(client: HostClient | null, enabled = true): boolean {
+  return useSyncExternalStore(enabled ? subscriberForClient(client) : NO_FORGE_SUB, enabled ? () => resolvePort(client).isEnabled() : FALSE_FORGE, FALSE_FORGE);
 }
 
 /**
