@@ -25,7 +25,8 @@ pub const KV_MAX_ENTRIES_PER_THREAD: usize = 64;
 pub const KV_MAX_TOTAL_BYTES_PER_THREAD: usize = 128 * 1024;
 const KV_MAX_THREADS: i64 = 256;
 const JOURNAL_SIZE_LIMIT_BYTES: i64 = 67_108_864;
-/// An older `auto_vacuum = NONE` journal up to this size converts with one VACUUM at open.
+/// An older `auto_vacuum = NONE` journal up to this size converts with one VACUUM
+/// ([CellJournalStore::convert_legacy_storage], run off the startup path).
 const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 fn io_to_sqlite_err(err: std::io::Error) -> rusqlite::Error {
@@ -375,16 +376,6 @@ impl CellJournalStore {
         let conn = Connection::open_with_flags(db_path, open_flags)?;
         Self::init_conn(&conn, true)?;
         harden_sqlite_files(db_path).map_err(io_to_sqlite_err)?;
-        match goat2_thread_store::sqlite_space::convert_to_incremental(
-            &conn,
-            AUTO_VACUUM_CONVERSION_MAX_BYTES,
-        ) {
-            Ok(true) => tracing::info!("code cell journal converted to incremental auto_vacuum"),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%error, "code cell journal auto_vacuum conversion skipped")
-            }
-        }
         let store = Self {
             conn: Mutex::new(conn),
             ttl_ms: duration_to_ms(ttl).max(1),
@@ -394,13 +385,34 @@ impl CellJournalStore {
         Ok(store)
     }
 
-    /// Expired and over-limit lineages were only removed when a new lineage started, so a host
-    /// that stopped using a thread kept them on disk. Sweep them once at open, then return the freed
-    /// pages and truncate the WAL (always run, so a file left with a big WAL or freelist shrinks).
+    /// Expired lineages were only removed when a new lineage started, so a host that stopped using
+    /// a thread kept them on disk. Delete the expired ones once at open (the lineage cap is still
+    /// enforced only when a lineage is admitted), then return a bounded batch of freed pages and
+    /// truncate the WAL, so a file left with a big WAL or freelist shrinks.
     fn sweep_at_open(&self) {
         let conn = self.conn.lock().unwrap();
-        self.gc_locked(&conn, now_epoch_ms(), None);
+        Self::delete_expired_locked(&conn, now_epoch_ms(), None);
         Self::maintain_locked(&conn);
+    }
+
+    /// One VACUUM that turns an older `auto_vacuum = NONE` journal (up to 64 MiB) incremental. It
+    /// holds the journal lock while it runs, so the host calls it on a background thread after
+    /// startup. A no-op on an incremental or in-memory journal.
+    pub fn convert_legacy_storage(&self) {
+        let conn = self.conn.lock().unwrap();
+        match goat2_thread_store::sqlite_space::convert_to_incremental(
+            &conn,
+            AUTO_VACUUM_CONVERSION_MAX_BYTES,
+        ) {
+            Ok(true) => {
+                tracing::info!("code cell journal converted to incremental auto_vacuum");
+                Self::maintain_locked(&conn);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "code cell journal auto_vacuum conversion skipped")
+            }
+        }
     }
 
     /// Bounded freelist reclaim and an idle WAL truncate after rows were deleted. Never inside a

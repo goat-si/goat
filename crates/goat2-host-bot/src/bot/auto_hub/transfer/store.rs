@@ -39,15 +39,26 @@ fn first_conversion_attempt(path: &Path) -> bool {
         .insert(path.to_path_buf())
 }
 
-/// Returns every freelist page above the shared budget to the file system in one step: a replaced
-/// slot frees up to a whole archive at once, far more than the commit-path batch.
+/// Most passes [reclaim] makes: each shrinks the file, which lowers the budget for the next.
+const RECLAIM_PASSES: usize = 8;
+
+/// Returns freelist pages above the shared budget to the file system: a replaced slot frees up to a
+/// whole archive at once, far more than the commit-path batch. The budget is a share of the file,
+/// so it is computed again after every shrink.
 fn reclaim(db: &Connection) {
-    let freed = sqlite_space::read_free_space(db).and_then(|space| {
-        let excess = u32::try_from(sqlite_space::excess_pages(&space)).unwrap_or(u32::MAX);
-        sqlite_space::incremental_vacuum(db, excess)
-    });
-    if let Err(error) = freed {
-        tracing::debug!(%error, "hub transfer spool reclaim deferred");
+    for _ in 0..RECLAIM_PASSES {
+        let step = sqlite_space::read_free_space(db).and_then(|space| {
+            let excess = u32::try_from(sqlite_space::excess_pages(&space)).unwrap_or(u32::MAX);
+            sqlite_space::incremental_vacuum(db, excess)
+        });
+        match step {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(%error, "hub transfer spool reclaim deferred");
+                return;
+            }
+        }
     }
 }
 

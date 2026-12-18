@@ -199,13 +199,18 @@ impl CellJournalStore {
         now_ms >= effective_expiry
     }
 
-    pub(super) fn gc_locked(&self, conn: &Connection, now_ms: i64, protect: Option<(&str, &str)>) {
+    /// Deletes unpinned lineages past their expiry (and approval grace), never the protected one.
+    /// Returns how many journal rows went (their steps and pins follow by cascade).
+    pub(super) fn delete_expired_locked(
+        conn: &Connection,
+        now_ms: i64,
+        protect: Option<(&str, &str)>,
+    ) -> usize {
         let grace_ms = duration_to_ms(APPROVAL_GRACE_TTL);
         let (protect_tid, protect_lid) = protect.unwrap_or(("", ""));
         // Remove unpinned expired lineages (never evicting the active lineage being ensured).
-        let mut deleted = conn
-            .execute(
-                "DELETE FROM code_cell_journals
+        conn.execute(
+            "DELETE FROM code_cell_journals
              WHERE NOT (thread_id = ?3 AND lineage_id = ?4)
              AND NOT EXISTS (
                  SELECT 1 FROM code_cell_pins p
@@ -218,9 +223,14 @@ impl CellJournalStore {
                  THEN open_approval_until_ms + ?2
                  ELSE expires_at_ms
              END",
-                params![now_ms, grace_ms, protect_tid, protect_lid],
-            )
-            .unwrap_or(0);
+            params![now_ms, grace_ms, protect_tid, protect_lid],
+        )
+        .unwrap_or(0)
+    }
+
+    pub(super) fn gc_locked(&self, conn: &Connection, now_ms: i64, protect: Option<(&str, &str)>) {
+        let (protect_tid, protect_lid) = protect.unwrap_or(("", ""));
+        let mut deleted = Self::delete_expired_locked(conn, now_ms, protect);
 
         // Enforce max_lineages by evicting oldest-touched unpinned lineages (never evicting the
         // lineage currently being ensured/written).
@@ -250,12 +260,18 @@ impl CellJournalStore {
             let Some((tid, lid)) = victim else {
                 break;
             };
-            deleted += conn
-                .execute(
-                    "DELETE FROM code_cell_journals WHERE thread_id = ?1 AND lineage_id = ?2",
-                    params![tid, lid],
-                )
-                .unwrap_or(0);
+            // A delete that fails or removes nothing would pick the same victim forever.
+            match conn.execute(
+                "DELETE FROM code_cell_journals WHERE thread_id = ?1 AND lineage_id = ?2",
+                params![tid, lid],
+            ) {
+                Ok(n) if n > 0 => deleted += n,
+                Ok(_) => break,
+                Err(error) => {
+                    tracing::warn!(%error, "code cell journal eviction stopped");
+                    break;
+                }
+            }
         }
         if deleted > 0 {
             Self::maintain_locked(conn);

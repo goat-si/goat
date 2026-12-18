@@ -1136,6 +1136,12 @@ fn a_legacy_ledger_database_is_vacuumed_to_incremental_by_its_next_scan_without_
         assert_eq!(pragma_i64(&conn, "auto_vacuum"), 0, "open does not VACUUM");
     }
     ledger.scan().unwrap();
+    // Checked while the ledger's connection is open: closing the last connection removes the WAL.
+    assert_eq!(
+        wal_bytes(&db_path),
+        0,
+        "the conversion leaves no WAL behind"
+    );
     assert_eq!(
         ledger.snapshot_at(now()),
         before,
@@ -1152,11 +1158,6 @@ fn a_legacy_ledger_database_is_vacuumed_to_incremental_by_its_next_scan_without_
     assert!(
         fs::metadata(&db_path).unwrap().len() + 500 * 4096 <= legacy_len,
         "the freelist went back to the file system"
-    );
-    assert_eq!(
-        wal_bytes(&db_path),
-        0,
-        "the conversion leaves no WAL behind"
     );
 }
 

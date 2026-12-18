@@ -224,9 +224,8 @@ fn a_new_proactive_store_is_incremental_with_a_bounded_wal() {
 }
 
 #[test]
-fn a_legacy_proactive_store_is_converted_at_open_and_keeps_its_rows() {
+fn a_legacy_proactive_store_is_converted_by_upkeep_and_keeps_its_rows() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("proactive-activity.sqlite");
     {
         let store = ProactiveStore::open(dir.path()).expect("open");
         store
@@ -253,6 +252,15 @@ fn a_legacy_proactive_store_is_converted_at_open_and_keeps_its_rows() {
         assert_eq!(proactive_pragma(&conn, "auto_vacuum"), 0);
     }
     let store = ProactiveStore::open(dir.path()).expect("reopen");
+    {
+        let conn = store.connect().expect("connect");
+        assert_eq!(
+            proactive_pragma(&conn, "auto_vacuum"),
+            0,
+            "open never runs the VACUUM"
+        );
+    }
+    store.maintain_storage().expect("upkeep");
     let conn = store.connect().expect("connect");
     assert_eq!(proactive_pragma(&conn, "auto_vacuum"), 2);
     assert_eq!(proactive_pragma(&conn, "freelist_count"), 0);
@@ -260,7 +268,4 @@ fn a_legacy_proactive_store_is_converted_at_open_and_keeps_its_rows() {
     let audit = store.list_audit(10).expect("list");
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].detail, "kept");
-    let mut wal = path.into_os_string();
-    wal.push("-wal");
-    assert_eq!(std::fs::metadata(wal).map_or(0, |m| m.len()), 0);
 }

@@ -859,7 +859,7 @@ fn purging_a_deleted_thread_reclaims_its_pages_and_truncates_the_wal() {
 }
 
 #[test]
-fn a_legacy_journal_is_converted_to_incremental_and_keeps_its_steps() {
+fn a_legacy_journal_is_converted_off_the_open_path_and_keeps_its_steps() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("code_cell_journals.sqlite");
     let args = json!({"x": 1});
@@ -887,7 +887,71 @@ fn a_legacy_journal_is_converted_to_incremental_and_keeps_its_steps() {
         assert_eq!(mode, 0);
     }
     let store = CellJournalStore::open(&db_path).unwrap();
+    assert_eq!(
+        journal_pragma(&store, "auto_vacuum"),
+        0,
+        "open never runs the VACUUM"
+    );
+    store.convert_legacy_storage();
     assert_eq!(journal_pragma(&store, "auto_vacuum"), 2);
     let hit = store.replay_or_admit("t1", "lin_live", 0, "a.b", &args);
     assert!(matches!(hit, ReplayDecision::ReplayHit { .. }));
+}
+
+#[test]
+fn the_open_sweep_removes_only_expired_lineages_never_by_the_lineage_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("code_cell_journals.sqlite");
+    {
+        let store = CellJournalStore::open(&db_path).unwrap();
+        for lineage in ["lin_a", "lin_b", "lin_c"] {
+            store.create_lineage("t1", lineage);
+        }
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE code_cell_journals SET expires_at_ms = 0 WHERE lineage_id = 'lin_a'",
+                [],
+            )
+            .unwrap();
+    }
+    // Reopened with a cap below the live count: only the expired lineage goes.
+    let store = CellJournalStore::open_with_limits(&db_path, Duration::from_secs(3600), 1).unwrap();
+    let live: i64 = store
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM code_cell_journals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(live, 2);
+    assert!(store.has_lineage("t1", "lin_b"));
+    assert!(store.has_lineage("t1", "lin_c"));
+}
+
+#[test]
+fn eviction_stops_when_a_delete_cannot_remove_its_victim() {
+    let store = CellJournalStore::with_limits(Duration::from_secs(3600), 1);
+    store.create_lineage("t1", "lin_old");
+    store
+        .conn
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER keep_rows BEFORE DELETE ON code_cell_journals
+             BEGIN SELECT RAISE(ABORT, 'kept'); END;",
+        )
+        .unwrap();
+    let store = std::sync::Arc::new(store);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let admitting = store.clone();
+    std::thread::spawn(move || {
+        admitting.create_lineage("t1", "lin_new");
+        let _ = done_tx.send(());
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "admission must not retry an undeletable victim forever"
+    );
 }

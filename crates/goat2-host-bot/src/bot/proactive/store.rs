@@ -19,7 +19,7 @@ mod ledger;
 const SCHEMA_VERSION: i32 = 1;
 const MAX_AUDIT_ROWS: i64 = 200;
 /// An older `auto_vacuum = NONE` file up to this size converts with one VACUUM when the store
-/// opens (the file normally holds a few hundred KiB).
+/// is maintained ([ProactiveStore::maintain_storage]; the file normally holds a few hundred KiB).
 const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const APPROVAL_NONCE_TTL_MS: i64 = 15 * 60 * 1000;
 
@@ -109,15 +109,22 @@ impl ProactiveStore {
         let store = Self { path };
         let conn = store.connect()?;
         Self::init_schema(&conn)?;
+        Ok(store)
+    }
+
+    /// One-time storage upkeep, run on a blocking worker when the background loop starts (never on
+    /// the per-action open): an older `auto_vacuum = NONE` file converts with one VACUUM, then
+    /// freed pages above the budget go back to the file system and the WAL is truncated when idle.
+    pub fn maintain_storage(&self) -> Result<(), String> {
+        let conn = self.connect()?;
         match sqlite_space::convert_to_incremental(&conn, AUTO_VACUUM_CONVERSION_MAX_BYTES) {
             Ok(true) => tracing::info!("proactive store converted to incremental auto_vacuum"),
             Ok(false) => {}
             Err(e) => tracing::warn!(error = %e, "proactive store auto_vacuum conversion skipped"),
         }
-        if let Err(e) = sqlite_space::maintain(&conn) {
-            tracing::debug!(error = %e, "proactive store space reclaim deferred");
-        }
-        Ok(store)
+        sqlite_space::maintain(&conn)
+            .map(|_| ())
+            .map_err(|e| format!("proactive store space reclaim failed: {e}"))
     }
 
     fn connect(&self) -> Result<Connection, String> {
