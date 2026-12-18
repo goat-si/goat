@@ -11,6 +11,8 @@ import type { Goat2ShellCursorPersistence } from "@goat2/client-runtime/connecti
 import { clearCoalescedDisposableCursors } from "./cursor-persistence";
 import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import {
+  beginRustHotShellMigrationOverlay,
+  cancelRustHotShellMigrationOverlay,
   invalidateHotShellSnapshotCache,
   isRustHotShellBackendActive,
   setRustHotShellBootstrapPending,
@@ -97,15 +99,26 @@ function isEnvironmentClearPending(environmentId: string, store?: ActiveRustShel
 export async function selectRustShellPersistence<C extends PersistedRustShellBaseline["cursor"]>(
   options: SelectRustShellPersistenceOptions<C>,
 ): Promise<Goat2ShellCursorPersistence> {
+  // Capture concurrent draft/KV writes from the very start of async bootstrap (BEFORE `resolveNative`
+  // and `native.start()`) so no flush during delayed startup is ever lost before migration runs.
+  const willMigrate = options.migrateLegacyKv !== false && !isRustHotShellBackendActive();
+  const bootstrapOverlay = willMigrate ? beginRustHotShellMigrationOverlay() : null;
+  if (willMigrate) setRustHotShellBootstrapPending(true);
   const resolveNative = options.resolveNative ?? resolveRustShellStoreNative;
   let native: RustShellStoreNative | null = null;
   try {
     native = await resolveNative();
   } catch (cause) {
+    setRustHotShellBootstrapPending(false);
+    if (bootstrapOverlay !== null) cancelRustHotShellMigrationOverlay(bootstrapOverlay, { force: true });
     options.onError?.("resolve", cause);
     return options.fallback;
   }
-  if (native === null) return options.fallback;
+  if (native === null) {
+    setRustHotShellBootstrapPending(false);
+    if (bootstrapOverlay !== null) cancelRustHotShellMigrationOverlay(bootstrapOverlay, { force: true });
+    return options.fallback;
+  }
 
   const existingActive = getActiveRustShellStore();
   const store =

@@ -391,6 +391,7 @@ export function syncLiveShellThreadsToRustIndex(
       evictClearedTracking(submittedClearRev);
     }
     const upserts: Array<RustShellCardRecord> = [];
+    const upsertMeta: Array<{ readonly k: string; readonly shell: EnvironmentThreadShell; readonly cardKey: RustShellCardKey }> = [];
     const seen = new Set<string>();
     const nextTracked = new Map<string, EnvironmentThreadShell>();
     const nextKeys = new Map<string, RustShellCardKey>();
@@ -404,48 +405,67 @@ export function syncLiveShellThreadsToRustIndex(
         continue;
       }
       const record = projectLiveShellToRustCard(shell);
-      nextKeys.set(k, { machineId: record.machineId, threadId: record.threadId });
+      const cardKey = { machineId: record.machineId, threadId: record.threadId };
+      nextKeys.set(k, cardKey);
       upserts.push(record);
+      upsertMeta.push({ k, shell, cardKey });
     }
 
     const deletes: Array<RustShellCardKey> = [];
+    const deleteMeta: Array<{ readonly k: string; readonly cardKey: RustShellCardKey }> = [];
     for (const [k, cardKey] of st.keys) {
-      if (!seen.has(k)) deletes.push(cardKey);
+      if (!seen.has(k)) {
+        deletes.push(cardKey);
+        deleteMeta.push({ k, cardKey });
+      }
     }
 
     if (upserts.length === 0 && deletes.length === 0) return false;
 
     if (store.cardSync?.upsertLiveCards !== undefined) {
-      // Group live upserts/deletes by owning `environmentId` and commit through `cardSync.upsertLiveCards`
-      // so `envKeysManifestKey(environmentId)` tracks EVERY live-only local and remote card and
-      // `clearActiveRustShellEnvironment(environmentId)` removes 100% of them.
+      // Group live upserts/deletes & tracking mutations by `environmentId` in a single O(changed)
+      // pass (zero nested full-map scans) so `clearActiveRustShellEnvironment` removes 100% of
+      // live-only cards and unrelated environment clears never leave committed cards untracked.
       const upsertsByEnv = new Map<string, Array<RustShellCardRecord>>();
+      const upsertMetaByEnv = new Map<
+        string,
+        Array<{ readonly k: string; readonly shell: EnvironmentThreadShell; readonly cardKey: RustShellCardKey }>
+      >();
       const deletesByEnv = new Map<string, Array<RustShellCardKey>>();
+      const deleteKeysByEnv = new Map<string, Array<string>>();
       const envIds = new Set<string>();
       const ownerOf = (machineId: string) =>
         parseRustShellScopedMachineId(machineId)?.environmentId ?? machineId;
-      for (const card of upserts) {
-        const envId = ownerOf(card.machineId);
+      for (let i = 0; i < upserts.length; i += 1) {
+        const card = upserts[i]!;
+        const meta = upsertMeta[i]!;
+        const envId = String(meta.shell.environmentId);
         envIds.add(envId);
         const list = upsertsByEnv.get(envId);
         if (list !== undefined) list.push(card);
         else upsertsByEnv.set(envId, [card]);
+        const metaList = upsertMetaByEnv.get(envId);
+        if (metaList !== undefined) metaList.push(meta);
+        else upsertMetaByEnv.set(envId, [meta]);
       }
-      for (const key of deletes) {
+      for (let i = 0; i < deletes.length; i += 1) {
+        const key = deletes[i]!;
+        const meta = deleteMeta[i]!;
         const envId = ownerOf(key.machineId);
         envIds.add(envId);
         const list = deletesByEnv.get(envId);
         if (list !== undefined) list.push(key);
         else deletesByEnv.set(envId, [key]);
+        const kList = deleteKeysByEnv.get(envId);
+        if (kList !== undefined) kList.push(meta.k);
+        else deleteKeysByEnv.set(envId, [meta.k]);
       }
       for (const envId of envIds) {
         if (isStaleClear()) return false;
-        const envUpserts = upsertsByEnv.get(envId) ?? [];
-        const envDeletes = deletesByEnv.get(envId) ?? [];
         const outcome = await store.cardSync.upsertLiveCards(
           envId,
-          envUpserts,
-          envDeletes,
+          upsertsByEnv.get(envId) ?? [],
+          deletesByEnv.get(envId) ?? [],
           false,
           submittedClearRev,
         );
@@ -453,20 +473,15 @@ export function syncLiveShellThreadsToRustIndex(
           isStaleClear();
           return false;
         }
-        // Record this environment's committed keys immediately so an unrelated environment clear
-        // aborting a later iteration never leaves this environment's newly committed cards untracked!
-        for (const [k, cardKey] of nextKeys) {
-          if (ownerOf(cardKey.machineId) === envId) {
-            st.keys.set(k, cardKey);
-            const sh = nextTracked.get(k);
-            if (sh !== undefined) st.tracked.set(k, sh);
-          }
+        // Apply O(changed for envId) tracking mutations immediately so an unrelated environment
+        // clear aborting a later iteration never leaves this environment's committed cards untracked.
+        for (const entry of upsertMetaByEnv.get(envId) ?? []) {
+          st.keys.set(entry.k, entry.cardKey);
+          st.tracked.set(entry.k, entry.shell);
         }
-        for (const [k, cardKey] of [...st.keys.entries()]) {
-          if (ownerOf(cardKey.machineId) === envId && !nextKeys.has(k)) {
-            st.keys.delete(k);
-            st.tracked.delete(k);
-          }
+        for (const delKey of deleteKeysByEnv.get(envId) ?? []) {
+          st.keys.delete(delKey);
+          st.tracked.delete(delKey);
         }
         if (isStaleClear()) return false;
       }

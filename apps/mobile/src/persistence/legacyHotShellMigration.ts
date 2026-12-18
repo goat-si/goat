@@ -505,7 +505,7 @@ export async function migrateLegacyHotShellToRust(
           if (keyBytes > MAX_RUST_KV_KEY_BYTES || valueBytes > MAX_RUST_KV_VALUE_BYTES) {
             if (!isDisposableCacheKvKey(row.key)) {
               // Never silently abandon oversized durable user metadata/latches!
-              if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
+              if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay, { force: true });
               return {
                 status: "blocked",
                 reason: "oversized-durable-entry",
@@ -785,6 +785,7 @@ export async function migrateLegacyHotShellToRust(
 
     return { status: "migrated", imported, skipped };
   } catch (cause) {
+    // Only cancel when not post-sentinel AND not inside a retryable bootstrap (`rustHotShellBootstrapPending`).
     if (overlay !== null && !sentinelCommitted) cancelRustHotShellMigrationOverlay(overlay);
     throw cause;
   } finally {

@@ -24,6 +24,7 @@ import {
 } from "../connection/penTransportSwitch";
 import {
   clearActiveRustShellEnvironment,
+  createLazyLaunchRustShellPersistence,
   selectRustShellPersistence,
   trimActiveRustShellMemory,
   type PersistedRustShellBaseline,
@@ -1165,5 +1166,81 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
     expect(mergedDrafts["env-big:d0"]?.length).toBe(7_003);
     expect(mergedDrafts["env-big:d19"]?.length).toBe(7_004);
     expect(Object.keys(mergedDrafts).length).toBe(21);
+
+    // 5. Round 7 P1: Bootstrap writes survive BOTH a thrown SQLITE_BUSY sentinel read AND a delayed `native.start()`.
+    resetHotShellStoreForTests();
+    const fakeBusyRetry = createFakeUnifiedNative();
+    const sInit = createActiveRustShellStore(fakeBusyRetry.native);
+    setActiveRustShellStore(sInit);
+    await migrateLegacyHotShellToRust({
+      native: fakeBusyRetry.native,
+      kvAdapter: sInit.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    updateHotShellComposerDraftSync("env-boot:a", "A");
+    await sInit.kvAdapter.drainInFlight();
+
+    // Launch #2 via lazy facade: delayed `native.start()` + paused start + injected SQLITE_BUSY sentinel throw -> retry succeeds!
+    resetHotShellStoreForTests();
+    setActiveRustShellStore(null);
+    let releaseStart!: () => void;
+    let markStartEntered!: () => void;
+    const startEntered = new Promise<void>((r) => { markStartEntered = r; });
+    let holdStartOnce = true;
+    let throwSentinelOnce = false;
+    fakeBusyRetry.setStatus({ phase: "paused", generation: 1 });
+    const flakyNative: RustShellStoreNative = {
+      ...fakeBusyRetry.native,
+      start: async () => {
+        if (holdStartOnce) {
+          holdStartOnce = false;
+          markStartEntered();
+          await new Promise<void>((r) => { releaseStart = r; });
+        }
+        return fakeBusyRetry.native.start();
+      },
+      getKv: async (key, now) => {
+        if (throwSentinelOnce && key === LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY) {
+          throwSentinelOnce = false;
+          throw new Error("SQLITE_BUSY: transient sentinel lock");
+        }
+        return fakeBusyRetry.native.getKv(key, now);
+      },
+    };
+    const lazy = createLazyLaunchRustShellPersistence({
+      resolveNative: async () => flakyNative,
+      fallback: { loadCursor: () => null, saveCursor: () => undefined },
+      kv: defaultHotShellKvStore,
+      validateCursor: () => null,
+      appState: () => "active",
+      openLegacyDb: () => null,
+    });
+    const firstReadyP = lazy.ensureRustHotShellReady();
+    await startEntered;
+    // Flush draft C BEFORE `native.start()` resolves!
+    scheduleHotShellComposerDraftWrite("env-boot:c", "C during native.start");
+    await flushHotShellComposerDraftWrites();
+    releaseStart();
+    expect(await firstReadyP).toBe(false);
+
+    // While paused, flush draft B and write `resume-retired:"env-boot"`:
+    scheduleHotShellComposerDraftWrite("env-boot:b", "B while paused");
+    await flushHotShellComposerDraftWrites();
+    defaultHotShellKvStore.setStringSync("resume-retired:\"env-boot\"", "1");
+
+    // Resume with one injected SQLITE_BUSY sentinel throw -> readiness still false, overlay preserved!
+    fakeBusyRetry.setStatus({ phase: "active", generation: 2 });
+    throwSentinelOnce = true;
+    expect(await lazy.ensureRustHotShellReady()).toBe(false);
+
+    // Final retry succeeds -> A, B, C, AND `resume-retired:"env-boot"` ALL survive in L0 AND Rust!
+    expect(await lazy.ensureRustHotShellReady()).toBe(true);
+    expect(readHotShellSnapshotSync()?.composerDrafts).toEqual({
+      "env-boot:a": "A",
+      "env-boot:b": "B while paused",
+      "env-boot:c": "C during native.start",
+    });
+    expect(fakeBusyRetry.kv.get("resume-retired:\"env-boot\"")?.value).toBe("1");
+    expect(resumeCacheBlocked("env-boot")).toBe(true);
   });
 });

@@ -767,5 +767,36 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     releaseColdPrefix();
     await Promise.all([clearColdP, midRemoteSync]);
     expect(coldCards.size).toBe(0);
+
+    // 11. Round 7 P2 #1: Interrupted unrelated-environment sync keeps committed env-B card tracked!
+    let releaseEnvB!: () => void;
+    let markEnvBStarted!: () => void;
+    const envBStarted = new Promise<void>((r) => { markEnvBStarted = r; });
+    let holdEnvBOnce = true;
+    const { store: intrStore, cardMap: intrCards } = createFakeQueryStore([]);
+    const origIntrSync = intrStore.native.syncShellDelta;
+    const intrNative: RustShellStoreNative = {
+      ...intrStore.native,
+      syncShellDelta: async (up, del, kp, kd, ess) => {
+        if (holdEnvBOnce && up.some((c) => c.machineId.includes("env-002"))) {
+          holdEnvBOnce = false;
+          markEnvBStarted();
+          await new Promise<void>((r) => { releaseEnvB = r; });
+        }
+        return origIntrSync(up, del, kp, kd, ess);
+      },
+    };
+    const intrActive = createActiveRustShellStore(intrNative);
+    setActiveRustShellStore(intrActive);
+    const intrSyncP = syncLiveShellThreadsToRustIndex(intrActive, [env2Shell, env1Shell]);
+    await envBStarted;
+    // Clear unrelated env-000 while env-002's first insertion is committing!
+    await clearActiveRustShellEnvironment("env-000");
+    releaseEnvB();
+    await intrSyncP;
+    expect([...intrCards.values()].some((c) => c.machineId.includes("env-002"))).toBe(true);
+    // Submitting `[]` must still see env-002 tracked and delete its card!
+    expect(await syncLiveShellThreadsToRustIndex(intrActive, [])).toBe(true);
+    expect(intrCards.size).toBe(0);
   });
 });

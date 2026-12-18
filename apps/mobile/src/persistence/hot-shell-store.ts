@@ -979,9 +979,13 @@ export function commitRustHotShellMigrationOverlay(
   if (pendingComposerDraftWrites.size === 0) cancelPendingComposerDraftTimer();
 }
 
-/** Cancels an active migration overlay unless the sentinel already committed (post-sentinel writes stay preserved). */
-export function cancelRustHotShellMigrationOverlay(overlay: HotShellMigrationOverlay): void {
-  if (activeMigrationOverlay === overlay && !overlay.sentinelCommitted) {
+/** Cancels an active migration overlay unless sentinel committed or bootstrap retry is pending. */
+export function cancelRustHotShellMigrationOverlay(
+  overlay: HotShellMigrationOverlay,
+  options?: { readonly force?: boolean },
+): void {
+  if (activeMigrationOverlay !== overlay) return;
+  if (options?.force === true || (!overlay.sentinelCommitted && !rustHotShellBootstrapPending)) {
     activeMigrationOverlay = null;
   }
 }

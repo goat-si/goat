@@ -191,6 +191,7 @@ export function createRustShellCardSync(
     readonly onCommit?: () => void;
     readonly onClear?: (environmentId: string | null) => void;
     readonly getClearRevision?: () => number;
+    readonly getClearedEnvironmentsSince?: (sinceRevision: number) => "all" | ReadonlySet<string>;
     readonly onError?: (op: string, cause: unknown) => void;
   },
 ): RustShellCardSync {
@@ -749,10 +750,12 @@ export function createRustShellCardSync(
     startEpoch: number,
     expectedClearRevision?: number,
   ): Promise<RustShellSaveOutcome> => {
-    const isStaleClearRev = () =>
-      expectedClearRevision !== undefined &&
-      options?.getClearRevision !== undefined &&
-      options.getClearRevision() !== expectedClearRevision;
+    const isStaleClearRev = () => {
+      if (expectedClearRevision === undefined || options?.getClearRevision === undefined) return false;
+      if (options.getClearRevision() === expectedClearRevision) return false;
+      const scope = options.getClearedEnvironmentsSince?.(expectedClearRevision) ?? "all";
+      return scope === "all" || scope.has(environmentId);
+    };
     if (
       activeGlobalClears > 0 ||
       moduleGlobalClearsInFlight > 0 ||
@@ -1046,6 +1049,18 @@ export function createActiveRustShellStore(
       try { listener(); } catch { /* best-effort */ }
     }
   };
+  const getClearedEnvironmentsSince = (sinceRevision: number): "all" | ReadonlySet<string> => {
+    if (sinceRevision >= clearRevision) return new Set<string>();
+    const oldest = clearLog[0];
+    if (oldest === undefined || oldest.rev > sinceRevision + 1) return "all";
+    const cleared = new Set<string>();
+    for (const entry of clearLog) {
+      if (entry.rev <= sinceRevision) continue;
+      if (entry.envId === null) return "all";
+      cleared.add(entry.envId);
+    }
+    return cleared;
+  };
   return {
     native,
     kvAdapter: createRustShellKvAdapter(native, { ...options, preserveDurableKeys: true }),
@@ -1058,23 +1073,13 @@ export function createActiveRustShellStore(
         if (clearLog.length > 64) clearLog.shift();
       },
       getClearRevision: () => clearRevision,
+      getClearedEnvironmentsSince,
       onCommit: bumpRevision,
     }),
     query: createRustShellQueryAdapter(native),
     getRevision: () => revision,
     getClearRevision: () => clearRevision,
-    getClearedEnvironmentsSince: (sinceRevision) => {
-      if (sinceRevision >= clearRevision) return new Set<string>();
-      const oldest = clearLog[0];
-      if (oldest === undefined || oldest.rev > sinceRevision + 1) return "all";
-      const cleared = new Set<string>();
-      for (const entry of clearLog) {
-        if (entry.rev <= sinceRevision) continue;
-        if (entry.envId === null) return "all";
-        cleared.add(entry.envId);
-      }
-      return cleared;
-    },
+    getClearedEnvironmentsSince,
     bumpRevision,
     subscribe: (listener) => {
       revListeners.add(listener);
