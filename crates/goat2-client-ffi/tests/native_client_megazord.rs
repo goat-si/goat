@@ -434,3 +434,53 @@ fn rpc_response_outbox_ack_and_supervisor_command_pump_run_inside_rust() {
         .expect("pump_supervisor_commands");
     assert!(cmds.is_empty());
 }
+
+#[test]
+fn domain_rpc_methods_canonicalize_to_goat2_contracts_wire_tags() {
+    use goat2_client_ffi::native_client_ffi::canonical_host_ws_method;
+
+    let pairs = [
+        ("notes.create", "write_bot_notes"),
+        ("notes.update", "write_bot_notes"),
+        ("notes.list", "list_bot_notes"),
+        ("memory.edit", "memory_write_file"),
+        ("memory.upsert", "memory_write_file"),
+        ("memory.forget", "memory_forget"),
+        ("git.commit", "git_run_action"),
+        ("git.runStackedAction", "git_run_action"),
+        ("git.branch.create", "git_create_branch"),
+        ("git.branch.checkout", "git_checkout_branch"),
+        ("git.worktree.create", "handoff_worktree"),
+        ("live_view.control.acquire", "live_view_take_control"),
+        ("live_view.control.release", "live_view_release_control"),
+        ("live_view.input", "live_view_input"),
+    ];
+    for (logical, expected) in pairs {
+        assert_eq!(canonical_host_ws_method(logical.into()), expected);
+    }
+
+    // End-to-end: send_rpc_request emits canonical wire method in the encoded JSON frame.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let attach = handle
+        .attach_socket("env-wire".into(), "sock-wire".into(), 100)
+        .expect("attach");
+    let out = handle
+        .send_rpc_request(
+            FfiRpcRequestSpec {
+                environment_id: "env-wire".into(),
+                method: "live_view.control.acquire".into(),
+                params_json: r#"{"threadId":"t1","surface":"browser"}"#.into(),
+                timeout_ms: Some(5_000),
+            },
+            "sock-wire".into(),
+            attach.attachment_epoch,
+            Some("crid-lv".into()),
+            false,
+            110,
+        )
+        .expect("send_rpc_request");
+    let frame: serde_json::Value =
+        serde_json::from_str(&out.payload_json).expect("valid encoded frame");
+    assert_eq!(frame["type"], "live_view_take_control");
+}

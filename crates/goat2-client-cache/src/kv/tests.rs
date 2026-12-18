@@ -343,11 +343,19 @@ fn sibling_db_engine_enforces_50_suspension_cycles_and_wal_pragmas() {
                     let journal: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
                     let locking: String = c.query_row("PRAGMA locking_mode", [], |r| r.get(0))?;
                     let mmap: i64 = c.query_row("PRAGMA mmap_size", [], |r| r.get(0))?;
+                    let cache_size: i64 = c.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+                    let journal_limit: i64 =
+                        c.query_row("PRAGMA journal_size_limit", [], |r| r.get(0))?;
                     let query_only: i64 = c.query_row("PRAGMA query_only", [], |r| r.get(0))?;
                     let no_ckpt = c.db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)?;
                     assert_eq!(journal.to_ascii_lowercase(), "wal");
                     assert_eq!(locking.to_ascii_lowercase(), "normal");
                     assert_eq!(mmap, 0);
+                    assert_eq!(cache_size, -crate::connection::PAGE_CACHE_KIB);
+                    assert_eq!(
+                        journal_limit,
+                        CacheConfig::default().journal_size_limit_bytes
+                    );
                     assert_eq!(query_only, 1);
                     assert!(no_ckpt);
                     Ok(())

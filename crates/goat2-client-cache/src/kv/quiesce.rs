@@ -161,11 +161,12 @@ impl SiblingDbEngine {
             }
         }
         let inner = st.inner.take();
-        let left = st.drain.deadline.saturating_duration_since(Instant::now());
+        let close_deadline = st.drain.deadline;
+        let left = close_deadline.saturating_duration_since(Instant::now());
         let do_ckpt = !st.drain.expired && left >= MIN_CHECKPOINT_BUDGET.max(budget / 4);
         st.closing = inner.as_ref().map(|i| i.writer.canceller());
         drop(st);
-        let checkpoint = inner.and_then(|i| i.close(do_ckpt));
+        let checkpoint = inner.and_then(|i| i.close(do_ckpt, close_deadline));
         let mut st = lock(&self.shared.state);
         st.closing = None;
         let closed = self.open_connection_count() == 0;

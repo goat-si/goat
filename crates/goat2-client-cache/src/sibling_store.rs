@@ -120,6 +120,10 @@ pub fn configure_sibling_wal_connection(
         return Err(CacheError::NotNormalLocking(locking));
     }
     conn.pragma_update(None, "mmap_size", 0)?;
+    // Bounded page cache (2 MiB) and WAL size limit on EVERY sibling connection (writer & readers),
+    // matching `conversations.sqlite` (`connection.rs`) so mobile page cache never grows unboundedly.
+    conn.pragma_update(None, "cache_size", -crate::connection::PAGE_CACHE_KIB)?;
+    conn.pragma_update(None, "journal_size_limit", config.journal_size_limit_bytes)?;
     if !read_only {
         let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
         if pages == 0 {
@@ -138,7 +142,6 @@ pub fn configure_sibling_wal_connection(
         conn.pragma_update(None, "query_only", true)?;
     } else {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "journal_size_limit", config.journal_size_limit_bytes)?;
         conn.pragma_update(None, "wal_autocheckpoint", 0)?;
     }
     Ok(())

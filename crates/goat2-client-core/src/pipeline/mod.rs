@@ -11,6 +11,7 @@ pub mod parser;
 pub mod queue;
 pub mod runtime;
 pub mod types;
+pub mod wire_map;
 
 #[cfg(test)]
 mod tests;
@@ -25,3 +26,4 @@ pub use types::{
     ParsedPipelineFrame, PipelineChange, PipelineChangeBatch, PipelineDecision, PipelineTelemetry,
     PipelineThreadMeta,
 };
+pub use wire_map::canonical_host_ws_method;

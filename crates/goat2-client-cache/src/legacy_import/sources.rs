@@ -35,8 +35,8 @@ pub const MAX_LEGACY_ROWS: usize = 10_000;
 pub const MAX_LEGACY_FILES: usize = 1_000;
 /// Maximum single legacy outbox JSON file size (1 MiB).
 pub const MAX_LEGACY_FILE_BYTES: u64 = 1024 * 1024;
-/// Maximum aggregate UTF-8 bytes staged in memory during one cutover (64 MiB).
-pub const MAX_STAGED_IMPORT_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum aggregate UTF-8 bytes staged in memory during one cutover (16 MiB, bounded for mobile RAM).
+pub const MAX_STAGED_IMPORT_BYTES: usize = 16 * 1024 * 1024;
 
 const RETIRED_PART12_KEY: &str = "goat.mobile.part12.v1";
 const LEGACY_HOT_SHELL_SNAPSHOT_KEY: &str = "hot-shell:v1";

@@ -32,5 +32,5 @@ pub use types::{
     FfiBoundaryMetrics, FfiNativeChangeBatch, FfiNativeClientChange, FfiNativeClientConfig,
     FfiNativeClientError, FfiNativeIngestOutcome, FfiNativeLifecycleReport, FfiNativeListenerError,
     FfiNativeQuiesceReport, FfiNativeTrimReport, FfiNativeWakeSignal, NativeClientWakeListener,
-    default_native_client_config,
+    canonical_host_ws_method, default_native_client_config,
 };

@@ -86,6 +86,12 @@ pub struct FfiNativeClientConfig {
     pub pen_transport: PenTransportConfig,
 }
 
+/// Translate a logical M1-H2 domain RPC method onto the exact `goat2-contracts::ClientFrame` tag.
+#[uniffi::export]
+pub fn canonical_host_ws_method(method: String) -> String {
+    goat2_client_core::pipeline::canonical_host_ws_method(&method).to_owned()
+}
+
 /// Default configuration for [`super::NativeClientHandle`].
 #[uniffi::export]
 pub fn default_native_client_config(conversations_db_path: String) -> FfiNativeClientConfig {

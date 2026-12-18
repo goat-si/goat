@@ -170,9 +170,12 @@ impl NativeClientHandle {
 
     /// Encode and send a host JSON-RPC request directly over the managed Pen socket (or return
     /// the encoded frame when sent over an external socket).
+    ///
+    /// Automatically normalizes M1-H2 logical domain method names (`notes.*`, `memory.*`,
+    /// `git.*`, `live_view.*`) onto the exact `goat2-contracts::ClientFrame` snake_case wire tags.
     pub fn send_rpc_request(
         &self,
-        spec: FfiRpcRequestSpec,
+        mut spec: FfiRpcRequestSpec,
         socket_id: String,
         attachment_epoch: u64,
         client_request_id: Option<String>,
@@ -181,6 +184,8 @@ impl NativeClientHandle {
     ) -> Result<FfiRpcOutboundFrame, FfiNativeClientError> {
         self.inner.metrics.inc_ffi_call();
         guard_ffi(|| {
+            spec.method =
+                goat2_client_core::pipeline::canonical_host_ws_method(&spec.method).to_owned();
             let outbound = self
                 .inner
                 .rpc
