@@ -2,8 +2,9 @@
 //! call, cut to what a room of tunnel streams needs, implementing [`TunnelRoom`] the way P3-A's core will. Ported as
 //! Go has them: `makePendingRoomFor` (`:1664-1690`), `nextSid` (`:1477-1486`), `toClient`'s promotion (`:1866-1882`),
 //! `onClientData`'s offline and pending rules (`:1943-1981`), `sendClose` (`:2016-2026`), `endSession`, `closeAs` and
-//! the uplink CLOSE path of `onUplinkFrame` (`:1849-1866`), and `dropUplink` (`:2034-2047`). Queues are event lists,
-//! and budgets are counters the tests can refuse.
+//! the uplink CLOSE path of `onUplinkFrame` (`:1849-1866`), `dropUplink` (`:2034-2047`), and the session ends of
+//! `mayForward` and `finishOverCap` (`meter.go:461-513`; the meter itself is a switch the tests set). Queues are
+//! event lists, and budgets are counters the tests can refuse.
 //!
 //! [`ModelRoom::check`] holds the invariants Go's leak tests assert (`Queued() == 0` after teardown): every open stream
 //! holds exactly one CLOSE reservation on its tunnel and one on the uplink, and a closed tunnel holds none.
@@ -13,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use goat2_pen_proto::wire::close_code::{CAPS, OFFLINE, TIMEOUT};
+use goat2_pen_proto::wire::close_code::{CAPS, OFFLINE, OVER_CAP, TIMEOUT};
 use goat2_pen_proto::wire::{FRAME_CLOSE, FRAME_DATA, FRAME_OPEN, MuxFrame};
 use goat2_pen_relay::contract::FIRST_MESSAGE_MAX;
 use goat2_pen_relay::hooks::{Hooks, Role};
@@ -349,6 +350,12 @@ impl ModelRoom {
                 self.uplink_reserved, held_up,
                 "one uplink CLOSE reserved per held session"
             );
+            for (i, s) in self.sessions.iter().enumerate() {
+                assert_eq!(
+                    s.held, !s.closed,
+                    "session {i}: holds its uplink CLOSE exactly while live"
+                );
+            }
         }
         assert_eq!(
             self.active,
@@ -623,11 +630,32 @@ impl TunnelRoom for ModelRoom {
             .push(Ev::frame(&frame::close_frame(room_sid, code)));
     }
 
-    fn may_forward(&mut self, _session: &usize, _n: usize) -> bool {
-        self.forward_allowed
+    fn may_forward(&mut self, session: &usize, _n: usize) -> bool {
+        if self.forward_allowed {
+            return true;
+        }
+        self.end_session(*session, OVER_CAP);
+        self.end_metered(OVER_CAP);
+        false
     }
 
     fn finish_over_cap(&mut self) {
         self.over_cap_finished += 1;
+        self.end_metered(OVER_CAP);
+    }
+}
+
+impl ModelRoom {
+    /// `overCap`: every metered (not control) session of the room ends with `code`.
+    fn end_metered(&mut self, code: u16) {
+        let metered: Vec<usize> = self
+            .clients
+            .values()
+            .copied()
+            .filter(|&i| !self.sessions[i].control)
+            .collect();
+        for i in metered {
+            self.end_session(i, code);
+        }
     }
 }

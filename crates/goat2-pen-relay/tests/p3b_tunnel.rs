@@ -476,14 +476,18 @@ fn p3b_tunnel_going_away_ends_its_streams_with_the_clients_code() {
 }
 
 /// The tunnel branch of `toClient`: a client that does not read (window) or a queue that refuses ends the stream
-/// 4408; the metering gate may hold a frame back; a charge that reaches the cap finishes the over-cap pass.
+/// 4408; an account past its cap (`mayForward`) ends the stream and every metered stream 4430; a charge that reaches
+/// the cap queues its frame first, then the over-cap pass ends the metered streams. Control streams are spared.
 #[test]
 fn p3b_forwarding_to_a_stream_follows_the_window_queue_and_meter() {
     let mut rm = ModelRoom::new(cfg(), RoomConfig::default());
     let t = rm.open_tunnel("10.0.0.1");
+    let (ctl, ok) = rm.add_tunnel(ModelRoom::sock("10.0.0.1", true));
+    assert!(ok);
     rm.open(t, 1);
     rm.open(t, 2);
-    rm.take_uplink();
+    rm.open(ctl, 1);
+    assert_eq!(rm.take_uplink(), [Ev::Open(1), Ev::Open(2), Ev::Open(3)]);
     rm.tunnels[t].sent = SOCKET_WINDOW as u64 - 8;
     rm.node_data(1, b"abc");
     assert_eq!(
@@ -498,17 +502,28 @@ fn p3b_forwarding_to_a_stream_follows_the_window_queue_and_meter() {
     rm.tunnels[t].sent = 0;
     rm.forward_allowed = false;
     rm.node_data(2, b"held");
-    assert!(rm.take_tunnel(t).is_empty());
+    assert_eq!(rm.take_tunnel(t), [Ev::Close(2, OVER_CAP)]);
+    assert_eq!(rm.take_uplink(), [Ev::Close(2, OVER_CAP)]);
+    assert!(rm.take_tunnel(ctl).is_empty());
+
     rm.forward_allowed = true;
+    rm.open(t, 3);
+    assert_eq!(rm.take_uplink(), [Ev::Open(4)]);
     rm.reach_cap_on_offer = true;
-    rm.node_data(2, b"cap");
-    assert_eq!(rm.take_tunnel(t), [data(2, b"cap")]);
+    rm.node_data(4, b"cap");
+    assert_eq!(rm.take_tunnel(t), [data(3, b"cap"), Ev::Close(3, OVER_CAP)]);
+    assert_eq!(rm.take_uplink(), [Ev::Close(4, OVER_CAP)]);
     assert_eq!(rm.over_cap_finished, 1);
+    rm.node_data(3, b"control");
+    assert_eq!(rm.take_tunnel(ctl), [data(1, b"control")]);
+    assert_eq!(rm.over_cap_finished, 2, "a control stream is spared");
+
     rm.reach_cap_on_offer = false;
-    rm.tunnels[t].refuse_offers = true;
-    rm.node_data(2, b"full");
-    assert_eq!(rm.take_tunnel(t), [Ev::Close(2, TIMEOUT)]);
-    assert_eq!(rm.take_uplink(), [Ev::Close(2, TIMEOUT)]);
+    rm.tunnels[ctl].refuse_offers = true;
+    rm.node_data(3, b"full");
+    assert_eq!(rm.take_tunnel(ctl), [Ev::Close(1, TIMEOUT)]);
+    assert_eq!(rm.take_uplink(), [Ev::Close(3, TIMEOUT)]);
+    assert_eq!(rm.live_sessions(), 0);
 }
 
 /// `acceptTunnel`: offline 4404, a cross-tenant 4404 from `checkClientAccount`, an expired entitlement 4403.

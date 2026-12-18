@@ -1,8 +1,9 @@
 //! Lane P3-B against the Go oracle: each scenario runs step by step on the tunnel paths (over `p3b_support::ModelRoom`)
 //! and on a real Go `goat2-pen relay serve --plain --enable-v2-tunnel` built from this checkout, and after every step
 //! what the uplink and each tunnel socket received must match. The Go side is driven over WebSockets: an uplink that
-//! answers the challenge with a fresh identity, and tunnel clients. Within a step, the frames on one socket are
-//! compared as a multiset, because Go walks a tunnel's streams in map order.
+//! answers the challenge with a fresh identity, and tunnel clients. Each socket's events are compared in order,
+//! except that a run of CLOSE frames toward the uplink is compared as a set, because Go walks a tunnel's streams in
+//! map order when it closes them. The model's bucket clock follows real time, as Go's does.
 //!
 //! The Go child runs in a scratch `HOME` with an empty environment but `PATH`, never a live data home.
 #![cfg(unix)]
@@ -33,7 +34,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 /// Bound on waiting for one expected event.
 const WAIT: Duration = Duration::from_secs(10);
-/// How long a socket must stay quiet at the end of a scenario.
+/// How long a socket must stay quiet at the end of a scenario (a receive bounded by it, which returns at once on an
+/// extra event).
 const QUIET: Duration = Duration::from_millis(300);
 
 fn goat2_pen() -> PathBuf {
@@ -55,9 +57,19 @@ fn goat2_pen() -> PathBuf {
     .clone()
 }
 
-/// One Go relay child with v2 tunnels on, killed and reaped on drop.
+/// Kills and reaps a child on drop, from the moment it is spawned.
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// One Go relay child with v2 tunnels on.
 struct GoRelay {
-    child: Child,
+    _child: Reaped,
     url: String,
     _home: tempfile::TempDir,
 }
@@ -65,24 +77,26 @@ struct GoRelay {
 impl GoRelay {
     fn spawn() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let mut child = Command::new(goat2_pen())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", home.path())
-            .args([
-                "relay",
-                "serve",
-                "--plain",
-                "--listen",
-                "127.0.0.1:0",
-                "--enable-v2-tunnel",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn goat2-pen relay serve");
-        let stdout = child.stdout.take().unwrap();
+        let mut child = Reaped(
+            Command::new(goat2_pen())
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", home.path())
+                .args([
+                    "relay",
+                    "serve",
+                    "--plain",
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--enable-v2-tunnel",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn goat2-pen relay serve"),
+        );
+        let stdout = child.0.stdout.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut r = BufReader::new(stdout);
@@ -102,17 +116,10 @@ impl GoRelay {
             .unwrap_or_else(|| panic!("unexpected relay line {line:?}"))
             .to_owned();
         Self {
-            child,
+            _child: child,
             url: format!("http://{addr}"),
             _home: home,
         }
-    }
-}
-
-impl Drop for GoRelay {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -141,12 +148,15 @@ impl GoSock {
     }
 
     async fn send(&mut self, b: Vec<u8>) {
+        self.try_send(b).await.expect("write to the Go relay");
+    }
+
+    async fn try_send(&mut self, b: Vec<u8>) -> Result<(), tokio_tungstenite::tungstenite::Error> {
         self.tx
             .as_mut()
             .unwrap()
             .send(Message::Binary(b.into()))
             .await
-            .unwrap();
     }
 
     /// Close with a code, or drop the connection without a close frame (`None`, the relay sees 1006).
@@ -185,9 +195,8 @@ impl GoSock {
     }
 
     async fn quiet(&mut self) -> Vec<Ev> {
-        tokio::time::sleep(QUIET).await;
         let mut extra = Vec::new();
-        while let Ok(ev) = self.rx.try_recv() {
+        while let Ok(Some(ev)) = tokio::time::timeout(QUIET, self.rx.recv()).await {
             extra.push(ev);
         }
         extra
@@ -220,7 +229,8 @@ async fn dial(url: &str, path: &str) -> Ws {
 }
 
 /// An authenticated uplink for a fresh node, and its node id. The relay says nothing when the answer is accepted, so
-/// a probe tunnel proves it: once a tunnel is not closed 4404 at once, the node is online.
+/// probe tunnels prove it: each sends OPEN for SID 0, which Go answers with 4404 while the node is offline (at accept)
+/// and with 4402 once it is online (§openTunnelStream§'s first check). Neither takes a room SID or reaches the uplink.
 async fn uplink(url: &str) -> (GoSock, String) {
     let id = PenIdentity::generate().unwrap();
     let node = id.node_id();
@@ -236,15 +246,16 @@ async fn uplink(url: &str) -> (GoSock, String) {
     let answer = challenge::answer(&id, &origin, &challenge).unwrap();
     ws.send(Message::Binary(answer.into())).await.unwrap();
     let up = GoSock::start(ws);
-    for _ in 0..100 {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while tokio::time::Instant::now() < deadline {
         let mut probe = GoSock::start(dial(url, &format!("/v2/tunnel/{node}")).await);
-        match tokio::time::timeout(Duration::from_millis(200), probe.rx.recv()).await {
-            Ok(Some(Ev::Closed(4404))) => tokio::time::sleep(Duration::from_millis(20)).await,
-            Err(_) => {
-                probe.gone(Some(1000)).await;
-                return (up, node);
-            }
-            other => panic!("probe tunnel saw {other:?}"),
+        // While the node is offline Go may close the probe 4404 before this write: the close is still read below.
+        let _ = probe.try_send(MuxFrame::open(0).encode()).await;
+        let got = probe.take(1).await;
+        match got[..] {
+            [Ev::Closed(4404)] => continue,
+            [Ev::Closed(4402)] => return (up, node),
+            _ => panic!("probe tunnel saw {got:?}"),
         }
     }
     panic!("the uplink never came online");
@@ -278,8 +289,18 @@ fn close(t: usize, sid: u32, code: u16) -> Step {
     Step::Frame(t, MuxFrame::close(sid, code).encode())
 }
 
-fn sorted(mut v: Vec<Ev>) -> Vec<Ev> {
-    v.sort();
+/// Go walks a tunnel's streams in map order when it closes them, so each run of consecutive CLOSE frames toward the
+/// uplink is compared as a set; every other event keeps its order.
+fn close_runs_sorted(mut v: Vec<Ev>) -> Vec<Ev> {
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j < v.len() && matches!(v[j], Ev::Close(..)) {
+            j += 1;
+        }
+        v[i..j].sort();
+        i = j.max(i + 1);
+    }
     v
 }
 
@@ -298,6 +319,8 @@ async fn differential(name: &str, steps: Vec<Step>) {
     );
     let mut compared = 0usize;
     for (i, step) in steps.iter().enumerate() {
+        // Go's buckets refill on its real clock, so the model's follows real time too.
+        rm.now = std::time::Instant::now();
         let mut skip_tunnel = None;
         match step.clone() {
             Step::Tunnel => {
@@ -334,8 +357,8 @@ async fn differential(name: &str, steps: Vec<Step>) {
         if !up_gone {
             let got = up.take(want_up.len()).await;
             assert_eq!(
-                sorted(got),
-                sorted(want_up.clone()),
+                close_runs_sorted(got),
+                close_runs_sorted(want_up.clone()),
                 "{name}: step {i} {step:?}: uplink (Go left, Rust right)"
             );
             compared += want_up.len();
@@ -347,12 +370,11 @@ async fn differential(name: &str, steps: Vec<Step>) {
             }
             let got = sock.take(want.len()).await;
             assert_eq!(
-                sorted(got),
-                sorted(want.clone()),
+                got, want,
                 "{name}: step {i} {step:?}: tunnel {t} (Go left, Rust right)"
             );
             compared += want.len();
-            if want.iter().any(|e| matches!(e, Ev::Closed(_))) {
+            if got.iter().any(|e| matches!(e, Ev::Closed(_))) {
                 sock.gone = true;
             }
         }
