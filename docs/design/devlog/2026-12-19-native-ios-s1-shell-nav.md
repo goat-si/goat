@@ -40,9 +40,33 @@ navigator every other lane mounts its screens through. Truth is the React Native
 
 ## Proof
 
-- `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings (observed).
-- NOT RUN: `swift test`, `swift build --build-tests -Xswiftc -warnings-as-errors`, iOS Simulator
-  build. The lane machine has Command Line Tools only; runs go to a Mac with Xcode through
-  `task.create`. An early run on a shared review checkout is not counted: another review moved that
-  checkout during the run.
-- NOT RUN: simulator captures. The trunk keeper captures after merge.
+- PR 1 at 8c2afd4412 (observed, Xcode 27.3):
+  - `swift build --build-tests -Xswiftc -warnings-as-errors`: exit 0.
+  - `swift test`: 416 executed, 0 failures, 4 skipped. `GoatNavigationTests`: 16/16.
+  - iOS Simulator build with warnings as errors: BUILD SUCCEEDED.
+  - check-discipline: 0 findings.
+  - Review: round 1 FAIL with 7 P1, all fixed; round 2 PASS.
+- PR 2 at 60d7d295f5 (observed):
+  - warnings-as-errors build: exit 0.
+  - `swift test`: 426 executed, 0 failures, 5 skipped. `S1WorkspaceShellTests`: 9/9.
+  - iOS Simulator build: BUILD SUCCEEDED.
+  - check-discipline: 0 findings.
+- An early run on a shared review checkout does not count: another review moved that checkout
+  during the run.
+- Headless renders: `S1ShellEvidenceRenderTests` (`GOAT_SNAPSHOT_DIR`).
+  - On the iOS Simulator, `CALayer.render` draws no glass or material, so the phone dock and the
+    popover come out without their backgrounds. Phone evidence therefore uses the macOS-host renders.
+  - iPad evidence uses the Simulator renders.
+- NOT RUN: simulator captures of the running app. This machine has no XcodeGen; the trunk keeper
+  captures after merge.
+
+## Pass-3 rows (trunk 9066f3fcd5)
+
+- P3A-01, -02, -04, -06: the account-menu rows open RN's routes through the navigator.
+- P3A-07: the "Open PR in browser" card is deleted.
+- P3A-03: no Pull requests badge outside demo mode.
+- P3A-09: avatar and card both show "G".
+- P3A-12: the fallback shadow is kept on the header circle and the machine pill.
+- Not done:
+  - P3A-08 (fleet subtitle): the native workspace snapshot carries no relayed-fleet counts.
+  - P3A-12 for the Library machine chip: that chip is in `LibraryTabView.swift` (lane S5).
