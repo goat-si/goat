@@ -60,20 +60,49 @@ impl ForegroundUnread {
 }
 
 /// The codes of a non-confirmed background observation that only say the app could not be read
-/// (never a lock, secure screen or policy answer), so a Home press may still try the escape.
+/// (never a lock, secure screen, curtain or policy answer), so a Home press may still try the
+/// escape. A receipt without a code proves nothing and is not one of them.
 pub(crate) fn is_unreadable_foreground_code(code: Option<&str>) -> bool {
-    match code {
-        None => true,
-        Some(code) => matches!(
+    code.is_some_and(|code| {
+        matches!(
             code.trim().to_ascii_lowercase().as_str(),
             "foreground_app_unknown"
                 | "ax_timeout"
                 | "accessibility_busy"
                 | "uiautomation_busy"
                 | "window_not_ready"
-                | "transport_error"
                 | "app_unresponsive"
-        ),
+        )
+    })
+}
+
+/// Accessibility contention: the app's tree is busy, which says nothing about lock or policy.
+pub(crate) fn is_accessibility_busy(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_lowercase().as_str(),
+        "accessibility_busy" | "uiautomation_busy"
+    )
+}
+
+/// A failed foreground read the Home escape may follow: accessibility contention, or a timeout or
+/// unreadable-app answer the daemon reported as an unknown code. Every typed refusal (policy,
+/// control lock, curtain, stale snapshot, missing device) keeps its own answer.
+pub(crate) fn escape_eligible_error(err: &PhoneError) -> bool {
+    match err {
+        PhoneError::Busy { code, .. } => is_accessibility_busy(code),
+        PhoneError::Transport(msg) => {
+            let msg = msg.trim().to_ascii_lowercase();
+            msg.contains("timed out")
+                || msg.contains("timeout")
+                || [
+                    "foreground_app_unknown",
+                    "window_not_ready",
+                    "app_unresponsive",
+                ]
+                .iter()
+                .any(|code| msg.starts_with(code))
+        }
+        _ => false,
     }
 }
 
@@ -117,11 +146,14 @@ pub(crate) fn foreground_unread_refusal(
 
 impl Goat2PhoneAdapter {
     /// Decides a single Home press whose live foreground read failed (see the module docs).
-    /// `live_locked` is the lock state the failed read still reported, if any.
+    /// `last_known_fg` is the foreground known before this read (the read may have cleared the
+    /// cache); `live_locked` is the lock state the failed read still reported, if any.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn home_escape_without_foreground(
         &self,
         device_id: &str,
         method: &str,
+        last_known_fg: Option<&str>,
         expected_peer: Option<UdsPeerIdentity>,
         live_locked: Option<bool>,
         unread: ForegroundUnread,
@@ -141,33 +173,32 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .cloned();
-        if let Some(obs) = cached {
-            if obs.locked == Some(true) {
-                return Err(refused(
-                    "device_locked",
-                    "device locked before mutating action",
-                ));
-            }
-            if let Some(fg) = obs
-                .foreground_bundle
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+        if cached.as_ref().is_some_and(|obs| obs.locked == Some(true)) {
+            return Err(refused(
+                "device_locked",
+                "device locked before mutating action",
+            ));
+        }
+        let cached_fg = cached.and_then(|obs| obs.foreground_bundle);
+        for fg in [last_known_fg, cached_fg.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let platform = self.resolve_device_platform(device_id).await;
+            if let PolicyDecision::Deny { code, reason } =
+                self.policy_guard.evaluate(&PolicyContext {
+                    device_id: device_id.to_owned(),
+                    platform,
+                    foreground_bundle: Some(fg.to_owned()),
+                    allow_control: true,
+                    method: method.to_owned(),
+                    is_mutating: true,
+                    secret_handle: None,
+                })
             {
-                let platform = self.resolve_device_platform(device_id).await;
-                if let PolicyDecision::Deny { code, reason } =
-                    self.policy_guard.evaluate(&PolicyContext {
-                        device_id: device_id.to_owned(),
-                        platform,
-                        foreground_bundle: Some(fg.to_owned()),
-                        allow_control: true,
-                        method: method.to_owned(),
-                        is_mutating: true,
-                        secret_handle: None,
-                    })
-                {
-                    return Err(refused(&code, &reason));
-                }
+                return Err(refused(&code, &reason));
             }
         }
         let answer = tokio::time::timeout(

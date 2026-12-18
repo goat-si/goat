@@ -71,7 +71,10 @@ impl Goat2PhoneEngine {
                     } else {
                         let mut candidates = vec![explicit];
                         candidates.extend(alias.as_deref().filter(|a| *a != explicit));
-                        return Err(self.unplugged_device_refusal(ctx, &candidates).await);
+                        let complete = report.errors.is_empty();
+                        return Err(self
+                            .unplugged_device_refusal(ctx, &candidates, complete)
+                            .await);
                     }
                 }
             }

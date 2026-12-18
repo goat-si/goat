@@ -15,15 +15,18 @@ const UNPLUGGED_NEXT_STEP: &str = "If the phone was unplugged, call device.close
 
 impl Goat2PhoneEngine {
     /// The `device_not_found` refusal for binding `candidates` (the requested id, then its alias),
-    /// after releasing a control lease this thread still holds on one of them.
+    /// after releasing a control lease this thread still holds on one of them. The release runs
+    /// only when `discovery_complete` (every platform answered), so a failed refresh never
+    /// releases a phone that may still be connected.
     pub(super) async fn unplugged_device_refusal(
         &self,
         ctx: &PhoneCallCtx,
         candidates: &[&str],
+        discovery_complete: bool,
     ) -> PhoneError {
         let owner = format!("screen-cell:{}", ctx.thread.as_str());
         let mut released = false;
-        for device_id in candidates {
+        for device_id in candidates.iter().filter(|_| discovery_complete) {
             let Some(lock) = self.adapter.lock_state(device_id).await else {
                 continue;
             };

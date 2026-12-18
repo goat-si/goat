@@ -203,6 +203,8 @@ fn policy_code(code: &str) -> &str {
         | "secure_field_requires_fill_secret"
         | "control_disabled"
         | "foreground_app_unknown"
+        | "app_unresponsive"
+        | "stale_observation"
         | "foreground_changed"
         | "sensitive_window_visible"
         | "recents_sensitive_preview"

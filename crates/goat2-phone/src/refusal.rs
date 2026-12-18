@@ -53,6 +53,7 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "hard_denied_app" => "hard_denied_app",
         "blocked_bundle" => "blocked_bundle",
         "foreground_app_unknown" => "foreground_app_unknown",
+        "app_unresponsive" => "app_unresponsive",
         "foreground_changed" => "foreground_changed",
         "secure_screen_detected" => "secure_screen_detected",
         "secure_element_blocked" => "secure_element_blocked",

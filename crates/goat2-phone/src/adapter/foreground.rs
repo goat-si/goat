@@ -2,7 +2,8 @@
 //! including the fast `probe_foreground` path and graceful `observe_background` fallback.
 
 use super::home_escape::{
-    ForegroundUnread, foreground_unread_refusal, is_unreadable_foreground_code,
+    ForegroundUnread, escape_eligible_error, foreground_unread_refusal, is_accessibility_busy,
+    is_unreadable_foreground_code,
 };
 use super::*;
 use crate::guards::{detail_has_attested_surface_metadata, detect_sensitive_surface_leak};
@@ -321,6 +322,7 @@ impl Goat2PhoneAdapter {
                                     .home_escape_without_foreground(
                                         device_id,
                                         method,
+                                        prev_fg.as_deref(),
                                         Some(probe_peer),
                                         probe.locked,
                                         unread,
@@ -355,11 +357,12 @@ impl Goat2PhoneAdapter {
                     // Graceful fallback to background observe below.
                 }
                 Err(PhoneError::Busy { code, reason }) => {
-                    if allow_unlocked_home_escape {
+                    if allow_unlocked_home_escape && is_accessibility_busy(&code) {
                         return self
                             .home_escape_without_foreground(
                                 device_id,
                                 method,
+                                prev_fg.as_deref(),
                                 expected_peer,
                                 None,
                                 ForegroundUnread::Slow,
@@ -372,11 +375,12 @@ impl Goat2PhoneAdapter {
                 Err(err) => {
                     let unread =
                         ForegroundUnread::classify(None, Some(&err), probe_started.elapsed());
-                    if allow_unlocked_home_escape {
+                    if allow_unlocked_home_escape && escape_eligible_error(&err) {
                         return self
                             .home_escape_without_foreground(
                                 device_id,
                                 method,
+                                prev_fg.as_deref(),
                                 expected_peer,
                                 None,
                                 unread,
@@ -410,6 +414,7 @@ impl Goat2PhoneAdapter {
                             .home_escape_without_foreground(
                                 device_id,
                                 method,
+                                prev_fg.as_deref(),
                                 expected_peer,
                                 None,
                                 unread,
@@ -435,11 +440,12 @@ impl Goat2PhoneAdapter {
                 ));
             }
             Err(PhoneError::Busy { code, reason }) => {
-                if allow_unlocked_home_escape {
+                if allow_unlocked_home_escape && is_accessibility_busy(&code) {
                     return self
                         .home_escape_without_foreground(
                             device_id,
                             method,
+                            prev_fg.as_deref(),
                             expected_peer,
                             None,
                             ForegroundUnread::Slow,
@@ -452,11 +458,12 @@ impl Goat2PhoneAdapter {
             Err(err) => {
                 let unread =
                     ForegroundUnread::classify(None, Some(&err), observe_started.elapsed());
-                if allow_unlocked_home_escape {
+                if allow_unlocked_home_escape && escape_eligible_error(&err) {
                     return self
                         .home_escape_without_foreground(
                             device_id,
                             method,
+                            prev_fg.as_deref(),
                             expected_peer,
                             None,
                             unread,
@@ -541,6 +548,7 @@ impl Goat2PhoneAdapter {
                         .home_escape_without_foreground(
                             device_id,
                             method,
+                            prev_fg.as_deref(),
                             Some(probe_peer),
                             fresh_locked,
                             unread,

@@ -140,6 +140,10 @@ fn stale_observation_and_app_unresponsive_keep_their_codes_and_steps() {
         assert!(err.nothing_sent());
         assert!(err.next_step().unwrap().contains(step), "{err:?}");
         assert!(!format!("{err:?}").contains("private"));
+        // A fallback coordinate tap reports the same refusal as a policy error.
+        let err = map_adapter_error(&denied(code), Effect::NotSent);
+        assert_eq!(err.code(), code, "{err:?}");
+        assert!(err.next_step().unwrap().contains(step), "{err:?}");
     }
 }
 

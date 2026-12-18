@@ -74,6 +74,23 @@ issues is fixed; what only the `agent-iphone` sidecar can fix is listed below fo
 8. #5820: delegated to a research child on a Linux lane machine; no host-side bug found (below).
 9. Out of scope: #6351 (owned by OPT-14), #6346 (main-thread AX load; needs sidecar fields that do
    not exist yet).
+10. Review round 1 (Codex gpt-6.3-astra, high; no P0, four P1, all fixed with fail-first tests):
+    - The Home escape now follows only recognized read failures (accessibility busy, a timeout or
+      unreadable-app answer); typed daemon refusals (`hard_denied_app`, curtain, sensitive window,
+      control lock, device busy) keep their answer (`home_never_escapes_a_typed_daemon_refusal`).
+    - The escape checks the foreground known before the read, which a bundle-less background read
+      may have cleared (`a_read_naming_no_app_keeps_the_denied_app_seen_before`).
+    - A `phone.batch` press step goes to the adapter as a batch step
+      (`Goat2PhoneAdapter::act_batch_step`), so it never takes the escape
+      (`hung_app_home_escape_is_single_press_only`).
+    - `openApp` settles only on an explicit unlocked answer read from the daemon instance seen just
+      before the launch (`open_app_transport_error_stays_unknown_without_an_unlocked_answer`).
+    - P2 fixed: the unplugged release runs only after a discovery with no platform errors
+      (`an_incomplete_discovery_never_releases_the_lease`); `app_unresponsive` and
+      `stale_observation` survive the policy-error mapping of fallback taps. P3 fixed: the cell
+      README. P2 left as follow-up: the input budget is checked when the call starts, not again
+      right before the adapter dispatches after its foreground check; a slow check can still use
+      up the margin.
 
 ## Active Branches/SHAs
 

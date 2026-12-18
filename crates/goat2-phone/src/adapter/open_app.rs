@@ -3,8 +3,10 @@
 //! On a physical iPhone an app switch can outlast the daemon's own call, so `openApp` came back
 //! as a transport error (`unknown_outcome`, session tainted) even when the app had come to the
 //! front. When the launch outcome is uncertain, the host reads the foreground app once, bounded by
-//! [`OPEN_APP_VERIFY_TIMEOUT`]: the requested app in front of an unlocked device settles the call
-//! as done (with the activation time); anything else keeps the uncertain outcome and its taint.
+//! [`OPEN_APP_VERIFY_TIMEOUT`]: the requested app in front of a device that explicitly reports
+//! unlocked, read from the same daemon instance the launch went to, settles the call as done (with
+//! the activation time); anything else (no lock answer, another daemon, another app) keeps the
+//! uncertain outcome and its taint.
 //! A launch that answered done reports its activation time too.
 
 use std::time::{Duration, Instant};
@@ -25,12 +27,14 @@ fn nonempty(bundle: Option<String>) -> Option<String> {
 }
 
 impl Goat2PhoneAdapter {
-    /// Settles the sidecar's answer to `openApp(bundle_id)` sent at `started` (see module docs).
+    /// Settles the sidecar's answer to `openApp(bundle_id)` sent at `started` to the daemon
+    /// `dispatch_peer` (see module docs).
     pub(super) async fn settle_open_app(
         &self,
         target: &CommandTarget,
         bundle_id: &str,
         started: Instant,
+        dispatch_peer: Option<UdsPeerIdentity>,
         result: Result<CommandReceipt, PhoneError>,
     ) -> Result<CommandReceipt, PhoneError> {
         let uncertain = match &result {
@@ -50,12 +54,19 @@ impl Goat2PhoneAdapter {
                 r
             });
         }
+        let Some(dispatch_peer) = dispatch_peer else {
+            return result;
+        };
         let live = tokio::time::timeout(OPEN_APP_VERIFY_TIMEOUT, self.read_live_foreground(target))
             .await
             .ok()
             .flatten();
         match live {
-            Some((fg, locked)) if fg.eq_ignore_ascii_case(bundle_id) && locked != Some(true) => {
+            Some((fg, locked, peer))
+                if fg.eq_ignore_ascii_case(bundle_id)
+                    && locked == Some(false)
+                    && peer == dispatch_peer =>
+            {
                 Ok(CommandReceipt {
                     verdict: CommandVerdict::Confirmed,
                     effect: ActionEffect::Done,
@@ -76,19 +87,22 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// The live foreground app and lock flag, from `probe_foreground` when the daemon offers it,
-    /// else from a background observe. `None` when neither names an app.
-    async fn read_live_foreground(&self, target: &CommandTarget) -> Option<(String, Option<bool>)> {
+    /// The live foreground app, lock flag and answering daemon, from `probe_foreground` when the
+    /// daemon offers it, else from a background observe. `None` when neither names an app.
+    async fn read_live_foreground(
+        &self,
+        target: &CommandTarget,
+    ) -> Option<(String, Option<bool>, UdsPeerIdentity)> {
         if self.sidecar_capabilities().await.probe_foreground
-            && let Ok((probe, _, _)) = self
+            && let Ok((probe, _, peer)) = self
                 .sidecar
                 .probe_foreground_with_identity(&target.device_id)
                 .await
             && let Some(fg) = nonempty(probe.foreground_bundle)
         {
-            return Some((fg, probe.locked));
+            return Some((fg, probe.locked, peer));
         }
-        let (receipt, _) = self
+        let (receipt, peer) = self
             .sidecar
             .observe_background_with_identity(target)
             .await
@@ -97,6 +111,6 @@ impl Goat2PhoneAdapter {
             return None;
         }
         let guard = parse_cached_observation(&receipt);
-        nonempty(guard.foreground_bundle).map(|fg| (fg, guard.locked))
+        nonempty(guard.foreground_bundle).map(|fg| (fg, guard.locked, peer))
     }
 }

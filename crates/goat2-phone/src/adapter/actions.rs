@@ -576,6 +576,11 @@ impl Goat2PhoneAdapter {
                 self.scroll_until_visible_sidecar(&target, options, act_fg, expected_peer)
                     .await
             } else {
+                // The daemon instance the launch goes to, so a settling readback must come from it.
+                let dispatch_peer = match command {
+                    PhoneCommand::OpenApp { .. } => self.sidecar_capabilities_with_peer().await.1,
+                    _ => None,
+                };
                 let dispatch_started = std::time::Instant::now();
                 let result = self
                     .sidecar
@@ -583,8 +588,14 @@ impl Goat2PhoneAdapter {
                     .await;
                 let result = match &command {
                     PhoneCommand::OpenApp { bundle_id } => {
-                        self.settle_open_app(&target, bundle_id, dispatch_started, result)
-                            .await
+                        self.settle_open_app(
+                            &target,
+                            bundle_id,
+                            dispatch_started,
+                            dispatch_peer,
+                            result,
+                        )
+                        .await
                     }
                     _ => result,
                 };

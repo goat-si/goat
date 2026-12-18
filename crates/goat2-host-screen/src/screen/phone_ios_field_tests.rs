@@ -20,6 +20,10 @@ const THREAD: &str = "t-field";
 struct FakeState {
     connected: bool,
     lease_owner: &'static str,
+    /// Background foreground reads time out (a hung app); `lock_state` still says unlocked.
+    hung: bool,
+    /// `refresh_devices` fails, so discovery is incomplete.
+    refresh_fails: bool,
 }
 
 struct Fake {
@@ -64,6 +68,27 @@ fn spawn(state: FakeState) -> Fake {
             let params = req["params"].clone();
             let st = state_t.lock().unwrap().clone();
             let result = match method.as_str() {
+                "observe" if st.hung && params["background"] == true => {
+                    let mut out = json!({
+                        "id": id, "ok": false,
+                        "error": { "code": "ax_timeout", "message": "timed out" }
+                    })
+                    .to_string();
+                    out.push('\n');
+                    let _ = write_half.write_all(out.as_bytes()).await;
+                    continue;
+                }
+                "lock_state" => json!({ "lockState": "unlocked" }),
+                "refresh_devices" if st.refresh_fails => {
+                    let mut out = json!({
+                        "id": id, "ok": false,
+                        "error": { "code": "usbmuxd_unreachable", "message": "no answer" }
+                    })
+                    .to_string();
+                    out.push('\n');
+                    let _ = write_half.write_all(out.as_bytes()).await;
+                    continue;
+                }
                 "list_devices" | "refresh_devices" | "describe" => {
                     json!({ "devices": if st.connected { vec![device_row()] } else { vec![] } })
                 }
@@ -141,6 +166,8 @@ async fn observe_reports_the_host_curtain_that_refuses_input() {
     let fake = spawn(FakeState {
         connected: true,
         lease_owner: "screen-cell:t-field",
+        hung: false,
+        refresh_fails: false,
     });
     let engine = engine(&fake);
     fake.adapter
@@ -192,6 +219,8 @@ async fn binding_an_unplugged_phone_releases_this_threads_lease() {
     let fake = spawn(FakeState {
         connected: false,
         lease_owner: "screen-cell:t-field",
+        hung: false,
+        refresh_fails: false,
     });
     let engine = engine(&fake);
     let err = engine
@@ -219,6 +248,8 @@ async fn binding_an_unplugged_phone_leaves_another_threads_lease_alone() {
     let fake = spawn(FakeState {
         connected: false,
         lease_owner: "screen-cell:someone-else",
+        hung: false,
+        refresh_fails: false,
     });
     let engine = engine(&fake);
     let err = engine
@@ -242,6 +273,8 @@ async fn input_on_a_physical_phone_needs_cell_budget_to_see_its_outcome() {
     let fake = spawn(FakeState {
         connected: true,
         lease_owner: "screen-cell:t-field",
+        hung: false,
+        refresh_fails: false,
     });
     let engine = engine(&fake);
     engine
@@ -288,5 +321,88 @@ async fn input_on_a_physical_phone_needs_cell_budget_to_see_its_outcome() {
             .any(|(method, _)| method == "act"),
         "the press reached the phone"
     );
+    fake.server.abort();
+}
+
+/// #6367 review P1: the hung-app Home escape is for a single press only; a `phone.batch` press
+/// step keeps batch rules and sends nothing.
+#[tokio::test]
+async fn hung_app_home_escape_is_single_press_only() {
+    let fake = spawn(FakeState {
+        connected: true,
+        lease_owner: "screen-cell:t-field",
+        hung: false,
+        refresh_fails: false,
+    });
+    let engine = engine(&fake);
+    engine
+        .call(ctx(1, true, PLENTY), PhoneMethod::PhoneObserve, json!({}))
+        .await
+        .expect("observe the allowed app first");
+    fake.state.lock().unwrap().hung = true;
+    let acts = |fake: &Fake| {
+        fake.writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "act" || m == "batch")
+            .count()
+    };
+
+    let batch = engine
+        .call(
+            ctx(2, true, PLENTY),
+            PhoneMethod::PhoneBatch,
+            json!({ "steps": [{ "method": "press", "args": { "button": "home" } }] }),
+        )
+        .await;
+    match &batch {
+        Ok(reply) => assert_ne!(reply.value["completedSteps"], json!(1), "{}", reply.value),
+        Err(err) => assert!(err.nothing_sent(), "{err:?}"),
+    }
+    assert_eq!(
+        acts(&fake),
+        0,
+        "a batch Home step must not escape: {batch:?}"
+    );
+
+    engine
+        .call(
+            ctx(3, true, PLENTY),
+            PhoneMethod::PhonePress,
+            json!({ "button": "home" }),
+        )
+        .await
+        .expect("a single Home press leaves the hung app");
+    assert_eq!(acts(&fake), 1);
+    fake.server.abort();
+}
+
+/// #6350 review P2: an incomplete discovery (one platform failed) never releases the lease, since
+/// the phone may still be connected.
+#[tokio::test]
+async fn an_incomplete_discovery_never_releases_the_lease() {
+    let fake = spawn(FakeState {
+        connected: false,
+        lease_owner: "screen-cell:t-field",
+        hung: false,
+        refresh_fails: true,
+    });
+    let local = goat2_phone::MockPhoneDriver::new("sim-local-1");
+    fake.adapter
+        .register_device_driver(local.descriptor(), Arc::new(local))
+        .await;
+    let engine = engine(&fake);
+    let err = engine
+        .call(
+            ctx(1, false, PLENTY),
+            PhoneMethod::PhoneBind,
+            json!({ "deviceId": DEVICE }),
+        )
+        .await
+        .expect_err("a phone missing from an incomplete discovery does not bind");
+    assert_eq!(err.code(), "device_not_found");
+    assert!(!err.message().contains("was released"), "{}", err.message());
+    assert!(fake.writes.lock().unwrap().is_empty());
     fake.server.abort();
 }

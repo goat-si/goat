@@ -19,6 +19,8 @@ struct FakeState {
     open_fails: bool,
     /// What `probe_foreground` names after the launch.
     foreground: &'static str,
+    /// The lock flag `probe_foreground` reports.
+    locked: Option<bool>,
 }
 
 fn spawn(
@@ -59,7 +61,7 @@ fn spawn(
                 "status" => ok(json!({ "capabilities": { "probeForeground": true } })),
                 "probe_foreground" => ok(json!({
                     "foregroundBundle": state.foreground,
-                    "locked": false,
+                    "locked": state.locked,
                     "secureScreenDetected": false,
                     "privacyCurtainActive": false,
                 })),
@@ -119,6 +121,7 @@ async fn open_app_transport_error_settles_done_when_the_app_is_in_front() {
     let (adapter, server, _methods, _dir) = spawn(FakeState {
         open_fails: true,
         foreground: BUNDLE,
+        locked: Some(false),
     });
     let r = adapter.act(target(), open_app()).await;
     assert_eq!(r.verdict, CommandVerdict::Confirmed, "{r:?}");
@@ -138,6 +141,7 @@ async fn open_app_transport_error_stays_unknown_when_another_app_is_in_front() {
     let (adapter, server, _methods, _dir) = spawn(FakeState {
         open_fails: true,
         foreground: "com.apple.springboard",
+        locked: Some(false),
     });
     let r = adapter.act(target(), open_app()).await;
     assert_eq!(r.effect, ActionEffect::Unknown, "{r:?}");
@@ -150,6 +154,7 @@ async fn confirmed_open_app_reports_activation_ms() {
     let (adapter, server, methods, _dir) = spawn(FakeState {
         open_fails: false,
         foreground: BUNDLE,
+        locked: Some(false),
     });
     let r = adapter.act(target(), open_app()).await;
     assert_eq!(r.verdict, CommandVerdict::Confirmed, "{r:?}");
@@ -162,5 +167,19 @@ async fn confirmed_open_app_reports_activation_ms() {
             .any(|m| m.starts_with("probe_foreground")),
         "a confirmed launch needs no extra foreground read"
     );
+    server.abort();
+}
+
+/// Review P1: without an explicit unlocked answer the launch stays uncertain.
+#[tokio::test]
+async fn open_app_transport_error_stays_unknown_without_an_unlocked_answer() {
+    let (adapter, server, _methods, _dir) = spawn(FakeState {
+        open_fails: true,
+        foreground: BUNDLE,
+        locked: None,
+    });
+    let r = adapter.act(target(), open_app()).await;
+    assert_eq!(r.effect, ActionEffect::Unknown, "{r:?}");
+    assert!(next_input_refused_tainted(&adapter).await);
     server.abort();
 }

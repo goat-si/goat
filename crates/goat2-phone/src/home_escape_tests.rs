@@ -14,11 +14,12 @@ const DEVICE: &str = "00008130-HUNGAPP";
 
 #[derive(Clone)]
 struct FakeState {
-    /// What `probe_foreground` answers: `None` is an `ax_timeout` error, `Some(v)` the result.
+    /// What `probe_foreground` answers: `None` is a `probe_error` error, `Some(v)` the result.
     probe: Option<Value>,
+    probe_error: &'static str,
     /// `lock_state` answer; `None` is `method_not_found`.
     lock_state: Option<&'static str>,
-    observed_bundle: &'static str,
+    observed_bundle: Option<&'static str>,
     /// Advertise `probeForeground`; without it the host reads the foreground with a background
     /// observe.
     probe_cap: bool,
@@ -84,7 +85,7 @@ fn spawn(state: FakeState) -> Fake {
                 })),
                 "probe_foreground" => match st.probe {
                     Some(result) => ok(result),
-                    None => err("ax_timeout"),
+                    None => err(st.probe_error),
                 },
                 "lock_state" => match st.lock_state {
                     Some(lock) => ok(json!({ "lockState": lock })),
@@ -131,8 +132,9 @@ fn button(name: &str) -> PhoneCommand {
 fn hung(lock_state: Option<&'static str>) -> FakeState {
     FakeState {
         probe: None,
+        probe_error: "ax_timeout",
         lock_state,
-        observed_bundle: "si.goat.goat2.mobile",
+        observed_bundle: Some("si.goat.goat2.mobile"),
         probe_cap: true,
         background_fails: false,
     }
@@ -225,7 +227,7 @@ async fn home_escape_keeps_refusing_an_app_last_seen_as_denied() {
     // sees 1Password (refused, and remembered); the next one times out.
     let fake = spawn(FakeState {
         probe_cap: false,
-        observed_bundle: "com.1password.1password",
+        observed_bundle: Some("com.1password.1password"),
         ..hung(Some("unlocked"))
     });
     let first = fake.adapter.act(target(), button("home")).await;
@@ -256,4 +258,53 @@ async fn home_escape_keeps_refusing_an_app_last_seen_as_denied() {
     assert_eq!(allowed.acts.lock().unwrap().len(), 1);
     fake.server.abort();
     allowed.server.abort();
+}
+
+/// Review P1: a typed daemon refusal of the foreground read is an answer, not a hung app.
+#[tokio::test]
+async fn home_never_escapes_a_typed_daemon_refusal() {
+    for code in [
+        "hard_denied_app",
+        "privacy_curtain_active",
+        "sensitive_window_visible",
+        "control_locked",
+        "device_busy",
+    ] {
+        let fake = spawn(FakeState {
+            probe_error: code,
+            ..hung(Some("unlocked"))
+        });
+        let home = fake.adapter.act(target(), button("home")).await;
+        assert_eq!(home.verdict, CommandVerdict::Refused, "{code}: {home:?}");
+        assert!(home.nothing_sent, "{code}");
+        assert!(fake.acts.lock().unwrap().is_empty(), "{code}");
+        fake.server.abort();
+    }
+}
+
+/// Review P1: a background read that names no app must not erase the denied app seen before it.
+#[tokio::test]
+async fn a_read_naming_no_app_keeps_the_denied_app_seen_before() {
+    let fake = spawn(FakeState {
+        probe_cap: false,
+        observed_bundle: Some("com.1password.1password"),
+        ..hung(Some("unlocked"))
+    });
+    let first = fake.adapter.act(target(), button("home")).await;
+    assert_eq!(
+        first.error_code.as_deref(),
+        Some("hard_denied_app"),
+        "{first:?}"
+    );
+
+    fake.state.lock().unwrap().observed_bundle = None;
+    let home = fake.adapter.act(target(), button("home")).await;
+    assert_eq!(
+        home.error_code.as_deref(),
+        Some("hard_denied_app"),
+        "{home:?}"
+    );
+    assert!(home.nothing_sent);
+    assert!(fake.acts.lock().unwrap().is_empty());
+    fake.server.abort();
 }
