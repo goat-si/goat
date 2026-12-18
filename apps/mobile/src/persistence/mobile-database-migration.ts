@@ -5,6 +5,8 @@ import { loadFileSystem, loadSqlite } from "../native/lazyNativeModules";
 
 const DATABASE_NAME = "goat-client.db";
 const PUBLISHING_NAME = `${DATABASE_NAME}.publishing`;
+/** The schema version MobileDatabase sets once a copied database opened and migrated completely. */
+const VERIFIED_SCHEMA_VERSION = 2;
 
 /**
  * Publish the new file only after SQLite's WAL-aware backup has completed and closed. The move may
@@ -16,6 +18,7 @@ export async function openMigratedMobileDatabase() {
   const target = new File(directory, DATABASE_NAME);
   const legacy = new File(directory, LEGACY_MOBILE_DATABASE_NAME);
   const publishing = new File(directory, PUBLISHING_NAME);
+  let copiedThisLaunch = false;
   if (publishing.exists) {
     // A target beside the record may be partial; it is rebuilt from the kept legacy database.
     if (legacy.exists) {
@@ -52,6 +55,27 @@ export async function openMigratedMobileDatabase() {
     await temporary.move(target);
     // Deleting throws on failure, so the target is opened only once the record is gone.
     publishing.delete();
+    copiedThisLaunch = true;
   }
-  return SQLite.openDatabaseAsync(DATABASE_NAME);
+  const database = await SQLite.openDatabaseAsync(DATABASE_NAME);
+  if (!copiedThisLaunch && legacy.exists) {
+    // The copy was published on an earlier launch and the app has since migrated it completely:
+    // the old database (often tens of MB on a phone) is no longer the only copy of anything.
+    try {
+      const schema = await database.getFirstAsync<{ readonly user_version: number }>(
+        "PRAGMA user_version",
+      );
+      if ((schema?.user_version ?? 0) >= VERIFIED_SCHEMA_VERSION) {
+        for (const name of [`${LEGACY_MOBILE_DATABASE_NAME}-wal`, `${LEGACY_MOBILE_DATABASE_NAME}-shm`]) {
+          const file = new File(directory, name);
+          if (file.exists) file.delete();
+        }
+        legacy.delete();
+      }
+    } catch (cause) {
+      // Best effort: the old file only costs space, and the next launch tries again.
+      console.warn("[mobile-database] could not remove the migrated legacy database", cause);
+    }
+  }
+  return database;
 }
