@@ -21,7 +21,7 @@ branches load.
 |---|---|---|---|
 | D1 (P1) | `threads/thread-list-v2-row-meta.tsx`, `thread-list-v2-items.tsx` | unread finished rows show a green check-circle "Done" | `DONE_STATUS_LABEL` removed. An unread finished row has a weight-600 title (`font-goat-semibold`) and nothing else, like the web sidebar (`apps/web/src/components/sidebar/SidebarThreadRow.test.tsx` unread case). VoiceOver still hears "Unread" in the row label. |
 | D2 (P1) | `threads/thread-list-v2-row-meta.tsx` | `Input` indigo, `Request` fuchsia | both use `text-focus` / `accent-focus`, the mobile token with the stock values of `--signal-needs` (`#115EA6` / `#83C1FF`, `DESIGN.md` §2.2). `Approval`/`Limited` keep warning, `Failed` keeps danger red. |
-| D3 | `fleet/FleetSwitcherSheet.tsx` | selected machine and "All machines": border, fill and checkmark | one selected-row fill (`bg-subtle-strong`, as the selected `SettingsRow`), no border, no checkmark. A borderless `bg-grouped-card` was about 1.1:1 on the light sheet and read as a resting card. |
+| D3 | `fleet/FleetSwitcherSheet.tsx` | selected machine and "All machines": border, fill and checkmark | one selected-row fill, `bg-thread-selected` (`#ffffff` light, `#2c3038` dark in the stock palette), the fill the thread list, model picker, file tree and PR list use for a selected row. No border, no checkmark. `bg-subtle-strong` (the C-Gate suggestion) is `#eff1f5` on the `#f1f2f4` light sheet and vanished on the simulator. |
 | D4 | `settings/MemoryV2Screen.tsx`, new `settings/components/SettingsMenuChoiceRow.tsx` | switch, segmented pill, switch in "Memory & retention" | "Keep daily notes" is a row with the current value that opens the native menu (the flat menu carries the checkmark, `DESIGN.md` §5.1). Read-only hosts get the same row without a tap target. |
 | D5 | `threads/git/GitBranchesSheet.tsx` | Android override `sheetAllowedDetents: "fitToContents"` and a `maxHeight` style, so the sheet grew as branches loaded | the override is gone; the route's `formSheetDetents(0.55)` (Android `[0.55, 0.92]`, corner radius 28 from `ANDROID_FORM_SHEET_OPTIONS`) size the sheet and the branch list scrolls inside it. iOS layout is unchanged. |
 | D6 | `workspace/InboxTabScreen.tsx` | approval detail in a bordered `rounded-2xl` card inside the machine group card | borderless recessed tray (`rounded-xl bg-screen`), still selectable mono text |
@@ -63,7 +63,8 @@ Filled in on the final head; see the PR description for the run on that head.
 ## Review
 
 Independent C-Gate of `66613b42c9d`: Codex `gpt-6.3-astra` (high) `VERDICT: PASS` and Codex `anthropic/claude-opus-5-5` (high)
-`VERDICT: PASS`, 0 P0, 0 P1. Fixed forward in later commits: the Fleet selected fill contrast (P2), the Android menu row's disabled
+`VERDICT: PASS`, 0 P0, 0 P1. Fixed forward in later commits: the Fleet selected fill contrast (P2, with `bg-thread-selected` after the
+simulator showed the suggested `bg-subtle-strong` invisible in Light), the Android menu row's disabled
 state for TalkBack (P2), a read-only retention assertion, scroll-container and busy-guard tests, and the group row pressed tint
 (P3). Recorded above instead of changed: the theme-accent tint of `text-focus`, the red `Failed` decision, and the trailing value
 position of the menu row on Android (it matches the read-only row in the same section).

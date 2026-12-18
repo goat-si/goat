@@ -434,8 +434,8 @@ describe("MachinePill & FleetSwitcherSheet", () => {
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expect(row.getAttribute("aria-selected")).toBe("true");
-      // The selected-row token (as SettingsRow uses): a resting card fill is ~1.1:1 on the light sheet.
-      expect(row.className).toContain("bg-subtle-strong");
+      // The app's selected-row fill (thread list, model picker, file tree): visible on the sheet in light and dark.
+      expect(row.className).toContain("bg-thread-selected");
       expect(row.className.split(/\s+/)).not.toContain("border");
       expect(row.className).not.toMatch(/\bborder-(?:border|transparent)\b/);
       expect(row.querySelector('[data-symbol="checkmark"]')).toBeNull();
