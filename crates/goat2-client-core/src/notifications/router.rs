@@ -8,8 +8,8 @@ use crate::preferences::NotificationPrivacyMode;
 use super::{
     DismissDirective, IncomingNotification, LiveActivityInput, NotificationActionKind,
     NotificationCategory, NotificationDecision, NotificationDecisionReason, NotificationError,
-    NotificationTap, ProjectedLiveActivity, PushRegistrationRecord, PushTokenRegistry,
-    RegisterPushInput, project_live_activity, project_notification,
+    NotificationTap, PreparedNotification, ProjectedLiveActivity, PushRegistrationRecord,
+    PushTokenRegistry, RegisterPushInput, project_live_activity, project_notification_prepared,
 };
 
 /// Maximum number of deduplicated notification events retained.
@@ -186,17 +186,19 @@ impl NotificationCoordinator {
         privacy_mode: NotificationPrivacyMode,
         now_ms: u64,
     ) -> Result<NotificationDecision, NotificationError> {
-        let projected = project_notification(incoming, privacy_mode)?;
-        Ok(self.evaluate_projected(projected, now_ms))
+        let prepared = project_notification_prepared(incoming, privacy_mode)?;
+        Ok(self.evaluate_prepared(prepared, now_ms))
     }
 
-    /// Evaluate an already-projected notification (allowing FFI handles to run `FullPreview`
-    /// redaction outside the coordinator mutex).
-    pub fn evaluate_projected(
+    /// Evaluate an opaque [`PreparedNotification`] produced by [`project_notification_prepared`]
+    /// (allowing FFI handles to run `FullPreview` redaction outside the coordinator mutex without
+    /// weakening the `B-18` privacy boundary).
+    pub fn evaluate_prepared(
         &mut self,
-        projected: super::ProjectedNotification,
+        prepared: PreparedNotification,
         now_ms: u64,
     ) -> NotificationDecision {
+        let projected = prepared.into_inner();
         let dedup_key = EventDedupKey::Alert {
             environment_id: projected.environment_id.clone(),
             event_id: projected.event_id.clone(),

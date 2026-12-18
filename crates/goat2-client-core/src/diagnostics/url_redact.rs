@@ -102,8 +102,6 @@ fn redact_headers_in_line(line: &str) -> String {
             if body[..pos].trim().is_empty() {
                 break;
             }
-            // Inline header redacts past quoted values and cookie pairs up to an unquoted closing
-            // structural delimiter (`{`, `)`, `]`, `}`), scanning safely over UTF-8 bytes.
             pos = scan_inline_header_value_end(bytes, val_start);
             continue;
         }
@@ -134,12 +132,13 @@ fn scan_inline_header_value_end(bytes: &[u8], start: usize) -> usize {
     end
 }
 
-pub(super) fn redact_urls_in_text(input: &str) -> String {
+pub(super) fn redact_urls_in_text_counted(input: &str) -> (String, usize) {
     let lower = input.to_ascii_lowercase();
     let lower_bytes = lower.as_bytes();
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
+    let mut steps = 0usize;
 
     while pos < bytes.len() {
         let mut found_scheme = false;
@@ -152,27 +151,37 @@ pub(super) fn redact_urls_in_text(input: &str) -> String {
             }
         }
         if found_scheme {
-            let end = scan_url_end(bytes, lower_bytes, pos);
+            let (end, scan_steps) = scan_url_end_counted(bytes, lower_bytes, pos);
+            steps += scan_steps;
             out.push_str(&redact_url(&input[pos..end]));
             pos = end;
         } else {
             let ch = next_char_len(input, pos);
             out.push_str(&input[pos..pos + ch]);
             pos += ch;
+            steps += 1;
         }
     }
-    out
+    (out, steps)
 }
 
-/// Scan a complete URL span starting at `start`, safely handling:
-/// - Multi-byte UTF-8 paths (compares `&[u8]` only, never slices `&str` mid-character)
-/// - IPv6 authority brackets (`https://[::1]/...`)
-/// - RFC 3986 sub-delimiters in userinfo (`)`, `'`, `,`)
-/// - Comma/semicolon-separated adjacent URLs (`https://x/,https://user:secret@host/`)
-/// - Atomic `[REDACTED]` placeholders for idempotence
-fn scan_url_end(bytes: &[u8], lower_bytes: &[u8], start: usize) -> usize {
+pub(super) fn redact_urls_in_text(input: &str) -> String {
+    redact_urls_in_text_counted(input).0
+}
+
+/// Strictly `O(n)` single-pass URL scanner with `O(1)`-per-byte right-trimming:
+/// - Tracks `[` and `]` counts during the forward scan (excluding atomic `[REDACTED]`), so
+///   trimming arbitrary trailing `]` brackets never rescans the prefix.
+/// - Preserves IPv6 host brackets (`[::1]`), RFC 3986 userinfo sub-delimiters (`)`, `'`, `,`),
+///   multi-byte UTF-8 paths, and splits comma/semicolon-separated adjacent URLs.
+fn scan_url_end_counted(bytes: &[u8], lower_bytes: &[u8], start: usize) -> (usize, usize) {
     let mut end = start;
+    let mut open_brackets = 0usize;
+    let mut close_brackets = 0usize;
+    let mut steps = 0usize;
+
     while end < bytes.len() {
+        steps += 1;
         if bytes[end..].starts_with(REDACTED_BYTES) {
             end += REDACTED_BYTES.len();
             continue;
@@ -181,31 +190,35 @@ fn scan_url_end(bytes: &[u8], lower_bytes: &[u8], start: usize) -> usize {
         if b.is_ascii_whitespace() || matches!(b, b'"' | b'<' | b'>' | b'{') {
             break;
         }
-        // Split comma/semicolon-separated lists of URLs (e.g. `https://a/,https://user:pw@b/`).
         if matches!(b, b',' | b';') && starts_with_url_scheme(lower_bytes, end + 1) {
             break;
+        }
+        if b == b'[' {
+            open_brackets += 1;
+        } else if b == b']' {
+            close_brackets += 1;
         }
         end += 1;
     }
 
-    // Trim trailing enclosing sentence delimiters (`)`, `]`, `}`, `'`, `,`, `.`, `;`) from the
-    // right end of the URL only, never chopping `]` of `[REDACTED]` or IPv6 `[::1]`.
     while end > start {
+        steps += 1;
         if end >= start + REDACTED_BYTES.len()
             && &bytes[end - REDACTED_BYTES.len()..end] == REDACTED_BYTES
         {
             break;
         }
         let last = bytes[end - 1];
-        if matches!(last, b',' | b'.' | b';' | b')' | b'}' | b'\'')
-            || (last == b']' && !has_unmatched_open_bracket(&bytes[start..end]))
-        {
+        if matches!(last, b',' | b'.' | b';' | b')' | b'}' | b'\'') {
+            end -= 1;
+        } else if last == b']' && close_brackets > open_brackets {
+            close_brackets -= 1;
             end -= 1;
         } else {
             break;
         }
     }
-    end
+    (end, steps)
 }
 
 fn starts_with_url_scheme(lower_bytes: &[u8], pos: usize) -> bool {
@@ -215,19 +228,6 @@ fn starts_with_url_scheme(lower_bytes: &[u8], pos: usize) -> bool {
     URL_SCHEMES
         .iter()
         .any(|scheme| lower_bytes[pos..].starts_with(scheme.as_bytes()))
-}
-
-fn has_unmatched_open_bracket(slice: &[u8]) -> bool {
-    let mut depth = 0i32;
-    for &b in slice {
-        if b == b'[' {
-            depth += 1;
-        } else if b == b']' {
-            depth -= 1;
-        }
-    }
-    // `depth == 0` when the trailing `]` closed an earlier `[` inside the URL (like `[::1]`).
-    depth >= 0 && slice.contains(&b'[')
 }
 
 fn redact_url_userinfo(url: &str) -> String {

@@ -3,7 +3,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_client_core::notifications::{
-    NotificationCoordinator, project_live_activity, project_notification,
+    NotificationCoordinator, project_live_activity, project_notification_prepared,
 };
 
 use crate::core_platform_ffi::{FfiDeepLinkTarget, FfiNotificationPrivacyMode};
@@ -147,9 +147,9 @@ impl NotificationCoordinatorHandle {
             // Project and scrub payload BEFORE acquiring the coordinator lock so FullPreview
             // redaction never holds the mutex or risks lock poisoning.
             let core_incoming = incoming.into();
-            let projected = project_notification(&core_incoming, privacy_mode.into())?;
+            let prepared = project_notification_prepared(&core_incoming, privacy_mode.into())?;
             let mut guard = lock_guard(&self.inner)?;
-            Ok(guard.evaluate_projected(projected, now_ms).into())
+            Ok(guard.evaluate_prepared(prepared, now_ms).into())
         })
     }
 

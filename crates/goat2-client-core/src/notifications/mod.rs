@@ -20,7 +20,8 @@ mod router;
 mod tests;
 
 pub use privacy::{
-    MAX_PREVIEW_BODY_BYTES, MAX_PREVIEW_TITLE_BYTES, project_live_activity, project_notification,
+    MAX_PREVIEW_BODY_BYTES, MAX_PREVIEW_TITLE_BYTES, PreparedNotification, project_live_activity,
+    project_notification, project_notification_prepared,
 };
 pub use registry::{
     MAX_BUNDLE_ID_BYTES, MAX_DEVICE_ID_BYTES, MAX_PUSH_REGISTRATIONS, MAX_PUSH_TOKEN_BYTES,

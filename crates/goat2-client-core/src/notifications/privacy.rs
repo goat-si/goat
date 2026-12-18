@@ -13,6 +13,26 @@ pub const MAX_PREVIEW_BODY_BYTES: usize = 240;
 
 const GENERIC_TITLE: &str = "GOAT";
 
+/// Opaque, privacy-validated notification payload constructible only via
+/// [`project_notification_prepared`], preventing callers from bypassing `B-18` privacy projection
+/// before calling [`super::NotificationCoordinator::evaluate_prepared`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedNotification(ProjectedNotification);
+
+impl PreparedNotification {
+    pub(super) fn into_inner(self) -> ProjectedNotification {
+        self.0
+    }
+}
+
+/// Project an incoming notification into an opaque [`PreparedNotification`] outside any lock.
+pub fn project_notification_prepared(
+    incoming: &IncomingNotification,
+    privacy_mode: NotificationPrivacyMode,
+) -> Result<PreparedNotification, NotificationError> {
+    project_notification(incoming, privacy_mode).map(PreparedNotification)
+}
+
 /// Project an incoming notification under the active privacy contract (`B-18`).
 ///
 /// In [`NotificationPrivacyMode::SafeGeneric`] (default), all user-generated content (`raw_title`,

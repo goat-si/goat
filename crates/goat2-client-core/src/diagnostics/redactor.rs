@@ -122,7 +122,8 @@ fn redact_auth_schemes(input: &str) -> String {
 }
 
 /// Strictly linear single-pass JWT scanner: scans each maximal run of JWT characters
-/// (`[A-Za-z0-9_.-]+`) at most once, avoiding quadratic rescanning on repeated `eyJ-` inputs.
+/// (`[A-Za-z0-9_.-]+`) once, excluding trailing sentence periods from the candidate before
+/// classification so `<jwt>.` redacts cleanly to `[REDACTED].`.
 pub(super) fn redact_jwts_counted(input: &str) -> (String, usize) {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -136,9 +137,16 @@ pub(super) fn redact_jwts_counted(input: &str) -> (String, usize) {
                 pos += 1;
                 steps += 1;
             }
-            let token = &bytes[run_start..pos];
+            let mut trim_end = pos;
+            while trim_end > run_start && bytes[trim_end - 1] == b'.' {
+                trim_end -= 1;
+                steps += 1;
+            }
+            let token = &bytes[run_start..trim_end];
+            steps += token.len();
             if is_compact_jwt(token) {
                 out.push_str(REDACTED_PLACEHOLDER);
+                out.push_str(&input[trim_end..pos]);
             } else {
                 out.push_str(&input[run_start..pos]);
             }
@@ -199,8 +207,22 @@ pub(super) fn redact_kv_secrets_counted(input: &str) -> (String, usize) {
                 pos = val_end;
                 continue;
             }
-            // Advance past the entire quoted string in one linear step so scanning stays O(n).
-            out.push_str(&input[pos..quote_end]);
+            // Non-sensitive quoted string (e.g. `{"message":"retry with password=CANARY"}`):
+            // scan its interior linearly for unquoted key-value secrets without rescanning quotes.
+            let has_closing = quote_end > pos + 1 && bytes[quote_end - 1] == b'"';
+            let inner_end = if has_closing {
+                quote_end - 1
+            } else {
+                quote_end
+            };
+            out.push('"');
+            let (scrubbed_inner, inner_steps) =
+                redact_unquoted_kv_in_slice(&input[pos + 1..inner_end]);
+            steps += inner_steps;
+            out.push_str(&scrubbed_inner);
+            if has_closing {
+                out.push('"');
+            }
             pos = quote_end;
             continue;
         }
@@ -227,6 +249,41 @@ pub(super) fn redact_kv_secrets_counted(input: &str) -> (String, usize) {
 
         let ch = next_char_len(input, pos);
         out.push_str(&input[pos..pos + ch]);
+        pos += ch;
+        steps += 1;
+    }
+    (out, steps)
+}
+
+/// Strictly single-pass unquoted KV scanner used inside non-sensitive quoted log/JSON strings.
+fn redact_unquoted_kv_in_slice(slice: &str) -> (String, usize) {
+    let bytes = slice.as_bytes();
+    let mut out = String::with_capacity(slice.len());
+    let mut pos = 0;
+    let mut steps = 0usize;
+
+    while pos < bytes.len() {
+        if is_key_char(bytes[pos]) && is_key_boundary_before(bytes, pos) {
+            let mut key_end = pos;
+            while key_end < bytes.len() && is_key_char(bytes[key_end]) {
+                key_end += 1;
+                steps += 1;
+            }
+            if let Some((prefix_end, val_end, quote_char)) =
+                match_unquoted_kv(slice, bytes, pos, key_end)
+            {
+                out.push_str(&slice[pos..prefix_end]);
+                write_redacted_kv(&mut out, quote_char);
+                steps += val_end.saturating_sub(key_end);
+                pos = val_end;
+                continue;
+            }
+            out.push_str(&slice[pos..key_end]);
+            pos = key_end;
+            continue;
+        }
+        let ch = next_char_len(slice, pos);
+        out.push_str(&slice[pos..pos + ch]);
         pos += ch;
         steps += 1;
     }
@@ -284,7 +341,8 @@ fn match_quoted_kv(
             if val_end > val_start {
                 let raw_val = &input[val_start..val_end];
                 if !matches!(raw_val, "null" | "true" | "false") {
-                    return Some((val_start, val_end, None));
+                    // Emit quoted JSON string placeholder so redacted JSON stays valid & idempotent.
+                    return Some((val_start, val_end, Some(b'"')));
                 }
             }
             None
@@ -349,7 +407,7 @@ fn redact_known_prefixes(input: &str) -> String {
 
     while pos < bytes.len() {
         let mut matched = false;
-        if is_key_boundary_before(bytes, pos) {
+        if is_word_boundary_before(bytes, pos) {
             for prefix in KNOWN_SECRET_PREFIXES {
                 if bytes[pos..].starts_with(prefix.as_bytes()) {
                     let end = scan_token_end(bytes, pos);

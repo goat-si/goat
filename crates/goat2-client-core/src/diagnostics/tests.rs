@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::redactor::{redact_jwts_counted, redact_kv_secrets_counted};
+use super::url_redact::redact_urls_in_text_counted;
 use super::{
     DiagnosticSeverity, DiagnosticsCollector, MAX_MESSAGE_BYTES, REDACTED_PLACEHOLDER, redact_text,
     redact_url,
@@ -68,6 +69,12 @@ fn redacts_p1_bypass_vectors_tabs_quotes_encoded_keys_commas_and_truncated_json(
         "{\"token\":\"CANARY",
         "{\"token\":[\"CANARY\"]}",
         "{\"to\\u006ben\":\"CANARY\"}",
+        "{\"token\":12345}",
+        "reported \"password=CANARY\"",
+        "{\"message\":\"retry with password=CANARY\"}",
+        "{\"message\":\"retry with access_token=CANARY\"}",
+        "token eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.CANARY_SIG_1234.",
+        "prefix-ghp_CANARY_TOKEN_9876543210",
         "ws fail (Cookie: sid=CANARY; DPoP: CANARY) uri=goat2-approve:mesh/v1?c=CANARY",
     ];
     let long_json_key = format!("{{\"{}Token\":\"CANARY\"}}", "a".repeat(124));
@@ -125,13 +132,12 @@ fn classifies_sensitive_field_keys_before_truncation_and_scales_linearly() {
         .expect("export");
     assert!(!bundle.contains("FIELD_CANARY_999"));
 
-    // P1-3 & P3-1 deterministic linear-time proof: both hyphenated KV inputs and repeated `eyJ-`
-    // JWT inputs must visit O(n) steps (<= 2 * len), never quadratic O(n^2).
+    // P1-3 & P3-2 deterministic linear-time proofs covering KV, JWT, and trailing-bracket URLs.
     let adversarial_kv = format!("{}=CANARY_TAIL&token=CANARY_REAL", "x-".repeat(8192));
     let (kv_out, kv_steps) = redact_kv_secrets_counted(&adversarial_kv);
     assert!(!kv_out.contains("CANARY_REAL"));
     assert!(
-        kv_steps <= adversarial_kv.len() * 2,
+        kv_steps <= adversarial_kv.len() * 3,
         "KV scanner exceeded linear step budget: steps={kv_steps} len={}",
         adversarial_kv.len()
     );
@@ -139,12 +145,20 @@ fn classifies_sensitive_field_keys_before_truncation_and_scales_linearly() {
     let adversarial_jwt = "eyJ-".repeat(8192);
     let (_jwt_out, jwt_steps) = redact_jwts_counted(&adversarial_jwt);
     assert!(
-        jwt_steps <= adversarial_jwt.len() * 2,
+        jwt_steps <= adversarial_jwt.len() * 3,
         "JWT scanner exceeded linear step budget: steps={jwt_steps} len={}",
         adversarial_jwt.len()
     );
     let full_jwt_scrub = redact_text(&format!("{adversarial_jwt} Bearer\tCANARY_END"));
     assert!(!full_jwt_scrub.contains("CANARY_END"));
+
+    let adversarial_url = format!("https://host/{}", "]".repeat(16_384));
+    let (_url_out, url_steps) = redact_urls_in_text_counted(&adversarial_url);
+    assert!(
+        url_steps <= adversarial_url.len() * 3,
+        "URL scanner exceeded linear step budget: steps={url_steps} len={}",
+        adversarial_url.len()
+    );
 }
 
 #[test]
