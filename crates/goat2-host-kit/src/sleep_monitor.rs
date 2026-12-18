@@ -338,7 +338,7 @@ mod linux_hook {
 mod macos_hook {
     use super::*;
     use std::ffi::c_void;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     type CfRunLoopRef = *mut c_void;
     type IoConnect = u32;
@@ -351,7 +351,11 @@ mod macos_hook {
         fn CFRetain(cf: *const c_void) -> *const c_void;
         fn CFRelease(cf: *const c_void);
         fn CFRunLoopGetCurrent() -> CfRunLoopRef;
-        fn CFRunLoopRun();
+        fn CFRunLoopRunInMode(
+            mode: *const c_void,
+            seconds: f64,
+            return_after_source_handled: u8,
+        ) -> i32;
         fn CFRunLoopStop(rl: CfRunLoopRef);
         fn CFRunLoopAddSource(rl: CfRunLoopRef, source: *mut c_void, mode: *const c_void);
         static kCFRunLoopDefaultMode: *const c_void;
@@ -405,6 +409,8 @@ mod macos_hook {
             return;
         }
         let (rl_tx, rl_rx) = tokio::sync::oneshot::channel::<usize>();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_flag_thread = Arc::clone(&stop_flag);
         let _ = std::thread::Builder::new()
             .name("goat2-powerd-sleep".into())
             .spawn(move || unsafe {
@@ -433,7 +439,11 @@ mod macos_hook {
                     if rl_tx.send(retained as usize).is_err() {
                         CFRelease(retained);
                     } else {
-                        CFRunLoopRun();
+                        // Bounded mode-loop closes the pre-entry shutdown race where
+                        // `CFRunLoopStop` fires before `CFRunLoopRun` starts.
+                        while !stop_flag_thread.load(Ordering::SeqCst) {
+                            let _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, 0);
+                        }
                     }
                     let _ = IODeregisterForSystemPower(&mut notifier);
                     let _ = IOServiceClose(root_port);
@@ -454,6 +464,7 @@ mod macos_hook {
             if !*shutdown.borrow() {
                 let _ = shutdown.changed().await;
             }
+            stop_flag.store(true, Ordering::SeqCst);
             unsafe {
                 CFRunLoopStop(rl_addr as CfRunLoopRef);
                 CFRelease(rl_addr as *const c_void);
@@ -468,7 +479,7 @@ mod windows_hook {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-        GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW,
+        GetMessageW, GetWindowLongPtrW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
         SetWindowLongPtrW, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_POWERBROADCAST, WNDCLASSW,
         WS_OVERLAPPED,
     };

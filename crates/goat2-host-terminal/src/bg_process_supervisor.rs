@@ -402,8 +402,13 @@ async fn terminate_child_gracefully(
     if let Some(p) = pid
         && let Ok(pgid) = i32::try_from(p)
         && pgid > 0
-        && pid_safe_to_signal_after_wake(entry)
     {
+        if !pid_safe_to_signal_after_wake(entry) {
+            // Fail closed: NEVER fall through to `child.start_kill()` when post-wake PID identity
+            // verification failed, so a recycled PID is never signaled.
+            let _ = child.try_wait();
+            return;
+        }
         unsafe {
             libc::kill(-pgid, libc::SIGTERM);
         }
@@ -436,4 +441,77 @@ async fn terminate_child_gracefully(
     let _ = platform_job;
     let _ = child.start_kill();
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+}
+
+#[cfg(all(test, unix))]
+mod wake_guard_tests {
+    use super::*;
+    use crate::bg_process::ProcessState;
+    use goat2_contracts::ThreadId;
+    use goat2_host_kit::pid_wake_guard::PidWakeReservation;
+    use goat2_host_kit::process_bg::{BgProcessStatus, HeadTailBuffer, ProcessMode};
+    use goat2_host_kit::sleep_monitor::{SystemSleepEvent, global_sleep_event_bus};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn terminate_child_gracefully_fails_closed_without_start_kill_on_wake_pid_mismatch() {
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep child");
+        let pid = child.id().expect("child pid");
+
+        let bus = global_sleep_event_bus();
+        let reserved_epoch = bus.wake_epoch();
+        // Reserve with a deliberately mismatched start identity so post-wake verification fails
+        // as if the PID had been recycled during system sleep.
+        let reservation =
+            PidWakeReservation::reserve(pid, "proc-start:0", reserved_epoch).expect("reserve pid");
+        let entry = ProcessEntry {
+            process_id: "bg-wake-test".into(),
+            thread_id: ThreadId::new("thr-wake-test"),
+            label: "sleep".into(),
+            cwd: "/tmp".into(),
+            mode: ProcessMode::Completion,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            started_instant: Instant::now(),
+            log_path: None,
+            state: Mutex::new(ProcessState {
+                status: BgProcessStatus::Running,
+                exit_code: None,
+                ended_at: None,
+                ended_instant: None,
+                buffer: HeadTailBuffer::default(),
+                monitor_wakes: 0,
+                inline_waiter_active: false,
+                inline_claimed: false,
+                suppress_wake: true,
+            }),
+            exited: Notify::new(),
+            inline_waiter_done: Notify::new(),
+            stop_tx: Mutex::new(None),
+            stopped_flag: AtomicBool::new(false),
+            pid_reservation: Mutex::new(Some(reservation)),
+        };
+
+        // Advance system wake epoch so `pid_safe_to_signal_after_wake` must re-verify PID identity.
+        bus.publish(SystemSleepEvent::WillSleep);
+        bus.publish(SystemSleepEvent::DidWake {
+            sleep_duration: None,
+        });
+
+        let mut job = None;
+        terminate_child_gracefully(&entry, &mut child, Some(pid), &mut job).await;
+
+        // Child MUST still be alive (no SIGTERM, no SIGKILL, and NO fallthrough to child.start_kill()).
+        assert!(
+            child.try_wait().expect("try_wait").is_none(),
+            "terminate_child_gracefully must NOT signal a PID whose wake identity check failed"
+        );
+
+        // Clean up our test child explicitly.
+        let _ = child.kill().await;
+    }
 }

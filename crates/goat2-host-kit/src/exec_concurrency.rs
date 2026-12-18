@@ -3,9 +3,10 @@
 //! Security & resilience invariants:
 //! - Up to [`NON_SCREEN_MAX_CONCURRENCY`] (`4`) non-screen executions run concurrently.
 //! - At most [`SCREEN_MAX_CONCURRENCY`] (`1`) screen execution runs at any time across the host.
-//! - Independent semaphores guarantee zero cross-starvation and zero lock-ordering deadlocks:
-//!   non-screen tasks never block on the single-screen lock, and queued screen tasks never
-//!   consume non-screen execution slots.
+//! - Independent lane semaphores prevent screen exclusion from blocking the non-screen lane
+//!   inside this gate itself; callers that layer an outer capacity semaphore (such as the screen
+//!   supervisor's FIFO admission slots) acquire the outer slot first to maintain a strict,
+//!   deadlock-free lock hierarchy.
 
 use std::sync::Arc;
 

@@ -241,6 +241,34 @@ fn container_bind_mount_revalidates_before_every_start_and_blocks_swaps() {
             }
         }
     }
+
+    // P1-1 regression: named pipe (FIFO) at mount source MUST fail closed immediately
+    // (O_NONBLOCK prevents indefinite open() hang waiting for a writer).
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let fifo_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let fifo_path = fifo_dir.path().join("hang.fifo");
+        let c_fifo = CString::new(fifo_path.as_os_str().as_bytes()).unwrap();
+        let rc = unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo failed");
+        let start = std::time::Instant::now();
+        let err = ContainerStartGuard::pin_mounts(
+            &[ContainerBindMountSpec {
+                source: fifo_path,
+                target: PathBuf::from("/workspace/pipe"),
+                read_only: true,
+            }],
+            &[fifo_dir.path().to_path_buf()],
+        )
+        .unwrap_err();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "FIFO open must not block"
+        );
+        assert!(matches!(err, ContainerMountError::ForbiddenSource { .. }));
+    }
 }
 
 #[test]

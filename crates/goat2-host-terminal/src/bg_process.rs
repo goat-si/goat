@@ -410,8 +410,10 @@ impl BgProcessManager {
         let started_at = now_rfc3339();
         let pid_reservation = child_pid.and_then(|pid| {
             let wake_epoch = goat2_host_kit::sleep_monitor::global_sleep_event_bus().wake_epoch();
-            let identity = goat2_host_kit::pid_wake_guard::probe_live_process_identity(pid)
-                .unwrap_or_else(|| format!("{started_at}:{process_id}"));
+            // Only reserve a wake-verified PID identity when the OS supports live kernel start-time
+            // probing (Linux/macOS/Windows) so unsupported platforms never suffer synthetic false
+            // positives after sleep/wake.
+            let identity = goat2_host_kit::pid_wake_guard::probe_live_process_identity(pid)?;
             goat2_host_kit::pid_wake_guard::PidWakeReservation::reserve_live(
                 pid, identity, wake_epoch,
             )

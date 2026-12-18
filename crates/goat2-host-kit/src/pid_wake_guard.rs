@@ -270,30 +270,17 @@ fn linux_pidfd_exited(fd: &std::os::fd::OwnedFd) -> bool {
     rc > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0
 }
 
-/// Probe a live process's kernel start-time identity token for PID-reuse detection.
+/// Probe a live process's kernel start-time identity token for PID-reuse detection across
+/// Linux (`/proc/<pid>/stat`), macOS (`proc_pidinfo(PROC_PIDTBSDINFO)`), and Windows
+/// (`GetProcessTimes`).
 ///
-/// On Linux this parses field 22 (`starttime`) from `/proc/<pid>/stat` after the final `')'`
-/// delimiter so process names containing spaces or parentheses cannot spoof the token.
-/// On platforms without `/proc/<pid>/stat`, returns `None` so callers fail closed unless they
-/// supply an OS-specific probe.
+/// Returns `None` if the process is gone or on unsupported platforms without a live kernel probe.
 pub fn probe_live_process_identity(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
-    #[cfg(target_os = "linux")]
-    {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let after_comm = stat.rsplit_once(')')?.1;
-        // Field 3 (`state`) is index 0 after `)`; field 22 (`starttime`) is index 19.
-        let starttime = after_comm.split_whitespace().nth(19)?;
-        if starttime.is_empty() || !starttime.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        Some(format!("linux-starttime:{starttime}"))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        None
+    match crate::wait_probe::process_start(pid) {
+        Ok(Some(start)) => Some(format!("proc-start:{start}")),
+        Ok(None) | Err(_) => None,
     }
 }

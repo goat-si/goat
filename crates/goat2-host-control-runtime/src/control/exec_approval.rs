@@ -2,7 +2,7 @@
 //! narrowed-turn steer validation, container pre-start bind-mount revalidation, and
 //! sleep-wake-fenced PID reservations (Layer 6, zero `goat2-host-core` line growth).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -51,10 +51,58 @@ pub fn intersect_runtime_modes(sender: &RuntimeMode, target: &RuntimeMode) -> Ru
     ceiling_to_runtime_mode(&intersected)
 }
 
+/// Maximum number of active turn ceilings retained in [`ControlExecPolicyGate`].
+pub const DEFAULT_MAX_TRACKED_TURNS: usize = 4096;
+
+#[derive(Debug, Default)]
+struct BoundedTurnCeilings {
+    entries: HashMap<String, TurnPermissionState>,
+    order: VecDeque<String>,
+    max_entries: usize,
+}
+
+impl BoundedTurnCeilings {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn insert(&mut self, turn_id: String, state: TurnPermissionState) {
+        if !self.entries.contains_key(&turn_id) {
+            while self.entries.len() >= self.max_entries {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(turn_id.clone());
+        }
+        self.entries.insert(turn_id, state);
+    }
+
+    fn get(&self, turn_id: &str) -> Option<&TurnPermissionState> {
+        self.entries.get(turn_id)
+    }
+
+    fn get_mut(&mut self, turn_id: &str) -> Option<&mut TurnPermissionState> {
+        self.entries.get_mut(turn_id)
+    }
+
+    fn remove(&mut self, turn_id: &str) {
+        if self.entries.remove(turn_id).is_some() {
+            self.order.retain(|k| k != turn_id);
+        }
+    }
+}
+
 /// Control-plane exec security & resilience coordinator owned above `goat2-host-core`.
 #[derive(Debug)]
 pub struct ControlExecPolicyGate {
-    turns: Mutex<HashMap<String, TurnPermissionState>>,
+    turns: Mutex<BoundedTurnCeilings>,
     approvals: Mutex<AllowOnceRegistry>,
     rejections: Mutex<ExecRejectionTracker>,
     concurrency: ExecutionConcurrencyGate,
@@ -77,7 +125,7 @@ pub fn global_control_exec_policy_gate() -> &'static ControlExecPolicyGate {
 impl ControlExecPolicyGate {
     pub fn new(sleep_bus: Arc<SleepEventBus>) -> Self {
         Self {
-            turns: Mutex::new(HashMap::new()),
+            turns: Mutex::new(BoundedTurnCeilings::new(DEFAULT_MAX_TRACKED_TURNS)),
             approvals: Mutex::new(AllowOnceRegistry::new()),
             rejections: Mutex::new(ExecRejectionTracker::new()),
             concurrency: ExecutionConcurrencyGate::new(),

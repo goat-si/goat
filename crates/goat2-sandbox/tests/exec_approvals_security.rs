@@ -343,6 +343,41 @@ fn login_shell_script_extractor_pins_single_script_and_rejects_multi_script() {
         extract_login_shell_single_script(&["/bin/bash", "-lc", "eval \"$1\"", "_", "rm -rf /"])
             .is_err()
     );
+    // Round 2 P1-2 regressions: standard POSIX/bash short flags, `+` flags, long options,
+    // `-c -l`, combined clusters like `-lce`, and GNU `env -S/--split-string`.
+    for argv in [
+        &["/bin/bash", "-e", "-l", "-c", "echo hi"][..],
+        &["/bin/bash", "-l", "-e", "-c", "echo hi"][..],
+        &["/bin/bash", "--noprofile", "-l", "-c", "echo hi"][..],
+        &["/bin/sh", "-e", "-l", "-c", "echo hi"][..],
+        &[
+            "/bin/bash",
+            "+e",
+            "+o",
+            "errexit",
+            "-O",
+            "extglob",
+            "-l",
+            "-c",
+            "echo hi",
+        ][..],
+        &["/bin/bash", "-c", "-l", "echo hi"][..],
+        &["/bin/bash", "-lce", "echo hi"][..],
+        &["/bin/bash", "-lo", "login", "-c", "echo hi"][..],
+    ] {
+        assert_eq!(
+            extract_login_shell_single_script(argv).unwrap(),
+            Some(b"echo hi".to_vec()),
+            "login-shell bypass for {argv:?}"
+        );
+    }
+    assert!(extract_login_shell_single_script(&["/bin/bash", "-lce"]).is_err());
+    assert!(extract_login_shell_single_script(&["/bin/bash", "-lc'echo hi'"]).is_err());
+    assert!(extract_login_shell_single_script(&["/usr/bin/env", "-S", "bash -lc 'evil'"]).is_err());
+    assert!(
+        extract_login_shell_single_script(&["/usr/bin/env", "--split-string=bash -lc evil"])
+            .is_err()
+    );
 
     // P0-1 regression: direct approval MUST NOT authorize login-shell script execution.
     let dir = tempfile::tempdir().unwrap();

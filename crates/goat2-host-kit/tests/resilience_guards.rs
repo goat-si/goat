@@ -238,8 +238,8 @@ fn pid_reservation_wake_guard_blocks_stale_post_wake_and_reused_pid_signals() {
         ));
         let me = std::process::id();
         let token = goat2_host_kit::pid_wake_guard::probe_live_process_identity(me)
-            .expect("linux /proc/self/stat starttime token");
-        assert!(token.starts_with("linux-starttime:"));
+            .expect("kernel process start-time token");
+        assert!(token.starts_with("proc-start:"));
         let verified = PidWakeReservation::reserve_live_verified(
             me,
             token.clone(),

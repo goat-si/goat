@@ -49,58 +49,104 @@ fn ct_eq_hex(a: &str, b: &str) -> bool {
 
 /// Skip a leading `env` wrapper (`/usr/bin/env`, `env`, `-i`, `-u VAR`, `KEY=VAL`, `--`) to locate
 /// the real invoked shell binary and its argument slice.
-fn unwrap_env_prefix<'a>(argv: &'a [&'a str]) -> &'a [&'a str] {
+///
+/// Fails closed on GNU `env -S` / `--split-string` or unknown `env` flags so attackers cannot
+/// smuggle login-shell invocations (`env -S "bash -lc 'evil'"`) past single-script pinning.
+fn unwrap_env_prefix<'a>(argv: &'a [&'a str]) -> Result<&'a [&'a str], ExecApprovalError> {
     let Some(first) = argv.first().copied() else {
-        return argv;
+        return Ok(argv);
     };
     let basename = Path::new(first)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(first);
     if basename != "env" {
-        return argv;
+        return Ok(argv);
     }
     let mut idx = 1usize;
     while idx < argv.len() {
         let tok = argv[idx];
         if tok == "--" {
-            return &argv[idx + 1..];
+            return Ok(&argv[idx + 1..]);
         }
-        if tok == "-i" || tok == "-" || tok == "-0" || tok == "--ignore-environment" {
+        if tok == "-S"
+            || tok == "--split-string"
+            || tok.starts_with("-S")
+            || tok.starts_with("--split-string=")
+            || (tok.starts_with('-')
+                && !tok.starts_with("--")
+                && tok.len() > 2
+                && tok[1..].contains('S'))
+        {
+            return Err(ExecApprovalError::InvalidInput(
+                "env -S/--split-string is forbidden for single-script approval".into(),
+            ));
+        }
+        if matches!(
+            tok,
+            "-i" | "-" | "-0" | "-v" | "--ignore-environment" | "--null" | "--debug"
+        ) {
             idx += 1;
             continue;
         }
-        if matches!(tok, "-u" | "-C" | "--unset" | "--chdir") {
-            idx = idx.saturating_add(2);
+        if matches!(
+            tok,
+            "-u" | "-C"
+                | "--unset"
+                | "--chdir"
+                | "--argv0"
+                | "--block-signal"
+                | "--default-signal"
+                | "--ignore-signal"
+        ) {
+            if idx + 1 >= argv.len() {
+                return Err(ExecApprovalError::InvalidInput(format!(
+                    "env option {tok:?} requires an argument"
+                )));
+            }
+            idx += 2;
             continue;
         }
         if tok.starts_with("-u")
+            || tok.starts_with("-C")
             || tok.starts_with("--unset=")
             || tok.starts_with("--chdir=")
+            || tok.starts_with("--argv0=")
+            || tok.starts_with("--block-signal=")
+            || tok.starts_with("--default-signal=")
+            || tok.starts_with("--ignore-signal=")
             || is_posix_env_assignment_token(tok)
         {
             idx += 1;
             continue;
         }
+        if tok.starts_with('-') {
+            return Err(ExecApprovalError::InvalidInput(format!(
+                "unsupported env option {tok:?} is forbidden for single-script approval"
+            )));
+        }
         break;
     }
-    &argv[idx..]
+    Ok(&argv[idx..])
 }
 
 /// Extract the exact raw script bytes when `argv` invokes a POSIX login shell with a single `-c`
-/// script (`sh -lc`, `bash -l -c`, `bash -o login -c`, `env bash -lc`, attached `-lc<script>`,
-/// etc.).
+/// script (`sh -lc`, `bash -l -c`, `bash -e -l -c`, `bash --noprofile -l -c`, `bash -lce`,
+/// `bash -c -l`, `bash -o login -c`, `env bash -lc`, etc.).
 ///
 /// Security invariants:
-/// - Stops option parsing immediately at `-c` so script contents or trailing arguments never get
-///   misinterpreted as shell flags.
-/// - Rejects trailing positional arguments (`$0`, `$1`, ...) after a login-shell `-c <script>`
-///   fail-closed so unpinned arguments cannot smuggle code into `eval "$1"`.
+/// - Models real POSIX/bash boolean `-c` option parsing: scans all shell options (`-e`, `+e`,
+///   `-o`/`+o`/`-O`/`+O`, `--login`, `--norc`, `--noprofile`, `--rcfile`, combined flag clusters
+///   like `-lce`), stops option parsing at `--`, `-`, or the first non-option operand, and binds
+///   the first operand as the `-c` command string.
+/// - Fails closed on `env -S` / `--split-string`, malformed/ambiguous flag clusters containing `c`
+///   or `l`, missing `-c` script payload, or any trailing positional arguments (`$0`, `$1`, ...)
+///   after a login-shell `-c <script>`.
 /// - Returns `Ok(None)` for non-shell or non-login shell commands.
 pub fn extract_login_shell_single_script(
     argv: &[&str],
 ) -> Result<Option<Vec<u8>>, ExecApprovalError> {
-    let effective = unwrap_env_prefix(argv);
+    let effective = unwrap_env_prefix(argv)?;
     let Some(program) = effective.first().copied() else {
         return Ok(None);
     };
@@ -117,100 +163,115 @@ pub fn extract_login_shell_single_script(
     }
 
     let mut is_login = basename.starts_with('-');
+    let mut saw_c = false;
     let mut i = 1usize;
     while i < effective.len() {
         let arg = effective[i];
-        if arg == "--" {
+        if arg == "--" || arg == "-" {
+            i += 1;
             break;
         }
-        if arg == "-l" || arg == "--login" {
+        if arg == "--login" {
             is_login = true;
             i += 1;
             continue;
         }
-        if arg == "-o" {
+        if matches!(arg, "--rcfile" | "--init-file") {
+            if i + 1 >= effective.len() {
+                return Err(ExecApprovalError::InvalidInput(format!(
+                    "shell {arg} option requires a path argument"
+                )));
+            }
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--") {
+            // Standard shell long options such as `--norc`, `--noprofile`, `--posix`, `--rcfile=...`.
+            i += 1;
+            continue;
+        }
+        if matches!(arg, "-o" | "+o" | "-O" | "+O") {
             let Some(&opt) = effective.get(i + 1) else {
-                return Err(ExecApprovalError::InvalidInput(
-                    "shell -o flag requires an option name".into(),
-                ));
+                return Err(ExecApprovalError::InvalidInput(format!(
+                    "shell {arg} flag requires an option name"
+                )));
             };
-            if opt == "login" {
+            if arg == "-o" && opt == "login" {
                 is_login = true;
             }
             i += 2;
             continue;
         }
-        if arg == "-ologin" {
-            is_login = true;
-            i += 1;
-            continue;
-        }
-        if arg == "-c" {
-            let Some(&body) = effective.get(i + 1) else {
-                return Err(ExecApprovalError::InvalidInput(
-                    "shell -c flag requires a script payload".into(),
-                ));
-            };
-            if !is_login {
-                return Ok(None);
-            }
-            if i + 2 < effective.len() {
-                return Err(ExecApprovalError::InvalidInput(
-                    "trailing positional arguments after login-shell -c script are forbidden on single-script approval"
-                        .into(),
-                ));
-            }
-            return Ok(Some(body.as_bytes().to_vec()));
-        }
-        if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 2 {
-            let flags = &arg[1..];
-            if let Some(c_pos) = flags.find('c') {
-                let before_c = &flags[..c_pos];
-                let after_c = &flags[c_pos + 1..];
-                if before_c.contains('l') {
-                    is_login = true;
-                }
-                // Attached script payload (`-lc'echo hi'`) or remaining flag cluster (`-cl`).
-                let (script_bytes, next_idx) = if !after_c.is_empty()
-                    && after_c.bytes().all(|b| b.is_ascii_alphabetic())
-                    && effective.get(i + 1).is_some()
-                    && after_c.contains('l')
-                {
-                    is_login = true;
-                    let body = effective[i + 1];
-                    (body.as_bytes().to_vec(), i + 2)
-                } else if !after_c.is_empty() {
-                    (after_c.as_bytes().to_vec(), i + 1)
-                } else {
-                    let Some(&body) = effective.get(i + 1) else {
-                        return Err(ExecApprovalError::InvalidInput(
-                            "combined shell -lc flag requires a script payload".into(),
-                        ));
-                    };
-                    (body.as_bytes().to_vec(), i + 2)
-                };
-                if !is_login {
-                    return Ok(None);
-                }
-                if next_idx < effective.len() {
-                    return Err(ExecApprovalError::InvalidInput(
-                        "trailing positional arguments after login-shell -c script are forbidden on single-script approval"
-                            .into(),
-                    ));
-                }
-                return Ok(Some(script_bytes));
-            }
-            if flags.contains('l') {
+        if arg.starts_with("-o") && arg.len() > 2 {
+            if &arg[2..] == "login" {
                 is_login = true;
             }
             i += 1;
             continue;
         }
+        if (arg.starts_with("+o") || arg.starts_with("-O") || arg.starts_with("+O"))
+            && arg.len() > 2
+        {
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('+') && arg.len() >= 2 {
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('-') && arg.len() >= 2 {
+            let flags = &arg[1..];
+            if flags.bytes().all(|b| b.is_ascii_alphabetic()) {
+                if flags.contains('l') {
+                    is_login = true;
+                }
+                if flags.contains('c') {
+                    saw_c = true;
+                }
+                if flags.ends_with('o') || flags.ends_with('O') {
+                    let Some(&opt) = effective.get(i + 1) else {
+                        return Err(ExecApprovalError::InvalidInput(format!(
+                            "shell {arg} flag requires an option name"
+                        )));
+                    };
+                    if flags.ends_with('o') && opt == "login" {
+                        is_login = true;
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if flags.contains('c') || flags.contains('l') {
+                return Err(ExecApprovalError::InvalidInput(format!(
+                    "ambiguous shell option cluster {arg:?} is forbidden for single-script approval"
+                )));
+            }
+            break;
+        }
         // First non-option operand stops shell option parsing.
         break;
     }
 
-    Ok(None)
+    if !saw_c {
+        return Ok(None);
+    }
+    let Some(&body) = effective.get(i) else {
+        return Err(ExecApprovalError::InvalidInput(
+            "shell -c flag requires a script payload".into(),
+        ));
+    };
+    if !is_login {
+        return Ok(None);
+    }
+    if i + 1 < effective.len() {
+        return Err(ExecApprovalError::InvalidInput(
+            "trailing positional arguments after login-shell -c script are forbidden on single-script approval"
+                .into(),
+        ));
+    }
+    Ok(Some(body.as_bytes().to_vec()))
 }
 
 /// Sealed single-use execution approval bound to canonical CWD, execution mode, ceiling, and

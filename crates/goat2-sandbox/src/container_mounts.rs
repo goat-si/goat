@@ -299,11 +299,13 @@ fn open_nofollow_identity(source: &Path) -> Result<(bool, u64, u64), ContainerMo
             reason: "path contains interior NUL byte",
         }
     })?;
-    // SAFETY: `open` with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC` and valid NUL-terminated path.
+    // SAFETY: `open` with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` and valid
+    // NUL-terminated path. `O_NONBLOCK` prevents blocking indefinitely on named pipes (FIFOs)
+    // before `fstat` rejects non-regular/non-directory entries.
     let raw_fd = unsafe {
         libc::open(
             c_path.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
         )
     };
     if raw_fd < 0 {
