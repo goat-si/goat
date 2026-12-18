@@ -40,14 +40,17 @@ pub(crate) struct ActiveEditSession {
 }
 
 /// Terminal outcome recorded for completed edit sessions to keep replays idempotent and reject
-/// stale commits cleanly.
+/// stale commits/cancellations cleanly across keys and sessions.
 #[derive(Debug, Clone)]
 pub(crate) enum CompletedEditRecord {
     Committed {
+        key: ComposerDraftKey,
         entry_id: String,
         client_request_id: String,
     },
-    Cancelled,
+    Cancelled {
+        key: ComposerDraftKey,
+    },
 }
 
 impl ComposerOutboxState {
@@ -92,19 +95,10 @@ impl ComposerOutboxState {
                 Ok(state)
             }
             None => {
-                if let Some(session) = self.active_edits.remove(&key) {
-                    let _ = self.outbox.cancel_editing_entry(
-                        &session.entry_id,
-                        &key.environment_id,
-                        &key.scope_id,
-                        &session.client_request_id,
-                        now_ms,
-                    );
-                    self.record_completed_edit(
-                        session.edit_session_id,
-                        CompletedEditRecord::Cancelled,
-                    );
-                    self.restore_stashed_draft(&key, session.stashed_draft, false, now_ms);
+                if self.active_edits.contains_key(&key) {
+                    return Err(FfiComposerError::Conflict {
+                        reason: "cannot clear active edit session via set_draft_context; call cancel_editing_outbox_entry with edit_session_id".into(),
+                    });
                 }
                 self.composer
                     .set_draft_context(key, reply_to_message_id, None, now_ms)
@@ -170,6 +164,7 @@ impl ComposerOutboxState {
             self.record_completed_edit(
                 active.edit_session_id,
                 CompletedEditRecord::Committed {
+                    key: core_key.clone(),
                     entry_id: edited.entry_id.clone(),
                     client_request_id: edited.client_request_id.clone(),
                 },
@@ -187,13 +182,25 @@ impl ComposerOutboxState {
 
         match self.completed_edit_sessions.get(&edit_session_id).cloned() {
             Some(CompletedEditRecord::Committed {
+                key,
                 entry_id,
                 client_request_id,
             }) => {
-                let status = self
-                    .outbox
-                    .lookup_idempotent_status(&client_request_id)
-                    .map_or(OutboxEntryStatus::Queued, |(_, s)| s);
+                if key != core_key {
+                    return Err(FfiOutboxError::Conflict {
+                        reason: format!(
+                            "edit session {edit_session_id} belongs to a different draft key"
+                        ),
+                    });
+                }
+                let Some((_, status)) = self.outbox.lookup_idempotent_status(&client_request_id)
+                else {
+                    return Err(FfiOutboxError::Conflict {
+                        reason: format!(
+                            "committed edit entry `{entry_id}` is no longer present in outbox"
+                        ),
+                    });
+                };
                 Ok(FfiSubmitDraftOutcome {
                     enqueue_outcome: OutboxEnqueueOutcome::DuplicateIgnored {
                         entry_id,
@@ -204,7 +211,7 @@ impl ComposerOutboxState {
                     draft_cleared: false,
                 })
             }
-            Some(CompletedEditRecord::Cancelled) => Err(FfiOutboxError::Conflict {
+            Some(CompletedEditRecord::Cancelled { .. }) => Err(FfiOutboxError::Conflict {
                 reason: format!("edit session {edit_session_id} was cancelled or invalidated"),
             }),
             None => Err(FfiOutboxError::Conflict {
@@ -213,29 +220,53 @@ impl ComposerOutboxState {
         }
     }
 
-    /// Atomically cancel an active edit session, release the ownership-verified outbox
-    /// reservation, record it cancelled, and restore any stashed pre-edit draft.
+    /// Atomically cancel an active edit session verified by exact `edit_session_id`, release the
+    /// ownership-verified outbox reservation, record it cancelled, and restore any stashed draft.
     pub(crate) fn cancel_editing_outbox_entry_atomic(
         &mut self,
         key: &ComposerDraftKey,
+        edit_session_id: u64,
         now_ms: u64,
     ) -> Result<Option<OutboxEntry>, FfiOutboxError> {
-        let Some(session) = self.active_edits.remove(key) else {
-            return Ok(None);
-        };
-        let released = self
-            .outbox
-            .cancel_editing_entry(
-                &session.entry_id,
-                &key.environment_id,
-                &key.scope_id,
-                &session.client_request_id,
-                now_ms,
-            )
-            .ok();
-        self.record_completed_edit(session.edit_session_id, CompletedEditRecord::Cancelled);
-        self.restore_stashed_draft(key, session.stashed_draft, false, now_ms);
-        Ok(released)
+        if let Some(active) = self.active_edits.get(key) {
+            if active.edit_session_id != edit_session_id {
+                return Err(FfiOutboxError::Conflict {
+                    reason: format!(
+                        "stale edit_session_id {edit_session_id} does not match active edit session {}",
+                        active.edit_session_id
+                    ),
+                });
+            }
+            let Some(session) = self.active_edits.remove(key) else {
+                return Ok(None);
+            };
+            let released = self
+                .outbox
+                .cancel_editing_entry(
+                    &session.entry_id,
+                    &key.environment_id,
+                    &key.scope_id,
+                    &session.client_request_id,
+                    now_ms,
+                )
+                .ok();
+            self.record_completed_edit(
+                session.edit_session_id,
+                CompletedEditRecord::Cancelled { key: key.clone() },
+            );
+            self.restore_stashed_draft(key, session.stashed_draft, false, now_ms);
+            return Ok(released);
+        }
+
+        match self.completed_edit_sessions.get(&edit_session_id) {
+            Some(CompletedEditRecord::Cancelled { key: rec_key }) if rec_key == key => Ok(None),
+            Some(CompletedEditRecord::Committed { .. }) => Err(FfiOutboxError::Conflict {
+                reason: format!("edit session {edit_session_id} was already committed"),
+            }),
+            _ => Err(FfiOutboxError::Conflict {
+                reason: format!("edit session {edit_session_id} is not active for this draft"),
+            }),
+        }
     }
 
     /// Atomically cancel an outbox entry and invalidate any bound edit session.
@@ -256,7 +287,10 @@ impl ComposerOutboxState {
         if let Some(key) = matching_key
             && let Some(session) = self.active_edits.remove(&key)
         {
-            self.record_completed_edit(session.edit_session_id, CompletedEditRecord::Cancelled);
+            self.record_completed_edit(
+                session.edit_session_id,
+                CompletedEditRecord::Cancelled { key: key.clone() },
+            );
             self.restore_stashed_draft(&key, session.stashed_draft, false, now_ms);
         }
         Ok(removed)
@@ -284,39 +318,32 @@ impl ComposerOutboxState {
             .collect();
         for key in orphaned_keys {
             if let Some(session) = self.active_edits.remove(&key) {
-                self.record_completed_edit(session.edit_session_id, CompletedEditRecord::Cancelled);
+                self.record_completed_edit(
+                    session.edit_session_id,
+                    CompletedEditRecord::Cancelled { key: key.clone() },
+                );
                 self.restore_stashed_draft(&key, session.stashed_draft, false, now_ms);
             }
         }
         count
     }
 
-    /// Clear a draft and release any owned edit reservation atomically.
+    /// Clear a draft; refuses untokened clears while an edit session is active so callers must
+    /// cancel via `cancel_editing_outbox_entry` with the exact `edit_session_id`.
     pub(crate) fn clear_draft_atomic(
         &mut self,
         key: &ComposerDraftKey,
         preserve_model_selection: bool,
         now_ms: u64,
-    ) -> bool {
-        if let Some(session) = self.active_edits.remove(key) {
-            let _ = self.outbox.cancel_editing_entry(
-                &session.entry_id,
-                &key.environment_id,
-                &key.scope_id,
-                &session.client_request_id,
-                now_ms,
-            );
-            self.record_completed_edit(session.edit_session_id, CompletedEditRecord::Cancelled);
-            self.restore_stashed_draft(
-                key,
-                session.stashed_draft,
-                preserve_model_selection,
-                now_ms,
-            );
-            return true;
+    ) -> Result<bool, FfiComposerError> {
+        if self.active_edits.contains_key(key) {
+            return Err(FfiComposerError::Conflict {
+                reason: "cannot clear draft while an edit session is active; call cancel_editing_outbox_entry with edit_session_id".into(),
+            });
         }
-        self.composer
-            .clear_draft(key, preserve_model_selection, now_ms)
+        Ok(self
+            .composer
+            .clear_draft(key, preserve_model_selection, now_ms))
     }
 
     /// Atomically enqueue a NEW outbound message from the thread's composer draft.

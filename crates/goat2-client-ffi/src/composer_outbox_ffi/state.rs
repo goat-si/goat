@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use goat2_client_core::composer::{
-    ComposerDraft, ComposerDraftKey, ComposerDraftState, ComposerStore, ValidatedSendPayload,
-    extract_trigger, rebase_ios_container_attachment_path, replace_trigger_token,
-    validate_attachment_manifest,
+    ComposerDraft, ComposerDraftKey, ComposerDraftState, ComposerStore, MAX_DRAFT_TEXT_BYTES,
+    ValidatedSendPayload, extract_trigger, rebase_ios_container_attachment_path,
+    replace_trigger_token, validate_attachment_manifest,
 };
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::outbox_delivery::{OutboxDeliveryEngine, OutboxEntry, RetryPolicy};
@@ -262,19 +262,8 @@ impl ComposerOutboxHandle {
     }
 }
 
-/// Allowed camelCase JSON keys of [`ValidatedSendPayload`] for lossless edit hydration.
-const VALIDATED_PAYLOAD_KEYS: &[&str] = &[
-    "key",
-    "text",
-    "attachments",
-    "modelSelection",
-    "replyToMessageId",
-    "totalAttachmentBytes",
-    "validatedAtMs",
-];
-
 /// Strictly parse and verify that an outbox entry's payload & attachment paths round-trip
-/// losslessly into a [`ComposerDraftState`].
+/// losslessly (recursively across all nested objects/arrays) into a [`ComposerDraftState`].
 pub(crate) fn hydrate_edit_draft_strict(
     key: &ComposerDraftKey,
     entry: &OutboxEntry,
@@ -286,27 +275,29 @@ pub(crate) fn hydrate_edit_draft_strict(
             context: "outbox.edit.payload_json".into(),
             reason: err.to_string(),
         })?;
-    let obj = raw_value
-        .as_object()
-        .ok_or_else(|| FfiOutboxError::Conflict {
+    if !raw_value.is_object() {
+        return Err(FfiOutboxError::Conflict {
             reason: "raw non-object outbox payload cannot be losslessly edited in composer".into(),
-        })?;
-    for field in obj.keys() {
-        if !VALIDATED_PAYLOAD_KEYS.contains(&field.as_str()) {
-            return Err(FfiOutboxError::Conflict {
-                reason: format!(
-                    "outbox payload contains non-composer field `{field}` that would be lost on edit"
-                ),
-            });
-        }
+        });
     }
 
     let validated: ValidatedSendPayload =
-        serde_json::from_value(raw_value).map_err(|err| FfiOutboxError::Conflict {
+        serde_json::from_value(raw_value.clone()).map_err(|err| FfiOutboxError::Conflict {
             reason: format!(
                 "outbox payload is not a lossless composer ValidatedSendPayload: {err}"
             ),
         })?;
+    let round_tripped =
+        serde_json::to_value(&validated).map_err(|err| FfiOutboxError::Internal {
+            reason: format!("failed to verify lossless round-trip of payload: {err}"),
+        })?;
+    if round_tripped != raw_value {
+        return Err(FfiOutboxError::Conflict {
+            reason:
+                "outbox payload contains unsupported or nested fields that would be lost on edit"
+                    .into(),
+        });
+    }
     if validated.key != *key {
         return Err(FfiOutboxError::Conflict {
             reason: "outbox payload draft key does not match entry scope".into(),
@@ -328,6 +319,18 @@ pub(crate) fn hydrate_edit_draft_strict(
     }
 
     let text = initial_text_override.unwrap_or(validated.text);
+    if text.contains('\0') {
+        return Err(FfiOutboxError::InvalidInput {
+            field: "text".into(),
+            reason: "draft text must not contain NUL bytes".into(),
+        });
+    }
+    if text.len() > MAX_DRAFT_TEXT_BYTES {
+        return Err(FfiOutboxError::InvalidInput {
+            field: "text".into(),
+            reason: format!("draft text exceeds maximum size of {MAX_DRAFT_TEXT_BYTES} bytes"),
+        });
+    }
     Ok(ComposerDraftState {
         key: key.clone(),
         draft: ComposerDraft {

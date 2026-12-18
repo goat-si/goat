@@ -248,12 +248,14 @@ impl ComposerOutboxHandle {
     pub fn cancel_editing_outbox_entry(
         &self,
         key: FfiComposerDraftKey,
+        edit_session_id: u64,
         now_ms: u64,
     ) -> Result<Option<FfiOutboxEntry>, FfiOutboxError> {
         let core_key: ComposerDraftKey = key.into();
         let (result, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let result = guard.cancel_editing_outbox_entry_atomic(&core_key, now_ms)?;
+            let result =
+                guard.cancel_editing_outbox_entry_atomic(&core_key, edit_session_id, now_ms)?;
             let wake = guard.take_wake();
             (result, wake)
         };
@@ -285,7 +287,7 @@ impl ComposerOutboxHandle {
         let core_key: ComposerDraftKey = key.into();
         let (cleared, wake) = {
             let mut guard = self.lock_state_composer()?;
-            let cleared = guard.clear_draft_atomic(&core_key, preserve_model_selection, now_ms);
+            let cleared = guard.clear_draft_atomic(&core_key, preserve_model_selection, now_ms)?;
             let wake = guard.take_wake();
             (cleared, wake)
         };

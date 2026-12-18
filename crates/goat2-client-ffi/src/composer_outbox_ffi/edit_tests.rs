@@ -89,8 +89,15 @@ fn stale_and_repeated_edit_commits_never_send_restored_draft_or_commit_another_e
         .unwrap();
     let token_b_cancel = edit_b_cancel.edit_session_id.expect("token_b_cancel");
     handle
-        .cancel_editing_outbox_entry(key.clone(), 1_090)
+        .cancel_editing_outbox_entry(key.clone(), token_b_cancel, 1_090)
         .unwrap();
+    // Replaying same cancel token while no new session is open is idempotent Ok(None).
+    assert!(
+        handle
+            .cancel_editing_outbox_entry(key.clone(), token_b_cancel, 1_095)
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         handle.commit_editing_outbox_entry(key.clone(), token_b_cancel, false, 1_100),
         Err(FfiOutboxError::Conflict { .. })
@@ -107,7 +114,7 @@ fn stale_and_repeated_edit_commits_never_send_restored_draft_or_commit_another_e
         2
     );
 
-    // Case 3: Stale commit with token_a while entry-B is open MUST NOT commit B!
+    // Case 3: Stale commit OR stale cancel with old token while entry-B is open MUST NOT touch B!
     let edit_b = handle
         .begin_editing_outbox_entry(key.clone(), "entry-B".into(), "message B v2".into(), 1_110)
         .unwrap();
@@ -117,7 +124,11 @@ fn stale_and_repeated_edit_commits_never_send_restored_draft_or_commit_another_e
         handle.commit_editing_outbox_entry(key.clone(), token_a, false, 1_120),
         Err(FfiOutboxError::Conflict { .. })
     ));
-    // Entry B MUST still be reserved (is_editing == true) and NOT prematurely committed!
+    assert!(matches!(
+        handle.cancel_editing_outbox_entry(key.clone(), token_b_cancel, 1_125),
+        Err(FfiOutboxError::Conflict { .. })
+    ));
+    // Entry B MUST still be reserved (is_editing == true) and NOT prematurely committed or dispatchable!
     let entry_b = handle
         .list_outbox_entries(Some("env-1".into()), Some("thr-1".into()))
         .unwrap()
@@ -180,7 +191,54 @@ fn raw_non_composer_payloads_and_incompatible_kinds_are_rejected_before_reservat
     handle.drain_outbox_changes(0).unwrap();
 
     assert!(matches!(
-        handle.begin_editing_outbox_entry(key, "raw-appr".into(), "edited".into(), 1_030),
+        handle.begin_editing_outbox_entry(key.clone(), "raw-appr".into(), "edited".into(), 1_030),
+        Err(FfiOutboxError::Conflict { .. })
+    ));
+    assert_eq!(handle.handle_stats().unwrap().outbox_pending_changes, 0);
+
+    // 3) ValidatedSendPayload with extra NESTED fields (attachments[0].caption / modelSelection.options) MUST be rejected!
+    let nested_payload = serde_json::json!({
+        "key": { "environmentId": "env-1", "scopeId": "thr-1" },
+        "text": "nested",
+        "attachments": [{
+            "attachmentId": "att-1",
+            "filePath": "file:///documents/t3-composer-attachments/a.txt",
+            "fileName": "a.txt",
+            "mimeType": "text/plain",
+            "byteSize": 10,
+            "sha256Hex": "a".repeat(64),
+            "stagedAtMs": 1000,
+            "caption": "would be silently lost"
+        }],
+        "modelSelection": {
+            "providerInstanceId": "codex",
+            "modelId": "gpt-6.3-astra",
+            "reasoningEffort": "high",
+            "interactionMode": "default",
+            "options": { "serviceTier": "default" }
+        },
+        "replyToMessageId": null,
+        "totalAttachmentBytes": 10,
+        "validatedAtMs": 1000
+    });
+    handle
+        .enqueue_outbox_entry(
+            FfiOutboxEnqueueRequest {
+                entry_id: "nested-extra".into(),
+                client_request_id: "req-nested-extra".into(),
+                environment_id: "env-1".into(),
+                scope_id: "thr-1".into(),
+                kind: FfiOutboxEntryKind::ThreadMessage,
+                payload_json: nested_payload.to_string(),
+                attachment_paths: vec!["file:///documents/t3-composer-attachments/a.txt".into()],
+                tombstone_epoch: None,
+            },
+            1_040,
+        )
+        .unwrap();
+    handle.drain_outbox_changes(0).unwrap();
+    assert!(matches!(
+        handle.begin_editing_outbox_entry(key, "nested-extra".into(), "edited".into(), 1_050),
         Err(FfiOutboxError::Conflict { .. })
     ));
     assert_eq!(handle.handle_stats().unwrap().outbox_pending_changes, 0);
