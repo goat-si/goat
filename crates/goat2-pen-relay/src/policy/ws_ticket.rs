@@ -261,9 +261,10 @@ fn is_tspecial(c: u8) -> bool {
     b"()<>@,;:\\\"/[]?=".contains(&c)
 }
 
-/// A token byte: ASCII above the space, not a tspecial. A byte of a multi-byte rune is never one, as Go's rune check.
+/// A token byte: printable ASCII above the space and below DEL, not a tspecial (Go's `isTokenChar`,
+/// `mime/grammar.go`). A byte of a multi-byte rune is never one, as in Go's rune check.
 fn is_token_byte(c: u8) -> bool {
-    c > 0x20 && c < 0x80 && !is_tspecial(c)
+    c > 0x20 && c < 0x7f && !is_tspecial(c)
 }
 
 fn consume_token(v: &[u8]) -> (&[u8], &[u8]) {
@@ -699,6 +700,9 @@ mod tests {
         ));
         assert!(is_json_media_type(b"application/json; a=\"\xff\""));
         assert!(!is_json_media_type(b"application/json\xff"));
+        // DEL is no token byte (mime/grammar.go isTokenChar).
+        assert!(!is_json_media_type(b"application/json; a=x\x7f"));
+        assert!(!is_json_media_type(b"application/json\x7f"));
     }
 
     #[test]

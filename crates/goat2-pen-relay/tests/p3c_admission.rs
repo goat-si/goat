@@ -663,3 +663,61 @@ fn p3c_recheck_reads_the_clock_for_each_check() {
         Some(CODE_REVOKED)
     );
 }
+
+#[test]
+fn p3c_close_ends_a_stream_waiting_for_a_resync_snapshot() {
+    // revocation.go:1204-1221: a resync is one arm of the stream's select, so Close ends the stream even while its
+    // snapshot cannot be built yet. Here the only blocking thread is busy, so the snapshot job cannot start.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (p, _) = policy(
+            PolicyConfig {
+                revocation_stream_token: goat2_pen_relay::policy::Token::new("str".into()),
+                ..PolicyConfig::default()
+            },
+            None,
+        );
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || {
+            let _ = hold.recv();
+        });
+        let req = hyper::Request::get("/revocations/stream")
+            .header("authorization", "Bearer str")
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let mut body = p.handle_revocation_stream(&req).into_body();
+        next(&mut body).await.unwrap().unwrap();
+        // More events than the subscriber's buffer holds while the client reads nothing: the stream must resync.
+        for k in 0..80 {
+            let ev = RevocationEvent {
+                jti: format!("j{k}"),
+                ..Default::default()
+            };
+            p.revoke_jwt(ev, &Core::default()).unwrap();
+        }
+        // Read until the stream goes quiet: it then waits for the snapshot the busy pool cannot build.
+        while tokio::time::timeout(
+            Duration::from_millis(300),
+            http_body_util::BodyExt::frame(&mut body),
+        )
+        .await
+        .is_ok()
+        {}
+        p.close();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while p.revocations().subscribers() != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the stream kept its subscription while waiting for a snapshot after Close"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        release.send(()).unwrap();
+        busy.await.unwrap();
+        drop(body);
+    });
+}

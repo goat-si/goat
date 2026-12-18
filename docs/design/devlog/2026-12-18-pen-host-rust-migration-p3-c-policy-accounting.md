@@ -161,8 +161,19 @@ Branch `feat/p3-c-fix-forward` over the PR head `2609b184` (#6385) takes the fin
 - `traffic.rs`'s lock test asserts from inside each collector that it runs with the summary lock held, instead of a fixed
   sleep (`summaries_collect_under_the_summary_lock`); with collection moved before the lock, it fails.
 
-Proofs on the fix-forward head: `cargo test --locked -p goat2-pen-relay` -> lib 56, `p3c_admission` 6, `p3c_go_parity` 1 (195
-cases equal to Go), 0 failed; clippy `--all-targets -D warnings`, `cargo fmt --all --check`, `git diff --check` clean.
+Review, Codex `gpt-6.3-astra` (high, default tier), one round on `f6873775`: APPROVE, 0 P0 and 0 P1. Its two items are
+fixed here, each with a test that fails on the code before it:
+
+- P2: the stream's resync waited for its snapshot job without watching Close or the client; with the blocking pool
+  busy a closed stream kept its subscription. The wait now races `revStop` and the client (Go's select,
+  `revocation.go:1204-1221`), a job not started is dropped, and the job reads the clock when it runs. Test
+  `p3c_close_ends_a_stream_waiting_for_a_resync_snapshot` (one blocking thread, held busy).
+- P3: a media-type token took DEL (0x7f); Go's `isTokenChar` stops below it (`mime/grammar.go`). Fixtures in
+  `media_types_parse_as_go`.
+
+Proofs on the fix-forward head: `cargo test --locked -p goat2-pen-relay` -> lib 56, `p3c_admission` 7, `p3c_go_parity` 1 (195
+cases equal to Go), 0 failed; clippy `--all-targets -D warnings`, `cargo fmt --all --check`, `check-layers.py --manifests` and
+`git diff --check` clean. The two items above were changed after that review and checked by these tests only.
 
 ## Open Gaps
 
