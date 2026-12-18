@@ -16,6 +16,7 @@ fn go() -> &'static Path {
         let mut cmd = Command::new("go");
         goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
         let ok = cmd
+            .env("GOTOOLCHAIN", "local")
             .current_dir(root.join("pen"))
             .args(["build", "-o"])
             .arg(&out)
