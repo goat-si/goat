@@ -170,8 +170,13 @@ async fn login(s: &Setup, home: &Home, args: &[&str], input: &str) -> Ran {
     }
 }
 
-/// A dialer that finds every member offline.
-struct Offline;
+/// A dialer that finds every member offline; with `end`, it ends the login (Go's Ctrl-C) on its second account dial,
+/// so a retry has happened first.
+#[derive(Default)]
+struct Offline {
+    dials: std::sync::atomic::AtomicUsize,
+    end: Option<Cancel>,
+}
 
 impl AccountDialer for Offline {
     fn open_account<'a>(
@@ -185,6 +190,11 @@ impl AccountDialer for Offline {
         _name: &'a str,
         _cancel: &'a Cancel,
     ) -> Pin<Box<dyn Future<Output = Result<MeshLink, SessionError>> + Send + 'a>> {
+        if self.dials.fetch_add(1, Ordering::SeqCst) >= 1
+            && let Some(end) = &self.end
+        {
+            end.cancel();
+        }
         Box::pin(async { Err(SessionError::closed(close_code::OFFLINE)) })
     }
 
@@ -222,6 +232,7 @@ impl FakeDaemon {
         let worker = std::thread::spawn(move || {
             while !st.load(Ordering::SeqCst) {
                 let Ok((mut s, _)) = l.accept() else {
+                    // discipline-allow: test-fixed-sleep poll interval of a non-blocking accept, never a sleep then read
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 };
@@ -361,7 +372,7 @@ fn texts_as_go() {
 
 #[tokio::test]
 async fn flag_refusals_change_nothing() {
-    let s = setup(Arc::new(Offline));
+    let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let r = login(&s, &home, &["--owner", ""], "").await;
     assert_eq!(r.code, 1);
@@ -386,7 +397,7 @@ async fn flag_refusals_change_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn found_without_a_daemon_founds_the_mesh_then_says_how_to_start_one() {
     let svc = LoginTest::start();
-    let s = setup(Arc::new(Offline));
+    let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let r = login(
         &s,
@@ -427,7 +438,7 @@ async fn found_without_a_daemon_founds_the_mesh_then_says_how_to_start_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn found_and_bind_through_a_rust_daemon_registers_and_saves_login_json() {
     let svc = LoginTest::start();
-    let s = setup(Arc::new(Offline));
+    let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let h = home.clone();
     let fake = FakeDaemon::start(&home, true, move |v| match str_of(v, "op") {
@@ -496,7 +507,7 @@ async fn found_and_bind_through_a_rust_daemon_registers_and_saves_login_json() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_go_daemon_is_refused_before_it_gets_a_request() {
     let svc = LoginTest::start();
-    let s = setup(Arc::new(Offline));
+    let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let fake = FakeDaemon::start(&home, false, |_| "{}".into());
     let r = login(
@@ -571,7 +582,7 @@ fn denying_service() -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_denied_sign_in_fails_with_the_services_answer() {
     let url = denying_service();
-    let s = setup(Arc::new(Offline));
+    let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let r = login(&s, &home, &["--login-url", &url, "--name", "node-t"], "").await;
     assert_eq!(r.code, 1);
@@ -605,7 +616,7 @@ async fn a_mesh_with_no_machines_listed_explains_the_ways_on() {
         .forget(&ctx, &a, &a.node_id(), SystemTime::now())
         .await
         .unwrap();
-    let s = setup(Arc::new(Offline));
+    let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let r = login(
         &s,
@@ -633,13 +644,14 @@ async fn a_mesh_with_no_machines_listed_explains_the_ways_on() {
 async fn an_offline_mesh_is_retried_until_the_login_is_ended() {
     let svc = LoginTest::start();
     let a = register_other(&svc, 4, "mesh-off").await;
-    let s = setup(Arc::new(Offline));
-    let (_d, home) = scratch();
-    let end = s.cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        end.cancel();
+    let end = Cancel::new();
+    let dialer = Arc::new(Offline {
+        end: Some(end.clone()),
+        ..Offline::default()
     });
+    let mut s = setup(Arc::clone(&dialer) as Arc<dyn AccountDialer>);
+    s.cancel = end;
+    let (_d, home) = scratch();
     let r = login(
         &s,
         &home,

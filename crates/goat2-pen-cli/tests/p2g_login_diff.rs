@@ -173,6 +173,7 @@ fn run(bin: &Path, home: &Path, login_url: &str, args: &[&str], stop_at: Option<
             let _ = child.wait();
             break None;
         }
+        // discipline-allow: test-fixed-sleep poll interval of a child's exit and output, bounded by BOUND
         std::thread::sleep(Duration::from_millis(20));
     };
     Ran {

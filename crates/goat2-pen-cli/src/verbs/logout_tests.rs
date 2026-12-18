@@ -86,6 +86,7 @@ async fn a_daemon_the_socket_did_not_reach_takes_the_request_from_the_file() {
     let taker = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !sign_out_pending(&h) && Instant::now() < deadline {
+            // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
             std::thread::sleep(Duration::from_millis(5));
         }
         std::fs::remove_file(h.path(SIGNOUT_PENDING_FILE)).unwrap();
