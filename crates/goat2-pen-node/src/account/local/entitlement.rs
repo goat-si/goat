@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use tokio::sync::Notify;
+use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use super::super::Account;
@@ -177,6 +178,37 @@ impl Account {
     /// `pokeEntitlementRefresh`.
     pub fn poke_entitlement_refresh(&self) {
         self.local.cell.poke();
+    }
+
+    /// The account half of `viewChanged` (daemon.go:1327-1339): a lost binding (`old` bound, `new` not) signs this
+    /// node out (`AccountLogout`), a revoked member's flights are forgotten, and the entitlement refresh is poked (a
+    /// newly bound view gives it an account to refresh). Runs in view order, after the view lock is released.
+    /// `signins` is [`Account::signin_generation`] read before `new` was: a sign-in after that view wins over its
+    /// logout (checked under `acct_save`).
+    pub(crate) async fn account_view_changed(
+        &self,
+        old: &goat2_pen_proto::mesh::view::View,
+        new: &goat2_pen_proto::mesh::view::View,
+        signins: u64,
+    ) {
+        if old.account.is_some() && new.account.is_none() {
+            let ctx = Ctx::background();
+            if let (Err(e), _) = self.account_logout_if_unbound(&ctx, signins).await {
+                self.core.log(&format!("clear unbound account: {e}"));
+            }
+        }
+        self.forget_revoked(old, new);
+        self.poke_entitlement_refresh();
+    }
+
+    /// The sign-ins applied so far (read before a view, for [`Account::account_view_changed`]).
+    pub(crate) fn signin_generation(&self) -> u64 {
+        self.local.signin_gen.load(Ordering::SeqCst)
+    }
+
+    /// Counts a sign-in; the caller holds `acct_save`.
+    pub(crate) fn note_signin_locked(&self) {
+        self.local.signin_gen.fetch_add(1, Ordering::SeqCst);
     }
 
     /// `entitlementRefreshBackoffs`.
@@ -431,5 +463,28 @@ pub(crate) fn matches_bound_or_local_account(
         None => false,
         Some(a) if !a.account_id.is_empty() => a.account_id == account_id,
         Some(a) => a.sub == account_id,
+    }
+}
+
+/// Pokes the entitlement refresh on every wake from sleep `wakes` counts (Links' wake loop, wake.go:36); without
+/// links there are no wakes to follow.
+pub(crate) async fn poke_on_wakes(
+    acct: Arc<Account>,
+    wakes: Option<watch::Receiver<u64>>,
+    mut stop: StopSignal,
+) {
+    let Some(mut wakes) = wakes else {
+        return;
+    };
+    loop {
+        tokio::select! {
+            _ = stop.stopped() => return,
+            r = wakes.changed() => {
+                if r.is_err() {
+                    return;
+                }
+                acct.poke_entitlement_refresh();
+            }
+        }
     }
 }

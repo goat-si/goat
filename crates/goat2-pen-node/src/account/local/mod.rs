@@ -100,6 +100,9 @@ pub(crate) struct Part {
     pub(crate) running: AtomicBool,
     /// `signOutChecks`.
     pub(crate) sign_out_checks: AtomicU64,
+    /// Counts the sign-ins applied on this node (every one under `acct_save`): the view hook's logout of a lost
+    /// binding runs only while no sign-in came after the view it saw.
+    pub(crate) signin_gen: AtomicU64,
 }
 
 impl std::fmt::Debug for Part {
@@ -140,6 +143,7 @@ impl Part {
             deletion_hold: AtomicBool::new(hold),
             running: AtomicBool::new(false),
             sign_out_checks: AtomicU64::new(0),
+            signin_gen: AtomicU64::new(0),
         })
     }
 }
@@ -159,10 +163,15 @@ pub(crate) fn install(acct: &Arc<Account>, at: &mut Install<'_>) -> Result<(), S
     ops::register(acct, at)?;
     status::install_reach(acct, at);
     let a = Arc::clone(acct);
+    // Links' wake from sleep pokes the refresh (wake.go:36), so a token that ran out meanwhile is renewed.
+    let wakes = acct.hooks().links().map(|l| l.wakes());
     at.task(Box::new(move |_core, stop| {
         Box::pin(async move {
             a.local.running.store(true, Ordering::SeqCst);
-            Arc::clone(&a).entitlement_refresh_loop(stop).await;
+            tokio::join!(
+                Arc::clone(&a).entitlement_refresh_loop(stop.clone()),
+                entitlement::poke_on_wakes(Arc::clone(&a), wakes, stop),
+            );
             a.local.running.store(false, Ordering::SeqCst);
         })
     }));
@@ -171,3 +180,5 @@ pub(crate) fn install(acct: &Arc<Account>, at: &mut Install<'_>) -> Result<(), S
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_view;

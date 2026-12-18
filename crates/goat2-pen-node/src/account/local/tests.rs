@@ -23,16 +23,16 @@ use super::super::{Account, AccountLane, AccountOptions};
 use super::*;
 use crate::runtime::{Daemon, Options as DaemonOptions};
 
-struct Node {
+pub(super) struct Node {
     _dir: tempfile::TempDir,
     home: Home,
-    acct: Arc<Account>,
+    pub(super) acct: Arc<Account>,
     lane: AccountLane,
     logs: Arc<Mutex<Vec<String>>>,
     _d: Daemon,
 }
 
-fn node(f: impl FnOnce(&mut DaemonOptions, &mut AccountOptions)) -> Node {
+pub(super) fn node(f: impl FnOnce(&mut DaemonOptions, &mut AccountOptions)) -> Node {
     let dir = tempfile::Builder::new()
         .prefix("p2g-local-")
         .tempdir_in("/tmp")
@@ -84,7 +84,7 @@ fn jwt(claims: &str) -> String {
     )
 }
 
-fn signed_in_state(ent: &str) -> LocalAccountState {
+pub(super) fn signed_in_state(ent: &str) -> LocalAccountState {
     LocalAccountState {
         account_id: "acct_1".into(),
         login_url: "https://auth.example".into(),

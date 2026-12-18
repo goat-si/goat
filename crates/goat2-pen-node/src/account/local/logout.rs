@@ -169,11 +169,36 @@ impl Account {
         ctx: &Ctx,
         requested: bool,
     ) -> (Result<AccountLogoutResult, String>, bool) {
+        self.account_logout_when(ctx, requested, None).await
+    }
+
+    /// `AccountLogout` from the view hook of a lost binding: it runs only while the view is still unbound and no
+    /// sign-in was applied since the hook read `signins` (both decided under `acct_save`), so an old view event
+    /// cannot clear a later sign-in. The second value reports a sign-out that ran.
+    pub(crate) async fn account_logout_if_unbound(
+        &self,
+        ctx: &Ctx,
+        signins: u64,
+    ) -> (Result<AccountLogoutResult, String>, bool) {
+        self.account_logout_when(ctx, false, Some(signins)).await
+    }
+
+    async fn account_logout_when(
+        &self,
+        ctx: &Ctx,
+        requested: bool,
+        unbound_at: Option<u64>,
+    ) -> (Result<AccountLogoutResult, String>, bool) {
         let _one = self.shared.logout.lock().await;
         let clients = self.hooks.clients().cloned();
         let (mut account_id, push, had_ent, had_account, generation, errs) = {
             let _save = self.acct_save();
             if requested && !sign_out_pending(self.core.home()) {
+                return (Ok(AccountLogoutResult::default()), false);
+            }
+            if let Some(signins) = unbound_at
+                && (self.signin_generation() != signins || self.core.view().account.is_some())
+            {
                 return (Ok(AccountLogoutResult::default()), false);
             }
             let generation = self.bump_acct_gen_locked();

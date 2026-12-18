@@ -65,6 +65,7 @@ impl Account {
         };
         let (switched, had_ent) = {
             let _save = self.acct_save();
+            self.note_signin_locked();
             let (snapshot, switched, had_ent) = self.local.cell.with(|i| {
                 let (prev_id, had_ent) = i
                     .local_acct
@@ -128,6 +129,9 @@ impl Account {
         let token = token.trim();
         let prev_tok = {
             let _save = self.acct_save();
+            if !token.is_empty() {
+                self.note_signin_locked();
+            }
             let prev = self.local.cell.with(|i| match &mut i.local_acct {
                 Some(st) => {
                     let prev = st.entitlement();
@@ -212,6 +216,9 @@ impl Account {
             let signs_in = st.as_ref().is_some_and(|s| {
                 !s.account_id.trim().is_empty() || !trim_bytes(&s.entitlement_raw).is_empty()
             });
+            if st.is_some() {
+                self.note_signin_locked();
+            }
             let (clear_vouches, prev_tok, next_tok, snapshot) = self.local.cell.with(|i| {
                 let new_id = st.as_ref().map(|s| s.account_id.as_str());
                 let clear_vouches = st.is_none()

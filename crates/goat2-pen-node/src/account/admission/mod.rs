@@ -160,7 +160,9 @@ async fn run(acct: Arc<Account>, stop: StopSignal) {
     );
 }
 
-/// Feeds each published view to `forgetRevoked` with the one before it (Go calls it from `viewChanged`).
+/// Feeds each published view, with the one before it, to the account half of Go's `viewChanged`
+/// ([`Account::account_view_changed`]: the logout of a lost binding, `forgetRevoked`, the refresh poke), one view
+/// at a time in publication order, outside every lock.
 async fn watch_views(acct: Arc<Account>, mut stop: StopSignal) {
     let mut events = acct.core.bus().subscribe();
     let mut last = acct.core.view();
@@ -174,9 +176,11 @@ async fn watch_views(acct: Arc<Account>, mut stop: StopSignal) {
             Ok(_) => continue,
             Err(RecvError::Closed) => return,
         }
+        // Read before the view: a sign-in counted after this read wins over the logout this view may cause.
+        let signins = acct.signin_generation();
         let v = acct.core.view();
         if !Arc::ptr_eq(&v, &last) {
-            acct.forget_revoked(&last, &v);
+            acct.account_view_changed(&last, &v, signins).await;
             last = v;
         }
     }
