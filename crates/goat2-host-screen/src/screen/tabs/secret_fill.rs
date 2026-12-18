@@ -274,7 +274,7 @@ pub(super) async fn handle_secret_fill(
                     let refused_slot = &refused_before_send;
                     async move {
                         let Some(value) = ScreenRelaySecretValue::new(secret.into_inner()) else {
-                            *refused_slot.lock().unwrap() = Some((
+                            *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                                 invalid_arg(
                                     "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
                                     "Use a valid credential value or enter it manually.",
@@ -294,7 +294,8 @@ pub(super) async fn handle_secret_fill(
                             Ok(ok) => Ok(parse_delivery(&ok.value)),
                             Err((err_body, false)) => {
                                 let delivery = delivery_after_refusal(&err_body);
-                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((err_body, false));
                                 Ok(delivery)
                             }
                             Err(err) => Err(err),
@@ -302,7 +303,10 @@ pub(super) async fn handle_secret_fill(
                     }
                 })
                 .await;
-            if let Some(err) = refused_before_send.into_inner().unwrap() {
+            if let Some(err) = refused_before_send
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+            {
                 return err;
             }
             match outcome {
@@ -312,6 +316,7 @@ pub(super) async fn handle_secret_fill(
             }
         }
         TabMethod::FillLogin => {
+            crate::screen::login_handoff_guard::record_fill_login_attempt(thread.as_str(), &origin);
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
             let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
             let outcome = secrets
@@ -323,7 +328,7 @@ pub(super) async fn handle_secret_fill(
                             ScreenRelaySecretValue::new(login.username),
                             ScreenRelaySecretValue::new(login.password),
                         ) else {
-                            *refused_slot.lock().unwrap() = Some((
+                            *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                                 refused(
                                     "credential_unavailable",
                                     "Stored login credential could not be sent to the browser; nothing was sent.",
@@ -343,12 +348,14 @@ pub(super) async fn handle_secret_fill(
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
                             Ok(ok) => {
                                 let delivery = parse_delivery(&ok.value);
-                                *reported_slot.lock().unwrap() = Some(delivery);
+                                *reported_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(delivery);
                                 Ok(spent_unless_sent_nothing(delivery))
                             }
                             Err((err_body, false)) => {
                                 let delivery = delivery_after_refusal(&err_body);
-                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((err_body, false));
                                 Ok(delivery)
                             }
                             Err(err) => Err(err),
@@ -356,12 +363,18 @@ pub(super) async fn handle_secret_fill(
                     }
                 })
                 .await;
-            if let Some(err) = refused_before_send.into_inner().unwrap() {
+            if let Some(err) = refused_before_send
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+            {
                 return err;
             }
             match outcome {
                 Ok(delivery) => {
-                    let delivery = reported.into_inner().unwrap().unwrap_or(delivery);
+                    let delivery = reported
+                        .into_inner()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .unwrap_or(delivery);
                     (json!({"result": {"v": delivery_receipt(delivery)}}), true)
                 }
                 Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
@@ -390,7 +403,7 @@ pub(super) async fn handle_secret_fill(
                             ScreenRelaySecretValue::new(card.name),
                         )
                         else {
-                            *refused_slot.lock().unwrap() = Some((
+                            *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                                 refused(
                                     "credential_unavailable",
                                     "Stored card details could not be sent to the browser; nothing was sent.",
@@ -413,12 +426,14 @@ pub(super) async fn handle_secret_fill(
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
                             Ok(ok) => {
                                 let delivery = parse_delivery(&ok.value);
-                                *reported_slot.lock().unwrap() = Some(delivery);
+                                *reported_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(delivery);
                                 Ok(spent_unless_sent_nothing(delivery))
                             }
                             Err((err_body, false)) => {
                                 let delivery = delivery_after_refusal(&err_body);
-                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((err_body, false));
                                 Ok(delivery)
                             }
                             Err(err) => Err(err),
@@ -426,12 +441,18 @@ pub(super) async fn handle_secret_fill(
                     }
                 })
                 .await;
-            if let Some(err) = refused_before_send.into_inner().unwrap() {
+            if let Some(err) = refused_before_send
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+            {
                 return err;
             }
             match outcome {
                 Ok(delivery) => {
-                    let delivery = reported.into_inner().unwrap().unwrap_or(delivery);
+                    let delivery = reported
+                        .into_inner()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .unwrap_or(delivery);
                     (json!({"result": {"v": delivery_receipt(delivery)}}), true)
                 }
                 Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
@@ -449,7 +470,7 @@ pub(super) async fn handle_secret_fill(
                             crate::secrets::authenticator::generate_code(&setup, now_ms)
                                 .and_then(ScreenRelaySecretValue::new)
                         else {
-                            *refused_slot.lock().unwrap() = Some((
+                            *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                                 refused(
                                     "credential_unavailable",
                                     "Could not generate a one-time code; nothing was sent.",
@@ -470,7 +491,8 @@ pub(super) async fn handle_secret_fill(
                             Ok(ok) => Ok(parse_delivery(&ok.value)),
                             Err((err_body, false)) => {
                                 let delivery = delivery_after_refusal(&err_body);
-                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((err_body, false));
                                 Ok(delivery)
                             }
                             Err(err) => Err(err),
@@ -478,7 +500,10 @@ pub(super) async fn handle_secret_fill(
                     }
                 })
                 .await;
-            if let Some(err) = refused_before_send.into_inner().unwrap() {
+            if let Some(err) = refused_before_send
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+            {
                 return err;
             }
             match outcome {
