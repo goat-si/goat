@@ -1,0 +1,139 @@
+package si.goat.mobile.ui
+
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreConnectionState
+import si.goat.mobile.core.PairingState
+import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.ThreadFeedItem
+import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.ui.workspace.WorkspaceWindowLayout
+
+class GoatTokensAndNavigationTest {
+
+    @Test
+    fun enforcesNeutralInkPrimaryControlsAndNonBlackDarkCanvas() {
+        assertEquals(Color(0xFF0D0D0D), GoatTokens.LightColors.primary)
+        assertEquals(Color(0xFFECECEC), GoatTokens.DarkColors.primary)
+
+        // Zero pure #000000 dark surfaces
+        assertNotEquals(Color.Black, GoatTokens.DarkColors.screen)
+        assertEquals(Color(0xFF181818), GoatTokens.DarkColors.screen)
+        assertEquals(Color(0xFF212121), GoatTokens.DarkColors.card)
+        assertEquals(Color(0xFF2C2C2C), GoatTokens.DarkColors.groupedCard)
+        assertEquals(Color(0xFF2F2F2F), GoatTokens.DarkColors.border)
+
+        // Semantic hues strictly match specification
+        assertEquals(Color(0xFF0169CC), GoatTokens.LightColors.focus)
+        assertEquals(Color(0xFF339CFF), GoatTokens.DarkColors.focus)
+        assertEquals(Color(0xFFB45309), GoatTokens.LightColors.attention)
+        assertEquals(Color(0xFFFBBF24), GoatTokens.DarkColors.attention)
+        assertEquals(Color(0xFF059669), GoatTokens.LightColors.statusOnline)
+        assertEquals(Color(0xFF34D399), GoatTokens.DarkColors.statusOnline)
+    }
+
+    @Test
+    fun dynamicColorMappingPreservesNeutralInkControlsAndNonBlackDarkScreen() {
+        val vividDynamicDark = darkColorScheme(
+            primary = Color(0xFFFF00AA),
+            onPrimary = Color(0xFF000000),
+            background = Color.Black,
+            surfaceContainerLow = Color.Black,
+            surfaceContainerHigh = Color(0xFF292B30),
+        )
+        val mappedDark = GoatTokens.applyDynamicColor(vividDynamicDark, darkTheme = true)
+        assertEquals(GoatTokens.DarkPrimaryInk, mappedDark.primary)
+        assertEquals(GoatTokens.DarkScreen, mappedDark.screen)
+        assertEquals(GoatTokens.DarkCard, mappedDark.card)
+        assertEquals(GoatTokens.DarkColors.switchActiveTrack, mappedDark.switchActiveTrack)
+
+        val vividDynamicLight = lightColorScheme(
+            primary = Color(0xFF0055FF),
+            background = Color(0xFFFAF9FC),
+            surfaceContainerLow = Color(0xFFFFFFFF),
+            surfaceContainerHigh = Color(0xFFEFEEF4),
+        )
+        val mappedLight = GoatTokens.applyDynamicColor(vividDynamicLight, darkTheme = false)
+        assertEquals(GoatTokens.LightPrimaryInk, mappedLight.primary)
+        assertEquals(GoatTokens.LightColors.switchActiveTrack, mappedLight.switchActiveTrack)
+    }
+
+    @Test
+    fun enforcesGeometryTouchTargetsAndTabularNumerals() {
+        assertEquals(48.dp, GoatTokens.MinTouchTarget)
+        assertEquals(52.dp, GoatTokens.HeaderRowHeight)
+        assertEquals(16.dp, GoatTokens.CardRadius)
+        assertEquals(28.dp, GoatTokens.SheetRadius)
+        assertEquals("tnum", GoatTokens.TabularNumericStyle.fontFeatureSettings)
+        assertEquals("tnum", GoatTokens.TypographySet.labelMedium.fontFeatureSettings)
+    }
+
+    @Test
+    fun preservesFourFixedTabsAndInboxAttentionBadgeRule() {
+        assertEquals(
+            listOf(
+                WorkspaceTab.BOTS,
+                WorkspaceTab.THREADS,
+                WorkspaceTab.INBOX,
+                WorkspaceTab.LIBRARY,
+            ),
+            WorkspaceTab.FIXED_ORDER,
+        )
+
+        assertFalse(WorkspaceTab.INBOX.showsAttentionBadge(0))
+        assertTrue(WorkspaceTab.INBOX.showsAttentionBadge(1))
+        assertTrue(WorkspaceTab.INBOX.showsAttentionBadge(5))
+        assertFalse(WorkspaceTab.BOTS.showsAttentionBadge(3))
+        assertFalse(WorkspaceTab.THREADS.showsAttentionBadge(3))
+        assertFalse(WorkspaceTab.LIBRARY.showsAttentionBadge(3))
+    }
+
+    @Test
+    fun adaptiveWindowBreakpointsFollowMaterial3Thresholds() {
+        assertEquals(WorkspaceWindowLayout.COMPACT, WorkspaceWindowLayout.fromWidth(360.dp))
+        assertEquals(WorkspaceWindowLayout.COMPACT, WorkspaceWindowLayout.fromWidth(599.dp))
+        assertEquals(WorkspaceWindowLayout.MEDIUM, WorkspaceWindowLayout.fromWidth(600.dp))
+        assertEquals(WorkspaceWindowLayout.MEDIUM, WorkspaceWindowLayout.fromWidth(839.dp))
+        assertEquals(WorkspaceWindowLayout.EXPANDED, WorkspaceWindowLayout.fromWidth(840.dp))
+        assertEquals(WorkspaceWindowLayout.EXPANDED, WorkspaceWindowLayout.fromWidth(1200.dp))
+
+        assertFalse(WorkspaceWindowLayout.COMPACT.usesNavigationRail)
+        assertTrue(WorkspaceWindowLayout.MEDIUM.usesNavigationRail)
+        assertFalse(WorkspaceWindowLayout.MEDIUM.usesWideRail)
+        assertTrue(WorkspaceWindowLayout.EXPANDED.usesWideRail)
+        assertTrue(WorkspaceWindowLayout.EXPANDED.showsSplitDetailPane)
+    }
+
+    @Test
+    fun penChannelAndUnboundCoreClientAreExplicitAndHonest() = runTest {
+        assertEquals(PenChannel.RELEASE, PenChannel.fromBuildConfig("release"))
+        assertEquals(PenChannel.DEV, PenChannel.fromBuildConfig("dev"))
+
+        val client = UnboundGoatCoreClient(penChannel = PenChannel.RELEASE)
+        assertTrue(client.workspace.value.connectionState is CoreConnectionState.Unbound)
+        assertTrue(client.pairingState.value is PairingState.Unbound)
+        assertTrue(client.refreshWorkspace() is CoreActionResult.Unavailable)
+        assertTrue(client.submitPairingLink("   ") is CoreActionResult.Rejected)
+        assertTrue(client.submitPairingLink("goat2-native://pair?code=123") is CoreActionResult.Unavailable)
+        assertTrue(client.sendMessage("t1", "") is CoreActionResult.Rejected)
+        assertTrue(client.sendMessage("t1", "hello") is CoreActionResult.Unavailable)
+
+        val userItem = ThreadFeedItem("42", ThreadMessageKind.USER, "You", "Hi", "now")
+        val toolItem = ThreadFeedItem("42", ThreadMessageKind.TOOL, "Tool", "ok", "now")
+        assertNotEquals(userItem.compositeKey, toolItem.compositeKey)
+        assertEquals("user:42", userItem.compositeKey)
+        assertEquals("tool:42", toolItem.compositeKey)
+    }
+}

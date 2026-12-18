@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Auto Backup exclusion rules (API 24-30).
+  AndroidKeyStore keys are hardware-bound and non-exportable: restoring encrypted SharedPreferences
+  or SQLite WAL files onto another device causes AEADBadTagException / journal corruption.
+  Matches Section 1.3 & 1.4 of 2026-12-18-goat2-native-mobile-architecture-and-ffi-gap.md.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="SecureStore.xml" />
+    <exclude domain="sharedpref" path="goat2_native_secure_prefs.xml" />
+    <exclude domain="sharedpref" path="si.goat.mobile.approvalSignKey.prefs.v1.xml" />
+    <exclude domain="root" path="no_backup/goat-conversation-cache" />
+    <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
+    <exclude domain="file" path="SQLite" />
+    <exclude domain="database" path="." />
+</full-backup-content>

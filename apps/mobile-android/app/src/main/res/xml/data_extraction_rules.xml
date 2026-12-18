@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ (API 31+) Cloud Backup and Device-to-Device (D2D) transfer exclusions.
+  Excludes AndroidKeyStore-wrapped SharedPreferences (legacy expo-secure-store SecureStore.xml,
+  native EncryptedSharedPreferences, and biometric approval key prefs) plus SQLite WAL caches
+  so device restores never crash-loop on AEADBadTagException or stale WAL frames.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="SecureStore.xml" />
+        <exclude domain="sharedpref" path="goat2_native_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="si.goat.mobile.approvalSignKey.prefs.v1.xml" />
+        <exclude domain="root" path="no_backup/goat-conversation-cache" />
+        <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
+        <exclude domain="file" path="SQLite" />
+        <exclude domain="database" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="SecureStore.xml" />
+        <exclude domain="sharedpref" path="goat2_native_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="si.goat.mobile.approvalSignKey.prefs.v1.xml" />
+        <exclude domain="root" path="no_backup/goat-conversation-cache" />
+        <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
+        <exclude domain="file" path="SQLite" />
+        <exclude domain="database" path="." />
+    </device-transfer>
+</data-extraction-rules>
