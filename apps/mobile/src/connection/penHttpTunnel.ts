@@ -1039,7 +1039,7 @@ export async function uploadPenFile(input: {
   readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
-  return uploadPenFileFenced(input, ownerFence(input.target));
+  return uploadPenFileFenced(input, ownerFence(input.target), testCacheResetEpoch);
 }
 
 type UploadPenFileInput = Parameters<typeof uploadPenFile>[0];
@@ -1049,12 +1049,14 @@ type UploadPenFileInput = Parameters<typeof uploadPenFile>[0];
 function uploadPenFileFenced(
   input: UploadPenFileInput,
   fence: PenOwnerFence,
+  cacheEpoch: number = testCacheResetEpoch,
 ): Promise<PenModule.UploadResult> {
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
     { signal: input.signal, priority: input.priority ?? "high", lane: input.lane ?? "default" },
     async () => {
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       const { value } = await runPenHttpRequest(
         {
@@ -1063,6 +1065,7 @@ function uploadPenFileFenced(
           signal: input.signal,
           fence,
           kind: "upload",
+          cacheEpoch,
         },
         ({ backend, node, owner }) =>
           backend.upload(
@@ -1108,16 +1111,20 @@ async function uploadSpilledPenBody(
     readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
   },
   fence: PenOwnerFence,
+  cacheEpoch: number,
   write: (file: InstanceType<typeof import("expo-file-system").File>) => Promise<void> | void,
 ): Promise<PenModule.UploadResult> {
   throwIfAborted(input.signal);
+  assertTestCacheEpochCurrent(cacheEpoch);
   const { File, Paths } = await loadExpoFileSystem();
   throwIfAborted(input.signal);
+  assertTestCacheEpochCurrent(cacheEpoch);
   assertOwnerCurrent(fence);
   const spillFile = new File(Paths.cache, `${PEN_HTTP_UPLOAD_SPILL_PREFIX}${nextRequestId()}`);
   try {
     await write(spillFile);
     throwIfAborted(input.signal);
+    assertTestCacheEpochCurrent(cacheEpoch);
     assertOwnerCurrent(fence);
     return await uploadPenFileFenced(
       {
@@ -1132,6 +1139,7 @@ async function uploadSpilledPenBody(
         onProgress: input.onProgress,
       },
       fence,
+      cacheEpoch,
     );
   } finally {
     deleteFileBestEffort(spillFile);
@@ -1152,6 +1160,7 @@ export async function uploadPenBody(input: {
   readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
+  const cacheEpoch = testCacheResetEpoch;
   // Taken before any await: neither the spill write nor the concurrency slot may move the request
   // onto a newer owner generation.
   const fence = ownerFence(input.target);
@@ -1159,18 +1168,18 @@ export async function uploadPenBody(input: {
   // same buffer cannot change what is sent.
   const bodyBytes = input.bodyBytes?.slice();
   if (bodyBytes !== undefined && bodyBytes.byteLength > PEN_UPLOAD_INLINE_MAX_BYTES) {
-    return uploadSpilledPenBody(input, fence, (file) => file.write(bodyBytes));
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(bodyBytes));
   }
   if (input.bodyText !== undefined && !textBodyFitsInline(input.bodyText)) {
     const text = input.bodyText;
-    return uploadSpilledPenBody(input, fence, (file) => file.write(text));
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(text));
   }
   if (
     input.bodyBase64 !== undefined &&
     estimateBase64ByteSize(input.bodyBase64) > PEN_UPLOAD_INLINE_MAX_BYTES
   ) {
     const base64 = input.bodyBase64;
-    return uploadSpilledPenBody(input, fence, (file) => file.write(base64, { encoding: "base64" }));
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(base64, { encoding: "base64" }));
   }
 
   const path = extractPenRequestPath(input.path);
@@ -1178,6 +1187,7 @@ export async function uploadPenBody(input: {
   return withPenHttpConcurrencySlot(
     { signal: input.signal, priority: input.priority ?? "high", lane: "default" },
     async () => {
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       const { value } = await runPenHttpRequest(
         {
@@ -1186,6 +1196,7 @@ export async function uploadPenBody(input: {
           signal: input.signal,
           fence,
           kind: "upload",
+          cacheEpoch,
         },
         ({ backend, node, owner }) => {
           const onProgress = input.onProgress

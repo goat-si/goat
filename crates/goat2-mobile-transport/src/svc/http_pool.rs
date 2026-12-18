@@ -39,10 +39,12 @@ use tokio::sync::oneshot;
 
 mod conn;
 mod http_tunnel;
+mod upload_progress;
 
 use conn::{Guard, Lease, PoolSweeper, Session, build_request, hand_locked, keep_after};
-pub use conn::{
-    PooledBody, PooledResponse, UPLOAD_PROGRESS_MAX_DELTA_BYTES, UPLOAD_PROGRESS_MIN_DELTA_BYTES,
+pub use conn::{PooledBody, PooledResponse};
+pub use upload_progress::{
+    UPLOAD_PROGRESS_MAX_DELTA_BYTES, UPLOAD_PROGRESS_MIN_DELTA_BYTES,
     UPLOAD_PROGRESS_MIN_INTERVAL, UploadProgressCallback, UploadProgressTracker,
 };
 pub use http_tunnel::{
@@ -488,7 +490,7 @@ impl HttpPool {
             };
             match res {
                 Ok(resp) => {
-                    conn::report_empty_upload_done(&req.body, on_progress.as_ref());
+                    upload_progress::report_empty_upload_done(&req.body, on_progress.as_ref());
                     let keep = keep_after(&req.method, &resp);
                     let guard = Guard {
                         pool: Some(Arc::clone(inner)),
