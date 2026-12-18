@@ -2,65 +2,13 @@
 
 use super::*;
 use crate::mcp::remote_dispatch::resolve_outside_client_model_selection as outside_model;
-use goat2_host_ports::unshipped::Unshipped;
-
-pub(super) fn schedule_command_error(
-    error: crate::scheduled_tasks::ScheduleError,
-) -> crate::api::CommandError {
-    use crate::scheduled_tasks::ScheduleError;
-    match error {
-        ScheduleError::NotFound(msg) => command_error(Reason::ScheduledTaskNotFound, msg),
-        ScheduleError::InvalidRequest(msg) => command_error(Reason::InvalidRequest, msg),
-        ScheduleError::PermissionDenied(msg) => command_error(Reason::NotAllowed, msg),
-        ScheduleError::Conflict(msg) => command_error(Reason::ScheduledTaskBusy, msg),
-        ScheduleError::Internal(msg) => command_error(Reason::Internal, msg),
-    }
-}
-
-pub(super) fn validate_ws_schedule(
-    schedule: &goat2_contracts::ScheduledTaskSchedule,
-) -> Result<(), String> {
-    use goat2_contracts::ScheduledTaskSchedule;
-    use goat2_host_ports::mcp::schedule::{MIN_INTERVAL_MS, validate_time_of_day};
-    match schedule {
-        ScheduledTaskSchedule::Interval { every_ms } => {
-            if *every_ms < MIN_INTERVAL_MS {
-                return Err(format!(
-                    "schedule.everyMs must be at least {MIN_INTERVAL_MS} (1 minute)"
-                ));
-            }
-            Ok(())
-        }
-        ScheduledTaskSchedule::FixedTime {
-            time_of_day,
-            weekdays,
-        } => {
-            validate_time_of_day(time_of_day)?;
-            if let Some(days) = weekdays {
-                if days.is_empty() || days.len() > 7 {
-                    return Err("schedule.weekdays must contain between 1 and 7 days".into());
-                }
-                let mut seen = [false; 7];
-                for &d in days {
-                    if d > 6 {
-                        return Err("schedule.weekdays entries must be integers in 0..=6".into());
-                    }
-                    if seen[d as usize] {
-                        return Err("schedule.weekdays must not contain duplicate days".into());
-                    }
-                    seen[d as usize] = true;
-                }
-            }
-            Ok(())
-        }
-        ScheduledTaskSchedule::Webhook { .. } => Ok(()),
-    }
-}
+pub(super) use goat2_host_ports::scheduled_tasks::edit::{
+    is_team_routine_prompt, prepare_ws_update_authority, resolve_ws_create_authority,
+    schedule_command_error, validate_ws_create_fields, validate_ws_update_fields,
+};
 
 pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
-    use goat2_host_ports::mcp::schedule::{
-        MAX_ID_UTF16, validate_nonblank_bounded, validate_prompt, validate_title,
-    };
+    use goat2_host_ports::mcp::schedule::{MAX_ID_UTF16, validate_nonblank_bounded};
     let svc = host.inner.bot.scheduled_tasks();
     match frame {
         Command::ListScheduledTasks { project_id, .. } => {
@@ -90,54 +38,19 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             enabled,
             bound_thread_id,
             fresh_session,
+            gate_script,
+            gate_timeout_ms,
             ..
         } => {
-            if fresh_session == Some(true) {
-                return Err(command_error(
-                    Reason::NotAvailable,
-                    Unshipped::FreshSessionWsCreate.message(),
-                )
-                .into());
-            }
-            if let Err(msg) = validate_prompt(&prompt) {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            if let Some(t) = title.as_deref()
-                && let Err(msg) = validate_title(t)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            if let Some(pid) = project_id.as_deref()
-                && let Err(msg) = validate_nonblank_bounded("projectId", pid, MAX_ID_UTF16)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            if let Some(tid) = bound_thread_id.as_deref()
-                && let Err(msg) = validate_nonblank_bounded("boundThreadId", tid, MAX_ID_UTF16)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            if let Err(msg) = validate_ws_schedule(&schedule) {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            let stored_schedule: crate::scheduled_tasks::StoredSchedule = schedule.into();
-            if stored_schedule.is_webhook() {
-                return Err(command_error(
-                    Reason::NotAvailable,
-                    Unshipped::WebhookSchedule.message(),
-                )
-                .into());
-            }
-            let explicit_project_id = project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let resolved_bound = bound_thread_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
+            let (stored_schedule, explicit_project_id, resolved_bound) = validate_ws_create_fields(
+                fresh_session,
+                &prompt,
+                title.as_deref(),
+                project_id.as_deref(),
+                bound_thread_id.as_deref(),
+                schedule,
+            )
+            .map_err(Refused::from)?;
             let bound_card = match resolved_bound.as_deref() {
                 Some(tid) => match host.inner.store.card(&ThreadId::new(tid.to_owned())) {
                     Some(card) => Some(card),
@@ -176,7 +89,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| crate::scheduled_tasks::derive_schedule_title(&prompt));
-            let (creator_model_selection, creator_runtime_mode, creator_cwd) = bound_card
+            let (creator_model_selection, bound_mode, creator_cwd) = bound_card
                 .map(|c| {
                     let cwd = c.resolved_cwd().to_owned();
                     (
@@ -186,6 +99,12 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                     )
                 })
                 .unwrap_or((None, None, None));
+            let creator_runtime_mode = resolve_ws_create_authority(
+                bound_mode,
+                gate_script.is_some(),
+                is_team_routine_prompt(&prompt),
+            )
+            .map_err(|e| Refused::from(schedule_command_error(e)))?;
             let req = crate::scheduled_tasks::CreateTaskRequest {
                 project_id: resolved_project_id,
                 title: resolved_title,
@@ -199,6 +118,8 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 creator_model_selection,
                 creator_runtime_mode,
                 creator_cwd,
+                gate_script,
+                gate_timeout_ms: gate_timeout_ms.map(u64::from),
                 ..Default::default()
             };
             let view = svc
@@ -218,75 +139,34 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             enabled,
             bound_thread_id,
             fresh_session,
+            gate_script,
+            gate_timeout_ms,
             ..
         } => {
-            if let Err(msg) =
-                validate_nonblank_bounded("scheduledTaskId", &scheduled_task_id, MAX_ID_UTF16)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            if fresh_session == Some(true) {
-                return Err(command_error(
-                    Reason::NotAvailable,
-                    Unshipped::FreshSessionWsUpdate.message(),
-                )
-                .into());
-            }
-            if let Some(p) = prompt.as_deref()
-                && let Err(msg) = validate_prompt(p)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            if let Some(t) = title.as_deref()
-                && let Err(msg) = validate_title(t)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            if let Some(sched) = schedule.as_ref()
-                && let Err(msg) = validate_ws_schedule(sched)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            let stored_schedule = schedule.map(crate::scheduled_tasks::StoredSchedule::from);
-            if stored_schedule
-                .as_ref()
-                .is_some_and(crate::scheduled_tasks::StoredSchedule::is_webhook)
-            {
-                return Err(command_error(
-                    Reason::NotAvailable,
-                    Unshipped::WebhookSchedule.message(),
-                )
-                .into());
-            }
+            let stored_schedule = validate_ws_update_fields(
+                &scheduled_task_id,
+                fresh_session,
+                prompt.as_deref(),
+                title.as_deref(),
+                schedule,
+            )
+            .map_err(Refused::from)?;
             if let Some(tid) = bound_thread_id.as_ref().and_then(|o| o.as_deref()) {
                 if let Err(msg) = validate_nonblank_bounded("boundThreadId", tid, MAX_ID_UTF16) {
                     return Err(command_error(Reason::InvalidRequest, msg).into());
                 }
                 let trimmed_tid = tid.trim();
-                let Some(card) = host
+                if host
                     .inner
                     .store
                     .card(&ThreadId::new(trimmed_tid.to_owned()))
-                else {
+                    .is_none()
+                {
                     return Err(command_error(
                         Reason::ThreadNotFound,
                         format!("bound thread '{trimmed_tid}' not found"),
                     )
                     .into());
-                };
-                if let Ok(Some(existing)) = svc.get_task(&scheduled_task_id) {
-                    let bound_project = card
-                        .project_id
-                        .as_ref()
-                        .map(|p| p.as_str())
-                        .unwrap_or("default");
-                    if existing.project_id != bound_project {
-                        return Err(command_error(
-                            Reason::InvalidRequest,
-                            "boundThreadId belongs to a different project than the scheduled task",
-                        )
-                        .into());
-                    }
                 }
             }
             let req = crate::scheduled_tasks::UpdateTaskRequest {
@@ -299,10 +179,27 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 fresh_session,
                 schedule: stored_schedule,
                 notification_policy: notification_policy.map(Into::into),
+                creator_runtime_mode: None,
+                gate_script,
+                gate_timeout_ms: gate_timeout_ms.map(|opt| opt.map(u64::from)),
                 ..Default::default()
             };
             let view = svc
-                .update_task(req)
+                .update_task_checked(req, |existing, req| {
+                    prepare_ws_update_authority(existing, req, |tid| {
+                        host.inner
+                            .store
+                            .card(&ThreadId::new(tid.to_owned()))
+                            .map(|c| {
+                                let project = c
+                                    .project_id
+                                    .as_ref()
+                                    .map(|p| p.as_str().to_owned())
+                                    .unwrap_or_else(|| "default".to_owned());
+                                (project, c.engine.runtime_mode)
+                            })
+                    })
+                })
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             Ok(CommandValue {
                 scheduled_task: Some(Box::new(view.into())),
@@ -348,6 +245,38 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             Ok(CommandValue {
                 scheduled_task_run: Some(Box::new(outcome.into())),
+                ..CommandValue::default()
+            })
+        }
+        Command::ListBotWaits { bot_id, .. } => {
+            let snapshot = host
+                .bot_runtime()
+                .list_waits_for_ui(host, bot_id.as_ref())
+                .map_err(Refused::from)?;
+            Ok(CommandValue {
+                bot_waits: Some(Box::new(snapshot)),
+                ..CommandValue::default()
+            })
+        }
+        Command::CancelBotWait { wait_id, .. } => {
+            if let Err(msg) = validate_nonblank_bounded("waitId", &wait_id, MAX_ID_UTF16) {
+                return Err(command_error(Reason::InvalidRequest, msg).into());
+            }
+            let result = host
+                .bot_runtime()
+                .cancel_wait_for_ui(host, &wait_id)
+                .map_err(Refused::from)?;
+            Ok(CommandValue {
+                bot_wait_cancelled: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::ListTeamRoutines { .. } => {
+            let result = host
+                .list_team_routines()
+                .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            Ok(CommandValue {
+                team_routines: Some(Box::new(result)),
                 ..CommandValue::default()
             })
         }

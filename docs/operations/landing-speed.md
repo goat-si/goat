@@ -141,8 +141,7 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    3. **long stage** (red: 1): for every touched crate (plus `goat2-host` for any `goat2-host-*` crate and
       `goat2-parity` for `goat2-host`) Clippy and `cargo test -p`, after `cargo build -p goat2-screen-cell` when
       `goat2-host` is tested and `cargo build -p goat2-host --bins` when `goat2-parity` is tested; then the Pen gate
-      when `pen/` changed, the goat-pen Go gate when `apps/mobile/modules/goat-pen/go/` changed, the mobile tests
-      when their inputs changed.
+      when `pen/` changed, the mobile tests when their inputs changed.
 
    The whole-workspace gate (`--full-tests`) when a squash touches a root manifest or an unowned `crates/`
    path. `scripts/lane-merge.sh --batch goat2_a@<sha> "<what a>" goat2_b@<sha> "<what b>" ...` does steps 3-5 in

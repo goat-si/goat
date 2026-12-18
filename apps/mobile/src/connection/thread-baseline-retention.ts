@@ -2,19 +2,20 @@ import { isGoatBotConversationThreadId } from "@goat2/contracts";
 
 /**
  * Which persisted thread baselines the phone keeps. Bot conversations (the main bot, each member
- * bot and their chat sessions) are pinned; ordinary threads are an LRU of the most recently
- * opened ones and give way first whenever the total passes the byte budget. Pinned bot
- * conversations are never evicted for space: each is capped per thread, and there are only as
- * many as the person has bots and bot chats.
+ * bot and their chat sessions) are pinned against the count limit; ordinary threads are an LRU of
+ * the most recently opened ones and give way first whenever the total passes the byte budget. Only
+ * when ordinary threads alone cannot make room do the least recently used bot conversations go
+ * too: a phone with dozens of bot chats must not grow goat-hot-shell.db without bound. The
+ * baseline being saved or opened is never evicted.
  */
 
 /** Ordinary (non-bot) thread baselines kept. */
-export const MAX_PERSISTED_THREAD_BASELINES = 40;
+export const MAX_PERSISTED_THREAD_BASELINES = 24;
 /**
- * UTF-8 bytes of every kept baseline together. 40 ordinary threads at the 256 KiB per-thread cap
- * take at most 10 MiB, which leaves bot conversations at least 14 MiB.
+ * UTF-8 bytes of every kept baseline together, bots included. A 20-machine phone held 29
+ * baselines in 3.1 MB, and goat-hot-shell.db is capped at 6 MiB as a whole.
  */
-export const MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES = 24 * 1024 * 1024;
+export const MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES = 3 * 1024 * 1024;
 
 export interface ThreadBaselineIndexEntry {
   /** `<environmentId>:<threadId>`. */
@@ -43,6 +44,11 @@ export function isBotThreadBaseline(threadId: string): boolean {
 // of the environment id, so a bot thread shows up as ':<prefix>' inside the key.
 function legacyKeyIsBot(key: string): boolean {
   return BOT_THREAD_PREFIXES.some((prefix) => key.includes(`:${prefix}`));
+}
+
+/** Whether a `<environmentId>:<threadId>` baseline key belongs to a bot conversation. */
+export function isBotThreadBaselineKey(threadKey: string): boolean {
+  return legacyKeyIsBot(threadKey);
 }
 
 /** Oldest first. Unknown sizes count as `unknownBytes` until the thread is saved again. */
@@ -91,7 +97,8 @@ export function serializeThreadBaselineIndex(
 /**
  * Moves `entry` to the most recent end and returns the keys that no longer fit: the oldest
  * ordinary threads past `maxOrdinary`, then, while the total is over budget, more of the oldest
- * ordinary threads. Bot conversations and `entry` itself are never evicted.
+ * ordinary threads and, once none is left, the oldest bot conversations. `entry` itself is never
+ * evicted.
  */
 export function touchThreadBaselineIndex(
   index: ReadonlyArray<ThreadBaselineIndexEntry>,
@@ -126,6 +133,7 @@ export function touchThreadBaselineIndex(
     total -= item.bytes;
   };
   evictWhile(false, () => total > limits.maxTotalBytes, shrink);
+  evictWhile(true, () => total > limits.maxTotalBytes, shrink);
   return { index: next, evicted };
 }
 

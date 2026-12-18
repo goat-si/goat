@@ -36,8 +36,9 @@ pub use changes::{CHANGE_OVERHEAD_BYTES, Change, ChangeBatch};
 pub use cursor::{ThreadCursor, Utf16Text, utf16_len};
 pub use fleet_projector::{FleetChange, FleetCounts, FleetDeltaProjector, FleetMachineEntry};
 pub use indexes::{
-    CardIndexes, CardKey, ChildCard, FollowedThread, FollowedThreadKey, HeldCard,
-    IndexNotifications, IndexSizes, LaunchedBy, NodeCardCount, select_child_cards,
+    CardIndexes, CardKey, ChildCard, ChildCardsPage, ChildCardsSummary, FollowedThread,
+    FollowedThreadKey, HeldCard, IndexNotifications, IndexSizes, LaunchedBy, MAX_CHILD_CARDS_PAGE,
+    NodeCardCount, select_child_cards,
 };
 pub use projection::{
     DrainBoundsError, DrainLimits, EntryRow, FeedAppliedBatch, FeedApplyOutcome, FeedEntry,
@@ -341,5 +342,19 @@ impl ClientCore {
     /// Take the queued changes that fit `byte_budget` (see [changes]).
     pub fn drain_changes(&mut self, byte_budget: u64) -> ChangeBatch {
         self.changes.drain(byte_budget)
+    }
+
+    /// Memory pressure (the phone's memory warning or trim signal): compacts the text of every held stream and
+    /// releases the spare capacity of the stream maps and the change queue (a burst leaves both sized for its peak).
+    /// Nothing held or queued changes, and no change is queued.
+    pub fn shrink_to_fit(&mut self) {
+        for sources in self.scopes.values_mut() {
+            for source in sources.values_mut() {
+                if let Some(streams) = source.streams.as_mut() {
+                    streams.shrink_to_fit();
+                }
+            }
+        }
+        self.changes.shrink_to_fit();
     }
 }

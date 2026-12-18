@@ -22,6 +22,7 @@ import {
 import { readDomShortcutContext, resolveDailyShortcut } from "./shortcuts.ts";
 import { NARROW_VIEWPORT_QUERY, useResponsiveSidebar } from "./useNarrowViewport.ts";
 import { ThreadFrame } from "../threads/ThreadFrame.tsx";
+import { TopBar, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
 import * as P from "../paper/parts.tsx";
 import { popupRoot } from "../popup/popupRoot.ts";
 
@@ -880,3 +881,96 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(settingsNavSrc).not.toMatch(/data-settings-nav=""[\s\S]{0,240}borderRight/);
   });
 });
+
+describe("macOS top-left chrome follows the page zoom and full screen (traffic lights never cover the sidebar toggle)", () => {
+  afterEach(() => {
+    delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+  });
+
+  function installMacDesktop(generation: "tahoe" | "sequoia") {
+    const state = { zoom: 1, fullscreen: false };
+    const listeners = new Set<(fullscreen: boolean) => void>();
+    window.goat2Desktop = {
+      platform: "darwin",
+      revealWindow: async () => undefined,
+      setNotificationBadge: async () => undefined,
+      getWindowZoomFactor: () => state.zoom,
+      getWindowFullscreenState: () => state.fullscreen,
+      onWindowFullscreenStateChange: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getMacosTitlebarMetrics: () => ({ generation, buttonsRightEdge: generation === "tahoe" ? 76 : 70 }),
+    };
+    return {
+      zoom(next: number) {
+        state.zoom = next;
+        act(() => {
+          window.dispatchEvent(new Event("resize"));
+        });
+      },
+      fullscreen(next: boolean) {
+        state.fullscreen = next;
+        act(() => {
+          for (const listener of listeners) listener(next);
+        });
+      },
+    };
+  }
+
+  function Harness() {
+    const layout = useTitlebarLeftLayout();
+    const sidebar = useThreadSidebarWidth({ insetLeft: layout.insetLeft, railWidth: 44, bellCount: 0 });
+    return createElement(
+      "div",
+      { "data-collapsed-inset": sidebar.collapsedInset, "data-inset-left": layout.insetLeft },
+      createElement(TopBar, {
+        lights: createElement("div", { "data-no-drag": "", style: { width: 52, height: 12 } }),
+        controlsLeft: layout.controlsLeft,
+        sidebarOpen: false,
+        expandedWithSidebar: false,
+        onToggleSidebar: () => {},
+        onOpenGoat: () => {},
+        title: "Workspace",
+      }),
+    );
+  }
+
+  const toggleLeft = (host: HTMLElement) =>
+    Number.parseFloat(host.querySelector<HTMLElement>("[data-topleft]")!.style.paddingLeft);
+
+  it("moves the toggle past the green light at 75/80/90/100/125% zoom on Tahoe and Sequoia, and the sidebar inset with it", () => {
+    for (const generation of ["tahoe", "sequoia"] as const) {
+      const mac = installMacDesktop(generation);
+      const host = render(createElement(Harness));
+      const clearance = (generation === "tahoe" ? 76 : 70) + 18;
+      for (const zoom of [0.75, 0.8, 0.9, 1, 1.25]) {
+        mac.zoom(zoom);
+        const left = toggleLeft(host);
+        expect(left * zoom, generation + " at " + zoom).toBeGreaterThanOrEqual(clearance);
+        const root = host.firstElementChild as HTMLElement;
+        expect(Number(root.dataset.insetLeft)).toBe(left - 44);
+        // The collapsed header starts after the toggle row, never under it.
+        expect(Number(root.dataset.collapsedInset)).toBeGreaterThanOrEqual(left - 44 + 12);
+      }
+      // The traffic-light placeholder sits out of the flow: it no longer sets the toggle at a fixed 16 + 52 + 23 = 91px.
+      const lights = host.querySelector<HTMLElement>("[data-topbar-lights]");
+      expect(lights?.style.position).toBe("absolute");
+      cleanup?.();
+      cleanup = null;
+      delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+    }
+  });
+
+  it("collapses to the compact 8px offset in native full screen and comes back when it ends", () => {
+    const mac = installMacDesktop("tahoe");
+    const host = render(createElement(Harness));
+    expect(toggleLeft(host)).toBe(94);
+    mac.fullscreen(true);
+    expect(toggleLeft(host)).toBe(8);
+    mac.fullscreen(false);
+    mac.zoom(0.8);
+    expect(toggleLeft(host)).toBe(118);
+  });
+});
+

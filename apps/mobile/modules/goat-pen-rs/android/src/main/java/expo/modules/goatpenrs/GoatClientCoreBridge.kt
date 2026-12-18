@@ -8,9 +8,48 @@ import expo.modules.goatpenrs.core.ClientCoreEngine
 import expo.modules.goatpenrs.core.ListenerException
 import expo.modules.goatpenrs.core.TransportActivity
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicReference
+
+private class BridgeThreadFactory(private val thread: AtomicReference<Thread?>) : ThreadFactory {
+  override fun newThread(runnable: Runnable): Thread = Thread(runnable, "goat-client-core").apply {
+    isDaemon = true
+    thread.set(this)
+  }
+}
+
+/**
+ * What the engine holds for a bridge: forwards through a weak reference, so the engine never keeps the bridge alive.
+ * The first call that finds the bridge collected (its owner dropped it without close()) unsubscribes this listener:
+ * a change listener left subscribed would keep the engine taking raw frames that nobody drains. The engine is held
+ * weakly too, so the listener (held by the engine) forms no cycle with it. Listener calls run with no engine lock
+ * held, so unsubscribing from inside one is allowed.
+ */
+private class WeakBridgeListener(
+  private val target: WeakForwarder<GoatClientCoreBridge>,
+  engine: ClientCoreEngine,
+) : ChangeListener, ActivityListener {
+  private val engine = java.lang.ref.WeakReference(engine)
+  @Volatile var id: ULong? = null
+
+  private fun released(): Nothing {
+    id?.let { subscription -> runCatching { engine.get()?.unsubscribe(subscription) } }
+    id = null
+    throw ListenerException.Failed("bridge collected")
+  }
+
+  override fun onChangesAvailable(signal: ChangeSignal) {
+    if (!target.invoke { it.onChangesAvailable(signal) }) released()
+  }
+
+  override fun onTransportActivity(activity: TransportActivity) {
+    if (!target.invoke { it.onTransportActivity(activity) }) released()
+  }
+}
 
 /**
  * Connects a [ClientCoreEngine] (crates/goat2-client-ffi) to the app.
@@ -20,7 +59,7 @@ import java.util.concurrent.TimeUnit
  * and each heartbeat is handed to onActivity on that thread (the JS side touches its silence watchdog and socket
  * governor lease with it). With onBatch null the bridge takes only the heartbeat and leaves the change queue to its
  * one drainer. Once closed it throws from every engine call, so a wake it can no longer serve is re-armed for the next
- * listener. The engine holds the bridge strongly while subscribed: call [close] when done.
+ * listener. The engine holds weak forwarding listeners; call [close] when done.
  */
 class GoatClientCoreBridge(
   val engine: ClientCoreEngine,
@@ -29,27 +68,28 @@ class GoatClientCoreBridge(
   private val onActivity: (TransportActivity) -> Unit,
   private val onError: (Throwable) -> Unit,
 ) : ChangeListener, ActivityListener, AutoCloseable {
-  @Volatile private var workerThread: Thread? = null
-  private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "goat-client-core").apply {
-      isDaemon = true
-      workerThread = this
-    }
-  }
+  private val workerThread = AtomicReference<Thread?>()
+  // One worker at a time (FIFO, so drains and heartbeats keep their order) that exits after 30 s idle: a bridge its
+  // owner dropped without close() leaves no thread behind once the engine no longer reaches it.
+  private val worker: ExecutorService =
+    ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue(), BridgeThreadFactory(workerThread))
   // start() holds it across engine.subscribe and close() takes it for the ids, so a close() racing start() sees them.
   private val lock = Any()
   @Volatile private var closed = false
   private var changeId: ULong? = null
   private var activityId: ULong? = null
+  private val forwarder = WeakForwarder(this)
+  private val changeListener = WeakBridgeListener(forwarder, engine)
+  private val activityListener = WeakBridgeListener(forwarder, engine)
 
   /** Subscribe for the heartbeat and, with onBatch, as the engine's change listener (pending changes drain at once). */
   fun start() {
     synchronized(lock) {
       if (closed || activityId != null) return
-      activityId = engine.subscribeActivity(this)
-      if (onBatch == null) return
       try {
-        changeId = engine.subscribe(this)
+        activityId = engine.subscribeActivity(activityListener).also { activityListener.id = it }
+        if (onBatch == null) return
+        changeId = engine.subscribe(changeListener).also { changeListener.id = it }
       } catch (error: Throwable) {
         close()
         throw error
@@ -77,7 +117,7 @@ class GoatClientCoreBridge(
       }
     }
     worker.shutdown()
-    if (Thread.currentThread() !== workerThread) worker.awaitTermination(2, TimeUnit.SECONDS)
+    if (Thread.currentThread() !== workerThread.get()) worker.awaitTermination(2, TimeUnit.SECONDS)
   }
 
   /**

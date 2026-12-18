@@ -52,6 +52,56 @@ use follows::{FollowTold, Follows};
 use launcher::{LauncherOwners, Owner, normalize_environment_id};
 use remote_id::{child_list_key_of, trimmed_non_empty};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+
+/// Most cards one `child_cards_page` call returns.
+pub const MAX_CHILD_CARDS_PAGE: u32 = 256;
+
+/// A parent's child list at a glance, counted without copying a card (`CardIndexes::child_cards_summary`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChildCardsSummary {
+    /// Children listed under the parent.
+    pub total: u64,
+    /// Children by work status, as their rows show it (`card_work_status`).
+    pub running: u64,
+    pub waiting: u64,
+    pub failed: u64,
+    pub done: u64,
+    /// The newest `active_run_started_at` or `latest_run_completed_at` among the children, as the host wrote it.
+    /// Both are RFC 3339 UTC timestamps; they are compared by time (`2026-12-18T10:00:00Z` is older than
+    /// `2026-12-18T10:00:00.5Z`, which a plain string comparison gets wrong).
+    pub latest_activity_at: Option<String>,
+}
+
+/// The order key of an RFC 3339 UTC timestamp: the whole seconds and the fraction padded to nanoseconds, so
+/// timestamps with and without a fraction compare by time.
+fn utc_order_key(at: &str) -> (&str, u32) {
+    let trimmed = at.strip_suffix('Z').unwrap_or(at);
+    match trimmed.split_once('.') {
+        Some((seconds, fraction))
+            if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            let digits = &fraction[..fraction.len().min(9)];
+            let nanos = digits.parse::<u32>().unwrap_or(0) * 10u32.pow(9 - digits.len() as u32);
+            (seconds, nanos)
+        }
+        _ => (trimmed, 0),
+    }
+}
+
+/// One page of a parent's children, in the same order as `child_cards` (`CardIndexes::child_cards_page`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChildCardsPage {
+    pub cards: Vec<HeldCard>,
+    /// Pass it back as `after` for the next page; `None` once this page reached the end of the list. It is the
+    /// list position of the last card returned, so cards removed between two calls never shift a page (they are
+    /// simply not returned) and a new card arrives after it. A card moved into the list keeps the position it had in
+    /// the card map, which may be before the cursor: when `IndexNotifications::child_lists` names the list, read it
+    /// again from the start.
+    pub next_cursor: Option<u64>,
+    /// Children listed under the parent now.
+    pub total: u64,
+}
 
 /// A held card with the instance revision it was recorded under (a new one for every recorded card).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -402,6 +452,77 @@ impl CardIndexes {
             .values()
             .filter_map(|member| self.held(&member.key))
             .collect()
+    }
+
+    /// Counts of the children listed under `parent_thread_id` (any encoding of a remote id) and their newest
+    /// activity, read in place: no card is copied, whatever the list's size.
+    pub fn child_cards_summary(&self, parent_thread_id: &str) -> ChildCardsSummary {
+        let mut summary = ChildCardsSummary::default();
+        let key = child_list_key(parent_thread_id);
+        let Some(members) = self.children_by_parent.get(&key) else {
+            return summary;
+        };
+        let mut latest: Option<&str> = None;
+        for held in members.values().filter_map(|m| self.cards.get(&m.key)) {
+            let card = &held.card;
+            summary.total += 1;
+            match crate::projection::card_work_status(card) {
+                crate::projection::WorkStatus::Running => summary.running += 1,
+                crate::projection::WorkStatus::Waiting => summary.waiting += 1,
+                crate::projection::WorkStatus::Failed => summary.failed += 1,
+                crate::projection::WorkStatus::Done => summary.done += 1,
+            }
+            for at in [&card.active_run_started_at, &card.latest_run_completed_at]
+                .into_iter()
+                .flatten()
+            {
+                if latest.is_none_or(|newest| utc_order_key(at) > utc_order_key(newest)) {
+                    latest = Some(at);
+                }
+            }
+        }
+        summary.latest_activity_at = latest.map(str::to_owned);
+        summary
+    }
+
+    /// Up to `limit` (1..=[MAX_CHILD_CARDS_PAGE]) children listed under `parent_thread_id` after the cursor `after`
+    /// (`None`: from the start), in `child_cards` order. Copies only the cards it returns.
+    pub fn child_cards_page(
+        &self,
+        parent_thread_id: &str,
+        after: Option<u64>,
+        limit: u32,
+    ) -> ChildCardsPage {
+        let key = child_list_key(parent_thread_id);
+        let Some(members) = self.children_by_parent.get(&key) else {
+            return ChildCardsPage::default();
+        };
+        let limit = limit.clamp(1, MAX_CHILD_CARDS_PAGE) as usize;
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let mut range = members.range((from, Bound::Unbounded));
+        let mut cards = Vec::with_capacity(limit.min(members.len()));
+        let mut last = None;
+        for (order, member) in range.by_ref() {
+            last = Some(*order);
+            if let Some(held) = self.held(&member.key) {
+                cards.push(held);
+                if cards.len() == limit {
+                    break;
+                }
+            }
+        }
+        let more = range.next().is_some();
+        ChildCardsPage {
+            cards,
+            next_cursor: if more { last } else { None },
+            total: members.len() as u64,
+        }
+    }
+
+    /// Memory pressure: releases the spare capacity of the follow lists. The card and child-list indexes are ordered
+    /// maps, which hold no spare capacity. Nothing held or pending changes.
+    pub fn shrink_to_fit(&mut self) {
+        self.follows.shrink_to_fit();
     }
 
     /// The card `thread_id` on machine `node_id`.

@@ -15,6 +15,30 @@
 
 use crate::contract::or_default;
 
+mod admission;
+mod http;
+mod listen;
+mod server;
+mod socket;
+mod source;
+mod ws_io;
+
+pub use admission::{
+    REASON_ENTITLEMENT_REQUIRED, REASON_NO_VERIFIER, entitlement_token, has_forbidden_auth_query,
+    tunnel_subprotocols, valid_account_id,
+};
+pub use http::{decode_path, go_quote, query_get, query_pairs};
+pub use listen::{CapConn, CapListener};
+pub use server::{Relay, Wiring};
+pub use source::{addr_source_key, source_key};
+pub use ws_io::{READ_CHUNK, Read, WsConn, WsReader, close_payload, valid_wire_close_code};
+
+/// Whether a client's first binary message is a Noise handshake whose bytes 1..33 are an X25519 ephemeral the relay
+/// checks (`noiseSessionKind`, `mempressure.go:61-63`, used at `relayserver.go:1946`).
+pub fn noise_session_kind(b: u8) -> bool {
+    matches!(b, 0x01 | 0x03 | 0x04)
+}
+
 /// All sockets together (`DefaultMaxSockets`).
 pub const DEFAULT_MAX_SOCKETS: usize = 4096;
 /// One source's sockets (`DefaultMaxPerIP`).

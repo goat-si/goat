@@ -210,6 +210,138 @@ export function useNativeTitlebarHeight(): number {
   return useSyncExternalStore(onWindowControlsOverlayGeometryChange, getNativeTitlebarHeight, () => 0);
 }
 
+/** "tahoe": macOS 26 and later (macOS 27 included). "sequoia": macOS 11-15. */
+export type MacosGeneration = "sequoia" | "tahoe";
+
+/**
+ * The native macOS buttons in window points (apps/desktop/src/window/macosWindowButtons.ts): x 16, then 14 pt buttons
+ * 9 pt apart on Tahoe (measured, ends at 76 pt) or 14 pt frames 6 pt apart before Tahoe (ends at 70 pt).
+ */
+export interface MacTitlebarMetrics {
+  readonly generation: MacosGeneration;
+  readonly buttonsRightEdge: number;
+}
+
+export interface MacWindowChromeState extends MacTitlebarMetrics {
+  /** The page zoom (Cmd+/Cmd-/Cmd0): CSS px times this is window points. */
+  readonly zoomFactor: number;
+  /** Native full screen: macOS hides the traffic lights. */
+  readonly fullscreen: boolean;
+}
+
+/** Space kept between the green button's right edge and the sidebar toggle, in window points (never scaled). */
+export const MAC_TRAFFIC_LIGHT_GAP = 18;
+/** A desktop shell too old to report its metrics: assume Tahoe's wider button group (macOS 26+). */
+export const FALLBACK_MAC_TITLEBAR_METRICS: MacTitlebarMetrics = Object.freeze({ generation: "tahoe", buttonsRightEdge: 76 });
+// Chromium's own zoom range (25%..500%); anything outside it or not a number reads as 100%.
+const MIN_ZOOM_FACTOR = 0.25;
+const MAX_ZOOM_FACTOR = 5;
+
+export function normalizeZoomFactor(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return 1;
+  return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, raw));
+}
+
+/** The physical space (window points) the top-left controls must start past: the buttons' right edge plus the gap. */
+export function macTrafficLightClearance(metrics: MacTitlebarMetrics = FALLBACK_MAC_TITLEBAR_METRICS): number {
+  return metrics.buttonsRightEdge + MAC_TRAFFIC_LIGHT_GAP;
+}
+
+/**
+ * Left edge of the sidebar toggle in CSS px. The traffic lights stay put in window points while the page zooms, so a
+ * fixed CSS offset slides under them when zoomed out (91 CSS px at 80% is 72.8 pt, left of the green button's 76 pt).
+ * Dividing the clearance by the zoom and rounding up keeps controlsLeft * zoom >= clearance at every zoom.
+ */
+export function resolveMacTitlebarControlsLeft(input: {
+  readonly metrics?: MacTitlebarMetrics | null | undefined;
+  readonly zoomFactor?: number | undefined;
+}): number {
+  const clearance = macTrafficLightClearance(input.metrics ?? FALLBACK_MAC_TITLEBAR_METRICS);
+  return Math.ceil(clearance / normalizeZoomFactor(input.zoomFactor));
+}
+
+function readMacTitlebarMetrics(): MacTitlebarMetrics {
+  const raw = typeof window !== "undefined" ? window.goat2Desktop?.getMacosTitlebarMetrics?.() : null;
+  if (
+    raw &&
+    (raw.generation === "sequoia" || raw.generation === "tahoe") &&
+    typeof raw.buttonsRightEdge === "number" &&
+    Number.isFinite(raw.buttonsRightEdge) &&
+    raw.buttonsRightEdge > 0
+  ) {
+    return raw;
+  }
+  return FALLBACK_MAC_TITLEBAR_METRICS;
+}
+
+function readWindowZoomFactor(): number {
+  if (typeof window === "undefined") return 1;
+  try {
+    return normalizeZoomFactor(window.goat2Desktop?.getWindowZoomFactor?.() ?? window.desktopBridge?.getWindowZoomFactor?.());
+  } catch {
+    return 1;
+  }
+}
+
+function readWindowFullscreen(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.goat2Desktop?.getWindowFullscreenState?.() === true;
+  } catch {
+    return false;
+  }
+}
+
+const DEFAULT_MAC_WINDOW_CHROME: MacWindowChromeState = Object.freeze({
+  ...FALLBACK_MAC_TITLEBAR_METRICS,
+  zoomFactor: 1,
+  fullscreen: false,
+});
+let cachedMacWindowChrome: MacWindowChromeState = DEFAULT_MAC_WINDOW_CHROME;
+
+/** The live macOS window chrome, the same object while nothing changed (a useSyncExternalStore snapshot). */
+export function readMacWindowChromeState(): MacWindowChromeState {
+  const metrics = readMacTitlebarMetrics();
+  const zoomFactor = readWindowZoomFactor();
+  const fullscreen = readWindowFullscreen();
+  const cached = cachedMacWindowChrome;
+  if (
+    cached.generation === metrics.generation &&
+    cached.buttonsRightEdge === metrics.buttonsRightEdge &&
+    cached.zoomFactor === zoomFactor &&
+    cached.fullscreen === fullscreen
+  ) {
+    return cached;
+  }
+  cachedMacWindowChrome = Object.freeze({
+    generation: metrics.generation,
+    buttonsRightEdge: metrics.buttonsRightEdge,
+    zoomFactor,
+    fullscreen,
+  });
+  return cachedMacWindowChrome;
+}
+
+/** A page zoom changes the CSS viewport (resize); full screen comes from main through the preload. */
+export function onMacWindowChromeChange(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("resize", listener);
+  let stopFullscreen: (() => void) | undefined;
+  try {
+    stopFullscreen = window.goat2Desktop?.onWindowFullscreenStateChange?.(() => listener());
+  } catch {
+    stopFullscreen = undefined;
+  }
+  return () => {
+    window.removeEventListener("resize", listener);
+    stopFullscreen?.();
+  };
+}
+
+export function useMacWindowChromeState(): MacWindowChromeState {
+  return useSyncExternalStore(onMacWindowChromeChange, readMacWindowChromeState, () => DEFAULT_MAC_WINDOW_CHROME);
+}
+
 function getElectronPlatformClassNames(
   platform: string,
 ):

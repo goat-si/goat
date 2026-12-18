@@ -74,6 +74,24 @@ pub struct PeerBrainFence {
     pub fence: u64,
 }
 
+/// The sending machine's answer to [PeerRpcBody::BrainFenceConfirm], from a fresh quorum check of
+/// its own fence in its Pool record (#6312). A refusal that is not a verdict (another machine's
+/// fence, no quorum, the Pool off) comes back as an RPC error instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "verdict",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BrainFenceConfirmation {
+    /// The fence is the live lease with the check margin to spare: `remaining_ms` of it is left,
+    /// counted on the answering machine from the moment it answered.
+    Live { remaining_ms: u64 },
+    /// The record does not confirm the fence; `holder` holds the brain now, if anyone does.
+    Fenced { holder: Option<String> },
+}
+
 mod board;
 mod body;
 mod validation;
@@ -234,6 +252,8 @@ impl PeerRpcBody {
             // (`PoolReplica::fence`) against its Pool record before it writes anything.
             | Self::PoolReplicaPush { .. }
             | Self::FleetHub { .. }
+            // A receiver asks the sending machine to confirm its own brain fence: a read.
+            | Self::BrainFenceConfirm { .. }
             // Desktop control is a person surface: the owner gates it with remoteLiveAccess.desktop and
             // computer use, not with the Pool brain lease (it never starts, sends to or changes a thread).
             | Self::RemoteApp { .. } => false,

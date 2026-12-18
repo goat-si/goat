@@ -168,6 +168,11 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
     createdByThreadTitle,
     createdAt: asString(raw.createdAt) ?? new Date(0).toISOString(),
     boundThreadId: asString(raw.boundThreadId)?.trim() ?? null,
+    gateScript: asString(raw.gateScript),
+    gateTimeoutMs:
+      typeof raw.gateTimeoutMs === "number" && Number.isFinite(raw.gateTimeoutMs)
+        ? Math.round(raw.gateTimeoutMs)
+        : null,
   };
 }
 
@@ -303,6 +308,11 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
       }
       const boundThreadId = asString(input.boundThreadId)?.trim() ?? null;
+      const gateScript = asString(input.gateScript)?.trim() ?? null;
+      const gateTimeoutMs =
+        typeof input.gateTimeoutMs === "number" && Number.isFinite(input.gateTimeoutMs)
+          ? Math.round(input.gateTimeoutMs)
+          : undefined;
       const result = await sendRoutineCommand(client, {
         type: "create_scheduled_task",
         title: input.title,
@@ -312,6 +322,8 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         notificationPolicy: input.notificationPolicy,
         // A bot's routine posts every run into the bot's own chat (freshSession stays off: the WS host refuses it).
         ...(boundThreadId ? { boundThreadId } : {}),
+        ...(gateScript ? { gateScript } : {}),
+        ...(gateScript && gateTimeoutMs !== undefined ? { gateTimeoutMs } : {}),
       });
       if (!result.ok) {
         return {
@@ -337,12 +349,24 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       }
       const boundThreadId =
         input.boundThreadId === undefined ? undefined : (asString(input.boundThreadId)?.trim() ?? null);
+      const gateScript =
+        input.gateScript === undefined ? undefined : (asString(input.gateScript)?.trim() ?? null);
+      const gateTimeoutMs =
+        input.gateTimeoutMs === undefined
+          ? undefined
+          : input.gateTimeoutMs === null
+            ? null
+            : Number.isFinite(input.gateTimeoutMs)
+              ? Math.round(input.gateTimeoutMs)
+              : undefined;
       const result = await sendRoutineCommand(client, {
         type: "update_scheduled_task",
         scheduledTaskId: id,
         // Present-nullable on the wire: a thread id binds, null unbinds, absent keeps the stored binding.
         ...(boundThreadId !== undefined ? { boundThreadId } : {}),
         ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
+        ...(gateScript !== undefined ? { gateScript } : {}),
+        ...(gateTimeoutMs !== undefined ? { gateTimeoutMs } : {}),
       });
       if (!result.ok) {
         return {

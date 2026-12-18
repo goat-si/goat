@@ -2,6 +2,7 @@ import { minuteTick } from "@goat2/client/clock";
 import { startTransition, useEffect, useState } from "react";
 
 import * as MobileClock from "../lib/clock";
+import { usePaneVisible } from "../lib/paneVisibility";
 import { foregroundResumeCoordinator } from "./foreground-resume-coordinator";
 
 function readMinuteTickToEpochMs(): ((minute: string) => number) | undefined {
@@ -17,12 +18,13 @@ function readMinuteTickToEpochMs(): ((minute: string) => number) | undefined {
 const MINUTE_TICK_TO_EPOCH_MS = readMinuteTickToEpochMs();
 
 /**
- * Subscribes to the shared minute clock ONLY while `visible` is true and the app is not
- * background-paused. Never calls `useAppActive()` directly, so hidden screens perform 0 re-renders
+ * Subscribes to the shared minute clock ONLY while `visible` is true, its pane is shown and the app
+ * is not background-paused. Never calls `useAppActive()` directly, so hidden screens perform 0 re-renders
  * across background/resume and visible screens trigger 0 Frame-0 renders on same-minute resumes,
  * catching up cross-minute ticks during `afterPaint` inside `startTransition`.
  */
-function useVisibleMinuteTick(visible: boolean): string {
+function useVisibleMinuteTick(requestedVisible: boolean): string {
+  const visible = usePaneVisible() && requestedVisible;
   const [tick, setTick] = useState(() => minuteTick.getSnapshot());
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribes to the shared minute clock only while visible and foregrounded, catching up on afterPaint inside startTransition

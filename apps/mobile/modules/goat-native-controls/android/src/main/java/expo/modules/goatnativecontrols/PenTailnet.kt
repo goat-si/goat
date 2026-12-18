@@ -3,8 +3,8 @@ package expo.modules.goatnativecontrols
 import java.net.NetworkInterface
 
 /**
- * Whether an interface of this device holds a Tailscale address: the Go-free form of pen/mobile LocalTailnet
- * (magicnames.go), for the direct-versus-relay re-race. False is a hint, not proof: a VPN may hide its addresses.
+ * Whether an interface of this device holds a Tailscale address: the native form of the Go phone client's
+ * LocalTailnet (deleted in mobile Pen L3-B), for the direct-versus-relay re-race. False is a hint, not proof: a VPN may hide its addresses.
  */
 object PenTailnet {
   private val TAILNET_V6_PREFIX = byteArrayOf(0xfd.toByte(), 0x7a, 0x11, 0x5c, 0xa1.toByte(), 0xe0.toByte())

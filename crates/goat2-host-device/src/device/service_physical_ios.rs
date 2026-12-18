@@ -55,9 +55,15 @@ impl DeviceService {
         err: crate::physical_ios::PhysicalIosError,
     ) -> DeviceError {
         use crate::physical_ios::PhysicalIosError;
-        let message = match physical_ios_recovery_hint(err.code()) {
-            Some(hint) => format!("{} {hint}", err.public_message()),
+        // The sidecar's own reason (sanitized) for an upstream failure, so "Device operation
+        // failed" names what failed on the device side.
+        let headline = match err.public_detail() {
+            Some(detail) => format!("{}: {detail}", err.public_message()),
             None => err.public_message().to_owned(),
+        };
+        let message = match physical_ios_recovery_hint(err.code()) {
+            Some(hint) => format!("{headline} {hint}"),
+            None => headline,
         };
         let public = err.public_message();
         match err {

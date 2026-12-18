@@ -540,7 +540,9 @@ describe("Android startup module graph", { timeout: 120_000 }, () => {
 });
 
 // Mobile Pen L3-A: Pen runs on Rust (GoatPenRs) only. Nothing the app can load, now or later, reaches the Go-linked
-// @goat/mobile-pen-native package or its native module; L3-B deletes the package itself.
+// package or its native module. L3-B deleted the package (pen-go-free.test.ts keeps it deleted); this walk still catches
+// a module that brings either back.
+const GO_PEN_PACKAGE = "@goat/mobile-pen-native";
 const GO_PEN_PACKAGE_DIR = "apps/mobile/modules/goat-pen/";
 const GO_PEN_NATIVE_LOOKUP = /require(?:Optional)?NativeModule\s*(?:<[^>]*>)?\s*\(\s*["'`]GoatPen["'`]/;
 // The sleep ingress and the offline outbox facade have no app caller yet (devlogs 2026-12-18-mobile-pen-l2c-wire.md and
@@ -571,10 +573,10 @@ describe.each(["ios", "android"] as const)("%s production module graph without G
     expect(app.files.has(file), file).toBe(true);
   });
 
-  it("never reaches the Go-linked @goat/mobile-pen-native package", () => {
+  it("never reaches the Go-linked package", () => {
     const reached = [...graph.files].filter((file) => file.startsWith(GO_PEN_PACKAGE_DIR));
     expect(reached.map((file) => graph.chain(file))).toEqual([]);
-    expect(graph.packages.has("@goat/mobile-pen-native")).toBe(false);
+    expect(graph.packages.has(GO_PEN_PACKAGE)).toBe(false);
   });
 
   it("never looks up the Go GoatPen native module", () => {
@@ -584,8 +586,8 @@ describe.each(["ios", "android"] as const)("%s production module graph without G
         GO_PEN_NATIVE_LOOKUP.test(NodeFS.readFileSync(NodePath.join(WORKSPACE_ROOT, file), "utf8")),
     );
     expect(lookups.map((file) => graph.chain(file))).toEqual([]);
-    // The pattern matches the Go module's own lookup and not GoatPenRs.
-    expect(GO_PEN_NATIVE_LOOKUP.test(NodeFS.readFileSync(NodePath.join(WORKSPACE_ROOT, GO_PEN_PACKAGE_DIR, "index.ts"), "utf8"))).toBe(true);
+    // The pattern matches the deleted Go module's own lookup and not GoatPenRs.
+    expect(GO_PEN_NATIVE_LOOKUP.test('requireNativeModule<GoatPenNativeModule>("GoatPen")')).toBe(true);
     expect(GO_PEN_NATIVE_LOOKUP.test('requireOptionalNativeModule("GoatPenRs")')).toBe(false);
   });
 });

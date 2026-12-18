@@ -124,6 +124,7 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "remote_app",
     "board_call",
     "board_push_wake",
+    "brain_fence_confirm",
 ];
 
 pub(super) fn safe_peer_rpc_op(value: Option<&serde_json::Value>) -> Option<&'static str> {
@@ -355,7 +356,9 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::HostDiagnostics { .. }
         // A desktop call whose stream closes ends with it: the caller reports an unknown outcome.
         | PeerRpcBody::RemoteApp { .. }
-        | PeerRpcBody::DeliverOriginReport { .. } => false,
+        | PeerRpcBody::DeliverOriginReport { .. }
+        // A confirmation of this machine's own brain fence is a read: nobody waits, nothing changes.
+        | PeerRpcBody::BrainFenceConfirm { .. } => false,
         // A board write commits in one store step; letting it finish keeps the asker's retry key
         // honest. A push wake always finishes, so its receipt is written once the thread has it.
         PeerRpcBody::BoardCall { call, .. } => call.writes(),

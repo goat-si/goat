@@ -204,3 +204,68 @@ fn draft_one_shot_approval_nonce_and_payload_binding() {
         .expect("exists");
     assert_eq!(after.draft.status, ProactiveDraftStatus::Ambiguous);
 }
+
+fn proactive_pragma(conn: &Connection, name: &str) -> i64 {
+    conn.pragma_query_value(None, name, |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_new_proactive_store_is_incremental_with_a_bounded_wal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProactiveStore::open(dir.path()).expect("open");
+    let conn = store.connect().expect("connect");
+    // auto_vacuum must be asked for before WAL writes the first page, or SQLite ignores it.
+    assert_eq!(proactive_pragma(&conn, "auto_vacuum"), 2);
+    assert_eq!(
+        proactive_pragma(&conn, "journal_size_limit"),
+        64 * 1024 * 1024
+    );
+}
+
+#[test]
+fn a_legacy_proactive_store_is_converted_by_upkeep_and_keeps_its_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    {
+        let store = ProactiveStore::open(dir.path()).expect("open");
+        store
+            .record_audit(
+                "bot",
+                ProactiveBriefingKind::MorningBriefing,
+                ProactiveTriggerKind::Schedule,
+                ProactiveAuditOutcome::Surfaced,
+                7,
+                &[],
+                "kept",
+                1_000,
+            )
+            .expect("audit");
+        let conn = store.connect().expect("connect");
+        conn.execute_batch(
+            "PRAGMA auto_vacuum = NONE; VACUUM;
+             CREATE TABLE junk (b BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+             INSERT INTO junk SELECT zeroblob(3500) FROM n;
+             DROP TABLE junk;",
+        )
+        .unwrap();
+        assert_eq!(proactive_pragma(&conn, "auto_vacuum"), 0);
+    }
+    let store = ProactiveStore::open(dir.path()).expect("reopen");
+    {
+        let conn = store.connect().expect("connect");
+        assert_eq!(
+            proactive_pragma(&conn, "auto_vacuum"),
+            0,
+            "open never runs the VACUUM"
+        );
+    }
+    store.maintain_storage().expect("upkeep");
+    let conn = store.connect().expect("connect");
+    assert_eq!(proactive_pragma(&conn, "auto_vacuum"), 2);
+    assert_eq!(proactive_pragma(&conn, "freelist_count"), 0);
+    drop(conn);
+    let audit = store.list_audit(10).expect("list");
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].detail, "kept");
+}

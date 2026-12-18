@@ -73,6 +73,19 @@ impl Providers {
         }) {
             return;
         }
+        // The same session reporting the same catalog again (ACP agents resend their commands with every update) only
+        // moved the snapshot's stamp, and that republished the whole providers list to every client. It still counts
+        // as use: the workspace moves to the newest end, so it is not the next one evicted.
+        let now = chrono::Utc::now();
+        if state.live_catalogs.get(&key).is_some_and(|previous| {
+            repeats_recent_report(previous, &producer, &session_id, &commands, &skills, now)
+        }) && state
+            .workspaces
+            .get_mut(instance_id)
+            .is_some_and(|inventories| touch_workspace(inventories, cwd))
+        {
+            return;
+        }
         let checked_at = goat2_engine_api::now_rfc3339();
         state.live_catalogs.insert(
             key,
@@ -392,6 +405,41 @@ impl Providers {
     }
 }
 
+/// Moves the inventory for `cwd` to the newest end (eviction drops the oldest first); false when there is none.
+fn touch_workspace(inventories: &mut Vec<WorkspaceInventory>, cwd: &str) -> bool {
+    let Some(index) = inventories.iter().position(|item| item.snapshot.cwd == cwd) else {
+        return false;
+    };
+    let item = inventories.remove(index);
+    inventories.push(item);
+    true
+}
+
+/// How long an unchanged live catalog report keeps the stamp its workspace snapshot already has. Clients count a
+/// snapshot current for five minutes (PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS), so one restamp a minute keeps it current.
+const LIVE_CATALOG_RESTAMP_SECS: i64 = 60;
+
+/// True when this report repeats the one recorded for the cwd less than [LIVE_CATALOG_RESTAMP_SECS] ago: the same
+/// session of the same process, the same commands and skills.
+fn repeats_recent_report(
+    previous: &LiveCatalog,
+    producer: &UsageProducer,
+    session_id: &str,
+    commands: &[goat2_contracts::ServerProviderSlashCommand],
+    skills: &[goat2_contracts::ServerProviderSkill],
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    previous.producer == *producer
+        && previous.session_id == session_id
+        && previous.commands == commands
+        && previous.skills == skills
+        && chrono::DateTime::parse_from_rfc3339(&previous.checked_at).is_ok_and(|at| {
+            let age = now.signed_duration_since(at);
+            age >= chrono::Duration::zero()
+                && age < chrono::Duration::seconds(LIVE_CATALOG_RESTAMP_SECS)
+        })
+}
+
 /// A row whose account is known only gets the cache written for that same account: after an
 /// account switch the old account's models are not shown as the new one's. A row with no account
 /// (signed out, disabled, cold start) keeps the last-known list, which is what the cache is for.
@@ -461,5 +509,112 @@ mod cache_account_tests {
             1,
             "a signed-out row keeps the last-known models"
         );
+    }
+}
+
+#[cfg(test)]
+mod live_catalog_restamp_tests {
+    use super::*;
+
+    fn command(name: &str) -> goat2_contracts::ServerProviderSlashCommand {
+        serde_json::from_value(serde_json::json!({ "name": name })).expect("command")
+    }
+
+    fn report(at: &str, commands: Vec<goat2_contracts::ServerProviderSlashCommand>) -> LiveCatalog {
+        LiveCatalog {
+            producer: UsageProducer::new("thread".into(), 1),
+            session_id: "session".into(),
+            checked_at: at.into(),
+            commands,
+            skills: vec![],
+        }
+    }
+
+    fn inventory(cwd: &str) -> WorkspaceInventory {
+        WorkspaceInventory {
+            snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot {
+                cwd: cwd.into(),
+                checked_at: "2026-12-18T00:00:00Z".into(),
+                slash_commands: vec![],
+                skills: vec![],
+                slash_commands_pending: None,
+            },
+            commands_inherited: false,
+            skills_inherited: false,
+            host_skills: vec![],
+        }
+    }
+
+    #[test]
+    fn a_repeated_report_still_moves_its_workspace_to_the_newest_end() {
+        let mut inventories = vec![inventory("/a"), inventory("/b"), inventory("/c")];
+        assert!(touch_workspace(&mut inventories, "/a"));
+        let order: Vec<_> = inventories
+            .iter()
+            .map(|item| item.snapshot.cwd.as_str())
+            .collect();
+        assert_eq!(order, ["/b", "/c", "/a"]);
+        assert!(!touch_workspace(&mut inventories, "/missing"));
+    }
+
+    #[test]
+    fn only_a_recent_identical_report_of_the_same_session_keeps_its_stamp() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:01:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let producer = UsageProducer::new("thread".into(), 1);
+        let recent = report("2026-12-18T00:00:30Z", vec![command("review")]);
+        assert!(repeats_recent_report(
+            &recent,
+            &producer,
+            "session",
+            &[command("review")],
+            &[],
+            now
+        ));
+        // A changed list, another session or process, or a stamp a minute old is recorded and published.
+        assert!(!repeats_recent_report(
+            &recent,
+            &producer,
+            "session",
+            &[command("other")],
+            &[],
+            now
+        ));
+        assert!(!repeats_recent_report(
+            &recent,
+            &producer,
+            "session-2",
+            &[command("review")],
+            &[],
+            now
+        ));
+        let restarted = UsageProducer::new("thread".into(), 2);
+        assert!(!repeats_recent_report(
+            &recent,
+            &restarted,
+            "session",
+            &[command("review")],
+            &[],
+            now
+        ));
+        let old = report("2026-12-18T00:00:00Z", vec![command("review")]);
+        assert!(!repeats_recent_report(
+            &old,
+            &producer,
+            "session",
+            &[command("review")],
+            &[],
+            now
+        ));
+        let future = report("2026-12-18T00:02:00Z", vec![command("review")]);
+        assert!(!repeats_recent_report(
+            &future,
+            &producer,
+            "session",
+            &[command("review")],
+            &[],
+            now
+        ));
     }
 }

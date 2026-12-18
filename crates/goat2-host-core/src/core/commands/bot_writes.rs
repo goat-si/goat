@@ -27,7 +27,8 @@ pub(super) fn protected(host: &Host, frame: &Command) -> Result<bool, CommandErr
         | Command::ResolveBotProposal { accept: false, .. }
         | Command::BotChatTab { .. }
         | Command::WorkStallWait { .. }
-        | Command::WorkStallStop { .. } => true,
+        | Command::WorkStallStop { .. }
+        | Command::CancelBotWait { .. } => true,
         // The proactive service owns its own writer for runs and snoozes.
         Command::ProactiveAction { action, .. } => !matches!(
             action.as_ref(),
@@ -182,6 +183,8 @@ mod tests {
             enabled: Some(false),
             bound_thread_id: bound.then(|| bot.session_thread_id.to_string()),
             fresh_session: None,
+            gate_script: None,
+            gate_timeout_ms: None,
         };
         let task = host
             .command(create("bound", true))
@@ -215,6 +218,264 @@ mod tests {
                 .is_some()
         );
         assert!(host.command(create("unbound", false)).await.is_ok());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ws_scheduled_task_gate_script_create_update_clear_and_mode_guard() {
+        let (host, _dir) = make_host().await;
+        let created = host
+            .command(Command::CreateScheduledTask {
+                req_id: "gate-create".into(),
+                client_request_id: "gate-create".into(),
+                project_id: None,
+                title: Some("Pre-checked routine".into()),
+                prompt: "Check pending items".into(),
+                schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 600_000 },
+                notification_policy: None,
+                enabled: Some(false),
+                bound_thread_id: None,
+                fresh_session: None,
+                gate_script: Some("git status --porcelain".into()),
+                gate_timeout_ms: Some(12_000),
+            })
+            .await
+            .expect("create with gateScript")
+            .scheduled_task
+            .unwrap();
+        assert_eq!(
+            created.gate_script.as_deref(),
+            Some("git status --porcelain")
+        );
+        assert_eq!(created.gate_timeout_ms, Some(12_000));
+
+        // Update gateScript and timeout.
+        let updated = host
+            .command(Command::UpdateScheduledTask {
+                req_id: "gate-update".into(),
+                client_request_id: "gate-update".into(),
+                scheduled_task_id: created.scheduled_task_id.clone(),
+                title: None,
+                prompt: None,
+                schedule: None,
+                notification_policy: None,
+                enabled: None,
+                bound_thread_id: None,
+                fresh_session: None,
+                gate_script: Some(Some("test -f /tmp/ready".into())),
+                gate_timeout_ms: Some(Some(8_000)),
+            })
+            .await
+            .expect("update gateScript")
+            .scheduled_task
+            .unwrap();
+        assert_eq!(updated.gate_script.as_deref(), Some("test -f /tmp/ready"));
+        assert_eq!(updated.gate_timeout_ms, Some(8_000));
+
+        // Clear gateScript and timeout with explicit null.
+        let cleared = host
+            .command(Command::UpdateScheduledTask {
+                req_id: "gate-clear".into(),
+                client_request_id: "gate-clear".into(),
+                scheduled_task_id: created.scheduled_task_id.clone(),
+                title: None,
+                prompt: None,
+                schedule: None,
+                notification_policy: None,
+                enabled: None,
+                bound_thread_id: None,
+                fresh_session: None,
+                gate_script: Some(None),
+                gate_timeout_ms: Some(None),
+            })
+            .await
+            .expect("clear gateScript")
+            .scheduled_task
+            .unwrap();
+        assert_eq!(cleared.gate_script, None);
+        assert_eq!(cleared.gate_timeout_ms, None);
+
+        // Listed task matches cleared state.
+        let listed = host
+            .command(Command::ListScheduledTasks {
+                req_id: "gate-list".into(),
+                client_request_id: "gate-list".into(),
+                project_id: None,
+            })
+            .await
+            .expect("list tasks")
+            .scheduled_tasks
+            .unwrap();
+        let found = listed
+            .iter()
+            .find(|t| t.scheduled_task_id == created.scheduled_task_id)
+            .expect("created task listed");
+        assert_eq!(found.gate_script, None);
+
+        // Non-FullAccess bound thread refuses gateScript fail-closed.
+        let bot_card = host
+            .store()
+            .card(&host.bot(&BotId::new("goat")).unwrap().session_thread_id)
+            .unwrap();
+        let restricted_tid = crate::core::commands::create_thread(
+            &host,
+            None,
+            crate::core::commands::NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Restricted thread".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: goat2_contracts::EngineConfig {
+                    runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                    ..bot_card.engine
+                },
+                bot_work_kind: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let refused = host
+            .command(Command::CreateScheduledTask {
+                req_id: "gate-refused".into(),
+                client_request_id: "gate-refused".into(),
+                project_id: None,
+                title: Some("Restricted gate".into()),
+                prompt: "Should refuse".into(),
+                schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 600_000 },
+                notification_policy: None,
+                enabled: Some(false),
+                bound_thread_id: Some(restricted_tid.to_string()),
+                fresh_session: None,
+                gate_script: Some("echo nope".into()),
+                gate_timeout_ms: None,
+            })
+            .await
+            .expect_err("non-FullAccess gateScript must be refused");
+        assert_eq!(refused.reason, "not_allowed");
+
+        // P1 #1: Rebinding a gated task to a non-FullAccess thread while omitting gateScript must fail closed.
+        let gated = host
+            .command(Command::CreateScheduledTask {
+                req_id: "gate-rebind-src".into(),
+                client_request_id: "gate-rebind-src".into(),
+                project_id: None,
+                title: Some("Gated".into()),
+                prompt: "Run".into(),
+                schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 600_000 },
+                notification_policy: None,
+                enabled: Some(false),
+                bound_thread_id: None,
+                fresh_session: None,
+                gate_script: Some("exit 0".into()),
+                gate_timeout_ms: Some(5_000),
+            })
+            .await
+            .unwrap()
+            .scheduled_task
+            .unwrap();
+        let rebind_err = host
+            .command(Command::UpdateScheduledTask {
+                req_id: "gate-rebind-err".into(),
+                client_request_id: "gate-rebind-err".into(),
+                scheduled_task_id: gated.scheduled_task_id.clone(),
+                title: None,
+                prompt: None,
+                schedule: None,
+                notification_policy: None,
+                enabled: None,
+                bound_thread_id: Some(Some(restricted_tid.to_string())),
+                fresh_session: None,
+                gate_script: None,
+                gate_timeout_ms: None,
+            })
+            .await
+            .expect_err("rebind with retained gateScript to non-FullAccess must fail");
+        assert_eq!(rebind_err.reason, "not_allowed");
+
+        // P1 #2: Unbound local WS team routine persists FullAccess creator authority.
+        let inline_prompt = "goat-team-routine/v1\n{\"id\":\"ops-inline\",\"name\":\"Ops\",\"gateScript\":\"ROUTINE_CANARY_X\",\"schedule\":{\"type\":\"interval\",\"everyMs\":600000},\"steps\":[{\"id\":\"s1\",\"prompt\":\"check\",\"gateScript\":\"STEP_CANARY_Y\"}]}";
+        let team_task = host
+            .command(Command::CreateScheduledTask {
+                req_id: "team-create".into(),
+                client_request_id: "team-create".into(),
+                project_id: None,
+                title: Some("Ops Team".into()),
+                prompt: inline_prompt.into(),
+                schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 600_000 },
+                notification_policy: None,
+                enabled: Some(false),
+                bound_thread_id: None,
+                fresh_session: None,
+                gate_script: None,
+                gate_timeout_ms: None,
+            })
+            .await
+            .unwrap()
+            .scheduled_task
+            .unwrap();
+        let stored_team = host
+            .scheduled_tasks()
+            .get_task(&team_task.scheduled_task_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_team.creator_runtime_mode,
+            Some(goat2_contracts::RuntimeMode::FullAccess)
+        );
+
+        // P1 #5: Phone/temp-web responses strip gateScript, gateTimeoutMs, and inline routine bodies.
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let phone_list_val = goat2_host_ports::api::WsHost::command_from_phone_connection(
+            &host,
+            42,
+            live.clone(),
+            Command::ListScheduledTasks {
+                req_id: "phone-list".into(),
+                client_request_id: "phone-list".into(),
+                project_id: None,
+            },
+        )
+        .await
+        .expect("phone list");
+        let phone_json = serde_json::to_string(&phone_list_val).unwrap();
+        assert!(!phone_json.contains("ROUTINE_CANARY_X"));
+        assert!(!phone_json.contains("STEP_CANARY_Y"));
+        let phone_list = phone_list_val.scheduled_tasks.unwrap();
+        let phone_gated = phone_list
+            .iter()
+            .find(|t| t.scheduled_task_id == gated.scheduled_task_id)
+            .expect("gated task in phone list");
+        assert_eq!(phone_gated.gate_script, None);
+        assert_eq!(phone_gated.gate_timeout_ms, None);
+        let phone_toggle = goat2_host_ports::api::WsHost::command_from_phone_connection(
+            &host,
+            42,
+            live,
+            Command::UpdateScheduledTask {
+                req_id: "phone-toggle".into(),
+                client_request_id: "phone-toggle".into(),
+                scheduled_task_id: gated.scheduled_task_id.clone(),
+                title: None,
+                prompt: None,
+                schedule: None,
+                notification_policy: None,
+                enabled: Some(true),
+                bound_thread_id: None,
+                fresh_session: None,
+                gate_script: None,
+                gate_timeout_ms: None,
+            },
+        )
+        .await
+        .expect("phone toggle")
+        .scheduled_task
+        .unwrap();
+        assert_eq!(phone_toggle.gate_script, None);
+        assert_eq!(phone_toggle.gate_timeout_ms, None);
+
         host.shutdown().await;
     }
 }

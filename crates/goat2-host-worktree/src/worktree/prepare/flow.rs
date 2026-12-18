@@ -80,7 +80,25 @@ pub(super) async fn prepare_with_approval_inner(
             start_from_origin,
             submodules,
         } => {
-            let base_ref = ref_text(base_ref);
+            let base_ref = match base_ref {
+                Some(explicit) => ref_text(explicit),
+                None if *start_from_origin == Some(true) => {
+                    let current = git
+                        .lenient(
+                            "worktree.prepare",
+                            &req.project_root,
+                            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+                        )
+                        .await
+                        .unwrap_or_default();
+                    if !current.is_empty() {
+                        current
+                    } else {
+                        "HEAD".to_owned()
+                    }
+                }
+                None => "HEAD".to_owned(),
+            };
             let start_from_origin = start_from_origin.unwrap_or(START_FROM_ORIGIN_DEFAULT);
             let mut requested_branch = branch.as_ref().map(ref_text);
             // An attempt that stopped between asking git and recording the checkout: the branch
@@ -276,6 +294,7 @@ pub(super) async fn prepare_with_approval_inner(
             let mut start_ref = base_ref.clone();
             let mut base_ref_name = base_ref.clone();
             let mut started_from_origin = false;
+            let mut remote_branch_missing = false;
             if start_from_origin {
                 let remote = resolve_worktree_base_remote(git, &req.project_root, &base_ref)
                     .await
@@ -304,10 +323,47 @@ pub(super) async fn prepare_with_approval_inner(
                             start_ref = fetched.commit_sha;
                             base_ref_name = format!("refs/remotes/{}", fetched.remote_ref_name);
                         }
-                        Ok(None) => log.note(&format!(
-                            "{}/{} is not on the remote; starting from the local {base_ref}.",
-                            remote.remote_name, remote.branch_name
-                        )),
+                        Ok(None) => {
+                            remote_branch_missing = true;
+                            // Preserve the authoritative remote-missing answer: allow a genuine
+                            // local branch, tag, or commit OID fallback, but never silently reuse
+                            // a stale remote-tracking ref (`refs/remotes/<remote>/<branch>`).
+                            let symbolic = git
+                                .lenient(
+                                    "worktree.prepare",
+                                    &req.project_root,
+                                    &[
+                                        "rev-parse",
+                                        "--verify",
+                                        "--quiet",
+                                        "--symbolic-full-name",
+                                        "--end-of-options",
+                                        &base_ref,
+                                    ],
+                                )
+                                .await
+                                .unwrap_or_default();
+                            let has_local_non_remote = !symbolic.starts_with("refs/remotes/")
+                                && !base_ref.starts_with("refs/remotes/")
+                                && has_local_commit(git, &req.project_root, &base_ref)
+                                    .await
+                                    .unwrap_or(false);
+                            if !has_local_non_remote {
+                                return Err(fail(
+                                    &log,
+                                    PreparationFailureReason::Fetch,
+                                    true,
+                                    format!(
+                                        "Remote branch {}/{} was not found on the remote and no local ref \"{base_ref}\" exists.",
+                                        remote.remote_name, remote.branch_name
+                                    ),
+                                ));
+                            }
+                            log.note(&format!(
+                                "{}/{} is not on the remote; starting from the local {base_ref}.",
+                                remote.remote_name, remote.branch_name
+                            ));
+                        }
                         Err(e) => {
                             return Err(fail(
                                 &log,
@@ -316,6 +372,62 @@ pub(super) async fn prepare_with_approval_inner(
                                 format!("Could not fetch {base_ref}: {}", e.detail),
                             ));
                         }
+                    }
+                }
+            }
+            if !remote_branch_missing
+                && start_ref != "-"
+                && !start_ref.starts_with(':')
+                && start_ref != "HEAD"
+                && !has_local_commit(git, &req.project_root, &start_ref)
+                    .await
+                    .unwrap_or(false)
+            {
+                let sink = |l: &str| log.note(l);
+                let fetch = ensure_worktree_base_commit(
+                    git,
+                    &req.project_root,
+                    &start_ref,
+                    !start_from_origin,
+                    Some(&sink),
+                );
+                let resolved = tokio::select! {
+                    biased;
+                    () = stop_signal(cancel.clone()) => {
+                        return Err(stopped(&log, PreparationFailureReason::Fetch));
+                    }
+                    resolved = fetch => resolved,
+                };
+                match resolved {
+                    Ok(Some(resolved)) => {
+                        start_ref = resolved.start_ref;
+                        base_ref_name = resolved.base_ref_name;
+                        started_from_origin |= resolved.fetched;
+                    }
+                    Ok(None) => {
+                        if has_local_commit(git, &req.project_root, "HEAD")
+                            .await
+                            .unwrap_or(false)
+                        {
+                            return Err(fail(
+                                &log,
+                                PreparationFailureReason::Fetch,
+                                true,
+                                format!(
+                                    "Base ref \"{base_ref}\" does not resolve to a commit in project \"{}\" ({}).",
+                                    req.project_title,
+                                    req.project_root.display()
+                                ),
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        return Err(fail(
+                            &log,
+                            PreparationFailureReason::Fetch,
+                            true,
+                            format!("Could not fetch {base_ref}: {}", e.detail),
+                        ));
                     }
                 }
             }
@@ -456,6 +568,7 @@ pub(super) async fn prepare_with_approval_inner(
             let mut workspace = initial_workspace(&req.project_root, &req.strategy);
             workspace.worktree_path = Some(created.path.to_string_lossy().into_owned());
             workspace.branch = Some(branch);
+            workspace.base_ref = Some(base_ref);
             workspace.managed = !created.outside_managed_root;
             workspace.preparation = Some(WorktreePreparation::Ready);
             Ok(Prepared {

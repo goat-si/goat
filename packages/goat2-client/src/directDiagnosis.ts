@@ -27,8 +27,8 @@ export interface DirectDiagnosis {
 }
 
 /**
- * How the last failed attempt ended, from the Pen bridge's sentinels (pen/mobile ErrNotListed, ErrNotAdmitted,
- * ErrNotRegistered, ErrNodeOffline, ErrNodeBusy, ErrRelayOverCap): not-listed is the node's definite answer; a plain
+ * How the last failed attempt ended, from the Pen bridge's sentinels (named after the Go client's ErrNotListed,
+ * ErrNotAdmitted, ErrNotRegistered, ErrNodeOffline, ErrNodeBusy, ErrRelayOverCap): not-listed is the node's definite answer; a plain
  * not-admitted (a node before contract v1.8) may also mean GOAT is not registered there; unreachable is nothing answering
  * in time; other is anything the phone cannot name.
  */

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `cancel_bot_wait`.",
+  "properties": {
+    "cancelled": {
+      "type": "boolean"
+    },
+    "waitId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "waitId",
+    "cancelled"
+  ],
+  "title": "BotWaitCancelResult",
+  "type": "object"
+}

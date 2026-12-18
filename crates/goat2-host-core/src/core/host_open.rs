@@ -372,6 +372,8 @@ impl Host {
             store.as_ref(),
             &cell_journals,
         );
+        // Optional journal upkeep after fence and receipt reconciliation, off the startup path.
+        cell_journals.spawn_background_upkeep();
         let site_notes = match crate::screen::site_notes::SiteNotesStore::open(
             &opts.data_dir.join("site_notes.sqlite"),
         ) {

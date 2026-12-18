@@ -31,6 +31,8 @@ goat2-host-kit.workspace = true
 goat2-host-skills.workspace = true
 goat2-host-store.workspace = true
 goat2-secret-redaction.workspace = true
+# sqlite_space: bounded freelist reclaim, auto_vacuum conversion and WAL truncation for the usage ledger.
+goat2-thread-store.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 chrono.workspace = true

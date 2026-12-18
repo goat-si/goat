@@ -8,19 +8,12 @@ import { createMemoryKvBackend, type HotShellKvStore } from "../persistence/hot-
 // (devlog 2026-12-18-mobile-pen-l3a-rust-only-runtime.md; the switch wiring is L2-B-wire).
 
 const mocks = vi.hoisted(() => ({
-  goLoads: 0,
   relayLoads: 0,
   lan: [] as string[],
   getItemAsync: vi.fn(async (_key: string): Promise<string | null> => "A".repeat(43)),
   requireOptional: vi.fn((_name: string): unknown => null),
   files: new Map<string, Uint8Array>(),
 }));
-
-// Loading the Go module is counted and fails: nothing on these paths may import it.
-vi.mock("@goat/mobile-pen-native", () => {
-  mocks.goLoads += 1;
-  throw new Error("the Go Pen module was loaded");
-});
 
 vi.mock("./penRelays", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./penRelays")>()),
@@ -235,7 +228,6 @@ function foreground(w: World): void {
 }
 
 beforeEach(() => {
-  mocks.goLoads = 0;
   mocks.relayLoads = 0;
   mocks.lan = [];
   mocks.files.clear();
@@ -244,8 +236,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  // No path in this file loads the Go module.
-  expect(mocks.goLoads).toBe(0);
 });
 
 describe("httpMedia without a stored preference", () => {

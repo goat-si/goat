@@ -520,3 +520,53 @@ async fn human_input_with_same_key_does_not_hide_system_wake() {
     assert_eq!(system_count, 1);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn ui_hooks_list_filter_and_cancel_active_waits_with_persistence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, caller) = fixture(dir.path()).await;
+    let path = dir.path().join("deploy.flag");
+    let created = value(
+        wait_until(
+            &host,
+            &caller,
+            BotWaitUntilArgs {
+                condition: WaitCondition::FileExists {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                ttl_seconds: Some(3600),
+                label: Some("Wait for deploy flag".into()),
+                client_request_id: Some("ui-hook-wait-1".into()),
+            },
+        )
+        .await,
+    );
+    let wait_id = created["waitId"].as_str().unwrap().to_owned();
+
+    let all = list_waits_for_ui(&host, None).expect("list all waits");
+    assert_eq!(all.waits.len(), 1);
+    assert_eq!(all.waits[0].wait_id, wait_id);
+    assert_eq!(all.waits[0].kind, "file_exists");
+    assert_eq!(all.waits[0].label.as_deref(), Some("Wait for deploy flag"));
+
+    let matched_bot = list_waits_for_ui(&host, Some(&BotId::new("goat"))).expect("filter goat");
+    assert_eq!(matched_bot.waits.len(), 1);
+    let other_bot = list_waits_for_ui(&host, Some(&BotId::new("other"))).expect("filter other");
+    assert!(other_bot.waits.is_empty());
+
+    let cancelled = cancel_wait_for_ui(&host, &wait_id).expect("cancel wait");
+    assert!(cancelled.cancelled);
+    assert_eq!(cancelled.wait_id, wait_id);
+
+    let after = list_waits_for_ui(&host, None).expect("list after cancel");
+    assert!(after.waits.is_empty());
+    let reloaded = load(&dir.path().join("bot-waits.json")).expect("reload persisted waits");
+    assert!(reloaded.entries.is_empty());
+
+    let missing = cancel_wait_for_ui(&host, &wait_id).expect_err("second cancel must fail");
+    assert_eq!(missing.reason, "not_found");
+    let blank = cancel_wait_for_ui(&host, "   ").expect_err("blank id must fail");
+    assert_eq!(blank.reason, "invalid_request");
+
+    host.shutdown().await;
+}

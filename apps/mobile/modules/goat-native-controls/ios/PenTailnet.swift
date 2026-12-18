@@ -3,8 +3,8 @@ import Foundation
 import Darwin
 #endif
 
-/// Whether an interface of this device holds a Tailscale address: the Go-free form of pen/mobile LocalTailnet
-/// (magicnames.go), for the direct-versus-relay re-race. False is a hint, not proof: a VPN may hide its addresses.
+/// Whether an interface of this device holds a Tailscale address: the native form of the Go phone client's
+/// LocalTailnet (deleted in mobile Pen L3-B), for the direct-versus-relay re-race. False is a hint, not proof: a VPN may hide its addresses.
 public enum PenTailnet {
   /// 100.64.0.0/10 or fd7a:115c:a1e0::/48; an IPv4-mapped IPv6 address is read as its IPv4 address, as Go's Unmap does.
   public static func isTailnetAddress(_ bytes: [UInt8]) -> Bool {

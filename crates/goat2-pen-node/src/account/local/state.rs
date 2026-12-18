@@ -386,9 +386,14 @@ impl Account {
             .map_err(|e| format!("remove the relay hold: {e}"))
     }
 
-    /// `beginAccountDeletion`: marks a deletion as running (false when one already is), under the link lifecycle
-    /// lock, and clears the relay latch.
+    /// `beginAccountDeletion` (`account.go:1015-1024`): marks a deletion as running (false when one already is) and
+    /// raises the deletion count, under `acct_save` and then the link lifecycle lock, and clears the relay latch. Go
+    /// sets the flag under `relaysMu` alone; taking `acct_save` too orders the start with every mesh replacement's
+    /// fence (`Account::replace_mesh_fenced`): a replacement either committed before the deletion samples the view
+    /// (`DeleteAccountCascade` reads it right after this, `account.go:1973`) or sees the flag and the count.
+    /// Lock order: `acct_save` before the link lifecycle lock (nothing takes `acct_save` under it).
     pub fn begin_account_deletion(&self) -> bool {
+        let _save = self.acct_save();
         let _links = self.core.links_lock();
         if self
             .shared
@@ -398,6 +403,7 @@ impl Account {
         {
             return false;
         }
+        self.shared.deletions.fetch_add(1, Ordering::SeqCst);
         seams::clear_relay_latch(self);
         true
     }

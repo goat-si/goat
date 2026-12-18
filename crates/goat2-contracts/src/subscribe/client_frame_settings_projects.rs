@@ -891,6 +891,18 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "Vec<String>", length(max = 128))]
                 provider_order: Option<Vec<String>>,
+                /// Stars and unstars models in [crate::HostSettings::model_favorites] (goat-si/goat#6330;
+                /// v1 `setModelFavorites`), applied in order: at most [crate::MAX_MODEL_FAVORITES] changes,
+                /// each naming a valid provider instance id and model id. Absent leaves the list; null is
+                /// invalid. A person's setting; a paired phone may send it alone with `settings:write`.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::model_favorites::deserialize_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<crate::ModelFavoriteChange>", length(max = 256))]
+                set_model_favorites: Option<Vec<crate::ModelFavoriteChange>>,
                 /// Changes [crate::HostSettings::remote_live_access] for the surfaces it names; absent
                 /// leaves it, null and an empty object are invalid. A person's setting: never built by
                 /// the agent surface.

@@ -114,7 +114,9 @@ pub(crate) fn gate_dial(
 
 /// Holds a member's session (Go's `register`, `accept.go:197-204`) for as long as the session lives. Refused with
 /// [`AdmitError::NotMember`] when the peer stopped being a member between message 1 and the confirmation; the caller
-/// then closes it 4401 ([`refused_code`]). `dialed` sessions also end when this node stops being a member.
+/// then closes it 4401 ([`refused_code`]). `dialed` sessions also end when this node stops being a member. A held
+/// session is marked with its member's node id and deferred flag, so a node revocation
+/// ([`super::members::MemberBook::kick`]) finds it.
 pub fn hold_member(
     core: &Arc<Core>,
     session: &Secure,
@@ -122,6 +124,7 @@ pub fn hold_member(
     deferred: &Arc<AtomicBool>,
 ) -> Result<(), AdmitError> {
     let keep = keeps(session.remote_b64(), core.keys().noise_pub.clone(), dialed);
+    let flag = Arc::clone(deferred);
     let deferred = Arc::clone(deferred);
     let cut = Arc::clone(session.cut());
     let closes = Arc::clone(core.wire_closes());
@@ -132,6 +135,9 @@ pub fn hold_member(
             close: Box::new(move |why| cut.cut_counted(close_code_of(&why), Some(closes.begin()))),
         },
     )?;
+    if let Some(m) = core.view().member_by_noise(&session.remote_b64()) {
+        session.mark_member(m.node_id.clone(), flag);
+    }
     session.attach(held);
     Ok(())
 }

@@ -16,17 +16,8 @@ pub(super) fn remote_binding_refused() -> PhoneError {
     )
 }
 
-pub(super) fn privacy_curtain_error() -> PhoneError {
-    let token = SafeRefusalCode::parse_or_unknown("privacy_curtain_active");
-    PhoneError::new(
-        "privacy_curtain_active",
-        "Privacy curtain is active; phone operation was refused before sending.",
-        Effect::NotSent,
-    )
-    .with_next_step("Wait for the privacy curtain to clear before observing or acting.")
-    .with_raw_code(token.clone())
-    .with_detail(token)
-}
+/// A curtain the device itself reported (not the host gate, see `phone_engine_curtain.rs`).
+const PRIVACY_CURTAIN_NEXT_STEP: &str = "Call phone.observe() until privacyCurtainActive is false, then retry. If a person is using the phone or a secure step is on screen, wait for them to finish.";
 
 pub(super) fn current_unix_epoch_ms() -> u64 {
     std::time::SystemTime::now()
@@ -212,6 +203,8 @@ fn policy_code(code: &str) -> &str {
         | "secure_field_requires_fill_secret"
         | "control_disabled"
         | "foreground_app_unknown"
+        | "app_unresponsive"
+        | "stale_observation"
         | "foreground_changed"
         | "sensitive_window_visible"
         | "recents_sensitive_preview"
@@ -401,8 +394,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "privacy_curtain_active" => (
             "privacy_curtain_active",
-            "Privacy curtain is active; phone action was refused before sending.",
-            "Wait for the privacy curtain to clear.",
+            "The phone reported its privacy curtain (a person using it, or a protected step on screen); phone action was refused before sending.",
+            PRIVACY_CURTAIN_NEXT_STEP,
+        ),
+        "stale_observation" => (
+            "stale_observation",
+            "The screen changed since the last observation, so the phone refused the input; nothing was sent.",
+            "Call phone.observe() and act on the fresh snapshot right away, in the same cell. On a screen that keeps updating, target an element that stays put (tab bar, header) by its fresh ref.",
         ),
         "stale_control_epoch" => (
             "stale_control_epoch",
@@ -538,6 +536,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The foreground app could not be identified.",
             "Ask the person to bring an allowed app to the foreground, then call phone.observe() to verify it.",
         ),
+        "app_unresponsive" => (
+            "app_unresponsive",
+            "The foreground app is too slow to answer accessibility queries, so it could not be identified; nothing was sent.",
+            goat2_phone::recovery_next_step("app_unresponsive").unwrap_or(
+                "The app may be hung. Report an app hang, or call phone.press('home') to leave it, then phone.observe().",
+            ),
+        ),
         "foreground_changed" => (
             "foreground_changed",
             "The foreground app changed since the last observation.",
@@ -570,8 +575,8 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "deadline_exceeded" => (
             "deadline_exceeded",
-            "Too little time is left in this cell to wait on the phone; nothing was sent.",
-            "Wait in a new cell, which starts with a fresh time budget.",
+            "Too little time is left in this cell to wait on the phone or see an input's outcome; nothing was sent.",
+            "Continue in a new cell, which starts with a fresh time budget; on a physical phone give it more with limits.cellWallMs.",
         ),
         "uiautomation_busy" | "accessibility_busy" => (
             "uiautomation_busy",

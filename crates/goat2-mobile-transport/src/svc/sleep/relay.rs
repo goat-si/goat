@@ -1,6 +1,6 @@
 //! Relay delivery for sleep ingress v2: the relay wire types and signed messages, batch
 //! acceptance with per-digest leases, and the single-use ACK ticket (Go
-//! `pen/mobile/sleep_ingress.go` `PullFromRelay` and `pen/mobile/sleep_ingress_ack.go`).
+//! the deleted Go phone client's `PullFromRelay` and `AckRelay`).
 
 use super::*;
 

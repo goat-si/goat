@@ -1431,6 +1431,8 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             enabled: Some(true),
             bound_thread_id: None,
             fresh_session: None,
+            gate_script: None,
+            gate_timeout_ms: None,
         })
         .await
         .unwrap_err();
@@ -1453,6 +1455,8 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             enabled: Some(true),
             bound_thread_id: None,
             fresh_session: None,
+            gate_script: None,
+            gate_timeout_ms: None,
         })
         .await
         .unwrap();
@@ -1490,6 +1494,8 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             enabled: Some(false),
             bound_thread_id: None,
             fresh_session: None,
+            gate_script: None,
+            gate_timeout_ms: None,
         })
         .await
         .unwrap();
@@ -1793,6 +1799,8 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             enabled: None,
             bound_thread_id: None,
             fresh_session: None,
+            gate_script: None,
+            gate_timeout_ms: None,
         })
         .await
         .unwrap_err();
@@ -1815,6 +1823,8 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             enabled: None,
             bound_thread_id: Some("does-not-exist".into()),
             fresh_session: None,
+            gate_script: None,
+            gate_timeout_ms: None,
         })
         .await
         .unwrap_err();
@@ -1888,6 +1898,8 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             enabled: None,
             bound_thread_id: Some(bound_tid.as_str().to_owned()),
             fresh_session: None,
+            gate_script: None,
+            gate_timeout_ms: None,
         })
         .await
         .unwrap_err();
@@ -1910,6 +1922,8 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             enabled: None,
             bound_thread_id: Some(bound_tid.as_str().to_owned()),
             fresh_session: None,
+            gate_script: None,
+            gate_timeout_ms: None,
         })
         .await
         .unwrap();

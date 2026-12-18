@@ -17,7 +17,9 @@ use crate::control::registry::{OpHandler, Registry};
 
 use super::Core;
 use super::bus::StopSignal;
-use super::ports::{DirectDriver, LinkDriver, ReachPolicy, SessionSource, TrafficSource};
+use super::ports::{
+    AccountGate, DirectDriver, LinkDriver, ReachPolicy, SessionSource, TrafficSource,
+};
 
 /// A lane's task future.
 pub type TaskFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -101,6 +103,11 @@ impl Install<'_> {
     /// P2-D's session meters.
     pub fn sessions(&mut self, source: Arc<dyn SessionSource>) -> Result<(), String> {
         self.ports(|p| once(&mut p.sessions, source, "a session source"))
+    }
+
+    /// P2-G's account gate (relay start decision, reach reconcile, pending sign-out).
+    pub fn accounts(&mut self, gate: Arc<dyn AccountGate>) -> Result<(), String> {
+        self.ports(|p| once(&mut p.accounts, gate, "an account gate"))
     }
 
     /// Advertises `feature` in `status` (only for what the lane serves, D9).

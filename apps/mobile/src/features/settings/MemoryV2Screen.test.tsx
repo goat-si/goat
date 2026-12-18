@@ -123,6 +123,35 @@ vi.mock("../../components/ui/SegmentedControl", () => ({
   ),
 }));
 
+// The native menu renders its trigger and, in this test, its actions as menu items.
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({
+    actions,
+    onPressAction,
+    children,
+  }: {
+    actions: readonly { id?: string; title: string; state?: string }[];
+    onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+    children?: ReactNode;
+  }) => (
+    <div>
+      {children}
+      {actions.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          role="menuitem"
+          aria-checked={action.state === "on"}
+          onClick={() => onPressAction?.({ nativeEvent: { event: action.id ?? "" } })}
+        >
+          {action.title}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
 vi.mock("./components/SettingsSection", () => ({
   SettingsSection: ({
     title,
@@ -707,6 +736,39 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
     await act(async () => { findButton(el, "Configure")?.click(); });
     expect(el.textContent).toContain("90 days");
     expect(findButtonExact(el, "30 days")).toBeUndefined();
+  });
+  it("keeps Configure to one control grammar: retention is a menu row between the switches (PHIL-05)", async () => {
+    const onChangeRetention = vi.fn();
+    const el = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: SAMPLE_SNAPSHOT,
+      actions: { onToggleMemory: vi.fn(), onToggleL1Approval: vi.fn(), onChangeRetention },
+    });
+    await act(async () => { findButton(el, "Configure")?.click(); });
+    // The only segmented control left on the page is the Overview / History / Configure tab bar.
+    const tabLabels = [...el.querySelectorAll('[role="tab"]')].map((node) => node.textContent);
+    expect(tabLabels).toEqual(["Overview", "History", "Configure"]);
+    const retentionRow = [...el.querySelectorAll("button")].find(
+      (node) => node.getAttribute("aria-label") === "Keep daily notes, 90 days",
+    );
+    expect(retentionRow).toBeDefined();
+    const thirty = findButtonExact(el, "30 days");
+    expect(thirty?.getAttribute("role")).toBe("menuitem");
+    expect(findButtonExact(el, "90 days")?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => { thirty?.click(); });
+    expect(onChangeRetention).toHaveBeenCalledWith("30d");
+  });
+  it("holds the retention menu while a settings save is in flight", async () => {
+    const onChangeRetention = vi.fn();
+    const el = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: SAMPLE_SNAPSHOT,
+      actions: { onChangeRetention },
+      settingsAccess: { busy: true, unavailableReason: null },
+    });
+    await act(async () => { findButton(el, "Configure")?.click(); });
+    await act(async () => { findButtonExact(el, "30 days")?.click(); });
+    expect(onChangeRetention).not.toHaveBeenCalled();
   });
   it("gives filter chips a 44 point minimum touch target", async () => {
     const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT });

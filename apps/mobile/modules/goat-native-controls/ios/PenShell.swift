@@ -5,17 +5,15 @@ public struct PenShellPath: Sendable, Equatable {
   public let satisfied: Bool
 }
 
-/// The phone's network signals for Pen direct paths, once per process and without Go (mobile Pen L1-E): LAN discovery
-/// (PenLANDiscovery), the network path (PenNetworkPath), whether an interface holds a Tailscale address (PenTailnet) and
-/// the record of Go use (PenGoUse). GoatPenShellModule exposes them to JS; GoatPen (the Go-linked module) reads the same
-/// discovery for its own dials and forwards the events under its legacy names, so there is one browser and one path
-/// monitor per process. Module teardown removes that module's listeners and never stops these.
+/// The phone's network signals for Pen direct paths, once per process (mobile Pen L1-E): LAN discovery
+/// (PenLANDiscovery), the network path (PenNetworkPath) and whether an interface holds a Tailscale address (PenTailnet).
+/// GoatPenShellModule exposes them to JS, so there is one browser and one path monitor per process. Module teardown
+/// removes that module's listeners and never stops these.
 public final class PenShell: @unchecked Sendable {
   public static let shared = PenShell()
 
   public let pathEvents = PenShellListeners<PenShellPath>()
   public let lanEvents = PenShellListeners<String>()
-  public let goUse = PenGoUse.shared
 
   private let lan = PenLANDiscovery()
   private let path = PenNetworkPath()

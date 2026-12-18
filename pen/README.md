@@ -157,13 +157,11 @@ GOAT2_PEN_HOME="$PWD/box" GOAT2_PEN_SERVICE=none GOAT2_PEN_HOSTKEYS=none GOAT2_P
 
 ## Phone client
 
-`pen/mobile` (package `mobile`) is the phone's Pen client, bound with gomobile into an iOS xcframework and an Android
-aar (owner decision 2026-11-30, PRD part9/stack §5): `NewIdentity` / `IdentityFromSecret` (64-byte secret for the
-keychain), `NewNode(nodeID, noisePub, relays)`, `Pair` (a service-pair handshake from the invite's 32-byte secret,
-with its six-digit `Code`) and `Dial` (a service stream as a listed client), each giving a `Stream` with `Send`,
-`Recv`, `CloseWrite` and `Close`. Its API uses only types gomobile binds and it imports nothing desktop-only.
-`gomobile bind -target=ios,android ./mobile` builds it; the merge gate cross-builds it for android/arm64 and ios/arm64.
-The account room's presence read comes when the relay's account room exists.
+The phone's Pen client is Rust: `crates/goat2-mobile-transport` (transport and services) through
+`crates/goat2-client-ffi` and the app's `goat-pen-rs` module. The Go phone bindings that used to live here (`mobile`,
+bound with gomobile) were deleted in mobile Pen L3-B. `internal/phoneoracle` is the Go reference phone the Rust
+transport is checked against: the phone identity, direct-hint rules, account phone admission, device sign-in, offline
+trust and sleep envelopes, a reference dialer, and the responder the Rust interop tests start (`internal/interoptest`).
 
 On a relay that offers the multiplexed tunnel (contract "Multiplexed tunnel (v2)"), the phone's relay sessions share
 one `/v2/tunnel/<nodeId>` socket per relay, node and channel instead of a socket each. The phone learns it without

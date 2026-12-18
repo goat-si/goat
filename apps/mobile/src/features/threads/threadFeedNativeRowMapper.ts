@@ -28,6 +28,11 @@ import type { RunId } from "@goat2/contracts";
 import { canReadResponse } from "./thread-feed/assistantReader";
 import type { ThreadFeedActivity } from "../../lib/threadActivity";
 import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "./pending-thread-feed";
+import {
+  isNonUserInternalThreadMessage,
+  isSuppressedMobileAssistantMessage,
+  sanitizeMobileAssistantText,
+} from "../../lib/mobileInternalTurnNotice";
 import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge";
 
 export interface NativeRowMapperContext {
@@ -117,9 +122,21 @@ function userPresentationBlocker(message: ThreadFeedMessageOf): string | null {
   const cached = userReasons.get(message);
   if (cached !== undefined) return cached;
   const presentation = resolveUserMessagePresentation(message);
-  const reason = presentation.attribution !== null || presentation.standingInstructions !== null
-    ? "attributed-message"
-    : presentation.text.includes("<review_comment") ? "review-comment" : null;
+  const reason =
+    presentation.attribution !== null || presentation.standingInstructions !== null
+      ? "attributed-message"
+      : isNonUserInternalThreadMessage({
+            text: message.text,
+            createdBy: message.createdBy,
+            senderThreadId: message.senderThreadId,
+            creationSource: message.creationSource,
+            scheduledTaskId: presentation.scheduledTaskId,
+            hasGuest: presentation.attribution === "guest",
+          })
+        ? "internal-system-message"
+        : presentation.text.includes("<review_comment")
+          ? "review-comment"
+          : null;
   userReasons.set(message, reason);
   return reason;
 }
@@ -204,7 +221,16 @@ export function nativeThreadFeedBlocker(
       case "message": {
         const message = entry.message;
         if ((message.attachments ?? []).length > 0) return "attachments";
-        if (message.role !== "user") break;
+        if (message.role !== "user") {
+          if (
+            !message.streaming &&
+            (isSuppressedMobileAssistantMessage(message.text, false) ||
+              sanitizeMobileAssistantText(message.text) !== message.text)
+          ) {
+            return "suppressed-assistant-protocol";
+          }
+          break;
+        }
         if (context.workflowOpeningMessageId === message.id) return "workflow-opening";
         if (isCompactionCommandFeedEntry(entry)) return "compaction-command";
         if (message.createdBy === "system") return "system-message";
@@ -248,7 +274,17 @@ const nativeMessages = new WeakMap<MessageEntry, UserRow | AssistantRow>();
 function nativeMessage(entry: MessageEntry, footers?: NativeFooterContext): UserRow | AssistantRow {
   const previous = nativeMessages.get(entry);
   const { message } = entry;
-  const text = previous?.text ?? lane(message.role === "user" ? message.text : renderAssistantCitationsAsText(message.text));
+  const text =
+    previous?.text ??
+    lane(
+      message.role === "user"
+        ? message.text
+        : renderAssistantCitationsAsText(
+            message.streaming && isSuppressedMobileAssistantMessage(message.text, true)
+              ? ""
+              : sanitizeMobileAssistantText(message.text),
+          ),
+    );
   // Fork eligibility, pending edits, terminal status, locale and clock can all
   // change independently of the entry. Compare the actual visible footer.
   const footer = !footers ? {} : message.role === "user"
@@ -443,7 +479,10 @@ export function overlayLiveTexts(
     if (row.kind !== "assistant" || row.streaming !== true) continue;
     const live = liveTexts.get(row.id);
     if (live === undefined) continue;
-    const value = renderAssistantCitationsAsText(live);
+    const effective = isSuppressedMobileAssistantMessage(live, true)
+      ? ""
+      : sanitizeMobileAssistantText(live);
+    const value = renderAssistantCitationsAsText(effective);
     if (row.text?.value === value && row.text.base === 0) continue;
     if (out === null) out = rows.slice();
     out[i] = { ...row, text: { base: 0, value } };

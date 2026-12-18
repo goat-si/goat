@@ -581,6 +581,13 @@ pub enum PeerRpcBody {
     PoolReplicaPush {
         replica: Box<goat2_contracts::pool_replica::PoolReplica>,
     },
+    /// A machine that received an agent write under this machine's brain fence, and is outside
+    /// this machine's Pool record, asks it to confirm the fence now (#6312). Answered with a
+    /// [crate::rpc::BrainFenceConfirmation] for this machine's own fence only. Sent only to a peer
+    /// that advertises [crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE_CONFIRM].
+    BrainFenceConfirm {
+        fence: PeerBrainFence,
+    },
     /// A bounded Hub operation. Its typed payload belongs to the bot coordinator,
     /// never to the client command router.
     FleetHub {

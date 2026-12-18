@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   nativeOptions: null as {
     readonly title?: string;
     readonly headerTitle?: () => ReactNode;
+    readonly headerLeft?: unknown;
+    readonly unstable_headerLeftItems?: () => ReadonlyArray<Record<string, unknown>>;
     readonly optionsVersion?: readonly unknown[];
   } | null,
   demoAllowed: false,
@@ -75,11 +77,18 @@ vi.mock("../../components/ui/AndroidScreenHeader", () => ({ AndroidScreenHeader:
 vi.mock("../../native/StackHeader", () => ({
   NativeStackScreenOptions: (props: {
     readonly optionsVersion?: readonly unknown[];
-    readonly options: { readonly title?: string; readonly headerTitle?: () => ReactNode };
+    readonly options: {
+      readonly title?: string;
+      readonly headerTitle?: () => ReactNode;
+      readonly headerLeft?: unknown;
+      readonly unstable_headerLeftItems?: () => ReadonlyArray<Record<string, unknown>>;
+    };
   }) => {
     state.nativeOptions = {
       title: props.options.title,
       headerTitle: props.options.headerTitle,
+      headerLeft: props.options.headerLeft,
+      unstable_headerLeftItems: props.options.unstable_headerLeftItems,
       optionsVersion: props.optionsVersion,
     };
     return createElement(
@@ -256,6 +265,70 @@ describe("WorkspaceRootScreen V-22 iOS native title localization", () => {
     );
 
     await act(async () => root.unmount());
+  });
+});
+
+// Owner report IMG_1048: on iPadOS 26 the account avatar went through the legacy headerLeft path,
+// which V5StackHeader turns into a custom bar item that keeps UIKit's shared glass background. The
+// glass drew a lopsided white capsule around the left-aligned dark circle and clipped it flat.
+describe("WorkspaceRootScreen iOS native header account avatar", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    state.device = "pad";
+    state.settingsOpen = false;
+    state.selectedTab = "threads";
+    state.enabledTabs = ["bots", "threads", "inbox", "library"];
+    state.nativeOptions = null;
+    container = document.createElement("div");
+    document.body.append(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  async function renderRoot(root: ReturnType<typeof createRoot>) {
+    await act(async () =>
+      root.render(createElement(SafeGTContext, { value: koGT }, createElement(WorkspaceRootScreen))),
+    );
+  }
+
+  it("draws the avatar as its own leading item without the shared glass background", async () => {
+    const root = createRoot(container);
+    try {
+      await renderRoot(root);
+      expect(state.nativeOptions?.headerLeft).toBeUndefined();
+      const items = state.nativeOptions?.unstable_headerLeftItems?.() ?? [];
+      expect(items).toHaveLength(1);
+      const [item] = items;
+      expect(item).toMatchObject({
+        type: "custom",
+        identifier: "workspace-account",
+        hidesSharedBackground: true,
+      });
+      const element = item!.element as { readonly props: Record<string, unknown> };
+      expect(element.props.variant).toBe("nativeHeader");
+      expect(element.props.label).toBe("G");
+      expect(typeof element.props.onPress).toBe("function");
+      // The initial is part of optionsVersion, so a renamed demo account refreshes the item.
+      expect(state.nativeOptions?.optionsVersion).toContain("G");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("leaves the leading side empty while Settings is open", async () => {
+    state.settingsOpen = true;
+    const root = createRoot(container);
+    try {
+      await renderRoot(root);
+      expect(state.nativeOptions?.headerLeft).toBeUndefined();
+      expect(state.nativeOptions?.unstable_headerLeftItems?.()).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });
 

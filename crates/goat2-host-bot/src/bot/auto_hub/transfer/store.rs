@@ -1,13 +1,22 @@
 //! A bounded spool. A slot holds one contiguous prefix. Starting a later revision
 //! invalidates its predecessor atomically but keeps old blocks for verified reuse.
-use std::path::Path;
+//!
+//! The file is incremental auto-vacuum: blocks a later revision drops (a smaller archive, a
+//! shorter restart) go back to the file system instead of keeping the spool at its largest size.
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
+use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 pub(super) const CHUNK: usize = 64 * 1024;
 const LIMIT: usize = 128 * 1024 * 1024;
 const DB_NAME: &str = "hub-transfer.sqlite";
+/// The spool's largest possible file (`max_page_count` 262144 at the default 4 KiB page): an older
+/// `auto_vacuum = NONE` spool converts with one VACUUM whatever its size.
+const CONVERT_MAX_BYTES: u64 = 1 << 30;
 type Result<T> = std::result::Result<T, String>;
 
 pub(super) fn hash(bytes: &[u8]) -> String {
@@ -18,6 +27,39 @@ pub(super) struct Store(Connection);
 
 fn db_error(error: rusqlite::Error) -> String {
     format!("hub transfer storage: {error}")
+}
+
+/// The conversion VACUUM runs at most once per spool file and process: the spool is opened for
+/// every operation, and a conversion that failed (a busy lock, a full disk) waits for a restart.
+fn first_conversion_attempt(path: &Path) -> bool {
+    static TRIED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    TRIED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(path.to_path_buf())
+}
+
+/// Most passes [reclaim] makes: each shrinks the file, which lowers the budget for the next.
+const RECLAIM_PASSES: usize = 8;
+
+/// Returns freelist pages above the shared budget to the file system: a replaced slot frees up to a
+/// whole archive at once, far more than the commit-path batch. The budget is a share of the file,
+/// so it is computed again after every shrink.
+fn reclaim(db: &Connection) {
+    for _ in 0..RECLAIM_PASSES {
+        let step = sqlite_space::read_free_space(db).and_then(|space| {
+            let excess = u32::try_from(sqlite_space::excess_pages(&space)).unwrap_or(u32::MAX);
+            sqlite_space::incremental_vacuum(db, excess)
+        });
+        match step {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(%error, "hub transfer spool reclaim deferred");
+                return;
+            }
+        }
+    }
 }
 
 impl Store {
@@ -78,6 +120,8 @@ impl Store {
         .map_err(db_error)?;
         #[cfg(windows)]
         drop(pins); // SQLite must be able to remove its rollback journal.
+        // Before the first table: a new spool starts incremental.
+        let mode = sqlite_space::prefer_incremental(&db).map_err(db_error)?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF;
              PRAGMA synchronous=EXTRA;
@@ -93,6 +137,18 @@ impl Store {
              );",
         )
         .map_err(db_error)?;
+        if mode == sqlite_space::AutoVacuum::Legacy && first_conversion_attempt(&root) {
+            match sqlite_space::convert_to_incremental(&db, CONVERT_MAX_BYTES) {
+                Ok(true) => {
+                    tracing::info!("hub transfer spool converted to incremental auto_vacuum")
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "hub transfer spool auto_vacuum conversion skipped")
+                }
+            }
+        }
+        reclaim(&db);
         Ok(Self(db))
     }
 
@@ -152,6 +208,7 @@ impl Store {
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
+        reclaim(&self.0);
         Ok(0)
     }
 
@@ -310,7 +367,9 @@ impl Store {
             )
             .map_err(db_error)?;
         }
-        tx.commit().map_err(db_error)
+        tx.commit().map_err(db_error)?;
+        reclaim(&self.0);
+        Ok(())
     }
 }
 
