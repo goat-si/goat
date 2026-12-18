@@ -159,7 +159,7 @@ async fn grant_lines_go_admits_reach_the_desk_and_lines_go_refuses_close_4400() 
     let phone = PenIdentity::generate().unwrap();
     h.regs.list(vec![H::entry(&phone)]);
     type Shape = fn(&str) -> String;
-    let shapes: [(&str, Shape, Go, Outcome); 7] = [
+    let shapes: [(&str, Shape, Go, Outcome); 8] = [
         (
             "Go's own line",
             |g| g.to_owned(),
@@ -197,6 +197,12 @@ async fn grant_lines_go_admits_reach_the_desk_and_lines_go_refuses_close_4400() 
             Outcome::Closed(4400),
         ),
         (
+            "a case-variant grant of the wrong type, a case-variant null, then the grant (Go keeps the first error)",
+            |g| format!(r#"{{"nonce":5}},"TEMPWEBGRANT":null,"tempWebGrant":{g}"#),
+            Go::Refuses,
+            Outcome::Closed(4400),
+        ),
+        (
             "a repeated top-level member (P1-A-D3: this node's decoder refuses it)",
             |g| g.to_owned(),
             Go::Other,
@@ -208,8 +214,14 @@ async fn grant_lines_go_admits_reach_the_desk_and_lines_go_refuses_close_4400() 
     for (n, (name, shape, _, _)) in shapes.iter().enumerate() {
         let (k, browser) = phone_key();
         let g = serde_json::to_string(&grant(&h, &phone, &browser, n)).unwrap();
+        // The earlier grant of the review's shape is a case variant, so this node's decoder reads only the last one.
+        let member = if name.starts_with("a case-variant grant of the wrong type") {
+            "TempWebGrant"
+        } else {
+            "tempWebGrant"
+        };
         let mut line = format!(
-            r#"{{"v":1,"stream":"service","name":"goat2","refusal":1,"tempWebGrant":{}}}"#,
+            r#"{{"v":1,"stream":"service","name":"goat2","refusal":1,"{member}":{}}}"#,
             shape(&g)
         );
         if name.starts_with("a repeated top-level") {

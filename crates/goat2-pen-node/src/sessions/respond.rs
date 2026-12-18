@@ -16,7 +16,8 @@
 //! A payload carrying a `tempWebGrant` cannot be proved by its length (X-2 decision 8), so its line is read again as Go
 //! reads it ([`go_reading`]): message 1's plaintext line (`responder::line::payload_line`) decoded with Go's rules
 //! (`strictjson`: names matched exactly, else case-insensitively, the last member wins, `null` keeps a plain member and
-//! clears the grant or the assertion, a repeated grant object decodes into the one before it). When Go's payload is the
+//! clears the grant or the assertion, a repeated grant object decodes into the one before it, and a type error in any
+//! occurrence fails the line even when a later one clears or replaces it). When Go's payload is the
 //! parsed one, admission goes on as for a canonical payload and the desk decides (P2-H). When Go refuses the line
 //! (`decodeLine` fails or `V` is not 1), or reads values the parsed payload does not hold (a case-variant member), the
 //! link closes 4400 before admission, where Go's `decodeLine` closes; in the second case Go would go on to admission
@@ -159,7 +160,9 @@ fn go_payload(line: &[u8]) -> Result<GoPayload, strictjson::Error> {
     }
     f.i64("rekey")?;
     // A pointer member: `null` clears it; an assertion is read by its own `UnmarshalJSON` (strict, `login.go:288-304`),
-    // which X-2 ported as `Assertion`'s reader; a repeated grant decodes into the grant before it.
+    // which X-2 ported as `Assertion`'s reader; a repeated grant decodes into the grant before it. `encoding/json`
+    // remembers the first type error of a grant member and goes on (`decodeState.saveError`), so `decodeLine` fails
+    // (`session.go:89-97`) even when a later `null` clears that grant: each grant object is checked on its own first.
     let mut assertion = None;
     for a in f.each("assertion") {
         assertion = match a {
@@ -171,7 +174,10 @@ fn go_payload(line: &[u8]) -> Result<GoPayload, strictjson::Error> {
     for g in f.each("tempWebGrant") {
         match g {
             Value::Null => grant = None,
-            Value::Object(m) => grant.get_or_insert_with(Vec::new).extend(m.iter().cloned()),
+            Value::Object(m) => {
+                go_grant(g)?;
+                grant.get_or_insert_with(Vec::new).extend(m.iter().cloned());
+            }
             _ => return Err(bad("cannot unmarshal into the grant")),
         }
     }
@@ -469,6 +475,24 @@ mod tests {
                 "case variant grant string",
                 grant_line(GRANT, r#","TEMPWEBGRANT":"x""#),
                 Some(GoReading::Refused),
+            ),
+            (
+                "case variant grant of the wrong type, a case variant null, then the grant",
+                grant_line(GRANT, "").replacen(
+                    r#""tempWebGrant":"#,
+                    r#""TempWebGrant":{"nonce":5},"TEMPWEBGRANT":null,"tempWebGrant":"#,
+                    1,
+                ),
+                Some(GoReading::Refused),
+            ),
+            (
+                "case variant grant of the right type, a case variant null, then the grant",
+                grant_line(GRANT, "").replacen(
+                    r#""tempWebGrant":"#,
+                    r#""TempWebGrant":{"nonce":"x"},"TEMPWEBGRANT":null,"tempWebGrant":"#,
+                    1,
+                ),
+                Some(GoReading::Same),
             ),
             (
                 "long s",

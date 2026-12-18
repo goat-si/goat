@@ -30,7 +30,9 @@ use crate::runtime::Core;
 /// visible in the book.
 pub trait ClientEvents: Send + Sync {
     /// `isAccountDeleting` (`account.go:100`): `service.clients` with a non-empty list and `service.invite` are refused
-    /// while an account deletion runs (`clientops.go:315,458`).
+    /// while an account deletion runs (`clientops.go:315,458`). Read when such an op is parsed and again under the
+    /// book's lock when it is decided, so it must neither take a lock of this lane nor call into it (Go's is an atomic
+    /// load).
     fn account_deleting(&self) -> bool;
     /// `endRegistration` (`clients.go:442-480`): registration `reg` ended (or was replaced); returns once every client
     /// and pairing session it admitted, and every handshake under it, is closed.

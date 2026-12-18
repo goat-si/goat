@@ -8,6 +8,13 @@
 //! P2-G's (read through the same hook); a service invite's direct candidates are P2-F's
 //! ([`super::DirectCandidates`], none without a direct listener).
 //!
+//! An account deletion refuses a non-empty `service.clients` and `service.invite` (`clientops.go:315,458`). Go reads
+//! `isAccountDeleting` once, when the op is parsed; here it is read then (so the refusal comes in Go's order among the
+//! parse refusals) and again under the book's lock when the op is decided, together with the book's epoch read before
+//! the parse, which both sweeps of the deletion raise (`account.go:2364-2407`). So an op that waited (an invite's
+//! direct candidate lookup) while the deletion swept the book is refused with Go's text instead of publishing a list
+//! or a pairing PSK the sweeps already cleared ([`super::book::Book::with_no_deletion_since`]).
+//!
 //! Owner: lane P2-E (services). Ports `handleOp`, `opVouch`, `opClients`, `notClientKeyLocked`, `setClients`,
 //! `opInvite` and `opCancel` (`pen/internal/daemon/clientops.go:228-519`).
 
@@ -16,14 +23,14 @@ use std::sync::Arc;
 
 use goat2_pen_proto::control::holder::{
     CLIENTS_SERVICE, CancelledWas, HolderClient, HolderContext, HolderOp, INVITE_BUDGET, ParsedOp,
-    REFUSED_CLIENT_MEMBER, REFUSED_CLIENT_REVOKED, REFUSED_CLIENT_SELF, REFUSED_GEN_NOT_APPLIED,
-    REFUSED_GEN_NOT_RISING, REFUSED_INVITE_HELD, REFUSED_INVITE_WINDOW, REFUSED_REPLACED,
-    REFUSED_SIGN_MEMBER, REFUSED_SIGN_REVOKED, REFUSED_SIGN_SELF, clients_line,
+    REFUSED_ACCOUNT_DELETING, REFUSED_CLIENT_MEMBER, REFUSED_CLIENT_REVOKED, REFUSED_CLIENT_SELF,
+    REFUSED_GEN_NOT_APPLIED, REFUSED_GEN_NOT_RISING, REFUSED_INVITE_HELD, REFUSED_INVITE_WINDOW,
+    REFUSED_REPLACED, REFUSED_SIGN_MEMBER, REFUSED_SIGN_REVOKED, REFUSED_SIGN_SELF, clients_line,
     invite_cancelled_line, invite_line, invite_window_ok, parse_op, refusal_line, vouched_line,
 };
 use goat2_pen_proto::mesh::view::View;
 
-use super::book::{Invite, Reg};
+use super::book::{Invite, Reg, RegState};
 use super::holder::Entry;
 use super::lane::Services;
 use crate::runtime::Core;
@@ -47,9 +54,12 @@ pub(crate) async fn handle(
     line: &[u8],
 ) -> Option<Arc<Entry>> {
     let events = svc.client_events();
+    let deleting = || events.as_ref().is_some_and(|e| e.account_deleting());
+    // Before the op is parsed: a sweep of an account deletion after this refuses the op when it is decided.
+    let epoch = svc.book.epoch();
     let ctx = HolderContext {
         goat2: reg.name == CLIENTS_SERVICE,
-        account_deleting: events.as_ref().is_some_and(|e| e.account_deleting()),
+        account_deleting: deleting(),
     };
     let ParsedOp { op, extra } = match parse_op(line, ctx) {
         Ok(p) => p,
@@ -71,11 +81,12 @@ pub(crate) async fn handle(
         } => {
             // The view is read under the hub's lock, which every publication of a view takes, and held through the
             // swap (Go reads it under d.mu, which the member sweep also holds), so no view admitting one of these keys
-            // as a member is published between the check and the swap. Lock order: hub, then the book.
+            // as a member is published between the check and the swap. Lock order: hub, then the book. An empty list
+            // is applied during a deletion too (`clientops.go:315`).
             let applied = {
                 let hub = core.hub.lock();
                 let view = Arc::clone(&hub.last_view);
-                let applied = svc.book.with(reg, |current, rs| {
+                let apply = |current: bool, rs: &mut RegState| {
                     if let Some(reason) = not_client_key(core, &view, &clients) {
                         return Err(Some(reason));
                     }
@@ -94,7 +105,14 @@ pub(crate) async fn handle(
                         .collect::<BTreeMap<_, _>>();
                     rs.clients_by_id = clients.iter().map(|c| (c.id.clone(), c.clone())).collect();
                     Ok((e, dropped))
-                });
+                };
+                let applied = if clients.is_empty() {
+                    svc.book.with(reg, apply)
+                } else {
+                    svc.book
+                        .with_no_deletion_since(reg, epoch, deleting, apply)
+                        .unwrap_or(Err(Some(REFUSED_ACCOUNT_DELETING)))
+                };
                 drop(hub);
                 applied
             };
@@ -121,29 +139,31 @@ pub(crate) async fn handle(
                 None => Vec::new(),
             };
             let now_ns = i128::from(core.now_ms()) * 1_000_000;
-            svc.book.with(reg, |current, rs| {
-                if !invite_window_ok(expires_at_ms, now_ns) {
-                    return refuse(REFUSED_INVITE_WINDOW);
-                }
-                if !current {
-                    return refuse(REFUSED_REPLACED);
-                }
-                if rs.invite.as_ref().is_some_and(|i| i.id == id) {
-                    return refuse(REFUSED_INVITE_HELD);
-                }
-                let e = reg.queue.push(invite_line(&id, &direct));
-                if e.is_some() {
-                    rs.invite = Some(Invite {
-                        instance: svc.book.next_instance(),
-                        id,
-                        psk,
-                        expires_ms: expires_at_ms,
-                        budget: INVITE_BUDGET,
-                        burned: false,
-                    });
-                }
-                e
-            })
+            svc.book
+                .with_no_deletion_since(reg, epoch, deleting, |current, rs| {
+                    if !invite_window_ok(expires_at_ms, now_ns) {
+                        return refuse(REFUSED_INVITE_WINDOW);
+                    }
+                    if !current {
+                        return refuse(REFUSED_REPLACED);
+                    }
+                    if rs.invite.as_ref().is_some_and(|i| i.id == id) {
+                        return refuse(REFUSED_INVITE_HELD);
+                    }
+                    let e = reg.queue.push(invite_line(&id, &direct));
+                    if e.is_some() {
+                        rs.invite = Some(Invite {
+                            instance: svc.book.next_instance(),
+                            id,
+                            psk,
+                            expires_ms: expires_at_ms,
+                            budget: INVITE_BUDGET,
+                            burned: false,
+                        });
+                    }
+                    e
+                })
+                .unwrap_or_else(|| refuse(REFUSED_ACCOUNT_DELETING))
         }
         HolderOp::Cancel { id } => {
             let now = core.now_ms();

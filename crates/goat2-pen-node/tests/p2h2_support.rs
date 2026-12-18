@@ -187,7 +187,12 @@ pub struct H2 {
     pub account: Arc<FakeAccount>,
     pub login: Login,
     pub program: Program,
+    /// The services lane's `ClientEvents` hook (held weakly by the lane), kept alive here.
+    pub events: Option<Arc<dyn ClientEvents>>,
 }
+
+/// Wraps the clients lane before it becomes the services lane's `ClientEvents` hook.
+pub type WrapEvents = Box<dyn FnOnce(Arc<Clients>) -> Arc<dyn ClientEvents>>;
 
 impl H2 {
     pub async fn start(direct_addrs: Option<Arc<dyn DirectAddrs>>) -> H2 {
@@ -197,6 +202,19 @@ impl H2 {
     /// With `connect` false the services lane gets no `ClientEvents` hook and the clients lane no member sessions
     /// (the state before the P2-2b wiring).
     pub async fn start_with(direct_addrs: Option<Arc<dyn DirectAddrs>>, connect: bool) -> H2 {
+        let wrap: Option<WrapEvents> =
+            connect.then(|| Box::new(|c: Arc<Clients>| c as Arc<dyn ClientEvents>) as WrapEvents);
+        Self::start_full(direct_addrs, ServicesConfig::default(), wrap).await
+    }
+
+    /// The services lane built from `services`; with `wrap`, the lanes connected and the services lane's hook is
+    /// `wrap` of the clients lane, else as [`Self::start_with`] with `connect` false.
+    pub async fn start_full(
+        direct_addrs: Option<Arc<dyn DirectAddrs>>,
+        services: ServicesConfig,
+        wrap: Option<WrapEvents>,
+    ) -> H2 {
+        let connect = wrap.is_some();
         let s = p2d::scratch("node-a", &[]);
         s.found("node-a");
         let mesh = goat2_pen_store::mesh_file::MeshFile::load(&s.home)
@@ -210,7 +228,7 @@ impl H2 {
         let login = Login::new();
         let account = Arc::new(FakeAccount::bound_to(&mesh, &login));
         let sessions = SessionsLane::new();
-        let services = ServicesLane::new(ServicesConfig::default());
+        let services = ServicesLane::new(services);
         let mut cfg = ClientsConfig {
             registrations: services.services().client_registrations(),
             account: Arc::clone(&account) as Arc<dyn AccountPort>,
@@ -224,9 +242,10 @@ impl H2 {
         let lane = ClientsLane::new(cfg);
         let node = p2d::start(s, o, log, &sessions, &[&services, &lane]).await;
         let clients = lane.clients().unwrap();
-        if connect {
-            let events: Weak<dyn ClientEvents> = Arc::downgrade(&clients) as Weak<dyn ClientEvents>;
-            services.services().set_client_events(events).unwrap();
+        let events = wrap.map(|wrap| wrap(Arc::clone(&clients)));
+        if let Some(events) = &events {
+            let weak: Weak<dyn ClientEvents> = Arc::downgrade(events);
+            services.services().set_client_events(weak).unwrap();
         }
         H2 {
             node,
@@ -235,6 +254,7 @@ impl H2 {
             account,
             login,
             program,
+            events,
         }
     }
 
