@@ -241,7 +241,7 @@ describe("Narrow composer layout & duplicate banner info icon (360 / 480 / 640px
       const footer = host.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!;
       const footerRect = rectOf(footer);
       const modelChip = host.querySelector<HTMLElement>("[data-model-chip]")!;
-      const modelBtn = modelChip.querySelector<HTMLButtonElement>("button:not([data-model-effort])")!;
+      const modelBtn = modelChip.querySelector<HTMLButtonElement>("button[data-model-chip-trigger]")!;
       const modelLogo = modelBtn.querySelector<HTMLElement>("svg")!;
       const effortBtn = modelChip.querySelector<HTMLButtonElement>("button[data-model-effort]")!;
       const modeBlock = host.querySelector<HTMLElement>('[data-resting-block="mode"]')!;

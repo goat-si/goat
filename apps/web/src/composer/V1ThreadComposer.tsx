@@ -632,6 +632,7 @@ export function V1ThreadComposer(props: {
                                 runtimeMode={resolvedRuntimeMode}
                                 runtimeModeOptions={modeOptions}
                                 size="sm"
+                                labelHidden
                                 onToggleInteractionMode={props.onToggleInteractionMode ?? noop}
                                 onRuntimeModeChange={props.onRuntimeModeChange ?? noop}
                               />

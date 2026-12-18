@@ -40,6 +40,51 @@ export abstract class FakeHostScenes extends FakeHostState {
     providers.run({ type: "refresh_providers", instanceId: entry.instanceId });
   }
 
+  /**
+   * Demo preset "models" (Wave 5E composer controls): a model catalog with every control the composer shows. Claude
+   * signs in with Opus offering effort, Ultracode, Fast and a 200K / 1M context; Haiku keeps no options. Codex's models
+   * add Cyber Access and Persistence mode; Cursor's Composer 2 adds a thinking switch and a context window.
+   */
+  serveRichModelCatalog() {
+    const providers = this.world.providers;
+    if (!providers) throw new Error("Missing demo providers");
+    type Descriptors = NonNullable<NonNullable<ServerProviderEntry["probe"]["models"][number]["capabilities"]>["optionDescriptors"]>;
+    const context: Descriptors[number] = { type: "select", id: "contextWindow", label: "Context", currentValue: "200k",
+      options: [{ id: "200k", label: "200K", isDefault: true }, { id: "1m", label: "1M" }] };
+    const enrich: Record<string, (slug: string, descriptors: Descriptors) => Descriptors | null> = {
+      claudeAgent: (slug) => slug === "claude-haiku-5-5" ? null : [
+        { type: "select", id: "effort", label: "Reasoning", currentValue: "high", options: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" },
+          { id: "high", label: "High", isDefault: true }, { id: "xhigh", label: "Extra High" }] },
+        { type: "boolean", id: "ultracode", label: "Ultracode", currentValue: false },
+        { type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: false },
+        context,
+      ],
+      codex: (_slug, descriptors) => [...descriptors.filter((d) => d.id !== "persistenceMode" && d.id !== "cyberAccessProgram"),
+        { type: "select", id: "cyberAccessProgram", label: "Cyber Access", currentValue: "standard", options: [
+          { id: "standard", label: "Standard", description: "Default boundary", isDefault: true }, { id: "trusted", label: "Trusted", description: "Security research session" }] },
+        { type: "boolean", id: "persistenceMode", label: "Persistence mode" }],
+      cursor: (slug) => slug === "composer-2" ? [{ type: "boolean", id: "thinking", label: "Thinking", currentValue: true },
+        { type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: true }, context] : null,
+    };
+    for (const entry of providers.entries) {
+      const change = enrich[entry.driver];
+      if (!change || !entry.enabled) continue;
+      const probe = structuredClone(entry.probe);
+      for (const model of probe.models) {
+        const next = change(model.slug, model.capabilities?.optionDescriptors ?? []);
+        if (next) model.capabilities = { ...model.capabilities, optionDescriptors: next };
+      }
+      if (entry.driver === "claudeAgent") {
+        probe.status = "ready";
+        probe.auth = { status: "authenticated", label: "Claude Max", email: "you@example.com" };
+        delete probe.message;
+      }
+      entry.probe = probe;
+      providers.run({ type: "refresh_providers", instanceId: entry.instanceId });
+    }
+  }
+
+
   /** Tests: enable the Proactive Bot demo scene with a seeded briefing, pending draft, and audit receipts. */
   enableProactiveScene() {
     const nowMs = this.proactiveNowMs();

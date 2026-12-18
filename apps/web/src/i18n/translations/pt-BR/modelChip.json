@@ -1,4 +1,5 @@
 {
+  "modelChip.changeModel": "Trocar modelo ({model})",
   "modelChip.deferred.cancel": "Cancelar",
   "modelChip.deferred.cancelAria": "Cancelar a mudança pendente para {model}",
   "modelChip.deferred.notice": "Mudando para {model} no próximo turno",
@@ -18,5 +19,18 @@
   "modelChip.effort.ultrafast": "Ultrarrápido",
   "modelChip.effort.xhigh": "Extra alto",
   "modelChip.error.changeFailed": "Não foi possível mudar o modelo.",
-  "modelChip.remoteLocked": "Esta conversa é executada em {machine}. Mude o modelo nessa máquina."
+  "modelChip.noReasoning": "Este modelo não tem níveis de raciocínio",
+  "modelChip.off": "Não",
+  "modelChip.on": "Sim",
+  "modelChip.options": "Opções",
+  "modelChip.persistent": "Persistente",
+  "modelChip.remoteLocked": "Esta conversa é executada em {machine}. Mude o modelo nessa máquina.",
+  "modelChip.short.medium": "Médio",
+  "modelChip.short.minimal": "Mín",
+  "modelChip.short.persistent": "Persist",
+  "modelChip.short.ultracode": "Ultra",
+  "modelChip.short.xhigh": "XAlto",
+  "modelChip.speed.cycle": "Velocidade: {speed}. Clique para alternar",
+  "modelChip.speed.fastHint": "Respostas mais rápidas, mais uso",
+  "modelChip.speed.standardHint": "Velocidade padrão"
 }

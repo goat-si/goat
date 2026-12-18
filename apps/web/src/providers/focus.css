@@ -168,17 +168,3 @@
   transition-duration: 0ms;
 }
 
-:is([data-model-chip-popup], [data-effort-popup]) [data-effort-segment] {
-  transition: background-color 90ms ease-out, color 90ms ease-out;
-}
-
-:is([data-model-chip-popup], [data-effort-popup]) [data-effort-segment]:not([aria-checked="true"]) {
-  background-color: transparent;
-  color: var(--fg-muted);
-}
-
-:is([data-model-chip-popup], [data-effort-popup]) [data-effort-segment]:not([aria-checked="true"]):not([aria-disabled="true"]):hover {
-  background-color: var(--surface-row-hover);
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
