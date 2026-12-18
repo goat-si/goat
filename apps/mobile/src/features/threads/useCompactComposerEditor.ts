@@ -37,6 +37,8 @@ export function useCompactComposerEditor(
 ) {
   const { fontScale } = useWindowDimensions();
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
+  // The last size applied, read by the size handler before it decides to render.
+  const appliedContentSize = useRef(contentSize);
   const [compactRow, setCompactRow] = useState({ rowWidth: 0, slotX: 0, slotWidth: 0 });
   // An empty editor is one line. Send clears the draft before the editor reports its new size;
   // reading the old size then would collapse in two steps once that report arrives.
@@ -198,6 +200,18 @@ export function useCompactComposerEditor(
       scrollEnabled: Platform.OS === "android" || contentHeight >= effectiveLineHeight * 4,
       contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
+        // Only the height and which side of the compact wrap width the line is on change the
+        // layout. Typing a glyph changes the width every keystroke; re-rendering the composer for
+        // it would double its renders while typing, which a busy JS thread feels first.
+        const previous = appliedContentSize.current;
+        if (
+          previous.height === size.height &&
+          (compactWrapWidth === null ||
+            previous.width > compactWrapWidth === size.width > compactWrapWidth)
+        ) {
+          return;
+        }
+        appliedContentSize.current = size;
         setContentSize(size);
       },
       style: { flex: 1 },

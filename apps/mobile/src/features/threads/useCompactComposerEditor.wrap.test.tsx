@@ -120,7 +120,9 @@ async function mountComposer(slot: SlotGeometry, value: string) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(document.createElement("div"));
   let latest: ReturnType<typeof useCompactComposerEditor> | null = null;
+  let renders = 0;
   function Harness(props: { value: string }) {
+    renders += 1;
     latest = useCompactComposerEditor(BODY, props.value);
     return null;
   }
@@ -142,6 +144,9 @@ async function mountComposer(slot: SlotGeometry, value: string) {
   return {
     get current() {
       return current();
+    },
+    get renders() {
+      return renders;
     },
     rerender: (next: string) => act(async () => root.render(<Harness value={next} />)),
     /** The editor reports one line `textWidth` wide as laid out at its current width. */
@@ -213,6 +218,19 @@ it("keeps the two-row composer when the compact slot leaves no room for text", a
     await hook.roundTrip(30);
     expect(hook.current.isWide).toBe(true);
   }
+});
+
+it("does not re-render for a size report that leaves the layout as it was", async () => {
+  const wrapWidth = compactWrapWidth(BESIDE_BUTTON);
+  const hook = await mountComposer(BESIDE_BUTTON, "x");
+  await hook.report(20);
+  const before = hook.renders;
+  // Each glyph typed into one line widens it; the composer's layout only changes at the wrap point.
+  for (const width of [28, 36, 44, wrapWidth - 20]) await hook.report(width);
+  expect(hook.renders).toBe(before);
+  expect(hook.current.isExpanded).toBe(false);
+  await hook.report(wrapWidth + 6);
+  expect(hook.current.isExpanded).toBe(true);
 });
 
 it("starts the rise on a typed or pasted newline before the editor reports its height", async () => {
