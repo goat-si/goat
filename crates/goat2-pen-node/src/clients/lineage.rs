@@ -73,6 +73,7 @@ impl State {
             t.max_gen = t.max_gen.max(generation);
             t.order = order;
             self.tomb_order.push_back((order, sub.to_owned()));
+            self.compact();
             return;
         }
         while self.tombs.len() >= cap {
@@ -91,6 +92,16 @@ impl State {
             },
         );
         self.tomb_order.push_back((order, sub.to_owned()));
+        self.compact();
+    }
+
+    /// Drops the order entries a later touch or a removal made stale, so the queue stays within twice the tombstones.
+    fn compact(&mut self) {
+        if self.tomb_order.len() > 2 * self.tombs.len() + 16 {
+            let tombs = &self.tombs;
+            self.tomb_order
+                .retain(|(o, s)| tombs.get(s).is_some_and(|t| t.order == *o));
+        }
     }
 }
 
@@ -427,6 +438,24 @@ mod tests {
         );
         assert!(g.force_release("s"));
         assert!(!g.force_release("s"));
+    }
+
+    /// Touching one tombstone again and again keeps the order queue bounded.
+    #[test]
+    fn the_order_queue_stays_bounded() {
+        let g = guard(4);
+        for i in 0..1000 {
+            g.claim(claim("s", "m", i + 1)).unwrap();
+            assert!(g.force_release("s"));
+        }
+        let st = g.lock();
+        assert!(
+            st.tomb_order.len() <= 2 * st.tombs.len() + 17,
+            "{} entries",
+            st.tomb_order.len()
+        );
+        drop(st);
+        assert_eq!(g.tombstone_max_gen("s"), Some(1000));
     }
 
     /// The oldest tombstone goes first once the cap is reached.

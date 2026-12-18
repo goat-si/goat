@@ -340,6 +340,13 @@ async fn attempt(
             break;
         }
     }
+    // A last line without its LF still counts, as Go's scanner returns it at EOF.
+    if !buf.is_empty()
+        && buf.len() <= STREAM_LINE_CAP
+        && c.line(r, &String::from_utf8_lossy(&buf)) == Step::Synced
+    {
+        on_synced();
+    }
     driver.abort();
     Ok(200)
 }

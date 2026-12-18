@@ -33,8 +33,8 @@ use crate::sessions::Secure;
 pub enum Kind {
     /// A key on the goat2 registration's list.
     Listed,
-    /// A service-pair handshake on this live invite.
-    Pairing { invite: String },
+    /// A service-pair handshake on this live invite instance (`instance` is the registration's handle for it).
+    Pairing { invite: String, instance: u64 },
     /// A same-account browser with a verified login assertion (its derived client id).
     Account { client_id: String },
     /// A temporary web session a phone-signed grant admitted.
@@ -47,6 +47,9 @@ pub struct ClientLive {
     pub remote: String,
     pub reg: String,
     pub kind: Kind,
+    /// The account reset generation it was admitted under (`Clients::account_reset` ends every older account and
+    /// temporary web admission).
+    pub epoch: u64,
     pub session: Arc<Secure>,
     claimed: AtomicU16,
     done: watch::Sender<bool>,
@@ -62,8 +65,15 @@ impl std::fmt::Debug for ClientLive {
 }
 
 impl ClientLive {
-    pub(crate) fn new(remote: String, reg: String, kind: Kind, session: Arc<Secure>) -> Arc<Self> {
+    pub(crate) fn new(
+        remote: String,
+        reg: String,
+        kind: Kind,
+        epoch: u64,
+        session: Arc<Secure>,
+    ) -> Arc<Self> {
         Arc::new(ClientLive {
+            epoch,
             number: AtomicU64::new(0),
             remote,
             reg,
@@ -82,6 +92,11 @@ impl ClientLive {
     /// A pairing session.
     pub fn is_pairing(&self) -> bool {
         matches!(self.kind, Kind::Pairing { .. })
+    }
+
+    /// Admitted by the account (a same-account browser or a temporary web grant).
+    pub fn by_account(&self) -> bool {
+        matches!(self.kind, Kind::Account { .. } | Kind::TempWeb(_))
     }
 
     /// A temporary web session.
@@ -140,10 +155,20 @@ impl SlotOwner for Arc<ClientLive> {
     }
 }
 
+/// What a pick of handshakes sees.
+pub(crate) struct HandshakeInfo<'a> {
+    pub reg: &'a str,
+    pub key: &'a str,
+    pub pairing: bool,
+    /// Admitted by the account (an assertion or a temporary web grant).
+    pub account: bool,
+}
+
 struct Handshake {
     reg: String,
     key: String,
     pairing: bool,
+    account: bool,
     confirmed: bool,
     conn: BoxConn,
     done: watch::Sender<bool>,
@@ -193,7 +218,14 @@ impl LiveBook {
     }
 
     /// `trackLocked`: records an admitted handshake; its id.
-    pub(crate) fn track(&self, reg: &str, key: &str, pairing: bool, conn: BoxConn) -> u64 {
+    pub(crate) fn track(
+        &self,
+        reg: &str,
+        key: &str,
+        pairing: bool,
+        account: bool,
+        conn: BoxConn,
+    ) -> u64 {
         let mut st = self.lock();
         st.next_hs += 1;
         let id = st.next_hs;
@@ -203,6 +235,7 @@ impl LiveBook {
                 reg: reg.to_owned(),
                 key: key.to_owned(),
                 pairing,
+                account,
                 confirmed: false,
                 conn,
                 done: watch::channel(false).0,
@@ -226,20 +259,20 @@ impl LiveBook {
         }
     }
 
-    /// `handshakesLocked` for registration `reg` and the keys `pick` chooses.
-    pub(crate) fn handshakes(
-        &self,
-        reg: &str,
-        pick: impl Fn(&str, bool) -> bool,
-    ) -> HandshakeWaits {
+    /// `handshakesLocked` for the handshakes `pick` chooses.
+    pub(crate) fn handshakes(&self, pick: impl Fn(&HandshakeInfo<'_>) -> bool) -> HandshakeWaits {
         let st = self.lock();
         let mut unconfirmed = Vec::new();
         let mut waits = Vec::new();
-        for h in st
-            .handshakes
-            .values()
-            .filter(|h| h.reg == reg && pick(&h.key, h.pairing))
-        {
+        let picked = st.handshakes.values().filter(|h| {
+            pick(&HandshakeInfo {
+                reg: &h.reg,
+                key: &h.key,
+                pairing: h.pairing,
+                account: h.account,
+            })
+        });
+        for h in picked {
             if !h.confirmed {
                 unconfirmed.push(h.conn.clone());
             }

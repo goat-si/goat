@@ -415,8 +415,11 @@ impl RoomBook {
             .read_bytes(ROOM_STATE_FILE)
             .map_err(|e| e.to_string())
             .and_then(|b| {
-                b.map(|b| serde_json::from_slice::<Wire>(&b).map_err(|e| e.to_string()))
-                    .transpose()
+                b.map(|b| {
+                    let b = Zeroizing::new(b);
+                    serde_json::from_slice::<Wire>(&b).map_err(|e| e.to_string())
+                })
+                .transpose()
             });
         match read {
             Ok(Some(w)) => match w.parse(false) {
@@ -442,7 +445,7 @@ impl RoomBook {
             .read_bytes(LEGACY_ROOM_KEY_FILE)
             .ok()
             .flatten()
-            .and_then(|b| serde_json::from_slice::<Legacy>(&b).ok());
+            .and_then(|b| serde_json::from_slice::<Legacy>(&Zeroizing::new(b)).ok());
         if let Some(mut l) = legacy {
             let mut w = Wire::default();
             w.account_id = std::mem::take(&mut l.account_id);
@@ -490,7 +493,18 @@ impl RoomBook {
                 a.and(b)
             }
             Some(cur) => {
-                h.write_json(ROOM_STATE_FILE, &cur.to_wire("").file_value(), 0o600)
+                // Encoded into a buffer wiped after the write; the record's key string is wiped before it drops.
+                let mut v = cur.to_wire("").file_value();
+                let mut bytes = Zeroizing::new(goat2_pen_proto::strictjson::encode_indent(&v));
+                bytes.push(b'\n');
+                if let Value::Object(m) = &mut v {
+                    for (_, val) in m.iter_mut() {
+                        if let Value::String(s) = val {
+                            s.zeroize();
+                        }
+                    }
+                }
+                h.write_atomic(ROOM_STATE_FILE, &bytes, 0o600)
                     .map_err(|e| e.to_string())?;
                 let _ = h.remove(LEGACY_ROOM_KEY_FILE);
                 Ok(())

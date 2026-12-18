@@ -104,6 +104,7 @@ async fn a_go_pairing_carries_the_sas_of_gos_handshake() {
     let psk: [u8; 32] = rand::random();
     let id = encode_b64url(&[9u8; 12]);
     h.regs.st.lock().unwrap().invite = Some(Invite {
+        instance: 1,
         id: id.clone(),
         psk,
         expires_ms: now_ms() + 600_000,

@@ -186,9 +186,17 @@ impl TempWebBook {
         let Some(h) = &self.home else {
             return Ok(());
         };
-        let _lock = h.lock().map_err(|e| e.to_string())?;
-        h.write_json(TEMP_WEB_REVOCATIONS_FILE, &st.file(), 0o600)
-            .map_err(|e| e.to_string())
+        let save = || {
+            let _lock = h.lock().map_err(|e| e.to_string())?;
+            h.write_json(TEMP_WEB_REVOCATIONS_FILE, &st.file(), 0o600)
+                .map_err(|e| e.to_string())
+        };
+        // Admission runs on the runtime (P2-D's desk must not block): the file lock and the write leave the worker
+        // thread to the other tasks on a multi-thread runtime, as Go's save blocks only its own goroutine.
+        match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+            Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(save),
+            _ => save(),
+        }
     }
 
     /// The locked half of `admitTempWeb`, after the grant's own checks passed: tombstones, then a reconnect of the live

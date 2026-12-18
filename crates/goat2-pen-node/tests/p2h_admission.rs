@@ -14,6 +14,7 @@ use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
 use goat2_pen_proto::noise::{KIND_JOIN, KIND_SESSION, SessionPayload, pair_sas};
 use goat2_pen_proto::wire::close_code;
 use support::*;
+use support::{Gate, RustPhone};
 
 fn goat2() -> SessionPayload {
     SessionPayload::service("goat2", true)
@@ -178,6 +179,7 @@ async fn a_pairing_spends_then_burns_its_invite() {
     let psk: [u8; 32] = rand::random();
     let id = encode_b64url(&[7u8; 12]);
     h.regs.st.lock().unwrap().invite = Some(Invite {
+        instance: 1,
         id: id.clone(),
         psk,
         expires_ms: now_ms() + 600_000,
@@ -315,5 +317,101 @@ async fn a_phone_past_its_four_slots_replaces_its_oldest_session() {
     fifth.send_data(b"new").await.unwrap();
     assert_eq!(fifth.recv_data().await.unwrap(), b"new");
     assert_eq!(h.clients.phone_slots().of_key(&phone.noise_pub_b64()), 4);
+    h.node.stop().await;
+}
+
+/// Starts a pairing whose registration pauses inside the burn; returns the phone's session and the gate's release.
+async fn paused_pairing(h: &H) -> (RustPhone, String, std::sync::mpsc::Sender<()>, [u8; 32]) {
+    let psk: [u8; 32] = rand::random();
+    let id = encode_b64url(&[5u8; 12]);
+    let (reached, reached_rx) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    {
+        let mut st = h.regs.st.lock().unwrap();
+        st.invite = Some(Invite {
+            instance: 1,
+            id: id.clone(),
+            psk,
+            expires_ms: now_ms() + 600_000,
+            budget: 2,
+            burned: false,
+        });
+        st.burn_gate = Some(Gate {
+            reached,
+            release: release_rx,
+        });
+    }
+    let phone = PenIdentity::generate().unwrap();
+    let s = h
+        .open(
+            &phone,
+            KIND_JOIN,
+            &SessionPayload::service_pair(&id, "goat2"),
+            Some(psk),
+        )
+        .await
+        .unwrap();
+    tokio::task::spawn_blocking(move || reached_rx.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("the registration reached its burn");
+    (s, id, release, psk)
+}
+
+/// Review round 1, P1 1: a hook that selected a session published before its registration checks must return when
+/// those checks then fail (the session's end is armed before the publication).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hook_waiting_on_a_session_whose_registration_fails_returns() {
+    let h = H::start().await;
+    let (s, _, release, _) = paused_pairing(&h).await;
+    assert_eq!(
+        h.clients.client_sessions().len(),
+        1,
+        "published, its burn paused"
+    );
+    let c = std::sync::Arc::clone(&h.clients);
+    let ended = tokio::spawn(async move { c.registration_ended(REG).await });
+    let c = std::sync::Arc::clone(&h.clients);
+    until("the hook claimed the session", || {
+        c.client_sessions().iter().all(|l| l.claimed().is_some())
+    })
+    .await;
+    // The invite is cancelled before the burn, so the registration fails.
+    h.regs.st.lock().unwrap().invite = None;
+    release.send(()).unwrap();
+    tokio::time::timeout(WAIT, ended)
+        .await
+        .expect("the hook returned")
+        .unwrap();
+    assert_eq!(s.closed().await, 4401);
+    assert!(h.clients.client_sessions().is_empty());
+    assert_eq!(h.clients.phone_slots().total(), 0);
+    h.node.stop().await;
+}
+
+/// Review round 1, P1 2: a pairing burns only the invite instance that answered its message 1, never a later invite
+/// that took the same id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pairing_never_burns_a_later_invite_with_the_same_id() {
+    let h = H::start().await;
+    let (s, id, release, psk) = paused_pairing(&h).await;
+    h.regs.st.lock().unwrap().invite = Some(Invite {
+        instance: 2,
+        id: id.clone(),
+        psk,
+        expires_ms: now_ms() + 600_000,
+        budget: 4,
+        burned: false,
+    });
+    release.send(()).unwrap();
+    assert_eq!(s.closed().await, 4401);
+    {
+        let st = h.regs.st.lock().unwrap();
+        assert!(
+            !st.invite.as_ref().unwrap().burned,
+            "the new invite is untouched"
+        );
+        assert!(!st.told.iter().any(|t| t.starts_with("invite-burned")));
+    }
     h.node.stop().await;
 }

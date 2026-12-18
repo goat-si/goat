@@ -50,6 +50,8 @@ pub struct ClientTicket {
     pub(crate) hs: u64,
     pub(crate) slot: Option<ClientSlot>,
     pub(crate) kind: Kind,
+    /// The account reset generation it was admitted under.
+    pub(crate) epoch: u64,
     /// The slot was taken past the key's cap: the confirmed handshake makes way first.
     pub(crate) roam: bool,
 }
@@ -110,13 +112,19 @@ fn ct(a: &str, b: &str) -> bool {
 
 impl Clients {
     fn goat2_id(&self, name: &str) -> Option<String> {
-        match self.regs.holder(name) {
+        match self.regs.holder(name, "") {
             Holder::Goat2(r) if name == CLIENTS_SERVICE => Some(r.id),
             _ => None,
         }
     }
 
-    fn ticket(
+    /// The account reset generation now.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.account_epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Records the handshake (before anything is spent) and returns its ticket.
+    fn track(
         self: &Arc<Self>,
         reg: String,
         key: &str,
@@ -125,18 +133,19 @@ impl Clients {
         slot: ClientSlot,
         roam: bool,
     ) -> ClientTicket {
-        let hs = self.live.track(
-            &reg,
-            key,
-            matches!(kind, Kind::Pairing { .. }),
-            conn.clone(),
-        );
+        let pairing = matches!(kind, Kind::Pairing { .. });
+        let account = matches!(kind, Kind::Account { .. } | Kind::TempWeb(_));
+        // Read before the handshake is visible: a reset that starts after this either sees the handshake or ends
+        // this epoch before the session registers.
+        let epoch = self.epoch();
+        let hs = self.live.track(&reg, key, pairing, account, conn.clone());
         ClientTicket {
             clients: Arc::clone(self),
             reg,
             hs,
             slot: Some(slot),
             kind,
+            epoch,
             roam,
         }
     }
@@ -149,6 +158,7 @@ impl Clients {
         key: &str,
         conn: &BoxConn,
         kind: Kind,
+        epoch: u64,
     ) -> Result<ClientTicket, Refusal> {
         let reg = self.goat2_id(name).ok_or(Refusal::PLAIN)?;
         if member_or_revoked(&self.core.view(), key) {
@@ -159,9 +169,11 @@ impl Clients {
             .slots
             .reserve_or_roam(&relay, key)
             .ok_or(Refusal::BUSY)?;
-        let t = self.ticket(reg, key, conn, kind, slot, roam);
+        let mut t = self.track(reg, key, conn, kind, slot, roam);
+        // The credential was checked under `epoch`: a reset since then refuses it.
+        t.epoch = epoch;
         // Tracked first, then checked again: an end after this point finds the handshake.
-        if !self.regs.current(&t.reg) {
+        if !self.regs.current(&t.reg) || self.epoch() != epoch {
             return Err(Refusal::PLAIN);
         }
         Ok(t)
@@ -185,14 +197,15 @@ impl Clients {
         {
             return Err(Refusal::PLAIN);
         }
-        let reg = match self.regs.holder(name) {
+        // One read of the registration: its listing of the key and its generations together, as Go's one lock.
+        let reg = match self.regs.holder(name, &key) {
             Holder::Goat2(r) if name == CLIENTS_SERVICE => r,
             Holder::None if name == CLIENTS_SERVICE => {
                 return Err(Refusal::Explain(REFUSED_UNREGISTERED));
             }
             _ => return Err(Refusal::PLAIN),
         };
-        if self.regs.listed(&reg.id, &key).is_some() {
+        if reg.listed.is_some() {
             if matches!(credential, Some(ClientCredential::TempWebGrant(_))) {
                 return Err(Refusal::PLAIN);
             }
@@ -201,7 +214,7 @@ impl Clients {
                 .slots
                 .reserve_or_roam(&relay, &key)
                 .ok_or(Refusal::BUSY)?;
-            let t = self.ticket(reg.id, &key, conn, Kind::Listed, slot, roam);
+            let t = self.track(reg.id, &key, conn, Kind::Listed, slot, roam);
             if self.regs.listed(&t.reg, &key).is_none() {
                 return Err(Refusal::PLAIN);
             }
@@ -209,14 +222,16 @@ impl Clients {
         }
         match credential {
             Some(ClientCredential::TempWebGrant(g)) => {
+                let epoch = self.epoch();
                 let sess = self.admit_temp_web(remote, g).ok_or(Refusal::PLAIN)?;
-                self.credential_ticket(name, &key, conn, Kind::TempWeb(Box::new(sess)))
+                self.credential_ticket(name, &key, conn, Kind::TempWeb(Box::new(sess)), epoch)
             }
             Some(ClientCredential::Assertion(a)) => {
+                let epoch = self.epoch();
                 let id = self
                     .verify_account_assertion(remote, a)
                     .ok_or(Refusal::PLAIN)?;
-                self.credential_ticket(name, &key, conn, Kind::Account { client_id: id })
+                self.credential_ticket(name, &key, conn, Kind::Account { client_id: id }, epoch)
             }
             None if reg.generation > 0 && reg.vouched == reg.generation => {
                 Err(Refusal::Explain(REFUSED_UNLISTED))
@@ -226,7 +241,8 @@ impl Clients {
     }
 
     /// `admitPairing`: a kind 0x03 service-pair handshake before message 2. The invite must be the live one of the
-    /// goat2 registration with budget left and a phone slot free; it spends one answer and returns the invite's PSK.
+    /// goat2 registration with budget left and a phone slot free; the handshake is tracked, then one answer is spent
+    /// and the invite's PSK returned with the instance it belongs to.
     pub fn admit_pairing(
         self: &Arc<Self>,
         remote: &[u8; 32],
@@ -239,27 +255,27 @@ impl Clients {
             return Err(Refusal::PLAIN);
         }
         let reg = self.goat2_id(name).ok_or(Refusal::PLAIN)?;
-        let now = self.core.now_ms();
-        if !self.regs.pairing_open(&reg, invite, now) {
+        let now = || self.core.now_ms();
+        if !self.regs.pairing_open(&reg, invite, &now) {
             return Err(Refusal::PLAIN);
         }
         let key = encode_b64url(remote);
         let (relay, _) = path_of(conn);
         let slot = self.slots.reserve(&relay, &key).ok_or(Refusal::BUSY)?;
-        let psk = self
+        let kind = Kind::Pairing {
+            invite: invite.to_owned(),
+            instance: 0,
+        };
+        // Tracked before the spend: a registration that ends after the spend finds the handshake.
+        let mut t = self.track(reg, &key, conn, kind, slot, false);
+        let (psk, instance) = self
             .regs
-            .spend_pairing(&reg, invite, now)
+            .spend_pairing(&t.reg, invite, &now)
             .ok_or(Refusal::PLAIN)?;
-        let t = self.ticket(
-            reg,
-            &key,
-            conn,
-            Kind::Pairing {
-                invite: invite.to_owned(),
-            },
-            slot,
-            false,
-        );
+        t.kind = Kind::Pairing {
+            invite: invite.to_owned(),
+            instance,
+        };
         Ok((t, psk))
     }
 
@@ -372,9 +388,14 @@ impl Clients {
         match &l.kind {
             Kind::Listed => self.regs.listed(&l.reg, &l.remote).is_some(),
             Kind::Pairing { .. } => true,
-            Kind::Account { .. } => !self.account.deleting() && self.account.bound(&v).is_some(),
+            Kind::Account { .. } => {
+                l.epoch == self.epoch()
+                    && !self.account.deleting()
+                    && self.account.bound(&v).is_some()
+            }
             Kind::TempWeb(s) => {
-                !self.account.deleting()
+                l.epoch == self.epoch()
+                    && !self.account.deleting()
                     && self.account.bound(&v).is_some()
                     && self.temp_web.is_active(
                         &s.session_id,
@@ -389,15 +410,15 @@ impl Clients {
     /// pairing burns its invite in the same step.
     pub(crate) fn register(&self, l: &Arc<ClientLive>, slot: Option<&ClientSlot>) -> bool {
         self.live.insert(l);
+        let now = || self.core.now_ms();
         let ok = self.regs.current(&l.reg)
             && self.still_admitted(l)
             && match &l.kind {
-                Kind::Pairing { invite } => {
-                    self.regs.burn_pairing(&l.reg, invite, self.core.now_ms())
-                }
+                Kind::Pairing { instance, .. } => self.regs.burn_pairing(&l.reg, *instance, &now),
                 _ => true,
             };
         if !ok {
+            // The caller's cleanup (armed before this publication) closes it and signals any waiter that selected it.
             self.live.remove(l);
             return false;
         }
@@ -443,7 +464,7 @@ impl Clients {
             Kind::Account { client_id } => {
                 client_identity_line(mesh, me, client_id, &l.remote, name, true)
             }
-            Kind::Pairing { invite } => {
+            Kind::Pairing { invite, .. } => {
                 let sas = encode_b64url(&pair_sas(l.session.handshake_hash()));
                 pairing_identity_line(mesh, me, invite, &l.remote, &sas, name)
             }

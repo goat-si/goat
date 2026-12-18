@@ -34,6 +34,9 @@ pub struct Goat2Reg {
     /// The last client list applied (0: none yet) and the one the program vouched for.
     pub generation: i64,
     pub vouched: i64,
+    /// The client the registration lists under the asked Noise key, read in the same step as the generations (Go
+    /// reads the list and the vouch under one lock, `clients.go:168-180`).
+    pub listed: Option<HolderClient>,
 }
 
 /// Who holds a service name now (`byName[name]`, not ended).
@@ -66,8 +69,8 @@ impl std::fmt::Debug for Delivered {
 
 /// Lane P2-E's registrations, as client admission needs them (`serviceBook`, `clientops.go`, `services.go`).
 pub trait Registrations: Send + Sync {
-    /// Who holds `name`.
-    fn holder(&self, name: &str) -> Holder;
+    /// Who holds `name`, with the goat2 registration's listing of `noise_pub` read atomically with its generations.
+    fn holder(&self, name: &str, noise_pub: &str) -> Holder;
     /// Whether registration `reg` is still the live one of its name.
     fn current(&self, reg: &str) -> bool;
     /// The client registration `reg` lists under Noise key `noise_pub` (None when not listed or not current).
@@ -78,14 +81,21 @@ pub trait Registrations: Send + Sync {
     fn client_by_id(&self, id: &str) -> Option<HolderClient>;
     /// `admitPairing`'s first check: `invite` is `reg`'s live invite, not burned, not expired at `now_ms` and with
     /// budget left (checked before a phone slot is taken, so a dead invite is 4401 even when every slot is held).
-    fn pairing_open(&self, reg: &str, invite: &str, now_ms: i64) -> bool;
+    fn pairing_open(&self, reg: &str, invite: &str, now: &dyn Fn() -> i64) -> bool;
     /// `admitPairing`'s spend, atomic on the registration: when `invite` is `reg`'s live invite, not burned, not
-    /// expired at `now_ms` and with budget left, spend one answer (telling the program `invite-exhausted` at zero)
-    /// and return its PSK.
-    fn spend_pairing(&self, reg: &str, invite: &str, now_ms: i64) -> Option<Zeroizing<[u8; 32]>>;
-    /// `registerClient`'s burn, atomic on the registration: when `invite` is still `reg`'s live invite, not burned
-    /// and not expired at `now_ms`, burn it (telling the program `invite-burned`).
-    fn burn_pairing(&self, reg: &str, invite: &str, now_ms: i64) -> bool;
+    /// expired at `now()` (read under the registration's lock) and with budget left, spend one answer (telling the
+    /// program `invite-exhausted` at zero) and return its PSK and the invite instance's handle (never reused, also
+    /// when a later invite takes the same id).
+    fn spend_pairing(
+        &self,
+        reg: &str,
+        invite: &str,
+        now: &dyn Fn() -> i64,
+    ) -> Option<(Zeroizing<[u8; 32]>, u64)>;
+    /// `registerClient`'s burn, atomic on the registration: when the invite instance `instance` is still `reg`'s
+    /// live invite, not burned and not expired at `now()` (read under the lock), burn it (telling the program
+    /// `invite-burned`). Go compares the instance, not its id (`clients.go:323`).
+    fn burn_pairing(&self, reg: &str, instance: u64, now: &dyn Fn() -> i64) -> bool;
     /// `deliverTo` for a client: PENSVC/1 to the program of `reg`, commit to `reg`, then `commit` for line 3.
     fn deliver(
         &self,
@@ -103,7 +113,7 @@ pub trait Registrations: Send + Sync {
 pub struct NoRegistrations;
 
 impl Registrations for NoRegistrations {
-    fn holder(&self, _name: &str) -> Holder {
+    fn holder(&self, _name: &str, _noise_pub: &str) -> Holder {
         Holder::None
     }
     fn current(&self, _reg: &str) -> bool {
@@ -118,13 +128,18 @@ impl Registrations for NoRegistrations {
     fn client_by_id(&self, _id: &str) -> Option<HolderClient> {
         None
     }
-    fn pairing_open(&self, _: &str, _: &str, _: i64) -> bool {
+    fn pairing_open(&self, _: &str, _: &str, _: &dyn Fn() -> i64) -> bool {
         false
     }
-    fn spend_pairing(&self, _: &str, _: &str, _: i64) -> Option<Zeroizing<[u8; 32]>> {
+    fn spend_pairing(
+        &self,
+        _: &str,
+        _: &str,
+        _: &dyn Fn() -> i64,
+    ) -> Option<(Zeroizing<[u8; 32]>, u64)> {
         None
     }
-    fn burn_pairing(&self, _: &str, _: &str, _: i64) -> bool {
+    fn burn_pairing(&self, _: &str, _: u64, _: &dyn Fn() -> i64) -> bool {
         false
     }
     fn deliver(

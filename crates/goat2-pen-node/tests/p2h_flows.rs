@@ -221,6 +221,32 @@ async fn an_account_phone_is_queued_with_its_handshake_code_and_answered() {
     s.send_raw(req.to_string().as_bytes()).await.unwrap();
     assert_eq!(s.closed().await, 4401);
 
+    // Review round 1, P1 5: the assertion is checked from its own bytes, so a repeated member inside it is refused as
+    // Go's strict reader refuses it, never folded into the last value.
+    let dup_phone = PenIdentity::generate().unwrap();
+    let a = h
+        .login
+        .assertion_json(dup_phone.noise_pub(), &dup_phone.sign_pub_b64());
+    let sig = a
+        .split("\"sig\":")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('}')
+        .to_owned();
+    let dup = format!("{},\"sig\":{sig}}}", a.trim_end_matches('}'));
+    let raw = format!(
+        "{{\"t\":\"phone-admit\",\"assertion\":{dup},\"deviceName\":\"d\",\"platform\":\"ios\"}}"
+    );
+    let s = h.open(&dup_phone, KIND_ACCOUNT, &name, None).await.unwrap();
+    s.send_raw(raw.as_bytes()).await.unwrap();
+    assert_eq!(s.closed().await, 4401);
+    assert!(
+        h.op(json!({"op": "phone.account.pending"})).await["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
     // An assertion for another key, or a malformed request.
     let other = PenIdentity::generate().unwrap();
     let s = h.open(&other, KIND_ACCOUNT, &name, None).await.unwrap();

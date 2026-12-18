@@ -16,17 +16,30 @@ use goat2_pen_proto::wire::close_code;
 use super::Clients;
 use super::admission::{ClientSlot, ClientTicket, member_or_revoked};
 use super::live::{ClientLive, Kind};
+use super::slots::RoamStep;
 use crate::runtime::{CloseWhy, Live, LiveKey};
 use crate::sessions::Served;
 use crate::sessions::live::close_code_of;
 
-/// Ends a registered session whichever way its serve task ends: the session is closed (1000 unless an owner already
-/// claimed another code), its place at the gate released, it leaves the book, its slot returns, and its waiters wake.
+/// Ends a session from the moment it is published in the book, whichever way its serve task ends: the session is
+/// closed (1000 unless an owner already claimed another code) and the link's close sent ([`Finish::done`]), its place at
+/// the gate released, it leaves the book, its slot returns, and only then do its waiters wake. Armed before the
+/// publication, so a hook that selected a session whose registration then failed still sees it end.
 struct Finish {
     clients: Arc<Clients>,
     live: Arc<ClientLive>,
     slot: Option<ClientSlot>,
     hold: Option<LiveKey>,
+}
+
+impl Finish {
+    /// The orderly end: the link's close is sent before anything is released or any waiter wakes.
+    async fn done(self) {
+        self.live.close(close_code::NORMAL);
+        let code = self.live.claimed().unwrap_or(close_code::NORMAL);
+        self.live.session.close(code).await;
+        drop(self);
+    }
 }
 
 impl Drop for Finish {
@@ -96,19 +109,21 @@ impl Clients {
     /// confirmed handshake gets here, so only the key's owner, never a replay of its message 1, closes one of its
     /// sessions.
     pub(crate) async fn roam(&self, slot: &ClientSlot) -> bool {
-        loop {
-            if self.slots.settle(slot) {
-                return true;
-            }
-            let Some(victim) = self.slots.roam_victim(slot) else {
-                return false;
-            };
-            if victim.close(close_code::REPLACED) {
+        // The settle check, the victim's choice and its claim are one step under the slots' lock (Go holds d.mu and
+        // serviceBook.mu across them), so no session is closed once the slot no longer needs one.
+        match self
+            .slots
+            .roam_step(slot, |v| v.claim(close_code::REPLACED))
+        {
+            RoamStep::Settled => true,
+            RoamStep::Stuck => false,
+            RoamStep::Claimed(victim) => {
                 self.core.log(
                     "phone slots: closing the oldest session of a listed phone for its new session",
                 );
+                victim.session.cut().cut(close_code::REPLACED);
                 victim.closed().await;
-                return self.slots.settle(slot);
+                self.slots.settle(slot)
             }
         }
     }
@@ -149,30 +164,32 @@ impl Clients {
             session.remote_b64(),
             ticket.reg.clone(),
             ticket.kind.clone(),
+            ticket.epoch,
             Arc::clone(&session),
         );
-        let slot = ticket.slot.take();
-        if !self.register(&live, slot.as_ref()) {
-            session.close(close_code::NOT_ADMITTED).await;
-            return;
-        }
         let mut fin = Finish {
             clients: Arc::clone(&self),
             live: Arc::clone(&live),
-            slot,
+            slot: ticket.slot.take(),
             hold: None,
         };
+        if !self.register(&live, fin.slot.as_ref()) {
+            live.close(close_code::NOT_ADMITTED);
+            fin.done().await;
+            return;
+        }
         match self.hold(&live) {
             Ok(k) => fin.hold = Some(k),
             Err(code) => {
                 live.close(code);
+                fin.done().await;
                 return;
             }
         }
         // Registered: a list drop or the registration's end now finds the session itself.
         drop(ticket);
         self.serve_client(&live).await;
-        drop(fin);
+        fin.done().await;
     }
 
     fn log_delivery(&self, e: &crate::services::DeliveryError) {

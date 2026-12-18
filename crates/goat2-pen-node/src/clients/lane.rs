@@ -9,7 +9,7 @@
 //! Owner: lane P2-H (phones and browsers).
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -89,6 +89,9 @@ pub struct Clients {
     pub(crate) admits: PhoneAdmitBook,
     pub(crate) revocations: Arc<Revocations>,
     pub(crate) account_phone_sessions: AtomicUsize,
+    /// The account reset generation: every account and temporary web admission carries the one it began under, and a
+    /// reset raises it before it closes anything, so a ticket from before the reset never registers after it.
+    pub(crate) account_epoch: AtomicU64,
     pub(crate) logged: Mutex<HashMap<&'static str, i64>>,
     pub(crate) stream_idle: Duration,
 }
@@ -126,6 +129,7 @@ impl Clients {
                 Arc::clone(&cfg.member_sessions),
             )),
             account_phone_sessions: AtomicUsize::new(0),
+            account_epoch: AtomicU64::new(1),
             logged: Mutex::new(HashMap::new()),
             stream_idle: cfg.stream_idle,
             core,
@@ -173,12 +177,13 @@ impl Clients {
     pub async fn registration_ended(&self, reg: &str) {
         let matched = self.live.select(|l| l.reg == reg);
         wait_closed(&matched).await;
-        close_handshakes(self.live.handshakes(reg, |_, _| true)).await;
+        close_handshakes(self.live.handshakes(|h| h.reg == reg)).await;
     }
 
     /// The tail of `setClients` (P2-E calls it once registration `reg` applied `list`): closes (4401) and waits for the
     /// listed sessions and handshakes whose keys the list no longer names, and the temporary web sessions whose
-    /// approving phone it no longer names. Same-account browsers and pairings are not the list's.
+    /// approving phone it no longer names. Live same-account browsers and pairings are not the list's; every non-pairing
+    /// handshake whose key the list does not name is closed or waited for, as Go's `setClients` (`clientops.go:449-452`).
     pub async fn clients_changed(&self, reg: &str, list: &[HolderClient]) {
         let keys: std::collections::HashSet<&str> =
             list.iter().map(|c| c.noise_pub.as_str()).collect();
@@ -194,7 +199,7 @@ impl Clients {
         wait_closed(&matched).await;
         close_handshakes(
             self.live
-                .handshakes(reg, |k, pairing| !pairing && !keys.contains(k)),
+                .handshakes(|h| h.reg == reg && !h.pairing && !keys.contains(h.key)),
         )
         .await;
     }
@@ -203,13 +208,17 @@ impl Clients {
     /// its account lock where Go holds `acctSave`): queued phone admissions, the room key, every temporary web session
     /// (tombstoned) and the same-account browsers. The first error, after every step ran.
     pub async fn account_reset(&self) -> Result<(), String> {
+        // Raised first: an account or temporary web handshake admitted before this point fails its registration.
+        self.account_epoch.fetch_add(1, Ordering::SeqCst);
         self.admits.clear_all();
         let room = self.room.clear();
         let (_, temp) = self
             .temp_web
             .revoke_all(u64::try_from(self.core.now_ms()).unwrap_or(0));
-        self.close_temp_web(None).await;
-        self.close_account_verified().await;
+        let matched = self.live.select(super::live::ClientLive::by_account);
+        wait_closed(&matched).await;
+        // The deletion drain of `account.go:2383-2418`: every account handshake in flight is closed or waited for.
+        close_handshakes(self.live.handshakes(|h| h.account)).await;
         room.and(temp)
     }
 

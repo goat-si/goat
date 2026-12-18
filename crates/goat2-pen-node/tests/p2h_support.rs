@@ -160,6 +160,8 @@ impl AccountPort for FakeAccount {
 
 /// The goat2 registration's live invite.
 pub struct Invite {
+    /// The instance's handle (a new invite with the same id gets a new one).
+    pub instance: u64,
     pub id: String,
     pub psk: [u8; 32],
     pub expires_ms: i64,
@@ -177,6 +179,14 @@ pub struct RegState {
     pub invite: Option<Invite>,
     /// Lines the program was told (`invite-exhausted`, `invite-burned`).
     pub told: Vec<String>,
+    /// When set, the next burn reports it was reached and waits to be released.
+    pub burn_gate: Option<Gate>,
+}
+
+/// A one-shot pause inside a port call.
+pub struct Gate {
+    pub reached: std::sync::mpsc::Sender<()>,
+    pub release: std::sync::mpsc::Receiver<()>,
 }
 
 /// Lane P2-E's registrations as these tests set them, delivering to [`Program`].
@@ -210,13 +220,18 @@ impl Drop for SlotGuard {
 pub struct RegsHandle(pub Arc<FakeRegs>);
 
 impl Registrations for RegsHandle {
-    fn holder(&self, name: &str) -> Holder {
+    fn holder(&self, name: &str, noise_pub: &str) -> Holder {
         let st = self.0.st.lock().unwrap();
         match (&st.id, name) {
             (Some(id), "goat2") => Holder::Goat2(Goat2Reg {
                 id: id.clone(),
                 generation: st.generation,
                 vouched: st.vouched,
+                listed: st
+                    .clients
+                    .iter()
+                    .find(|c| c.noise_pub == noise_pub)
+                    .cloned(),
             }),
             (_, "other") => Holder::Other,
             _ => Holder::None,
@@ -247,28 +262,38 @@ impl Registrations for RegsHandle {
         st.id.as_ref()?;
         st.clients.iter().find(|c| c.id == id).cloned()
     }
-    fn pairing_open(&self, reg: &str, invite: &str, now_ms: i64) -> bool {
+    fn pairing_open(&self, reg: &str, invite: &str, now: &dyn Fn() -> i64) -> bool {
         let st = self.0.st.lock().unwrap();
         st.id.as_deref() == Some(reg)
             && st.invite.as_ref().is_some_and(|i| {
-                i.id == invite && !i.burned && now_ms < i.expires_ms && i.budget > 0
+                i.id == invite && !i.burned && now() < i.expires_ms && i.budget > 0
             })
     }
-    fn spend_pairing(&self, reg: &str, invite: &str, now_ms: i64) -> Option<Zeroizing<[u8; 32]>> {
+    fn spend_pairing(
+        &self,
+        reg: &str,
+        invite: &str,
+        now: &dyn Fn() -> i64,
+    ) -> Option<(Zeroizing<[u8; 32]>, u64)> {
         let mut st = self.0.st.lock().unwrap();
         (st.id.as_deref() == Some(reg)).then_some(())?;
         let i = st
             .invite
             .as_mut()
-            .filter(|i| i.id == invite && !i.burned && now_ms < i.expires_ms && i.budget > 0)?;
+            .filter(|i| i.id == invite && !i.burned && now() < i.expires_ms && i.budget > 0)?;
         i.budget -= 1;
-        let (psk, done, id) = (i.psk, i.budget == 0, i.id.clone());
+        let (psk, done, id, instance) = (i.psk, i.budget == 0, i.id.clone(), i.instance);
         if done {
             st.told.push(format!("invite-exhausted {id}"));
         }
-        Some(Zeroizing::new(psk))
+        Some((Zeroizing::new(psk), instance))
     }
-    fn burn_pairing(&self, reg: &str, invite: &str, now_ms: i64) -> bool {
+    fn burn_pairing(&self, reg: &str, instance: u64, now: &dyn Fn() -> i64) -> bool {
+        let gate = self.0.st.lock().unwrap().burn_gate.take();
+        if let Some(g) = gate {
+            let _ = g.reached.send(());
+            let _ = g.release.recv();
+        }
         let mut st = self.0.st.lock().unwrap();
         if st.id.as_deref() != Some(reg) {
             return false;
@@ -276,7 +301,7 @@ impl Registrations for RegsHandle {
         let Some(i) = st
             .invite
             .as_mut()
-            .filter(|i| i.id == invite && !i.burned && now_ms < i.expires_ms)
+            .filter(|i| i.instance == instance && !i.burned && now() < i.expires_ms)
         else {
             return false;
         };

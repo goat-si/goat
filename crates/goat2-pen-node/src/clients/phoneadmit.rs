@@ -201,6 +201,93 @@ struct Request {
     platform: Option<String>,
 }
 
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
+        i += 1;
+    }
+    i
+}
+
+/// The end (exclusive) of the string starting at `b[i] == '"'`.
+fn string_end(b: &[u8], mut i: usize) -> Option<usize> {
+    i += 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The end (exclusive) of the value starting at `b[i]` (valid JSON).
+fn value_end(b: &[u8], i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => string_end(b, i),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut j = i;
+            while j < b.len() {
+                match b[j] {
+                    b'"' => {
+                        j = string_end(b, j)?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(j + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            None
+        }
+        _ => {
+            let mut j = i;
+            while j < b.len() && !matches!(b[j], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+            {
+                j += 1;
+            }
+            Some(j)
+        }
+    }
+}
+
+/// The raw bytes of the last top-level member `name` of the JSON object `b` (already known to be valid JSON), as Go's
+/// `json.RawMessage` keeps them: the assertion is checked from its own bytes, so a repeated `body` or `sig` inside it is
+/// refused as Go's strict reader refuses it, never folded by an intermediate value.
+pub fn raw_member<'a>(b: &'a [u8], name: &str) -> Option<&'a [u8]> {
+    let mut i = skip_ws(b, 0);
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = skip_ws(b, i + 1);
+    let mut found = None;
+    while b.get(i) == Some(&b'"') {
+        let kend = string_end(b, i)?;
+        let key: String = serde_json::from_slice(&b[i..kend]).ok()?;
+        i = skip_ws(b, kend);
+        if b.get(i) != Some(&b':') {
+            return None;
+        }
+        let vstart = skip_ws(b, i + 1);
+        let vend = value_end(b, vstart)?;
+        if key == name {
+            found = Some(&b[vstart..vend]);
+        }
+        i = skip_ws(b, vend);
+        if b.get(i) == Some(&b',') {
+            i = skip_ws(b, i + 1);
+        }
+    }
+    found
+}
+
 /// The claim a valid assertion makes (`checkAssertion`'s `mesh.Claim`, the members this lane reads).
 struct Claim {
     sign_pub: String,
@@ -222,7 +309,7 @@ fn account_of(c: &Clients) -> Option<(String, String)> {
 
 impl Clients {
     /// `checkAssertion`: a member's decision on an account assertion.
-    fn check_assertion(&self, raw: serde_json::Value) -> Result<Claim, String> {
+    fn check_assertion(&self, raw: &[u8]) -> Result<Claim, String> {
         if self.account.deleting() {
             return Err("account deletion is in progress".into());
         }
@@ -231,7 +318,7 @@ impl Clients {
             .account
             .bound(&v)
             .ok_or("this mesh is not bound to a Google account")?;
-        let a: Assertion = serde_json::from_value(raw).map_err(|_| "malformed assertion")?;
+        let a: Assertion = serde_json::from_slice(raw).map_err(|_| "malformed assertion")?;
         a.check(&bound.binding, self.core.now_ms().div_euclid(1000))
             .map_err(|e| e.to_string())?;
         if v.revoked.contains_key(&a.claims.sign_pub) {
@@ -288,7 +375,7 @@ impl Clients {
             Ok(r) => r,
             Err(_) => return Some(close_code::CRYPTO),
         };
-        let (Some("phone-admit"), Some(assertion)) = (req.t.as_deref(), req.assertion) else {
+        let (Some("phone-admit"), Some(_)) = (req.t.as_deref(), req.assertion.as_ref()) else {
             return Some(close_code::CRYPTO);
         };
         let snap_gen = {
@@ -302,7 +389,8 @@ impl Clients {
         if member_or_revoked(&self.core.view(), &key) {
             return Some(close_code::NOT_ADMITTED);
         }
-        let Ok(claim) = self.check_assertion(assertion) else {
+        let Ok(claim) = self.check_assertion(raw_member(&frame, "assertion").unwrap_or_default())
+        else {
             return Some(close_code::NOT_ADMITTED);
         };
         // The phone holding this session owns the assertion, compared in constant time.
@@ -464,6 +552,26 @@ impl Clients {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The raw member scanner keeps the last top-level member's bytes, escapes and nesting included.
+    #[test]
+    fn raw_members() {
+        let b = br#" {"t":"x","assertion":{"body":"a\"}","sig":"b","sig":"c"}, "n":[1,{"assertion":2}],"assertion" : 7 } "#;
+        assert_eq!(raw_member(b, "assertion"), Some(&b"7"[..]));
+        assert_eq!(
+            raw_member(br#"{"a\u0073sertion":[1,"]"]}"#, "assertion"),
+            Some(&br#"[1,"]"]"#[..])
+        );
+        assert_eq!(
+            raw_member(
+                br#"{"assertion":{"body":"x","sig":"y","sig":"z"}}"#,
+                "assertion"
+            ),
+            Some(&br#"{"body":"x","sig":"y","sig":"z"}"#[..])
+        );
+        assert_eq!(raw_member(b"[1]", "assertion"), None);
+        assert_eq!(raw_member(br#"{"t":1}"#, "assertion"), None);
+    }
 
     #[test]
     fn device_names_and_platforms() {

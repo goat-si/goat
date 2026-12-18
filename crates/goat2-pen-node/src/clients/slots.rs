@@ -21,6 +21,17 @@ pub const PHONE_SLOTS_PER_RELAY: usize = 8;
 pub const PHONE_SLOTS_PER_NODE: usize = 12;
 pub const PHONE_SLOTS_PER_KEY: usize = 4;
 
+/// What one roam step found.
+#[derive(Debug)]
+pub enum RoamStep<O> {
+    /// The slot is within its key's cap.
+    Settled,
+    /// This session (claimed) makes way.
+    Claimed(O),
+    /// No older session of the key is left to make way.
+    Stuck,
+}
+
 /// The registered session holding a slot, as roaming reads it.
 pub trait SlotOwner: Clone + Send + Sync + 'static {
     /// Its registration number (older sessions have smaller ones).
@@ -221,6 +232,36 @@ impl<O: SlotOwner> PhoneSlots<O> {
         let st = self.lock();
         let key = st.held.get(&slot.id)?.key.clone();
         Self::victim(&st, &key, slot.id, true)
+    }
+
+    /// One atomic step of `roamPhone` for a confirmed over-cap handshake: settled when its key is back within the cap,
+    /// else the key's oldest registered session that `claim` wins, else stuck. `claim` runs under the slots' lock and
+    /// must not block.
+    pub fn roam_step(&self, slot: &Slot<O>, claim: impl Fn(&O) -> bool) -> RoamStep<O> {
+        let mut st = self.lock();
+        let Some(r) = st.held.get(&slot.id) else {
+            return RoamStep::Stuck;
+        };
+        let key = r.key.clone();
+        if !r.over || st.by_key.get(&key).copied().unwrap_or(0) <= PHONE_SLOTS_PER_KEY {
+            if let Some(r) = st.held.get_mut(&slot.id) {
+                r.over = false;
+            }
+            st.over_key.remove(&key);
+            return RoamStep::Settled;
+        }
+        let mut owners: Vec<O> = st
+            .held
+            .iter()
+            .filter(|(id, r)| **id != slot.id && r.key == key)
+            .filter_map(|(_, r)| r.owner.clone())
+            .filter(|o| !(o.pairing() || o.closing()))
+            .collect();
+        owners.sort_by_key(SlotOwner::number);
+        match owners.into_iter().find(|o| claim(o)) {
+            Some(v) => RoamStep::Claimed(v),
+            None => RoamStep::Stuck,
+        }
     }
 
     /// `ownPhoneLocked`: records the registered session holding `slot`.
