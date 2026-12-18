@@ -183,13 +183,19 @@ function subscribeUploadProgress(
 ): () => void {
   uploadProgressListeners.set(requestId, onProgress);
   if (nativeProgressSubscription === null) {
-    if (typeof native.onUploadProgress === "function") {
-      nativeProgressSubscription = native.onUploadProgress(dispatchUploadProgress);
-    } else if (typeof resolvedEventModule?.addListener === "function") {
-      nativeProgressSubscription = resolvedEventModule.addListener(
-        "onPenHttpUploadProgress",
-        dispatchUploadProgress,
-      );
+    try {
+      if (typeof native.onUploadProgress === "function") {
+        nativeProgressSubscription = native.onUploadProgress(dispatchUploadProgress);
+      } else if (typeof resolvedEventModule?.addListener === "function") {
+        nativeProgressSubscription = resolvedEventModule.addListener(
+          "onPenHttpUploadProgress",
+          dispatchUploadProgress,
+        );
+      }
+    } catch (error) {
+      // A failed registration must not leave this request's listener behind.
+      uploadProgressListeners.delete(requestId);
+      throw error;
     }
   }
   return () => {

@@ -1039,7 +1039,17 @@ export async function uploadPenFile(input: {
   readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
-  const fence = ownerFence(input.target);
+  return uploadPenFileFenced(input, ownerFence(input.target));
+}
+
+type UploadPenFileInput = Parameters<typeof uploadPenFile>[0];
+
+// The fence is taken by the public entry point before any await, so a body spilled to disk first still
+// goes out only under the owner generation the caller saw.
+function uploadPenFileFenced(
+  input: UploadPenFileInput,
+  fence: PenOwnerFence,
+): Promise<PenModule.UploadResult> {
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
@@ -1074,10 +1084,16 @@ export async function uploadPenFile(input: {
   );
 }
 
-function utf8ByteLength(text: string): number {
-  // Fast upper bound: each UTF-16 code unit encodes to at most 3 UTF-8 bytes.
-  if (text.length * 3 <= PEN_UPLOAD_INLINE_MAX_BYTES) return text.length * 3;
-  return new TextEncoder().encode(text).byteLength;
+/**
+ * Whether a text body fits inline in the request JSON. The JSON string escapes control characters
+ * (up to 6 bytes for one code unit), so the escaped UTF-8 size is what counts against the inline cap.
+ */
+function textBodyFitsInline(text: string): boolean {
+  // Upper bound: one UTF-16 code unit becomes at most 6 bytes once escaped and UTF-8 encoded.
+  if (text.length * 6 <= PEN_UPLOAD_INLINE_MAX_BYTES) return true;
+  // Lower bound: the escaped UTF-8 form is never shorter than the code unit count.
+  if (text.length > PEN_UPLOAD_INLINE_MAX_BYTES) return false;
+  return new TextEncoder().encode(JSON.stringify(text)).byteLength <= PEN_UPLOAD_INLINE_MAX_BYTES;
 }
 
 async function uploadSpilledPenBody(
@@ -1091,25 +1107,32 @@ async function uploadSpilledPenBody(
     readonly priority?: PenHttpPriority;
     readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
   },
+  fence: PenOwnerFence,
   write: (file: InstanceType<typeof import("expo-file-system").File>) => Promise<void> | void,
 ): Promise<PenModule.UploadResult> {
   throwIfAborted(input.signal);
   const { File, Paths } = await loadExpoFileSystem();
   throwIfAborted(input.signal);
+  assertOwnerCurrent(fence);
   const spillFile = new File(Paths.cache, `${PEN_HTTP_UPLOAD_SPILL_PREFIX}${nextRequestId()}`);
   try {
     await write(spillFile);
-    return await uploadPenFile({
-      target: input.target,
-      path: input.path,
-      sourcePath: spillFile.uri,
-      method: input.method,
-      headers: input.headers,
-      timeoutMs: input.timeoutMs,
-      signal: input.signal,
-      priority: input.priority,
-      onProgress: input.onProgress,
-    });
+    throwIfAborted(input.signal);
+    assertOwnerCurrent(fence);
+    return await uploadPenFileFenced(
+      {
+        target: input.target,
+        path: input.path,
+        sourcePath: spillFile.uri,
+        method: input.method,
+        headers: input.headers,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+        priority: input.priority,
+        onProgress: input.onProgress,
+      },
+      fence,
+    );
   } finally {
     deleteFileBestEffort(spillFile);
   }
@@ -1129,23 +1152,27 @@ export async function uploadPenBody(input: {
   readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
-  if (input.bodyBytes !== undefined && input.bodyBytes.byteLength > PEN_UPLOAD_INLINE_MAX_BYTES) {
-    const bytes = input.bodyBytes;
-    return uploadSpilledPenBody(input, (file) => file.write(bytes));
+  // Taken before any await: neither the spill write nor the concurrency slot may move the request
+  // onto a newer owner generation.
+  const fence = ownerFence(input.target);
+  // fetch() semantics: the body is captured when the request starts, so later caller writes to the
+  // same buffer cannot change what is sent.
+  const bodyBytes = input.bodyBytes?.slice();
+  if (bodyBytes !== undefined && bodyBytes.byteLength > PEN_UPLOAD_INLINE_MAX_BYTES) {
+    return uploadSpilledPenBody(input, fence, (file) => file.write(bodyBytes));
   }
-  if (input.bodyText !== undefined && utf8ByteLength(input.bodyText) > PEN_UPLOAD_INLINE_MAX_BYTES) {
+  if (input.bodyText !== undefined && !textBodyFitsInline(input.bodyText)) {
     const text = input.bodyText;
-    return uploadSpilledPenBody(input, (file) => file.write(text));
+    return uploadSpilledPenBody(input, fence, (file) => file.write(text));
   }
   if (
     input.bodyBase64 !== undefined &&
     estimateBase64ByteSize(input.bodyBase64) > PEN_UPLOAD_INLINE_MAX_BYTES
   ) {
     const base64 = input.bodyBase64;
-    return uploadSpilledPenBody(input, (file) => file.write(base64, { encoding: "base64" }));
+    return uploadSpilledPenBody(input, fence, (file) => file.write(base64, { encoding: "base64" }));
   }
 
-  const fence = ownerFence(input.target);
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
@@ -1165,7 +1192,7 @@ export async function uploadPenBody(input: {
             ? ({ bytesSent, totalBytes }: PenModule.UploadProgressEvent) =>
                 input.onProgress?.({ bytesSent, totalBytes })
             : undefined;
-          if (input.bodyBytes !== undefined && typeof backend.uploadBytes === "function") {
+          if (bodyBytes !== undefined && typeof backend.uploadBytes === "function") {
             return backend.uploadBytes(
               {
                 ...node,
@@ -1174,13 +1201,13 @@ export async function uploadPenBody(input: {
                 path,
                 ...(headers !== undefined ? { headers } : {}),
               },
-              input.bodyBytes,
+              bodyBytes,
               onProgress,
             );
           }
           const bodyBase64 =
             input.bodyBase64 ??
-            (input.bodyBytes !== undefined ? uint8ArrayToBase64(input.bodyBytes) : undefined);
+            (bodyBytes !== undefined ? uint8ArrayToBase64(bodyBytes) : undefined);
           return backend.upload(
             {
               ...node,

@@ -252,6 +252,22 @@ impl UploadProgressTracker {
     }
 }
 
+/// An empty upload body never streams a byte, so its body never reports progress: once the response arrives, the
+/// caller still gets its single terminal `(0, 0)` callback.
+pub(crate) fn report_empty_upload_done(
+    body: &RequestBody,
+    on_progress: Option<&UploadProgressCallback>,
+) {
+    let empty = match body {
+        RequestBody::Empty => true,
+        RequestBody::Bytes(b) => b.is_empty(),
+        RequestBody::File { len, .. } => *len == 0,
+    };
+    if empty && let Some(cb) = on_progress {
+        cb(0, 0);
+    }
+}
+
 pub(crate) async fn build_request(
     target: &PoolTarget,
     req: &PoolRequest,
@@ -722,6 +738,28 @@ mod tests {
         assert_eq!(recorded.len(), 3);
         assert_eq!(recorded[2], (total, total));
         assert!(recorded.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn empty_upload_bodies_report_one_terminal_event_and_others_none() {
+        let events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let seen = Arc::clone(&events);
+        let cb: UploadProgressCallback = Arc::new(move |s, t| lock(&seen).push((s, t)));
+        for body in [
+            RequestBody::Empty,
+            RequestBody::Bytes(Bytes::new()),
+            RequestBody::File {
+                path: std::path::PathBuf::from("unused"),
+                len: 0,
+            },
+        ] {
+            report_empty_upload_done(&body, Some(&cb));
+        }
+        assert_eq!(lock(&events).clone(), vec![(0, 0); 3]);
+        // A body with bytes reports through its tracker while streaming, never here.
+        report_empty_upload_done(&RequestBody::Bytes(Bytes::from_static(b"x")), Some(&cb));
+        assert_eq!(lock(&events).len(), 3);
+        report_empty_upload_done(&RequestBody::Empty, None);
     }
 
     #[tokio::test]

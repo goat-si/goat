@@ -996,6 +996,25 @@ export async function pickComposerImages(input: { readonly existingCount: number
 }
 
 /**
+ * Library photos for an attachment that a draft keeps (review comments). Each photo is copied into
+ * the composer attachment folder, so the stale temp sweep never removes a draft's only copy; the
+ * caller retains and releases those files like pasted images.
+ */
+export async function pickComposerDraftImages(input: { readonly existingCount: number }): Promise<{
+  readonly images: ReadonlyArray<DraftComposerImageAttachment>;
+  readonly error: string | null;
+}> {
+  // Without maxVideoBytes the library offers photos only.
+  const result = await usingComposerTempFiles(() =>
+    pickLibraryMedia({ existingCount: input.existingCount }, { keepPreviewFiles: false }),
+  );
+  return {
+    images: result.attachments.filter((attachment) => attachment.type === "image"),
+    error: result.error,
+  };
+}
+
+/**
  * Photos and videos from the library for a message. Photos preview from their bytes, like a camera
  * shot, so the picker's cache copies and every render are deleted once read.
  */

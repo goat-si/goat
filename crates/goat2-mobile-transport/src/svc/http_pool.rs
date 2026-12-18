@@ -488,6 +488,7 @@ impl HttpPool {
             };
             match res {
                 Ok(resp) => {
+                    conn::report_empty_upload_done(&req.body, on_progress.as_ref());
                     let keep = keep_after(&req.method, &resp);
                     let guard = Guard {
                         pool: Some(Arc::clone(inner)),

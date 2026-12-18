@@ -2147,3 +2147,75 @@ describe("penAwareFetch large-body spill (> 64 KiB) and cleanup", () => {
     expect(remove).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("Pen body uploads keep the request the caller started", () => {
+  it("refuses a spilled body whose owner retired while it was written, and deletes the spill file", async () => {
+    const large = new Uint8Array(64 * 1024 + 1);
+    const request = uploadPenBody({ target: accountTarget, path: "/api/upload/retired", bodyBytes: large });
+    // The retirement lands while the body is still being spilled to disk.
+    const retire = retirePenOwnerMedia(ACCOUNT_REF);
+    await expect(request).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    await retire;
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect([...mocks.files.keys()].some((uri) => uri.includes("pen-http-req-"))).toBe(false);
+  });
+
+  it("refuses an inline body whose owner retired before dispatch, like a spilled one", async () => {
+    const request = uploadPenBody({
+      target: accountTarget,
+      path: "/api/upload/retired-inline",
+      bodyBytes: new Uint8Array(64 * 1024),
+    });
+    const retire = retirePenOwnerMedia(ACCOUNT_REF);
+    await expect(request).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    await retire;
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it("sends the bytes the caller passed even if it reuses the buffer after starting the request", async () => {
+    let spilled: Uint8Array | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string }) => {
+      spilled = opts.sourcePath ? mocks.files.get(opts.sourcePath)?.slice() : undefined;
+      return { status: 201, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+    const buffer = new Uint8Array(70 * 1024).fill(7);
+    const request = uploadPenBody({ target: penTarget, path: "/api/upload/reused", bodyBytes: buffer });
+    buffer.fill(9);
+    expect((await request).status).toBe(201);
+    expect(spilled?.byteLength).toBe(buffer.byteLength);
+    expect(spilled?.every((byte) => byte === 7)).toBe(true);
+
+    let inlineBase64: string | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { bodyBase64?: string }) => {
+      inlineBase64 = opts.bodyBase64;
+      return { status: 201, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+    const small = new Uint8Array(3).fill(7);
+    const inline = uploadPenBody({ target: penTarget, path: "/api/upload/reused-inline", bodyBytes: small });
+    small.fill(9);
+    await inline;
+    expect(inlineBase64).toBe("BwcH");
+  });
+
+  it("spills a text body whose escaped JSON form passes 64 KiB although its raw size does not", async () => {
+    // 48 KiB of control characters: each becomes a six byte \u escape in the request JSON.
+    const controlText = "\u0001".repeat(48 * 1024);
+    let observed: { sourcePath?: string; bodyText?: string } | undefined;
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string; bodyText?: string }) => {
+      observed = opts;
+      return { status: 200, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+    await uploadPenBody({ target: penTarget, path: "/api/upload/escaped", bodyText: controlText });
+    expect(observed?.bodyText).toBeUndefined();
+    expect(observed?.sourcePath).toMatch(/^file:\/\/\/cache\/pen-http-req-/);
+
+    // Plain text of the same raw size still goes inline.
+    mocks.upload.mockImplementationOnce(async (opts: { sourcePath?: string; bodyText?: string }) => {
+      observed = opts;
+      return { status: 200, headers: {}, contentType: "text/plain", body: "ok" };
+    });
+    await uploadPenBody({ target: penTarget, path: "/api/upload/plain", bodyText: "x".repeat(48 * 1024) });
+    expect(observed?.sourcePath).toBeUndefined();
+    expect(observed?.bodyText?.length).toBe(48 * 1024);
+  });
+});

@@ -157,6 +157,7 @@ import {
   isComposerTempCacheFileUri,
   pasteComposerClipboard,
   pickComposerFiles,
+  pickComposerDraftImages,
   pickComposerImages,
   pickComposerMedia,
   sweepStaleComposerTempFiles,
@@ -270,6 +271,23 @@ describe("library picks delete their temp files", () => {
     expect(fs.files.has(heic)).toBe(false);
     expect((await sweepStaleComposerTempFiles()).deletedFiles).toBe(0);
     expect(fs.files.has(png)).toBe(true);
+  });
+
+  it("copies a draft's picked photo out of the cache so the stale sweep cannot remove its only copy", async () => {
+    const png = put("file:///cache/ImagePicker/review.png", PNG_BASE64);
+    pickedAssets([{ uri: png, type: "image", mimeType: "image/png", fileName: "review.png" }]);
+
+    const { images, error } = await pickComposerDraftImages({ existingCount: 0 });
+
+    expect(error).toBeNull();
+    expect(images).toHaveLength(1);
+    const fileUri = images[0]?.fileUri;
+    expect(fileUri).toMatch(/^file:\/\/\/documents\/t3-composer-attachments\//);
+    expect(images[0]?.previewUri).toBe(fileUri);
+    // The picker's cache copy is gone; a sweep two days later leaves the draft's file alone.
+    expect(fs.files.has(png)).toBe(false);
+    await sweepStaleComposerTempFiles({ now: Date.now() + 2 * COMPOSER_TEMP_FILE_MAX_AGE_MS });
+    expect(fileUri !== undefined && fs.files.has(fileUri)).toBe(true);
   });
 
   it("deletes the document picker's cache copy and a scaled render of a picked document image", async () => {
