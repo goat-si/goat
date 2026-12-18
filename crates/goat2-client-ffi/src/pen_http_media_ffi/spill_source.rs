@@ -115,11 +115,25 @@ impl SourceInner {
         };
 
         if n == 0 {
+            let final_len = file
+                .metadata()
+                .map(|m| m.len())
+                .map_err(|e| MediaSpillError::Io {
+                    reason: format!("stat spill source at EOF: {}", e.kind()),
+                });
             self.file.take();
-            if self.bytes_read != self.total_bytes {
+            let final_len = match final_len {
+                Ok(len) => len,
+                Err(err) => return Err(self.fail(err)),
+            };
+            if self.bytes_read != self.total_bytes || final_len != self.total_bytes {
                 return Err(self.fail(MediaSpillError::SizeMismatch {
                     expected: self.total_bytes,
-                    actual: self.bytes_read,
+                    actual: if self.bytes_read != self.total_bytes {
+                        self.bytes_read
+                    } else {
+                        final_len
+                    },
                 }));
             }
             let digest = encode_hex_lower(&self.hasher.clone().finalize());

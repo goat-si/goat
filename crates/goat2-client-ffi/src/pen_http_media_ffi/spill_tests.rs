@@ -66,6 +66,7 @@ pub(super) fn has_staged_files(cache_root: &Path) -> bool {
         .any(|e| e.file_name().to_string_lossy().starts_with(".spill-"))
 }
 
+#[cfg(unix)]
 #[test]
 fn small_payload_at_or_below_64kib_stays_inline_without_disk_spill() {
     let dir = tempfile::tempdir().unwrap();
@@ -97,6 +98,7 @@ fn small_payload_at_or_below_64kib_stays_inline_without_disk_spill() {
     assert!(!has_staged_files(dir.path()));
 }
 
+#[cfg(unix)]
 #[test]
 fn payload_over_64kib_spills_atomically_with_bounded_ram_and_verified_receipt() {
     let dir = tempfile::tempdir().unwrap();
@@ -151,6 +153,7 @@ fn payload_over_64kib_spills_atomically_with_bounded_ram_and_verified_receipt() 
     assert_eq!(last.bytes_transferred, payload.len() as u64);
 }
 
+#[cfg(unix)]
 #[test]
 fn expected_sha256_and_size_mismatches_reject_commit_and_cleanup_staging() {
     let dir = tempfile::tempdir().unwrap();
@@ -192,6 +195,7 @@ fn expected_sha256_and_size_mismatches_reject_commit_and_cleanup_staging() {
     assert!(!dir.path().join("bad_size.bin").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn explicit_cancel_and_drop_clean_up_staged_files_and_reject_further_calls() {
     let dir = tempfile::tempdir().unwrap();
@@ -239,6 +243,7 @@ fn explicit_cancel_and_drop_clean_up_staged_files_and_reject_further_calls() {
     assert!(!dir.path().join("dropped.bin").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn progress_throttling_reentrancy_concurrency_and_panic_isolation() {
     let dir = tempfile::tempdir().unwrap();
@@ -349,6 +354,7 @@ fn progress_throttling_reentrancy_concurrency_and_panic_isolation() {
     assert_eq!(p_sink.callback_faults(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn spill_source_verifies_sha256_detects_mismatch_truncation_growth_and_cancels() {
     let dir = tempfile::tempdir().unwrap();
@@ -475,4 +481,63 @@ fn spill_source_verifies_sha256_detects_mismatch_truncation_growth_and_cancels()
         }
     ));
     assert_eq!(g_src.state(), MediaSpillState::Failed);
+
+    // Late truncation after the last data chunk but before the EOF call must also fail with SizeMismatch.
+    let late_path = dir.path().join("late_trunc.bin");
+    std::fs::write(&late_path, vec![3u8; 2048]).unwrap();
+    let l_src = MediaSpillSource::open(
+        default_media_spill_source_config(
+            "tx-late-trunc".into(),
+            dir.path().display().to_string(),
+            "late_trunc.bin".into(),
+        ),
+        None,
+    )
+    .unwrap();
+    let first = l_src.read_next_chunk(4096).unwrap();
+    assert_eq!(first.data.len(), 2048);
+    assert!(!first.eof);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&late_path)
+        .unwrap()
+        .set_len(1024)
+        .unwrap();
+    assert!(matches!(
+        l_src.read_next_chunk(4096).unwrap_err(),
+        MediaSpillError::SizeMismatch {
+            expected: 2048,
+            actual: 1024,
+        }
+    ));
+    assert_eq!(l_src.state(), MediaSpillState::Failed);
+}
+
+#[cfg(not(unix))]
+#[test]
+fn non_unix_platforms_fail_closed_explicitly() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink_err = MediaSpillSink::new(
+        default_media_spill_sink_config(
+            "tx-unsupported".into(),
+            dir.path().display().to_string(),
+            "a.bin".into(),
+        ),
+        None,
+    )
+    .err()
+    .expect("non-Unix sink must fail closed");
+    assert!(matches!(sink_err, MediaSpillError::InvalidConfig { .. }));
+
+    let src_err = MediaSpillSource::open(
+        default_media_spill_source_config(
+            "tx-unsupported-src".into(),
+            dir.path().display().to_string(),
+            "a.bin".into(),
+        ),
+        None,
+    )
+    .err()
+    .expect("non-Unix source must fail closed");
+    assert!(matches!(src_err, MediaSpillError::InvalidConfig { .. }));
 }

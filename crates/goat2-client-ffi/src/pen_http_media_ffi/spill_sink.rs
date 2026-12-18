@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
-use super::spill_dirfd::{DirFd, FileIdentity, seal_staged_file, verify_sealed_fd};
+use super::spill_dirfd::{DirFd, FileIdentity, seal_staged_file};
 use super::spill_path::{
-    PinnedCacheRoot, SPILL_IO_BUF_BYTES, encode_hex_lower, normalize_expected_sha256,
+    PinnedCacheRoot, PublishSpec, SPILL_IO_BUF_BYTES, encode_hex_lower, normalize_expected_sha256,
     verify_fd_content,
 };
 use super::spill_progress::{
@@ -181,6 +181,7 @@ impl SinkInner {
 
     fn finalize(
         &mut self,
+        post_rename_hook: Option<&mut dyn FnMut() -> Result<(), MediaSpillError>>,
     ) -> Result<(MediaSpillReceipt, Option<MediaProgressUpdate>), MediaSpillError> {
         match self.state {
             MediaSpillState::Active => {}
@@ -237,8 +238,13 @@ impl SinkInner {
                 temp_name,
                 identity,
             } => {
-                let res =
-                    self.seal_verify_and_publish(&mut writer, &temp_name, identity, &stream_digest);
+                let res = self.seal_verify_and_publish(
+                    &mut writer,
+                    &temp_name,
+                    identity,
+                    &stream_digest,
+                    post_rename_hook,
+                );
                 match res {
                     Ok(()) => {
                         drop(writer);
@@ -282,6 +288,7 @@ impl SinkInner {
         temp_name: &str,
         identity: FileIdentity,
         expected_digest: &str,
+        post_rename_hook: Option<&mut dyn FnMut() -> Result<(), MediaSpillError>>,
     ) -> Result<(), MediaSpillError> {
         writer.flush().map_err(|e| MediaSpillError::Io {
             reason: format!("flush staging file: {}", e.kind()),
@@ -304,40 +311,17 @@ impl SinkInner {
             });
         }
         verify_fd_content(file, self.bytes_written, expected_digest)?;
-        // Verify that `display_target_path`'s parent still resolves to `target_parent` BEFORE
-        // `renameat` so a replaced root/parent never overwrites or erases a pre-existing entry.
-        self.root
-            .verify_parent_path(&self.display_target_path, &self.target_parent)?;
 
-        let (mut published_file, pub_len) = self.root.publish_staged_file(
-            temp_name,
+        let spec = PublishSpec {
+            tmp_name: temp_name,
             identity,
-            &self.target_parent,
-            &self.target_name,
-        )?;
-        let post_check = (|| -> Result<(), MediaSpillError> {
-            let (pub_id, sealed_len) = verify_sealed_fd(&published_file)?;
-            if pub_id != identity
-                || pub_len != self.bytes_written
-                || sealed_len != self.bytes_written
-            {
-                return Err(MediaSpillError::PathEscape {
-                    reason: "published file identity or size drifted".into(),
-                });
-            }
-            verify_fd_content(&mut published_file, self.bytes_written, expected_digest)?;
-            self.root
-                .verify_receipt_path(&self.display_target_path, identity)?;
-            Ok(())
-        })();
-        if let Err(err) = post_check {
-            drop(published_file);
-            // Roll back our published inode so no stale or unverified file remains exposed.
-            self.target_parent
-                .unlink_if_identity_matches(&self.target_name, identity);
-            return Err(err);
-        }
-        Ok(())
+            target_parent: &self.target_parent,
+            target_name: &self.target_name,
+            display_target_path: &self.display_target_path,
+            expected_len: self.bytes_written,
+            expected_digest,
+        };
+        self.root.publish_transactionally(&spec, post_rename_hook)
     }
 
     fn cancel(&mut self) -> (bool, Option<MediaProgressUpdate>) {
@@ -453,6 +437,23 @@ impl MediaSpillSink {
             _ => None,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn finalize_with_post_rename_hook(
+        &self,
+        hook: &mut dyn FnMut() -> Result<(), MediaSpillError>,
+    ) -> Result<MediaSpillReceipt, MediaSpillError> {
+        let receipt = {
+            let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
+            let (receipt, update) = guard.finalize(Some(hook))?;
+            if let Some(u) = update {
+                self.dispatcher.enqueue(u);
+            }
+            receipt
+        };
+        self.dispatcher.drain(&self.callback_faults);
+        Ok(receipt)
+    }
 }
 
 #[uniffi::export]
@@ -495,7 +496,7 @@ impl MediaSpillSink {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
             let receipt = {
                 let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
-                let (receipt, update) = guard.finalize()?;
+                let (receipt, update) = guard.finalize(None)?;
                 if let Some(u) = update {
                     self.dispatcher.enqueue(u);
                 }

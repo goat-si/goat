@@ -103,6 +103,50 @@ fn has_dangerous_scheme(candidate: &str) -> bool {
     probe_scheme(&probe).is_some_and(|(scheme, _)| is_dangerous_scheme(scheme))
 }
 
+fn is_allowed_scheme(scheme: &str) -> bool {
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http"
+            | "https"
+            | "mailto"
+            | "goat-thread"
+            | "t3-thread"
+            | "goat-citation"
+            | "t3-citation"
+            | "goat-context"
+            | "t3-context"
+    )
+}
+
+fn is_position_only_rest(rest: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some((a, b)) = rest.split_once(':') {
+        return digits(a) && digits(b);
+    }
+    if let Some((a, b)) = rest.split_once('-') {
+        return digits(a) && digits(b);
+    }
+    digits(rest)
+}
+
+fn has_unsupported_decoded_scheme(candidate: &str) -> bool {
+    let probe = normalize_for_scheme_probe(candidate);
+    let Some((scheme, rest)) = probe_scheme(&probe) else {
+        return false;
+    };
+    if is_dangerous_scheme(scheme) || is_allowed_scheme(scheme) {
+        return false;
+    }
+    // Preserve Windows drive paths (`C:\foo`, `C:/foo`) and file positions (`main.rs:42`).
+    if scheme.len() == 1 && (rest.starts_with('/') || rest.starts_with('\\')) {
+        return false;
+    }
+    if !rest.starts_with("//") && is_position_only_rest(rest) {
+        return false;
+    }
+    true
+}
+
 fn is_valid_http_url(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw) else {
         return false;
@@ -214,6 +258,12 @@ fn enforce_post_decode_invariants(target: LinkTarget) -> LinkTarget {
                 || has_dangerous_scheme(&decoded)
             {
                 dangerous()
+            } else if has_unsupported_decoded_scheme(&href)
+                || has_unsupported_decoded_scheme(&decoded)
+            {
+                LinkTarget::Blocked {
+                    reason: BlockedReason::UnsupportedScheme,
+                }
             } else {
                 LinkTarget::Relative { href }
             }

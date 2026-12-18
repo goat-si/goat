@@ -31,6 +31,8 @@ pub(super) mod flags {
     pub const O_DIRECTORY: c_int = 0x0010_0000;
     pub const O_CLOEXEC: c_int = 0x0100_0000;
     pub const O_SEARCH: c_int = 0x4000_0000 | O_DIRECTORY;
+    pub const LOCK_EX: c_int = 2;
+    pub const LOCK_UN: c_int = 8;
     pub const ELOOP: c_int = 62;
     pub const ENOTDIR: c_int = 20;
 }
@@ -46,6 +48,8 @@ pub(super) mod flags {
     pub const O_NONBLOCK: c_int = 0o4000;
     pub const O_CLOEXEC: c_int = 0o2_000_000;
     pub const O_PATH: c_int = 0o10_000_000;
+    pub const LOCK_EX: c_int = 2;
+    pub const LOCK_UN: c_int = 8;
     pub const ELOOP: c_int = 40;
     pub const ENOTDIR: c_int = 20;
     #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
@@ -68,6 +72,14 @@ unsafe extern "C" {
         newdirfd: c_int,
         newpath: *const c_char,
     ) -> c_int;
+    pub(super) fn linkat(
+        olddirfd: c_int,
+        oldpath: *const c_char,
+        newdirfd: c_int,
+        newpath: *const c_char,
+        flags: c_int,
+    ) -> c_int;
+    pub(super) fn flock(fd: c_int, operation: c_int) -> c_int;
     pub(super) fn fchmod(fd: c_int, mode: ModeT) -> c_int;
     pub(super) fn geteuid() -> u32;
 }
@@ -91,6 +103,8 @@ mod tests {
         assert_eq!(flags::O_CLOEXEC, libc::O_CLOEXEC);
         #[cfg(any(target_os = "linux", target_os = "android"))]
         assert_eq!(flags::O_PATH, libc::O_PATH);
+        assert_eq!(flags::LOCK_EX, libc::LOCK_EX);
+        assert_eq!(flags::LOCK_UN, libc::LOCK_UN);
         assert_eq!(flags::ELOOP, libc::ELOOP);
         assert_eq!(flags::ENOTDIR, libc::ENOTDIR);
     }

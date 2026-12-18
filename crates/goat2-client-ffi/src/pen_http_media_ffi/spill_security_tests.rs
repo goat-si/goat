@@ -4,6 +4,7 @@ use super::spill_path::STAGING_DIR_NAME;
 use super::spill_tests::has_staged_files;
 use super::*;
 
+#[cfg(unix)]
 #[test]
 fn path_traversal_reserved_spill_names_and_symlink_escapes_are_rejected() {
     let root = tempfile::tempdir().unwrap();
@@ -24,6 +25,8 @@ fn path_traversal_reserved_spill_names_and_symlink_escapes_are_rejected() {
         "bad\nname.bin",
         ".spill-abc.tmp",
         ".spill-stage/secret.tmp",
+        ".SPILL-STAGE/secret.tmp",
+        ".Spill-Temp.bin",
         "sub/.spill-hidden.bin",
     ] {
         let cfg = default_media_spill_sink_config(
@@ -139,22 +142,26 @@ fn root_pinning_rejects_symlink_leaf_trailing_slash_dot_and_symlink_ancestors() 
     );
     assert!(MediaSpillSink::new(ok_cfg, None).is_ok());
 
-    // Pre-existing `.spill-stage` with group/world permissions (0o755) must be rejected.
-    let bad_stage_root = base.path().join("bad_stage_root");
-    let stage_dir = bad_stage_root.join(STAGING_DIR_NAME);
-    std::fs::create_dir_all(&stage_dir).unwrap();
-    std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let stage_cfg = default_media_spill_sink_config(
-        "tx-bad-stage".into(),
-        bad_stage_root.display().to_string(),
-        "a.bin".into(),
-    );
-    assert!(matches!(
-        MediaSpillSink::new(stage_cfg, None).err(),
-        Some(MediaSpillError::PathEscape { .. })
-    ));
+    // Pre-existing `.spill-stage` with mode other than exact 0o700 (e.g. 0o755 or 0o600) is rejected.
+    for bad_mode in [0o755, 0o711] {
+        let bad_stage_root = base.path().join(format!("bad_stage_root_{bad_mode:o}"));
+        let stage_dir = bad_stage_root.join(STAGING_DIR_NAME);
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(bad_mode)).unwrap();
+        let stage_cfg = default_media_spill_sink_config(
+            "tx-bad-stage".into(),
+            bad_stage_root.display().to_string(),
+            "a.bin".into(),
+        );
+        assert!(matches!(
+            MediaSpillSink::new(stage_cfg, None).err(),
+            Some(MediaSpillError::PathEscape { .. })
+        ));
+        let _ = std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o700));
+    }
 }
 
+#[cfg(unix)]
 #[test]
 fn staged_file_mutation_and_inode_replacement_are_rejected_before_publish() {
     let dir = tempfile::tempdir().unwrap();
@@ -314,6 +321,92 @@ fn concurrent_root_replacement_fails_closed_on_receipt_and_confines_cancel_drop_
         read_back.extend_from_slice(&ch.data);
     }
     assert_eq!(read_back, payload);
+}
+
+#[cfg(unix)]
+#[test]
+fn post_rename_failure_restores_previous_cache_entry_atomically() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let base = tempfile::tempdir().unwrap();
+    let payload_v2 = vec![0x99u8; MEDIA_SPILL_THRESHOLD_BYTES as usize + 2048];
+
+    // Case 1: Root replaced RIGHT AFTER `renameat` (during post-rename verification).
+    // The transactional backup hardlink must atomically restore the exact v1 file & inode!
+    let root = base.path().join("tx_root");
+    let moved = base.path().join("tx_moved");
+    let outside = base.path().join("tx_outside");
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let v1_path = root.join("nested/entry.bin");
+    std::fs::write(&v1_path, b"v1-original-bytes").unwrap();
+    let v1_ino = std::fs::metadata(&v1_path).unwrap().ino();
+
+    let sink = MediaSpillSink::new(
+        default_media_spill_sink_config(
+            "tx-post-rename-move".into(),
+            root.display().to_string(),
+            "nested/entry.bin".into(),
+        ),
+        None,
+    )
+    .unwrap();
+    sink.write_chunk(payload_v2.clone()).unwrap();
+
+    let mut move_hook = || -> Result<(), MediaSpillError> {
+        std::fs::rename(&root, &moved).map_err(|e| MediaSpillError::Io {
+            reason: e.to_string(),
+        })?;
+        symlink(&outside, &root).map_err(|e| MediaSpillError::Io {
+            reason: e.to_string(),
+        })?;
+        Ok(())
+    };
+    let err = sink
+        .finalize_with_post_rename_hook(&mut move_hook)
+        .unwrap_err();
+    assert!(matches!(err, MediaSpillError::PathEscape { .. }), "{err:?}");
+    assert_eq!(sink.state(), MediaSpillState::Failed);
+    let restored = moved.join("nested/entry.bin");
+    assert_eq!(std::fs::read(&restored).unwrap(), b"v1-original-bytes");
+    assert_eq!(
+        std::fs::metadata(&restored).unwrap().ino(),
+        v1_ino,
+        "rollback must restore exact original v1 inode"
+    );
+    assert!(!has_staged_files(&moved));
+
+    // Case 2: Post-rename fault (e.g. reopen / I/O error) restores exact v1 entry & cleans backup.
+    let root2 = base.path().join("tx_root2");
+    std::fs::create_dir_all(root2.join("nested")).unwrap();
+    let v1_path2 = root2.join("nested/entry.bin");
+    std::fs::write(&v1_path2, b"v1-reopen-guard").unwrap();
+    let v1_ino2 = std::fs::metadata(&v1_path2).unwrap().ino();
+
+    let sink2 = MediaSpillSink::new(
+        default_media_spill_sink_config(
+            "tx-post-rename-io".into(),
+            root2.display().to_string(),
+            "nested/entry.bin".into(),
+        ),
+        None,
+    )
+    .unwrap();
+    sink2.write_chunk(payload_v2).unwrap();
+
+    let mut io_hook = || -> Result<(), MediaSpillError> {
+        Err(MediaSpillError::Io {
+            reason: "simulated post-rename reopen failure".into(),
+        })
+    };
+    let err2 = sink2
+        .finalize_with_post_rename_hook(&mut io_hook)
+        .unwrap_err();
+    assert!(matches!(err2, MediaSpillError::Io { .. }), "{err2:?}");
+    assert_eq!(sink2.state(), MediaSpillState::Failed);
+    assert_eq!(std::fs::read(&v1_path2).unwrap(), b"v1-reopen-guard");
+    assert_eq!(std::fs::metadata(&v1_path2).unwrap().ino(), v1_ino2);
+    assert!(!has_staged_files(&root2));
 }
 
 #[cfg(unix)]

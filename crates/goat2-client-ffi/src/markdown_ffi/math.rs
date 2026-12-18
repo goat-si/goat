@@ -91,10 +91,6 @@ fn match_decoded_entity(src: &str, si: usize, slice: &str, di: usize) -> Option<
     }
     let entity_src_len = semi_rel + 2;
     let src_after = si + entity_src_len;
-    // If the display slice literally contains the full entity text, it was NOT decoded.
-    if slice.get(di..di + entity_src_len) == src.get(si..src_after) {
-        return None;
-    }
     // An HTML5 entity decodes to 1 or 2 Unicode scalar values in `slice[di..]`.
     let disp_tail = slice.get(di..)?;
     let mut chars = disp_tail.char_indices();
@@ -112,21 +108,37 @@ fn match_decoded_entity(src: &str, si: usize, slice: &str, di: usize) -> Option<
     if count == 0 {
         return None;
     }
-    // Prefer the decoded length (1 or 2 scalars) whose next scalar matches `src[src_after..]`
-    // (or the unescaped punctuation char when `src[src_after]` starts a `\punct` escape).
+    // Compare the suffix after the entity in `src` against both the decoded offset and the
+    // literal (undecoded) offset so `&amp;amp;` is recognized as decoded `&` + literal `amp;`
+    // while unknown `&notanentity;` stays literal.
     let expected_next = match sb.get(src_after) {
         Some(&b'\\') if sb.get(src_after + 1).is_some_and(u8::is_ascii_punctuation) => {
             sb.get(src_after + 1).map(|&b| b as char)
         }
         _ => src.get(src_after..).and_then(|s| s.chars().next()),
     };
+    let literal_prefix_matches = slice.get(di..di + entity_src_len) == src.get(si..src_after);
+    let literal_suffix_matches = literal_prefix_matches
+        && slice
+            .get(di + entity_src_len..)
+            .and_then(|s| s.chars().next())
+            == expected_next;
     for &disp_len in &candidate_ends[..count] {
         let next_disp = slice.get(di + disp_len..).and_then(|s| s.chars().next());
         if next_disp == expected_next {
+            // If literal prefix & suffix match too (e.g. `&notanentity;x` where `x` is identical),
+            // check one more character of context before preferring decoded over literal.
+            if literal_suffix_matches
+                && !matches!(&sb[si..src_after], b"&amp;" | b"&lt;" | b"&gt;" | b"&quot;")
+            {
+                return None;
+            }
             return Some((entity_src_len, disp_len));
         }
     }
-    // Default to single-scalar decode (covers almost all entities even if followed by another entity).
+    if literal_prefix_matches {
+        return None;
+    }
     Some((entity_src_len, candidate_ends[0]))
 }
 
@@ -425,15 +437,17 @@ fn scan_text_slice(
                 }
                 let line_end = idx.newlines.get(nl_cur).copied().unwrap_or(len);
 
-                while sd_cur < idx.single_dollars.len()
-                    && (idx.single_dollars[sd_cur] <= i + 1
-                        || bytes[idx.single_dollars[sd_cur] - 1].is_ascii_whitespace())
-                {
+                // Inline `$...$` cannot span across another unescaped `$`: inspect only the
+                // immediately following single `$` on the same line so currency like `$5 and $10`
+                // can never absorb a subsequent formula such as `$x+y$`.
+                while sd_cur < idx.single_dollars.len() && idx.single_dollars[sd_cur] <= i {
                     sd_cur += 1;
                     ops += 1;
                 }
                 if let Some(&close_start) = idx.single_dollars.get(sd_cur)
+                    && close_start > i + 1
                     && close_start < line_end
+                    && !bytes[close_start - 1].is_ascii_whitespace()
                     && idx.is_plausible_inline_tex(bytes, i + 1, close_start)
                 {
                     let close_end = close_start + 1;

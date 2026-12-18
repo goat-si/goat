@@ -63,12 +63,17 @@ impl ProgressClock for MonotonicProgressClock {
     }
 }
 
-/// Reentrancy-safe FIFO dispatcher separating callback delivery from the transfer state mutex.
+/// Maximum queued intermediate updates buffered while a slow foreign callback runs.
+const MAX_QUEUED_PROGRESS_UPDATES: usize = 16;
+
+/// Reentrancy-safe bounded FIFO dispatcher separating callback delivery from transfer state locks.
 ///
 /// Updates are enqueued while the state mutex is held (establishing a total order), and drained
 /// after the state mutex is released. Only one thread owns `draining = true` at a time; normal
-/// exit clears `draining` atomically under the mutex and disarms the unwind guard so a second
-/// drainer can never have its ownership cleared by the first drainer's drop.
+/// exit clears `draining` atomically under the mutex and disarms the unwind guard. When a slow
+/// callback causes intermediate updates to accumulate past `MAX_QUEUED_PROGRESS_UPDATES`, the
+/// latest non-transition intermediate update is coalesced in place so memory remains bounded
+/// while spill-transition and terminal events are always preserved in FIFO order.
 pub(super) struct ProgressDispatcher {
     callback: Option<Arc<dyn MediaProgressCallback>>,
     state: Mutex<DispatchState>,
@@ -90,12 +95,25 @@ impl ProgressDispatcher {
         }
     }
 
-    /// Enqueues an update (called while the caller still holds its state lock to preserve order).
+    /// Enqueues an update with bounded coalescing of intermediate updates (called under state lock).
     pub(super) fn enqueue(&self, update: MediaProgressUpdate) {
         if self.callback.is_none() {
             return;
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let is_terminal = update.completed || update.canceled;
+        if !is_terminal && st.queue.len() >= MAX_QUEUED_PROGRESS_UPDATES {
+            // Coalesce onto the newest queued intermediate entry without losing a spill transition
+            // or a terminal update.
+            if let Some(last) = st.queue.back_mut()
+                && !last.completed
+                && !last.canceled
+                && (last.spilled_to_disk == update.spilled_to_disk || !last.spilled_to_disk)
+            {
+                *last = update;
+                return;
+            }
+        }
         st.queue.push_back(update);
     }
 

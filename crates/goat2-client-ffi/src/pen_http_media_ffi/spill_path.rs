@@ -1,5 +1,6 @@
 //! Pinned cache-root path confinement, strict component-by-component no-follow root walk,
-//! owner-only `.spill-stage` isolation, reserved `.spill-*` namespace, and SHA-256 hex helpers.
+//! owner-only `0o700` `.spill-stage` isolation, transactional `linkat` backup + `flock`
+//! publication with rollback restore, and SHA-256 hex helpers.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -9,49 +10,62 @@ use sha2::{Digest, Sha256};
 
 use super::spill_dirfd::{
     DirFd, FileIdentity, verify_absolute_dir_identity, verify_absolute_path_identity,
+    verify_sealed_fd,
 };
 use super::spill_types::MediaSpillError;
 
 /// Bounded disk I/O buffer size (64 KiB) for persisted-FD SHA-256 verification.
 pub(super) const SPILL_IO_BUF_BYTES: usize = 64 * 1024;
-
 const MAX_RELATIVE_PATH_LEN: usize = 512;
 const MAX_PATH_COMPONENTS: usize = 16;
 const MAX_ROOT_PATH_LEN: usize = 1024;
 /// Private staging directory strictly reserved inside the pinned cache root.
 pub(super) const STAGING_DIR_NAME: &str = ".spill-stage";
-/// Reserved filename prefix for staging directories and temporary spill files.
+/// Reserved filename prefix (case-insensitive) for staging directories and temporary spill files.
 pub(super) const RESERVED_SPILL_PREFIX: &str = ".spill-";
 
-/// Pinned cache root holding live kernel directory descriptors (`root_fd` and verified owner-only
-/// `staging_fd`) so concurrent directory swaps cannot redirect reads, writes, renames, or unlinks.
+/// Pinned cache root holding live kernel directory descriptors (`root_fd` and verified `0o700`
+/// `staging_fd`) plus `staging_id` so case-insensitive aliases can never traverse staging.
 #[derive(Debug)]
 pub(super) struct PinnedCacheRoot {
     pinned_root_path: PathBuf,
     root_fd: DirFd,
     staging_fd: DirFd,
+    staging_id: FileIdentity,
+}
+
+/// Parameters for a transactional publication from `.spill-stage` into a pinned destination.
+pub(super) struct PublishSpec<'a> {
+    pub(super) tmp_name: &'a str,
+    pub(super) identity: FileIdentity,
+    pub(super) target_parent: &'a DirFd,
+    pub(super) target_name: &'a str,
+    pub(super) display_target_path: &'a Path,
+    pub(super) expected_len: u64,
+    pub(super) expected_digest: &'a str,
 }
 
 impl PinnedCacheRoot {
-    /// Pins `root_dir` by walking every component from the trusted filesystem root `/` with
-    /// `O_DIRECTORY | O_NOFOLLOW` (never following symlink ancestors, symlink leaves, or trailing
-    /// slash / `/.` bypasses), then creates/opens and validates the owner-only `.spill-stage` dir.
+    /// Pins `root_dir` by walking every component from `/` with `O_DIRECTORY | O_NOFOLLOW`, then
+    /// creates/opens and validates the exact owner-only `0o700` `.spill-stage` directory.
     pub(super) fn pin(root_dir: &str) -> Result<Self, MediaSpillError> {
         let (root_components, pinned_root_path) = parse_and_validate_root_path(root_dir)?;
         let root_fd = walk_and_pin_root(&root_components)?;
         let staging_fd = root_fd.mkdir_and_open_dir_at(STAGING_DIR_NAME)?;
         staging_fd.verify_owner_only_dir()?;
+        let staging_id = staging_fd.dir_identity()?;
         Ok(Self {
             pinned_root_path,
             root_fd,
             staging_fd,
+            staging_id,
         })
     }
 
     /// Validates `rel` as a safe caller-addressable relative file path strictly inside this root.
     ///
     /// Rejects absolute paths, Windows drive prefixes, `..`, `.`, empty segments, backslashes,
-    /// control/NUL characters, and any reserved `.spill-*` segment (including `.spill-stage`).
+    /// control/NUL characters, and any case-insensitive `.spill-*` segment.
     pub(super) fn parse_relative_components(rel: &str) -> Result<Vec<String>, MediaSpillError> {
         if rel.is_empty()
             || rel.len() > MAX_RELATIVE_PATH_LEN
@@ -78,7 +92,7 @@ impl PinnedCacheRoot {
                     reason: "relative path must not contain empty, '.' or '..' segments".into(),
                 });
             }
-            if seg.starts_with(RESERVED_SPILL_PREFIX) {
+            if seg.to_ascii_lowercase().starts_with(RESERVED_SPILL_PREFIX) {
                 return Err(MediaSpillError::PathEscape {
                     reason: "reserved '.spill-*' staging namespace cannot be addressed directly"
                         .into(),
@@ -92,7 +106,6 @@ impl PinnedCacheRoot {
                 reason: "relative path has invalid depth".into(),
             });
         }
-
         for comp in Path::new(rel).components() {
             if !matches!(comp, Component::Normal(_)) {
                 return Err(MediaSpillError::PathEscape {
@@ -103,9 +116,9 @@ impl PinnedCacheRoot {
         Ok(parts)
     }
 
-    /// Walks/creates parent directories relative to `root_fd` with `O_NOFOLLOW`, pins the target's
-    /// parent directory descriptor, verifies the target slot is not a symlink, FIFO, or directory,
-    /// and returns `(pinned_parent_fd, leaf_file_name, expected_target_path)`.
+    /// Walks/creates parent directories relative to `root_fd` with `O_NOFOLLOW`, rejects any
+    /// directory aliasing `staging_id`, verifies the target slot, and returns
+    /// `(pinned_parent_fd, leaf_file_name, expected_target_path)`.
     pub(super) fn prepare_write_target(
         &self,
         rel: &str,
@@ -125,6 +138,11 @@ impl PinnedCacheRoot {
                 None => self.root_fd.mkdir_and_open_dir_at(seg)?,
                 Some(cur) => cur.mkdir_and_open_dir_at(seg)?,
             };
+            if next.dir_identity()? == self.staging_id {
+                return Err(MediaSpillError::PathEscape {
+                    reason: "target parent aliases private staging directory".into(),
+                });
+            }
             parent_fd = Some(next);
         }
 
@@ -144,14 +162,7 @@ impl PinnedCacheRoot {
     ) -> Result<(String, File, FileIdentity), MediaSpillError> {
         self.staging_fd.verify_owner_only_dir()?;
         for _ in 0..8 {
-            let mut rand_bytes = [0u8; 12];
-            getrandom::fill(&mut rand_bytes).map_err(|_| MediaSpillError::Io {
-                reason: "entropy unavailable for staging file".into(),
-            })?;
-            let tmp_name = format!(
-                "{RESERVED_SPILL_PREFIX}{}.tmp",
-                encode_hex_lower(&rand_bytes)
-            );
+            let tmp_name = random_spill_name(RESERVED_SPILL_PREFIX)?;
             if let Some((file, identity)) =
                 self.staging_fd.create_exclusive_rw_file_at(&tmp_name)?
             {
@@ -163,26 +174,123 @@ impl PinnedCacheRoot {
         })
     }
 
-    /// Publishes `tmp_name` (bound to `identity`) from the verified owner-only `.spill-stage` dir
-    /// into `target_parent / target_name` atomically via `renameat`, returning the freshly opened
-    /// published read-only file descriptor so the caller can re-verify persisted content & path.
-    pub(super) fn publish_staged_file(
+    /// Serialized transactional publication of `tmp_name` (`identity`) -> `target_parent /
+    /// target_name`:
+    /// 1. Acquires an exclusive advisory `flock` on `.spill-stage` to coordinate competing writers.
+    /// 2. Re-verifies staging dir (`0o700`), staged entry identity, and parent path from `/`.
+    /// 3. If a pre-existing regular file occupies `target_name`, hardlinks it into `.spill-stage`
+    ///    as a backup via `linkat` before `renameat` so it is preserved across verification.
+    /// 4. Executes `renameat`, runs optional `post_rename_hook`, reopens with `O_NOFOLLOW`,
+    ///    verifies exact `0o400` seal + SHA-256 digest + receipt walk from `/`.
+    /// 5. On ANY post-rename failure (including reopen failure), atomically restores the previous
+    ///    entry via `renameat(backup -> target_name)` (or unlinks our new inode if none existed).
+    pub(super) fn publish_transactionally(
         &self,
-        tmp_name: &str,
-        identity: FileIdentity,
-        target_parent: &DirFd,
-        target_name: &str,
-    ) -> Result<(File, u64), MediaSpillError> {
+        spec: &PublishSpec<'_>,
+        post_rename_hook: Option<&mut dyn FnMut() -> Result<(), MediaSpillError>>,
+    ) -> Result<(), MediaSpillError> {
+        let _lock = self.staging_fd.lock_exclusive()?;
         self.staging_fd.verify_owner_only_dir()?;
-        let _staged_check = self.staging_fd.open_verified_entry(tmp_name, identity)?;
-        target_parent.verify_publish_slot(target_name)?;
-        self.staging_fd
-            .rename_at(tmp_name, target_parent, target_name)?;
-        target_parent.open_verified_entry(target_name, identity)
+        let _staged_check = self
+            .staging_fd
+            .open_verified_entry(spec.tmp_name, spec.identity)?;
+        self.verify_parent_path(spec.display_target_path, spec.target_parent)?;
+
+        // Back up any pre-existing regular destination file via atomic hardlink in `.spill-stage`.
+        let backup: Option<(String, FileIdentity)> =
+            match spec.target_parent.open_readonly_file_at(spec.target_name) {
+                Ok((_prev_file, _prev_len, prev_id)) => {
+                    let bak_name =
+                        self.create_backup_link(spec.target_parent, spec.target_name, prev_id)?;
+                    Some((bak_name, prev_id))
+                }
+                Err(MediaSpillError::NotFound { .. }) => None,
+                Err(err) => return Err(err),
+            };
+
+        if let Err(err) =
+            self.staging_fd
+                .rename_at(spec.tmp_name, spec.target_parent, spec.target_name)
+        {
+            if let Some((bak_name, prev_id)) = backup {
+                self.staging_fd
+                    .unlink_if_identity_matches(&bak_name, prev_id);
+            }
+            return Err(err);
+        }
+
+        // Every fallible step after `renameat` (hook, reopen, seal check, digest re-hash, receipt
+        // path walk) runs inside this closure so ANY error triggers transactional rollback.
+        let verify_result = (|| -> Result<(), MediaSpillError> {
+            if let Some(hook) = post_rename_hook {
+                hook()?;
+            }
+            let (mut published_file, pub_len) = spec
+                .target_parent
+                .open_verified_entry(spec.target_name, spec.identity)?;
+            let (pub_id, sealed_len) = verify_sealed_fd(&published_file)?;
+            if pub_id != spec.identity
+                || pub_len != spec.expected_len
+                || sealed_len != spec.expected_len
+            {
+                return Err(MediaSpillError::PathEscape {
+                    reason: "published file identity or size drifted".into(),
+                });
+            }
+            verify_fd_content(&mut published_file, spec.expected_len, spec.expected_digest)?;
+            verify_absolute_path_identity(spec.display_target_path, spec.identity)?;
+            Ok(())
+        })();
+
+        match verify_result {
+            Ok(()) => {
+                if let Some((bak_name, prev_id)) = backup {
+                    self.staging_fd
+                        .unlink_if_identity_matches(&bak_name, prev_id);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Some((bak_name, prev_id)) = backup {
+                    if self
+                        .staging_fd
+                        .rename_at(&bak_name, spec.target_parent, spec.target_name)
+                        .is_err()
+                    {
+                        self.staging_fd
+                            .unlink_if_identity_matches(&bak_name, prev_id);
+                    }
+                } else {
+                    spec.target_parent
+                        .unlink_if_identity_matches(spec.target_name, spec.identity);
+                }
+                Err(err)
+            }
+        }
     }
 
-    /// Confirms that `display_path`'s parent still walks strictly from `/` with `O_NOFOLLOW` to
-    /// `target_parent`'s exact `(dev, ino)` BEFORE `renameat` touches any existing destination file.
+    fn create_backup_link(
+        &self,
+        target_parent: &DirFd,
+        target_name: &str,
+        prev_id: FileIdentity,
+    ) -> Result<String, MediaSpillError> {
+        for _ in 0..8 {
+            let bak_name = random_spill_name(".spill-bak-")?;
+            match target_parent.link_at(target_name, &self.staging_fd, &bak_name) {
+                Ok(()) => {
+                    let _ = self.staging_fd.open_verified_entry(&bak_name, prev_id)?;
+                    return Ok(bak_name);
+                }
+                Err(MediaSpillError::Io { .. }) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(MediaSpillError::Io {
+            reason: "failed to create backup hardlink".into(),
+        })
+    }
+
     pub(super) fn verify_parent_path(
         &self,
         display_path: &Path,
@@ -197,24 +305,13 @@ impl PinnedCacheRoot {
         verify_absolute_dir_identity(parent, expected)
     }
 
-    /// Confirms that `display_path` still walks strictly from `/` with `O_NOFOLLOW` to `identity`;
-    /// otherwise fails closed so a stale receipt pathname can never point at a replaced tree.
-    pub(super) fn verify_receipt_path(
-        &self,
-        display_path: &Path,
-        identity: FileIdentity,
-    ) -> Result<(), MediaSpillError> {
-        verify_absolute_path_identity(display_path, identity)
-    }
-
-    /// Unlinks `tmp_name` inside the pinned staging directory only if it still matches `identity`.
     pub(super) fn cleanup_staged_file(&self, tmp_name: &str, identity: FileIdentity) {
         self.staging_fd
             .unlink_if_identity_matches(tmp_name, identity);
     }
 
-    /// Walks relative components from `root_fd` using `O_DIRECTORY | O_NOFOLLOW` and opens the
-    /// target regular file non-blockingly with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`.
+    /// Walks relative components from `root_fd` using `O_DIRECTORY | O_NOFOLLOW`, rejecting any
+    /// staging-directory alias, and opens the target regular file non-blockingly.
     pub(super) fn open_read_file(&self, rel: &str) -> Result<(File, u64), MediaSpillError> {
         let parts = Self::parse_relative_components(rel)?;
         let Some((file_name, parent_parts)) = parts.split_last() else {
@@ -229,6 +326,11 @@ impl PinnedCacheRoot {
                 None => self.root_fd.open_dir_at(seg)?,
                 Some(cur) => cur.open_dir_at(seg)?,
             };
+            if next.dir_identity()? == self.staging_id {
+                return Err(MediaSpillError::PathEscape {
+                    reason: "source path aliases private staging directory".into(),
+                });
+            }
             parent_fd = Some(next);
         }
 
@@ -245,8 +347,14 @@ impl PinnedCacheRoot {
     }
 }
 
-/// Validates `root_dir` as a strict, unambiguous absolute Unix path (rejecting relative paths,
-/// trailing `/`, empty segments `//`, `.`, `..`, backslashes, and control chars).
+fn random_spill_name(prefix: &str) -> Result<String, MediaSpillError> {
+    let mut rand_bytes = [0u8; 12];
+    getrandom::fill(&mut rand_bytes).map_err(|_| MediaSpillError::Io {
+        reason: "entropy unavailable for staging file".into(),
+    })?;
+    Ok(format!("{prefix}{}.tmp", encode_hex_lower(&rand_bytes)))
+}
+
 fn parse_and_validate_root_path(root_dir: &str) -> Result<(Vec<String>, PathBuf), MediaSpillError> {
     if root_dir.is_empty()
         || root_dir.len() > MAX_ROOT_PATH_LEN
@@ -268,8 +376,6 @@ fn parse_and_validate_root_path(root_dir: &str) -> Result<(Vec<String>, PathBuf)
         });
     }
 
-    // On Apple platforms, map only the immutable OS-managed `/var/...` and `/tmp/...` prefixes
-    // to `/private/...` before enforcing strict no-follow on every remaining component.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let normalized = if let Some(rest) = root_dir.strip_prefix("/var/") {
         format!("/private/var/{rest}")
@@ -300,8 +406,6 @@ fn parse_and_validate_root_path(root_dir: &str) -> Result<(Vec<String>, PathBuf)
     Ok((parts, rebuilt))
 }
 
-/// Walks every component of `root_components` from `/` using `O_DIRECTORY | O_NOFOLLOW`, creating
-/// only missing tail directories once existing ancestors have passed no-follow validation.
 fn walk_and_pin_root(root_components: &[String]) -> Result<DirFd, MediaSpillError> {
     let mut cur = DirFd::open_fs_root()?;
     let mut creating = false;
@@ -322,7 +426,6 @@ fn walk_and_pin_root(root_components: &[String]) -> Result<DirFd, MediaSpillErro
     Ok(cur)
 }
 
-/// Validates and normalizes an optional expected SHA-256 hex digest (64 ASCII hex characters).
 pub(super) fn normalize_expected_sha256(
     raw: Option<String>,
 ) -> Result<Option<String>, MediaSpillError> {
@@ -338,7 +441,6 @@ pub(super) fn normalize_expected_sha256(
     Ok(Some(trimmed.to_ascii_lowercase()))
 }
 
-/// Lowercase hex encoding without extra dependencies.
 pub(super) fn encode_hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);

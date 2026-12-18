@@ -153,7 +153,15 @@ fn security_gate_red_green_blocks_file_percent_and_control_char_bypasses() {
 
 #[test]
 fn security_gate_validates_web_urls_and_restricts_images_to_web() {
-    for bad_web in ["https:", "https://", "http:/local", "https:///nohost"] {
+    for bad_web in [
+        "https:",
+        "https://",
+        "http:/local",
+        "https:///nohost",
+        "ftp://example.com",
+        "ftp%3A//example.com",
+        "f%74p://example.com",
+    ] {
         assert_eq!(
             ffi_classify_markdown_link(bad_web.to_owned()),
             FfiMarkdownLinkTarget::Blocked {
@@ -462,16 +470,28 @@ fn latex_math_ranges_handle_inline_display_single_backslash_escapes_and_utf16() 
     assert!(text.math_ranges[1].display_mode);
     assert_eq!(text.math_ranges[1].tex, "c+d");
 
-    // Verify streaming session handles entity + Unicode + escapes cleanly without poisoning.
+    // Verify streaming session handles entity + Unicode + escapes + `&amp;amp;` cleanly.
     let s = StreamingMarkdownSession::new();
     let r1 = s
-        .append_delta(0, "&amp;한\\$z\\$ &copy;가\\(u+v\\)".to_owned())
+        .append_delta(
+            0,
+            "&amp;한\\$z\\$ &copy;가\\(u+v\\) &amp;amp; \\$w\\$ &amp;amp; \\(p+q\\)".to_owned(),
+        )
         .unwrap();
     let FfiMarkdownNodeKind::Paragraph { text } = &r1.tail_blocks[0].nodes[0].kind else {
         panic!("expected paragraph");
     };
-    assert_eq!(text.math_ranges.len(), 1);
+    assert_eq!(text.math_ranges.len(), 2, "got {:?}", text.math_ranges);
     assert_eq!(text.math_ranges[0].tex, "u+v");
+    assert_eq!(text.math_ranges[1].tex, "p+q");
+
+    // Currency tokens before legitimate math must never absorb the subsequent formula.
+    let mixed = parse_markdown("$5 and $10 plus $x+y$".to_owned()).expect("parse currency+math");
+    let FfiMarkdownNodeKind::Paragraph { text } = &mixed.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(text.math_ranges.len(), 1, "got {:?}", text.math_ranges);
+    assert_eq!(text.math_ranges[0].tex, "x+y");
 }
 
 #[test]

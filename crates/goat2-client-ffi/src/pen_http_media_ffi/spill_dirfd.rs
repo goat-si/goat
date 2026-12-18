@@ -22,7 +22,7 @@ pub(super) struct FileIdentity {
 #[cfg(unix)]
 mod unix_impl {
     use super::super::spill_dirfd_sys::{
-        ModeT, fchmod, flags, geteuid, mkdirat, openat, renameat, unlinkat,
+        ModeT, fchmod, flags, flock, geteuid, linkat, mkdirat, openat, renameat, unlinkat,
     };
     use super::*;
     use std::ffi::{CString, c_int, c_uint};
@@ -178,8 +178,8 @@ mod unix_impl {
             })
         }
 
-        /// Verifies that this directory is owned by the current effective UID and has no group or
-        /// world permissions (`mode & 0o077 == 0`), enforcing an exclusive staging boundary.
+        /// Verifies that this directory is owned by the current effective UID and has exact mode
+        /// `0o700`, enforcing an exclusive staging boundary.
         pub fn verify_owner_only_dir(&self) -> Result<(), MediaSpillError> {
             let dot = self.open_dir_at(".")?;
             let meta = File::from(dot.fd)
@@ -192,10 +192,67 @@ mod unix_impl {
                     reason: "staging boundary is not a directory".into(),
                 });
             }
-            if meta.uid() != current_euid() || (meta.mode() & 0o077) != 0 {
+            if meta.uid() != current_euid() || (meta.mode() & 0o777) != 0o700 {
                 return Err(MediaSpillError::PathEscape {
                     reason: "staging directory has unsafe ownership or permissions".into(),
                 });
+            }
+            Ok(())
+        }
+
+        /// Acquires an exclusive advisory `flock` on this owner-only directory so concurrent
+        /// publications and rollbacks in the same cache root serialize cleanly.
+        pub fn lock_exclusive(&self) -> Result<DirLockGuard, MediaSpillError> {
+            let dot = to_cstring(std::ffi::OsStr::new("."))?;
+            let open_flags = flags::O_RDONLY
+                | flags::O_DIRECTORY
+                | flags::O_NOFOLLOW
+                | flags::O_NONBLOCK
+                | flags::O_CLOEXEC;
+            // SAFETY: `self.fd` is a valid open directory fd and `dot` is NUL-terminated.
+            let raw = unsafe { openat(self.fd.as_raw_fd(), dot.as_ptr(), open_flags) };
+            if raw < 0 {
+                return Err(map_open_err(io::Error::last_os_error(), "open lock dir"));
+            }
+            // SAFETY: `raw` is a freshly opened valid descriptor owned by us.
+            let lock_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            loop {
+                // SAFETY: `lock_fd` is a valid open directory fd (not O_PATH).
+                let rc = unsafe { flock(lock_fd.as_raw_fd(), flags::LOCK_EX) };
+                if rc == 0 {
+                    return Ok(DirLockGuard { fd: lock_fd });
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(MediaSpillError::Io {
+                    reason: format!("lock staging directory: {}", err.kind()),
+                });
+            }
+        }
+
+        /// Atomically creates a hardlink in `dest_dir / new_name` referring to `self / old_name`.
+        pub fn link_at(
+            &self,
+            old_name: &str,
+            dest_dir: &DirFd,
+            new_name: &str,
+        ) -> Result<(), MediaSpillError> {
+            let cold = to_cstring(std::ffi::OsStr::new(old_name))?;
+            let cnew = to_cstring(std::ffi::OsStr::new(new_name))?;
+            // SAFETY: both directory fds are valid and both strings are NUL-terminated.
+            let rc = unsafe {
+                linkat(
+                    self.fd.as_raw_fd(),
+                    cold.as_ptr(),
+                    dest_dir.fd.as_raw_fd(),
+                    cnew.as_ptr(),
+                    0,
+                )
+            };
+            if rc < 0 {
+                return Err(map_open_err(io::Error::last_os_error(), "backup linkat"));
             }
             Ok(())
         }
@@ -353,14 +410,27 @@ mod unix_impl {
         verify_sealed_fd(file)
     }
 
-    /// Verifies that `file` is an owner-only, single-link (`nlink == 1`) regular file.
+    /// RAII exclusive advisory lock guard released on drop.
+    pub struct DirLockGuard {
+        fd: OwnedFd,
+    }
+
+    impl Drop for DirLockGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.fd` is a valid open directory fd held by us.
+            let _ = unsafe { flock(self.fd.as_raw_fd(), flags::LOCK_UN) };
+        }
+    }
+
+    /// Verifies that `file` is an owner-only, read-only (`0o400`), single-link (`nlink == 1`)
+    /// regular file.
     pub fn verify_sealed_fd(file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
         let meta = file.metadata().map_err(|e| MediaSpillError::Io {
             reason: format!("stat file descriptor: {}", e.kind()),
         })?;
         if !meta.file_type().is_file()
             || meta.uid() != current_euid()
-            || (meta.mode() & 0o077) != 0
+            || (meta.mode() & 0o777) != 0o400
             || meta.nlink() != 1
         {
             return Err(MediaSpillError::PathEscape {
@@ -453,92 +523,7 @@ pub(super) use unix_impl::{
 };
 
 #[cfg(not(unix))]
-mod unsupported_impl {
-    use super::*;
-
-    #[derive(Debug)]
-    pub struct DirFd;
-
-    fn unsupported() -> MediaSpillError {
-        MediaSpillError::InvalidConfig {
-            reason: "OPT-15 descriptor-pinned media spill requires a Unix platform".into(),
-        }
-    }
-
-    impl DirFd {
-        pub fn open_fs_root() -> Result<Self, MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn open_dir_at(&self, _name: &str) -> Result<Self, MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn mkdir_and_open_dir_at(&self, _name: &str) -> Result<Self, MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn dir_identity(&self) -> Result<FileIdentity, MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn verify_owner_only_dir(&self) -> Result<(), MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn create_exclusive_rw_file_at(
-            &self,
-            _name: &str,
-        ) -> Result<Option<(File, FileIdentity)>, MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn open_readonly_file_at(
-            &self,
-            _name: &str,
-        ) -> Result<(File, u64, FileIdentity), MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn verify_publish_slot(&self, _name: &str) -> Result<(), MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn open_verified_entry(
-            &self,
-            _name: &str,
-            _expected: FileIdentity,
-        ) -> Result<(File, u64), MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn rename_at(
-            &self,
-            _old_name: &str,
-            _dest_dir: &DirFd,
-            _new_name: &str,
-        ) -> Result<(), MediaSpillError> {
-            Err(unsupported())
-        }
-        pub fn unlink_if_identity_matches(&self, _name: &str, _expected: FileIdentity) {}
-    }
-
-    pub fn seal_staged_file(_file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
-        Err(unsupported())
-    }
-
-    pub fn verify_sealed_fd(_file: &File) -> Result<(FileIdentity, u64), MediaSpillError> {
-        Err(unsupported())
-    }
-
-    pub fn verify_absolute_dir_identity(
-        _path: &Path,
-        _expected: FileIdentity,
-    ) -> Result<(), MediaSpillError> {
-        Err(unsupported())
-    }
-
-    pub fn verify_absolute_path_identity(
-        _path: &Path,
-        _expected: FileIdentity,
-    ) -> Result<(), MediaSpillError> {
-        Err(unsupported())
-    }
-}
-
-#[cfg(not(unix))]
-pub(super) use unsupported_impl::{
+pub(super) use super::spill_dirfd_unsupported::{
     DirFd, seal_staged_file, verify_absolute_dir_identity, verify_absolute_path_identity,
     verify_sealed_fd,
 };
