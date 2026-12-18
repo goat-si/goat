@@ -368,7 +368,12 @@ impl TabHandle {
     pub(crate) fn target(&self) -> CdpTarget {
         match self.external_tab_id {
             Some(id) => CdpTarget::chrome_tab(id, None),
-            None => CdpTarget::session(self.session_id.clone()),
+            None => {
+                let current_session = self
+                    .with_tab(|t| t.session_id.clone())
+                    .unwrap_or_else(|| self.session_id.clone());
+                CdpTarget::session(current_session)
+            }
         }
     }
 
@@ -381,26 +386,70 @@ impl TabHandle {
         match (self.external_tab_id, child_session) {
             (Some(id), child) => CdpTarget::chrome_tab(id, child),
             (None, Some(child)) => CdpTarget::session(child),
-            (None, None) => CdpTarget::session(self.session_id.clone()),
+            (None, None) => self.target(),
         }
     }
 
     /// Raw CDP call returning [`CdpError`] so callers can inspect protocol error codes.
+    ///
+    /// Enforces the per-tool-call cancellation fence and performs a single-flight session
+    /// re-attach on `-32001` ("Session with given id not found") for headless tabs.
     pub(crate) async fn cdp_raw(
         &self,
         method: &str,
         params: Value,
         until: Instant,
     ) -> Result<Value, CdpError> {
+        let fence = self.browser.call_fences.get(&self.request_id);
+        if fence
+            .as_deref()
+            .is_some_and(super::stability::CallFence::is_cancelled)
+        {
+            return Err(CdpError::Timeout);
+        }
         let until = until.min(self.deadline);
         if Instant::now() >= until {
             return Err(CdpError::Timeout);
         }
         let target = self.target();
-        self.browser
-            .transport
-            .call(&target, method, params, until)
-            .await
+        let first_attempt = if let Some(ref f) = fence {
+            let cancelled = f.notified();
+            tokio::pin!(cancelled);
+            cancelled.as_mut().enable();
+            if f.is_cancelled() {
+                return Err(CdpError::Timeout);
+            }
+            tokio::select! {
+                res = self.browser.transport.call(&target, method, params.clone(), until) => res,
+                () = &mut cancelled => return Err(CdpError::Timeout),
+            }
+        } else {
+            self.browser
+                .transport
+                .call(&target, method, params.clone(), until)
+                .await
+        };
+        match first_attempt {
+            Ok(val) => Ok(val),
+            Err(err)
+                if self.external_tab_id.is_none()
+                    && super::stability::is_session_not_found_error(&err) =>
+            {
+                let stale_sid = target.session_id.as_deref().unwrap_or("");
+                let new_sid = super::stability::reattach_session_once(
+                    &self.browser,
+                    &self.tab_id,
+                    stale_sid,
+                    until,
+                )
+                .await?;
+                self.browser
+                    .transport
+                    .call(&CdpTarget::session(new_sid), method, params, until)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// One CDP call on the tab's session, bounded by the op deadline.

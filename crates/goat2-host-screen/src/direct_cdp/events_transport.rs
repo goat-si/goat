@@ -164,6 +164,8 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 state.drop_tab(&tab_id);
             }
         }
-        TransportEvent::DownloadObserved { .. } => {}
+        TransportEvent::DownloadObserved { filename, .. } => {
+            let _sanitized = super::super::download_filename::sanitize_download_filename(&filename);
+        }
     }
 }

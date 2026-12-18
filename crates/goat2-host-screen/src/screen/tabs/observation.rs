@@ -118,6 +118,14 @@ pub(super) fn render_element_body(element: &Value) -> String {
             body.push_str(&format!(" selected={:?}", labels.join(", ")));
         }
     }
+    if let Some(exact_value) = element
+        .get("field")
+        .and_then(|field| field.get("value"))
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+    {
+        body.push_str(&format!(" value={exact_value:?}"));
+    }
     if let Some(text) = element["text"].as_str() {
         body.push(' ');
         body.push_str(text);

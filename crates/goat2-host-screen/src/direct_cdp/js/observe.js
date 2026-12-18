@@ -38,6 +38,38 @@
   var NON_SENSITIVE_INPUT_TYPES = { checkbox: true, radio: true, button: true, submit: true, reset: true, image: true, range: true, color: true, file: true };
   var CARD_CANDIDATE_RE = /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})(?![0-9]|-[0-9])/g;
   var CARD_ISSUER_RE = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9]|9)/;
+  var tracker = globalThis.__goat2_sensitive_tracker__ || null;
+  if (tracker && typeof tracker.ensureDocument === "function") {
+    try { tracker.ensureDocument(document); } catch (_) {}
+  }
+  var nativeInputValueGet = (function () {
+    try {
+      var d = typeof HTMLInputElement !== "undefined" ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value") : null;
+      return d && typeof d.get === "function" ? d.get : null;
+    } catch (_) { return null; }
+  })();
+  var nativeTextareaValueGet = (function () {
+    try {
+      var d = typeof HTMLTextAreaElement !== "undefined" ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value") : null;
+      return d && typeof d.get === "function" ? d.get : null;
+    } catch (_) { return null; }
+  })();
+  function safeReadFieldValue(el, tag) {
+    try {
+      if (tracker && typeof tracker.readInputValue === "function") return tracker.readInputValue(el);
+      if (tag === "INPUT" && nativeInputValueGet) {
+        var iv = nativeInputValueGet.call(el);
+        return typeof iv === "string" ? iv : "";
+      }
+      if (tag === "TEXTAREA" && nativeTextareaValueGet) {
+        var tv = nativeTextareaValueGet.call(el);
+        return typeof tv === "string" ? tv : "";
+      }
+      return typeof el.value === "string" ? el.value : "";
+    } catch (_) {
+      return "";
+    }
+  }
 
   function passesLuhn(digits) {
     if (digits.length < 13 || digits.length > 19) return false;
@@ -226,7 +258,7 @@
     } else if (tag === "INPUT" && type === "file") {
       filled = Boolean(el.files && el.files.length > 0);
     } else if (tag === "INPUT" || tag === "TEXTAREA") {
-      filled = typeof el.value === "string" && el.value.length > 0;
+      filled = safeReadFieldValue(el, tag).length > 0;
     } else if (isEditable) {
       filled = ((el.textContent || "").trim().length > 0);
     }
@@ -234,7 +266,7 @@
     var rawTextSecurity = style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "";
     var textSecurity = String(rawTextSecurity).trim().toLowerCase();
     var maskedByCss = textSecurity !== "" && textSecurity !== "none";
-    var autocomplete = el.getAttribute("autocomplete") || "";
+    var autocomplete = (tracker && typeof tracker.readAttr === "function" ? tracker.readAttr(el, "autocomplete") : el.getAttribute("autocomplete")) || "";
     var associatedLabels = allLabelTextsForInput(el);
     var hints = [
       el.getAttribute("name") || "",
@@ -244,9 +276,16 @@
       el.getAttribute("title") || ""
     ].concat(associatedLabels);
     var excludedControl = tag === "INPUT" && Boolean(NON_SENSITIVE_INPUT_TYPES[type]);
+    var trackedSensitive = false;
+    if (tracker && typeof tracker.isTrackedSensitive === "function") {
+      try { trackedSensitive = Boolean(tracker.isTrackedSensitive(el)); } catch (_) {}
+    }
+    var rawFieldValue = (tag === "INPUT" || tag === "TEXTAREA")
+      ? safeReadFieldValue(el, tag)
+      : (isEditable ? (el.textContent || "") : "");
     var sensitive = false;
     if (!excludedControl) {
-      sensitive = type === "password" || maskedByCss || SENSITIVE_AUTOCOMPLETE.test(autocomplete);
+      sensitive = trackedSensitive || type === "password" || maskedByCss || SENSITIVE_AUTOCOMPLETE.test(autocomplete);
       if (!sensitive) {
         for (var i = 0; i < hints.length; i += 1) {
           if (hints[i] && SENSITIVE_HINT.test(hints[i])) {
@@ -255,13 +294,8 @@
           }
         }
       }
-      if (!sensitive) {
-        var rawFieldValue = (tag === "INPUT" || tag === "TEXTAREA")
-          ? (typeof el.value === "string" ? el.value : "")
-          : (isEditable ? (el.textContent || "") : "");
-        if (containsLuhnCardNumber(rawFieldValue)) {
-          sensitive = true;
-        }
+      if (!sensitive && containsLuhnCardNumber(rawFieldValue)) {
+        sensitive = true;
       }
     }
 
@@ -269,6 +303,9 @@
     if (el.required === true || el.getAttribute("aria-required") === "true") state.required = true;
     if (checked !== undefined) state.checked = checked;
     if (selected !== undefined) state.selected = selected;
+    if (!sensitive && (kind === "number" || kind === "range") && rawFieldValue.length > 0 && !containsLuhnCardNumber(rawFieldValue)) {
+      state.value = rawFieldValue;
+    }
     return { field: state, sensitive: sensitive };
   }
 

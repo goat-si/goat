@@ -88,19 +88,19 @@ pub(super) fn handle_with_target(
                     Some(SessionRole::Tab(tab)) => {
                         state.drop_tab(&tab);
                     }
-                    Some(SessionRole::Child { tab, .. }) => {
-                        state.sessions.remove(detached);
-                        if let Some(tab_id) = tab
-                            && let Some(entry) = state.tabs.get_mut(&tab_id)
-                        {
-                            entry.frame_sessions.retain(|_, sid| sid != detached);
-                        }
+                    Some(SessionRole::Child { .. }) => {
+                        super::stability::cleanup_detached_oopif(
+                            &mut state,
+                            Some(detached),
+                            None,
+                            None,
+                        );
                     }
                     None => {}
                 }
             }
         }
-        "Target.targetDestroyed" | "Target.targetCrashed" => {
+        "Target.targetDestroyed" => {
             if let Some(target) = str_at(params, "/targetId") {
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.pending_pages.remove(target);
@@ -111,16 +111,88 @@ pub(super) fn handle_with_target(
                     .map(|t| t.tab_id.clone());
                 if let Some(tab) = tab {
                     state.drop_tab(&tab);
+                } else {
+                    super::stability::cleanup_detached_oopif(&mut state, None, None, Some(target));
+                }
+            }
+        }
+        "Target.targetCrashed" | "Target.crashed" => {
+            if let Some(target) = str_at(params, "/targetId") {
+                let tab_info = {
+                    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.pending_pages.remove(target);
+                    let found = state
+                        .tabs
+                        .values()
+                        .find(|t| t.target_id == target)
+                        .map(|t| (t.tab_id.clone(), t.external_tab_id.is_none()));
+                    if found.is_none() {
+                        super::stability::cleanup_detached_oopif(
+                            &mut state,
+                            None,
+                            None,
+                            Some(target),
+                        );
+                    }
+                    found
+                };
+                if let Some((tab_id, headless)) = tab_info {
+                    if headless {
+                        let browser = browser.clone();
+                        tokio::spawn(async move {
+                            let deadline = Instant::now() + CALL_BUDGET;
+                            if super::stability::recover_crashed_target_once(
+                                &browser, &tab_id, deadline,
+                            )
+                            .await
+                            .is_err()
+                            {
+                                browser
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .drop_tab(&tab_id);
+                            }
+                        });
+                    } else {
+                        browser
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .drop_tab(&tab_id);
+                    }
                 }
             }
         }
         "Inspector.targetCrashed" => {
-            if let Some(tab) = tab_of_session(browser, session) {
-                browser
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .drop_tab(&tab);
+            if let Some(tab_id) = tab_of_session(browser, session) {
+                let headless = browser
+                    .with_tab(&tab_id, |t| t.external_tab_id.is_none())
+                    .unwrap_or(false);
+                if headless {
+                    let browser = browser.clone();
+                    tokio::spawn(async move {
+                        let deadline = Instant::now() + CALL_BUDGET;
+                        if super::stability::recover_crashed_target_once(
+                            &browser, &tab_id, deadline,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            browser
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .drop_tab(&tab_id);
+                        }
+                    });
+                } else {
+                    browser
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .drop_tab(&tab_id);
+                }
             }
         }
         "Target.targetInfoChanged" => {
@@ -148,12 +220,8 @@ pub(super) fn handle_with_target(
         }
         "Page.frameDetached" => {
             if let Some(frame) = str_at(params, "/frameId") {
-                browser
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .frames
-                    .detached(frame);
+                let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                super::stability::cleanup_detached_oopif(&mut state, None, Some(frame), None);
             }
         }
         "Page.frameNavigated" => on_frame_navigated(browser, session, params),
@@ -252,12 +320,17 @@ fn on_request_paused(
         Some(target) => target.clone(),
         None => match session {
             Some(s) => CdpTarget::session(s.to_owned()),
-            None => return,
+            None => CdpTarget::browser(),
         },
     };
     let frame_id = str_at(params, "/frameId");
     let is_document = str_at(params, "/resourceType") == Some("Document");
-    let allowed = if let Some(session) = session {
+    let is_browser_level = session.is_none()
+        && raw_target.is_none_or(|t| t.external_tab_id.is_none() && t.session_id.is_none());
+    let allowed = if is_browser_level {
+        // Browser-level Fetch fence event (catches sandboxed `srcdoc` and early OOPIFs).
+        super::fetch_fence::evaluate_browser_paused(browser, params)
+    } else if let Some(session) = session {
         let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
         let role = state.sessions.get(session).cloned();
         let (tab, worker_url, context_id) = match &role {
