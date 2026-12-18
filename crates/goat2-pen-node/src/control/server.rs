@@ -67,13 +67,22 @@ pub(crate) async fn serve(
 }
 
 async fn handle(core: Arc<Core>, registry: Arc<Registry>, mut conn: ControlConn) {
-    let timeout = core.settings().limits.request_timeout;
-    let Ok(line) = conn.reader.read_line(REQUEST_LINE_CAP, timeout).await else {
+    let Some(line) = read_request(&core, &mut conn).await else {
         return;
     };
     serve_request(Arc::clone(&core), registry, conn, line).await;
     // Any op may have changed what decides the zero-relay gate (Go's deferred pokeReach).
     core.poke_reach();
+}
+
+/// One request line under the limits; none when it is late, too long, cut short, or the daemon stops meanwhile.
+async fn read_request(core: &Core, conn: &mut ControlConn) -> Option<Vec<u8>> {
+    let timeout = core.settings().limits.request_timeout;
+    let mut stop = core.stop_signal();
+    tokio::select! {
+        r = conn.reader.read_line(REQUEST_LINE_CAP, timeout) => r.ok(),
+        _ = stop.stopped() => None,
+    }
 }
 
 /// The fail-closed refusal.
@@ -97,7 +106,6 @@ fn op_of(line: &[u8]) -> String {
 }
 
 async fn serve_request(core: Arc<Core>, registry: Arc<Registry>, mut conn: ControlConn, mut line: Vec<u8>) {
-    let limits = core.settings().limits.clone();
     let mut verified = false;
     loop {
         if is_bound_op(&line) {
@@ -132,12 +140,12 @@ async fn serve_request(core: Arc<Core>, registry: Arc<Registry>, mut conn: Contr
                 return;
             }
             verified = true;
-            match conn.reader.read_line(REQUEST_LINE_CAP, limits.request_timeout).await {
-                Ok(next) => {
+            match read_request(&core, &mut conn).await {
+                Some(next) => {
                     line = next;
                     continue;
                 }
-                Err(_) => return,
+                None => return,
             }
         }
         if !verified && !side_effect_free(&req.op) {
