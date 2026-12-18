@@ -53,25 +53,31 @@ nightly GOAT 2 host of 2026-12-18 running as the scheduled background host.
 ## Decision
 
 The probe keeps its answers exact, and git stays the source of them. Before git runs,
-`forge/host/revision_probe.rs` hashes the contents of every file both answers are read from: the
-`.git` folder or `gitdir:` file, `commondir`, `HEAD`, `packed-refs`, every loose ref under the
-repository's `refs` (and a linked worktree's own `refs`), and every config file git reads
-(`forge/host/revision_config.rs`: the repository's `config` and `config.worktree`, the global files, the
-system files including the one under the install prefix of the git on PATH, and every file an
-`include` or `includeIf` names, conditions not evaluated). After git answers the hash is taken again,
-and the answer is kept only when both are equal. A kept answer is returned without a process while
-the hash stays the same, for at most 10 minutes. Contents are hashed, never timestamps, because a moved
-loose ref keeps its length and FAT or HFS+ clocks are coarse.
+`forge/host/revision_probe.rs` hashes the contents of the files both answers are read from: the `.git`
+folder or `gitdir:` file, `commondir`, `HEAD`, `packed-refs`, every loose ref under the repository's
+`refs` (and a linked worktree's own `refs`), and the config files (`forge/host/revision_config.rs`): the
+repository's `config` and `config.worktree`, the global files (or the absolute `GIT_CONFIG_GLOBAL`), and
+the system files (`GIT_CONFIG_SYSTEM`, `/etc/gitconfig`, `%PROGRAMDATA%\Git\config` and the one under the
+install prefix of the git on PATH). Config files are hashed as bytes and never parsed. After git
+answers the hash is taken again, and the answer is kept only when both are equal. A kept answer is
+returned without a process while the hash stays the same, for at most 10 minutes. Contents are hashed,
+never timestamps, because a moved loose ref keeps its length and FAT or HFS+ clocks are coarse.
 
-The hash gives up, and git runs as before, for reftable repositories, `refStorage` in the repository
-config, environment variables that move the repository, its config or its refs, a `.git` without a
-valid `HEAD`, `objects` and `refs`, HEAD naming something outside `refs/`, a link or special file inside
-the repository files it reads (config files may be links to regular files), an include form it does
-not resolve (`~user`, `%(prefix)`), more than 4096 directory entries under `refs`, more than 64 config
-files or more than 8 MiB read. The folder is resolved to its physical path first, as git does. git's
-fatal exit (128) for `@{upstream}` is kept as "no upstream"; a timeout, a failed start or any other exit
-is never kept. The cache holds 256 folders and forgets the least recently used first. File reads run
-through `goat2_engine_api::fs_gate::probe`, so a stuck folder cannot park a runtime worker.
+The hash gives up, and git runs as before, for reftable repositories, an `include`/`includeIf` section or
+`refStorage` in the repository config, environment variables that move the repository, its config or
+its refs (a relative `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` included), a `.git` without a valid `HEAD`,
+`objects` and `refs`, HEAD or a loose ref naming something outside `refs/`, a link or special file
+inside the repository files it reads (config files may be links to regular files), more than 4096
+directory entries under `refs`, or more than 8 MiB read. The folder is resolved to its physical path
+first, as git does. For `@{upstream}`, git runs with `LC_ALL=C`, and only its fatal exit with one of its
+"no upstream" messages (none configured, not stored as a remote-tracking branch, a missing ref, no
+branch) is kept as "no upstream"; a timeout, a failed start or any other failure is never kept. The
+cache holds 256 folders and forgets the least recently used first. File reads run through
+`goat2_engine_api::fs_gate::probe`, so a stuck folder cannot park a runtime worker.
+
+Known limits, each bounded by the 10 minute expiry: files a global or system config includes are not
+hashed, nor a system config compiled into a place not listed above; a ref that moves and moves back
+entirely while one git run reads (between the two hashes) can leave that run's answer kept.
 
 Not changed, recorded for later work:
 
@@ -85,11 +91,17 @@ Not changed, recorded for later work:
 
 ## Review
 
-Independent review of `9d1ef327` (P0 0, P1 6, P2 2): refs outside `refs/heads` and `refs/remotes`, an
-incomplete nested `.git` and links in the folder path, global, system and included config, transient
-non-zero exits kept as "no upstream", a ref moving and coming back while git read, and unbounded or
-link-following directory reads; LRU ties and devlog wording as P2. All are addressed by the decision
-above.
+- Round 1 on `9d1ef327` (P0 0, P1 6, P2 2): refs outside `refs/heads` and `refs/remotes`, an incomplete
+  nested `.git` and links in the folder path, global, system and included config, transient non-zero
+  exits kept as "no upstream", a ref moving and coming back while git read, unbounded or link-following
+  directory reads; LRU ties and devlog wording. Addressed in `a1fb4e10`.
+- Round 2 on `a1fb4e10` (P0 0, P1 5, P2 3): gaps in the include parser (byte order mark, escapes,
+  quoting), `GIT_CONFIG_NOSYSTEM` values and relative overrides, include targets on unreachable shares,
+  exit 128 being git's generic fatal status, a loose symbolic ref pointing outside `refs/`; the
+  between-hashes race, an `Instant` subtraction in a test helper, devlog wording. Addressed by dropping
+  the parser (config hashed as bytes, repository includes give up), classifying "no upstream" by
+  message under `LC_ALL=C`, checking every loose ref, and expiring entries by deadline; the race is the
+  known limit above.
 
 ## Verification (Windows 11, native)
 
@@ -97,5 +109,5 @@ above.
   `cargo test -p goat2-host-forge --lib revision_probe` failed 3 of 5: an unchanged repository started
   8 gits for 4 reads (expected 2), a linked worktree 4 (expected 2), a branch without upstream 14
   (expected 12).
-- Fail first, review round: with the ref walk narrowed back to `refs/heads` and `refs/remotes`,
+- Fail first, review round 1: with the ref walk narrowed back to `refs/heads` and `refs/remotes`,
   `an_upstream_outside_refs_remotes_is_followed` returned the old upstream.

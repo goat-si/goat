@@ -127,26 +127,31 @@ impl ForgeHost {
             )
             .await
             .ok()?;
-        let upstream = match self
+        // English messages (LC_ALL=C), so "no upstream" can be told apart from any other failure.
+        let read = self
             .git
-            .stdout(
+            .run(
                 "read discovery upstream",
                 cwd,
                 &["rev-parse", "--verify", "@{upstream}"],
+                crate::worktree::git::GitOptions {
+                    env: vec![("LC_ALL".to_owned(), "C".to_owned())],
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
             )
-            .await
-        {
-            Ok(value) => Ok(Some(value.trim().to_owned())),
-            // git's fatal exit: no upstream configured, or one not stored as a ref. The same files
-            // give the same answer, so it is kept like any other.
-            Err(error)
-                if error.reason == GitFailureReason::NonZeroExit
-                    && error.exit_code == Some(128) =>
+            .await;
+        let upstream = match read {
+            Ok(out) if out.stdout_truncated || out.stdout_unfinished => Err(()),
+            Ok(out) if out.success() => Ok(Some(out.stdout.trim().to_owned())),
+            // git's answer that HEAD has no upstream: the same files give it again, so it is kept.
+            Ok(out)
+                if out.exit_code == Some(128) && revision_probe::says_no_upstream(&out.stderr) =>
             {
                 Ok(None)
             }
-            // A timeout, a failed start or any other exit says nothing about the upstream: never kept.
-            Err(_) => Err(()),
+            // A timeout, a failed start or any other failure says nothing about the upstream: never kept.
+            _ => Err(()),
         };
         let revision = (head.trim().to_owned(), upstream.clone().unwrap_or(None));
         // Kept only when nothing moved while git read: the fingerprint is taken again and must match.

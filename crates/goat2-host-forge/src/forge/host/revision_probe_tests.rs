@@ -81,10 +81,7 @@ async fn an_unchanged_repository_is_answered_without_starting_git() {
     );
 
     // After MAX_AGE git answers again whatever the fingerprint says.
-    host.revision_cache
-        .lock()
-        .unwrap()
-        .age(revision_probe::MAX_AGE);
+    host.revision_cache.lock().unwrap().expire_all();
     assert_eq!(host.discovery_revision(repo.path()).await, first);
     assert_eq!(probes(repo.path()), 4, "an old answer is read again");
 }
@@ -195,7 +192,7 @@ async fn an_upstream_outside_refs_remotes_is_followed() {
 }
 
 #[tokio::test]
-async fn an_upstream_set_in_an_included_config_is_followed() {
+async fn a_repository_config_with_an_include_always_reads_git() {
     let repo = repo_with_upstream();
     let path = repo.path();
     git_in(path, &["branch", "--unset-upstream"]);
@@ -218,7 +215,11 @@ async fn an_upstream_set_in_an_included_config_is_followed() {
         host.discovery_revision(path).await,
         Some((head.clone(), Some(head.clone())))
     );
-    assert_eq!(probes(path), seen);
+    assert!(
+        probes(path) > seen,
+        "an include is not followed: git answers"
+    );
+    let seen = probes(path);
 
     std::fs::write(&included, "# no tracking\n").unwrap();
     assert_eq!(
@@ -294,27 +295,46 @@ fn the_fingerprint_gives_up_where_it_cannot_follow_git() {
 
     let config = path.join(".git").join("config");
     let original = std::fs::read(&config).unwrap();
-    for (include, followed) in [
-        ("[include]\n\tpath = missing.config\n", true),
-        (
-            "[includeIf \"gitdir:/x/\"]\n\tpath = \"other.config\" # note\n",
-            true,
-        ),
-        ("[include]\n\tpath = %(prefix)/etc/x\n", false),
-        ("[include]\n\tpath = ~someone/x\n", false),
-        ("[include] path = inline\n", false),
+    for (extra, followed) in [
+        ("[core]\n\tfilemode = false\n", true),
+        ("[include]\n\tpath = other.config\n", false),
+        ("[includeIf \"gitdir:/x/\"]\n\tpath = other.config\n", false),
+        ("[ Include ]\n\tpath = other.config\n", false),
+        ("[extensions]\n\trefStorage = files\n", false),
     ] {
         let mut with = original.clone();
-        with.extend_from_slice(include.as_bytes());
+        with.extend_from_slice(extra.as_bytes());
         std::fs::write(&config, &with).unwrap();
         assert_eq!(
             revision_probe::fingerprint(path).is_some(),
             followed,
-            "{include}"
+            "{extra}"
         );
     }
+    // A byte order mark before the first section does not hide an include.
+    std::fs::write(&config, b"\xef\xbb\xbf[include]\n\tpath = other.config\n").unwrap();
+    assert_eq!(
+        revision_probe::fingerprint(path),
+        None,
+        "include after a BOM"
+    );
     std::fs::write(&config, &original).unwrap();
     assert!(revision_probe::fingerprint(path).is_some());
+
+    // A loose symbolic ref must point into refs/ (its target is then hashed too).
+    let alias = path.join(".git").join("refs").join("heads").join("alias");
+    std::fs::write(&alias, "ref: refs/heads/main\n").unwrap();
+    assert!(
+        revision_probe::fingerprint(path).is_some(),
+        "alias into refs/"
+    );
+    std::fs::write(&alias, "ref: ORIG_HEAD\n").unwrap();
+    assert_eq!(
+        revision_probe::fingerprint(path),
+        None,
+        "alias outside refs/"
+    );
+    std::fs::remove_file(&alias).unwrap();
 
     let broken = tempfile::tempdir().unwrap();
     std::fs::write(broken.path().join(".git"), "gitdir: missing\n").unwrap();
@@ -355,28 +375,28 @@ fn a_link_inside_refs_is_not_followed() {
 }
 
 #[test]
-fn include_paths_reads_git_config_syntax() {
-    let text = b"[core]\n\tpath = not-an-include\n[include]\n\tpath = a.config\n\tPath = \"b c.config\" ; note\n[includeIf \"onbranch:main\"]\n\tpath = C:\\\\x\\\\d.config\n[user]\n\tpath = no\n";
-    assert_eq!(
-        revision_probe::include_paths(text),
-        Some(vec![
-            "a.config".to_owned(),
-            "b c.config".to_owned(),
-            "C:\\x\\d.config".to_owned(),
-        ])
-    );
-    assert_eq!(
-        revision_probe::include_paths(b"[include]\n\tpath = a\\\n"),
-        None
-    );
-    assert_eq!(
-        revision_probe::include_paths(b"[include]\n\tpath = \"open\n"),
-        None
-    );
-    assert_eq!(
-        revision_probe::include_paths(b"[include]\n\tpath = bad\\q\n"),
-        None
-    );
+fn only_git_s_no_upstream_answers_are_kept() {
+    // What git 2.55 prints with LC_ALL=C for each case (exit 128).
+    for stderr in [
+        "fatal: no upstream configured for branch 'main'\n",
+        "fatal: Needed a single revision\n",
+        "fatal: upstream branch 'refs/heads/main' not stored as a remote-tracking branch\n",
+        "fatal: HEAD does not point to a branch\n",
+    ] {
+        assert!(revision_probe::says_no_upstream(stderr), "{stderr}");
+    }
+    for stderr in [
+        "fatal: bad config line 3 in file .git/config\n",
+        "fatal: unable to access '.git/config': Permission denied\n",
+        "error: no upstream configured\n",
+        "",
+    ] {
+        assert!(!revision_probe::says_no_upstream(stderr), "{stderr}");
+    }
+    assert!(revision_probe::include_or_ref_storage(b"[includeIf \"x\"]"));
+    assert!(!revision_probe::include_or_ref_storage(
+        b"[core]\n\tbare = false\n"
+    ));
 }
 
 #[test]
@@ -399,7 +419,7 @@ fn the_cache_forgets_the_least_recently_used_folder_first() {
     assert_eq!(cache.get(Path::new("/r/1"), &[1; 32]), None, "evicted");
     assert_eq!(cache.get(Path::new("/r/new"), &[7; 32]), Some(answer()));
 
-    cache.age(revision_probe::MAX_AGE);
+    cache.expire_all();
     assert_eq!(
         cache.get(Path::new("/r/new"), &[7; 32]),
         None,

@@ -8,16 +8,17 @@
 //!
 //! Before git runs, this hashes the contents of every file both answers are read from: the worktree's
 //! `.git` (a folder, or a `gitdir:` file and the linked worktree's `commondir`), `HEAD`, `packed-refs`,
-//! every loose ref under the repository's `refs` (and a linked worktree's own `refs`), and every config
-//! file git reads (revision_config.rs). Contents, never timestamps: a loose ref keeps its length when it
+//! every loose ref under the repository's `refs` (and a linked worktree's own `refs`), and the config
+//! files (revision_config.rs). Contents, never timestamps: a loose ref keeps its length when it
 //! moves, and a coarse file system clock (FAT, HFS+) could hide two updates in one tick. The caller
 //! takes the fingerprint again after git answered and keeps the answer only when both are equal; it
 //! is then reused while the fingerprint stays the same, for at most [MAX_AGE].
 //!
 //! Anything the hash does not follow makes it give up, and git runs as before: a reftable repository,
 //! environment variables that move the repository, its config or its refs, a `.git` that is not a
-//! complete repository, HEAD naming something outside `refs/`, a link or a special file where a file or
-//! folder is read, an include it cannot resolve, or more entries or bytes than the caps.
+//! complete repository, HEAD or a loose ref naming something outside `refs/`, a link or a special file
+//! where a repository file or folder is read, a repository config with an include, or more entries or
+//! bytes than the caps.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -36,8 +37,8 @@ pub(super) const MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Repositories remembered at once; the least recently used one is forgotten first.
 pub(super) const REVISION_CACHE_CAPACITY: usize = 256;
 /// A kept answer is read again from git after this long whatever the fingerprint says, so a config
-/// source git reads that is not hashed (a system config compiled into an unusual place) cannot keep
-/// an old answer for longer.
+/// source git reads that is not hashed (a file a global or system config includes, a system config
+/// compiled into an unusual place) cannot keep an old answer for longer.
 pub(super) const MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Variables that make git read another repository, other refs or config the hash does not follow.
@@ -54,6 +55,24 @@ const ENV_THAT_MOVES_REFS: &[&str] = &[
     "GIT_CONFIG_COUNT",
     "GIT_REF_FORMAT",
 ];
+
+/// What git, run with `LC_ALL=C`, prints on its fatal exit when HEAD has no upstream to resolve: none
+/// configured, one not stored as a remote-tracking ref, one whose ref does not exist, or no branch.
+const NO_UPSTREAM: &[&str] = &[
+    "no upstream configured for branch",
+    "not stored as a remote-tracking branch",
+    "Needed a single revision",
+    "HEAD does not point to a branch",
+    "no such branch",
+];
+
+/// Whether git's error for `rev-parse --verify @{upstream}` says there is no upstream, an answer the
+/// same files always give. Anything else (a config git could not read, a crash) is not.
+pub(super) fn says_no_upstream(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        line.starts_with("fatal: ") && NO_UPSTREAM.iter().any(|text| line.contains(text))
+    })
+}
 
 /// SHA-256 of the files HEAD and its upstream are read from.
 pub(super) type Fingerprint = [u8; 32];
@@ -156,7 +175,10 @@ impl Reader {
             }
             files.sort();
             for path in files {
-                self.file(b"ref", &path)?;
+                let contents = self.file(b"ref", &path)??;
+                if !ref_is_followed(&contents) {
+                    return None;
+                }
             }
             dirs.sort();
             // Reversed so the stack visits sub-folders in name order.
@@ -171,9 +193,10 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
-/// What HEAD may hold for the hash to follow it: a symbolic ref into `refs/`, or an object id.
-fn head_is_followed(head: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(head) else {
+/// What HEAD or a loose ref may hold for the hash to follow it: a symbolic ref into `refs/` (whose
+/// target is hashed too), or an object id.
+fn ref_is_followed(contents: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(contents) else {
         return false;
     };
     let text = text.trim_end();
@@ -224,7 +247,7 @@ pub(super) fn fingerprint(cwd: &Path) -> Option<Fingerprint> {
     };
     // A `.git` git would not take for a repository (it walks on past it): not followed here.
     let head = reader.file(b"head", &git_dir.join("HEAD"))??;
-    if !head_is_followed(&head) {
+    if !ref_is_followed(&head) {
         return None;
     }
     let common_dir = match reader.file(b"commondir", &git_dir.join("commondir"))? {
@@ -252,7 +275,7 @@ pub(super) fn fingerprint(cwd: &Path) -> Option<Fingerprint> {
 struct CachedRevision {
     fingerprint: Fingerprint,
     revision: Revision,
-    stored: Instant,
+    expires: Instant,
     used: u64,
 }
 
@@ -273,7 +296,7 @@ impl RevisionCache {
     pub(super) fn get(&mut self, cwd: &Path, fingerprint: &Fingerprint) -> Option<Revision> {
         let used = self.next_use();
         let entry = self.entries.get_mut(cwd)?;
-        if entry.fingerprint != *fingerprint || entry.stored.elapsed() >= MAX_AGE {
+        if entry.fingerprint != *fingerprint || Instant::now() >= entry.expires {
             return None;
         }
         entry.used = used;
@@ -298,7 +321,7 @@ impl RevisionCache {
             CachedRevision {
                 fingerprint,
                 revision,
-                stored: Instant::now(),
+                expires: Instant::now() + MAX_AGE,
                 used,
             },
         );
@@ -309,17 +332,15 @@ impl RevisionCache {
         self.entries.len()
     }
 
-    /// Makes every kept answer `by` older (tests).
+    /// Makes every kept answer expire now, as if [MAX_AGE] had passed (tests).
     #[cfg(test)]
-    pub(super) fn age(&mut self, by: Duration) {
+    pub(super) fn expire_all(&mut self) {
+        let now = Instant::now();
         for entry in self.entries.values_mut() {
-            entry.stored = entry
-                .stored
-                .checked_sub(by)
-                .expect("an instant that far back");
+            entry.expires = now;
         }
     }
 }
 
 #[cfg(test)]
-pub(super) use config::include_paths;
+pub(super) use config::include_or_ref_storage;
