@@ -576,11 +576,19 @@ impl Goat2PhoneAdapter {
                 self.scroll_until_visible_sidecar(&target, options, act_fg, expected_peer)
                     .await
             } else {
-                match self
+                let dispatch_started = std::time::Instant::now();
+                let result = self
                     .sidecar
                     .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
-                    .await
-                {
+                    .await;
+                let result = match &command {
+                    PhoneCommand::OpenApp { bundle_id } => {
+                        self.settle_open_app(&target, bundle_id, dispatch_started, result)
+                            .await
+                    }
+                    _ => result,
+                };
+                match result {
                     Ok(r) => {
                         if effect_bearing && r.effect.is_tainting() {
                             self.mark_adapter_tainted(&device_id);

@@ -538,6 +538,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The foreground app could not be identified.",
             "Ask the person to bring an allowed app to the foreground, then call phone.observe() to verify it.",
         ),
+        "app_unresponsive" => (
+            "app_unresponsive",
+            "The foreground app is too slow to answer accessibility queries, so it could not be identified; nothing was sent.",
+            goat2_phone::recovery_next_step("app_unresponsive").unwrap_or(
+                "The app may be hung. Report an app hang, or call phone.press('home') to leave it, then phone.observe().",
+            ),
+        ),
         "foreground_changed" => (
             "foreground_changed",
             "The foreground app changed since the last observation.",
