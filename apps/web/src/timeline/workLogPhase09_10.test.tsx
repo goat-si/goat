@@ -253,6 +253,18 @@ describe("Phase 09: Work-Log 6 Custom Micro-Glyphs & Same-Kind Mid-Dot Deduplica
       // Never stacks opacity-70 / brightness-60 on monochrome work-log glyphs.
       expect(svg?.getAttribute("class") ?? "").not.toContain("opacity-70");
       expect(svg?.getAttribute("class") ?? "").not.toContain("brightness-60");
+      // Harmonized full-ink optical weight: no washed-out stroke-opacity mismatch on any glyph.
+      expect(svg?.querySelector("[stroke-opacity]")).toBeNull();
+      if (expectedGlyph === "orchestration") {
+        // Sleek filled terminal nodes (r=1.25) instead of heavy stroked donuts that read 2x darker.
+        const nodes = [...(svg?.querySelectorAll("circle") ?? [])];
+        expect(nodes).toHaveLength(3);
+        for (const circle of nodes) {
+          expect(circle.getAttribute("r")).toBe("1.25");
+          expect(circle.getAttribute("fill")).toBe("currentColor");
+          expect(circle.getAttribute("stroke")).toBe("none");
+        }
+      }
     },
   );
 

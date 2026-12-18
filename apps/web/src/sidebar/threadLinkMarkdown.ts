@@ -1,4 +1,4 @@
-// The Markdown a thread's Copy > Thread and the copy-thread shortcut put on the clipboard. Its own module (P14-5, devlog
+// The Markdown a thread's Copy thread link action and copy-thread shortcut put on the clipboard. Its own module (P14-5, devlog
 // 2026-12-13-p14-5-web-entry-bundle-diet) so the shell seam's copy shortcut does not load sidebar/threadMenu.ts and, through
 // it, packages/shared/src/threadLinks.ts, whose module builds its remark parsers when it loads. A thread on this machine
 // gets the link packages/shared formatThreadLink writes (threadLinkMarkdown.test.ts keeps the two equal).

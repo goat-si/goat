@@ -3,7 +3,7 @@ import type { PenPushTarget } from "./penPushTarget";
 export type PenPushPlatform = "ios" | "android";
 export type PenPushEnvironment = "production" | "sandbox";
 
-/** The two GoatPen native calls the registrar uses (`@goat/mobile-pen-native`). */
+/** The two push calls the registrar uses (penPairingServices.ts pushNative, on Rust). */
 export interface PenPushNative {
   registerPushDevice(options: {
     noiseKey: string;

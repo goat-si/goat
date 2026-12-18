@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,5 +61,69 @@ class PenDirectHintOwnershipTest {
     } finally {
       executor.shutdownNow()
     }
+  }
+
+  /** The JVM stand-in for AndroidPenHintFiles: java.nio reports a missing item apart from every other failure. */
+  private object NioPenHintFiles : PenHintFiles {
+    override fun list(dir: String): List<String>? = try {
+      java.nio.file.Files.newDirectoryStream(java.nio.file.Paths.get(dir)).use { stream -> stream.map { it.fileName.toString() } }
+    } catch (missing: java.nio.file.NoSuchFileException) {
+      null
+    }
+
+    override fun removeIfPresent(path: String) {
+      java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(path))
+    }
+  }
+
+  @Test fun discardDeletesOnlyAnUnownedFileAndItsTemporarySiblings() {
+    val registry = PenDirectHintOwnership(NioPenHintFiles)
+    val dir = java.nio.file.Files.createTempDirectory("pen-hint-discard").toFile()
+    try {
+      val file = java.io.File(dir, "goat-pen-direct-addrs.json")
+      fun write() = listOf("goat-pen-direct-addrs.json", ".direct-addrs-AbC", "other.json").forEach { java.io.File(dir, it).writeText("{}") }
+      write()
+      assertTrue(registry.discardUnclaimed(file.path))
+      assertEquals(false, file.exists())
+      assertEquals(false, java.io.File(dir, ".direct-addrs-AbC").exists())
+      assertTrue(java.io.File(dir, "other.json").exists())
+      assertTrue(registry.discardUnclaimed(file.path))
+      assertEquals(PenDirectHintOwnership.Owner.UNDECIDED, registry.owner)
+      assertSame(provider, registry.claimRust { provider })
+      write()
+      assertEquals(false, registry.discardUnclaimed(file.path))
+      assertTrue(file.exists())
+      // A missing directory holds nothing.
+      assertTrue(PenDirectHintOwnership(NioPenHintFiles).discardUnclaimed(java.io.File(dir, "never/goat-pen-direct-addrs.json").path))
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test fun discardFailsWhenTheDirectoryCannotBeListed() {
+    val removed = mutableListOf<String>()
+    val unreadable = object : PenHintFiles {
+      override fun list(dir: String): List<String>? = throw java.io.IOException("EACCES (test)")
+      override fun removeIfPresent(path: String) { removed += path }
+    }
+    val registry = PenDirectHintOwnership(unreadable)
+    assertThrows(java.io.IOException::class.java) { registry.discardUnclaimed("/data/hints/goat-pen-direct-addrs.json") }
+    assertEquals(emptyList<String>(), removed)
+    assertEquals(PenDirectHintOwnership.Owner.UNDECIDED, registry.owner)
+  }
+
+  @Test fun discardFailsWhenAFileCannotBeCheckedOrRemoved() {
+    val removed = mutableListOf<String>()
+    val refusing = object : PenHintFiles {
+      override fun list(dir: String): List<String>? = listOf(".direct-addrs-AbC", "other.json")
+      override fun removeIfPresent(path: String) {
+        if (path.endsWith(".direct-addrs-AbC")) throw java.io.IOException("EACCES (test)")
+        removed += path
+      }
+    }
+    assertThrows(java.io.IOException::class.java) {
+      PenDirectHintOwnership(refusing).discardUnclaimed("/data/hints/goat-pen-direct-addrs.json")
+    }
+    assertEquals(listOf("/data/hints/goat-pen-direct-addrs.json"), removed)
   }
 }

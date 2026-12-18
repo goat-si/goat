@@ -6,7 +6,15 @@ const native = vi.hoisted(() => ({
   onTransportActivity: vi.fn((_id: string, _listener: (event: { socketId: string }) => void) => ({ remove() {} })),
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
 }));
-vi.mock("@goat/mobile-pen-native", () => native);
+// The socket double as the Rust transport adapter (mobile Pen L3-A: every Pen socket runs on Rust).
+vi.mock("./penTransportBridge", () => ({
+  resolveRustPenAdapter: async () => ({
+    ...native,
+    compiledRelays: () => ["wss://relay.example"],
+    socketPath: async () => "direct",
+    forgetNodeRelayWinner: async () => {},
+  }),
+}));
 import { readPhoneHello } from "@goat2/client/phone-hello";
 import { RECONNECT_HEALTHY_RESET_MS } from "@goat2/client";
 import { createMobileSocketGovernor } from "./mobile-socket-governor";

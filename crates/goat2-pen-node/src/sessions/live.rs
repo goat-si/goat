@@ -75,11 +75,12 @@ fn admit(core: &Arc<Core>, live: Live) -> Result<Held, AdmitError> {
 /// Holds an accepted link until its handshake ends.
 pub(crate) fn gate_link(core: &Arc<Core>, cut: &Arc<Cut>) -> Result<Held, AdmitError> {
     let cut = Arc::clone(cut);
+    let closes = Arc::clone(core.wire_closes());
     admit(
         core,
         Live {
             keep: Box::new(|_| true),
-            close: Box::new(move |why| cut.cut(close_code_of(&why))),
+            close: Box::new(move |why| cut.cut_counted(close_code_of(&why), Some(closes.begin()))),
         },
     )
 }
@@ -92,9 +93,15 @@ fn keeps(
     move |v| v.member_by_noise(&peer).is_some() && (!dialed || v.member_by_noise(&me).is_some())
 }
 
-/// Holds an outgoing race to the member `peer` (Noise key, base64url): the gate ends it by cancelling `race`.
-pub(crate) fn gate_dial(core: &Arc<Core>, peer: &str, race: &Cancel) -> Result<Held, AdmitError> {
-    let keep = keeps(peer.to_owned(), core.keys().noise_pub.clone(), true);
+/// Holds an outgoing race to the member `peer` (Noise key, base64url): the gate ends it by cancelling `race`. With
+/// `need_self` it also ends when this node stops being a member.
+pub(crate) fn gate_dial(
+    core: &Arc<Core>,
+    peer: &str,
+    race: &Cancel,
+    need_self: bool,
+) -> Result<Held, AdmitError> {
+    let keep = keeps(peer.to_owned(), core.keys().noise_pub.clone(), need_self);
     let race = race.clone();
     admit(
         core,
@@ -117,11 +124,12 @@ pub fn hold_member(
     let keep = keeps(session.remote_b64(), core.keys().noise_pub.clone(), dialed);
     let deferred = Arc::clone(deferred);
     let cut = Arc::clone(session.cut());
+    let closes = Arc::clone(core.wire_closes());
     let held = admit(
         core,
         Live {
             keep: Box::new(move |v| deferred.load(Ordering::SeqCst) || keep(v)),
-            close: Box::new(move |why| cut.cut(close_code_of(&why))),
+            close: Box::new(move |why| cut.cut_counted(close_code_of(&why), Some(closes.begin()))),
         },
     )?;
     session.attach(held);

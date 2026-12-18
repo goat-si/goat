@@ -6,8 +6,8 @@
 //!
 //! The helpers `forward` shares are here too: the peer read from the home (no daemon needed), `Resolve` and
 //! `ResolveExact`, the revoke watch, and [`session_opener`], the one place lane P2-D's outgoing sessions are wired
-//! in. Until that lands it has no opener, so `pipe` and `forward` check their arguments, the home and the member and
-//! then say that opening a session is not supported yet. Not ported here: the traffic report (`traffic.go`, op
+//! in (`goat2_pen_node::wiring::cli_opener`: the sessions lane's initiator and path race, run from this process with
+//! the node's identity and the process PQ policy, as Go's CLI dials). Not ported here: the traffic report (`traffic.go`, op
 //! `traffic.report` is lane P2-D's and best effort: without it nothing printed changes) and the race trace
 //! (`trace.go`, the opener's, printed only with `GOAT2_PEN_TRACE=1`).
 //!
@@ -44,18 +44,20 @@ use super::service::{Out, Stream, dial_rust, say, try_say};
 use crate::channel::Channel;
 use crate::pq_flag::quote;
 
-/// What `pipe` and `forward` say while lane P2-D's outgoing sessions are not wired in.
+/// What `pipe` and `forward` say when no opener is given (tests of the seam).
 pub(super) const NO_OPENER: &str =
     "opening a session to a member is not supported by goat2-pen-rust yet";
 const ORPHANED: &str =
     "nothing reads its output any more (the program that started it ended); session closed";
 const ERR_WATCH_DROPPED: &str = "the pen daemon hung up before it could watch for revocations (it may be stopping or leaving the mesh); run this again once goat2-pen ls answers";
 /// How often a pipe checks that something still reads its output (`readerCheckEvery`).
+#[cfg(unix)]
 const READER_CHECK_EVERY: Duration = Duration::from_millis(250);
 
 /// What dialing a member needs, read from the home (`peer`).
 pub(super) struct Peer {
-    pub id: PenIdentity,
+    pub id: Arc<PenIdentity>,
+    pub channel: Channel,
     pub relays: Vec<String>,
     pub view: View,
 }
@@ -79,12 +81,26 @@ pub(super) fn load_peer(home: &Home, ch: Channel) -> Result<Peer, String> {
     } else {
         env
     };
-    Ok(Peer { id, relays, view })
+    Ok(Peer {
+        id: Arc::new(id),
+        channel: ch,
+        relays,
+        view,
+    })
 }
 
-/// The one place lane P2-D's outgoing sessions are wired in (none until it lands).
-pub(super) fn session_opener(_peer: &Peer) -> Option<Arc<dyn SessionOpener>> {
-    None
+/// The one place lane P2-D's outgoing sessions are wired in: the PQ policy is the process's (`GOAT2_PEN_PQ`, then
+/// `--require-pq`, `main.go:67-70`).
+pub(super) fn session_opener(peer: &Peer, require_pq: bool) -> Option<Arc<dyn SessionOpener>> {
+    let env = std::env::var_os(goat2_pen_proto::pq::env_name(tag(peer.channel)))
+        .map(|v| v.to_string_lossy().into_owned());
+    let mode =
+        goat2_pen_proto::pq::process_policy(env.as_deref().map(str::as_bytes), require_pq).mode;
+    Some(goat2_pen_node::wiring::cli_opener(
+        tag(peer.channel),
+        Arc::clone(&peer.id),
+        mode,
+    ))
 }
 
 fn ambiguous(arg: &str, ms: &[&Member]) -> String {
@@ -609,7 +625,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             inv.args,
             ch,
             home_of,
-            session_opener,
+            |p: &Peer| session_opener(p, inv.require_pq),
             tokio::io::stdin(),
             ClosingStdout::take(),
             &err,

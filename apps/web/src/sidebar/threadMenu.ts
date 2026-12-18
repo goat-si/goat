@@ -279,24 +279,23 @@ export const THREAD_MENU_MORE_ID = "more" as ThreadActionMenuId;
 /** The desktop app's "Pop out thread" (P15), offered only where window.goat2Desktop.threadPopouts exists. */
 export const THREAD_MENU_POP_OUT_ID = "pop-out" as ThreadActionMenuId;
 
-// GOAT 2 Phase 08 row menu layout (max 11 top-level items across 4 groups):
+// GOAT 2 Phase 08+ row menu layout (max 12 top-level items across 4 groups):
 // State (4: Pin/Unpin, Mark done/Reopen, Snooze/Wake, Rename),
 // Work (2: Fork, Pop out),
-// Organise (3: Move▸, Copy▸, More▸ always last),
+// Organise (4: Move▸, Copy thread link, Copy▸, More▸ always last),
 // Lifecycle (2: Archive, Delete).
 // Any item not placed here (a later v1 action) lands in More, so nothing becomes unreachable.
 const QUICK_STATE: ReadonlyArray<ReadonlyArray<string>> = [["pin", "unpin"], ["settle", "unsettle"], ["snooze", "unsnooze"], ["rename"]];
 const WORK: ReadonlyArray<ReadonlyArray<string>> = [["fork", "fork:current"], ["pop-out"]];
-const ORGANISE: ReadonlyArray<ReadonlyArray<string>> = [["move"], ["copy"]];
 const MORE_ORDER: ReadonlyArray<string> = [
   "find", "new-thread-on-branch", "clear-session", "regenerate-title",
   "mark-unread", "filter-by-project", "auto-settle", "project-settings",
 ];
 const LIFECYCLE: ReadonlyArray<ReadonlyArray<string>> = [["archive"], ["delete"]];
-const COPY_ORDER: ReadonlyArray<string> = ["copy-thread", "copy-thread-id", "copy-path", "copy-branch"];
+const COPY_ORDER: ReadonlyArray<string> = ["copy-thread-id", "copy-path", "copy-branch"];
 const COPY_ICONS: Readonly<Record<string, string>> = { "copy-thread": "link", "copy-thread-id": "hash", "copy-path": "folder", "copy-branch": "git-branch" };
 
-/** Arranges the row menu's items into GOAT 2's 4-group layout (State, Work, Organise, Lifecycle; max 11 rows). */
+/** Arranges the row menu's items into GOAT 2's 4-group layout (State, Work, Organise, Lifecycle; max 12 rows). */
 export function arrangeThreadMenu(
   items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
 ): ContextMenuItem<ThreadActionMenuId>[] {
@@ -319,7 +318,15 @@ export function arrangeThreadMenu(
     });
   const quick = group(QUICK_STATE);
   const work = group(WORK);
-  const organise = group(ORGANISE).map((item) => (item.id === "copy" ? arrangeCopySubmenu(item) : item));
+  const organise: ContextMenuItem<ThreadActionMenuId>[] = [];
+  const moveItem = take(["move"]);
+  if (moveItem) organise.push(moveItem);
+  const topCopyThread = take(["copy-thread"]);
+  const copyItem = take(["copy"]);
+  const splitCopy = copyItem ? splitCopySubmenu(copyItem) : { promoted: null, submenu: null };
+  const promotedCopyThread = topCopyThread ? formatCopyThreadLink(topCopyThread) : splitCopy.promoted;
+  if (promotedCopyThread) organise.push(promotedCopyThread);
+  if (splitCopy.submenu) organise.push(splitCopy.submenu);
   const lifecycle = group(LIFECYCLE);
   const moreChildren = [
     ...MORE_ORDER.flatMap((id) => {
@@ -343,19 +350,52 @@ export function arrangeThreadMenu(
     );
 }
 
-/** Copy > Thread link first (the link a paste turns into a thread chip), then Thread ID, Path and Branch, each with an icon. */
-function arrangeCopySubmenu(item: ContextMenuItem<ThreadActionMenuId>): ContextMenuItem<ThreadActionMenuId> {
-  const children = [...(item.children ?? [])].sort((a, b) => rank(COPY_ORDER, a.id) - rank(COPY_ORDER, b.id));
+/** Formats the promoted 1st-class Copy thread link item with its link icon and localized label. */
+function formatCopyThreadLink(
+  item: ContextMenuItem<ThreadActionMenuId>,
+): ContextMenuItem<ThreadActionMenuId> {
   return {
     ...item,
-    children: children.map((child) => {
-      const icon = COPY_ICONS[child.id] ?? child.icon;
-      return {
-        ...child,
-        ...(child.id === "copy-thread" ? { label: webT("sidebar.menu.copyThreadLink") } : {}),
-        ...(icon !== undefined ? { icon } : {}),
-      };
-    }),
+    label: webT("sidebar.menu.copyThreadLink"),
+    icon: COPY_ICONS["copy-thread"] ?? item.icon ?? "link",
+    separatorBefore: false,
+  };
+}
+
+/**
+ * Promotes `copy-thread` (the thread link that pastes as a clickable thread chip) out of `Copy ▸`
+ * to a 1st-class top-level item, keeping Thread ID, Path, and Branch inside `Copy ▸` and dropping
+ * `Copy ▸` cleanly if no remaining copy items exist.
+ */
+function splitCopySubmenu(item: ContextMenuItem<ThreadActionMenuId>): {
+  readonly promoted: ContextMenuItem<ThreadActionMenuId> | null;
+  readonly submenu: ContextMenuItem<ThreadActionMenuId> | null;
+} {
+  let promoted: ContextMenuItem<ThreadActionMenuId> | null = null;
+  const remaining: ContextMenuItem<ThreadActionMenuId>[] = [];
+  for (const child of item.children ?? []) {
+    if (child.id === "copy-thread" && promoted === null) {
+      promoted = formatCopyThreadLink(child);
+    } else {
+      remaining.push(child);
+    }
+  }
+  if (remaining.length === 0) {
+    return { promoted, submenu: null };
+  }
+  const sorted = [...remaining].sort((a, b) => rank(COPY_ORDER, a.id) - rank(COPY_ORDER, b.id));
+  return {
+    promoted,
+    submenu: {
+      ...item,
+      children: sorted.map((child) => {
+        const icon = COPY_ICONS[child.id] ?? child.icon;
+        return {
+          ...child,
+          ...(icon !== undefined ? { icon } : {}),
+        };
+      }),
+    },
   };
 }
 
@@ -614,7 +654,7 @@ const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level
 
 /**
  * Merges a section or hierarchy move action into the single `Move▸` submenu at the start of the Organise group
- * (before `Copy▸` / `More▸`, never after Lifecycle). Transfers the group separator from `Copy▸`/`More▸` onto `Move▸`.
+ * (before `Copy thread link` / `Copy▸` / `More▸`, never after Lifecycle). Transfers the group separator onto `Move▸`.
  */
 export function withSectionItem<T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,
@@ -637,7 +677,10 @@ export function withSectionItem<T extends string>(
   }
 
   const organiseAnchor = items.findIndex(
-    (entry) => entry.id === "copy" || entry.id === (THREAD_MENU_MORE_ID as string),
+    (entry) =>
+      entry.id === "copy-thread" ||
+      entry.id === "copy" ||
+      entry.id === (THREAD_MENU_MORE_ID as string),
   );
   if (organiseAnchor >= 0) {
     const anchor = items[organiseAnchor];

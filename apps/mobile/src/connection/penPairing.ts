@@ -5,17 +5,17 @@ import type { Clock, Random } from "../../../../packages/pen-protocol/src/client
 import { allowedPenRelays, decodeMobilePenPairQr, loadPenRelays } from "./penRelays";
 import { createPenMachines, penMachineDirect } from "./penMachines";
 import { penPairingRecords, PEN_KEY_PREFIX, serialized, validNodeId, type SecureItems } from "./penSecureItems";
-import { createGoDialGuard, GoDialCancelledError, type GoDialGuard } from "./penPhoneSlots";
+import { createPairDialGuard, PairDialCancelledError, type PairDialGuard } from "./penPhoneSlots";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
-type NativePen = typeof import("@goat/mobile-pen-native");
+type NativePen = import("./penNativeTypes").PenPairingModule;
 /**
  * The GoatPen calls pairing makes (penPairingPlatform hands a bridge that loads GoatPen on first use). The two dials get
  * the attempt's guard: a bridge that waits before calling Go checks it again right before the call.
  */
 export type PenPairingNative = Pick<NativePen, "pairRequest" | "closePairing" | "closeSocket"> & {
-  pair(options: Parameters<NativePen["pair"]>[0], guard?: GoDialGuard): ReturnType<NativePen["pair"]>;
-  openSocket(options: Parameters<NativePen["openSocket"]>[0], guard?: GoDialGuard): ReturnType<NativePen["openSocket"]>;
+  pair(options: Parameters<NativePen["pair"]>[0], guard?: PairDialGuard): ReturnType<NativePen["pair"]>;
+  openSocket(options: Parameters<NativePen["openSocket"]>[0], guard?: PairDialGuard): ReturnType<NativePen["openSocket"]>;
 };
 type Identity = { deviceId: string; environmentId: string; label: string };
 export type PairingView = ProtocolPairingView & { readonly machineNodeId?: string };
@@ -266,7 +266,7 @@ export function createPenPairing(options: PenPairingOptions) {
   let closeFailed = false;
   let cancelled = false;
   // The running attempt's guard: cancelActivePairing cancels it, so a dial still waiting in the bridge never reaches Go.
-  let dialGuard = createGoDialGuard();
+  let dialGuard = createPairDialGuard();
   let activeNodeId: string | null = null;
   let lastNodeId: string | null = null;
   let activePairingId: string | null = null;
@@ -327,7 +327,7 @@ export function createPenPairing(options: PenPairingOptions) {
           service: "goat2", timeoutMs: 120000, requestId: options.requestId(),
         }, guard);
       } catch (error) {
-        if (error instanceof GoDialCancelledError) throw error;
+        if (error instanceof PairDialCancelledError) throw error;
         refusedAtDial = refusedByNode(error);
         throw error;
       }
@@ -391,7 +391,7 @@ export function createPenPairing(options: PenPairingOptions) {
           noiseKey: toBase64Url(key.privateKey), service: "goat2",
           path: "/ws", timeoutMs: 30000, requestId: options.requestId(), purpose: "pairing" }, guard);
       } catch (error) {
-        if (error instanceof GoDialCancelledError || cancelled) return { issued: false };
+        if (error instanceof PairDialCancelledError || cancelled) return { issued: false };
         if (refusedByNode(error)) return { issued: false };
         throw new Error("Pen probe failed");
       }
@@ -512,7 +512,7 @@ export function createPenPairing(options: PenPairingOptions) {
       if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
       pairingBusy.add(options.storage);
       cancelled = false;
-      dialGuard = createGoDialGuard();
+      dialGuard = createPairDialGuard();
       activeNodeId = null;
       activePairingId = null;
       const run = (async (): Promise<PairingView> => {
@@ -594,7 +594,7 @@ export function createPenPairing(options: PenPairingOptions) {
       if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
       pairingBusy.add(options.storage);
       cancelled = false;
-      dialGuard = createGoDialGuard();
+      dialGuard = createPairDialGuard();
       activeNodeId = lastNodeId = nodeId;
       identity = undefined;
       probedKey = undefined;

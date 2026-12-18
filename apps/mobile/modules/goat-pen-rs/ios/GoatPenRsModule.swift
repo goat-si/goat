@@ -155,6 +155,21 @@ public final class GoatPenRsModule: Module {
       PenDirectHintOwnership.shared.claimRust { try GoatPenRustHintProvider(channel: self.channel) } != nil
     }
 
+    // Whether this process already has the Rust provider (a JS reload inherits it): read only, opens nothing.
+    Function("directHintsClaimed") { () -> Bool in
+      PenDirectHintOwnership.shared.rustProvider is GoatPenRustHintProvider
+    }
+
+    // A JS runtime that did not claim the file forgets by deleting it, never loading it; false once a provider owns it
+    // (mobile Pen L3-A). On the hint queue, behind any forget already queued. Without a cache path the forget cannot be
+    // verified, so it rejects.
+    AsyncFunction("discardDirectHints") { () throws -> Bool in
+      guard let path = PenDirectHintOwnership.shared.cacheFilePath else {
+        throw NSError(domain: "GoatPenRs", code: 5, userInfo: [NSLocalizedDescriptionKey: "the direct hint cache path is unavailable"])
+      }
+      return try PenDirectHintOwnership.shared.discardUnclaimed(path: path)
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
     AsyncFunction("directHintsReady") { (timeoutMs: Int) throws -> Bool in
       try GoatPenRustHintProvider.claimed().cache.waitLoaded(timeoutMs: UInt32(clamping: timeoutMs))
     }.runOnQueue(GoatPenRustHintProvider.queue)

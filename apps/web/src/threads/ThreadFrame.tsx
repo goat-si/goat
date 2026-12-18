@@ -10,6 +10,7 @@ import { HintTooltip } from "../HintTooltip.tsx";
 // v1's --workspace-collapsed-brand-inline-size).
 /* eslint-disable */
 import type { ReactNode } from "react";
+import { PanelBottomIcon, PanelRightIcon } from "../components/solar/index.tsx";
 import type { El } from "../paper/parts.tsx";
 import { TITLEBAR_CONTROLS_LEFT } from "../shell/TopBar.tsx";
 
@@ -51,7 +52,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
   const titlebarInset = collapsedInset ?? headerInset;
   const effectiveControlsLeft = controlsLeft ?? TITLEBAR_CONTROLS_LEFT;
   return (
-    <div data-frame="" data-thread-frame="" data-sidebar-open={inlineOpen ? 'true' : 'false'} data-sidebar-state={inlineOpen ? 'expanded' : 'collapsed'} style={{ ['--goat2-sidebar-width' as string]: `${sidebarWidth}px`, ['--goat2-titlebar-controls-left' as string]: `${effectiveControlsLeft}px`, ...(titlebarInset !== undefined ? { ['--workspace-titlebar-content-left' as string]: `${titlebarInset}px`, ['--workspace-collapsed-brand-inline-size' as string]: '0px' } : {}), backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
+    <div data-frame="" data-thread-frame="" data-chat-away={chatAway ? 'true' : undefined} data-sidebar-open={inlineOpen ? 'true' : 'false'} data-sidebar-state={inlineOpen ? 'expanded' : 'collapsed'} style={{ ['--goat2-sidebar-width' as string]: `${sidebarWidth}px`, ['--goat2-titlebar-controls-left' as string]: `${effectiveControlsLeft}px`, ...(titlebarInset !== undefined ? { ['--workspace-titlebar-content-left' as string]: `${titlebarInset}px`, ['--workspace-collapsed-brand-inline-size' as string]: '0px' } : {}), backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
       <div style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', flexShrink: 0, height: '100%', minHeight: '0px', overflow: 'clip', position: 'relative', width: '100%' }}>
         <div data-rail-col="" style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', top: '40px', width: '44px' }}>
           {rail}
@@ -77,17 +78,11 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
                 {threadPanel}
                 <HintTooltip label={bottomHint} describe>
                 <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
-                    <path d="M13 2C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10L21 14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22L11 22C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14L3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2L13 2Z" fill="none" stroke="var(--fg-primary)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M3 15L21 15" fill="none" stroke="var(--fg-primary)" strokeWidth="1.75" strokeLinecap="round" />
-                  </svg>
+                  <PanelBottomIcon size={16} style={{ color: 'var(--fg-primary)', flexShrink: 0, opacity: 0.8 }} />
                 </div>
                 </HintTooltip>
                 {!panelInline && <HintTooltip label={panelHint}><div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', position: 'relative', width: '28px' }}>
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
-                    <path d="M2 11C2 7.229 2 5.343 3.172 4.172C4.343 3 6.229 3 10 3H14C17.771 3 19.657 3 20.828 4.172C22 5.343 22 7.229 22 11V13C22 16.771 22 18.657 20.828 19.828C19.657 21 17.771 21 14 21H10C6.229 21 4.343 21 3.172 19.828C2 18.657 2 16.771 2 13V11Z" fill="none" stroke="var(--fg-primary)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M15 21L15 3" fill="none" stroke="var(--fg-primary)" strokeWidth="1.75" strokeLinecap="round" />
-                  </svg>
+                  <PanelRightIcon size={16} style={{ color: 'var(--fg-primary)', flexShrink: 0, opacity: 0.8 }} />
                   {panelBadge}
                 </div></HintTooltip>}
               </div>

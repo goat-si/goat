@@ -4,9 +4,8 @@
 //! member or this node is revoked (every open session is closed 4401 first). A stopping forward waits up to 3 s for
 //! its connections.
 //!
-//! Sessions open through lane P2-D's opener (`pipe::session_opener`); until it lands the verb checks its arguments,
-//! the home and the member and then says that opening a session is not supported yet, before it listens. The
-//! per-connection traffic report and race trace are not ported here (see `pipe`). A splice that ends on the local
+//! Sessions open through lane P2-D's opener (`pipe::session_opener`). The per-connection traffic report and race
+//! trace are not ported here (see `pipe`). A splice that ends on the local
 //! socket (`LinkError::Failed`, Go's `clientGone`) is not reported.
 //!
 //! Owner: lane P2-E (services). Ports: `pen/internal/cli/forward.go`, `netclose.go`.
@@ -413,7 +412,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             inv.args,
             ch,
             || open_state(ch),
-            session_opener,
+            |p: &Peer| session_opener(p, inv.require_pq),
             listen,
             tokio::io::stdin(),
             &out,

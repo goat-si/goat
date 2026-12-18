@@ -32,7 +32,7 @@ import { WorkspaceFloatingDockClearanceContext } from "./workspace-bottom-cleara
 import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
-import type { WorkspaceTab } from "./workspace-tabs-state";
+import { resolveWorkspaceChrome, type WorkspaceTab } from "./workspace-tabs-state";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -93,7 +93,13 @@ export function WorkspaceRootScreen(props: {
     },
   );
 
-  if (layout.usesSplitView) {
+  const { usesMuseDock } = resolveWorkspaceChrome({
+    platform: "android",
+    deviceType: "phone",
+    layout,
+  });
+
+  if (!usesMuseDock) {
     if (enabled.length === 0) return <View className="flex-1 bg-screen" />;
     return (
       <>

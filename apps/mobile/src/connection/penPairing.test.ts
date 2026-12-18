@@ -2,7 +2,24 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
 import { toBase64Url } from "../../../../packages/pen-protocol/src/client/bytes";
 import { createPenPairing, pairingDevice, PenPairingBusyError, PenPairingDecodeError, type PenPairingOptions } from "./penPairing";
-import { dialGoAfterFreeingSlots, setRunningRustHttpForTests, type GoDialGuard } from "./penPhoneSlots";
+import {
+  freeRustHttpSlotsBeforeDial,
+  PairDialCancelledError,
+  setRunningRustHttpForTests,
+  untilCancelled,
+  type PairDialGuard,
+} from "./penPhoneSlots";
+
+/** The production bridge shape (penPairingServices on Rust): free the key's slots, check the attempt, then dial. */
+async function dialRustAfterSlots<T>(
+  options: { readonly noiseKey: string; readonly nodeId: string },
+  guard: PairDialGuard | undefined,
+  dial: () => Promise<T>,
+): Promise<T> {
+  await untilCancelled(freeRustHttpSlotsBeforeDial(options.noiseKey, options.nodeId), guard);
+  if (guard?.cancelled()) throw new PairDialCancelledError();
+  return dial();
+}
 
 const relay = "wss://relay.example";
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -568,13 +585,12 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     expect(await s.client.pairingNodeIds()).toEqual([]);
   });
 
-  it("a pairing cancelled while its dial waits for a phone slot never calls Go pair", async () => {
+  it("a pairing cancelled while its dial waits for a phone slot never calls Rust pair", async () => {
     const slot = heldSlotClose();
     const s = setup([]);
     const goPair = vi.fn(async () => ({ pairingId: "pair", code: "000000", sas: "", handshakeHash: hash }));
-    // The production bridge shape (penPairingPlatform): free the slots, load GoatPen, dial.
-    s.native.pair.mockImplementation(((options: never, guard?: GoDialGuard) =>
-      dialGoAfterFreeingSlots(options, guard, async () => ({ pair: goPair }), (pen) => pen.pair())) as never);
+    s.native.pair.mockImplementation(((options: never, guard?: PairDialGuard) =>
+      dialRustAfterSlots(options, guard, () => goPair())) as never);
 
     const pairing = s.client.pair(qr);
     await slot.waiting;
@@ -588,12 +604,12 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     expect(await s.client.pairingNodeIds()).toEqual([]);
   });
 
-  it("a resume cancelled while its probe waits for a phone slot never opens a Go socket", async () => {
+  it("a resume cancelled while its probe waits for a phone slot never opens a Rust probe", async () => {
     const slot = heldSlotClose();
     const s = setup([]);
     const goOpenSocket = vi.fn(async () => "socket");
-    s.native.openSocket.mockImplementation(((options: never, guard?: GoDialGuard) =>
-      dialGoAfterFreeingSlots(options, guard, async () => ({ openSocket: goOpenSocket }), (pen) => pen.openSocket())) as never);
+    s.native.openSocket.mockImplementation(((options: never, guard?: PairDialGuard) =>
+      dialRustAfterSlots(options, guard, () => goOpenSocket())) as never);
     const publicKey = toBase64Url(new Uint8Array(32).fill(3));
     s.values.set("goat.pen.pairings", JSON.stringify([nodeId]));
     s.values.set(`goat.pen.pairing.${nodeId}`, pendingRecord(publicKey, "post-202"));

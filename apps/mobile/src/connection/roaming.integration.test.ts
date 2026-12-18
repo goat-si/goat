@@ -53,9 +53,8 @@ import * as RpcSession from "../../../../packages/client-runtime/src/rpc/session
 import { Goat2MachineIdentity } from "../../../../packages/client-runtime/src/goat2/machineIdentity.ts";
 import { resetHotShellStoreForTests } from "../persistence/hot-shell-store";
 import { createOfflineRevocation } from "./offlineRevocation";
-import { resetRustPenAdapterCacheForTests } from "./penTransportBridge";
+import { resetRustPenAdapterCacheForTests, type RustPenNativeModule } from "./penTransportBridge";
 import { roamingRustNative } from "./roaming-rust.test-support";
-import { penGoBlockedCalls, penGoBlockedReport, penNativeRequested, resetPenGoGuardForTests } from "../native/penGoGuard";
 import { readLanDiscovery, readPhoneTailnet, tryDirectNow } from "./penDirectNative";
 import { mobileGoat2MachineIdentity } from "./goat2Session";
 import { resetPenRelaysForTests } from "./penRelays";
@@ -110,9 +109,9 @@ const pen = vi.hoisted(() => ({
   onSocketMessage: vi.fn(),
   onSocketClose: vi.fn(),
   sendText: vi.fn(),
-  cancelOpen: vi.fn(async () => {}),
+  cancelOpen: vi.fn(async (_requestId: string) => {}),
   allowedRelays: async () => ["wss://relay.example"],
-  socketPath: vi.fn(async () => "direct"),
+  socketPath: vi.fn(async (_socketId: string) => "direct"),
   onTransportActivity: () => ({ remove() {} }),
   evictPenTunnelSessions: vi.fn(async () => 0),
   addNetworkPathListener: os.path.listen,
@@ -122,7 +121,20 @@ const pen = vi.hoisted(() => ({
   localTailnet: vi.fn(async () => false),
   forgetRelayWinners: vi.fn(async () => {}),
 }));
-vi.mock("@goat/mobile-pen-native", () => pen);
+// Mobile Pen L3-A: production never loads the Go-linked module. Any import of it gets this trap, which records and
+// refuses every access, so a test can assert that no path reached Go.
+const goTrap = vi.hoisted(() => {
+  const touches: string[] = [];
+  const module = new Proxy({}, {
+    get(_target, key) {
+      if (typeof key !== "string" || key === "then") return undefined;
+      touches.push(key);
+      throw new Error("Go Pen module touched: " + key);
+    },
+  });
+  return { touches, module };
+});
+vi.mock("@goat/mobile-pen-native", () => goTrap.module);
 // The account room broadcast goes through the pairing group's routing (L2-A-wire), which tells each room on its
 // backend; this records the state the platform hands that routing and keeps the rest of the group real.
 const rooms = vi.hoisted(() => ({ updateActiveAccountRoomsNetworkState: vi.fn(async (_state: string) => {}) }));
@@ -254,6 +266,11 @@ const cuts = history.filter((line) => line.type === "run.finished").map((line) =
 // Capture before run() installs fake timers. Only readiness polling uses wall time.
 const scheduleRealTimer = globalThis.setTimeout;
 
+/**
+ * The roaming world's sockets. Mobile Pen L3-A: every socket runs on the Rust transport (GoatPenRs). `linked` true uses
+ * roamingRustNative's own hosts; false puts the socket double above (pen.*: open, messages, close, refusals) behind a
+ * GoatPenRs native, so the same roaming expectations hold for Rust opens.
+ */
 function transport(linked: boolean) {
   const hosts = new Map<string, ReturnType<typeof makeHostDouble>>();
   const writes: ClientFrame[] = [];
@@ -262,11 +279,7 @@ function transport(linked: boolean) {
   const revocation = createOfflineRevocation({ wipeRevoked, reinstate: async () => {} });
   const refused = vi.fn(revocation.refused);
   let through = cuts[0]!;
-  pen.openSocket.mockImplementation(async () => {
-    os.goUsed = true;
-    os.goEntries.push("dial");
-    return String(pen.openSocket.mock.calls.length);
-  });
+  pen.openSocket.mockImplementation(async () => String(pen.openSocket.mock.calls.length));
   function openHost(id: string) {
     const host = makeHostDouble({
       command: () => undefined, // the command reached the peer, the acknowledgement never comes back
@@ -327,10 +340,9 @@ function transport(linked: boolean) {
     if (!silent.has(id)) hosts.get(id)!.socket.send(text);
   }
   pen.sendText.mockImplementation(async (id: string, text: string) => write(id, text));
-  // Clean install, no transport preference. An unlinked build must fall back to Go.
   resetHotShellStoreForTests(undefined, { durable: true });
   const rust = linked ? roamingRustNative(openHost, write) : null;
-  os.rust = rust;
+  os.rust = rust ?? ({ native: rustOverSocketDouble(hosts), listeners: new Map(), revoke: () => undefined } as unknown as ReturnType<typeof roamingRustNative>);
   return {
     rust,
     expectOpens(count: number) {
@@ -355,6 +367,77 @@ function transport(linked: boolean) {
       through = seq;
     },
   };
+}
+
+/** A GoatPenRs native whose sockets are the socket double (pen.*): the Rust adapter drives it as the real module. */
+function rustOverSocketDouble(hosts: Map<string, ReturnType<typeof makeHostDouble>>): RustPenNativeModule {
+  const listeners = new Map<string, (event: unknown) => void>();
+  const opened = new Map<string, string>();
+  const idOf = (socketId: string) => opened.get(socketId) ?? "";
+  return {
+    penTransportAvailable: () => true,
+    addListener(name, listener) {
+      listeners.set(name, listener);
+      return { remove: () => listeners.delete(name) };
+    },
+    penOpenSocket: vi.fn<RustPenNativeModule["penOpenSocket"]>((options) => {
+      const key = { socketId: options.socketId, generation: options.generation };
+      const emit = (name: string, event: Record<string, unknown>) => listeners.get(name)?.({ ...key, ...event });
+      void Promise.resolve()
+        .then(() => pen.openSocket({
+          nodeId: options.nodeId, noisePub: options.remoteNoisePub, relays: [...options.relays],
+          ...(options.direct ? { direct: [...options.direct] } : {}), noiseKey: options.localNoiseKey,
+          service: options.service, path: options.wsPath, timeoutMs: options.timeoutMs, requestId: options.socketId,
+        }))
+        .then(async (id: string) => {
+          opened.set(options.socketId, id);
+          emit("onPenSocketOpen", { path: (await pen.socketPath(id)) || "direct" });
+          const subs: Array<{ remove(): void }> = [];
+          subs.push(pen.onSocketMessage(id, (message: { text: string }) => emit("onPenSocketMessage", { data: message.text })));
+          subs.push(pen.onSocketClose(id, (close: { code: number; reason: string; clean: boolean }) => {
+            opened.delete(options.socketId);
+            for (const sub of subs.splice(0)) sub.remove();
+            emit("onPenSocketClose", { code: close.code, reason: close.reason, clean: close.clean });
+          }));
+        }, (error: unknown) => {
+          // The Go-shaped refusal markers of the double, as the Rust transport reports them (authenticated reason).
+          const message = error instanceof Error ? error.message : String(error);
+          const refusalReason = /ERR_PEN_UNLISTED/.test(message) ? "unlisted" : /ERR_PEN_UNREGISTERED/.test(message) ? "unregistered" : undefined;
+          emit("onPenSocketClose", refusalReason
+            ? { code: 4401, reason: "", clean: false, refusalReason }
+            : { code: /OVER_CAP/.test(message) ? 4430 : 1006, reason: "", clean: false, error: message });
+        });
+      return true;
+    }),
+    penCancelOpen: vi.fn((socketId: string) => {
+      void pen.cancelOpen(socketId);
+      return true;
+    }),
+    penSendText: vi.fn((socketId: string, text: string) => {
+      void pen.sendText(idOf(socketId), text);
+      return true;
+    }),
+    penCloseSocket(socketId, code, reason) {
+      void pen.closeSocket(idOf(socketId), code, reason);
+      return true;
+    },
+    penOfferSchemaBinary(socketId, reqId) {
+      hosts.get(idOf(socketId))?.push({ type: "transport_negotiated", reqId, granted: [] });
+      return true;
+    },
+    penSendSchemaBinary: () => { throw new Error("unexpected binary send"); },
+    penSocketPath: () => "direct",
+    penForgetRelayWinners: vi.fn(() => void pen.forgetRelayWinners()),
+    penForgetNodeRelayWinner: vi.fn(),
+    penForgetDirectAddrs: vi.fn(),
+    penClearDirectAddrs: vi.fn(),
+    penCompiledRelays: vi.fn(() => ["wss://relay.example"]),
+    // The process-wide Rust tunnel retirement (penRustPaths.ts) the resume path runs: recorded on the double.
+    penRetireTunnels: vi.fn(() => {
+      void pen.evictPenTunnelSessions();
+      return 0;
+    }),
+  } as RustPenNativeModule;
 }
 
 function network(type: string) {
@@ -470,7 +553,7 @@ const setupFor = (linked: boolean, options: SetupOptions = {}) => Effect.gen(fun
           path: os.path.listeners.size,
           net: os.network.listeners.size,
           sent: link.writes.map((f) => f.type),
-          goBlocked: penGoBlockedCalls().map((call) => call.method),
+          goTouches: [...goTrap.touches],
         }),
       ).toBe(true);
     });
@@ -488,15 +571,14 @@ const setupFor = (linked: boolean, options: SetupOptions = {}) => Effect.gen(fun
   };
 });
 
+// The socket double behind GoatPenRs (rustOverSocketDouble): Rust opens with the double's expectations.
 const setup = setupFor(false);
-const builds = [
-  { name: "Go fallback", linked: false },
-  { name: "Rust default", linked: true },
-];
+const builds = [{ name: "Rust", linked: true }];
 
 afterEach(() => {
-  delete process.env.EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED;
-  resetPenGoGuardForTests();
+  // Mobile Pen L3-A: no test path reached the Go-linked module.
+  expect(goTrap.touches).toEqual([]);
+  goTrap.touches.length = 0;
   // Each test is a launch: the relay list, the shell and the hint claim are per launch.
   resetPenRelaysForTests();
   resetPenShellForTests();
@@ -899,7 +981,7 @@ it("retains the bot draft and history and reconciles a pending send without disp
     }),
   ));
 
-it("recovers a silent path after a suppressed burst even when native eviction stalls", () =>
+it("recovers a silent path after a suppressed burst, retiring the Rust relay tunnels before the redial", () =>
   run(
     Effect.gen(function* () {
       const h = yield* setup;
@@ -918,25 +1000,21 @@ it("recovers a silent path after a suppressed burst even when native eviction st
       const evictions = pen.evictPenTunnelSessions.mock.calls.length;
       expect(evictions).toBe(2);
       expect(pen.openSocket).toHaveBeenCalledTimes(1);
-      const eviction = Promise.withResolvers<number>();
-      pen.evictPenTunnelSessions.mockImplementationOnce(() => eviction.promise);
-      try {
-        h.silent.add("1");
-        h.advanceLog(cuts[1]!);
-        network("CELLULAR");
-        os.path.emit({ summary: "satisfied|cellular|cellular:pdp_ip0", satisfied: true });
-        yield* tick(499);
-        expect(pen.evictPenTunnelSessions).toHaveBeenCalledTimes(evictions + 1);
-        expect(pen.openSocket).toHaveBeenCalledTimes(1);
-        yield* tick(1);
-        yield* tick(500);
-        yield* h.waitFor(() => h.synced() === 2);
-        expect(h.hosts.get("2")!.sent.filter((f) => f.type === "subscribe_thread")).toMatchObject([
-          { after: { epoch: "ep", seq: cuts[0] } },
-        ]);
-      } finally {
-        eviction.resolve(0);
-      }
+      h.silent.add("1");
+      h.advanceLog(cuts[1]!);
+      network("CELLULAR");
+      os.path.emit({ summary: "satisfied|cellular|cellular:pdp_ip0", satisfied: true });
+      yield* tick(500);
+      yield* tick(500);
+      yield* h.waitFor(() => h.synced() === 2);
+      // Rust retires its relay tunnels synchronously (penRetireTunnels; Go's eviction could stall), before the redial.
+      expect(pen.evictPenTunnelSessions).toHaveBeenCalledTimes(evictions + 1);
+      expect(pen.evictPenTunnelSessions.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        pen.openSocket.mock.invocationCallOrder[1]!,
+      );
+      expect(h.hosts.get("2")!.sent.filter((f) => f.type === "subscribe_thread")).toMatchObject([
+        { after: { epoch: "ep", seq: cuts[0] } },
+      ]);
       yield* tick(3_000);
       expect(pen.openSocket).toHaveBeenCalledTimes(2);
 
@@ -973,8 +1051,8 @@ it("keeps the last projection while a slow replacement opens, then applies the m
       try {
         network("CELLULAR");
         yield* tick(500);
+        // The racer's extra slot is the Rust adapter's cap rule; the native open itself carries no racer flag.
         expect(pen.openSocket).toHaveBeenCalledTimes(2);
-        expect(pen.openSocket.mock.calls[1]![0]).toMatchObject({ racer: true });
         h.advanceLog(cuts[1]!);
         yield* tick(1_200);
         expect(h.projection()).toBe(first);
@@ -1105,16 +1183,14 @@ it("uses a long wake delayed by eviction exactly once when the offline probe sta
     }),
   ));
 
-// L1-E: the Go-blocked diagnostic build (EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED=1) refuses every Go-linked GoatPen call. On a
-// Rust launch the machine socket path must never need one: cold launch with the production machine identity service
-// recording the session, a reconnect, a Wi-Fi to cellular move, a native-only VPN move, a background stay past the 30 s
-// mark (Android's native marks, JS timers standing still) and the Direct connection reads plus "Try direct". Push
-// registration and HTTP (the identity service's notePushTarget and fetchHttp) are Phase 2 services left on Go.
-it.each(["ios", "android"])("Rust with Go blocked (%s) keeps the machine socket path off Go", (platform) =>
+// Mobile Pen L3-A: the Go-linked module is a trap here (goTrap) and never loads in production. The machine socket path
+// runs without it end to end: cold launch with the production machine identity service recording the session, a
+// reconnect, a Wi-Fi to cellular move, a native-only VPN move, a background stay past the 30 s mark (Android's native
+// marks, JS timers standing still) and the Direct connection reads plus "Try direct"; the native Go record stays empty.
+it.each(["ios", "android"])("Rust only (%s): the machine socket path never touches the Go module", (platform) =>
   run(
     Effect.gen(function* () {
       os.platform = platform;
-      process.env.EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED = "1";
       // The launch claimed the Rust direct-hint store (#6227), as App does on a Rust launch.
       const hints = {
         claimDirectHints: () => true,
@@ -1184,28 +1260,27 @@ it.each(["ios", "android"])("Rust with Go blocked (%s) keeps the machine socket 
         expect(hints.directHintsNetworkChanged).toHaveBeenCalled();
         expect(h.rust!.native.penForgetNodeRelayWinner).toHaveBeenCalledWith(identified.nodeId);
         expect(h.rust!.native.penCompiledRelays).toHaveBeenCalled();
-        expect(penGoBlockedCalls().map((call) => call.method)).toEqual([]);
-        expect(penGoBlockedReport(shell.goNativeEntries())).toEqual({ js: [], native: [] });
-        expect(penNativeRequested()).toBe(false);
+        expect(goTrap.touches).toEqual([]);
+        expect(shell.goNativeEntries()).toEqual([]);
       } finally {
         stopQuiesce();
       }
     }),
   ));
 
-// Phase 2 services still run on Go: once this process made a Go dial (a Go HTTP request, recorded natively), a Rust
-// launch's roaming forgets Go's relay winners and evicts Go's tunnels, as before L1-E; without one it touches neither.
-it.each([true, false])("Rust roaming runs Go housekeeping only after a Go dial in this process (Go used=%s)", (goUsed) =>
+// Mobile Pen L3-A: a network change forgets the Rust relay winners only. Even when the native record says this process
+// dialed Go (an older JS runtime before an OTA, os.goUsed), nothing reaches the Go module.
+it.each([true, false])("Rust roaming forgets only Rust's relay winners (native Go record=%s)", (goUsed) =>
   run(
     Effect.gen(function* () {
       const h = yield* setupFor(true);
       os.goUsed = goUsed;
+      os.goEntries = goUsed ? ["dial"] : [];
       network("CELLULAR");
       yield* tick(2_000);
       expect(h.rust!.native.penForgetRelayWinners).toHaveBeenCalled();
-      expect(pen.forgetRelayWinners).toHaveBeenCalledTimes(goUsed ? 1 : 0);
-      expect(pen.evictPenTunnelSessions.mock.calls.length > 0).toBe(goUsed);
-      expect(penNativeRequested()).toBe(goUsed);
+      expect(pen.forgetRelayWinners).not.toHaveBeenCalled();
+      expect(goTrap.touches).toEqual([]);
       expect(yield* h.state).toMatchObject({ phase: "connected" });
     }),
   ));

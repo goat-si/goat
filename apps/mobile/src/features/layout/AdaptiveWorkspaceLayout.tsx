@@ -80,7 +80,7 @@ import { openSettings } from "../settings/settings-navigation";
 import { rootStackState } from "../../lib/root-stack-reset";
 import { currentWorkspaceSelections, workspaceSelectionCheck } from "../workspace/workspace-selection-store";
 import { openWorkspaceTabOnRootStack, unlessTabSelectedSince } from "../workspace/workspace-tab-switch";
-import { workspaceTabOf, type WorkspaceTab } from "../workspace/workspace-tabs-state";
+import { resolveWorkspaceChrome, workspaceTabOf, type WorkspaceTab } from "../workspace/workspace-tabs-state";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
 import { useAndroidContentStyles } from "./android-content-styles";
 import { useAuxiliaryPaneFocus } from "./auxiliary-pane-focus";
@@ -251,7 +251,7 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
   const composerKeyboardActive = useDeferredValue(shouldObserveSplitKeyboard && softKeyboardVisible);
   const showPrimarySidebar =
     !workspacePage && (primarySidebarPinned || (preferredSidebarVisible && !composerKeyboardActive));
-  const shouldRenderNavigationRail = Platform.OS === "android" && baseLayout.usesSplitView;
+  const shouldRenderNavigationRail = resolveWorkspaceChrome({ platform: Platform.OS, deviceType: "phone", layout: baseLayout }).androidRail;
   const navigationRailWidth = shouldRenderNavigationRail && (showPrimarySidebar || workspacePage) ? androidRailWidth : 0;
   const layout = useMemo(
     () =>

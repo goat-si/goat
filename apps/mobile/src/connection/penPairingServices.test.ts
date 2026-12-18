@@ -16,8 +16,15 @@ import {
 import { createMobileCloudSessionController, type MobileAccountRoomBridge, type SecureKeyValueStore } from "../features/cloud/mobileCloudSession";
 import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
 import { createPenPairing } from "./penPairing";
-import { createPenPairingServices, ERR_PEN_STALE, type PairingRustNative, type PenPairingServicesDependencies } from "./penPairingServices";
-import { createGoDialGuard, GoDialCancelledError, setRunningRustHttpForTests } from "./penPhoneSlots";
+import {
+  createPenPairingServices,
+  ERR_PEN_STALE,
+  MAX_PAIRING_DIRECT_CANDIDATES,
+  type PairingRustNative,
+  type PenDialCandidates,
+  type PenPairingServicesDependencies,
+} from "./penPairingServices";
+import { createPairDialGuard, PairDialCancelledError, setRunningRustHttpForTests } from "./penPhoneSlots";
 
 const KEY = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const NODE = { nodeId: "node-1", noisePub: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", relays: ["https://relay.example"], noiseKey: KEY, service: "goat2", timeoutMs: 15_000, requestId: "r1" };
@@ -72,55 +79,26 @@ function fakeRust(version = 1) {
   return { native, emitter, emit };
 }
 
-/** The Go module: every call recorded; `loads` counts loads. */
-function fakeGo() {
-  const calls: string[] = [];
-  const record = (name: string, value: unknown) => vi.fn(async (..._args: unknown[]) => { calls.push(name); return value; });
-  const go = {
-    pair: record("pair", { pairingId: "go-p", code: "1", sas: "s", handshakeHash: "h" }),
-    pairRequest: record("pairRequest", { status: 202, body: "" }),
-    closePairing: record("closePairing", undefined),
-    openSocket: record("openSocket", "go-sock"),
-    closeSocket: record("closeSocket", undefined),
-    startMobileDeviceLoginNative: record("start", { provider: "google" }),
-    pollMobileDeviceTokenNative: record("poll", { pending: true }),
-    requestAccountPhoneAdmit: record("admit", { code: "1" }),
-    fetchAccountRoomKeyNative: record("roomKey", { status: 200 }),
-    newIdentity: record("newIdentity", { noiseKey: KEY, noisePub: "GO" }),
-    signPubFromKey: record("signPub", "GO"),
-    noisePubFromKey: record("noisePub", "GO"),
-    subscribeAccountRoom: record("subscribe", "go-room"),
-    updateAccountRoomNetworkState: record("update", undefined),
-    stopAccountRoom: record("stop", undefined),
-    onAccountRoomPresence: vi.fn(() => ({ remove: vi.fn() })),
-    onAccountRoomState: vi.fn(() => ({ remove: vi.fn() })),
-    onAccountRoomError: vi.fn(() => ({ remove: vi.fn() })),
-    registerPushDevice: record("register", { registered: true }),
-    unregisterPushDevice: record("unregister", undefined),
-  };
-  return { go, calls };
-}
-
 interface World {
   kv: HotShellKvStore;
   active: boolean;
   appState: Set<(state: string) => void>;
   rust: ReturnType<typeof fakeRust>;
-  go: ReturnType<typeof fakeGo>;
-  goLoads: number;
-  goForbidden: boolean;
   services: ReturnType<typeof createPenPairingServices>;
   /** Moves the app (the switch and the facade hear the same AppState edge). */
   setAppState(state: "active" | "background"): void;
 }
 
-function world(options: { rust?: boolean; version?: number; goForbidden?: boolean; freeGoHttpSlots?: PenPairingServicesDependencies["freeGoHttpSlots"] } = {}): World {
+/** Mobile Pen L3-A: the pairing group runs on Rust only; `rust: false` launches with no stored preference at all. */
+function world(
+  options: { rust?: boolean; version?: number; candidates?: (nodeId: string, noisePub: string) => Promise<PenDialCandidates> } = {},
+): World {
   const kv = createMemoryKvBackend();
   if (options.rust !== false) {
     kv.setStringSync(PEN_SERVICES_STORAGE_KEY, JSON.stringify({ v: 1, groups: { pairing: RUST_ENTRY } }));
   }
   const rust = fakeRust(options.version ?? 1);
-  const w = { kv, active: true, appState: new Set(), rust, go: fakeGo(), goLoads: 0, goForbidden: options.goForbidden ?? false } as unknown as World;
+  const w = { kv, active: true, appState: new Set(), rust } as unknown as World;
   w.setAppState = (state) => {
     w.active = state === "active";
     for (const fn of [...w.appState]) fn(state);
@@ -139,18 +117,7 @@ function world(options: { rust?: boolean; version?: number; goForbidden?: boolea
     prepare: async () => undefined,
     rust: () => rust.native,
     rustEvents: () => rust.emitter,
-    go: async () => {
-      w.goLoads += 1;
-      if (w.goForbidden) throw new Error("GoatPen must not load");
-      return w.go.go as never;
-    },
-    goApple: () => (w.goForbidden ? null : { exchange: vi.fn(async () => "{}") }),
-    goRelays: async () => {
-      w.goLoads += 1;
-      if (w.goForbidden) throw new Error("GoatPen must not load");
-      return ["https://relay.example"];
-    },
-    ...(options.freeGoHttpSlots ? { freeGoHttpSlots: options.freeGoHttpSlots } : {}),
+    ...(options.candidates ? { directCandidates: options.candidates } : {}),
   };
   w.services = createPenPairingServices(deps);
   return w;
@@ -166,7 +133,7 @@ describe("penPairingServices", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps every call on Go while the group is on its default", async () => {
+  it("serves every call on Rust with no stored preference, and writes none", async () => {
     const w = world({ rust: false });
     const s = w.services;
     await s.pairingNative.pair({ ...NODE, inviteSecret: KEY });
@@ -175,13 +142,17 @@ describe("penPairingServices", () => {
     await s.pushNative.unregisterPushDevice({ noiseKey: KEY, baseUrl: "https://r", accountId: "a", deviceId: "d", entitlement: "" });
     const room = await s.accountBridge.subscribeAccountRoom(ROOM);
     await s.accountBridge.stopAccountRoom(room);
-    expect(w.go.calls).toEqual(["pair", "start", "roomKey", "unregister", "subscribe", "stop"]);
-    for (const fn of Object.values(w.rust.native)) if (fn !== w.rust.native.version) expect(fn).not.toHaveBeenCalled();
-    expect(pairingCounters().actual).toBe(0);
+    const r = w.rust.native;
+    for (const fn of [r.pairOpen, r.startDeviceLogin, r.fetchAccountRoomKey, r.unregisterPushDevice, r.subscribeAccountRoom, r.stopAccountRoom]) {
+      expect(fn).toHaveBeenCalledOnce();
+    }
+    expect(w.kv.getStringSync(PEN_SERVICES_STORAGE_KEY)).toBeNull();
+    // A room stop takes no ticket (releasing always reaches the backend that owns the handle).
+    expect(pairingCounters()).toMatchObject({ fallback: 0, actual: 5 });
   });
 
-  it("serves pairing, login, Apple, admission, the room key, rooms and push on Rust without loading Go", async () => {
-    const w = world({ goForbidden: true });
+  it("serves pairing, login, Apple, admission, the room key, rooms and push on Rust", async () => {
+    const w = world();
     const s = w.services;
     const r = w.rust.native;
 
@@ -196,7 +167,7 @@ describe("penPairingServices", () => {
     r.pairProbe.mockResolvedValueOnce(false);
     await expect(s.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" })).rejects.toThrow("not issued");
     expect(await s.loadPairingRelays()).toEqual(["https://relay.example"]);
-    const hello = await s.readFirstFrame(NODE, (socket) => new Promise((resolve) => socket.addEventListener("message", (e) => resolve(String(e.data)))), async () => "go");
+    const hello = await s.readFirstFrame(NODE, (socket) => new Promise((resolve) => socket.addEventListener("message", (e) => resolve(String(e.data)))));
     expect(hello).toBe('{"type":"phone_hello"}');
 
     expect((await s.startMobileDeviceLogin({ noiseKey: KEY, provider: "google", deviceName: "x" })).deviceCode).toBe("d");
@@ -224,29 +195,28 @@ describe("penPairingServices", () => {
     await s.pushNative.registerPushDevice({ noiseKey: KEY, baseUrl: "https://r", accountId: "a", deviceId: "d", platform: "ios", pushToken: "t", environment: "production", entitlement: "" });
     await s.pushNative.unregisterPushDevice({ noiseKey: KEY, baseUrl: "https://r", accountId: "a", deviceId: "d", entitlement: "" });
     expect(r.unregisterPushDevice).toHaveBeenCalled();
-
-    expect(w.goLoads).toBe(0);
-    expect(w.go.calls).toEqual([]);
     const c = pairingCounters();
     expect(c.fallback).toBe(0);
     expect(c.actual).toBe(c.eligible);
   });
 
-  it("keeps the group on Go when the binary's Pairing version is 0 (a JS update on an older binary)", async () => {
+  it("fails closed when the binary's Pairing version is 0 (a JS update on an older binary)", async () => {
     const w = world({ version: 0 });
-    await w.services.fetchAccountRoomKey(NODE);
-    expect(w.go.calls).toEqual(["roomKey"]);
+    await expect(w.services.fetchAccountRoomKey(NODE)).rejects.toMatchObject({ code: "ERR_PEN_RS_UNAVAILABLE", reason: "native-missing" });
+    await expect(w.services.accountBridge.subscribeAccountRoom(ROOM)).rejects.toMatchObject({ code: "ERR_PEN_RS_UNAVAILABLE" });
+    // Apple sign-in reports unavailable too, so the Apple sheet never opens for an exchange that would fail closed.
+    expect(await w.services.appleSignInAvailable()).toBe(false);
     expect(w.rust.native.fetchAccountRoomKey).not.toHaveBeenCalled();
-    expect(pairingCounters().fallbackBy["native-missing"]).toBe(1);
+    expect(pairingCounters().fallbackBy["native-missing"]).toBe(2);
   });
 
-  it("latches the group to Go on a Rust fault, for this run and the next launch", async () => {
+  it("retires the activation on a Rust fault and serves the next call on Rust (no latch: Rust is all there is)", async () => {
     const w = world();
     w.rust.native.fetchAccountRoomKey.mockRejectedValueOnce(fault());
     await expect(w.services.fetchAccountRoomKey(NODE)).rejects.toMatchObject({ code: "ERR_PEN_RS_FAULT" });
-    await w.services.fetchAccountRoomKey(NODE);
-    expect(w.go.calls).toEqual(["roomKey"]);
-    expect(storedPairing(w.kv).latchedAtMs).not.toBeNull();
+    expect((await w.services.fetchAccountRoomKey(NODE)).roomKey).toBe("K");
+    expect(w.rust.native.fetchAccountRoomKey).toHaveBeenCalledTimes(2);
+    expect(storedPairing(w.kv)).toEqual(RUST_ENTRY);
     expect(pairingCounters().fatal).toBe(1);
   });
 
@@ -254,7 +224,8 @@ describe("penPairingServices", () => {
     const w = world();
     (w.rust.native as unknown as Partial<PairingRustNative>).pollDeviceToken = undefined;
     await expect(w.services.pollMobileDeviceToken({ noiseKey: KEY, deviceCode: "d" })).rejects.toBeInstanceOf(TypeError);
-    expect(storedPairing(w.kv).latchedAtMs).not.toBeNull();
+    expect(pairingCounters().fatal).toBe(1);
+    expect(storedPairing(w.kv)).toEqual(RUST_ENTRY);
   });
 
   it("drops a pairing stream that opened while its activation retired, and closes it", async () => {
@@ -278,10 +249,9 @@ describe("penPairingServices", () => {
     w.setAppState("active");
     await expect(w.services.pairingNative.pairRequest(opened.pairingId, "GET", "/api/pen/pair/result", "", 35_000)).rejects.toMatchObject({ code: ERR_PEN_STALE });
     expect(w.rust.native.pairRequest).not.toHaveBeenCalled();
-    expect(w.go.calls).toEqual([]);
   });
 
-  it("latches on a fault of a current request but not of a request whose activation retired", async () => {
+  it("counts a fault of a current request as fatal but not one of a request whose activation retired", async () => {
     const w = world();
     const opened = await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY });
     const held = deferred<{ status: number; body: string }>();
@@ -291,13 +261,14 @@ describe("penPairingServices", () => {
     w.setAppState("background");
     held.reject(fault());
     await expect(poll).rejects.toMatchObject({ code: ERR_PEN_STALE });
-    expect(storedPairing(w.kv).latchedAtMs).toBeNull();
+    expect(pairingCounters().fatal).toBe(0);
 
     w.setAppState("active");
     const again = await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY });
     w.rust.native.pairRequest.mockRejectedValueOnce(fault());
     await expect(w.services.pairingNative.pairRequest(again.pairingId, "GET", "/x", "", 1_000)).rejects.toMatchObject({ code: "ERR_PEN_RS_FAULT" });
-    expect(storedPairing(w.kv).latchedAtMs).not.toBeNull();
+    expect(pairingCounters().fatal).toBe(1);
+    expect(storedPairing(w.kv).latchedAtMs).toBeNull();
   });
 
   it("delivers room events sent before the subscribe resolved and before a listener registered, once", async () => {
@@ -339,10 +310,9 @@ describe("penPairingServices", () => {
     await w.services.updateActiveAccountRoomsNetworkState("wifi");
     expect(ended).toEqual([room]);
     expect(states).toEqual([]);
-    expect(w.go.calls).toEqual([]);
   });
 
-  it("fails a room back to Go at once when an unrelated operation latches the group", async () => {
+  it("after an unrelated fault, suspends a room and asks for its restart at the next edge only, on Rust", async () => {
     const w = world();
     const room = await w.services.accountBridge.subscribeAccountRoom(ROOM);
     const ended: string[] = [];
@@ -350,11 +320,28 @@ describe("penPairingServices", () => {
     w.rust.native.fetchAccountRoomKey.mockRejectedValueOnce(fault());
     await expect(w.services.fetchAccountRoomKey(NODE)).rejects.toThrow();
     expect(w.rust.native.stopAccountRoom).toHaveBeenCalledWith({ roomId: "ar-1" });
+    // Never in the same turn: a failing Rust room cannot spin.
+    expect(ended).toEqual([]);
+    await w.services.updateActiveAccountRoomsNetworkState("wifi");
     expect(ended).toEqual([room]);
-    // The session's restart lands on Go now.
     await w.services.accountBridge.stopAccountRoom(room);
     await w.services.accountBridge.subscribeAccountRoom(ROOM);
-    expect(w.go.calls).toEqual(["subscribe"]);
+    expect(w.rust.native.subscribeAccountRoom).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds a room in the background when its credential reads crossed a background edge, and restarts it once", async () => {
+    const w = world();
+    // The session read credentials while active; the app went to the background before the subscribe was dispatched.
+    w.setAppState("background");
+    const room = await w.services.accountBridge.subscribeAccountRoom(ROOM);
+    const ended: string[] = [];
+    w.services.accountBridge.onAccountRoomEnded(room, (e) => ended.push(e.roomId));
+    expect(w.rust.native.subscribeAccountRoom).not.toHaveBeenCalled();
+    await w.services.updateActiveAccountRoomsNetworkState("wifi");
+    expect(ended).toEqual([]);
+    w.setAppState("active");
+    w.setAppState("active");
+    expect(ended).toEqual([room]);
   });
 
   it("waits for a reload's restore before asking a room to restart", async () => {
@@ -370,8 +357,8 @@ describe("penPairingServices", () => {
     expect(ended).toEqual([room]);
   });
 
-  it("never starts a Go room for a Rust group that refuses only for now, and restarts it on Rust", async () => {
-    const w = world({ goForbidden: true });
+  it("never starts a room in the background, and restarts it on Rust once the app is active", async () => {
+    const w = world();
     w.active = false;
     const room = await w.services.accountBridge.subscribeAccountRoom(ROOM);
     const ended: string[] = [];
@@ -382,17 +369,8 @@ describe("penPairingServices", () => {
     await w.services.accountBridge.stopAccountRoom(room);
     await w.services.accountBridge.subscribeAccountRoom(ROOM);
     expect(w.rust.native.subscribeAccountRoom).toHaveBeenCalledTimes(1);
-    expect(w.goLoads).toBe(0);
   });
 
-  it("keeps a Go room's id when its stop fails, so the session's retry stops it", async () => {
-    const w = world({ rust: false });
-    const room = await w.services.accountBridge.subscribeAccountRoom(ROOM);
-    w.go.go.stopAccountRoom.mockRejectedValueOnce(new Error("busy"));
-    await expect(w.services.accountBridge.stopAccountRoom(room)).rejects.toThrow("busy");
-    await w.services.accountBridge.stopAccountRoom(room);
-    expect(w.go.go.stopAccountRoom).toHaveBeenCalledTimes(2);
-  });
 });
 
 describe("penPairingServices review regressions (L2-A-wire code review round 1)", () => {
@@ -425,12 +403,15 @@ describe("penPairingServices review regressions (L2-A-wire code review round 1)"
     expect(ended).toEqual([room]);
   });
 
-  it("asks for a restart when a subscribe resolves after an unrelated fault latched the group", async () => {
+  it("asks for a restart, at the next edge, when a subscribe resolves after an unrelated fault retired the activation", async () => {
     const w = world();
     const { room, ended } = await lateSubscribe(w, async () => {
       w.rust.native.fetchAccountRoomKey.mockRejectedValueOnce(fault());
       await w.services.fetchAccountRoomKey(NODE).catch(() => undefined);
     }, (d) => d.resolve("ar-x"));
+    expect(w.rust.native.stopAccountRoom).toHaveBeenCalledWith({ roomId: "ar-x" });
+    expect(ended).toEqual([]);
+    w.setAppState("active");
     expect(ended).toEqual([room]);
   });
 
@@ -485,7 +466,7 @@ describe("penPairingServices review regressions (L2-A-wire code review round 1)"
     expect(ended).toEqual([room]);
   });
 
-  it("latches and fails a room back to Go when GoatPenRs room events are missing or fail to install", async () => {
+  it("rejects a room as a fault when GoatPenRs room events are missing or fail to install", async () => {
     for (const broken of ["missing", "throws"] as const) {
       resetPenServicesSwitchForTests();
       const w = world();
@@ -499,14 +480,11 @@ describe("penPairingServices review regressions (L2-A-wire code review round 1)"
             return { remove: removed };
           }),
         },
-        go: async () => w.go.go as never,
-        goApple: () => null,
-        goRelays: async () => [],
       });
-      await services.accountBridge.subscribeAccountRoom(ROOM);
+      await expect(services.accountBridge.subscribeAccountRoom(ROOM)).rejects.toMatchObject({ code: "ERR_PEN_RS_FAULT" });
       expect(w.rust.native.subscribeAccountRoom).not.toHaveBeenCalled();
-      expect(w.go.calls).toEqual(["subscribe"]);
-      expect(storedPairing(w.kv).latchedAtMs).not.toBeNull();
+      expect(pairingCounters().fatal).toBe(1);
+      expect(storedPairing(w.kv)).toEqual(RUST_ENTRY);
       if (broken === "throws") expect(removed).toHaveBeenCalledOnce();
     }
   });
@@ -527,71 +505,40 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
     vi.restoreAllMocks();
   });
 
-  it("a Go pair cancelled while the key's idle Rust HTTP sessions close never reaches GoatPen", async () => {
-    const w = world({ rust: false });
-    const held = deferred<void>();
-    const asked = deferred<void>();
-    setRunningRustHttpForTests({ started: () => true, closeIdleForNode: async () => { asked.resolve(); await held.promise; } });
-    const guard = createGoDialGuard();
-    const pairing = w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, guard);
-    await asked.promise;
-    guard.cancel();
-    await expect(pairing).rejects.toBeInstanceOf(GoDialCancelledError);
-    held.resolve();
-    expect(w.go.calls).toEqual([]);
-    // Uncancelled, the same route frees the slots and then dials Go.
-    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
-    expect(w.go.calls).toEqual(["openSocket"]);
-  });
-
-  it("a Rust pair, probe and identity read free the key's idle Go HTTP sessions before they dial", async () => {
-    const freeGoHttpSlots = vi.fn(async (_key: string, _node: string) => undefined);
-    const w = world({ goForbidden: true, freeGoHttpSlots });
-    const r = w.rust.native;
-    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createGoDialGuard());
-    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
-    await w.services.readFirstFrame(NODE, async () => "read", async () => "go");
-    expect(freeGoHttpSlots.mock.calls).toEqual([[KEY, NODE.nodeId], [KEY, NODE.nodeId], [KEY, NODE.nodeId]]);
-    const order = freeGoHttpSlots.mock.invocationCallOrder;
-    expect(order[0]).toBeLessThan(r.pairOpen.mock.invocationCallOrder[0]!);
-    expect(order[1]).toBeLessThan(r.pairProbe.mock.invocationCallOrder[0]!);
-    expect(order[2]).toBeLessThan(r.readFirstFrame.mock.invocationCallOrder[0]!);
-  });
-
-  it("a Rust pair cancelled or retired during that wait dispatches nothing and latches nothing", async () => {
+  it("a Rust probe cancelled or retired while the key's idle Rust HTTP sessions close dispatches nothing", async () => {
     let held = deferred<void>();
     let asked = deferred<void>();
-    const freeGoHttpSlots = vi.fn(async () => { asked.resolve(); await held.promise; });
-    const w = world({ goForbidden: true, freeGoHttpSlots });
+    setRunningRustHttpForTests({ started: () => true, closeIdleForNode: async () => { asked.resolve(); await held.promise; return "{}"; } });
+    const w = world();
     const r = w.rust.native;
-    const guard = createGoDialGuard();
-    const pairing = w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, guard);
+    const guard = createPairDialGuard();
+    const cancelled = w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, guard);
     await asked.promise;
     guard.cancel();
-    await expect(pairing).rejects.toBeInstanceOf(GoDialCancelledError);
+    await expect(cancelled).rejects.toBeInstanceOf(PairDialCancelledError);
     held.resolve();
 
     held = deferred<void>();
     asked = deferred<void>();
-    const probing = w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
+    const retired = w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createPairDialGuard());
     await asked.promise;
     const retirement = retirePenServicesForReload();
     held.resolve();
-    await expect(probing).rejects.toMatchObject({ code: ERR_PEN_STALE });
+    await expect(retired).rejects.toMatchObject({ code: ERR_PEN_STALE });
     retirement.restore();
 
-    expect(r.pairOpen).not.toHaveBeenCalled();
     expect(r.pairProbe).not.toHaveBeenCalled();
-    expect(storedPairing(w.kv)).toMatchObject({ configured: "rust", latchedAtMs: null });
+    expect(pairingCounters().fatal).toBe(0);
   });
 
   it("a cancel or retirement queued right after the final check never comes before the Rust dial", async () => {
     // Once the slot wait has settled, every guard read queues a cancel and a retirement for the next microtask: a dial
     // that awaited between its last check and the native call would see them.
     let settled = false;
-    const w = world({ goForbidden: true, freeGoHttpSlots: async () => { settled = true; } });
+    setRunningRustHttpForTests({ started: () => true, closeIdleForNode: async () => { settled = true; return "{}"; } });
+    const w = world();
     const r = w.rust.native;
-    const base = createGoDialGuard();
+    const base = createPairDialGuard();
     let retirement: ReturnType<typeof retirePenServicesForReload> | null = null;
     const racing = {
       cancelled: () => {
@@ -601,9 +548,8 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
       onCancel: base.onCancel,
     };
     const seen: boolean[] = [];
-    const record = () => { seen.push(base.cancelled() || retirement !== null); };
-    r.pairOpen.mockImplementationOnce(async () => { record(); return { pairingId: "pp-9", code: "1", sas: "s", handshakeHash: "h" }; });
-    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, racing).catch(() => undefined);
+    r.pairProbe.mockImplementationOnce(async () => { seen.push(base.cancelled() || retirement !== null); return true; });
+    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, racing).catch(() => undefined);
     expect(seen).toEqual([false]);
     (retirement as ReturnType<typeof retirePenServicesForReload> | null)?.restore();
   });
@@ -611,12 +557,12 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
   it("a Rust probe and identity read free the key's idle Rust HTTP sessions too; the Rust service pairing frees its own", async () => {
     const closeIdleForNode = vi.fn(async (_json: string) => '{"closed":true}');
     setRunningRustHttpForTests({ started: () => true, closeIdleForNode });
-    const w = world({ goForbidden: true });
+    const w = world();
     const r = w.rust.native;
-    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createGoDialGuard());
+    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createPairDialGuard());
     expect(closeIdleForNode).not.toHaveBeenCalled();
-    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
-    await w.services.readFirstFrame(NODE, async () => "read", async () => "go");
+    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createPairDialGuard());
+    await w.services.readFirstFrame(NODE, async () => "read");
     const only = JSON.stringify({ noiseKey: KEY, nodeId: NODE.nodeId });
     expect(closeIdleForNode.mock.calls).toEqual([[only], [only]]);
     expect(closeIdleForNode.mock.invocationCallOrder[0]).toBeLessThan(r.pairProbe.mock.invocationCallOrder[0]!);
@@ -653,7 +599,7 @@ describe("mobileCloudSession over the routed bridge", () => {
   }
 
   it("restarts a suspended room once on Rust after the app returns, and never after sign-out", async () => {
-    const w = world({ goForbidden: true });
+    const w = world();
     const { ctrl, s } = await signedInWithRoom(w);
     expect(w.rust.native.subscribeAccountRoom).toHaveBeenCalledTimes(1);
     w.setAppState("background");
@@ -677,11 +623,10 @@ describe("mobileCloudSession over the routed bridge", () => {
     await flush();
     await flush();
     expect(w.rust.native.subscribeAccountRoom.mock.calls.length).toBe(subscribedBefore);
-    expect(w.goLoads).toBe(0);
   });
 });
 
-describe("the pairing controller on Rust with GoatPen forbidden", () => {
+describe("the pairing controller on Rust", () => {
   beforeEach(() => resetPenServicesSwitchForTests());
   afterEach(() => resetPenServicesSwitchForTests());
 
@@ -711,7 +656,6 @@ describe("the pairing controller on Rust with GoatPen forbidden", () => {
         return w.services.readFirstFrame(
           { nodeId: machine.nodeId, noisePub: machine.noisePub, relays: [...machine.relays], noiseKey, service: "goat2", timeoutMs: 15_000, requestId: "r" },
           (socket) => readPhoneHello(socket),
-          async () => { throw new Error("GoatPen must not read the identity"); },
         );
       },
     });
@@ -719,7 +663,7 @@ describe("the pairing controller on Rust with GoatPen forbidden", () => {
   }
 
   it("pairs through 202, 204 and 200 on Rust", async () => {
-    const w = world({ goForbidden: true });
+    const w = world();
     w.rust.native.pairRequest
       .mockResolvedValueOnce({ status: 202, body: "" })
       .mockResolvedValueOnce({ status: 204, body: "" })
@@ -728,11 +672,10 @@ describe("the pairing controller on Rust with GoatPen forbidden", () => {
     expect(await client.pair(qr)).toEqual({ tag: "paired", deviceId: "device-1", machineNodeId: nodeId });
     expect(targets).toHaveLength(1);
     expect(w.rust.native.pairClose).toHaveBeenCalledWith({ pairingId: "pp-1" });
-    expect(w.goLoads).toBe(0);
   });
 
   it("recovers a lost 200 with the Rust probe and reads the machine's identity on Rust", async () => {
-    const w = world({ goForbidden: true });
+    const w = world();
     w.rust.native.pairRequest
       .mockResolvedValueOnce({ status: 202, body: "" })
       .mockRejectedValueOnce(Object.assign(new Error("pairing: the pairing stream is closed"), { code: "ERR_PEN_PAIR_REQUEST" }));
@@ -746,6 +689,112 @@ describe("the pairing controller on Rust with GoatPen forbidden", () => {
     expect(w.rust.native.pairProbe).toHaveBeenCalledWith(expect.objectContaining({ nodeId, path: "/ws", relays: [relay] }));
     expect(w.rust.native.readFirstFrame).toHaveBeenCalledOnce();
     expect(targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac" });
-    expect(w.goLoads).toBe(0);
+  });
+});
+
+describe("direct candidates of a Rust pairing dial (mobile Pen L3-A review)", () => {
+  beforeEach(() => resetPenServicesSwitchForTests());
+  afterEach(() => {
+    resetPenServicesSwitchForTests();
+    setRunningRustHttpForTests(undefined);
+    vi.restoreAllMocks();
+  });
+
+  const own = ["192.168.1.9:4000", "100.64.0.2:4000"];
+  const found: PenDialCandidates = { lan: ["192.168.1.9:4000", "10.0.0.5:4000"], cached: ["100.64.0.2:4000", "[fd7a::1]:4000"] };
+  // LAN discovery first, then the node's own (QR v2), then what it told this phone earlier: each once (GoatPen's order).
+  const merged = ["192.168.1.9:4000", "10.0.0.5:4000", "100.64.0.2:4000", "[fd7a::1]:4000"];
+
+  it("adds LAN discovery's and the node's earlier identity-bound addresses to all five pairing dials", async () => {
+    const candidates = vi.fn(async (_nodeId: string, _noisePub: string) => found);
+    const w = world({ candidates });
+    const r = w.rust.native;
+    const node = { ...NODE, direct: own };
+    await w.services.pairingNative.pair({ ...node, inviteSecret: KEY }, createPairDialGuard());
+    await w.services.pairingNative.openSocket({ ...node, path: "/ws", purpose: "pairing" }, createPairDialGuard());
+    await w.services.readFirstFrame(node, async () => "read");
+    await w.services.requestAccountPhoneAdmit({ ...node, assertionJson: "{}", deviceName: "Phone", platform: "ios" });
+    await w.services.fetchAccountRoomKey(node);
+    for (const fn of [r.pairOpen, r.pairProbe, r.readFirstFrame, r.requestAccountPhoneAdmit, r.fetchAccountRoomKey]) {
+      expect((fn.mock.calls[0] as unknown as [{ direct: string[] }])[0].direct).toEqual(merged);
+    }
+    expect(candidates.mock.calls).toEqual(Array.from({ length: 5 }, () => [NODE.nodeId, NODE.noisePub]));
+  });
+
+  it("sends at most the 16 candidates Rust accepts, the node's own before the cached ones", async () => {
+    const lan = Array.from({ length: 10 }, (_, i) => "10.0.0." + String(i) + ":4000");
+    const cached = Array.from({ length: 10 }, (_, i) => "100.64.0." + String(i) + ":4000");
+    const w = world({ candidates: async () => ({ lan, cached }) });
+    await w.services.fetchAccountRoomKey({ ...NODE, direct: ["192.168.1.9:4000"] });
+    const sent = (w.rust.native.fetchAccountRoomKey.mock.calls[0] as unknown as [{ direct: string[] }])[0].direct;
+    expect(sent).toHaveLength(MAX_PAIRING_DIRECT_CANDIDATES);
+    expect(sent.slice(0, 11)).toEqual([...lan, "192.168.1.9:4000"]);
+  });
+
+  it("dispatches nothing when the dial is cancelled or its activation retires while the candidates load", async () => {
+    let held = deferred<PenDialCandidates>();
+    let asked = deferred<void>();
+    const w = world({ candidates: async () => { asked.resolve(); return held.promise; } });
+    const r = w.rust.native;
+    const guard = createPairDialGuard();
+    const cancelled = w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, guard);
+    await asked.promise;
+    guard.cancel();
+    await expect(cancelled).rejects.toBeInstanceOf(PairDialCancelledError);
+    held.resolve(found);
+
+    for (const dial of [
+      () => w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createPairDialGuard()),
+      () => w.services.fetchAccountRoomKey(NODE),
+    ]) {
+      held = deferred<PenDialCandidates>();
+      asked = deferred<void>();
+      const retired = dial();
+      await asked.promise;
+      const retirement = retirePenServicesForReload();
+      held.resolve(found);
+      await expect(retired).rejects.toMatchObject({ code: ERR_PEN_STALE });
+      retirement.restore();
+    }
+    expect(r.pairOpen).not.toHaveBeenCalled();
+    expect(r.fetchAccountRoomKey).not.toHaveBeenCalled();
+    expect(pairingCounters().fatal).toBe(0);
+  });
+
+  it("keeps the node's own addresses alone when no candidates are found", async () => {
+    const w = world({ candidates: async () => ({ lan: [], cached: [] }) });
+    await w.services.fetchAccountRoomKey({ ...NODE, direct: own });
+    expect((w.rust.native.fetchAccountRoomKey.mock.calls[0] as unknown as [{ direct: string[] }])[0].direct).toEqual(own);
+  });
+
+  type Dialed = { relays: string[]; direct: string[] };
+  const dialed = (fn: { mock: { calls: unknown[][] } }, call = 0) => fn.mock.calls[call]![0] as Dialed;
+
+  it("dials a machine paired without saved relays on the relays it reported earlier (relay-only cache entry)", async () => {
+    // The QR approval context dials with the target's saved relays, here none, and no LAN answer (qrApprovalContext.ts).
+    const w = world({ candidates: async () => ({ lan: [], cached: [], cachedRelays: ["https://relay-2.example"] }) });
+    await w.services.fetchAccountRoomKey({ ...NODE, relays: [] });
+    expect(dialed(w.rust.native.fetchAccountRoomKey)).toMatchObject({ relays: ["https://relay-2.example"], direct: [] });
+  });
+
+  it("races the node's reported relays first, then the saved ones, each relay once by origin, on all five dials", async () => {
+    const cachedRelays = ["https://relay-2.example", "https://relay.example/"];
+    const w = world({ candidates: async () => ({ lan: [], cached: [], cachedRelays }) });
+    const r = w.rust.native;
+    const node = { ...NODE, relays: ["wss://relay.example", "https://relay-3.example"] };
+    await w.services.pairingNative.pair({ ...node, inviteSecret: KEY }, createPairDialGuard());
+    await w.services.pairingNative.openSocket({ ...node, path: "/ws", purpose: "pairing" }, createPairDialGuard());
+    await w.services.readFirstFrame(node, async () => "read");
+    await w.services.requestAccountPhoneAdmit({ ...node, assertionJson: "{}", deviceName: "Phone", platform: "ios" });
+    await w.services.fetchAccountRoomKey(node);
+    for (const fn of [r.pairOpen, r.pairProbe, r.readFirstFrame, r.requestAccountPhoneAdmit, r.fetchAccountRoomKey]) {
+      expect(dialed(fn).relays).toEqual(["https://relay-2.example", "https://relay.example/", "https://relay-3.example"]);
+    }
+  });
+
+  it("keeps the saved relays as they are when the node reported none, or the shell predates the relay read", async () => {
+    const w = world({ candidates: async () => ({ lan: ["10.0.0.5:4000"], cached: [] }) });
+    await w.services.fetchAccountRoomKey(NODE);
+    expect(dialed(w.rust.native.fetchAccountRoomKey)).toEqual(expect.objectContaining({ relays: NODE.relays, direct: ["10.0.0.5:4000"] }));
   });
 });

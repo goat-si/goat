@@ -133,9 +133,14 @@ describe("the sidebar menu of a thread on another machine", () => {
     await chosen;
     await Promise.resolve();
 
-    expect(shown.length).toBeLessThanOrEqual(11);
-    const move = shown.find((entry) => entry.id === "move");
-    expect(move).toBeDefined();
+    expect(shown.length).toBeLessThanOrEqual(12);
+    const moveIndex = shown.findIndex((entry) => entry.id === "move");
+    const copyThreadIndex = shown.findIndex((entry) => entry.id === "copy-thread");
+    const copyIndex = shown.findIndex((entry) => entry.id === "copy");
+    expect(moveIndex).toBeGreaterThanOrEqual(0);
+    expect(copyThreadIndex).toBe(moveIndex + 1);
+    expect(copyIndex).toBe(copyThreadIndex + 1);
+    const move = shown[moveIndex];
     expect(move?.children?.map((entry) => entry.id)).toEqual([
       "top-menu",
       "move-under-thread",

@@ -19,6 +19,7 @@
 
 pub mod awake;
 pub mod bus;
+pub mod closes;
 mod core;
 mod daemon;
 pub mod direct;

@@ -8,12 +8,17 @@
 //! it; an explicit `GOAT2_PEN_PQ` wins over it), and the daemon until `stop`, `impl.yield`, SIGINT or SIGTERM. A
 //! start refused for the left marker or config.json exits 0 under a service manager (`--service`), as Go.
 //!
+//! The daemon runs every node lane built so far (P2-B membership, P2-C relay links, P2-D sessions, P2-E services,
+//! P2-F discovery), connected by `goat2_pen_node::wiring::NodeLanes`; relay recovery follows
+//! `GOAT2_PEN_RELAY_RECOVERY` and the signed direct addresses `GOAT2_PEN_DIRECT_ADDRS`, as Go's `daemonOptions`.
+//!
 //! Owner: lane P2-A (runtime + control). Ports: `pen/internal/cli/up.go`, `startconfig.go`, `proc_unix.go`,
 //! `proc_windows.go` (the ready descriptor).
 
 use std::sync::Arc;
 
 use goat2_pen_node::runtime::direct::DirectRequest;
+use goat2_pen_node::wiring::{NodeLanes, NodeOptions};
 use goat2_pen_node::{Daemon, DaemonError, Options, preflight};
 use goat2_pen_proto::mesh::{owner, record};
 use goat2_pen_proto::pq;
@@ -176,10 +181,11 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             let _ = std::io::Write::write_all(&mut ready, b"ready\n");
         }));
     }
-    run_foreground(opts)
+    let node = NodeOptions::new(ch, env_bool(true, &[env("RELAY_RECOVERY")]));
+    run_foreground(opts, node)
 }
 
-fn run_foreground(opts: Options) -> i32 {
+fn run_foreground(opts: Options, node: NodeOptions) -> i32 {
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -187,10 +193,18 @@ fn run_foreground(opts: Options) -> i32 {
         Ok(rt) => rt,
         Err(e) => return fail(e),
     };
-    let daemon = match Daemon::new(opts) {
+    let mut daemon = match Daemon::new(opts) {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
+    // Every lane of the node (P2-B to P2-F), connected; built inside the runtime, which their network setup needs.
+    let lanes = {
+        let _rt = rt.enter();
+        NodeLanes::new(node)
+    };
+    if let Err(e) = lanes.install(&mut daemon) {
+        return fail(e);
+    }
     match rt.block_on(daemon.run(stop_signals())) {
         Ok(_) => 0,
         Err(DaemonError::Config(e)) => fail(e),

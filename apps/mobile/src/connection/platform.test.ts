@@ -32,6 +32,12 @@ const core = vi.hoisted(() => ({
   detachSocket: vi.fn(() => true),
   routeSubscription: vi.fn(() => true),
   unrouteSubscription: vi.fn(() => true),
+  // The process-wide Rust relay tunnel retirement (penRustPaths.ts), recorded on the double's eviction counter.
+  penRetireTunnels: vi.fn(() => {
+    void native.evictPenTunnelSessions();
+    return 0;
+  }),
+  penForgetPaths: vi.fn(),
 }));
 vi.mock("expo", () => ({ requireOptionalNativeModule: (name: string) => name === "GoatPenRs" ? core : null }));
 
@@ -42,7 +48,30 @@ const platformHooks = vi.hoisted(() => ({
   initialNetworkState: { isConnected: true, type: "WIFI" } as { isConnected?: boolean; type?: string },
 }));
 
-vi.mock("@goat/mobile-pen-native", () => native);
+// Mobile Pen L3-A: sockets, relay winners and the network signals run on Rust and the Go-free shell. The double above
+// stands behind the Rust transport adapter and GoatPenShell, so the platform's expectations hold on them.
+vi.mock("./penTransportBridge", () => {
+  const adapter = () => ({
+    ...native,
+    compiledRelays: () => ["wss://relay.example"],
+    socketPath: async () => "direct",
+    forgetNodeRelayWinner: async () => {},
+  });
+  return { resolveRustPenAdapter: async () => adapter(), activeRustPenAdapter: () => adapter() };
+});
+vi.mock("./penShell", () => ({
+  loadPenShell: async () => ({
+    lanCandidates: () => [],
+    lanDiscoveryStatus: async () => null,
+    networkPathSummary: () => native.networkPathSummary(),
+    localTailnet: () => native.localTailnet(),
+    addNetworkPathListener: (listener: (event: { summary: string; satisfied: boolean }) => void) => native.addNetworkPathListener(listener),
+    addLanCandidateListener: (listener: (event: { nodeId: string }) => void) => native.addLanCandidateListener(listener),
+    addBackgroundQuiesceListener: (listener: () => void) => native.addBackgroundQuiesceListener(listener),
+    goNativeEntries: () => [],
+  }),
+  goFreeLanCandidates: async () => [],
+}));
 // The account room broadcast goes through the pairing group's routing (L2-A-wire), which tells each room on its backend.
 vi.mock("./penPairingServices", () => ({
   penPairingServices: () => ({
@@ -135,7 +164,6 @@ import {
   resolveMobileMaxConcurrentConnections,
 } from "./governor-instance";
 import { MAX_ACTIVE_MOBILE_SOCKETS, createMobileSocketGovernor } from "./mobile-socket-governor";
-import { PEN_TUNNEL_EVICTION_WAIT_MS } from "./penHttpTunnel";
 import {
   createMobilePenSocket,
   layerConnectivity,
@@ -348,13 +376,11 @@ describe("mobile connection platform PenSocket governor gating", () => {
     },
   );
 
-  it("does no early lookup on background opens or rejected relay lists", async () => {
+  // A relay list this build does not dial is no longer refused in JS: the Rust transport decides from its own
+  // identity-bound direct cache (a cache-only reconnect), so only the background case is checked here.
+  it("does no early lookup on background opens", async () => {
     const lookup = vi.spyOn(modules, "loadExpo");
     try {
-      const blocked = createMobilePenSocket({ ...coldTarget, relays: ["wss://unlisted.example"] });
-      await expect(waitForOpen(blocked)).rejects.toThrow("no allowed Pen relays");
-      expect(native.openSocket).not.toHaveBeenCalled();
-
       platformHooks.currentAppState = "background";
       native.openSocket.mockRejectedValueOnce(new Error("offline"));
       await expect(waitForOpen(createMobilePenSocket(coldTarget))).rejects.toThrow("offline");
@@ -568,10 +594,10 @@ describe("mobile connection platform wakeups and network transitions", () => {
     }
   });
 
-  function claimRustHintsWithGoSockets() {
+  function claimRustHints() {
     vi.stubGlobal("__GOAT_PEN_DIRECT_HINT_OWNER__", undefined);
     resetPenTransportSwitchForTests();
-    expect(penTransportLaunch({ isDurable: () => false }).effectiveBackend).toBe("go");
+    expect(penTransportLaunch({ isDurable: () => false }).hintFile).toBe(true);
     const directHintsNetworkChanged = vi.fn(async () => {});
     claimPenDirectHintOwner(() => ({
       claimDirectHints: () => true,
@@ -584,11 +610,8 @@ describe("mobile connection platform wakeups and network transitions", () => {
     return directHintsNetworkChanged;
   }
 
-  it("resets Rust hint cooldowns on a type change even before the Go module loads", async () => {
-    const changed = claimRustHintsWithGoSockets();
-    const pen = await modules.loadPenNative();
-    const pending = Promise.withResolvers<typeof pen>();
-    const loading = vi.spyOn(modules, "loadPenNative").mockReturnValue(pending.promise);
+  it("resets Rust hint cooldowns on a type change through the claimed hint store alone", async () => {
+    const changed = claimRustHints();
     const fiber = Effect.runFork(
       Effect.gen(function* () {
         const wakeups = yield* Wakeups.ConnectionWakeups;
@@ -600,10 +623,9 @@ describe("mobile connection platform wakeups and network transitions", () => {
       for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "WIFI" });
       for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "CELLULAR" });
       await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      // The hint store's network change also forgets every Rust path; the socket adapter is not asked again.
       expect(native.forgetRelayWinners).not.toHaveBeenCalled();
     } finally {
-      pending.resolve(pen);
-      loading.mockRestore();
       vi.unstubAllGlobals();
       resetPenTransportSwitchForTests();
       await Effect.runPromise(Fiber.interrupt(fiber));
@@ -612,7 +634,7 @@ describe("mobile connection platform wakeups and network transitions", () => {
 
   it("re-races direct against relay on a wake from foreground sleep when Tailscale changed meanwhile", async () => {
     vi.useFakeTimers();
-    const directHintsNetworkChanged = claimRustHintsWithGoSockets();
+    const directHintsNetworkChanged = claimRustHints();
     try {
       vi.setSystemTime(new Date("2026-12-10T10:00:00.000Z"));
       const received: Array<string> = [];
@@ -639,7 +661,8 @@ describe("mobile connection platform wakeups and network transitions", () => {
         // The re-race debounce (1.5 s) settles.
         await vi.advanceTimersByTimeAsync(2_000);
 
-        expect(native.forgetRelayWinners).toHaveBeenCalledTimes(1);
+        // The hint store forgets every Rust path (relay winners included) on the re-race.
+        expect(native.forgetRelayWinners).not.toHaveBeenCalled();
         expect(received).toContain("application-active-long");
         expect(received).toContain("network-changed");
         expect(directHintsNetworkChanged).toHaveBeenCalledOnce();
@@ -770,49 +793,35 @@ describe("mobile connection platform wakeups and network transitions", () => {
   // ResumeFreeze-L2 (with L1): Pen dials open their stream over the relay's multiplexed tunnels. The wakeup went out in
   // the same tick as the fire-and-forget tunnel eviction, so a resume-race replacement or a redial could ride a tunnel
   // that died in the suspension and hang until its open timeout.
-  it("sends a resume wakeup only after the tunnel eviction it started settled, and at most after the wait bound", async () => {
+  it("sends a resume wakeup only after the Rust tunnel retirement it started", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-12-14T08:00:00.000Z"));
-      const received: Array<string> = [];
-      let finishEviction: () => void = () => undefined;
-      native.evictPenTunnelSessions.mockReset().mockImplementation(
-        () => new Promise<number>((resolve) => {
-          finishEviction = () => resolve(0);
-        }),
-      );
+      const order: Array<string> = [];
+      native.evictPenTunnelSessions.mockReset().mockImplementation(async () => {
+        order.push("retire");
+        return 0;
+      });
       const fiber = Effect.runFork(
         Effect.gen(function* () {
           const wakeups = yield* Wakeups.ConnectionWakeups;
           yield* Stream.runForEach(wakeups.changes, (event) =>
             Effect.sync(() => {
-              received.push(event);
+              order.push(event);
             }),
           );
         }).pipe(Effect.provide(layerWakeups)),
       );
       try {
         await vi.waitFor(() => expect(platformHooks.appStateListeners.size).toBeGreaterThan(0));
-        // A long background: the return retires the tunnels and waits for that before the wakeup.
+        // A long background: the return retires the Rust relay tunnels (synchronously, penRetireTunnels) and only then
+        // sends the wakeup, so no replacement rides a tunnel that died in the suspension.
         for (const listener of platformHooks.appStateListeners) listener("background");
         vi.setSystemTime(new Date("2026-12-14T08:01:00.000Z"));
         for (const listener of platformHooks.appStateListeners) listener("active");
         await vi.advanceTimersByTimeAsync(100);
-        expect(native.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
-        expect(received).toEqual([]);
-        finishEviction();
-        await vi.advanceTimersByTimeAsync(10);
-        expect(received).toEqual(["application-active-long"]);
-
-        // An eviction that never answers holds the wakeup back no longer than the bound.
-        for (const listener of platformHooks.appStateListeners) listener("background");
-        vi.setSystemTime(new Date("2026-12-14T08:02:00.000Z"));
-        for (const listener of platformHooks.appStateListeners) listener("active");
-        await vi.advanceTimersByTimeAsync(PEN_TUNNEL_EVICTION_WAIT_MS - 50);
-        expect(native.evictPenTunnelSessions).toHaveBeenCalledTimes(2);
-        expect(received).toEqual(["application-active-long"]);
-        await vi.advanceTimersByTimeAsync(100);
-        expect(received).toEqual(["application-active-long", "application-active-long"]);
+        expect(order).toEqual(["retire", "application-active-long"]);
+        expect(core.penRetireTunnels).toHaveBeenCalledTimes(1);
       } finally {
         await Effect.runPromise(Fiber.interrupt(fiber));
       }

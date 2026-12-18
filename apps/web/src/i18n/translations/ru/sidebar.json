@@ -64,7 +64,7 @@
   "sidebar.list.showMore": "Показать ещё {count}",
   "sidebar.list.threads": "Треды",
   "sidebar.menu.clearSession": "Очистить сессию",
-  "sidebar.menu.copyThreadLink": "Ссылка на тред",
+  "sidebar.menu.copyThreadLink": "Скопировать ссылку на тред",
   "sidebar.menu.more": "Ещё",
   "sidebar.menu.move": "Переместить",
   "sidebar.menu.newChatOnBranch": "Новый чат в {branch}",

@@ -64,7 +64,7 @@
   "sidebar.list.showMore": "Afficher {count} de plus",
   "sidebar.list.threads": "Fils",
   "sidebar.menu.clearSession": "Effacer la session",
-  "sidebar.menu.copyThreadLink": "Lien du fil",
+  "sidebar.menu.copyThreadLink": "Copier le lien du fil",
   "sidebar.menu.more": "Plus",
   "sidebar.menu.move": "Déplacer",
   "sidebar.menu.newChatOnBranch": "Nouvelle discussion sur {branch}",

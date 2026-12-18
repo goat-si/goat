@@ -45,29 +45,23 @@ trap cleanup EXIT
 cd "$root"
 pnpm install --frozen-lockfile >/dev/null
 apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh android
-# Debug can omit the library. Distribution builds require every packaged ABI.
+# Every build links goat-pen-rs (mobile Pen L3-A: the app runs Pen on Rust only); distribution builds need every ABI.
 pen_rs=apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh
 pen_rs_mode=$(node apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs mode)
-pen_rs_linked=0
 if [ "$pen_rs_mode" = off ]; then
-  echo "android-build: goat-pen-rs left out (GOAT_MOBILE_LINK_PEN_RS=0)"
-else
-  pen_rs_preflight=0
-  "$pen_rs" preflight android || pen_rs_preflight=$?
-  if [ "$pen_rs_preflight" -eq 0 ]; then
-    "$pen_rs" android
-    pen_rs_linked=1
-    export GOAT_MOBILE_REQUIRE_PEN_RS=1
-    unset GOAT_MOBILE_LINK_PEN_RS
-  elif [ "$pen_rs_preflight" -eq 3 ] && [ "$pen_rs_mode" = auto ]; then
-    echo "android-build: goat-pen-rs left out of this build (see the reason above); set GOAT_MOBILE_REQUIRE_PEN_RS=1 to fail instead"
-    export GOAT_MOBILE_LINK_PEN_RS=0
-    unset GOAT_MOBILE_REQUIRE_PEN_RS
-  else
-    echo "android-build: goat-pen-rs jniLibs and fingerprint are required but cannot be built here (preflight exit $pen_rs_preflight)" >&2
-    exit 1
-  fi
+  echo "android-build: GOAT_MOBILE_LINK_PEN_RS=0 is not supported: every build links goat-pen-rs" >&2
+  exit 1
 fi
+pen_rs_preflight=0
+"$pen_rs" preflight android || pen_rs_preflight=$?
+if [ "$pen_rs_preflight" -ne 0 ]; then
+  echo "android-build: goat-pen-rs jniLibs and fingerprint are required but cannot be built here (preflight exit $pen_rs_preflight)" >&2
+  exit 1
+fi
+"$pen_rs" android
+pen_rs_linked=1
+export GOAT_MOBILE_REQUIRE_PEN_RS=1
+unset GOAT_MOBILE_LINK_PEN_RS
 if [ "${GOAT_MOBILE_REQUIRE_CLIENT_CORE:-}" = 1 ]; then
   node apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs release android
 fi

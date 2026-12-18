@@ -1,17 +1,17 @@
 # goat-pen-rs: the phone's Rust bridges
 
 This folder holds the native side of the phone's Rust code. Expo autolinks it (`GoatPenRsModule` and
-`GoatConversationCacheModule`) into every build whose Rust artifacts match the sources, and leaves it out of every other
-build (see "Linking" below). Linked builds use the Rust client core and conversation cache automatically.
+`GoatConversationCacheModule`) into every build, and a build whose Rust artifacts do not match the sources fails its
+prebuild (see "Linking" below; mobile Pen L3-A). Every build uses the Rust Pen transport and services, the client core
+and the conversation cache.
 The modules create their socket engine or conversation cache on the first `attachSocket` or `start`.
 
 ## Machine connections
 
-A linked phone uses Rust for machine WebSockets when the launch recovery record is available.
-The first foreground open records a pending activation. Two consecutive unconfirmed activations
-select Go on the next launch. Pairing, HTTP tunnels and OS discovery still use GoatPen.
-A background-only open does not count as a failed start. Device permission checks, roster ownership
-and command replay policy are the same on both transports. The Dev variant emits a fixed message
+Every Pen socket (machine, racer, upgrade probe, the pairing identity read) runs on the Rust transport; there is no Go
+fallback (mobile Pen L3-A, `apps/mobile/src/connection/penTransportSwitch.ts`). Its crash guard protects only the
+loading of the direct-hint file: after two launches that ended while it loaded, the phone keeps hints in memory only. OS
+discovery comes from the Go-free shell (`GoatPenShell`, goat-native-controls). The Dev variant emits a fixed message
 when the Rust transport opens a socket, without connection identifiers or message content.
 
 ## Service groups (Phase 2)
@@ -27,11 +27,12 @@ A group lane adds its static functions and events in its own two files and raise
 complete. It does not edit the module's registration lines. If group code needs module state, such as the transport
 bridge or `sendEvent`, it adds a narrow `internal` helper on `GoatPenRsModule`.
 
-JS chooses the backend in `apps/mobile/src/lib/penServicesSwitch.ts` (`goat.mobile.pen_services.v1`). Every group
-starts on its fallback (Go, or off for the outbox). A group configured for Rust also needs `GoatPenRs.<Group>.version()`
-of at least 1, so a JS update running on an older binary keeps the group on its fallback. Rust starts only in the
-foreground, behind a crash marker. Two launches that end before the marker clears latch the group back to its
-fallback, and so does a `fatal` result. Callers take a ticket with `beginPenServiceOperation` right before
+JS runs the groups through `apps/mobile/src/lib/penServicesSwitch.ts` (`goat.mobile.pen_services.v1`). Since mobile
+Pen L3-A, `pairing`, `httpMedia` and `sleep` run on Rust only: no stored preference, crash marker, latch or Go
+fallback; a `fatal` result opens a new activation, and a binary whose `GoatPenRs.<Group>.version()` is below 1 (a JS
+update on an older binary) fails closed with `ERR_PEN_RS_UNAVAILABLE`. The `outbox` keeps its opt-in: it starts only
+in the foreground, behind a crash marker; two launches that end before the marker clears, or a `fatal` result, latch
+it off (disabled, never Go). Callers take a ticket with `beginPenServiceOperation` right before
 dispatching and settle it once with `settlePenServiceOperation`. Backgrounding and an app update reload retire the
 running activation, so a result that arrives later is `stale` and callers drop it. Per-group counters
 (`penServicesCounters`) feed the Phase 2 exit gate.
@@ -47,12 +48,14 @@ to the activation it opened under.
 
 ## Direct hints
 
-At bundle evaluation, JS synchronously asks the linked module to claim the direct hint file unless recovery selected Go.
-The shared registry in `goat-native-controls` serializes the claim with the first Go hint use. Rust starts a background
-load and shares the store with all dials, including pairing and HTTP. Foreground initialization leaves a crash marker
-until loading completes. Two interrupted starts latch rollback. An unlinked build, a failed open or a Go-first dial
-leaves the file to Go. In that case a Rust socket uses memory only (`directHintCache: false` in transport stats)
-and may need discovery or a QR address to reach a direct-only peer.
+At bundle evaluation, JS synchronously asks the module to claim the direct hint file, or adopts the provider an earlier
+JS runtime of the process claimed (mobile Pen L3-A). The shared registry in `goat-native-controls` serializes the
+claim. Rust starts a background load and shares the store with all dials, including pairing (which reads a node's
+cached addresses and relays through `GoatPenShell.cachedNodeHints`) and HTTP. Foreground initialization leaves a crash
+marker until loading completes; two interrupted starts latch the file off, and a failed open leaves it unclaimed. In
+those cases a Rust socket uses memory only (`directHintCache: false` in transport stats) and may need discovery or a
+QR address to reach a direct-only peer, and a forget deletes the unclaimed file without loading it
+(`discardDirectHints`), rejecting unless the file is confirmed gone.
 
 Rust-owned forget and clear run on a serial native queue even before the first socket. They fence any existing manager
 and reject if the store cannot persist the change. Network changes also reset the empty-answer cooldown.
@@ -193,23 +196,18 @@ armv7-linux-androideabi i686-linux-android x86_64-linux-android` on the Android 
   5.17.0 brings a 16 KB-aligned `libjnidispatch.so`. Gradle's `verifyGoatPenRsNativeLibs` fails a build that packages an ABI
   without its library.
 
-Local development linking during Expo prebuild follows these settings.
-
-| Setting | Artifacts match the sources | Missing or stale |
-|---|---|---|
-| default (`GOAT_MOBILE_LINK_PEN_RS` unset or `auto`) | linked | left out of autolinking, with a warning naming the build command |
-| `GOAT_MOBILE_REQUIRE_CLIENT_CORE=1` (also `GOAT_MOBILE_REQUIRE_PEN_RS=1` or `GOAT_MOBILE_LINK_PEN_RS=1`) | linked | prebuild fails |
-| `GOAT_MOBILE_LINK_PEN_RS=0` | left out | left out |
+Every build links goat-pen-rs (mobile Pen L3-A: the app runs Pen on Rust only, with no Go fallback). Expo prebuild
+(`plugins/withGoatPenRs.cjs`) fails when the artifacts are missing or do not match the sources, and names the build
+command; `GOAT_MOBILE_LINK_PEN_RS=0` is refused, and an autolinking exclude an older prebuild wrote is removed.
 
 `GoatPenRs.podspec` never depends on the artifacts when CocoaPods evaluates it: autolinking evaluates every module's podspec
-before it applies an exclude (expo-widgets' `use_expo_modules_widgets!` for the widget extension does), so a build that leaves
-goat-pen-rs out still reads it. A build that does compile the pod without its artifacts fails in its script phase
-(`scripts/check-ios-artifacts.sh`, before compile).
+(expo-widgets' `use_expo_modules_widgets!` for the widget extension does too). A build that compiles the pod without its
+artifacts fails in its script phase (`scripts/check-ios-artifacts.sh`, before compile).
 
 TestFlight, Release simulator evidence and Android Release/Beta builds require the Rust client core.
 The scripts set `GOAT_MOBILE_REQUIRE_CLIENT_CORE=1`. The generated Xcode application phase and Gradle
 pre-build tasks recheck the source fingerprint, bindings, platform slices and actual module inclusion.
-After a Debug prebuild excluded the library, build the artifacts and rerun Expo prebuild before Release.
+After the sources change, build the artifacts again and rerun Expo prebuild.
 Run `node scripts/link-state.cjs release ios` or `node scripts/link-state.cjs release android` from this
 module to diagnose a missing file or stale fingerprint.
 
@@ -227,6 +225,6 @@ the granted mode and raw bytes to `zstd_bridge::decode_z1` before routing the re
 `goat2-pen-rs` (this folder's `Cargo.toml`) is a small, FFI-shaped API over `crates/goat2-mobile-transport` (the
 SchemaBinary codec with its 8 MiB cap, the S2 acknowledgements and the client's grant check). Every call takes and
 returns plain values, so it can join the FFI library above without glue. It builds and is tested in the Cargo
-workspace (`cargo test -p goat2-pen-rs`). Until it is linked, the phone uses the Go Pen bridge, which speaks the same SchemaBinary v1 frames, and
+workspace (`cargo test -p goat2-pen-rs`). The phone's Rust transport speaks the same SchemaBinary v1 frames, and
 `src/connection/transportNegotiation.ts` offers SchemaBinary only when the native module exposes `offerSchemaBinary`
 and `sendSchemaBinary`.

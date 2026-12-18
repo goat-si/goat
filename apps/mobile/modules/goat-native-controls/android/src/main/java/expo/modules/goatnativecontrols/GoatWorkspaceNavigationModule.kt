@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -213,9 +214,7 @@ class GoatWorkspaceNavigationView(
   init {
     addView(
       ComposeView(context).apply {
-        setViewCompositionStrategy(
-          ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool
-        )
+        configureWorkspaceNavigationComposeView(this)
         setContent {
           MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
             if (rail) {
@@ -675,6 +674,17 @@ class GoatWorkspaceNavigationView(
     // fade out over the first half of the narrowing, before the surface clips them.
     fun labelAlpha(fraction: Float) = ((fraction - 0.5f) / 0.5f).coerceIn(0f, 1f)
   }
+}
+
+internal fun configureWorkspaceNavigationComposeView(composeView: ComposeView) {
+  // Edge owner: React Native's SafeAreaProvider owns window system-bar insets for sibling
+  // workspace panes. Compose Foundation 1.9+ flipped AbstractComposeView.consumeWindowInsets
+  // default to false; keep it explicit so NavigationBar (WindowInsets(0)) and rail() (JS
+  // safeAreaTop/safeAreaBottom props) never consume or starve sibling insets on any API level.
+  composeView.consumeWindowInsets = false
+  composeView.setViewCompositionStrategy(
+    ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool
+  )
 }
 
 internal data class RailVerticalLayout(

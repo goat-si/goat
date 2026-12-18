@@ -154,6 +154,16 @@ class GoatPenRsModule : Module() {
       } != null
     }
 
+    // Whether this process already has the Rust provider (a JS reload inherits it): read only, opens nothing.
+    Function("directHintsClaimed") { PenDirectHintOwnership.shared.rustProvider is GoatPenRustHintProvider }
+
+    // A JS runtime that did not claim the file forgets by deleting it, never loading it; false once a provider owns it
+    // (mobile Pen L3-A). On the hint queue, behind any forget already queued.
+    AsyncFunction("discardDirectHints") {
+      val ownership = PenDirectHintOwnership.shared
+      ownership.discardUnclaimed(ownership.cacheFilePath(appContext.applicationContext))
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
     AsyncFunction("directHintsReady") { timeoutMs: Int ->
       GoatPenRustHintProvider.claimed().cache.waitLoaded(timeoutMs.coerceAtLeast(0).toUInt())
     }.runOnQueue(GoatPenRustHintProvider.queue)

@@ -13,7 +13,6 @@ import { requestMobilePeerConnection } from "./one-hop-demand-instance";
 import { readPhoneHello } from "@goat2/client/phone-hello";
 import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
 import { penPairingServices } from "./penPairingServices";
-import { PenSocket } from "./penSocket";
 import { loadPenShell } from "./penShell";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
@@ -26,27 +25,10 @@ const registerPen = createRuntimeCommand(connectionAtomRuntime, {
   ),
 });
 
-/** Dials the machine over Pen with its stored key, reads phone_hello and closes; the key never leaves the keychain and native. */
-async function readMachineIdentity(machine: PenIdentityTarget) {
-  const socket = new PenSocket({
-    nodeId: machine.nodeId,
-    noisePub: machine.noisePub,
-    relays: [...machine.relays],
-    ...(machine.direct !== undefined && machine.direct.length > 0 ? { direct: [...machine.direct] } : {}),
-    purpose: "pairing",
-    loadNoiseKey: async () => {
-      const key = await nativeSecretStore.getItemAsync(machine.phoneKeyRef);
-      if (key === null) throw new Error("stored Pen key is missing");
-      return key;
-    },
-  });
-  try { return await readPhoneHello(socket); }
-  // readPhoneHello sees only the error event; the native error keeps ERR_PEN_REFUSED for a host that no longer lists this phone.
-  catch (error) { throw socket.failure ?? error; }
-  finally { socket.close(1000, ""); }
-}
-
-/** The identity read on the pairing group's backend: GoatPen's PenSocket, or Rust's first frame (L2-A-wire). */
+/**
+ * The machine identity read: Rust reads the machine's first frame (phone_hello) with the stored key and closes; the key
+ * never leaves the keychain and native (L2-A-wire; Rust only since L3-A).
+ */
 async function readMachineIdentityRouted(machine: PenIdentityTarget) {
   const noiseKey = await nativeSecretStore.getItemAsync(machine.phoneKeyRef);
   if (noiseKey === null) throw new Error("stored Pen key is missing");
@@ -54,7 +36,6 @@ async function readMachineIdentityRouted(machine: PenIdentityTarget) {
     { nodeId: machine.nodeId, noisePub: machine.noisePub, relays: [...machine.relays], direct: [...(machine.direct ?? [])],
       noiseKey, service: "goat2", timeoutMs: 15_000, requestId: Crypto.randomUUID() },
     (socket) => readPhoneHello(socket),
-    () => readMachineIdentity(machine),
   );
 }
 

@@ -1,8 +1,7 @@
 // The Pen native calls the Direct connection section makes (Part 8 TS-4), outside the component so React Compiler
 // compiles it (it does not lower import()). The phone's network signals come from the Go-free native shell
-// (penShell.ts); the Go module loads only to forget a relay win Go itself recorded.
-import type { LanDiscoveryStatus } from "@goat/mobile-pen-native";
-import { loadPenNative } from "../native/lazyNativeModules";
+// (penShell.ts); relay wins live in the Rust transport (mobile Pen L3-A).
+import type { LanDiscoveryStatus } from "./penNativeTypes";
 import { loadPenShell } from "./penShell";
 import { activeRustPenAdapter } from "./penTransportBridge";
 
@@ -25,26 +24,15 @@ export async function readLanDiscovery(nodeId: string): Promise<LanDiscoveryStat
 }
 
 /**
- * Gives one machine's direct candidates their head start on its next dial (the person asked to try direct), in both
- * transports: the Rust one keeps its own record of relay wins, and Go has one only when this process made a Go dial.
+ * Gives one machine's direct candidates their head start on its next dial (the person asked to try direct): the Rust
+ * transport forgets its record of the machine's relay win.
  */
 export async function forgetMachineRelayWinner(nodeId: string): Promise<void> {
-  await Promise.all([
-    (async () => {
-      try {
-        if ((await loadPenShell()).goTransportUsed()) await (await loadPenNative()).forgetNodeRelayWinner(nodeId);
-      } catch {
-        // An older native build: the next dial still races direct and relay together.
-      }
-    })(),
-    (async () => {
-      try {
-        await activeRustPenAdapter()?.forgetNodeRelayWinner(nodeId);
-      } catch {
-        // A Rust build without the call: its next dial still races direct and relay together.
-      }
-    })(),
-  ]);
+  try {
+    await activeRustPenAdapter()?.forgetNodeRelayWinner(nodeId);
+  } catch {
+    // A Rust build without the call: its next dial still races direct and relay together.
+  }
 }
 
 /**

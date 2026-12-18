@@ -9,6 +9,13 @@ import type { IconNode } from "./iconNode";
 import {
   BOT_GEOMETRIC_NODE,
   BRAIN_GEOMETRIC_NODE,
+  COLUMNS_2_NODE,
+  PANEL_BOTTOM_NODE,
+  PANEL_LEFT_CLOSE_NODE,
+  PANEL_LEFT_NODE,
+  PANEL_RIGHT_NODE,
+  ROWS_2_NODE,
+  ROWS_3_NODE,
   SPARKLES_GEOMETRIC_NODE,
   TERMINAL_PROMPT_NODE,
 } from "./nodes";
@@ -148,7 +155,7 @@ export const CloudDownloadIcon = /* @__PURE__ */ solarIcon(
 export const CloudIcon = /* @__PURE__ */ solarIcon(solar.cloud, "CloudIcon");
 export const CloudUploadIcon = /* @__PURE__ */ solarIcon(solar.cloudUpload, "CloudUploadIcon");
 export const CodeIcon = /* @__PURE__ */ solarIcon(solar.code, "CodeIcon");
-export const Columns2Icon = /* @__PURE__ */ solarIcon(solar.columns2, "Columns2Icon");
+export const Columns2Icon = /* @__PURE__ */ solarIcon(COLUMNS_2_NODE, "Columns2Icon");
 export const CopyIcon = /* @__PURE__ */ solarIcon(solar.copy, "CopyIcon");
 export const CornerLeftUpIcon = /* @__PURE__ */ solarIcon(solar.arrowToTopLeft, "CornerLeftUpIcon");
 export const CornerUpRightIcon = /* @__PURE__ */ solarIcon(solar.forward, "CornerUpRightIcon");
@@ -271,9 +278,9 @@ export const PackageIcon = /* @__PURE__ */ solarIcon(solar.box, "PackageIcon");
 export const PackagePlusIcon = /* @__PURE__ */ solarIcon(solar.boxMinimalistic, "PackagePlusIcon");
 export const PaintbrushIcon = /* @__PURE__ */ solarIcon(solar.paintBrush, "PaintbrushIcon");
 export const PaletteIcon = /* @__PURE__ */ solarIcon(solar.palette, "PaletteIcon");
-export const PanelBottomIcon = /* @__PURE__ */ solarIcon(solar.panelBottom, "PanelBottomIcon");
-export const PanelLeftIcon = /* @__PURE__ */ solarIcon(solar.panelLeft, "PanelLeftIcon");
-export const PanelRightIcon = /* @__PURE__ */ solarIcon(solar.panelRight, "PanelRightIcon");
+export const PanelBottomIcon = /* @__PURE__ */ solarIcon(PANEL_BOTTOM_NODE, "PanelBottomIcon");
+export const PanelLeftIcon = /* @__PURE__ */ solarIcon(PANEL_LEFT_NODE, "PanelLeftIcon");
+export const PanelRightIcon = /* @__PURE__ */ solarIcon(PANEL_RIGHT_NODE, "PanelRightIcon");
 export const PaperclipIcon = /* @__PURE__ */ solarIcon(solar.paperclip, "PaperclipIcon");
 export const PenLineIcon = /* @__PURE__ */ solarIcon(solar.pen2, "PenLineIcon");
 export const PencilIcon = /* @__PURE__ */ solarIcon(solar.pen, "PencilIcon");
@@ -300,7 +307,7 @@ export const RocketIcon = /* @__PURE__ */ solarIcon(solar.squareArrowRightUp, "R
 export const RotateCcwIcon = /* @__PURE__ */ solarIcon(solar.restart, "RotateCcwIcon");
 export const RotateCwIcon = /* @__PURE__ */ solarIcon(solar.refresh, "RotateCwIcon");
 export const RouteIcon = /* @__PURE__ */ solarIcon(solar.route, "RouteIcon");
-export const Rows3Icon = /* @__PURE__ */ solarIcon(solar.rows3, "Rows3Icon");
+export const Rows3Icon = /* @__PURE__ */ solarIcon(ROWS_3_NODE, "Rows3Icon");
 export const ScreenRotationIcon = /* @__PURE__ */ solarIcon(
   solar.smartphoneRotateAngle,
   "ScreenRotationIcon",
@@ -331,11 +338,11 @@ export const SquareCodeIcon = /* @__PURE__ */ solarIcon(solar.codeSquare, "Squar
 export const SquareMenuIcon = /* @__PURE__ */ solarIcon(solar.hamburgerMenu, "SquareMenuIcon");
 export const SquarePenIcon = /* @__PURE__ */ solarIcon(solar.penNewSquare, "SquarePenIcon");
 export const SquareSplitHorizontalIcon = /* @__PURE__ */ solarIcon(
-  solar.columns2,
+  COLUMNS_2_NODE,
   "SquareSplitHorizontalIcon",
 );
 export const SquareSplitVerticalIcon = /* @__PURE__ */ solarIcon(
-  solar.rows2,
+  ROWS_2_NODE,
   "SquareSplitVerticalIcon",
 );
 export const StarIcon = /* @__PURE__ */ solarIcon(solar.star, "StarIcon");
@@ -374,7 +381,7 @@ export const ChevronsDownUpIcon = /* @__PURE__ */ solarIcon(
   "ChevronsDownUpIcon",
 );
 export const PanelLeftCloseIcon = /* @__PURE__ */ solarIcon(
-  solar.panelLeftClose,
+  PANEL_LEFT_CLOSE_NODE,
   "PanelLeftCloseIcon",
 );
 export const LockOpenIcon = /* @__PURE__ */ solarIcon(solar.lockUnlocked, "LockOpenIcon");

@@ -220,7 +220,8 @@ vi.mock("../workspace/workspace-tab-switch", () => ({
   },
   unlessTabSelectedSince: (fn: () => void) => fn,
 }));
-vi.mock("../workspace/workspace-tabs-state", () => ({
+vi.mock("../workspace/workspace-tabs-state", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../workspace/workspace-tabs-state")>()),
   workspaceTabOf: () => "threads",
 }));
 vi.mock("./workspace-overlay-routes", () => ({

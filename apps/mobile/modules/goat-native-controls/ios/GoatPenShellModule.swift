@@ -68,5 +68,10 @@ public final class GoatPenShellModule: Module {
     Function("goNativeEntries") { () -> [String] in
       PenGoUse.shared.entries
     }
+    // A pairing dial's identity-bound direct addresses and relays from the Rust store (mobile Pen L3-A); read only.
+    AsyncFunction("cachedNodeHints") { (nodeId: String, noisePub: String) -> [String: [String]] in
+      let hints = PenDirectHintOwnership.shared.cachedHints(nodeId: nodeId, noisePubB64: noisePub)
+      return ["direct": hints.direct, "relays": hints.relays]
+    }.runOnQueue(queue)
   }
 }

@@ -236,7 +236,7 @@ fn strip_impl(b: &[u8]) -> Vec<u8> {
     [b"{".as_slice(), &b[p.len()..]].concat()
 }
 
-/// Removes Go's `,"features":[...]` (D9: Rust advertises only what it serves).
+/// Removes `,"features":[...]` (D9: Rust advertises only what it serves; [`features_of`] compares the lists).
 fn strip_features(b: &[u8]) -> Vec<u8> {
     let p = b",\"features\":[";
     let Some(i) = b.windows(p.len()).position(|w| w == p) else {
@@ -244,6 +244,29 @@ fn strip_features(b: &[u8]) -> Vec<u8> {
     };
     let end = i + b[i..].iter().position(|&c| c == b']').unwrap() + 1;
     [&b[..i], &b[end..]].concat()
+}
+
+/// The `features` of a status line.
+fn features_of(b: &[u8]) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_slice(b).unwrap();
+    v["features"]
+        .as_array()
+        .map(|a| a.iter().map(|f| f.as_str().unwrap().to_owned()).collect())
+        .unwrap_or_default()
+}
+
+/// A `watch.snapshot` frame with its `gen` masked. The generation counts the node's publications since its start,
+/// and the Rust node's lanes publish their first state (direct listener, LAN advice, relays) separately where Go folds
+/// some together; it only orders frames, so it must be a positive count, not equal.
+fn mask_gen(b: &[u8]) -> String {
+    let s = String::from_utf8_lossy(b).into_owned();
+    let at = s.find("\"gen\":").expect("a gen") + "\"gen\":".len();
+    let digits = s[at..].bytes().take_while(u8::is_ascii_digit).count();
+    assert!(
+        s[at..at + digits].parse::<u64>().is_ok_and(|g| g > 0),
+        "{s}"
+    );
+    format!("{}<gen>{}", &s[..at], &s[at + digits..])
 }
 
 struct Transcript {
@@ -349,8 +372,16 @@ fn t3_go_and_rust_serve_the_same_home_alike() {
     assert_eq!(rdaemon.wait(), Some(0));
 
     assert_eq!(
-        String::from_utf8_lossy(&strip_impl(&r.status)),
+        String::from_utf8_lossy(&strip_features(&strip_impl(&r.status))),
         String::from_utf8_lossy(&strip_features(&g.status))
+    );
+    // D9: every feature Rust advertises is one Go advertises, in Go's order (the lanes installed by `up` serve them)
+    let (rf, gf) = (features_of(&r.status), features_of(&g.status));
+    assert!(!rf.is_empty());
+    let mut at = gf.iter();
+    assert!(
+        rf.iter().all(|f| at.any(|g| g == f)),
+        "rust {rf:?} is not an ordered part of go {gf:?}"
     );
     assert_eq!(
         r.status_verified, r.status,
@@ -364,10 +395,7 @@ fn t3_go_and_rust_serve_the_same_home_alike() {
         String::from_utf8_lossy(&r.watch),
         String::from_utf8_lossy(&g.watch)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&strip_impl(&r.snapshot)),
-        String::from_utf8_lossy(&g.snapshot)
-    );
+    assert_eq!(mask_gen(&strip_impl(&r.snapshot)), mask_gen(&g.snapshot));
     assert_eq!(r.unknown, g.unknown);
     assert_eq!(r.bad, g.bad);
     same(&g.ls_json, &r.ls_json, "ls --json");
@@ -471,24 +499,29 @@ fn d7a_and_the_uplink_gate_refuse_through_the_binary() {
             "no lock, write, marker or socket"
         );
     }
-    // a start that would need relay uplinks is refused, never served as a fake "connecting"
-    let c = Home::new();
-    let out = c.cli(
-        rust(),
-        &[
-            "up",
-            "--foreground",
-            "--name",
-            "t3node",
-            "--relay",
-            "https://relay.example",
-            "--zero-relay-anonymous=false",
-        ],
-    );
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .starts_with("pen: goat2-pen-rust cannot open relay uplinks yet")
-    );
-    assert!(!c.sock().exists() && !c.pen().join("daemon.json").exists());
+    // a start that needs relay uplinks runs them (lane P2-C is installed): a relay nobody serves is "connecting" in
+    // both implementations' status, never refused and never "up"
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}");
+    let args = [
+        "--name",
+        "t3node",
+        "--relay",
+        url.as_str(),
+        "--zero-relay-anonymous=false",
+    ];
+    for bin in [go(), rust()] {
+        let c = Home::new();
+        let mut d = Daemon::start(&c, bin, &args);
+        let st: serde_json::Value =
+            serde_json::from_slice(&ask(&c.sock(), &[b"{\"op\":\"status\"}\n"])[0]).unwrap();
+        assert_eq!(st["relays"][0]["url"], url.as_str(), "{}", bin.display());
+        assert_eq!(st["relays"][0]["uplink"], "connecting", "{}", bin.display());
+        assert_eq!(c.cli(bin, &["down"]).status.code(), Some(0));
+        assert_eq!(d.wait(), Some(0));
+    }
 }

@@ -42,6 +42,7 @@ const BOARD_FULL_PATCH = `${BOARD_BRIDGE}; answers the board's full projected pa
 // names explicit so an added export or a move to another queue fails the guard.
 const PEN_TRANSPORT_CALLS = {
   claimDirectHints: "Claims the process registry and starts a background load. The JS thread never waits for cache contents.",
+  directHintsClaimed: "Reads whether the process registry holds the Rust provider, under the registry lock held only for that read (L3-A).",
   penTransportAvailable: "Returns a constant without constructing a transport.",
   penCompiledRelays: "Parses the relay list compiled into the library (a few lines of static text). No storage or network operations.",
   penNewIdentity: "Generates one ephemeral key pair locally and encodes fixed-size keys. No storage or network operations.",
@@ -70,6 +71,20 @@ function reviewedPenTransport(platform: "android" | "ios"): Record<string, strin
   for (const name of ["Ready", "Forget", "ForgetStoredBefore", "Clear", "NetworkChanged"]) {
     entries[`goat-pen-rs/${platform} async-own-queue directHints${name}`] =
       "The serial direct hint queue handles bounded load waits, manager invalidation and durable storage off Expo's shared queue.";
+  }
+  entries[`goat-pen-rs/${platform} async-own-queue discardDirectHints`] =
+    "The serial direct hint queue deletes the unclaimed hint file and its temporary siblings under the registry lock, without loading them (L3-A).";
+  return entries;
+}
+
+/** GoatApprovalSigning (mobile Pen L3-A, moved unchanged from GoatPen): each entry hands its Promise to the module's queue. */
+function reviewedApprovalSigning(): Record<string, string> {
+  const why = `${HANDOFF}: gives the Promise to the approval signing module's own queue (iOS a concurrent DispatchQueue, Android a cached executor), where the Keychain or Keystore work and the biometric prompt's completion run`;
+  const entries: Record<string, string> = {};
+  for (const platform of ["ios", "android"]) {
+    for (const name of ["getApprovalSigningKeyStatus", "provisionApprovalSigningKey", "signApprovalTranscript", "resetApprovalSigningKey"]) {
+      entries[`goat-native-controls/${platform} async-shared-queue ${name}`] = why;
+    }
   }
   return entries;
 }
@@ -232,16 +247,19 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync isLowPowerModeEnabled": "reads ProcessInfo.processInfo.isLowPowerModeEnabled, constant time with no I/O",
   "goat-native-controls/ios sync getQuiesceMarksMs": "returns static [10000, 30000] quiesce mark constants, constant time",
   // GoatPenShell (mobile Pen L1-E): the Go-free network signals moved out of GoatPen, unchanged in how they run.
+  ...reviewedApprovalSigning(),
   "goat-native-controls/ios sync lanCandidates": "one dictionary read under queue.sync on the LAN discovery queue, whose items are short in-memory NWBrowser updates; start() only posts a browse window (as GoatPen's lanCandidates did)",
   "goat-native-controls/ios async-own-queue lanDiscoveryStatus": "the shell's own serial queue reads LAN discovery's in-memory state",
   "goat-native-controls/ios async-own-queue networkPathSummary": "the shell's own serial queue reads the last path summary under a lock held only to read it",
   "goat-native-controls/ios async-own-queue localTailnet": "the shell's own serial queue walks getifaddrs once (no network I/O)",
+  "goat-native-controls/ios async-own-queue cachedNodeHints": "the shell's own serial queue reads the Rust hint store's snapshot for one node, waiting at most 300 ms (LOAD_WAIT) for its first file load, never on the JS thread; no network I/O, never claims",
   "goat-native-controls/ios sync goTransportUsed": "reads one flag under a lock held only to read or write the Go-use record",
   "goat-native-controls/ios sync goNativeEntries": "copies a handful of entry names under a lock held only to read or write the Go-use record",
   "goat-native-controls/android sync lanCandidates": "reads LAN discovery's published snapshot (a volatile field) and posts a browse window to the discovery thread, no I/O (as GoatPen's lanCandidates did)",
   "goat-native-controls/android async-own-queue lanDiscoveryStatus": "the shell's own single-thread scope reads LAN discovery's published snapshot",
   "goat-native-controls/android async-own-queue networkPathSummary": "the shell's own single-thread scope reads the last path summary under a monitor held only to read it",
   "goat-native-controls/android async-own-queue localTailnet": "the shell's own single-thread scope enumerates NetworkInterface addresses once (no network I/O)",
+  "goat-native-controls/android async-own-queue cachedNodeHints": "the shell's own single-thread scope reads the Rust hint store's snapshot for one node, waiting at most 300 ms (LOAD_WAIT) for its first file load, never on the JS thread; no network I/O, never claims",
   "goat-native-controls/android sync goTransportUsed": "reads one flag under a monitor held only to read or write the Go-use record",
   "goat-native-controls/android sync goNativeEntries": "copies a handful of entry names under a monitor held only to read or write the Go-use record",
   "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",

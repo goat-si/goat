@@ -2,9 +2,81 @@
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
+import { GOAT_BOT_UNIFIED_CONTOUR } from "@goat2/client-runtime/goatBot";
 import { describe, expect, it } from "vite-plus/test";
 
 const mobileRoot = NodePath.resolve(__dirname, "..");
+const SWIFT_FORBIDDEN_HEX = /#007AFF\b/i;
+const KOTLIN_FORBIDDEN_BLUE_HEX = /(?:0xFF|#)(?:007AFF|2563EB|3B82F6|1D4ED8)[uUlL]*\b/i;
+const KOTLIN_FORBIDDEN_COLOR_CONST = /\bColor\.(?:Blue|BLUE)\b/;
+const KOTLIN_FORBIDDEN_SPARKLES = /"sparkles"|\bAutoAwesome\b/;
+const XML_DRAWABLE_COLOR_ATTR = /android:(?:fillColor|strokeColor|tint|color)\s*=\s*(["'])([^"']+)\1/g;
+const XML_ALLOWED_TINT_MASK_HEX = /^#(?:000|000000|FF000000|FFF|FFFFFF|FFFFFFFF)$/i;
+const XML_LEGACY_SPARKLES_PATH_PREFIX = "M12,2L14.3,8.7L21,11";
+
+function findSwiftNativeViolations(source: string): string[] {
+  const issues: string[] = [];
+  if (/"sparkles"/.test(source)) {
+    issues.push('hardcoded "sparkles" SF Symbol');
+  }
+  if (/(?:UIColor)?\.systemBlue\b/.test(source)) {
+    issues.push("hardcoded .systemBlue tint");
+  }
+  if (SWIFT_FORBIDDEN_HEX.test(source)) {
+    issues.push("hardcoded #007AFF accent literal");
+  }
+  return issues;
+}
+
+function findKotlinNativeViolations(source: string): string[] {
+  const issues: string[] = [];
+  if (KOTLIN_FORBIDDEN_BLUE_HEX.test(source)) {
+    issues.push("hardcoded accent blue literal");
+  }
+  if (KOTLIN_FORBIDDEN_COLOR_CONST.test(source)) {
+    issues.push("hardcoded Color.Blue / Color.BLUE");
+  }
+  if (KOTLIN_FORBIDDEN_SPARKLES.test(source)) {
+    issues.push("hardcoded sparkles / AutoAwesome icon");
+  }
+  return issues;
+}
+
+function findAndroidDrawableViolations(xml: string): string[] {
+  const issues: string[] = [];
+  for (const match of xml.matchAll(XML_DRAWABLE_COLOR_ATTR)) {
+    const value = match[2]?.trim() ?? "";
+    if (!value.startsWith("#")) continue;
+    if (!XML_ALLOWED_TINT_MASK_HEX.test(value)) {
+      issues.push(`hardcoded non-mask drawable color ${value}`);
+    }
+  }
+  if (xml.includes(XML_LEGACY_SPARKLES_PATH_PREFIX) || /\bsparkles\b/i.test(xml)) {
+    issues.push("sparkles drawable path or reference");
+  }
+  return issues;
+}
+
+function walkModuleFiles(
+  rootDir: string,
+  predicate: (relativePosixPath: string) => boolean,
+): string[] {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      const full = NodePath.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "tests" || entry.name === "build" || entry.name === "Vendor") continue;
+        walk(full);
+      } else {
+        const rel = NodePath.relative(rootDir, full).split(NodePath.sep).join("/");
+        if (predicate(rel)) files.push(full);
+      }
+    }
+  };
+  walk(rootDir);
+  return files;
+}
 const requireFromMobile = NodeModule.createRequire(NodePath.join(mobileRoot, "package.json"));
 const babel: {
   parseSync: (code: string, options: Record<string, unknown>) => unknown;
@@ -328,35 +400,90 @@ describe("mobile colour classes and $dev-design lint gate", () => {
     expect(violations).toEqual([]);
   });
 
-  it("blocks sparkles SF symbols and hardcoded systemBlue tint in iOS native Swift modules", () => {
+  it("blocks sparkles SF symbols, .systemBlue, and #007AFF in iOS native Swift modules (MNB-09)", () => {
     const modulesDir = NodePath.join(mobileRoot, "modules");
-    const swiftFiles: Array<string> = [];
-    const walkSwift = (dir: string) => {
-      for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
-        const full = NodePath.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          if (entry.name === "tests" || entry.name === "build" || entry.name === "Vendor") continue;
-          walkSwift(full);
-        } else if (entry.name.endsWith(".swift")) {
-          swiftFiles.push(full);
-        }
-      }
-    };
-    walkSwift(modulesDir);
+    const swiftFiles = walkModuleFiles(modulesDir, (rel) => rel.endsWith(".swift"));
     expect(swiftFiles.length).toBeGreaterThan(10);
 
     const violations: Array<string> = [];
     for (const file of swiftFiles) {
       const source = NodeFS.readFileSync(file, "utf8");
       const rel = NodePath.relative(mobileRoot, file);
-      if (/"sparkles"/.test(source)) {
-        violations.push(`${rel}: hardcoded "sparkles" SF Symbol`);
-      }
-      if (/(?:UIColor)?\.systemBlue\b/.test(source)) {
-        violations.push(`${rel}: hardcoded .systemBlue tint`);
+      for (const issue of findSwiftNativeViolations(source)) {
+        violations.push(`${rel}: ${issue}`);
       }
     }
     expect(violations).toEqual([]);
+
+    // Prove the Swift scanner rejects real regressions and allows clean tokens.
+    expect(findSwiftNativeViolations('tintColor = .systemBlue')).toHaveLength(1);
+    expect(findSwiftNativeViolations('UIColor(hex: "#007aff")')).toHaveLength(1);
+    expect(findSwiftNativeViolations('UIImage(systemName: "sparkles")')).toHaveLength(1);
+    expect(findSwiftNativeViolations('tintColor = selectedColor')).toEqual([]);
+  });
+
+  it("blocks hardcoded accent blues and sparkles icons in Android native Kotlin modules (MNB-09)", () => {
+    const modulesDir = NodePath.join(mobileRoot, "modules");
+    const kotlinFiles = walkModuleFiles(
+      modulesDir,
+      (rel) => /android\/src\/main\/.*\.kt$/.test(rel),
+    );
+    expect(kotlinFiles.length).toBeGreaterThan(10);
+
+    const violations: Array<string> = [];
+    for (const file of kotlinFiles) {
+      const source = NodeFS.readFileSync(file, "utf8");
+      const rel = NodePath.relative(mobileRoot, file);
+      for (const issue of findKotlinNativeViolations(source)) {
+        violations.push(`${rel}: ${issue}`);
+      }
+    }
+    expect(violations).toEqual([]);
+
+    // Prove the Kotlin scanner catches accent blues + AutoAwesome while allowing Color.blue(int).
+    expect(findKotlinNativeViolations("val c = Color(0xFF007AFF)")).toHaveLength(1);
+    expect(findKotlinNativeViolations("val c = 0xFF007AFFL")).toHaveLength(1);
+    expect(findKotlinNativeViolations("val c = Color(0xFF2563EB)")).toHaveLength(1);
+    expect(findKotlinNativeViolations("tint = Color.Blue")).toHaveLength(1);
+    expect(findKotlinNativeViolations("paint.color = android.graphics.Color.BLUE")).toHaveLength(1);
+    expect(findKotlinNativeViolations("Icons.Default.AutoAwesome")).toHaveLength(1);
+    expect(findKotlinNativeViolations('tabIcon("sparkles")')).toHaveLength(1);
+    expect(findKotlinNativeViolations("Color.argb(0, Color.red(c), Color.green(c), Color.blue(c))")).toEqual([]);
+  });
+
+  it("blocks hardcoded non-mask colors and sparkles in Android XML drawables and keeps goat_bots unified contour (MNB-09)", () => {
+    const modulesDir = NodePath.join(mobileRoot, "modules");
+    const drawableFiles = walkModuleFiles(
+      modulesDir,
+      (rel) => /android\/src\/main\/res\/drawable[^/]*\/.*\.xml$/.test(rel),
+    );
+    expect(drawableFiles.length).toBeGreaterThanOrEqual(10);
+
+    const violations: Array<string> = [];
+    for (const file of drawableFiles) {
+      const xml = NodeFS.readFileSync(file, "utf8");
+      const rel = NodePath.relative(mobileRoot, file);
+      for (const issue of findAndroidDrawableViolations(xml)) {
+        violations.push(`${rel}: ${issue}`);
+      }
+    }
+    expect(violations).toEqual([]);
+
+    // Full eye-cutout + evenOdd parity is also enforced in androidNativeDrawables.android.test.ts.
+    const goatBotsXml = NodeFS.readFileSync(
+      NodePath.join(modulesDir, "goat-native-controls/android/src/main/res/drawable/goat_bots.xml"),
+      "utf8",
+    );
+    expect(goatBotsXml).toContain(GOAT_BOT_UNIFIED_CONTOUR);
+    expect(goatBotsXml).not.toContain(XML_LEGACY_SPARKLES_PATH_PREFIX);
+
+    // Prove the XML scanner allows monochrome tint masks and rejects accent colors/sparkles.
+    expect(findAndroidDrawableViolations('<path android:fillColor="#FFFFFFFF" />')).toEqual([]);
+    expect(findAndroidDrawableViolations('<path android:fillColor="#000000" />')).toEqual([]);
+    expect(findAndroidDrawableViolations('<path android:fillColor="#007AFF" />')).toHaveLength(1);
+    expect(findAndroidDrawableViolations("<path android:fillColor = '#007AFF' />")).toHaveLength(1);
+    expect(findAndroidDrawableViolations('<path android:strokeColor="#2563EB" />')).toHaveLength(1);
+    expect(findAndroidDrawableViolations(`<path android:pathData="${XML_LEGACY_SPARKLES_PATH_PREFIX}" />`)).toHaveLength(1);
   });
 
   it("blocks anatomical brain icon slop in UI source", () => {

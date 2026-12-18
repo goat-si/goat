@@ -31,31 +31,44 @@ class PenRelayStartupTest {
     assertEquals(1, listeners.size)
   }
 
-  /** The attached activity's onCreate schedules the read once; recreation does not schedule again. */
-  @Test fun attachedActivityOnCreateSchedulesTheReadOnce() {
-    val loaded = CountDownLatch(1)
+  /**
+   * The attached activity's onCreate schedules the launch read once (recreation does not schedule again), and its worker
+   * ends without calling Go: no launch preloads Go's list since mobile Pen L3-A. The worker is joined, so the count is
+   * final, not a timing guess.
+   */
+  @Test fun attachedActivityOnCreateSchedulesOnceAndNeverCallsGo() {
     val loads = AtomicInteger()
     val startup = PenRelayStartup {
       loads.incrementAndGet()
-      loaded.countDown()
       "relay"
     }
     val listener = PenRelayPreloadListener(startup)
+    val before = relayWorkers()
     val controller = Robolectric.buildActivity(Activity::class.java).create()
     try {
       listener.onCreate(controller.get(), null)
-      assertTrue(loaded.await(10, TimeUnit.SECONDS))
       listener.onCreate(controller.get(), null)
-      assertEquals(1, loads.get())
+      // onCreate already used the one launch schedule: another schedule is refused.
+      startup.schedule { error("activity recreation scheduled a second launch read") }
+      val started = relayWorkers() - before
+      assertEquals(1, started.size)
+      for (worker in started) {
+        worker.join(10_000)
+        assertTrue(!worker.isAlive)
+      }
+      assertEquals(0, loads.get())
+      assertNull(startup.peek())
     } finally {
       controller.destroy()
     }
   }
 
-  /** A build that links goat-pen-rs (manifest si.goat.pen.rs_linked) makes no Go call at launch (mobile Pen L1-E). */
-  @Test fun preloadsGoRelaysOnlyWithoutTheRustLibrary() {
-    assertTrue(shouldPreloadGoRelays(null))
-    assertTrue(shouldPreloadGoRelays("false"))
+  private fun relayWorkers(): Set<Thread> = Thread.getAllStackTraces().keys.filter { it.name == "goat-pen-relays" }.toSet()
+
+  /** No launch preloads Go's list, whatever the manifest flag says or lacks (mobile Pen L3-A: goat-pen-rs is required). */
+  @Test fun neverPreloadsGoRelays() {
+    assertTrue(!shouldPreloadGoRelays(null))
+    assertTrue(!shouldPreloadGoRelays("false"))
     assertTrue(!shouldPreloadGoRelays("true"))
   }
 

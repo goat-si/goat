@@ -14,44 +14,45 @@ import type {
   SocketOptions,
   SubscribeAccountRoomOptions,
   UnregisterPushDeviceOptions,
-} from "@goat/mobile-pen-native";
+} from "./penNativeTypes";
 import {
   beginPenServiceOperation,
   isPenServiceActivationCurrent,
   isPenServicesForeground,
   isPenServicesReloading,
+  PEN_SERVICE_RUST_VERSION,
+  penServiceUnavailable,
   settlePenServiceOperation,
   subscribePenServiceLifecycle,
   type PenServiceLifecycleEvent,
   type PenServiceOutcome,
   type PenServiceTicket,
 } from "../lib/penServicesSwitch";
-import { loadExpo, loadPenNative } from "../native/lazyNativeModules";
-import { loadPenRelays } from "./penRelays";
-import { loadPenShell } from "./penShell";
+import { loadExpo } from "../native/lazyNativeModules";
 import {
-  dialGoAfterFreeingSlots,
-  freeGoHttpSlotsBeforeRustDial,
-  freeRustHttpSlotsBeforeGoDial,
-  GoDialCancelledError,
+  freeRustHttpSlotsBeforeDial,
+  PairDialCancelledError,
   untilCancelled,
-  type GoDialGuard,
+  type PairDialGuard,
 } from "./penPhoneSlots";
+import { relayOriginKey } from "./penRelays";
 
 /**
- * The pairing service group's routing (goat.mobile.pen_services.v1 group "pairing", Phase 2 L2-A-wire): service
+ * The pairing service group (goat.mobile.pen_services.v1 group "pairing", L2-A-wire) on Rust (GoatPenRs.Pairing): service
  * invite pairing and its Checking probe, the machine identity read, device and Apple login, account admission, the room
- * key, the account room and push, each on Go (GoatPen) or Rust (GoatPenRs.Pairing) as the switch decides.
+ * key, the account room and push. Mobile Pen L3-A: Rust is the only backend (no GoatPen call anywhere here).
  *
- * - Every operation that picks a backend takes a ticket right before it dispatches: a fallback ticket runs Go (GoatPen
- *   loads only then), a Rust one runs Rust and is settled once. A Rust fault (ERR_PEN_RS_FAULT, a missing native
- *   function) settles "fatal", which latches the group to Go. A result whose ticket comes back "stale" is dropped: what
- *   it opened is released and the call rejects with ERR_PEN_STALE.
- * - A handle (pairing stream, account room) keeps the backend it opened on. A Rust handle belongs to the activation it
- *   opened under: each later operation takes a ticket that must be Rust with that activation, and every retirement
- *   (background, reload, fatal) releases the group's Rust handles at once. Releasing (close, stop) never takes a ticket.
- * - Account rooms are virtual handles. A released Rust room stays as a suspended handle and asks the session to start
- *   again (onAccountRoomEnded) once the app is active and no reload is pending; the facade keeps no credentials.
+ * - Every operation takes a ticket right before it dispatches. A ticket that is not Rust (a binary without the group,
+ *   a reload in progress) runs nothing and rejects with ERR_PEN_RS_UNAVAILABLE. A Rust fault (ERR_PEN_RS_FAULT, a missing
+ *   native function) settles "fatal", which retires the group's activation. A result whose ticket comes back "stale" is
+ *   dropped: what it opened is released and the call rejects with ERR_PEN_STALE.
+ * - A Rust handle (pairing stream, account room) belongs to the activation it opened under: each later operation takes
+ *   a ticket that must be Rust with that activation, and every retirement (background, reload, fatal) releases the
+ *   group's Rust handles at once. Releasing (close, stop) never takes a ticket.
+ * - Account rooms are virtual handles that run only while the app is in the foreground and no reload is pending (checked
+ *   right before each native subscribe). A released room stays as a suspended handle and asks the session to start again
+ *   (onAccountRoomEnded) once, at the next eligible edge; after a fatal retirement it waits for the next lifecycle or
+ *   network edge instead of restarting at once. The facade keeps no credentials.
  */
 
 /** GoatPenRs.Pairing's functions (ios/GoatPenRs+Pairing.swift, android/.../GoatPenRsPairing.kt), one options object each. */
@@ -77,27 +78,59 @@ export interface PairingRustNative {
   unregisterPushDevice(options: Record<string, unknown>): Promise<void>;
 }
 
-type GoNative = typeof import("@goat/mobile-pen-native");
+type PenTypes = import("./penNativeTypes").PenPairingModule;
 type Subscription = { remove(): void };
 type RustEventName = "onPairingAccountRoomPresence" | "onPairingAccountRoomState" | "onPairingAccountRoomError";
 
 export interface PenPairingServicesDependencies {
-  /** Resolves the native modules once (GoatPenRs, GoatPenAppleSignIn); every call awaits it before it dispatches. */
+  /** Resolves the native module once (GoatPenRs); every call awaits it before it dispatches. */
   readonly prepare: () => Promise<void>;
   /** GoatPenRs.Pairing, or null where GoatPenRs is not linked. */
   readonly rust: () => PairingRustNative | null;
   /** GoatPenRs's event emitter (the Pairing room events). */
   readonly rustEvents: () => { addListener(name: RustEventName, listener: (event: Record<string, unknown>) => void): Subscription } | null;
-  /** The Go module (@goat/mobile-pen-native), loaded on first use. */
-  readonly go: () => Promise<GoNative>;
-  /** GoatPenAppleSignIn's Go exchange (iOS only), or null. */
-  readonly goApple: () => { exchange(options: Readonly<Record<string, string>>): Promise<string> } | null;
-  readonly goRelays: () => Promise<readonly string[]>;
   /**
-   * Before a Rust dial with a phone key (pair, probe, identity read): frees the key's idle Go HTTP sessions at the node
-   * where this process made Go dials (contract "Phone slots", mobile Pen L2-E). Absent: nothing to free.
+   * A node's direct candidates beside its own: LAN discovery's live ones and the identity-bound addresses the node told
+   * this phone on earlier sessions (penShell.ts goFreeDirectCandidates). Absent: none.
    */
-  readonly freeGoHttpSlots?: (noiseKey: string, nodeId: string) => Promise<void>;
+  readonly directCandidates?: (nodeId: string, noisePub: string) => Promise<PenDialCandidates>;
+}
+
+export interface PenDialCandidates {
+  readonly lan: readonly string[];
+  readonly cached: readonly string[];
+  /** The relays the node told this phone on earlier sessions (identity-bound, same snapshot as `cached`); absent: none. */
+  readonly cachedRelays?: readonly string[];
+}
+
+/** At most this many direct candidates per pairing dial (crates/goat2-client-ffi pen_pairing_ffi.rs MAX_PEN_SERVICE_DIRECT). */
+export const MAX_PAIRING_DIRECT_CANDIDATES = 16;
+
+/**
+ * LAN discovery's candidates, then the node's own (pairing QR v2), then the ones it told this phone on earlier sessions,
+ * each once and at most {@link MAX_PAIRING_DIRECT_CANDIDATES}: the order GoatPen built every pairing dial in
+ * (PenbridgeNodeWithDirectHints). Each still has to pass the Noise handshake, and the relays stay in the race.
+ */
+export function mergePairingDirect(found: PenDialCandidates, own: readonly string[]): string[] {
+  return [...new Set([...found.lan, ...own, ...found.cached])].slice(0, MAX_PAIRING_DIRECT_CANDIDATES);
+}
+
+/**
+ * The relays the node told this phone on earlier sessions first, then the saved ones, each relay once by its origin (a
+ * trailing slash or the wss/https spelling ignored, the first spelling kept): CONTRACT "Relay refresh (v1.11)", as
+ * GoatPen built every pairing dial (pen/mobile NodeFromSharedHints). The hint store keeps only relays on this build's
+ * allowlist, and the Rust dialer enforces it again.
+ */
+export function mergePairingRelays(cached: readonly string[], saved: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const url of [...cached, ...saved]) {
+    const key = relayOriginKey(url);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(url);
+  }
+  return out;
 }
 
 export const ERR_PEN_STALE = "ERR_PEN_STALE";
@@ -114,11 +147,11 @@ function facilityFault(): Error {
   return Object.assign(new Error(ERR_PEN_RS_FAULT + ": GoatPenRs pairing events are unavailable"), { code: ERR_PEN_RS_FAULT });
 }
 
-/** A Rust fault (or a function the binary lacks) must not repeat: the group latches to Go. */
+/** A Rust fault (or a function the binary lacks) retires the group's activation. */
 function outcomeOf(error: unknown): PenServiceOutcome {
   if (error instanceof TypeError) return "fatal";
   // A cancelled attempt or an activation that retired while a dial waited is no Rust failure.
-  if (error instanceof GoDialCancelledError) return "ok";
+  if (error instanceof PairDialCancelledError) return "ok";
   const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
   return code === ERR_PEN_RS_FAULT ? "fatal" : code === ERR_PEN_STALE ? "ok" : "error";
 }
@@ -142,10 +175,9 @@ const ROOM_EVENT_KINDS: readonly RoomEventKind[] = ["presence", "state", "error"
 
 interface Room {
   readonly id: string;
-  backend: "go" | "rust" | "none";
+  backend: "rust" | "none";
   nativeId: string | null;
   activation: number | null;
-  goSubscriptions: Subscription[];
   /** Waiting for a restart: its backend room was released (or never started) and the session has to start again. */
   suspended: boolean;
   /** onAccountRoomEnded was sent for this suspension. */
@@ -179,28 +211,41 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   const earlyRustEvents = new Map<string, Array<[RustEventName, Record<string, unknown>]>>();
   let rustEventSubscriptions: Subscription[] | null = null;
   let lifecycleInstalled = false;
+  /** A fatal retirement holds room restarts until the next lifecycle or network edge (no immediate restart loop). */
+  let restartHeld = false;
+
+  /** The dial options of a node with its merged direct candidates and relays; a cancel while they load ends the dial. */
+  async function dialWithCandidates(options: NodeOptions, guard?: PairDialGuard): Promise<Record<string, unknown>> {
+    const found = deps.directCandidates
+      ? await untilCancelled(deps.directCandidates(options.nodeId, options.noisePub), guard)
+      : { lan: [], cached: [] };
+    return {
+      ...dialOptions(options),
+      relays: mergePairingRelays(found.cachedRelays ?? [], options.relays),
+      direct: mergePairingDirect(found, options.direct ?? []),
+    };
+  }
 
   // ---- Tickets ----
 
   async function routed<T>(
-    go: () => Promise<T>,
     rust: (native: PairingRustNative, ticket: PenServiceTicket) => Promise<T>,
     release?: (value: T, native: PairingRustNative) => unknown,
-    guard?: GoDialGuard,
+    guard?: PairDialGuard,
   ): Promise<T> {
     await deps.prepare();
-    // A pairing attempt cancelled while the modules resolved dispatches nothing (its Go branch checks again later).
-    if (guard?.cancelled()) throw new GoDialCancelledError();
+    // A pairing attempt cancelled while the modules resolved dispatches nothing.
+    if (guard?.cancelled()) throw new PairDialCancelledError();
     const ticket = beginPenServiceOperation("pairing");
     if (ticket.backend !== "rust") {
       settlePenServiceOperation(ticket, "ok");
-      return go();
+      throw penServiceUnavailable("pairing", ticket.reason);
     }
     const native = deps.rust();
     if (!native) {
-      // The launch saw version >= 1; a binary that lost the module mid-run is a fault: latch, then serve Go.
+      // The launch saw version >= 1; a binary that lost the module mid-run is a fault. Nothing else can serve it.
       settlePenServiceOperation(ticket, "fatal");
-      return go();
+      throw penServiceUnavailable("pairing", "native-missing");
     }
     // A switch subscriber may have retired the activation while the ticket was issued: never dispatch Rust then.
     if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) {
@@ -254,8 +299,13 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
 
   // ---- Lifecycle: retirements release Rust handles; active and restored edges ask suspended rooms to restart ----
 
-  function eligibleForRestart(): boolean {
+  /** Whether a room may run now: foreground, no reload. Checked by the facade itself (the switch admits background work). */
+  function roomEligible(): boolean {
     return isPenServicesForeground() && !isPenServicesReloading();
+  }
+
+  function eligibleForRestart(): boolean {
+    return !restartHeld && roomEligible();
   }
 
   function installLifecycle(): void {
@@ -267,18 +317,21 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   function onLifecycle(event: PenServiceLifecycleEvent): void {
     retryRustRoomStops();
     if (event.kind === "restored" || event.kind === "active") {
+      restartHeld = false;
       if (eligibleForRestart()) for (const room of rooms.values()) askRestart(room);
       return;
     }
     if (event.kind !== "retired" || event.group !== "pairing") return;
+    // A fault retired the activation: rooms restart at the next edge, never in the same turn (a failing Rust room
+    // cannot spin).
+    if (event.reason === "fatal") restartHeld = true;
     for (const [id, stream] of [...streams]) {
       if (stream.activation === event.activationId) void releaseStream(id).catch(() => undefined);
     }
     for (const room of [...rooms.values()]) {
       if (!room.stopped && room.backend === "rust" && room.activation === event.activationId) {
+        // Every restart waits for the next eligible edge (active, restored, a network update).
         suspendRoom(room);
-        // A fatal fault fails back to Go at once; a background or reload restart waits for the next eligible edge.
-        if (event.reason === "fatal" && eligibleForRestart()) askRestart(room);
       }
     }
   }
@@ -294,36 +347,35 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   }
 
   /**
-   * A Rust dial with a phone key takes a phone slot: the key's idle HTTP sessions at the node give theirs back first (Go
-   * `socket.go:293`, `pairing.go:43`): Go's where this process made Go dials, and Rust's for a listed session (the probe,
-   * the identity read; the Rust service pairing frees Rust's natively). The attempt and the activation are checked after
-   * the wait and `dispatch` runs in the same synchronous step, so no cancel or retirement falls between check and dial.
+   * A Rust dial with a phone key takes a phone slot: the key's idle Rust HTTP sessions at the node give theirs back first
+   * (as Go did, `socket.go:293`, `pairing.go:43`) for a listed session (the probe, the identity read; the Rust service
+   * pairing frees them natively). The node's direct candidates load next (`dialWithCandidates`). The attempt and the
+   * activation are checked after both waits and `dispatch` runs in the same synchronous step, so no cancel or retirement
+   * falls between check and dial.
    */
   async function dialRustAfterSlots<T>(
-    target: { readonly noiseKey: string; readonly nodeId: string },
+    target: NodeOptions,
     ticket: PenServiceTicket,
-    guard: GoDialGuard | undefined,
+    guard: PairDialGuard | undefined,
     session: "listed" | "service-pair",
-    dispatch: () => Promise<T>,
+    dispatch: (dial: Record<string, unknown>) => Promise<T>,
   ): Promise<T> {
-    const waits: Promise<void>[] = [];
-    if (deps.freeGoHttpSlots !== undefined) waits.push(deps.freeGoHttpSlots(target.noiseKey, target.nodeId));
-    if (session === "listed") waits.push(freeRustHttpSlotsBeforeGoDial(target.noiseKey, target.nodeId));
-    if (waits.length > 0) await untilCancelled(Promise.all(waits), guard);
-    if (guard?.cancelled()) throw new GoDialCancelledError();
+    // The Rust service pairing frees Rust's natively; a listed session (the probe, the identity read) frees them here.
+    if (session === "listed") await untilCancelled(freeRustHttpSlotsBeforeDial(target.noiseKey, target.nodeId), guard);
+    const dial = await dialWithCandidates(target, guard);
+    if (guard?.cancelled()) throw new PairDialCancelledError();
     if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) throw staleError();
-    return dispatch();
+    return dispatch(dial);
   }
 
   /** The calls createPenPairing makes (penPairing.ts PenPairingNative), routed. */
   const pairingNative = {
-    pair(options: PairOptions, guard?: GoDialGuard): ReturnType<GoNative["pair"]> {
+    pair(options: PairOptions, guard?: PairDialGuard): ReturnType<PenTypes["pair"]> {
       installLifecycle();
       return routed(
-        () => dialGoAfterFreeingSlots(options, guard, deps.go, (go) => go.pair(options)),
         async (native, ticket) => {
           const opened = await dialRustAfterSlots(options, ticket, guard, "service-pair",
-            () => native.pairOpen({ ...dialOptions(options), inviteSecret: options.inviteSecret }));
+            (dial) => native.pairOpen({ ...dial, inviteSecret: options.inviteSecret }));
           const id = "rs-pair-" + String(++nextId);
           streams.set(id, { nativeId: opened.pairingId, activation: ticket.activationId });
           return { ...opened, pairingId: id };
@@ -333,7 +385,6 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       );
     },
     pairRequest(id: string, method: "GET" | "POST", path: string, body: string, timeoutMs: number): Promise<{ status: number; body: string }> {
-      if (!id.startsWith("rs-pair-")) return deps.go().then((go) => go.pairRequest(id, method, path, body, timeoutMs));
       const stream = streams.get(id);
       if (!stream) return Promise.reject(staleError());
       return onHandle(
@@ -343,19 +394,16 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       );
     },
     async closePairing(id: string): Promise<void> {
-      if (!id.startsWith("rs-pair-")) return (await deps.go()).closePairing(id);
-      // As GoatPen's close, a failure reaches the caller (penPairing reports "could not close Pen pairing").
+      // A failure reaches the caller (penPairing reports "could not close Pen pairing"); an unknown id has nothing open.
       await releaseStream(id);
     },
-    openSocket(options: SocketOptions, guard?: GoDialGuard): Promise<string> {
-      const viaGo = () => dialGoAfterFreeingSlots(options, guard, deps.go, (go) => go.openSocket(options));
-      // Pairing opens sockets only for its Checking probe; anything else stays with GoatPen.
-      if (options.purpose !== "pairing") return viaGo();
+    openSocket(options: SocketOptions, guard?: PairDialGuard): Promise<string> {
+      // Pairing opens sockets only for its Checking probe.
+      if (options.purpose !== "pairing") return Promise.reject(penServiceUnavailable("pairing", "purpose"));
       return routed(
-        viaGo,
         async (native, ticket) => {
           if (!(await dialRustAfterSlots(options, ticket, guard, "listed",
-            () => native.pairProbe({ ...dialOptions(options), path: options.path })))) {
+            (dial) => native.pairProbe({ ...dial, path: options.path })))) {
             throw new Error("Pen probe: the key was not issued a session");
           }
           // Rust already closed the probe socket with 1000.
@@ -365,24 +413,18 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
         guard,
       );
     },
-    async closeSocket(id: string, code: number, reason: string): Promise<void> {
-      if (id.startsWith("rs-probe-")) return;
-      return (await deps.go()).closeSocket(id, code, reason);
-    },
+    // Rust closed the probe socket with 1000 already; no other socket id comes from here.
+    async closeSocket(_id: string, _code: number, _reason: string): Promise<void> {},
   };
 
-  /**
-   * The machine's first frame (phone_hello) for a listed key, delivered to `read` as a socket that already holds it.
-   * `viaGo` is the GoatPen PenSocket read (penPairingPlatform readMachineIdentity).
-   */
+  /** The machine's first frame (phone_hello) for a listed key, delivered to `read` as a socket that already holds it. */
   function readFirstFrame<T>(
     target: NodeOptions,
     read: (socket: { readyState: number; addEventListener: (type: string, fn: (event: { data?: unknown }) => void) => void; removeEventListener: (type: string, fn: (event: { data?: unknown }) => void) => void }) => Promise<T>,
-    viaGo: () => Promise<T>,
   ): Promise<T> {
-    return routed(viaGo, async (native, ticket) => {
+    return routed(async (native, ticket) => {
       const text = await dialRustAfterSlots(target, ticket, undefined, "listed",
-        () => native.readFirstFrame({ ...dialOptions(target), path: "/ws" }));
+        (dial) => native.readFirstFrame({ ...dial, path: "/ws" }));
       const listeners = new Set<(event: { data?: unknown }) => void>();
       const socket = {
         readyState: 1,
@@ -395,9 +437,9 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     });
   }
 
-  /** This build's relay list for pairing (Rust's copy of the checked-in files on a Rust ticket, Go otherwise). */
+  /** This build's relay list for pairing (Rust's copy of the checked-in files). */
   function loadPairingRelays(): Promise<readonly string[]> {
-    return routed(deps.goRelays, async (native) => {
+    return routed(async (native) => {
       const relays = await native.compiledRelays();
       if (!Array.isArray(relays) || relays.length === 0) throw new Error("this build has no Pen relay list");
       return relays;
@@ -410,55 +452,59 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
 
   function startMobileDeviceLogin(options: MobileDeviceLoginStartOptions): Promise<MobileDeviceLoginStartResult> {
     return routed(
-      async () => (await deps.go()).startMobileDeviceLoginNative(options),
       async (native) => parse(await native.startDeviceLogin({ ...options, timeoutMs: options.timeoutMs ?? 15_000 })),
     );
   }
 
   function pollMobileDeviceToken(options: MobileDeviceTokenPollOptions): Promise<MobileDeviceTokenPollResult> {
     return routed(
-      async () => (await deps.go()).pollMobileDeviceTokenNative(options),
       async (native) => parse(await native.pollDeviceToken({ ...options, timeoutMs: options.timeoutMs ?? 15_000 })),
     );
   }
 
-  /** Whether some backend can exchange an Apple credential on this build. */
+  /**
+   * Whether this build can exchange an Apple credential (GoatPenRs.Pairing): the group at this JS's version, so an OTA
+   * update on an older binary never shows the Apple sheet for an exchange that would then fail closed.
+   */
   async function appleSignInAvailable(): Promise<boolean> {
     await deps.prepare();
-    return deps.goApple() !== null || typeof deps.rust()?.signInWithApple === "function";
+    const native = deps.rust();
+    if (typeof native?.signInWithApple !== "function") return false;
+    try {
+      return native.version() >= PEN_SERVICE_RUST_VERSION;
+    } catch {
+      return false;
+    }
   }
 
   function exchangeAppleSignIn(options: Readonly<Record<string, string>>): Promise<string> {
-    return routed(
-      async () => {
-        const go = deps.goApple();
-        if (!go) throw new Error("Apple sign-in is unavailable.");
-        return go.exchange(options);
-      },
-      (native) => native.signInWithApple({ ...options }),
-    );
+    return routed((native) => native.signInWithApple({ ...options }));
   }
 
   function requestAccountPhoneAdmit(options: AccountPhoneAdmitOptions): Promise<AccountPhoneAdmitResult> {
     return routed(
-      async () => (await deps.go()).requestAccountPhoneAdmit(options),
-      async (native) =>
-        parse(await native.requestAccountPhoneAdmit({
-          ...dialOptions(options), assertionJson: options.assertionJson, deviceName: options.deviceName, platform: options.platform,
-        })),
+      async (native, ticket) => {
+        const dial = await dialWithCandidates(options);
+        if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) throw staleError();
+        return parse(await native.requestAccountPhoneAdmit({
+          ...dial, assertionJson: options.assertionJson, deviceName: options.deviceName, platform: options.platform,
+        }));
+      },
     );
   }
 
   function fetchAccountRoomKey(options: NodeOptions): Promise<AccountRoomKeyFetchResult> {
     return routed(
-      async () => (await deps.go()).fetchAccountRoomKeyNative(options),
-      async (native) => parse(await native.fetchAccountRoomKey(dialOptions(options))),
+      async (native, ticket) => {
+        const dial = await dialWithCandidates(options);
+        if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) throw staleError();
+        return parse(await native.fetchAccountRoomKey(dial));
+      },
     );
   }
 
   function newIdentity(): Promise<{ noiseKey: string; noisePub: string }> {
     return routed(
-      async () => (await deps.go()).newIdentity(),
       async (native) => {
         const id = await native.newIdentity();
         return { noiseKey: id.noiseKey, noisePub: id.noisePub };
@@ -468,14 +514,12 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
 
   function signPubFromKey(noiseKey: string): Promise<string> {
     return routed(
-      async () => (await deps.go()).signPubFromKey(noiseKey),
       async (native) => (await native.identityFromNoiseKey({ noiseKey })).signPub,
     );
   }
 
   function noisePubFromKey(noiseKey: string): Promise<string> {
     return routed(
-      async () => (await deps.go()).noisePubFromKey(noiseKey),
       async (native) => (await native.identityFromNoiseKey({ noiseKey })).noisePub,
     );
   }
@@ -485,13 +529,11 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   const pushNative = {
     registerPushDevice(options: RegisterPushDeviceOptions & { environment: "production" | "sandbox"; entitlement: string }) {
       return routed(
-        async () => (await deps.go()).registerPushDevice(options),
         (native) => native.registerPushDevice({ ...options }),
       );
     },
     unregisterPushDevice(options: UnregisterPushDeviceOptions & { entitlement: string }): Promise<void> {
       return routed(
-        async () => (await deps.go()).unregisterPushDevice(options),
         (native) => native.unregisterPushDevice({ ...options }),
       );
     },
@@ -609,39 +651,25 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     if (eligibleForRestart()) askRestart(room);
   }
 
-  async function startGoRoom(room: Room, options: SubscribeAccountRoomOptions): Promise<void> {
-    const go = await deps.go();
-    const goId = await go.subscribeAccountRoom(options);
-    if (room.stopped) {
-      await go.stopAccountRoom(goId).catch(() => undefined);
-      return;
-    }
-    room.backend = "go";
-    room.nativeId = goId;
-    room.suspended = false;
-    room.goSubscriptions.push(
-      go.onAccountRoomPresence(goId, (event) => deliver(room, "presence", { ...event, roomId: room.id })),
-      go.onAccountRoomState(goId, (event) => deliver(room, "state", { ...event, roomId: room.id })),
-      go.onAccountRoomError(goId, (event) => deliver(room, "error", { ...event, roomId: room.id })),
-    );
-  }
-
   async function startRoom(room: Room, options: SubscribeAccountRoomOptions): Promise<void> {
     await deps.prepare();
     retryRustRoomStops();
+    // A room runs only in the foreground with no reload pending: checked here, after any credential read the session
+    // made and right before the ticket and the native subscribe, since the switch itself admits background work.
+    if (!roomEligible()) return awaitRestart(room);
     const ticket = beginPenServiceOperation("pairing");
     if (ticket.backend !== "rust") {
       settlePenServiceOperation(ticket, "ok");
-      // A Rust group that refuses only for now (background, reload) never pins this room on Go: it waits suspended.
-      if (ticket.reason === "background" || ticket.reason === "reloading") return awaitRestart(room);
-      return startGoRoom(room, options);
+      // A reload refuses only for now: the room waits suspended.
+      if (ticket.reason === "reloading") return awaitRestart(room);
+      throw penServiceUnavailable("pairing", ticket.reason);
     }
     const native = deps.rust();
     if (!native) {
       settlePenServiceOperation(ticket, "fatal");
-      return startGoRoom(room, options);
+      throw penServiceUnavailable("pairing", "native-missing");
     }
-    if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) {
+    if (!isPenServiceActivationCurrent("pairing", ticket.activationId) || !roomEligible()) {
       settlePenServiceOperation(ticket, "ok");
       return awaitRestart(room);
     }
@@ -653,8 +681,6 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       const outcome = outcomeOf(error);
       // Stale: the activation retired while it opened; the handle waits for a restart.
       if (settlePenServiceOperation(ticket, outcome) !== "processed") return awaitRestart(room);
-      // A fault latched the group: fail back to Go at once.
-      if (outcome === "fatal") return startGoRoom(room, options);
       throw error;
     }
     const early = earlyRustEvents.get(nativeId) ?? [];
@@ -675,7 +701,7 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   function newRoom(): Room {
     const id = "acct-room-" + String(++nextId);
     const room: Room = {
-      id, backend: "none", nativeId: null, activation: null, goSubscriptions: [], suspended: false, endedSent: false,
+      id, backend: "none", nativeId: null, activation: null, suspended: false, endedSent: false,
       stopped: false,
       listeners: { presence: new Set(), state: new Set(), error: new Set(), ended: new Set() },
       queues: { presence: [], state: [], error: [], ended: [] },
@@ -701,11 +727,12 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     retryRustRoomStops();
     const room = rooms.get(roomId);
     if (!room || room.stopped) return;
-    if (room.backend === "go" && room.nativeId !== null) {
-      return (await deps.go()).updateAccountRoomNetworkState(room.nativeId, state);
-    }
     if (room.backend === "none") {
-      if (state !== "offline" && state !== "background" && eligibleForRestart()) askRestart(room);
+      // A network edge also ends a hold a fatal retirement left.
+      if (state !== "offline" && state !== "background") {
+        restartHeld = false;
+        if (eligibleForRestart()) askRestart(room);
+      }
       return;
     }
     const nativeId = room.nativeId!;
@@ -735,12 +762,9 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       room.listeners[kind].clear();
       room.queues[kind].length = 0;
     }
-    for (const sub of room.goSubscriptions.splice(0)) sub.remove();
     if (room.backend === "rust" && room.nativeId !== null) {
       roomsByRustId.delete(room.nativeId);
       await stopRustRoom(room.nativeId);
-    } else if (room.backend === "go" && room.nativeId !== null) {
-      await (await deps.go()).stopAccountRoom(room.nativeId);
     }
     room.backend = "none";
     room.nativeId = null;
@@ -774,7 +798,7 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   };
 
   return {
-    /** Whether this binary links GoatPenRs.Pairing (the group may still run on Go). */
+    /** Whether this binary links GoatPenRs.Pairing. */
     rustLinked: async () => {
       await deps.prepare();
       return deps.rust() !== null;
@@ -801,8 +825,7 @@ type GoatPenRsPairingModule = {
   addListener?(name: RustEventName, listener: (event: Record<string, unknown>) => void): Subscription;
 };
 
-let natives: { readonly rs: GoatPenRsPairingModule | null; readonly apple: AppleExchange | null } | undefined;
-type AppleExchange = { exchange(options: Readonly<Record<string, string>>): Promise<string> };
+let natives: { readonly rs: GoatPenRsPairingModule | null } | undefined;
 
 const productionDeps: PenPairingServicesDependencies = {
   // Expo loads on first use (lazyNativeModules), as for every other GoatPenRs lookup.
@@ -812,28 +835,17 @@ const productionDeps: PenPairingServicesDependencies = {
     try {
       expo = await loadExpo();
     } catch {
-      // No Expo runtime (Node tests, web): no native module at all, so the next call looks again and Go serves it.
+      // No Expo runtime (Node tests, web): no native module at all; the next call looks again.
       return;
     }
-    natives ??= {
-      rs: expo.requireOptionalNativeModule<GoatPenRsPairingModule>("GoatPenRs"),
-      apple: expo.requireOptionalNativeModule<AppleExchange>("GoatPenAppleSignIn"),
-    };
+    natives ??= { rs: expo.requireOptionalNativeModule<GoatPenRsPairingModule>("GoatPenRs") };
   },
   rust: () => natives?.rs?.Pairing ?? null,
   rustEvents: () => {
     const module = natives?.rs;
     return module?.addListener ? { addListener: module.addListener.bind(module) } : null;
   },
-  go: () => loadPenNative(),
-  goApple: () => natives?.apple ?? null,
-  goRelays: () => loadPenRelays(),
-  freeGoHttpSlots: async (noiseKey, nodeId) => {
-    // The shell answers without loading Go; GoatPen loads only where this process already dialed with it.
-    const shell = await loadPenShell().catch(() => null);
-    if (shell?.goTransportUsed() !== true) return;
-    await freeGoHttpSlotsBeforeRustDial(noiseKey, nodeId, loadPenNative);
-  },
+  directCandidates: async (nodeId, noisePub) => (await import("./penShell")).goFreeDirectCandidates(nodeId, noisePub),
 };
 
 const slot = globalThis as typeof globalThis & { __GOAT_PEN_PAIRING_SERVICES__?: PenPairingServices };

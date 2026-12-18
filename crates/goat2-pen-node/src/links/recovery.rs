@@ -132,6 +132,21 @@ impl Links {
         }
     }
 
+    /// [`Self::forget_learned_relays`] for a caller that holds none of the links' locks (P2-B's `join`, `adopt` and
+    /// `reconnect` after they changed the configured relays): takes the relay-change lock and the mesh writer, and
+    /// changes nothing once the node failed closed or stops. The caller restarts the uplinks.
+    pub fn forget_learned(&self, core: &Core) {
+        let _relays = lock(&self.relays_mu);
+        if let Ok(_writer) = commit_guard(core) {
+            self.forget_learned_relays(core);
+        }
+    }
+
+    /// Whether a relay replaced one of this node's uplinks (4409; `reconnect` restarts them then, `anyReplaced`).
+    pub fn any_replaced(&self) -> bool {
+        self.lock().slots.iter().any(|s| s.state() == "replaced")
+    }
+
     /// `setFallback`: opens (on) or closes the fallback uplinks.
     pub(super) fn set_fallback(&self, core: &Arc<Core>, on: bool) {
         let _relays = lock(&self.relays_mu);

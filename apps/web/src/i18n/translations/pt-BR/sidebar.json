@@ -64,7 +64,7 @@
   "sidebar.list.showMore": "Mostrar mais {count}",
   "sidebar.list.threads": "Conversas",
   "sidebar.menu.clearSession": "Limpar sessão",
-  "sidebar.menu.copyThreadLink": "Link da thread",
+  "sidebar.menu.copyThreadLink": "Copiar link da thread",
   "sidebar.menu.more": "Mais",
   "sidebar.menu.move": "Mover",
   "sidebar.menu.newChatOnBranch": "Nova conversa em {branch}",

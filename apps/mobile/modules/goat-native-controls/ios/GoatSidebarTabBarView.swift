@@ -2,7 +2,7 @@ import ExpoModulesCore
 import UIKit
 
 private final class WorkspaceTabBar: UITabBar {
-  var onContentLayout: ((CGRect) -> Void)?
+  var onContentLayout: ((CGRect, CGFloat, CGFloat) -> Void)?
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -10,7 +10,11 @@ private final class WorkspaceTabBar: UITabBar {
     let identified = tabButtons(in: self) { $0.accessibilityIdentifier?.hasPrefix("workspace-tab-") == true }
     let buttons = identified.isEmpty ? tabButtons(in: self) { _ in true } : identified
     let row = buttons.reduce(CGRect.null) { $0.union(convert($1.bounds, from: $1)) }
-    if !row.isNull { onContentLayout?(row) }
+    if !row.isNull {
+      let minButtonWidth = buttons.map(\.bounds.width).min() ?? row.width
+      let minButtonHeight = buttons.map(\.bounds.height).min() ?? row.height
+      onContentLayout?(row, minButtonWidth, minButtonHeight)
+    }
   }
 
   override func safeAreaInsetsDidChange() {
@@ -23,6 +27,172 @@ private final class WorkspaceTabBar: UITabBar {
       if subview is UIControl, match(subview) { return [subview] }
       return tabButtons(in: subview, matching: match)
     }
+  }
+}
+
+struct SidebarTabBarLayoutMetrics: Equatable {
+  static let minTouchTarget: CGFloat = 44
+  static let pillHeight: CGFloat = 56
+  static let standardComposeSize: CGFloat = 52
+  static let compactComposeSize: CGFloat = 44
+  static let standardComposeGap: CGFloat = 10
+  static let minComposeGap: CGFloat = 4
+  static let standardHorizontalMargin: CGFloat = 12
+  static let minHorizontalMargin: CGFloat = 4
+  static let standardPillInsetX: CGFloat = 6
+  static let minPillInsetX: CGFloat = 2
+  static let pillInsetY: CGFloat = 6
+  static let defaultSpacing: CGFloat = 2
+  static let preferredTabWidth: CGFloat = 54
+  static let liquidGlassExtraInset: CGFloat = 16
+
+  let pillFrame: CGRect
+  let composeFrame: CGRect?
+  let showsComposeButton: Bool
+  let pillInsetX: CGFloat
+  let pillInsetY: CGFloat
+  let spacing: CGFloat
+  let tabButtonWidth: CGFloat
+  let tabButtonHeight: CGFloat
+  let contentWidth: CGFloat
+  let scrollEnabled: Bool
+
+  static func standardMinimumWidth(tabCount: Int, showsCompose: Bool) -> CGFloat {
+    let count = CGFloat(max(tabCount, 1))
+    let composeReserve: CGFloat = showsCompose ? (standardComposeSize + standardComposeGap) : 0
+    return count * minTouchTarget
+      + standardPillInsetX * 2
+      + standardHorizontalMargin * 2
+      + composeReserve
+  }
+
+  static func liquidGlassMinimumWidth(tabCount: Int, showsCompose: Bool, compact: Bool) -> CGFloat {
+    let count = CGFloat(max(tabCount, 1))
+    let composeReserve: CGFloat = showsCompose ? (compact ? 64 : 76) : 0
+    return max(
+      standardMinimumWidth(tabCount: tabCount, showsCompose: showsCompose),
+      count * minTouchTarget + composeReserve + liquidGlassExtraInset
+    )
+  }
+
+  static func compute(
+    boundsWidth: CGFloat,
+    boundsHeight: CGFloat,
+    safeAreaBottom: CGFloat,
+    tabCount: Int,
+    showsCompose: Bool
+  ) -> SidebarTabBarLayoutMetrics {
+    let count = CGFloat(max(tabCount, 1))
+    let bottomOffset = max(safeAreaBottom, 12) + 8
+    let pillY = max(0, boundsHeight - bottomOffset - pillHeight)
+    let tabButtonHeight = pillHeight - pillInsetY * 2
+    let standardMinWidth = standardMinimumWidth(tabCount: tabCount, showsCompose: showsCompose)
+    let effectiveWidth = floor(max(0, boundsWidth))
+
+    if effectiveWidth >= standardMinWidth {
+      let horizontalMargin = standardHorizontalMargin
+      let pillInsetX = standardPillInsetX
+      let composeSize = standardComposeSize
+      let composeGap = standardComposeGap
+      let availableWidth = max(0, boundsWidth - horizontalMargin * 2)
+      let reservedForCompose: CGFloat = showsCompose ? (composeSize + composeGap) : 0
+      let maxPillWidth = max(0, availableWidth - reservedForCompose)
+      let minWidthWithSpacing =
+        count * minTouchTarget + pillInsetX * 2 + max(0, count - 1) * defaultSpacing
+      let spacing: CGFloat = minWidthWithSpacing <= maxPillWidth ? defaultSpacing : 0
+      let minPillWidth = count * minTouchTarget + pillInsetX * 2 + max(0, count - 1) * spacing
+      let preferredPillWidth =
+        count * preferredTabWidth + pillInsetX * 2 + max(0, count - 1) * spacing
+      let pillWidth = min(maxPillWidth, max(min(minPillWidth, maxPillWidth), preferredPillWidth))
+      let totalWidth = pillWidth + reservedForCompose
+      let startX = max(horizontalMargin, floor((boundsWidth - totalWidth) / 2))
+      let pillFrame = CGRect(x: startX, y: pillY, width: pillWidth, height: pillHeight)
+      let composeFrame: CGRect? = showsCompose
+        ? CGRect(
+            x: pillFrame.maxX + composeGap,
+            y: pillFrame.midY - composeSize / 2,
+            width: composeSize,
+            height: composeSize
+          )
+        : nil
+      let innerWidth = max(0, pillWidth - pillInsetX * 2 - max(0, count - 1) * spacing)
+      return SidebarTabBarLayoutMetrics(
+        pillFrame: pillFrame,
+        composeFrame: composeFrame,
+        showsComposeButton: showsCompose,
+        pillInsetX: pillInsetX,
+        pillInsetY: pillInsetY,
+        spacing: spacing,
+        tabButtonWidth: innerWidth / count,
+        tabButtonHeight: tabButtonHeight,
+        contentWidth: pillWidth,
+        scrollEnabled: false
+      )
+    }
+
+    // Narrow host (< standardMinWidth, e.g. < 318pt for 5 tabs + Compose):
+    // compress outer margins, pill horizontal inset, compose gap and compose diameter (never < 44pt)
+    // first so all tabs remain visible at >= 44pt without scrolling down to 280pt; below that,
+    // keep every tab button strictly 44x44pt inside a horizontally scrollable pill.
+    var deficit = max(0, standardMinWidth - effectiveWidth)
+    let marginCut = min(standardHorizontalMargin - minHorizontalMargin, ceil(deficit / 2))
+    let horizontalMargin = standardHorizontalMargin - marginCut
+    deficit = max(0, deficit - marginCut * 2)
+
+    let insetCut = min(standardPillInsetX - minPillInsetX, ceil(deficit / 2))
+    let pillInsetX = standardPillInsetX - insetCut
+    deficit = max(0, deficit - insetCut * 2)
+
+    var composeGap = standardComposeGap
+    var composeSize = standardComposeSize
+    if showsCompose {
+      let gapCut = min(standardComposeGap - minComposeGap, ceil(deficit))
+      composeGap -= gapCut
+      deficit = max(0, deficit - gapCut)
+
+      let sizeCut = min(standardComposeSize - compactComposeSize, ceil(deficit))
+      composeSize -= sizeCut
+    }
+
+    let availableWidth = max(0, effectiveWidth - horizontalMargin * 2)
+    let minSingleTabPill = minTouchTarget + pillInsetX * 2
+    let canShowCompose =
+      showsCompose && (availableWidth - (composeSize + composeGap) >= minSingleTabPill)
+    let reservedForCompose: CGFloat = canShowCompose ? (composeSize + composeGap) : 0
+    let maxPillWidth = max(0, availableWidth - reservedForCompose)
+    let requiredPillWidth = count * minTouchTarget + pillInsetX * 2
+    let scrollEnabled = requiredPillWidth > maxPillWidth
+    let pillWidth = scrollEnabled
+      ? maxPillWidth
+      : min(maxPillWidth, max(requiredPillWidth, count * preferredTabWidth + pillInsetX * 2))
+    let contentWidth = scrollEnabled ? requiredPillWidth : pillWidth
+    let tabButtonWidth = scrollEnabled
+      ? minTouchTarget
+      : max(minTouchTarget, (pillWidth - pillInsetX * 2) / count)
+    let totalWidth = pillWidth + reservedForCompose
+    let startX = max(horizontalMargin, floor((effectiveWidth - totalWidth) / 2))
+    let pillFrame = CGRect(x: startX, y: pillY, width: pillWidth, height: pillHeight)
+    let composeFrame: CGRect? = canShowCompose
+      ? CGRect(
+          x: pillFrame.maxX + composeGap,
+          y: pillFrame.midY - composeSize / 2,
+          width: composeSize,
+          height: composeSize
+        )
+      : nil
+
+    return SidebarTabBarLayoutMetrics(
+      pillFrame: pillFrame,
+      composeFrame: composeFrame,
+      showsComposeButton: canShowCompose,
+      pillInsetX: pillInsetX,
+      pillInsetY: pillInsetY,
+      spacing: 0,
+      tabButtonWidth: tabButtonWidth,
+      tabButtonHeight: tabButtonHeight,
+      contentWidth: contentWidth,
+      scrollEnabled: scrollEnabled
+    )
   }
 }
 
@@ -41,20 +211,28 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
   }
 
   private let usesLegacyRecessedBar = GoatSidebarTabBarView.shouldUseLegacyRecessedBar()
+  private var isNarrowGlassFallbackActive = false
+  private var glassLayoutInsufficientWidth: CGFloat?
+  private var recessedBarConfigured = false
+  private var usesRecessedPresentation: Bool { usesLegacyRecessedBar || isNarrowGlassFallbackActive }
+  private var lastScrollSyncKey: (tab: String, width: CGFloat, scrollEnabled: Bool)?
 
   // iOS 26+ native Liquid Glass floating UITabBar
   private let tabBar = WorkspaceTabBar()
   private lazy var tabBarTrailing = tabBar.trailingAnchor.constraint(equalTo: trailingAnchor)
   private var itemsByTab: [String: UITabBarItem] = [:]
+  private let glassComposeButton = UIButton(type: .system)
 
-  // Pre-iOS 26 Recessed Precision opaque floating capsule bar
+  // Pre-iOS 26 (and narrow-host <44pt fallback) Recessed Precision opaque floating capsule bar
   private let legacyPillShadow = UIView()
   private let legacyPillSurface = UIView()
+  private let legacyScrollView = UIScrollView()
   private let legacyStack = UIStackView()
   private var legacyButtonsByTab: [String: UIButton] = [:]
   private let legacyComposeShadow = UIView()
+  private let legacyComposeButton = UIButton(type: .system)
+  private var lastLayoutMetrics: SidebarTabBarLayoutMetrics?
 
-  private let composeButton = UIButton(type: .system)
   private var iconByTab: [String: UIImage] = [:]
   private var selectedIconByTab: [String: UIImage] = [:]
 
@@ -85,6 +263,9 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
   var selectedColor: UIColor = .label {
     didSet {
       tabBar.tintColor = selectedColor
+      if !usesLegacyRecessedBar {
+        configureGlassCompose()
+      }
       applyLegacyTheme()
     }
   }
@@ -104,21 +285,25 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
   }
   var compact = false {
     didSet {
-      if usesLegacyRecessedBar {
-        setNeedsLayout()
-      } else {
-        tabBarTrailing.constant = showsCompose ? (compact ? -64 : -76) : 0
+      glassLayoutInsufficientWidth = nil
+      if !usesLegacyRecessedBar {
+        updateGlassTrailingConstraint()
         tabBar.setNeedsLayout()
       }
+      setNeedsLayout()
     }
   }
   var showsCompose = false {
     didSet {
-      composeButton.isHidden = !showsCompose
-      legacyComposeShadow.isHidden = !usesLegacyRecessedBar || !showsCompose
+      glassLayoutInsufficientWidth = nil
       if !usesLegacyRecessedBar {
-        tabBarTrailing.constant = showsCompose ? (compact ? -64 : -76) : 0
+        glassComposeButton.isHidden = usesRecessedPresentation || !showsCompose
+        updateGlassTrailingConstraint()
         tabBar.setNeedsLayout()
+      }
+      if recessedBarConfigured {
+        legacyComposeButton.isHidden = !usesRecessedPresentation || !showsCompose
+        legacyComposeShadow.isHidden = !usesRecessedPresentation || !showsCompose
       }
       setNeedsLayout()
     }
@@ -134,11 +319,23 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
     super.init(appContext: appContext)
     prepareIcons()
     if usesLegacyRecessedBar {
-      setupLegacyRecessedBar()
+      setupLegacyRecessedBarIfNeeded()
     } else {
       setupLiquidGlassBar()
     }
     updateItems()
+  }
+
+  private func resolvedGlassTrailingConstant() -> CGFloat {
+    showsCompose ? (compact ? -64 : -76) : 0
+  }
+
+  private func updateGlassTrailingConstraint() {
+    guard !usesLegacyRecessedBar else { return }
+    let next = resolvedGlassTrailingConstant()
+    if tabBarTrailing.constant != next {
+      tabBarTrailing.constant = next
+    }
   }
 
   private func setupLiquidGlassBar() {
@@ -159,54 +356,74 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
     ])
     // UIKit's floating row changes with window geometry. Follow its laid-out items
     // instead of estimating their position from a second set of safe-area updates.
-    tabBar.onContentLayout = { [weak self] frame in self?.layoutCompose(alongside: frame) }
-    composeButton.accessibilityLabel = "New chat"
-    composeButton.addAction(UIAction { [weak self] _ in self?.onCompose() }, for: .touchUpInside)
-    composeButton.isHidden = true
-    addSubview(composeButton)
-    configureCompose()
+    tabBar.onContentLayout = { [weak self] frame, minButtonWidth, minButtonHeight in
+      self?.handleGlassContentLayout(
+        frame: frame,
+        minButtonWidth: minButtonWidth,
+        minButtonHeight: minButtonHeight
+      )
+    }
+    glassComposeButton.accessibilityLabel = "New chat"
+    glassComposeButton.addAction(UIAction { [weak self] _ in self?.onCompose() }, for: .touchUpInside)
+    glassComposeButton.isHidden = true
+    addSubview(glassComposeButton)
+    configureGlassCompose()
     prepareItems()
   }
 
-  private func setupLegacyRecessedBar() {
+  private func setupLegacyRecessedBarIfNeeded() {
+    guard !recessedBarConfigured else { return }
+    recessedBarConfigured = true
+
     legacyPillShadow.backgroundColor = .clear
     legacyPillShadow.layer.masksToBounds = false
+    legacyPillShadow.isHidden = !usesRecessedPresentation
     addSubview(legacyPillShadow)
 
     legacyPillSurface.layer.masksToBounds = true
     legacyPillSurface.layer.cornerCurve = .continuous
     legacyPillShadow.addSubview(legacyPillSurface)
 
+    legacyScrollView.showsHorizontalScrollIndicator = false
+    legacyScrollView.showsVerticalScrollIndicator = false
+    legacyScrollView.bounces = true
+    legacyScrollView.alwaysBounceHorizontal = false
+    legacyScrollView.alwaysBounceVertical = false
+    legacyScrollView.contentInsetAdjustmentBehavior = .never
+    legacyScrollView.isScrollEnabled = false
+    legacyPillSurface.addSubview(legacyScrollView)
+
     legacyStack.axis = .horizontal
     legacyStack.alignment = .fill
     legacyStack.distribution = .fillEqually
-    legacyStack.spacing = 2
-    legacyPillSurface.addSubview(legacyStack)
+    legacyStack.spacing = SidebarTabBarLayoutMetrics.defaultSpacing
+    legacyScrollView.addSubview(legacyStack)
 
     legacyComposeShadow.backgroundColor = .clear
     legacyComposeShadow.layer.masksToBounds = false
-    legacyComposeShadow.isHidden = true
+    legacyComposeShadow.isHidden = !usesRecessedPresentation || !showsCompose
     addSubview(legacyComposeShadow)
 
-    composeButton.accessibilityLabel = "New chat"
-    composeButton.addAction(UIAction { [weak self] _ in self?.onCompose() }, for: .touchUpInside)
-    composeButton.isHidden = true
-    composeButton.layer.masksToBounds = true
-    composeButton.layer.cornerCurve = .continuous
-    legacyComposeShadow.addSubview(composeButton)
+    legacyComposeButton.accessibilityLabel = "New chat"
+    legacyComposeButton.addAction(UIAction { [weak self] _ in self?.onCompose() }, for: .touchUpInside)
+    legacyComposeButton.isHidden = !usesRecessedPresentation || !showsCompose
+    legacyComposeButton.layer.masksToBounds = true
+    legacyComposeButton.layer.cornerCurve = .continuous
+    legacyComposeShadow.addSubview(legacyComposeButton)
 
-    configureCompose()
+    configureLegacyCompose()
+    rebuildLegacyButtons()
     applyLegacyTheme()
   }
 
-  private func configureCompose() {
-    if usesLegacyRecessedBar {
-      composeButton.configuration = nil
-      composeButton.setImage(tabIcon(UIImage(systemName: "square.and.pencil")), for: .normal)
-      composeButton.tintColor = selectedColor
-      composeButton.backgroundColor = barBackgroundColor
-      return
-    }
+  private func configureLegacyCompose() {
+    legacyComposeButton.configuration = nil
+    legacyComposeButton.setImage(tabIcon(UIImage(systemName: "square.and.pencil")), for: .normal)
+    legacyComposeButton.tintColor = selectedColor
+    legacyComposeButton.backgroundColor = barBackgroundColor
+  }
+
+  private func configureGlassCompose() {
     var configuration: UIButton.Configuration
     if #available(iOS 26.0, *) {
       configuration = .glass()
@@ -216,7 +433,7 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
     configuration.cornerStyle = .capsule
     configuration.baseForegroundColor = selectedColor
     configuration.image = tabIcon(UIImage(systemName: "square.and.pencil"))
-    composeButton.configuration = configuration
+    glassComposeButton.configuration = configuration
   }
 
   private func prepareIcons() {
@@ -250,42 +467,49 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
     }
   }
 
-  private func updateItems() {
-    if usesLegacyRecessedBar {
-      for view in legacyStack.arrangedSubviews {
-        legacyStack.removeArrangedSubview(view)
-        view.removeFromSuperview()
-      }
-      legacyButtonsByTab.removeAll()
-      for tab in tabs {
-        guard let label = Self.tabLabels[tab] else { continue }
-        let button = UIButton(type: .custom)
-        button.accessibilityLabel = label
-        button.accessibilityIdentifier = "workspace-tab-\(tab)"
-        button.layer.cornerCurve = .continuous
-        button.layer.cornerRadius = 22
-        button.contentHorizontalAlignment = .center
-        button.contentVerticalAlignment = .center
-        button.addAction(UIAction { [weak self] _ in
-          self?.onSelectionChange(["tab": tab])
-        }, for: .touchUpInside)
-        legacyButtonsByTab[tab] = button
-        legacyStack.addArrangedSubview(button)
-      }
-      applyLegacyTheme()
-      setNeedsLayout()
-      return
+  private func rebuildLegacyButtons() {
+    guard recessedBarConfigured else { return }
+    for view in legacyStack.arrangedSubviews {
+      legacyStack.removeArrangedSubview(view)
+      view.removeFromSuperview()
     }
-    tabBar.items = tabs.enumerated().compactMap { index, tab in
-      guard let item = itemsByTab[tab] else { return nil }
-      item.tag = index
-      return item
+    legacyButtonsByTab.removeAll()
+    for tab in tabs {
+      guard let label = Self.tabLabels[tab] else { continue }
+      let button = UIButton(type: .custom)
+      button.accessibilityLabel = label
+      button.accessibilityIdentifier = "workspace-tab-\(tab)"
+      button.layer.cornerCurve = .continuous
+      button.layer.cornerRadius = 22
+      button.contentHorizontalAlignment = .center
+      button.contentVerticalAlignment = .center
+      button.addAction(UIAction { [weak self] _ in
+        self?.onSelectionChange(["tab": tab])
+      }, for: .touchUpInside)
+      legacyButtonsByTab[tab] = button
+      legacyStack.addArrangedSubview(button)
+    }
+  }
+
+  private func updateItems() {
+    glassLayoutInsufficientWidth = nil
+    if recessedBarConfigured {
+      rebuildLegacyButtons()
+      applyLegacyTheme()
+    }
+    if !usesLegacyRecessedBar {
+      tabBar.items = tabs.enumerated().compactMap { index, tab in
+        guard let item = itemsByTab[tab] else { return nil }
+        item.tag = index
+        return item
+      }
     }
     updateSelection()
+    setNeedsLayout()
   }
 
   private func applyLegacyTheme() {
-    guard usesLegacyRecessedBar else { return }
+    guard recessedBarConfigured else { return }
     let isDark = appearance == "dark"
     let hairline = 1.0 / max(traitCollection.displayScale, 1.0)
     let resolvedBg = barBackgroundColor.resolvedColor(with: traitCollection)
@@ -303,10 +527,10 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
     legacyPillShadow.layer.shadowRadius = isDark ? 14 : 10
     legacyPillShadow.layer.shadowOffset = CGSize(width: 0, height: isDark ? 6 : 4)
 
-    composeButton.backgroundColor = resolvedBg
-    composeButton.tintColor = resolvedSelected
-    composeButton.layer.borderWidth = hairline
-    composeButton.layer.borderColor = resolvedBorder.cgColor
+    legacyComposeButton.backgroundColor = resolvedBg
+    legacyComposeButton.tintColor = resolvedSelected
+    legacyComposeButton.layer.borderWidth = hairline
+    legacyComposeButton.layer.borderColor = resolvedBorder.cgColor
 
     legacyComposeShadow.layer.shadowColor = UIColor.black.cgColor
     legacyComposeShadow.layer.shadowOpacity = isDark ? 0.38 : 0.09
@@ -323,68 +547,167 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
     }
   }
 
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    guard usesLegacyRecessedBar, bounds.width > 0, bounds.height > 0 else { return }
-    let pillHeight: CGFloat = 56
-    let composeSize: CGFloat = 52
-    let composeGap: CGFloat = 10
-    let horizontalMargin: CGFloat = 12
-    let pillInset: CGFloat = 6
-    let bottomOffset = max(safeAreaInsets.bottom, 12) + 8
-    let availableWidth = max(0, bounds.width - horizontalMargin * 2)
-    let tabCount = CGFloat(max(legacyButtonsByTab.count, 1))
-    let reservedForCompose = showsCompose ? (composeSize + composeGap) : 0
-    let maxPillWidth = max(0, availableWidth - reservedForCompose)
-    let defaultSpacing: CGFloat = 2
-    let minWidthWithSpacing =
-      tabCount * 44 + pillInset * 2 + max(0, tabCount - 1) * defaultSpacing
-    let spacing: CGFloat = minWidthWithSpacing <= maxPillWidth ? defaultSpacing : 0
-    legacyStack.spacing = spacing
-    let minPillWidth = tabCount * 44 + pillInset * 2 + max(0, tabCount - 1) * spacing
-    let preferredPillWidth = tabCount * 54 + pillInset * 2 + max(0, tabCount - 1) * spacing
-    let pillWidth = min(maxPillWidth, max(min(minPillWidth, maxPillWidth), preferredPillWidth))
-    let totalWidth = pillWidth + reservedForCompose
-    let startX = max(horizontalMargin, floor((bounds.width - totalWidth) / 2))
-    let pillY = max(0, bounds.height - bottomOffset - pillHeight)
-
-    let pillFrame = CGRect(x: startX, y: pillY, width: pillWidth, height: pillHeight)
-    legacyPillShadow.frame = pillFrame
-    legacyPillShadow.layer.shadowPath = UIBezierPath(roundedRect: legacyPillShadow.bounds, cornerRadius: pillHeight / 2).cgPath
-    legacyPillSurface.frame = legacyPillShadow.bounds
-    legacyPillSurface.layer.cornerRadius = pillHeight / 2
-    legacyStack.frame = legacyPillSurface.bounds.insetBy(dx: pillInset, dy: pillInset)
-
-    if showsCompose {
-      let composeFrame = CGRect(
-        x: pillFrame.maxX + composeGap,
-        y: pillFrame.midY - composeSize / 2,
-        width: composeSize,
-        height: composeSize
-      )
-      legacyComposeShadow.frame = composeFrame
-      legacyComposeShadow.layer.shadowPath = UIBezierPath(roundedRect: legacyComposeShadow.bounds, cornerRadius: composeSize / 2).cgPath
-      composeButton.frame = legacyComposeShadow.bounds
-      composeButton.layer.cornerRadius = composeSize / 2
+  private func syncGlassFallbackModeForCurrentWidth() {
+    guard !usesLegacyRecessedBar, bounds.width > 0 else { return }
+    let widthKey = floor(bounds.width)
+    if let insufficient = glassLayoutInsufficientWidth, widthKey > insufficient {
+      glassLayoutInsufficientWidth = nil
+    }
+    let needsFallbackByWidth = widthKey < SidebarTabBarLayoutMetrics.liquidGlassMinimumWidth(
+      tabCount: tabs.count,
+      showsCompose: showsCompose,
+      compact: compact
+    )
+    let shouldFallback = needsFallbackByWidth || glassLayoutInsufficientWidth != nil
+    if shouldFallback && !recessedBarConfigured {
+      setupLegacyRecessedBarIfNeeded()
+    }
+    if shouldFallback != isNarrowGlassFallbackActive {
+      isNarrowGlassFallbackActive = shouldFallback
+    }
+    tabBar.isHidden = shouldFallback
+    glassComposeButton.isHidden = shouldFallback || !showsCompose
+    if recessedBarConfigured {
+      legacyPillShadow.isHidden = !shouldFallback
+      if !shouldFallback {
+        legacyComposeShadow.isHidden = true
+        legacyComposeButton.isHidden = true
+      }
     }
   }
 
-  private func layoutCompose(alongside frame: CGRect) {
-    guard !usesLegacyRecessedBar, showsCompose, frame.height > 0 else { return }
+  private func syncSelectedTabScrollPosition(animated: Bool, force: Bool = false) {
+    guard recessedBarConfigured, usesRecessedPresentation else { return }
+    let widthKey = floor(bounds.width)
+    let syncKey = (tab: selectedTab, width: widthKey, scrollEnabled: legacyScrollView.isScrollEnabled)
+    if !force, let previous = lastScrollSyncKey, previous == syncKey {
+      return
+    }
+    lastScrollSyncKey = syncKey
+    guard legacyScrollView.isScrollEnabled else {
+      if legacyScrollView.contentOffset != .zero {
+        legacyScrollView.setContentOffset(.zero, animated: false)
+      }
+      return
+    }
+    guard let button = legacyButtonsByTab[selectedTab] else { return }
+    legacyStack.layoutIfNeeded()
+    let targetRect = legacyScrollView.convert(button.bounds, from: button)
+      .insetBy(dx: -(lastLayoutMetrics?.pillInsetX ?? SidebarTabBarLayoutMetrics.minPillInsetX), dy: 0)
+    legacyScrollView.scrollRectToVisible(targetRect, animated: animated)
+  }
+
+  override func layoutSubviews() {
+    if !usesLegacyRecessedBar {
+      syncGlassFallbackModeForCurrentWidth()
+      updateGlassTrailingConstraint()
+    }
+    super.layoutSubviews()
+    guard usesRecessedPresentation, bounds.width > 0, bounds.height > 0 else { return }
+    setupLegacyRecessedBarIfNeeded()
+    let metrics = SidebarTabBarLayoutMetrics.compute(
+      boundsWidth: bounds.width,
+      boundsHeight: bounds.height,
+      safeAreaBottom: safeAreaInsets.bottom,
+      tabCount: max(legacyButtonsByTab.count, 1),
+      showsCompose: showsCompose
+    )
+    lastLayoutMetrics = metrics
+
+    legacyPillShadow.isHidden = false
+    legacyPillShadow.frame = metrics.pillFrame
+    legacyPillShadow.layer.shadowPath = UIBezierPath(
+      roundedRect: legacyPillShadow.bounds,
+      cornerRadius: SidebarTabBarLayoutMetrics.pillHeight / 2
+    ).cgPath
+    legacyPillSurface.frame = legacyPillShadow.bounds
+    legacyPillSurface.layer.cornerRadius = SidebarTabBarLayoutMetrics.pillHeight / 2
+
+    legacyScrollView.frame = legacyPillSurface.bounds
+    legacyScrollView.isScrollEnabled = metrics.scrollEnabled
+    legacyScrollView.contentSize = CGSize(
+      width: metrics.contentWidth,
+      height: SidebarTabBarLayoutMetrics.pillHeight
+    )
+
+    legacyStack.spacing = metrics.spacing
+    legacyStack.frame = CGRect(
+      x: metrics.pillInsetX,
+      y: metrics.pillInsetY,
+      width: max(0, metrics.contentWidth - metrics.pillInsetX * 2),
+      height: metrics.tabButtonHeight
+    )
+    legacyStack.layoutIfNeeded()
+
+    if let composeFrame = metrics.composeFrame, metrics.showsComposeButton {
+      legacyComposeShadow.isHidden = false
+      legacyComposeButton.isHidden = false
+      legacyComposeShadow.frame = composeFrame
+      legacyComposeShadow.layer.shadowPath = UIBezierPath(
+        roundedRect: legacyComposeShadow.bounds,
+        cornerRadius: composeFrame.height / 2
+      ).cgPath
+      legacyComposeButton.frame = legacyComposeShadow.bounds
+      legacyComposeButton.layer.cornerRadius = composeFrame.height / 2
+    } else {
+      legacyComposeShadow.isHidden = true
+      legacyComposeButton.isHidden = true
+    }
+
+    syncSelectedTabScrollPosition(animated: false)
+  }
+
+  internal func handleGlassContentLayout(
+    frame: CGRect,
+    minButtonWidth: CGFloat,
+    minButtonHeight: CGFloat
+  ) {
+    guard !usesRecessedPresentation, frame.height > 0, bounds.width > 0 else { return }
     let row = convert(frame, from: tabBar)
-    let size = row.height + 8
-    composeButton.frame = CGRect(x: row.maxX + 16, y: row.midY - size / 2, width: size, height: size)
+    let buttonsTooSmall =
+      minButtonWidth < SidebarTabBarLayoutMetrics.minTouchTarget ||
+      minButtonHeight < SidebarTabBarLayoutMetrics.minTouchTarget
+    let requiredComposeRoom =
+      SidebarTabBarLayoutMetrics.minComposeGap + SidebarTabBarLayoutMetrics.minTouchTarget + 4
+    let composeLacksRoom = showsCompose && (bounds.width - row.maxX < requiredComposeRoom)
+
+    if buttonsTooSmall || composeLacksRoom {
+      glassLayoutInsufficientWidth = floor(bounds.width)
+      syncGlassFallbackModeForCurrentWidth()
+      setNeedsLayout()
+      layoutIfNeeded()
+      return
+    }
+
+    guard showsCompose else { return }
+    let defaultSize = max(SidebarTabBarLayoutMetrics.minTouchTarget, row.height + 8)
+    let trailingSpace = bounds.width - row.maxX - SidebarTabBarLayoutMetrics.minComposeGap - 4
+    let size = max(
+      SidebarTabBarLayoutMetrics.minTouchTarget,
+      min(defaultSize, trailingSpace)
+    )
+    let gap: CGFloat = bounds.width >= row.maxX + 16 + size + 4
+      ? 16
+      : max(SidebarTabBarLayoutMetrics.minComposeGap, bounds.width - row.maxX - size - 4)
+    let x = min(
+      row.maxX + gap,
+      max(row.maxX + SidebarTabBarLayoutMetrics.minComposeGap, bounds.width - size - 4)
+    )
+    glassComposeButton.frame = CGRect(x: x, y: row.midY - size / 2, width: size, height: size)
   }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    if usesLegacyRecessedBar {
-      if showsCompose,
-         let target = composeButton.hitTest(convert(point, to: composeButton), with: event) {
+    if usesRecessedPresentation {
+      if !legacyComposeShadow.isHidden,
+         !legacyComposeButton.isHidden,
+         let target = legacyComposeButton.hitTest(convert(point, to: legacyComposeButton), with: event) {
         return target
       }
       return legacyPillSurface.hitTest(convert(point, to: legacyPillSurface), with: event)
     }
-    if showsCompose, let target = composeButton.hitTest(convert(point, to: composeButton), with: event) {
+    if showsCompose,
+       !glassComposeButton.isHidden,
+       let target = glassComposeButton.hitTest(convert(point, to: glassComposeButton), with: event) {
       return target
     }
     return tabBar.hitTest(convert(point, to: tabBar), with: event)
@@ -392,7 +715,7 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
 
   override func safeAreaInsetsDidChange() {
     super.safeAreaInsetsDidChange()
-    if usesLegacyRecessedBar {
+    if usesRecessedPresentation {
       setNeedsLayout()
     }
   }
@@ -400,7 +723,7 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     updateSelection()
-    if usesLegacyRecessedBar {
+    if recessedBarConfigured {
       applyLegacyTheme()
     }
   }
@@ -417,13 +740,16 @@ final class GoatSidebarTabBarView: ExpoView, UITabBarDelegate {
   }
 
   private func updateSelection() {
-    if usesLegacyRecessedBar {
+    if recessedBarConfigured {
       applyLegacyTheme()
-      return
+      syncSelectedTabScrollPosition(animated: window != nil, force: true)
     }
-    guard let item = itemsByTab[selectedTab], tabBar.items?.contains(item) == true else { return }
-    guard tabBar.selectedItem !== item else { return }
-    tabBar.selectedItem = item
+    if !usesLegacyRecessedBar,
+       let item = itemsByTab[selectedTab],
+       tabBar.items?.contains(item) == true,
+       tabBar.selectedItem !== item {
+      tabBar.selectedItem = item
+    }
   }
 
   func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {

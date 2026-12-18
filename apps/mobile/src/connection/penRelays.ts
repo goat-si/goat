@@ -5,8 +5,6 @@ import {
   normalizeRelayOrigin,
   PAIR_LINK_SCHEMES,
 } from "../../../../packages/pen-protocol/src/client/pairing";
-import { loadPenNative } from "../native/lazyNativeModules";
-import { rustPenDirectHints } from "./penDirectHintOwner";
 import { resolveRustPenAdapter, type RustPenSocketAdapter } from "./penTransportBridge";
 
 export const PEN_PAIRING_QR_SCHEMES: ReadonlySet<string> = new Set<string>([
@@ -26,22 +24,32 @@ export const COMPILED_PEN_RELAYS: readonly string[] = Object.freeze([]);
 let compiledPromise: Promise<readonly string[]> | undefined;
 
 /**
- * This build's compiled relay list, read once per JS runtime from the launch's provider (#6227 N2): Rust when this
- * launch claimed the Rust direct-hint store (goat-pen-rs linked, no machine socket rollback), otherwise Go as before.
- * Both read the same checked-in files (pen/internal/relays). Only a GoatPenRs that predates the export reads Go; a
- * present export that fails rejects (a broken Rust build never falls back to Go for its list).
+ * This build's compiled relay list, read once per JS runtime from Rust (goat2-client-ffi pen_compiled_relays, the
+ * checked-in pen/internal/relays files). Mobile Pen L3-A: there is no Go list any more, so a build without the Rust
+ * transport or its export, or an export that fails, rejects (fail closed) and the next call reads again.
  */
 export function loadPenRelays(): Promise<readonly string[]> {
   return compiledPromise ??= (async () => {
-    const rust = rustPenDirectHints() !== null ? await resolveRustPenAdapter() : null;
+    const rust = await resolveRustPenAdapter();
     const list = rust?.compiledRelays() ?? null;
-    return list ?? (await loadPenNative()).allowedRelays();
-  })();
+    if (list === null) throw rustPenUnavailable("the relay list");
+    return list;
+  })().catch((error: unknown) => {
+    compiledPromise = undefined;
+    throw error;
+  });
+}
+
+/** A Pen surface whose Rust native code this binary lacks: fail closed (L3-A has no Go fallback). */
+export function rustPenUnavailable(what: string): Error {
+  return Object.assign(new Error("ERR_PEN_RS_UNAVAILABLE: this build has no Rust Pen " + what), {
+    code: "ERR_PEN_RS_UNAVAILABLE",
+  });
 }
 
 /**
- * The list a Rust machine dial uses: from the module it dials with (a failing export fails the dial before Rust
- * activates), or the launch's list when that GoatPenRs predates the export.
+ * The list a Rust machine dial uses: from the module it dials with (a failing export fails the dial before it opens),
+ * or the launch's list when that GoatPenRs predates the export (which then rejects too).
  */
 export async function rustDialRelays(adapter: Pick<RustPenSocketAdapter, "compiledRelays">): Promise<readonly string[]> {
   return adapter.compiledRelays() ?? loadPenRelays();
@@ -49,6 +57,11 @@ export async function rustDialRelays(adapter: Pick<RustPenSocketAdapter, "compil
 
 export function resetPenRelaysForTests(): void {
   compiledPromise = undefined;
+}
+
+/** A relay's identity for deduplication: its wss origin (a trailing slash or the https spelling ignored), else its text. */
+export function relayOriginKey(url: string): string {
+  return normalizeRelayOrigin(url) ?? url.replace(/\/+$/, "");
 }
 
 /**

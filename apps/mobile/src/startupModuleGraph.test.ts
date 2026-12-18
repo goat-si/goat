@@ -134,8 +134,11 @@ function runsAtInit(path: AstPath): boolean {
   return true;
 }
 
-/** Specifiers a module loads while it initializes. */
-function startupSpecifiers(file: string): ReadonlyArray<string> {
+/**
+ * Specifiers a module loads while it initializes; with `deferred`, also every import() and require() inside a function
+ * (everything the module can ever load).
+ */
+function startupSpecifiers(file: string, deferred = false): ReadonlyArray<string> {
   const ast = babel.parseSync(NodeFS.readFileSync(file, "utf8"), {
     babelrc: false,
     configFile: false,
@@ -171,14 +174,22 @@ function startupSpecifiers(file: string): ReadonlyArray<string> {
     CallExpression(path) {
       const callee = path.node.callee as AstNode;
       const [first] = path.node.arguments as ReadonlyArray<AstNode>;
+      if (first?.type !== "StringLiteral") return;
+      if (deferred && callee.type === "Import") {
+        out.push(String(first.value));
+        return;
+      }
       if (
         callee.type === "Identifier" &&
         callee.name === "require" &&
-        first?.type === "StringLiteral" &&
-        runsAtInit(path)
+        (deferred || runsAtInit(path))
       ) {
         out.push(String(first.value));
       }
+    },
+    ImportExpression(path) {
+      const source = path.node.source as AstNode;
+      if (deferred && source.type === "StringLiteral") out.push(String(source.value));
     },
   });
   return out;
@@ -194,7 +205,7 @@ function packageName(specifier: string): string {
  * Workspace files (apps and packages) reached from the entries, plus the npm packages those files
  * import while they initialize; node_modules itself is not walked.
  */
-function startupGraph(entries: ReadonlyArray<string>, platform: "ios" | "android" = "ios"): {
+function startupGraph(entries: ReadonlyArray<string>, platform: "ios" | "android" = "ios", deferred = false): {
   readonly files: ReadonlySet<string>;
   readonly packages: ReadonlySet<string>;
   /** The import chain from an entry to a reached file or package, for failure messages. */
@@ -217,7 +228,7 @@ function startupGraph(entries: ReadonlyArray<string>, platform: "ios" | "android
     if (seen.has(file)) continue;
     seen.add(file);
     if (!/\.[cm]?[jt]sx?$/.test(file) || file.endsWith(".d.ts")) continue;
-    for (const specifier of startupSpecifiers(file)) {
+    for (const specifier of startupSpecifiers(file, deferred)) {
       let target: string | null = null;
       if (specifier.startsWith("."))
         target = resolveFile(NodePath.resolve(NodePath.dirname(file), specifier), platform);
@@ -341,9 +352,6 @@ const LAZY_NATIVE_FILES = [
   "apps/mobile/src/features/updates/androidApkUpdater.ts",
   "apps/mobile/src/features/updates/androidUpdaterNative.ts",
   "apps/mobile/src/features/updates/androidReleaseChecker.ts",
-  // @goat/mobile-pen-native: requireNativeModule("GoatPen") runs when this module loads.
-  "apps/mobile/modules/goat-pen/index.ts",
-  "apps/mobile/src/native/lazy/penNative.ts",
 ];
 const SHARED_STARTUP_IMPORTERS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
   [
@@ -529,4 +537,55 @@ describe("Android startup module graph", { timeout: 120_000 }, () => {
       expect(graph.packages.has(name), graph.chain(name)).toBe(false);
     },
   );
+});
+
+// Mobile Pen L3-A: Pen runs on Rust (GoatPenRs) only. Nothing the app can load, now or later, reaches the Go-linked
+// @goat/mobile-pen-native package or its native module; L3-B deletes the package itself.
+const GO_PEN_PACKAGE_DIR = "apps/mobile/modules/goat-pen/";
+const GO_PEN_NATIVE_LOOKUP = /require(?:Optional)?NativeModule\s*(?:<[^>]*>)?\s*\(\s*["'`]GoatPen["'`]/;
+// The sleep ingress and the offline outbox facade have no app caller yet (devlogs 2026-12-18-mobile-pen-l2c-wire.md and
+// -l2d-wire.md): they are walked as entries of their own, so wiring them later cannot bring Go in either.
+const UNWIRED_PEN_FACADES = ["apps/mobile/src/connection/penSleepIngress.ts", "apps/mobile/src/state/penOfflineOutbox.ts"];
+const PEN_RUNTIME_SURFACES = [
+  "apps/mobile/src/connection/penSocket.ts",
+  "apps/mobile/src/connection/penTransportSwitch.ts",
+  "apps/mobile/src/connection/penPairingServices.ts",
+  "apps/mobile/src/connection/penHttpTunnel.ts",
+  "apps/mobile/src/connection/penShell.ts",
+  "apps/mobile/src/connection/platform.ts",
+  "apps/mobile/src/lib/penServicesSwitch.ts",
+];
+
+describe.each(["ios", "android"] as const)("%s production module graph without Go Pen", { timeout: 120_000 }, (platform) => {
+  const app = startupGraph(["apps/mobile/index.ts", "apps/mobile/src/App.tsx"], platform, true);
+  const graph = startupGraph(["apps/mobile/index.ts", "apps/mobile/src/App.tsx", ...UNWIRED_PEN_FACADES], platform, true);
+
+  it("walks deferred imports too, so the check below cannot pass on the startup graph alone", () => {
+    const session = NodePath.join(MOBILE_ROOT, "src/features/cloud/mobileCloudSession.ts");
+    expect(startupSpecifiers(session)).not.toContain("../../connection/penHttpTunnel");
+    expect(startupSpecifiers(session, true)).toContain("../../connection/penHttpTunnel");
+    expect(app.files.size).toBeGreaterThan(1000);
+  });
+
+  it.each(PEN_RUNTIME_SURFACES)("reaches the Pen runtime surface %s from app start", (file) => {
+    expect(app.files.has(file), file).toBe(true);
+  });
+
+  it("never reaches the Go-linked @goat/mobile-pen-native package", () => {
+    const reached = [...graph.files].filter((file) => file.startsWith(GO_PEN_PACKAGE_DIR));
+    expect(reached.map((file) => graph.chain(file))).toEqual([]);
+    expect(graph.packages.has("@goat/mobile-pen-native")).toBe(false);
+  });
+
+  it("never looks up the Go GoatPen native module", () => {
+    const lookups = [...graph.files].filter(
+      (file) =>
+        /\.[cm]?[jt]sx?$/.test(file) &&
+        GO_PEN_NATIVE_LOOKUP.test(NodeFS.readFileSync(NodePath.join(WORKSPACE_ROOT, file), "utf8")),
+    );
+    expect(lookups.map((file) => graph.chain(file))).toEqual([]);
+    // The pattern matches the Go module's own lookup and not GoatPenRs.
+    expect(GO_PEN_NATIVE_LOOKUP.test(NodeFS.readFileSync(NodePath.join(WORKSPACE_ROOT, GO_PEN_PACKAGE_DIR, "index.ts"), "utf8"))).toBe(true);
+    expect(GO_PEN_NATIVE_LOOKUP.test('requireOptionalNativeModule("GoatPenRs")')).toBe(false);
+  });
 });

@@ -746,7 +746,8 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 }
 
 /* Unified 55ms Resize Handles (PRD §2.2 YES 4 & §7.1): 8-10px hitzone, 55ms intent delay, 90ms ease-out scale rail, 0ms drag. */
-/* Keep the sidebar resize hitzone and hairline strictly bounded to the straight vertical edge of the 14px left-rounded docked well. */
+/* Keep the sidebar resize pointer hitzone bounded to the straight vertical edge while [data-main-well]::before draws a
+   continuous curved 14px rim highlight around both the top-left and bottom-left corners, feathering into the top/bottom rims. */
 [data-resizable-sidebar=""] > [data-sidebar-resize-handle=""] {
   --sidebar-resize-top: 14px;
   --sidebar-resize-bottom: 14px;
@@ -756,12 +757,97 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   --sidebar-resize-bottom: 14px;
 }
 [data-main-well=""] {
-  transition: border-color 140ms ease;
+  position: relative;
+  transition: border-color 80ms ease-out 0ms;
+}
+[data-main-well=""]::before {
+  content: "";
+  position: absolute;
+  top: -0.5px;
+  bottom: 0;
+  left: -0.5px;
+  width: 44px;
+  pointer-events: none;
+  z-index: 24;
+  box-sizing: border-box;
+  border-top-left-radius: calc(var(--well-radius, 14px) - 0.5px);
+  border-bottom-left-radius: calc(var(--well-radius, 14px) - 0.5px) var(--well-radius, 14px);
+  border-style: solid;
+  border-width: 1.5px 0 1.5px 1.5px;
+  border-color: var(--well-rim-hover);
+  opacity: 0;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 0px,
+    #000 10px,
+    rgb(0 0 0 / 0.55) 18px,
+    transparent 38px
+  );
+  mask-image: linear-gradient(
+    to right,
+    #000 0px,
+    #000 10px,
+    rgb(0 0 0 / 0.55) 18px,
+    transparent 38px
+  );
+  transition:
+    opacity 80ms ease-out 0ms,
+    border-color 80ms ease-out 0ms;
 }
 [data-main-well=""][data-edge-hover="true"] {
   --well-rim: var(--well-rim-hover);
+  transition: border-color 90ms ease-out 55ms;
 }
-[data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""],
+[data-main-well=""][data-edge-hover="true"]::before {
+  opacity: 1;
+  border-color: var(--well-rim-hover);
+  transition:
+    opacity 90ms ease-out 55ms,
+    border-color 90ms ease-out 55ms;
+}
+[data-main-well=""][data-edge-focus="true"],
+[data-main-well=""][data-edge-dragging="true"] {
+  --well-rim: var(--goat2-focus-ring);
+  transition-duration: 0ms;
+  transition-delay: 0ms;
+}
+[data-main-well=""][data-edge-focus="true"]::before,
+[data-main-well=""][data-edge-dragging="true"]::before {
+  opacity: 1;
+  border-color: var(--goat2-focus-ring);
+  transition-duration: 0ms;
+  transition-delay: 0ms;
+}
+[data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""] {
+  opacity: 0;
+  pointer-events: none;
+}
+/* When the right panel is maximized (chatAway), [data-main-well] shrinks to 0 width, so fall back to the bounded handle rail. */
+[data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""] {
+  background-color: var(--border-strong);
+  transform: scaleY(0);
+  transform-origin: center;
+  transition:
+    transform 80ms ease-out 0ms,
+    opacity 80ms ease-out 0ms,
+    background-color 80ms ease-out 0ms;
+}
+[data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""]:hover > [data-sidebar-resize-hairline=""] {
+  opacity: 1;
+  transform: scaleY(1);
+  transition:
+    transform 90ms ease-out 55ms,
+    opacity 90ms ease-out 55ms,
+    background-color 90ms ease-out 55ms;
+}
+[data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""]:focus-visible > [data-sidebar-resize-hairline=""],
+[data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""][data-dragging="true"] > [data-sidebar-resize-hairline=""] {
+  background-color: var(--goat2-focus-ring);
+  opacity: 1;
+  transform: scaleY(1);
+  transition-duration: 0ms;
+  transition-delay: 0ms;
+}
 [data-resize-handle="vertical"] > [data-resize-rail=""] {
   background-color: var(--border-strong);
   opacity: 0;
@@ -772,7 +858,6 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
     opacity 80ms ease-out 0ms,
     background-color 80ms ease-out 0ms;
 }
-[data-sidebar-resize-handle=""]:hover > [data-sidebar-resize-hairline=""],
 [data-resize-handle="vertical"]:hover > [data-resize-rail=""] {
   opacity: 1;
   transform: scaleY(1);
@@ -781,7 +866,6 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
     opacity 90ms ease-out 55ms,
     background-color 90ms ease-out 55ms;
 }
-[data-sidebar-resize-handle=""]:focus-visible > [data-sidebar-resize-hairline=""],
 [data-resize-handle="vertical"]:focus-visible > [data-resize-rail=""] {
   background-color: var(--goat2-focus-ring);
   opacity: 1;
@@ -789,7 +873,6 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   transition-duration: 0ms;
   transition-delay: 0ms;
 }
-[data-sidebar-resize-handle=""][data-dragging="true"] > [data-sidebar-resize-hairline=""],
 [data-resize-handle="vertical"][data-dragging="true"] > [data-resize-rail=""],
 [data-resize-handle="vertical"]:active > [data-resize-rail=""] {
   background-color: var(--goat2-focus-ring);
@@ -829,10 +912,33 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-resize-handle]:focus-visible {
   outline: none;
 }
+html[data-reduced-motion="true"] [data-main-well=""],
+html[data-reduced-motion="true"] [data-main-well=""]::before,
+html[data-reduced-motion="true"] [data-main-well=""][data-edge-hover="true"],
+html[data-reduced-motion="true"] [data-main-well=""][data-edge-hover="true"]::before,
+html[data-reduced-motion="true"] [data-main-well=""][data-edge-focus="true"],
+html[data-reduced-motion="true"] [data-main-well=""][data-edge-focus="true"]::before,
+html[data-reduced-motion="true"] [data-main-well=""][data-edge-dragging="true"],
+html[data-reduced-motion="true"] [data-main-well=""][data-edge-dragging="true"]::before,
+html[data-reduced-motion="true"] [data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""],
+html[data-reduced-motion="true"] [data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""]:hover > [data-sidebar-resize-hairline=""],
+html[data-reduced-motion="true"] [data-resize-handle] > [data-resize-rail=""],
+html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=""] {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   [data-main-well=""],
-  [data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""],
-  [data-resize-handle] > [data-resize-rail=""] {
+  [data-main-well=""]::before,
+  [data-main-well=""][data-edge-hover="true"],
+  [data-main-well=""][data-edge-hover="true"]::before,
+  [data-main-well=""][data-edge-focus="true"],
+  [data-main-well=""][data-edge-focus="true"]::before,
+  [data-main-well=""][data-edge-dragging="true"],
+  [data-main-well=""][data-edge-dragging="true"]::before,
+  [data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""],
+  [data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""]:hover > [data-sidebar-resize-hairline=""],
+  [data-resize-handle] > [data-resize-rail=""],
+  [data-resize-handle]:hover > [data-resize-rail=""] {
     transition: none;
   }
 }

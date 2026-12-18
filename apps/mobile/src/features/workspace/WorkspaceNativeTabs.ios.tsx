@@ -28,8 +28,8 @@ import {
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
 import {
   NATIVE_WORKSPACE_TAB_SLOTS,
+  resolveWorkspaceChrome,
   workspaceTabForNativeSlot,
-  workspaceUsesColumns,
   type WorkspaceTab,
 } from "./workspace-tabs-state";
 import {
@@ -218,11 +218,20 @@ export function WorkspaceNativeTabs(props: {
   const deviceType = useDeviceType();
   const compactTabs = useCompactWorkspaceTabs();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
-  const compactSidebarTabs = deviceType === "phone" || !layout.usesSplitView;
-  const centeredJsSplitBar = !nativeWorkspace && deviceType === "pad";
+  const selectedTab = workspace.state.selectedTab;
+  const chrome = resolveWorkspaceChrome({
+    platform: "ios",
+    deviceType,
+    layout,
+    nativeWorkspace,
+    selectedTab,
+    settingsOpen: workspace.settingsOpen,
+    tabsHidden: props.hidden,
+  });
+  const compactSidebarTabs = chrome.compactSidebarTabs;
+  const centeredJsSplitBar = chrome.centeredJsSplitBar;
   const { width } = useWindowDimensions();
   const { colors } = useControlTheme();
-  const selectedTab = workspace.state.selectedTab;
   const selectedSlot = workspace.settingsOpen ? -1 : primaryTabs.indexOf(selectedTab);
   const selectedScreenKey = NATIVE_WORKSPACE_TAB_SLOTS[selectedSlot] ?? "settings";
   const slots = NATIVE_WORKSPACE_TAB_SLOTS.flatMap((slot, index) => {
@@ -356,11 +365,7 @@ export function WorkspaceNativeTabs(props: {
           );
         })}
       </Tabs.Host>
-      {(deviceType === "pad" ||
-        (layout.primarySidebarOverlaysContent &&
-          !workspaceUsesColumns(selectedTab, workspace.settingsOpen))) &&
-      !compactTabs &&
-      !props.hidden ? (
+      {chrome.showsNativeTabsSidebarBar && !compactTabs ? (
         <View
           pointerEvents="box-none"
           style={

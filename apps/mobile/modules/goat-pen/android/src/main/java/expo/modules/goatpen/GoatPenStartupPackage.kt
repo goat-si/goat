@@ -32,12 +32,13 @@ internal fun peekPenRelays(): List<String>? = penRelayStartup.peek().also {
 
 /**
  * The prebuild's link decision for the Rust library (written as main-application meta-data by the app's config
- * plugin). A build that links it preloads nothing: Rust answers the compiled list itself (static data), so a Rust launch
- * makes no Go call at startup (mobile Pen L1-E).
+ * plugin). Every build links it since mobile Pen L3-A, so launch preloads nothing whatever the flag says, lacks, or a
+ * failed lookup returns: the app makes no Go call at startup.
  */
 internal const val RS_LINKED_META_DATA = "si.goat.pen.rs_linked"
 
-internal fun shouldPreloadGoRelays(linkedMetaData: String?): Boolean = linkedMetaData != "true"
+@Suppress("UNUSED_PARAMETER")
+internal fun shouldPreloadGoRelays(linkedMetaData: String?): Boolean = false
 
 private fun linkedMetaData(context: Context): String? = runCatching {
   @Suppress("DEPRECATION")

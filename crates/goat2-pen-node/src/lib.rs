@@ -22,6 +22,9 @@
 //! - [`runtime::Lane`] / [`runtime::Install`]: a lane registers its control ops ([`control::OpHandler`] over an owned
 //!   [`control::ControlConn`]), its ports, the features it serves and its tasks; the integrator adds
 //!   `daemon.install(&lane)` to `goat2-pen-cli`'s `up` verb.
+//! - [`wiring::NodeLanes`]: lanes P2-B to P2-F built around one accept queue with their ports connected (the outgoing
+//!   sessions membership and services need, the desks sessions hand paths to, relay knowledge, `traffic.report`,
+//!   the pushes on uplink-up and on a newly signed addrs record); `up` installs it.
 
 pub mod account;
 pub mod clients;
@@ -33,6 +36,7 @@ pub mod membership;
 pub mod runtime;
 pub mod services;
 pub mod sessions;
+pub mod wiring;
 
 pub use runtime::{
     Core, Daemon, DaemonError, Event, Install, Lane, Options, StopReason, preflight,

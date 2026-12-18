@@ -1,54 +1,34 @@
-import { isDuoDevice } from "../../lib/device-type";
 import { Platform } from "react-native";
 // The context module, not the layout component: composers and bot screens read these hooks, and
 // the layout module's graph (navigation, presentation state, expo) must not load with them.
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { useWorkspaceTabs } from "./workspace-tabs-context";
-import { workspaceUsesColumns } from "./workspace-tabs-state";
+import { resolveWorkspaceChrome } from "./workspace-tabs-state";
 
-function useWorkspacePage() {
-  const workspace = useWorkspaceTabs();
-  return (
-    workspace !== null && !workspaceUsesColumns(workspace.state.selectedTab, workspace.settingsOpen)
-  );
-}
-
-export function useSidebarWorkspaceTabs(): "picker" | "toolbar" | null {
+function useResolvedWorkspaceChrome() {
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
   const metrics = useNativeLayoutMetrics();
-  const page = useWorkspacePage();
-  if (Platform.OS !== "ios" || !layout.usesSplitView || page) return null;
-  if (deviceType === "pad") return null;
-  // Portrait Duo has no system rail; keep its tabs in the sidebar like iPad.
-  if (deviceType === "duo-unfolded" && (metrics?.verticalBarEdge ?? "none") === "none")
-    return "picker";
-  return (metrics?.verticalBarEdge ?? "none") === "none" ? "toolbar" : null;
+  const workspace = useWorkspaceTabs();
+  return resolveWorkspaceChrome({
+    platform: Platform.OS,
+    deviceType,
+    layout,
+    verticalBarEdge: metrics?.verticalBarEdge,
+    selectedTab: workspace?.state.selectedTab,
+    settingsOpen: workspace?.settingsOpen,
+  });
+}
+
+export function useSidebarWorkspaceTabs(): "picker" | "toolbar" | null {
+  return useResolvedWorkspaceChrome().sidebarTabs;
 }
 
 export function useCompactWorkspaceTabs() {
-  const { layout } = useAdaptiveWorkspaceLayout();
-  const deviceType = useDeviceType();
-  // The compact glass picker reserves the trailing edge for a separate compose button.
-  return (
-    Platform.OS === "ios" &&
-    deviceType !== "pad" &&
-    !layout.usesSplitView &&
-    !isDuoDevice(deviceType)
-  );
+  return useResolvedWorkspaceChrome().compactTabs;
 }
 
 export function useSystemWorkspaceTabBar() {
-  const deviceType = useDeviceType();
-  const { layout } = useAdaptiveWorkspaceLayout();
-  const sidebarTabs = useSidebarWorkspaceTabs();
-  const compactTabs = useCompactWorkspaceTabs();
-  return (
-    Platform.OS === "ios" &&
-    deviceType !== "pad" &&
-    !layout.primarySidebarOverlaysContent &&
-    sidebarTabs === null &&
-    !compactTabs
-  );
+  return useResolvedWorkspaceChrome().systemTabBar;
 }

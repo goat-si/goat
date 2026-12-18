@@ -1,12 +1,12 @@
-import type * as PenModule from "@goat/mobile-pen-native";
-import { MAX_ACTIVE_SOCKETS, isMachineSocketCapEnforced } from "@goat/mobile-pen-native/socketCap";
+import type * as PenModule from "./penNativeTypes";
 import { loadExpo } from "../native/lazyNativeModules";
+import { MAX_ACTIVE_SOCKETS, isMachineSocketCapEnforced } from "./penSocketCap";
 import { CODEC_SCHEMA_BINARY_V1 } from "./transportNegotiation";
 
 /**
  * Stage 4 TypeScript adapter over the `GoatPenRs` native module's sync-only Rust Pen transport.
  *
- * Implements the exact subset of `@goat/mobile-pen-native` (`PenModule`) that `PenSocket` and
+ * Implements the socket transport shape (`PenSocketModule`, penNativeTypes.ts) that `PenSocket` and
  * `platform.ts` consume, including:
  * - Strict `(socketId, generation)` event fencing.
  * - `openSocket` Promise settlement ONLY on `onPenSocketOpen` (or rejection on pre-open close /
@@ -109,7 +109,7 @@ export interface RustPenNativeModule {
 }
 
 export type RustPenSocketAdapter = Pick<
-  typeof PenModule,
+  PenModule.PenSocketModule,
   | "openSocket"
   | "cancelOpen"
   | "sendText"
@@ -132,6 +132,11 @@ export type RustPenSocketAdapter = Pick<
    * build has the Rust Z1 decoder (L2-E). Granted Z1 frames then arrive as their JSON text.
    */
   readonly offerClientWsZstd?: (socketId: string, reqId: string, offer: readonly string[]) => Promise<void>;
+  /**
+   * Sends one base64 PCM16 chunk on a speech socket (dictation and Live, `/ws/speech/...`) as a binary frame over
+   * `penSendBinary`; Rust refuses it on any other route and above 16 KiB. Absent on a native build without the export.
+   */
+  readonly sendSpeech?: (socketId: string, pcmBase64: string) => Promise<void>;
   readonly disposeForTests: () => void;
 };
 
@@ -685,15 +690,24 @@ export function createRustPenAdapter(
   };
 
   const offerZstd = native.penOfferClientWsZstd;
-  if (typeof offerZstd === "function") {
-    return {
-      ...adapter,
-      async offerClientWsZstd(socketId: string, reqId: string, offer: readonly string[]): Promise<void> {
-        offerZstd(socketId, reqId, offer.includes(CODEC_SCHEMA_BINARY_V1));
-      },
-    };
-  }
-  return adapter;
+  const sendBinary = native.penSendBinary;
+  return {
+    ...adapter,
+    ...(typeof offerZstd === "function"
+      ? {
+          async offerClientWsZstd(socketId: string, reqId: string, offer: readonly string[]): Promise<void> {
+            offerZstd(socketId, reqId, offer.includes(CODEC_SCHEMA_BINARY_V1));
+          },
+        }
+      : {}),
+    ...(typeof sendBinary === "function"
+      ? {
+          async sendSpeech(socketId: string, pcmBase64: string): Promise<void> {
+            sendBinary(socketId, pcmBase64);
+          },
+        }
+      : {}),
+  };
 }
 
 let cachedAdapter: RustPenSocketAdapter | null | undefined;
@@ -712,8 +726,7 @@ export async function resolveRustPenAdapter(): Promise<RustPenSocketAdapter | nu
       cachedAdapter = null;
       return null;
     }
-    // Two opens can finish loading Expo together. Only one adapter owns the event subscriptions. The socket cap is read
-    // from its Go-free module: resolving the Rust transport never loads the Go-linked GoatPen module.
+    // Two opens can finish loading Expo together. Only one adapter owns the event subscriptions.
     cachedAdapter = createRustPenAdapter(mod, {
       machineSocketLimit: () => isMachineSocketCapEnforced() ? MAX_ACTIVE_SOCKETS : null,
     });
@@ -726,8 +739,7 @@ export async function resolveRustPenAdapter(): Promise<RustPenSocketAdapter | nu
   }
 }
 
-// Only a previously initialized adapter can own learned addresses. Cleanup
-// must not initialize a second runtime on a Go-only launch.
+// Only a previously initialized adapter can own learned addresses: cleanup never starts a transport.
 export function activeRustPenAdapter(): RustPenSocketAdapter | null {
   return cachedAdapter ?? null;
 }

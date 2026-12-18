@@ -143,8 +143,8 @@ export function TopActions({ split, share, panel, stamp }: { split: El; share: E
       {stamp}
       <div {...split} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M12 3v18" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <rect width="18" height="16" x="3" y="4" rx="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" />
+          <path d="M12 4.5V19.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" />
         </svg>
       </div>
       <div {...share} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
@@ -156,8 +156,8 @@ export function TopActions({ split, share, panel, stamp }: { split: El; share: E
       </div>
       <div {...panel} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M15 3v18" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <rect width="18" height="16" x="3" y="4" rx="3" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" />
+          <path d="M15 4.5V19.5" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" />
         </svg>
       </div>
     </div>

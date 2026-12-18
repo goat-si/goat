@@ -1,243 +1,128 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createMemoryKvBackend, resetHotShellStoreForTests } from "../persistence/hot-shell-store";
-import {
-  markPenTransportRustActivated,
-  notifyPenTransportAppForegrounded,
-  penTransportLaunch,
-  resetPenTransportSwitchForTests,
-} from "./penTransportSwitch";
+import { PEN_TRANSPORT_STORAGE_KEY, resetPenTransportSwitchForTests } from "./penTransportSwitch";
+import { createMemoryKvBackend, resetHotShellStoreForTests, type HotShellKvStore } from "../persistence/hot-shell-store";
 
-const goNative = vi.hoisted(() => ({
-  isMachineSocketCapEnforced: vi.fn(() => false),
-  MAX_ACTIVE_SOCKETS: 2,
-  openSocket: vi.fn(async () => "go-sock-1"),
-  cancelOpen: vi.fn(async () => undefined),
-  sendText: vi.fn(async () => undefined),
-  closeSocket: vi.fn(async () => undefined),
-  socketPath: vi.fn(async (): Promise<"direct" | "relay" | ""> => "relay"),
-  forgetRelayWinners: vi.fn(async () => undefined),
-  forgetNodeRelayWinner: vi.fn(async () => undefined),
-  onSocketMessage: vi.fn(() => ({ remove: vi.fn() })),
-  onSocketClose: vi.fn(() => ({ remove: vi.fn() })),
-  onTransportActivity: vi.fn(() => ({ remove: vi.fn() })),
-  // The Rust adapters below spread this object; only they answer the compiled relay list.
-  compiledRelays: vi.fn((): readonly string[] | null => ["wss://relay.example"]),
-  closeIdleTunnelSessionsForNode: vi.fn(async (_key: string, _node: string) => undefined),
-}));
+// Mobile Pen L3-A: every Pen socket runs on the Rust transport; the Go-linked module is a trap that records any access.
+const goTrap = vi.hoisted(() => {
+  const touches: string[] = [];
+  return {
+    touches,
+    module: new Proxy({}, {
+      get(_target, key) {
+        if (typeof key !== "string" || key === "then") return undefined;
+        touches.push(key);
+        throw new Error("Go Pen module touched: " + key);
+      },
+    }),
+  };
+});
+function rustAdapter(overrides: Record<string, unknown> = {}) {
+  return {
+    openSocket: vi.fn(async (_options: { readonly nodeId: string }) => "rs-sock-1"),
+    cancelOpen: vi.fn(async () => undefined),
+    sendText: vi.fn(async () => undefined),
+    closeSocket: vi.fn(async () => undefined),
+    socketPath: vi.fn(async (): Promise<"direct" | "relay" | ""> => "direct"),
+    forgetRelayWinners: vi.fn(async () => undefined),
+    forgetNodeRelayWinner: vi.fn(async () => undefined),
+    onSocketMessage: vi.fn(() => ({ remove: vi.fn() })),
+    onSocketClose: vi.fn(() => ({ remove: vi.fn() })),
+    onTransportActivity: vi.fn(() => ({ remove: vi.fn() })),
+    compiledRelays: vi.fn((): readonly string[] | null => ["wss://relay.example"]),
+    ...overrides,
+  };
+}
 // LAN discovery's live hints come from the Go-free native shell (penShell.ts).
-const shell = vi.hoisted(() => ({
-  lanCandidates: vi.fn((_node: string): string[] => []),
-  goTransportUsed: vi.fn(() => false),
-}));
+const shell = vi.hoisted(() => ({ lanCandidates: vi.fn((_node: string): string[] => []) }));
 // The process's Rust HTTP service as the Expo module table shows it (penPhoneSlots.ts).
 const rustHttp = vi.hoisted(() => ({
-  started: false,
-  native: {
-    started: vi.fn((): boolean => false),
-    closeIdleForNode: vi.fn(async (_json: string) => '{"closed":true}'),
-  },
+  started: vi.fn((): boolean => true),
+  closeIdleForNode: vi.fn(async (_json: string) => '{"closed":true}'),
 }));
+const rustAdapterMock = vi.hoisted(() => ({ current: null as null | ReturnType<typeof rustAdapter> }));
 
-const rustAdapterMock = vi.hoisted(() => ({
-  current: null as null | typeof goNative,
-}));
-
-vi.mock("@goat/mobile-pen-native", () => goNative);
-vi.mock("./penRelays", async (load) => ({
-  ...await load<typeof import("./penRelays")>(),
-  loadPenRelays: vi.fn(async () => ["wss://relay.example"]),
-}));
+vi.mock("@goat/mobile-pen-native", () => goTrap.module);
 vi.mock("./penTransportBridge", () => ({
   resolveRustPenAdapter: vi.fn(async () => rustAdapterMock.current),
 }));
 vi.mock("./penShell", () => ({ loadPenShell: async () => shell }));
 
-
 import { PenSocket } from "./penSocket";
 import { setRunningRustHttpForTests } from "./penPhoneSlots";
 
-describe("PenSocket machine transport dispatch", () => {
+describe("PenSocket on the Rust transport only (mobile Pen L3-A)", () => {
+  let kv: HotShellKvStore;
   beforeEach(() => {
     vi.clearAllMocks();
     rustAdapterMock.current = null;
-    rustHttp.native.started.mockReturnValue(false);
-    setRunningRustHttpForTests(rustHttp.native);
-    shell.goTransportUsed.mockReturnValue(false);
-    resetHotShellStoreForTests(createMemoryKvBackend(), { durable: true });
+    setRunningRustHttpForTests(rustHttp);
+    kv = createMemoryKvBackend();
+    resetHotShellStoreForTests(kv, { durable: true });
     resetPenTransportSwitchForTests();
   });
 
   afterEach(() => {
+    expect(goTrap.touches).toEqual([]);
+    setRunningRustHttpForTests(undefined);
     resetHotShellStoreForTests();
     resetPenTransportSwitchForTests();
   });
 
-  it("uses Rust on the first machine open without a settings change", async () => {
-    const rustSock = {
-      ...goNative,
-      openSocket: vi.fn(async () => "rs-sock-1"),
-      onSocketMessage: vi.fn(() => ({ remove: vi.fn() })),
-      onSocketClose: vi.fn(() => ({ remove: vi.fn() })),
-      onTransportActivity: vi.fn(() => ({ remove: vi.fn() })),
-    };
-    rustAdapterMock.current = rustSock;
+  it("opens machine and pairing sockets on Rust and writes no activation marker", async () => {
+    const adapter = rustAdapter();
+    rustAdapterMock.current = adapter;
+    const machine = new PenSocket({ nodeId: "node-rust", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv" });
+    const pairing = new PenSocket({
+      nodeId: "node-pair", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv", purpose: "pairing",
+    });
+    await vi.waitFor(() => expect(adapter.openSocket).toHaveBeenCalledTimes(2));
+    expect(adapter.openSocket.mock.calls.map(([options]) => options.nodeId).sort()).toEqual(["node-pair", "node-rust"]);
+    expect(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)).toBeNull();
+    machine.close();
+    pairing.close();
+  });
 
+  it("opens in the background too, without a marker", async () => {
+    const adapter = rustAdapter({ openSocket: vi.fn(async () => "rust-background") });
+    rustAdapterMock.current = adapter;
     const sock = new PenSocket({
-      nodeId: "node-default",
-      noisePub: "pub",
-      relays: ["wss://relay.example"],
-      loadNoiseKey: async () => "priv",
+      nodeId: "background", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv",
+      isForeground: () => false,
     });
-    await vi.waitFor(() => {
-      expect(rustSock.openSocket).toHaveBeenCalledTimes(1);
-    });
-    expect(goNative.openSocket).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(sock.readyState).toBe(1));
+    expect(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)).toBeNull();
     sock.close();
   });
 
-  it("dispatches machine sockets to Rust when linked, while keeping pairing sockets on Go", async () => {
-    const kv = createMemoryKvBackend();
-    expect(penTransportLaunch({ kv, isDurable: () => true }).active).toBe("rust");
-
-    const rustSock = {
-      ...goNative,
-      openSocket: vi.fn(async () => "rs-sock-1"),
-      closeSocket: vi.fn(async () => undefined),
-      socketPath: vi.fn(async () => "direct" as const),
-      onSocketMessage: vi.fn(() => ({ remove: vi.fn() })),
-      onSocketClose: vi.fn(() => ({ remove: vi.fn() })),
-      onTransportActivity: vi.fn(() => ({ remove: vi.fn() })),
-    };
-    rustAdapterMock.current = rustSock;
-
-    const machineSock = new PenSocket({
-      nodeId: "node-rust",
-      noisePub: "pub",
-      relays: ["wss://relay.example"],
-      loadNoiseKey: async () => "priv",
-    });
-    await vi.waitFor(() => {
-      expect(rustSock.openSocket).toHaveBeenCalledTimes(1);
-    });
-    expect(goNative.openSocket).not.toHaveBeenCalled();
-
-    const pairingSock = new PenSocket({
-      nodeId: "node-pair",
-      noisePub: "pub",
-      relays: ["wss://relay.example"],
-      loadNoiseKey: async () => "priv",
-      purpose: "pairing",
-    });
-    await vi.waitFor(() => {
-      expect(goNative.openSocket).toHaveBeenCalledTimes(1);
-    });
-    expect(rustSock.openSocket).toHaveBeenCalledTimes(1);
-
-    machineSock.close();
-    pairingSock.close();
-  });
-
-  it("does not start a parallel Go connection when background promotion cannot write", async () => {
-    const kv = createMemoryKvBackend();
-    penTransportLaunch({ kv, isDurable: () => true });
-    const openSocket = vi.fn(async () => "rust-background");
-    rustAdapterMock.current = { ...goNative, openSocket };
-    const options = {
-      nodeId: "background", noisePub: "pub", relays: ["wss://relay.example"],
-      loadNoiseKey: async () => "priv",
-    };
-    const initial = new PenSocket({ ...options, isForeground: () => false });
-    await vi.waitFor(() => expect(initial.readyState).toBe(1));
-    const write = vi.spyOn(kv, "setStringSync").mockImplementation(() => { throw new Error("busy"); });
-    notifyPenTransportAppForegrounded();
-    const racer = new PenSocket({ ...options, isForeground: () => true, racing: true });
-    await vi.waitFor(() => expect(racer.readyState).toBe(3));
-    expect(initial.readyState).toBe(1);
-    expect(goNative.openSocket).not.toHaveBeenCalled();
-    expect(openSocket).toHaveBeenCalledOnce();
-    write.mockRestore();
-    notifyPenTransportAppForegrounded();
-    expect(penTransportLaunch().effectiveBackend).toBe("rust");
-    initial.close();
-  });
-
-  it("reads current LAN hints on every Rust probe and admits cache-only reconnects", async () => {
-    const kv = createMemoryKvBackend();
-    penTransportLaunch({ kv, isDurable: () => true });
-    const openSocket = vi.fn(async () => "rs-probe");
-    rustAdapterMock.current = { ...goNative, openSocket };
+  it("reads current LAN hints on every probe and admits cache-only reconnects", async () => {
+    const adapter = rustAdapter({ openSocket: vi.fn(async () => "rs-probe") });
+    rustAdapterMock.current = adapter;
     shell.lanCandidates.mockReturnValueOnce(["10.2.3.4:4321"]);
     const options = { nodeId: "probe", noisePub: "pub", relays: [], loadNoiseKey: async () => "priv" };
     const probe = new PenSocket(options);
-    await vi.waitFor(() => expect(openSocket).toHaveBeenCalledWith(expect.objectContaining({
+    await vi.waitFor(() => expect(adapter.openSocket).toHaveBeenCalledWith(expect.objectContaining({
       relays: [], direct: ["10.2.3.4:4321"],
     })));
     probe.close();
     const reconnect = new PenSocket(options);
-    await vi.waitFor(() => expect(openSocket).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(adapter.openSocket).toHaveBeenCalledTimes(2));
     expect(shell.lanCandidates.mock.calls).toEqual([["probe"], ["probe"]]);
-    expect(goNative.openSocket).not.toHaveBeenCalled();
     reconnect.close();
   });
 
-  it("falls back to Go cleanly without burning crash budget when GoatPenRs is unlinked", async () => {
-    const kv = createMemoryKvBackend();
-    expect(penTransportLaunch({ kv, isDurable: () => true }).active).toBe("rust");
-
+  it("fails closed on a binary without the Rust transport: the socket ends, nothing else is dialed", async () => {
     rustAdapterMock.current = null;
+    const sock = new PenSocket({ nodeId: "node-unlinked", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv" });
+    await vi.waitFor(() => expect(sock.readyState).toBe(3));
+    expect(String((sock.failure as { message?: string } | undefined)?.message ?? sock.failure)).toMatch(/ERR_PEN_RS_UNAVAILABLE/);
+  });
 
-    const sock = new PenSocket({
-      nodeId: "node-unlinked",
-      noisePub: "pub",
-      relays: ["wss://relay.example"],
-      loadNoiseKey: async () => "priv",
-    });
-    await vi.waitFor(() => {
-      expect(goNative.openSocket).toHaveBeenCalledTimes(1);
-    });
-    expect(penTransportLaunch({ kv, isDurable: () => true }).effectiveBackend).toBe("go");
-    expect(markPenTransportRustActivated()).toBe(false);
+  it("leaves the key's idle Rust HTTP sessions to Rust (it frees them natively for its own sockets)", async () => {
+    const adapter = rustAdapter({ openSocket: vi.fn(async () => "rs-slots") });
+    rustAdapterMock.current = adapter;
+    const sock = new PenSocket({ nodeId: "slots", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv" });
+    await vi.waitFor(() => expect(adapter.openSocket).toHaveBeenCalledTimes(1));
+    expect(rustHttp.closeIdleForNode).not.toHaveBeenCalled();
     sock.close();
-  });
-  it("frees the key's idle Go HTTP sessions before a Rust socket only after a Go dial in this process", async () => {
-    const kv = createMemoryKvBackend();
-    penTransportLaunch({ kv, isDurable: () => true });
-    const openSocket = vi.fn(async () => "rs-slots");
-    rustAdapterMock.current = { ...goNative, openSocket };
-    const options = { nodeId: "slots", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv" };
-    const cold = new PenSocket(options);
-    await vi.waitFor(() => expect(openSocket).toHaveBeenCalledTimes(1));
-    expect(goNative.closeIdleTunnelSessionsForNode).not.toHaveBeenCalled();
-    cold.close();
-    shell.goTransportUsed.mockReturnValue(true);
-    const afterGo = new PenSocket(options);
-    await vi.waitFor(() => expect(openSocket).toHaveBeenCalledTimes(2));
-    expect(goNative.closeIdleTunnelSessionsForNode).toHaveBeenCalledExactlyOnceWith("priv", "slots");
-    expect(goNative.closeIdleTunnelSessionsForNode.mock.invocationCallOrder[0]).toBeLessThan(
-      openSocket.mock.invocationCallOrder[1] ?? 0,
-    );
-    afterGo.close();
-  });
-
-  it("frees the key's idle Rust HTTP sessions before a Go socket only while the process's Rust HTTP service runs", async () => {
-    const options = {
-      nodeId: "pair-slots", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv",
-      purpose: "pairing" as const,
-    };
-    const first = new PenSocket(options);
-    await vi.waitFor(() => expect(goNative.openSocket).toHaveBeenCalledTimes(1));
-    expect(rustHttp.native.closeIdleForNode).not.toHaveBeenCalled();
-    first.close();
-    // A service that runs in this process (also one a JS reload left running).
-    rustHttp.native.started.mockReturnValue(true);
-    const second = new PenSocket(options);
-    await vi.waitFor(() => expect(goNative.openSocket).toHaveBeenCalledTimes(2));
-    expect(rustHttp.native.closeIdleForNode).toHaveBeenCalledExactlyOnceWith(
-      JSON.stringify({ noiseKey: "priv", nodeId: "pair-slots" }),
-    );
-    expect(rustHttp.native.closeIdleForNode.mock.invocationCallOrder[0]).toBeLessThan(
-      goNative.openSocket.mock.invocationCallOrder[1] ?? 0,
-    );
-    second.close();
   });
 });

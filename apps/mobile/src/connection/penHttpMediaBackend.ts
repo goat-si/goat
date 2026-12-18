@@ -1,12 +1,12 @@
-import type * as PenModule from "@goat/mobile-pen-native";
+import type * as PenModule from "./penNativeTypes";
 
 import { loadExpo } from "../native/lazyNativeModules";
 
 /**
  * The Rust side of the `httpMedia` Pen service group (L2-B-wire): `GoatPenRs.HttpMedia`
  * (apps/mobile/modules/goat-pen-rs, ios/GoatPenRs+HttpMedia.swift, android/.../GoatPenRsHttpMedia.kt) over
- * crates/goat2-client-ffi/src/pen_http_media_ffi.rs. Requests carry the same options the Go module takes, as JSON; results
- * come back as JSON. penHttpTunnel.ts picks Go or this per request through penServicesSwitch.ts.
+ * crates/goat2-client-ffi/src/pen_http_media_ffi.rs. Requests carry the options the former Go module took, as JSON;
+ * results come back as JSON. penHttpTunnel.ts runs every request here (Rust only since L3-A) on a penServicesSwitch.ts ticket.
  */
 export interface PenHttpMediaNative {
   version(): number;
@@ -32,9 +32,9 @@ export interface PenHttpMediaNative {
   closeIdleForNode?(requestJson: string): Promise<string>;
 }
 
-/** The calls penHttpTunnel.ts makes on the backend of one request, with the Go module's names and shapes. */
+/** The calls penHttpTunnel.ts makes on the backend of one request, with the former Go module's names and shapes. */
 export interface PenHttpBackend {
-  readonly kind: "go" | "rust";
+  readonly kind: "rust";
   fetchToSink(options: PenModule.FetchToSinkOptions): Promise<PenModule.FetchToSinkResult>;
   upload(options: PenModule.UploadOptions): Promise<PenModule.UploadResult>;
   registerMediaProxyRoute?(options: PenModule.MediaProxyRouteOptions): Promise<string>;
@@ -138,7 +138,7 @@ function parseJson<T>(text: string): T {
   return JSON.parse(text) as T;
 }
 
-/** A Rust result in the shape of the Go module's, so callers need no second path. */
+/** Rust results in the shape the callers already read. */
 export function rustPenHttpBackend(native: PenHttpMediaNative): PenHttpBackend {
   return {
     kind: "rust",
@@ -153,21 +153,7 @@ export function rustPenHttpBackend(native: PenHttpMediaNative): PenHttpBackend {
   };
 }
 
-/** The Go module as a backend (it already has these calls). */
-export function goPenHttpBackend(Pen: typeof PenModule): PenHttpBackend {
-  return {
-    kind: "go",
-    fetchToSink: (options) => Pen.fetchToSink(options),
-    upload: (options) => Pen.upload(options),
-    ...(typeof Pen.registerMediaProxyRoute === "function"
-      ? { registerMediaProxyRoute: (options: PenModule.MediaProxyRouteOptions) => Pen.registerMediaProxyRoute(options) }
-      : {}),
-    ...(typeof Pen.isMediaProxyAvailable === "function" ? { isMediaProxyAvailable: () => Pen.isMediaProxyAvailable() } : {}),
-    cancelOpen: (requestId) => Pen.cancelOpen(requestId),
-  };
-}
-
-/** A Rust fault: the service group must leave Rust (settled as "fatal"). */
+/** A Rust fault: settled as "fatal", which retires the group's activation. */
 export function isRustPenHttpFault(error: unknown): boolean {
   if (error instanceof PenHttpRustUnavailableError) return true;
   return typeof error === "object" && error !== null && (error as { code?: unknown }).code === PEN_HTTP_RUST_INTERNAL_CODE;

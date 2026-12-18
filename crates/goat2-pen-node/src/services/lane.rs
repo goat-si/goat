@@ -68,6 +68,10 @@ pub fn clamp_max_deliveries(v: usize) -> usize {
 /// The direct candidates a service invite answers (P2-F's `directCandidates`); none without a direct listener.
 pub type DirectCandidates = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
+/// The relays `service.dial` races (P2-C's `relayPlan`): the mesh relays (configured, then learned) and the fallback
+/// relays (`servicedial.go:177-178`).
+pub type RelayPlanFn = Arc<dyn Fn(&Core) -> (Vec<String>, Vec<String>) + Send + Sync>;
+
 /// How the lane is built.
 #[derive(Clone, Default)]
 pub struct ServicesConfig {
@@ -75,6 +79,8 @@ pub struct ServicesConfig {
     /// Lane P2-D's outgoing sessions; without it the dial ops are not served.
     pub opener: Option<Arc<dyn SessionOpener>>,
     pub direct_candidates: Option<DirectCandidates>,
+    /// Lane P2-C's relay plan; without it `service.dial` races config.json's relays and no fallback.
+    pub relay_plan: Option<RelayPlanFn>,
 }
 
 /// The services' shared state.
@@ -84,6 +90,7 @@ pub struct Services {
     pub(crate) limits: ServiceLimits,
     pub(crate) opener: Option<Arc<dyn SessionOpener>>,
     pub(crate) direct_candidates: Option<DirectCandidates>,
+    pub(crate) relay_plan: Option<RelayPlanFn>,
 }
 
 impl std::fmt::Debug for Services {
@@ -105,6 +112,7 @@ impl Services {
             limits: cfg.limits,
             opener: cfg.opener,
             direct_candidates: cfg.direct_candidates,
+            relay_plan: cfg.relay_plan,
         }
     }
 

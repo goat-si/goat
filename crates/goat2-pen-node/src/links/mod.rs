@@ -151,7 +151,13 @@ pub struct LinksLane(Arc<Links>);
 
 impl LinksLane {
     pub fn new(opts: LinkOptions) -> Self {
-        LinksLane(Links::new(opts))
+        LinksLane(Links::new(opts, goat2_pen_net::uplink::AcceptQueue::new()))
+    }
+
+    /// A lane whose uplinks hand their relay sessions to `accept` (the sessions lane's queue, P2-D, which the
+    /// direct listener shares too: Go's one `d.accept`).
+    pub fn with_accept(opts: LinkOptions, accept: Arc<goat2_pen_net::uplink::AcceptQueue>) -> Self {
+        LinksLane(Links::new(opts, accept))
     }
 
     /// What other lanes and tests reach the links through.

@@ -1,3 +1,6 @@
+import { isDuoDevice, type DeviceType } from "../../lib/device-type";
+import type { Layout } from "../../lib/layout";
+import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import {
   NAVIGATION_TAB_ORDER,
   navigationCustomizationAvailable,
@@ -248,4 +251,97 @@ export function workspaceTabForNativeSlot(order: readonly WorkspaceTab[], slot: 
   if (slot === "settings") return "settings";
   const index = NATIVE_WORKSPACE_TAB_SLOTS.findIndex((candidate) => candidate === slot);
   return order[index] ?? null;
+}
+
+export interface WorkspaceChromeInput {
+  readonly platform: string;
+  readonly deviceType: DeviceType;
+  readonly layout: Pick<Layout, "usesSplitView" | "primarySidebarOverlaysContent">;
+  readonly nativeWorkspace?: boolean | undefined;
+  readonly verticalBarEdge?: NativeLayoutMetrics["verticalBarEdge"] | undefined;
+  readonly selectedTab?: WorkspaceTab | undefined;
+  readonly settingsOpen?: boolean | undefined;
+  readonly tabsHidden?: boolean | undefined;
+}
+
+export interface WorkspaceChromeResolution {
+  readonly sidebarTabs: "picker" | "toolbar" | null;
+  readonly compactTabs: boolean;
+  readonly systemTabBar: boolean;
+  readonly usesMuseDock: boolean;
+  readonly showsNativeTabsSidebarBar: boolean;
+  readonly showsRootSidebarBar: boolean;
+  readonly compactSidebarTabs: boolean;
+  readonly centeredJsSplitBar: boolean;
+  readonly androidRail: boolean;
+}
+
+/**
+ * Single production authority for mutually exclusive workspace navigation chrome across iPhone,
+ * iPad (native split, JS split, narrow Slide Over), Android (phone dock vs foldable/tablet rail),
+ * and dual-screen Duo postures. Kept React-Native-free so Tier 0 Node contract tests exercise the
+ * exact runtime logic without mocks.
+ */
+export function resolveWorkspaceChrome(input: WorkspaceChromeInput): WorkspaceChromeResolution {
+  const { platform, deviceType, layout } = input;
+  const verticalBarEdge = input.verticalBarEdge ?? "none";
+  const isWorkspacePage =
+    input.selectedTab !== undefined &&
+    !workspaceUsesColumns(input.selectedTab, input.settingsOpen ?? false);
+
+  const sidebarTabs: "picker" | "toolbar" | null =
+    platform !== "ios" || !layout.usesSplitView || isWorkspacePage || deviceType === "pad"
+      ? null
+      : deviceType === "duo-unfolded" && verticalBarEdge === "none"
+        ? "picker"
+        : verticalBarEdge === "none"
+          ? "toolbar"
+          : null;
+
+  const compactTabs =
+    platform === "ios" &&
+    deviceType !== "pad" &&
+    !layout.usesSplitView &&
+    !isDuoDevice(deviceType);
+
+  const systemTabBar =
+    platform === "ios" &&
+    deviceType !== "pad" &&
+    !layout.primarySidebarOverlaysContent &&
+    sidebarTabs === null &&
+    !compactTabs;
+
+  const androidRail = platform === "android" && layout.usesSplitView;
+
+  const usesMuseDock =
+    platform === "android"
+      ? !layout.usesSplitView
+      : !layout.usesSplitView && !isDuoDevice(deviceType) && deviceType !== "pad";
+
+  const showsNativeTabsSidebarBar =
+    platform === "ios" &&
+    !input.tabsHidden &&
+    !compactTabs &&
+    (deviceType === "pad" || (layout.primarySidebarOverlaysContent && isWorkspacePage));
+
+  const showsRootSidebarBar =
+    platform === "ios" &&
+    deviceType !== "pad" &&
+    deviceType !== "phone" &&
+    sidebarTabs === "picker";
+
+  const compactSidebarTabs = deviceType === "phone" || !layout.usesSplitView;
+  const centeredJsSplitBar = !input.nativeWorkspace && deviceType === "pad";
+
+  return {
+    sidebarTabs,
+    compactTabs,
+    systemTabBar,
+    usesMuseDock,
+    showsNativeTabsSidebarBar,
+    showsRootSidebarBar,
+    compactSidebarTabs,
+    centeredJsSplitBar,
+    androidRail,
+  };
 }

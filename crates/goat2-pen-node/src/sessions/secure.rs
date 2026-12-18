@@ -75,6 +75,12 @@ pub struct Cut {
     cancel: Cancel,
     conn: BoxConn,
     rt: Option<Handle>,
+    /// The link's one close, run by a task of its own: every closer of the session awaits the same write, so a close
+    /// that lost the race still returns only once the frame is out, and a closer that gives up waiting (a cancelled
+    /// splice) never cuts the frame short (`crate::runtime::closes`).
+    closed: std::sync::OnceLock<
+        futures_util::future::Shared<futures_util::future::BoxFuture<'static, ()>>,
+    >,
 }
 
 impl std::fmt::Debug for Cut {
@@ -93,6 +99,7 @@ impl Cut {
             cancel: Cancel::new(),
             conn,
             rt: Handle::try_current().ok(),
+            closed: std::sync::OnceLock::new(),
         })
     }
 
@@ -108,12 +115,48 @@ impl Cut {
 
     /// Ends local I/O with `code` now and closes the link on the session's runtime.
     pub fn cut(&self, code: u16) {
+        self.cut_counted(code, None);
+    }
+
+    /// [`Self::cut`] that holds `guard` until the close frame is written (the admission gate's closes, so a halt of the
+    /// uplinks that follows the same view change waits for them; `crate::runtime::closes`).
+    pub fn cut_counted(&self, code: u16, guard: Option<crate::runtime::closes::WireCloseGuard>) {
         if self.cut_local(code)
             && let Some(rt) = &self.rt
         {
-            let conn = self.conn.clone();
-            rt.spawn(async move { conn.close(code).await });
+            let close = self.close_future(code);
+            rt.spawn(async move {
+                close.await;
+                drop(guard);
+            });
         }
+    }
+
+    /// The link's close with `code` (the first closer's code is the one sent), shared by every closer.
+    fn close_future(&self, code: u16) -> impl std::future::Future<Output = ()> + Send + 'static {
+        use futures_util::FutureExt as _;
+        self.closed
+            .get_or_init(|| {
+                let conn = self.conn.clone();
+                let close = async move { conn.close(code).await };
+                let f: futures_util::future::BoxFuture<'static, ()> =
+                    match self.rt.clone().or_else(|| Handle::try_current().ok()) {
+                        Some(rt) => {
+                            let task = rt.spawn(close);
+                            Box::pin(async move {
+                                let _ = task.await;
+                            })
+                        }
+                        None => Box::pin(close),
+                    };
+                f.shared()
+            })
+            .clone()
+    }
+
+    /// Closes the link (once); returns when the close is done, whoever started it.
+    pub(crate) async fn close_conn(&self, code: u16) {
+        self.close_future(code).await;
     }
 
     /// The code it was cut with.
@@ -327,7 +370,7 @@ impl Link for Secure {
                     } else {
                         self.cut.code().unwrap_or(close_code::CRYPTO)
                     };
-                    self.conn.close(code).await;
+                    self.cut.close_conn(code).await;
                     Err(LinkError::closed(code))
                 }
             }
@@ -342,7 +385,7 @@ impl Link for Secure {
             } else {
                 self.cut.code().unwrap_or(code)
             };
-            self.conn.close(code).await;
+            self.cut.close_conn(code).await;
         })
     }
 }

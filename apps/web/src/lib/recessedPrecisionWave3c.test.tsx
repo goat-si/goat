@@ -7,8 +7,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   BotIcon,
   BrainIcon,
+  Columns2Icon,
+  PanelBottomIcon,
+  PanelLeftCloseIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
   RocketIcon,
+  Rows3Icon,
   SparklesIcon,
+  SquareSplitHorizontalIcon,
+  SquareSplitVerticalIcon,
   TerminalIcon,
 } from "../components/solar/index.tsx";
 import * as solar from "../components/solar/solar.generated.ts";
@@ -78,6 +86,60 @@ describe("GOAT 2 Recessed Precision — Wave 3C invariants", () => {
 
     const turnThreadCards = readWeb("components/chat/TurnThreadCards.tsx");
     expect(turnThreadCards).not.toContain("RocketIcon");
+
+    act(() => root.unmount());
+  });
+
+  it("unifies all split-screen and panel SVGs onto one shared 18x16 rx=3 / 1.75px outer frame", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <>
+          <PanelLeftIcon data-testid="panel-left" />
+          <PanelLeftCloseIcon data-testid="panel-left-close" />
+          <PanelRightIcon data-testid="panel-right" />
+          <PanelBottomIcon data-testid="panel-bottom" />
+          <Columns2Icon data-testid="columns-2" />
+          <SquareSplitHorizontalIcon data-testid="split-h" />
+          <SquareSplitVerticalIcon data-testid="split-v" />
+          <Rows3Icon data-testid="rows-3" />
+        </>,
+      );
+    });
+
+    for (const id of [
+      "panel-left",
+      "panel-left-close",
+      "panel-right",
+      "panel-bottom",
+      "columns-2",
+      "split-h",
+      "split-v",
+      "rows-3",
+    ]) {
+      const svg = host.querySelector(`[data-testid="${id}"]`);
+      expect(svg, id).not.toBeNull();
+      expect(svg?.getAttribute("viewBox"), id).toBe("0 0 24 24");
+      const rect = svg?.querySelector("rect");
+      expect(rect?.getAttribute("x"), id).toBe("3");
+      expect(rect?.getAttribute("y"), id).toBe("4");
+      expect(rect?.getAttribute("width"), id).toBe("18");
+      expect(rect?.getAttribute("height"), id).toBe("16");
+      expect(rect?.getAttribute("rx"), id).toBe("3");
+      expect(rect?.getAttribute("stroke-width"), id).toBe("1.75");
+      const paths = [...(svg?.querySelectorAll("path") ?? [])];
+      expect(paths.length, id).toBeGreaterThanOrEqual(1);
+      for (const p of paths) {
+        expect(p.getAttribute("stroke-width"), id).toBe("1.75");
+      }
+    }
+
+    const threadFrameSrc = readWeb("threads/ThreadFrame.tsx");
+    expect(threadFrameSrc).toContain("<PanelBottomIcon");
+    expect(threadFrameSrc).toContain("<PanelRightIcon");
+    expect(threadFrameSrc).not.toContain("<svg");
 
     act(() => root.unmount());
   });

@@ -6,27 +6,33 @@ import {
 } from "../persistence/hot-shell-store";
 
 // This key is shared with previous releases. Keep the wire shape readable on downgrade.
-// Only machine WebSockets use Rust. Pairing and HTTP still use GoatPen.
+// Mobile Pen L3-A: machine sockets run on Rust only. The record now guards one thing, the direct-hint file load
+// (penDirectAddrs.ts claimPenDirectHintOwner): a foreground claim arms hintInitPending until the load completes, and two
+// launches that die before it does latch the file off, so Rust keeps direct hints in memory only. Older builds read a
+// latched record (rolledBackAtMs set) as "use Go"; this build reads it as "do not claim the hint file".
 export const PEN_TRANSPORT_STORAGE_KEY = "goat.mobile.pen_transport.v1";
 export const PEN_TRANSPORT_CRASH_LIMIT = 2;
-export const PEN_TRANSPORT_HEALTH_WINDOW_MS = 10_000;
 
-type Backend = "go" | "rust";
 interface RecordV1 {
   readonly v: 1;
-  readonly configured: Backend;
+  readonly configured: "go" | "rust";
+  /** Written by builds before L3-A for the first Rust socket; never set again, cleared by every write. */
   readonly pendingActivation: boolean;
   readonly hintInitPending?: boolean;
   readonly crashes: number;
   readonly rolledBackAtMs: number | null;
 }
 
-interface LaunchState {
-  readonly active: Backend;
-  readonly effectiveBackend: Backend;
-  readonly rolledBack: boolean;
-  readonly rolledBackAtMs: number | null;
-  readonly fellBackToGo: boolean;
+/** Why this launch may or may not claim the direct-hint file. */
+export type PenHintFileReason = "claim" | "latched" | "non-durable" | "storage" | "damaged";
+
+export interface PenTransportLaunchState {
+  /** Machine sockets always run on Rust (L3-A). */
+  readonly backend: "rust";
+  /** Whether this launch may claim the direct-hint file; false keeps Rust's direct hints in memory only. */
+  readonly hintFile: boolean;
+  readonly hintFileReason: PenHintFileReason;
+  readonly latchedAtMs: number | null;
   /** Only explicit absence of durable storage permits an unmarked foreground hint claim. */
   readonly nonDurable?: boolean;
 }
@@ -35,19 +41,17 @@ interface Dependencies {
   readonly kv: HotShellKvStore;
   readonly isDurable: () => boolean;
   readonly now: () => number;
-  readonly setTimer: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  readonly clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
 }
 
 interface Launch {
   readonly deps: Dependencies;
-  state: LaunchState;
-  phase: "idle" | "background" | "armed" | "healthy";
-  timer: ReturnType<typeof setTimeout> | null;
+  readonly state: PenTransportLaunchState;
+  /** The interrupted hint loads counted so far in this streak (written with the next marker). */
+  readonly crashes: number;
   hintClearPending: boolean;
 }
 
-// The native adapter and all supervisors must agree even when JS modules are re-evaluated.
+// All readers must agree even when JS modules are re-evaluated.
 const slot = globalThis as typeof globalThis & { __GOAT_PEN_TRANSPORT_LAUNCH__?: Launch };
 
 const fresh: RecordV1 = {
@@ -68,8 +72,7 @@ function read(kv: HotShellKvStore): RecordV1 | null {
       (rolledBackAtMs !== null && (typeof rolledBackAtMs !== "number" || !Number.isFinite(rolledBackAtMs)))) {
       return null;
     }
-    // A legacy Go preference has no crash marker. An actual rollback stays latched.
-    return { v, configured: rolledBackAtMs === null ? "rust" : "go", pendingActivation, hintInitPending, crashes, rolledBackAtMs };
+    return { v, configured, pendingActivation, hintInitPending, crashes, rolledBackAtMs };
   } catch {
     return null;
   }
@@ -84,57 +87,60 @@ function write(kv: HotShellKvStore, record: RecordV1): boolean {
   }
 }
 
-function choose(deps: Dependencies): LaunchState {
-  const fallback: LaunchState = {
-    active: "go", effectiveBackend: "go", rolledBack: false, rolledBackAtMs: null, fellBackToGo: true,
-  };
+const claim: PenTransportLaunchState = { backend: "rust", hintFile: true, hintFileReason: "claim", latchedAtMs: null };
+
+function choose(deps: Dependencies): { readonly state: PenTransportLaunchState; readonly crashes: number } {
+  const memoryOnly = (hintFileReason: PenHintFileReason, latchedAtMs: number | null = null) => ({
+    state: { backend: "rust" as const, hintFile: false, hintFileReason, latchedAtMs },
+    crashes: 0,
+  });
   let stored: RecordV1 | null;
   try {
-    if (!deps.isDurable()) return { ...fallback, nonDurable: true };
+    if (!deps.isDurable()) return { state: { ...claim, hintFileReason: "non-durable", nonDurable: true }, crashes: 0 };
     stored = read(deps.kv);
   } catch {
-    return fallback;
+    return memoryOnly("storage");
   }
-  if (!stored) return fallback;
-  if (stored.rolledBackAtMs !== null) {
-    return { ...fallback, rolledBackAtMs: stored.rolledBackAtMs, rolledBack: true, fellBackToGo: false };
+  // A record this build cannot read cannot count crashes: leave it untouched and the file unclaimed.
+  if (!stored) return memoryOnly("damaged");
+  if (stored.rolledBackAtMs !== null) return memoryOnly("latched", stored.rolledBackAtMs);
+  // Only an interrupted hint load counts. An older build's socket marker (pendingActivation) is not this guard's crash.
+  if (!stored.hintInitPending) return { state: claim, crashes: 0 };
+  const crashes = Math.min(stored.crashes + 1, Number.MAX_SAFE_INTEGER);
+  if (crashes >= PEN_TRANSPORT_CRASH_LIMIT) {
+    const latchedAtMs = deps.now();
+    // configured "go" keeps the record readable by an older build after a downgrade (it reads the latch as Go).
+    write(deps.kv, { ...fresh, configured: "go", crashes, rolledBackAtMs: latchedAtMs });
+    return memoryOnly("latched", latchedAtMs);
   }
-  if (stored.pendingActivation || stored.hintInitPending) {
-    const crashes = stored.crashes + 1;
-    if (crashes >= PEN_TRANSPORT_CRASH_LIMIT) {
-      const rolledBackAtMs = deps.now();
-      write(deps.kv, { ...fresh, configured: "go", rolledBackAtMs });
-      return { ...fallback, rolledBack: true, rolledBackAtMs, fellBackToGo: false };
-    }
-    if (!write(deps.kv, { ...fresh, crashes })) return fallback;
-  }
-  return { ...fallback, active: "rust", effectiveBackend: "rust", fellBackToGo: false };
+  if (!write(deps.kv, { ...fresh, crashes })) return memoryOnly("storage");
+  return { state: claim, crashes };
 }
 
-export function penTransportLaunch(overrides?: Partial<Dependencies>): LaunchState {
+/** Resolves this JS runtime's launch decision once (the hint-file guard); later calls return it. */
+export function penTransportLaunch(overrides?: Partial<Dependencies>): PenTransportLaunchState {
   const existing = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
   if (existing) return existing.state;
   const deps: Dependencies = {
     kv: defaultHotShellKvStore,
     isDurable: isDurableHotShellStorageAvailable,
     now: Date.now,
-    setTimer: (cb, ms) => setTimeout(cb, ms),
-    clearTimer: (timer) => clearTimeout(timer),
     ...overrides,
   };
-  const state = choose(deps);
-  slot.__GOAT_PEN_TRANSPORT_LAUNCH__ = { deps, state, phase: "idle", timer: null, hintClearPending: false };
+  const { state, crashes } = choose(deps);
+  slot.__GOAT_PEN_TRANSPORT_LAUNCH__ = { deps, state, crashes, hintClearPending: false };
   return state;
 }
 
-/** Keep the loader and socket markers independent. A failed open has no loader to wait for. */
+/**
+ * Arms the hint-load crash marker before a foreground claim. Returns the disarm to call once the load completed,
+ * "non-durable" (claim without a marker) or "failed" (do not claim: the file stays unclaimed, hints memory only).
+ */
 export function armPenHintInit(): (() => void) | "non-durable" | "failed" {
   const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
   if (rt?.state.nonDurable) return "non-durable";
-  if (!rt || rt.state.active !== "rust") return "failed";
-  const { kv } = rt.deps;
-  const stored = read(kv);
-  if (stored?.configured !== "rust" || !write(kv, { ...stored, hintInitPending: true })) return "failed";
+  if (!rt || !rt.state.hintFile) return "failed";
+  if (!write(rt.deps.kv, { ...fresh, hintInitPending: true, crashes: rt.crashes })) return "failed";
   return () => {
     if (slot.__GOAT_PEN_TRANSPORT_LAUNCH__ !== rt) return;
     rt.hintClearPending = true;
@@ -142,89 +148,25 @@ export function armPenHintInit(): (() => void) | "non-durable" | "failed" {
   };
 }
 
-// Only a completed (or declined) open can request this retry. Never clear a live loader's marker.
+// Only a completed load can request this clear; never clear a live loader's marker. A completed load ends the streak.
 function retryHintClear(rt: Launch): void {
   if (!rt.hintClearPending) return;
   const latest = read(rt.deps.kv);
   if (!latest) return;
-  if (!latest.hintInitPending || write(rt.deps.kv, {
-    ...latest, hintInitPending: false, crashes: rt.phase === "healthy" ? 0 : latest.crashes,
-  })) {
-    rt.hintClearPending = false;
-  }
-}
-
-/** Only a launch that has never submitted a Rust machine open may change its backend. */
-export function freezePenTransportFallbackToGo(): void {
-  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
-  if (rt?.phase === "idle" && rt.state.effectiveBackend === "rust") {
-    rt.state = { ...rt.state, effectiveBackend: "go", fellBackToGo: true };
-  }
-}
-
-/** Called immediately before native open. A background wake pins Rust without counting OS suspension as a crash. */
-export function markPenTransportRustActivated(foreground = true): boolean {
-  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
-  if (!rt || rt.state.effectiveBackend !== "rust") return false;
-  if (rt.phase === "armed" || rt.phase === "healthy") return true;
-  if (!foreground) {
-    rt.phase = "background";
-    return true;
-  }
-  const { kv, setTimer } = rt.deps;
-  const stored = read(kv);
-  if (!stored || stored.configured !== "rust" || !write(kv, { ...stored, pendingActivation: true })) {
-    // If a background socket already exists, keep its owner. Retry the write on
-    // the next foreground opportunity without opening a competing Go session.
-    freezePenTransportFallbackToGo();
-    return false;
-  }
-  rt.phase = "armed";
-  rt.timer = setTimer(() => {
-    if (slot.__GOAT_PEN_TRANSPORT_LAUNCH__ !== rt || rt.phase !== "armed") return;
-    markPenTransportRustHealthy();
-    // A busy database is not a crashed transport. Give the marker one more
-    // chance to clear. Backgrounding cancels this retry and clears directly.
-    if (rt.phase === "armed") {
-      rt.timer = setTimer(markPenTransportRustHealthy, 1_000);
-    }
-  }, PEN_TRANSPORT_HEALTH_WINDOW_MS);
-  return true;
-}
-
-export function markPenTransportRustHealthy(): void {
-  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
-  if (rt) retryHintClear(rt);
-  if (rt?.phase !== "armed") return;
-  if (rt.timer !== null) rt.deps.clearTimer(rt.timer);
-  rt.timer = null;
-  const stored = read(rt.deps.kv);
-  if (stored?.configured === "rust" && stored.pendingActivation && write(rt.deps.kv, {
-    ...fresh, hintInitPending: stored.hintInitPending, crashes: stored.hintInitPending ? stored.crashes : 0,
-  })) {
-    rt.phase = "healthy";
-  }
+  if (!latest.hintInitPending || write(rt.deps.kv, fresh)) rt.hintClearPending = false;
 }
 
 export function notifyPenTransportAppForegrounded(): void {
   const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
   if (rt) retryHintClear(rt);
-  if (rt?.phase === "background") {
-    markPenTransportRustActivated();
-  } else if (rt?.phase === "armed" && rt.timer === null) {
-    // Suspension cancelled the timer but storage rejected the healthy marker.
-    // Retry on this wake only, leaving a running activation window alone.
-    markPenTransportRustHealthy();
-  }
 }
 
 export function notifyPenTransportAppBackgrounded(): void {
-  markPenTransportRustHealthy();
+  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
+  if (rt) retryHintClear(rt);
 }
 
 export function resetPenTransportSwitchForTests(): void {
-  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
-  if (rt && rt.timer !== null) rt.deps.clearTimer(rt.timer);
   delete slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
 }
 

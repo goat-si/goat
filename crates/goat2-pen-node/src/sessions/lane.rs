@@ -159,6 +159,11 @@ impl Sessions {
         &self.winners
     }
 
+    /// The network environment the races and the traffic window run on.
+    pub fn env(&self) -> &NetEnv {
+        &self.env
+    }
+
     /// Opens a kind 0x01 session with `payload` to `target` by racing `paths` (Go `openMemberPathsFallback`), and
     /// holds it at the admission gate as a dialed session. The race itself is held at the gate before its first dial:
     /// a node that failed closed or stops never dials, and one that fails closed (or drops the member) mid-race cancels
@@ -171,6 +176,34 @@ impl Sessions {
         paths: &Paths,
         owner: &Cancel,
     ) -> Result<Opened, RaceError> {
+        self.open_member_as(core, target, payload, paths, owner, true)
+            .await
+    }
+
+    /// [`Self::open_member`] for a mesh push: held only while the member is one, never on this node's own
+    /// membership, so a node that just signed its own revoke (`leave`) still pushes it (Go's push sessions are never
+    /// registered, `push.go:164-174`). The fail-closed state and the shutdown still end it.
+    pub async fn open_member_push(
+        &self,
+        core: &Arc<Core>,
+        target: &Target,
+        payload: SessionPayload,
+        paths: &Paths,
+        owner: &Cancel,
+    ) -> Result<Opened, RaceError> {
+        self.open_member_as(core, target, payload, paths, owner, false)
+            .await
+    }
+
+    async fn open_member_as(
+        &self,
+        core: &Arc<Core>,
+        target: &Target,
+        payload: SessionPayload,
+        paths: &Paths,
+        owner: &Cancel,
+        need_self: bool,
+    ) -> Result<Opened, RaceError> {
         let Some(identity) = self.identity() else {
             return Err(RaceError::Start(StartError::Other(
                 "the sessions lane is not installed".into(),
@@ -178,7 +211,7 @@ impl Sessions {
         };
         let race_cancel = owner.child();
         let peer = goat2_pen_proto::identity::encode_b64url(&target.noise_pub);
-        let gate = gate_dial(core, &peer, &race_cancel)
+        let gate = gate_dial(core, &peer, &race_cancel, need_self)
             .map_err(|e| RaceError::Start(StartError::Link(LinkError::closed(refused_code(&e)))))?;
         let dialer = self
             .dialer
@@ -215,7 +248,7 @@ impl Sessions {
         let session = Arc::new(secure);
         let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // The race's hold is released only once the session holds its own place, so no sweep falls between them.
-        let held = hold_member(core, &session, true, &deferred);
+        let held = hold_member(core, &session, need_self, &deferred);
         drop(gate);
         match held {
             Ok(()) => Ok(Opened {

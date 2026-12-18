@@ -9,8 +9,8 @@ import {
   type PenServicesNative,
 } from "../lib/penServicesSwitch";
 
-// L2-C-wire: the sleep calls go through the services switch's sleep group. Go is the default; with the group on Rust
-// every call reaches GoatPenRs.Sleep and GoatPen is never called. The switch is the real one over an in-memory store.
+// L2-C-wire: the sleep calls go through the services switch's sleep group, on GoatPenRs.Sleep only since mobile Pen
+// L3-A (GoatPen is never called: `goCalls` stays empty). The switch is the real one over an in-memory store.
 
 type Fn = (...args: never[]) => unknown;
 const goCalls: string[] = [];
@@ -175,15 +175,14 @@ describe("penSleepIngress routing", () => {
     resetPenServicesSwitchForTests();
   });
 
-  it("uses Go by default and never touches GoatPenRs or the switch's record", async () => {
+  it("serves Rust by default and writes nothing to the switch's record", async () => {
     const h: Harness = { kv: createMemoryKvBackend(), foreground: true, appState: null };
     launch(h);
     const created = await sleepApi.createSleepIngress();
     await sleepApi.restoreSleepIngressState("state");
     await everyCall(created.handleId);
-    expect(rust!.calls).toEqual([]);
-    expect(goCalls).toContain("addSleepIngressTrustedSender");
-    expect(goCalls).toHaveLength(17);
+    expect(rust!.names()).toContain("pinSender");
+    expect(goCalls).toEqual([]);
     expect(h.kv.getStringSync(PEN_SERVICES_STORAGE_KEY)).toBeNull();
   });
 
@@ -213,19 +212,20 @@ describe("penSleepIngress routing", () => {
     expect(c.fallback).toBe(0);
   });
 
-  it("stays on Go when the binary's GoatPenRs.Sleep is older than this JS (version 0) or missing", async () => {
+  it("fails closed when the binary's GoatPenRs.Sleep is older than this JS (version 0) or missing", async () => {
     for (const version of [0, null]) {
-      goCalls.length = 0;
       sleepApi.resetPenSleepIngressForTests();
       const h: Harness = { kv: createMemoryKvBackend(), foreground: true, appState: null };
-      seedSleep(h.kv, {});
       launch(h, version);
-      expect(penServicesLaunch().sleep).toMatchObject({ backend: "go", reason: "native-missing" });
-      const created = await sleepApi.createSleepIngress();
-      await everyCall(created.handleId);
-      expect(goCalls).toHaveLength(16);
+      expect(penServicesLaunch().sleep).toMatchObject({ backend: "disabled", reason: "native-missing" });
+      expect(await rejection(sleepApi.createSleepIngress())).toMatchObject({
+        code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "native-missing",
+      });
+      expect(await rejection(sleepApi.sealSleepEnvelope("rp", "pt"))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE });
+      expect(await rejection(sleepApi.openSleepIngressEnvelope("rs-9", "env"))).toMatchObject({ reason: "unknown-handle" });
     }
     expect(rust!.calls).toEqual([]);
+    expect(goCalls).toEqual([]);
   });
 
   it("rolls back a drain whose result went stale and delivers it after the next foreground", async () => {
@@ -241,12 +241,7 @@ describe("penSleepIngress routing", () => {
     gate.resolve();
     expect(await rejection(draining)).toMatchObject({ code: sleepApi.PEN_SLEEP_STALE });
     expect(rust!.calls.filter(([n]) => n === "settleDrain").map(([, a]) => a[2])).toEqual([false]);
-    // Backgrounded, a Rust handle refuses without touching either backend.
-    const before = rust!.calls.length;
-    expect(await rejection(sleepApi.drainSleepIngress(handleId))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "background" });
-    expect(rust!.calls.length).toBe(before);
-    h.foreground = true;
-    h.appState!("active");
+    // The rolled-back item is delivered by the next drain, in the background too (a new Rust activation).
     expect((await sleepApi.drainSleepIngress(handleId)).items).toEqual(["a"]);
     expect(goCalls).toEqual([]);
     expect(penServicesCounters().sleep.stale).toBe(1);
@@ -278,9 +273,11 @@ describe("penSleepIngress routing", () => {
     expect(rust!.calls.filter(([n]) => n === "releaseDelivery")).toHaveLength(2);
     await retireDuring("create", () => sleepApi.createSleepIngress());
     expect(rust!.calls.filter(([n]) => n === "stop").map(([, a]) => a)).toEqual([["rs-2"]]);
-    // The stopped handle was never registered: its id is not a Rust handle of this runtime.
-    await sleepApi.exportSleepIngressState("rs-2");
-    expect(goCalls).toEqual(["exportSleepIngressState"]);
+    // The stopped handle was never registered: its id is not a handle of this runtime, so the call is refused.
+    expect(await rejection(sleepApi.exportSleepIngressState("rs-2"))).toMatchObject({
+      code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "unknown-handle",
+    });
+    expect(goCalls).toEqual([]);
   });
 
   it("retires a handle whose pin or requireAuth(false) went stale, but keeps one after a stale requireAuth(true)", async () => {
@@ -309,17 +306,18 @@ describe("penSleepIngress routing", () => {
     expect(await sleepApi.openSleepIngressEnvelope(strict, "env")).toBe("payload");
   });
 
-  it("latches on a fatal Rust fault, stops this runtime's Rust handles and creates new ones on Go", async () => {
+  it("a fatal Rust fault stops (zeroizes) this runtime's Rust handles; new handles start on a new Rust activation", async () => {
     rustHarness();
     const first = await sleepApi.createSleepIngress();
     const second = await sleepApi.createSleepIngress();
     rust!.failures.set("open", Object.assign(new Error("panic"), { code: "ERR_PEN_SLEEP_FATAL" }));
     expect(await rejection(sleepApi.openSleepIngressEnvelope(first.handleId, "env"))).toMatchObject({ code: "ERR_PEN_SLEEP_FATAL" });
     await vi.waitFor(() => expect(rust!.calls.filter(([n]) => n === "stop").map(([, a]) => a[0]).sort()).toEqual(["rs-1", "rs-2"]));
-    expect(await rejection(sleepApi.exportSleepIngressState(second.handleId))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "latched" });
+    expect(await rejection(sleepApi.exportSleepIngressState(second.handleId))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "fatal" });
     const created = await sleepApi.createSleepIngress();
-    expect(created.handleId.startsWith("go-")).toBe(true);
+    expect(created.handleId).toBe("rs-3");
     expect(penServicesCounters().sleep.fatal).toBe(1);
+    expect(goCalls).toEqual([]);
   });
 
   it("an unknown native rejection counts as fatal; a refusal does not", async () => {
@@ -351,26 +349,30 @@ describe("penSleepIngress routing", () => {
     expect(penServicesCounters().sleep.fatal).toBe(0);
   });
 
-  it("two launches that ended unconfirmed latch the group to Go", async () => {
+  it("ignores the crash marker and latch an older build left: the group runs on Rust and the record stays as it was", async () => {
     const h: Harness = { kv: createMemoryKvBackend(), foreground: true, appState: null };
-    seedSleep(h.kv, { pending: true, crashes: 1, activation: 3 });
+    seedSleep(h.kv, { pending: true, crashes: 1, activation: 3, latchedAtMs: 9 });
+    const before = h.kv.getStringSync(PEN_SERVICES_STORAGE_KEY);
     launch(h);
-    expect(penServicesLaunch().sleep).toMatchObject({ backend: "go", reason: "latched" });
-    expect((await sleepApi.createSleepIngress()).handleId.startsWith("go-")).toBe(true);
-    expect(rust!.calls).toEqual([]);
+    expect(penServicesLaunch().sleep).toMatchObject({ backend: "rust", reason: "required" });
+    expect((await sleepApi.createSleepIngress()).handleId.startsWith("rs-")).toBe(true);
+    expect(h.kv.getStringSync(PEN_SERVICES_STORAGE_KEY)).toBe(before);
   });
 
-  it("a Go handle made under a Rust launch stays on Go and takes no ticket", async () => {
+  it("creates and serves a Rust handle in the background too (a push wake)", async () => {
     const h = rustHarness();
     h.foreground = false;
-    const goHandle = await sleepApi.createSleepIngress();
-    expect(goHandle.handleId.startsWith("go-")).toBe(true);
-    h.foreground = true;
-    const before = penServicesCounters().sleep.eligible;
-    await sleepApi.openSleepIngressEnvelope(goHandle.handleId, "env");
-    await sleepApi.stopSleepIngress(goHandle.handleId);
-    expect(penServicesCounters().sleep.eligible).toBe(before);
-    expect(rust!.calls).toEqual([]);
+    const handle = await sleepApi.createSleepIngress();
+    expect(handle.handleId.startsWith("rs-")).toBe(true);
+    expect(await sleepApi.openSleepIngressEnvelope(handle.handleId, "env")).toBe("payload");
+    await sleepApi.stopSleepIngress(handle.handleId);
+    expect(goCalls).toEqual([]);
+  });
+
+  it("stops an id this runtime did not record (a JS reload left it in native) on Rust", async () => {
+    rustHarness();
+    await sleepApi.stopSleepIngress("rs-from-an-earlier-runtime");
+    expect(rust!.calls).toEqual([["stop", ["rs-from-an-earlier-runtime"]]]);
   });
 
   it("stop reaches a Rust handle in the background without a ticket", async () => {

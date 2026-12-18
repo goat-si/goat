@@ -1,11 +1,10 @@
 import type { ConnectionTarget, Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import type { EnvironmentId } from "@goat2/contracts";
-import type * as PenModule from "@goat/mobile-pen-native";
+import type * as PenModule from "./penNativeTypes";
 import * as Option from "effect/Option";
 
-import { dialPenRelays, loadPenRelays } from "./penRelays";
+import { dialPenRelays, rustDialRelays, rustPenUnavailable } from "./penRelays";
 import {
-  goPenHttpBackend,
   isRustPenHttpFault,
   PenHttpRustUnavailableError,
   resolvePenHttpMediaCleanup,
@@ -14,14 +13,14 @@ import {
   type PenHttpBackend,
   type PenHttpMediaNative,
 } from "./penHttpMediaBackend";
-import { goFreeLanCandidates, loadPenShell } from "./penShell";
+import { goFreeLanCandidates } from "./penShell";
 import { retireRustPenTunnels } from "./penRustPaths";
-import { freeRustHttpSlotsBeforeGoDial } from "./penPhoneSlots";
-import { loadCrypto, loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
+import { resolveRustPenAdapter } from "./penTransportBridge";
+import { loadCrypto, loadFileSystem } from "../native/lazyNativeModules";
 import {
   beginPenServiceOperation,
   penServiceActivation,
-  penServicesLaunch,
+  penServiceUnavailable,
   settlePenServiceOperation,
   type PenServiceOutcome,
   type PenServiceTicket,
@@ -30,7 +29,7 @@ import type { SecretStore } from "../persistence/namespaced-secure-store";
 
 export const PEN_HTTP_HOST = "pen.invalid";
 export const PEN_HTTP_SERVICE = "goat2";
-/** Caps concurrent Pen HTTP tunnel streams to match `@goat/mobile-pen-native` `MAX_ACTIVE_SOCKETS`. */
+/** Caps concurrent Pen HTTP tunnel streams to match the machine socket cap (`MAX_ACTIVE_SOCKETS`, penSocketCap.ts). */
 export const MAX_PEN_HTTP_CONCURRENCY = 2;
 /** Caps concurrent video/bulk Pen HTTP tunnel streams so at least one fast slot stays free for images and previews. */
 export const MAX_PEN_HTTP_VIDEO_CONCURRENCY = 1;
@@ -368,10 +367,10 @@ function trackOwnerRequest(fence: PenOwnerFence, cancel: () => void): () => void
 /**
  * Retires a signed-out phone key's media. Call it after the key was deleted and before anything may store a new key
  * under the same reference. Synchronously it raises the reference's epoch, forgets its media URLs and cancels its
- * in-flight requests; then it commits the native retirement (one atomic increment in Go) and starts the native sweep
- * of the older generation's requests, pooled sessions, routes and streams without waiting for it. Resolves to
- * "committed", or "unsupported" on a native build without owner generations, where this reference never used the
- * loopback proxy and only its in-flight requests were cancelled. Rejects when native did not commit.
+ * in-flight requests; then it commits the retirement in the Rust HTTP service (one atomic increment) and starts its
+ * sweep of the older generation's requests, pooled sessions, routes and streams without waiting for it. Resolves to
+ * "committed", or "unsupported" when no Rust HTTP service runs in this process (nothing native holds this reference's
+ * work, and none is started for the cleanup). Rejects when Rust did not commit or its presence is unknown.
  */
 export async function retirePenOwnerMedia(phoneKeyRef: string): Promise<"committed" | "unsupported"> {
   const epoch = penOwnerEpoch(phoneKeyRef) + 1;
@@ -382,21 +381,14 @@ export async function retirePenOwnerMedia(phoneKeyRef: string): Promise<"committ
   for (const request of [...(ownerRequests.get(phoneKeyRef) ?? [])]) {
     if (request.epoch < epoch) request.cancel();
   }
-  // Each backend has its own owner registry and generation: both are attempted, each sweep uses its own generation.
-  const [go, rust] = await Promise.allSettled([retireGoPenOwner(phoneKeyRef), retireRustPenOwner(phoneKeyRef)]);
-  if (go.status === "rejected" || rust.status === "rejected") {
+  // The Rust HTTP service holds the owner registry and generations (mobile Pen L3-A: there is no Go pool).
+  let rust: "committed" | "absent";
+  try {
+    rust = await retireRustPenOwner(phoneKeyRef);
+  } catch {
     throw new Error("The signed-out account's media could not be stopped on this phone.");
   }
-  return go.value === "committed" || rust.value === "committed" ? "committed" : "unsupported";
-}
-
-async function retireGoPenOwner(phoneKeyRef: string): Promise<"committed" | "unsupported"> {
-  const { Pen } = await loadPenNativeModules();
-  if (!penOwnerApis(Pen)) return "unsupported";
-  const generation = await Pen.commitPenOwnerRetirement(phoneKeyRef);
-  if (!Number.isSafeInteger(generation) || generation < 1) throw new Error("Go owner retirement not committed");
-  void Pen.sweepPenOwner(phoneKeyRef, generation).catch(() => undefined);
-  return "committed";
+  return rust === "committed" ? "committed" : "unsupported";
 }
 
 /** Only a Rust service that already runs in this process (this launch or one before a JS reload) can hold work. */
@@ -410,10 +402,6 @@ async function retireRustPenOwner(phoneKeyRef: string): Promise<"committed" | "a
   return "committed";
 }
 
-function penOwnerApis(Pen: typeof PenModule): boolean {
-  return typeof Pen.penOwnerApisAvailable === "function" && Pen.penOwnerApisAvailable();
-}
-
 /**
  * The one place the resume path resets Pen HTTP state, called after a background of 10 s or more
  * and on a network path change. It cancels every tunnel GET whose stream started before
@@ -421,9 +409,9 @@ function penOwnerApis(Pen: typeof PenModule): boolean {
  * its 30-60 s timeout); each cancelled GET fails with {@link PenHttpStreamEvictedError} and is
  * retried once by its own caller. It also forgets the loopback media-proxy URLs, so the next play
  * registers a fresh route. Uploads are left alone: resending a body is not known to be safe.
- * It also asks the native bridge to drop its pooled tunnel sessions and retire its relay tunnels
- * (`evictPenTunnelSessions`), so the next request dials fresh instead of reusing a socket the OS
- * may have killed. Returns the number of cancelled streams.
+ * It also asks the Rust HTTP service to drop its pooled tunnel sessions and retire its relay tunnels,
+ * so the next request dials fresh instead of reusing a socket the OS may have killed. Returns the
+ * number of cancelled streams.
  */
 export function resetPenHttpAfterResume(input: { readonly startedBeforeMs: number }): number {
   let cancelled = 0;
@@ -449,18 +437,7 @@ export const PEN_TUNNEL_EVICTION_WAIT_MS = 500;
 let latestEviction: Promise<void> = Promise.resolve();
 
 export function evictNativePenTunnelSessions(): Promise<void> {
-  // Lazily loaded, like every other native call here; a binary without the pool resolves to 0. Go holds tunnel
-  // sessions only after a Go dial in this process (the native shell records it, across JS reloads), so a launch whose
-  // machine sockets run on Rust and that made no Go request evicts nothing and never loads the Go module.
-  const go = loadPenShell()
-    .then((shell) => shell.goTransportUsed(), () => true)
-    .then((used) => (used ? loadPenNativeModules() : null))
-    .then((modules) =>
-      modules !== null && typeof modules.Pen.evictPenTunnelSessions === "function"
-        ? modules.Pen.evictPenTunnelSessions()
-        : 0,
-    );
-  // Rust: a running HTTP service evicts its pool and retires every Rust relay tunnel of the process (Go
+  // Rust (the only transport since L3-A): a running HTTP service evicts its pool and retires every Rust relay tunnel of the process (Go
   // EvictTunnelSessions); without one the tunnels of the Rust sockets are retired alone (process-wide, L2-E).
   const rust = resolvePenHttpMediaCleanup()
     .then(async (native) => {
@@ -468,7 +445,7 @@ export function evictNativePenTunnelSessions(): Promise<void> {
       else await retireRustPenTunnels();
     })
     .catch(() => retireRustPenTunnels());
-  const eviction = Promise.allSettled([go, rust]).then(() => undefined);
+  const eviction = rust.then(() => undefined, () => undefined);
   latestEviction = eviction;
   return eviction;
 }
@@ -606,26 +583,7 @@ export async function resolvePenTarget(
   return null;
 }
 
-let penNativeModulesPromise: Promise<{
-  readonly secretStore: SecretStore;
-  readonly Pen: typeof PenModule;
-}> | null = null;
-
-function loadPenNativeModules() {
-  penNativeModulesPromise ??= Promise.all([
-    import("../persistence/namespaced-secure-store"),
-    loadPenNative(),
-  ]).then(
-    ([{ nativeSecretStore }, Pen]) => ({ secretStore: nativeSecretStore, Pen }),
-    (error) => {
-      penNativeModulesPromise = null;
-      throw error;
-    },
-  );
-  return penNativeModulesPromise;
-}
-
-/** The phone key store without the Go module (a Rust request makes no Go call). */
+/** The phone key store. */
 function loadSecretStore(): Promise<SecretStore> {
   return import("../persistence/namespaced-secure-store").then(({ nativeSecretStore }) => nativeSecretStore);
 }
@@ -645,7 +603,7 @@ function penNodeOptions(
   timeoutMs: number,
   lan: readonly string[] = [],
 ): PenModule.NodeOptions {
-  // The Go module adds LAN discovery's candidates natively; a Rust request carries them (the Go-free shell's).
+  // A Rust request carries LAN discovery's candidates (the Go-free shell's).
   const direct = mergePenDirectHints(lan, target.direct ?? []);
   const relays = dialPenRelays(allowed, target.relays, direct);
   return {
@@ -665,7 +623,6 @@ interface PreparedPenHttp {
   readonly backend: PenHttpBackend;
   readonly node: PenModule.NodeOptions;
   readonly owner: PenModule.PenOwnerTag;
-  /** False when this request's key is retirable but the Go build cannot retire a loopback route (an older build). */
   readonly mayProxy: boolean;
   readonly ticket: PenServiceTicket;
   /** Called synchronously right before the native call: throws when the ticket's Rust activation retired meanwhile. */
@@ -681,16 +638,16 @@ function isCallerCancel(error: unknown, signal?: AbortSignal): boolean {
 }
 
 /** A request that never reached its backend, or ended: ok for a backend result or a caller cancel. */
-function outcomeOf(error: unknown, backend: "go" | "rust" | null, canceled: boolean): PenServiceOutcome {
+function outcomeOf(error: unknown, backend: "rust" | null, canceled: boolean): PenServiceOutcome {
   if (backend === "rust" && isRustPenHttpFault(error)) return "fatal";
   return canceled ? "ok" : "error";
 }
 
 /**
- * Takes the `httpMedia` ticket and readies the request on its backend. Relays and the key store load first. On Rust the
- * owner generation is read synchronously right after the ticket and before the key (`svc/owner_gen.rs`), and nothing
- * after the key read awaits before the dispatch, which checks the activation again (`assertDispatchable`). On Go the
- * flow is the Go module's own (generation, then key, epoch checked after each await).
+ * Takes the `httpMedia` ticket and readies the request on Rust. The key store loads first. The owner generation is read
+ * synchronously right after the ticket and before the key (`svc/owner_gen.rs`), and nothing after the key read awaits
+ * before the dispatch, which checks the activation again (`assertDispatchable`). A ticket that is not Rust (a binary
+ * without the group, a reload in progress) runs nothing and rejects with ERR_PEN_RS_UNAVAILABLE.
  */
 async function preparePenHttpRequest(
   target: Goat2PenConnectionTarget,
@@ -744,37 +701,7 @@ async function preparePenHttpRequest(
         },
       };
     }
-    const [{ Pen }, allowed] = await Promise.all([loadPenNativeModules(), loadPenRelays()]);
-    throwIfAborted(signal);
-    let owner: PenModule.PenOwnerTag = {};
-    let mayProxy = true;
-    assertOwnerCurrent(fence);
-    if (fence.retirable) {
-      if (penOwnerApis(Pen)) {
-        // Read before the key: a retirement committed after this refuses the generation the key is used with.
-        const ownerGen = await Pen.penOwnerGeneration(fence.ref);
-        throwIfAborted(signal);
-        assertOwnerCurrent(fence);
-        if (!Number.isSafeInteger(ownerGen) || ownerGen < 1) {
-          throw new Error("This device's connection key is unavailable.");
-        }
-        owner = { owner: fence.ref, ownerGen };
-      } else {
-        mayProxy = false;
-      }
-    }
-    const noiseKey = await secretStore.getItemAsync(target.phoneKeyRef);
-    throwIfAborted(signal);
-    assertOwnerCurrent(fence);
-    if (noiseKey === null) throw new Error("This device's connection key is unavailable.");
-    return {
-      backend: goPenHttpBackend(Pen),
-      node: penNodeOptions(target, noiseKey, allowed, timeoutMs),
-      owner,
-      mayProxy,
-      ticket,
-      assertDispatchable: () => undefined,
-    };
+    throw penServiceUnavailable("httpMedia", ticket.reason);
   } catch (error) {
     settlePenServiceOperation(ticket, outcomeOf(error, ticket.backend === "rust" ? "rust" : null, isCallerCancel(error, signal)));
     throw error;
@@ -843,70 +770,6 @@ async function runPenHttpRequest<T>(
   }
 }
 
-async function loadPenNodeOptions(
-  target: Goat2PenConnectionTarget,
-  timeoutMs: number,
-  signal?: AbortSignal,
-  fence?: PenOwnerFence,
-): Promise<{
-  readonly Pen: typeof PenModule;
-  readonly node: PenModule.NodeOptions;
-  /** The owner tag for fetchToSink, upload and registerMediaProxyRoute (empty for an untagged request). */
-  readonly owner: PenModule.PenOwnerTag;
-  /** False when this request's key is retirable but native cannot retire a loopback route (an older build). */
-  readonly mayProxy: boolean;
-}> {
-  assertPenHttpTunnelEnabled();
-  throwIfAborted(signal);
-  const [{ secretStore, Pen }, allowed] = await Promise.all([
-    loadPenNativeModules(),
-    loadPenRelays(),
-  ]);
-  throwIfAborted(signal);
-  let owner: PenModule.PenOwnerTag = {};
-  let mayProxy = true;
-  if (fence !== undefined) {
-    assertOwnerCurrent(fence);
-    if (fence.retirable) {
-      if (penOwnerApis(Pen)) {
-        // Read before the key: a retirement committed after this refuses the generation the key is used with.
-        const ownerGen = await Pen.penOwnerGeneration(fence.ref);
-        throwIfAborted(signal);
-        assertOwnerCurrent(fence);
-        if (!Number.isSafeInteger(ownerGen) || ownerGen < 1) {
-          throw new Error("This device's connection key is unavailable.");
-        }
-        owner = { owner: fence.ref, ownerGen };
-      } else {
-        mayProxy = false;
-      }
-    }
-  }
-  const noiseKey = await secretStore.getItemAsync(target.phoneKeyRef);
-  throwIfAborted(signal);
-  if (fence !== undefined) assertOwnerCurrent(fence);
-  if (noiseKey === null) {
-    throw new Error("This device's connection key is unavailable.");
-  }
-  const direct = [...(target.direct ?? [])];
-  const relays = dialPenRelays(allowed, target.relays, direct);
-  return {
-    Pen,
-    owner,
-    mayProxy,
-    node: {
-      noiseKey,
-      requestId: nextRequestId(),
-      nodeId: target.nodeId,
-      noisePub: target.noisePub,
-      relays,
-      ...(direct.length > 0 ? { direct } : {}),
-      service: PEN_HTTP_SERVICE,
-      timeoutMs: Math.min(120_000, Math.max(1, Math.trunc(timeoutMs))),
-    },
-  };
-}
-
 async function runWithPenCancellation<T>(
   Pen: { cancelOpen(requestId: string): Promise<unknown> },
   requestId: string,
@@ -970,31 +833,46 @@ export function isPenSpeechPath(path: string): boolean {
   return id !== undefined && id !== "." && id !== "..";
 }
 
-/** Speech has its own socket. Never expose dialing material to a UI component. */
+/**
+ * Speech has its own socket. Never expose dialing material to a UI component. Mobile Pen L3-A: the socket runs on the
+ * Rust transport with a machine socket's relays, LAN candidates and key; PCM goes out as binary frames
+ * (`penSendBinary`, 16 KiB at most, speech routes only, both enforced by Rust). `send` resolves once Rust queued the
+ * frame (Go resolved after the write); a failed write ends the socket. Inbound binary frames are not delivered to the
+ * text listener. A build without the Rust transport or its binary send rejects (fail closed).
+ */
 export async function openPenSpeech(
   target: Goat2PenConnectionTarget,
   path: string,
   signal: AbortSignal,
 ) {
   if (!isPenSpeechPath(path)) throw new Error("Invalid speech path");
-  const { Pen, node } = await loadPenNodeOptions(target, 15_000, signal);
-  const cancel = () => { void Pen.cancelOpen(node.requestId).catch(() => undefined); };
+  throwIfAborted(signal);
+  const [adapter, secretStore] = await Promise.all([resolveRustPenAdapter(), loadSecretStore()]);
+  throwIfAborted(signal);
+  if (adapter === null) throw rustPenUnavailable("transport");
+  const sendSpeech = adapter.sendSpeech;
+  if (sendSpeech === undefined) throw rustPenUnavailable("speech send");
+  const [allowed, lan] = await Promise.all([rustDialRelays(adapter), goFreeLanCandidates(target.nodeId)]);
+  const noiseKey = await secretStore.getItemAsync(target.phoneKeyRef);
+  throwIfAborted(signal);
+  if (noiseKey === null) throw new Error("This device's connection key is unavailable.");
+  const node = penNodeOptions(target, noiseKey, allowed, 15_000, lan);
+  const cancel = () => { void adapter.cancelOpen(node.requestId).catch(() => undefined); };
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    // A speech socket holds a phone slot: the key's idle Rust HTTP sessions at the node give theirs back first (L2-E).
-    await freeRustHttpSlotsBeforeGoDial(node.noiseKey, node.nodeId);
     if (signal.aborted) throw new Error("Voice ended");
-    const id = await Pen.openSocket({ ...node, path });
-    const close = () => Pen.closeSocket(id, 1000, "");
+    // The Rust socket frees this key's idle Rust HTTP sessions at the node natively (phone slots).
+    const id = await adapter.openSocket({ ...node, service: "goat2", path });
+    const close = () => adapter.closeSocket(id, 1000, "");
     if (signal.aborted) {
       await close();
       throw new Error("Voice ended");
     }
     return {
-      send: (pcm: string) => Pen.sendSpeech(id, pcm),
-      control: (body: string) => Pen.sendText(id, body),
-      messages: (receive: (text: string) => void) => Pen.onSocketMessage(id, event => receive(event.text)),
-      closed: (onClose: () => void) => Pen.onSocketClose(id, onClose),
+      send: (pcm: string) => sendSpeech(id, pcm),
+      control: (body: string) => adapter.sendText(id, body),
+      messages: (receive: (text: string) => void) => adapter.onSocketMessage(id, (event) => receive(event.text)),
+      closed: (onClose: () => void) => adapter.onSocketClose(id, onClose),
       close,
     };
   } finally {
@@ -1306,21 +1184,17 @@ const MAX_REGISTERED_MEDIA_PROXY_URLS = 64;
 interface RegisteredMediaProxyUrl {
   readonly url: string;
   readonly ref: string;
-  /** The backend that serves the URL, and the Rust activation it was registered under (null on Go). */
-  readonly backend: "go" | "rust";
+  /** The backend that serves the URL, and the Rust activation it was registered under. */
+  readonly backend: "rust";
   readonly activationId: number | null;
 }
 
 /** Loopback media URLs by mediaRouteKey (phone key reference, its epoch, node and path), with their reference. */
 const registeredMediaProxyUrls = new Map<string, RegisteredMediaProxyUrl>();
 
-/**
- * A cached URL is reused only on the backend and activation that would serve a new request now: a Rust URL while its
- * activation runs, a Go URL only when this launch put the group on Go (never because Rust is idle).
- */
+/** A cached URL is reused only while the Rust activation it was registered under runs. */
 function usableMediaProxyUrl(entry: RegisteredMediaProxyUrl): boolean {
-  if (entry.backend === "rust") return entry.activationId !== null && penServiceActivation("httpMedia") === entry.activationId;
-  return penServicesLaunch().httpMedia.backend !== "rust";
+  return entry.activationId !== null && penServiceActivation("httpMedia") === entry.activationId;
 }
 
 function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): string {

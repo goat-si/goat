@@ -2,37 +2,54 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 // PRD Part 12 P12-9: the Rust client core keeps a socket's text deltas from JS, so no "message" arrives for them. The
 // socket's own heartbeat (GoatPenRs onTransportActivity, named by socket id) keeps its governor lease and its wire's 90 s
-// silence watchdog alive; another socket's heartbeat never does. The real goat-pen wrapper, PenSocket, wire and
-// governor run here; only the two Expo native modules are fakes.
+// silence watchdog alive; another socket's heartbeat never does. The real Rust adapter (penTransportBridge.ts),
+// PenSocket, wire and governor run here; only the GoatPenRs Expo native module is a fake (mobile Pen L3-A: Rust only).
 
-type Listener = (event: unknown) => void;
-const fakes = vi.hoisted(() => ({
-  goatPen: {
-    openSocket: vi.fn(async (options: { nodeId: string }) => `sock-${options.nodeId}`),
-    closeSocket: vi.fn(async () => {}),
-    cancelOpen: vi.fn(async () => {}),
-    sendText: vi.fn(async () => {}),
-    allowedRelays: vi.fn(async () => ["wss://relay.example"]),
-  },
-  heartbeats: new Set<(event: unknown) => void>(),
-}));
+const fakes = vi.hoisted(() => {
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const emit = (name: string, event: unknown) => {
+    for (const listener of [...(listeners.get(name) ?? [])]) listener(event);
+  };
+  /** The socket id the adapter chose for each node's dial. */
+  const socketIds = new Map<string, string>();
+  const closes: Array<readonly [string, number, string]> = [];
+  const native = {
+    penTransportAvailable: () => true,
+    penOpenSocket: (options: { socketId: string; generation: number; nodeId: string }) => {
+      socketIds.set(options.nodeId, options.socketId);
+      queueMicrotask(() =>
+        emit("onPenSocketOpen", { socketId: options.socketId, generation: options.generation, path: "relay" }),
+      );
+      return true;
+    },
+    penCancelOpen: () => true,
+    penSendText: () => true,
+    penOfferSchemaBinary: () => true,
+    penSendSchemaBinary: () => true,
+    penCloseSocket: (socketId: string, code: number, reason: string) => {
+      closes.push([socketId, code, reason]);
+      return true;
+    },
+    penSocketPath: () => "relay",
+    penForgetRelayWinners: () => undefined,
+    penForgetNodeRelayWinner: () => undefined,
+    penForgetDirectAddrs: () => undefined,
+    penClearDirectAddrs: () => undefined,
+    penCompiledRelays: () => ["wss://relay.example"],
+    addListener: (name: string, listener: (event: unknown) => void) => {
+      const set = listeners.get(name) ?? new Set();
+      set.add(listener);
+      listeners.set(name, set);
+      return { remove: () => set.delete(listener) };
+    },
+  };
+  return { native, emit, socketIds, closes };
+});
+vi.mock("@goat/mobile-pen-native", () => {
+  throw new Error("the Go Pen module was loaded");
+});
 vi.mock("expo", () => ({
-  requireNativeModule: () =>
-    new Proxy({ addListener: () => ({ remove() {} }) } as Record<string, unknown>, {
-      get(target, prop: string) {
-        if (prop in target) return target[prop];
-        return fakes.goatPen[prop as keyof typeof fakes.goatPen];
-      },
-    }),
-  requireOptionalNativeModule: (name: string) =>
-    name === "GoatPenRs"
-      ? {
-          addListener: (_event: string, listener: Listener) => {
-            fakes.heartbeats.add(listener);
-            return { remove: () => fakes.heartbeats.delete(listener) };
-          },
-        }
-      : null,
+  requireOptionalNativeModule: (name: string) => (name === "GoatPenRs" ? fakes.native : null),
 }));
 
 import { Effect, Exit, Scope } from "effect";
@@ -45,17 +62,25 @@ import { PenSocket } from "./penSocket";
 const KEY = "A".repeat(43);
 
 function heartbeat(event: unknown) {
-  for (const listener of [...fakes.heartbeats]) listener(event);
+  fakes.emit("onTransportActivity", event);
 }
 
-function closedWith(socketId: string) {
-  return fakes.goatPen.closeSocket.mock.calls
-    .filter((call: unknown[]) => call[0] === socketId)
-    .map((call: unknown[]) => ({ code: call[1], reason: call[2] }));
+/** The socket id of a node's dial. */
+function socketOf(nodeId: string): string {
+  const id = fakes.socketIds.get(nodeId);
+  if (id === undefined) throw new Error("no dial to " + nodeId);
+  return id;
+}
+
+function closedWith(nodeId: string) {
+  const socketId = socketOf(nodeId);
+  return fakes.closes.filter(([id]) => id === socketId).map(([, code, reason]) => ({ code, reason }));
 }
 
 describe("PenSocket transport activity", () => {
   beforeEach(() => {
+    fakes.socketIds.clear();
+    fakes.closes.length = 0;
     vi.useFakeTimers();
   });
   afterEach(() => {
@@ -84,14 +109,14 @@ describe("PenSocket transport activity", () => {
     // name no socket, or a socket nobody holds, reach nobody.
     for (let second = 1; second <= 120; second++) {
       vi.advanceTimersByTime(1_000);
-      heartbeat({ socketId: "sock-a", sequence: second, frames: 40, bytes: 4_000 });
+      heartbeat({ socketId: socketOf("a"), sequence: second, frames: 40, bytes: 4_000 });
       heartbeat({ sequence: second, frames: 40, bytes: 4_000 });
       heartbeat({ socketId: "sock-gone", sequence: second, frames: 1, bytes: 1 });
-      if (second < 90) expect(closedWith("sock-home")).toEqual([]);
+      if (second < 90) expect(closedWith("home")).toEqual([]);
       // Host B sent nothing: its wire gives up at 90 s, whatever A does.
-      if (second === 90) expect(closedWith("sock-home")).toEqual([{ code: 4000, reason: "host stopped responding" }]);
+      if (second === 90) expect(closedWith("home")).toEqual([{ code: 4000, reason: "host stopped responding" }]);
     }
-    expect(closedWith("sock-a")).toEqual([]);
+    expect(closedWith("a")).toEqual([]);
     expect(evicted).toEqual([]);
     expect(a.readyState).toBe(1);
     expect(wireA.responsive).toBe(true);
@@ -102,7 +127,7 @@ describe("PenSocket transport activity", () => {
     // A goes quiet: its lease closes it after the relay idle window.
     vi.advanceTimersByTime(DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS);
     expect(evicted).toEqual(["a"]);
-    expect(closedWith("sock-a")).toEqual([{ code: 1000, reason: "governor-evicted" }]);
+    expect(closedWith("a")).toEqual([{ code: 1000, reason: "governor-evicted" }]);
     for (const scope of scopes) Effect.runSync(Scope.close(scope, Exit.void));
   });
 
@@ -119,4 +144,3 @@ describe("PenSocket transport activity", () => {
     Effect.runSync(Scope.close(scope, Exit.void));
   });
 });
-

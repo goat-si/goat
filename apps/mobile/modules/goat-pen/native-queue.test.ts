@@ -238,10 +238,11 @@ describe("native foreground relay startup", () => {
     }
   });
 
-  it("preloads Go's list at launch only in a build without the Rust library (mobile Pen L1-E)", () => {
+  it("never preloads Go's list at launch: every build links the Rust library (mobile Pen L3-A)", () => {
     expect(subscriber).toMatch(/private func schedule\(\) \{\s*guard PenRelayStartup\.shouldPreloadGoRelays\(Bundle\.main\.infoDictionary\) else \{ return \}/);
-    expect(read("./ios/PenRelayStartup.swift")).toContain('info?["GoatPenRsLinked"] as? Bool');
+    expect(read("./ios/PenRelayStartup.swift")).toMatch(/static func shouldPreloadGoRelays\(_ info: \[String: Any\]\?\) -> Bool \{\s*false\s*\}/);
     expect(activity).toMatch(/thread\([^]*?if \(!shouldPreloadGoRelays\(linkedMetaData\(app\)\)\) return@thread[^]*?work\(\)/);
+    expect(activity).toMatch(/fun shouldPreloadGoRelays\(linkedMetaData: String\?\): Boolean = false/);
     expect(activity).toContain('RS_LINKED_META_DATA = "si.goat.pen.rs_linked"');
     const plugin = read("../../plugins/withGoatPenRs.cjs");
     expect(plugin).toContain('INFO_PLIST_LINKED_KEY = "GoatPenRsLinked"');

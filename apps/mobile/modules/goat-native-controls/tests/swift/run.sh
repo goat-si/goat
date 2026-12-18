@@ -13,3 +13,7 @@ swiftc -swift-version 6 -o "$out/tests" "$ios/PenDirectHintOwnership.swift" "$io
 swiftc -typecheck "$ios/PenShell.swift" "$ios/PenLANDiscovery.swift" "$ios/PenNetworkPath.swift" "$ios/PenGoUse.swift" \
   "$ios/PenShellListeners.swift" "$ios/PenTailnet.swift"
 echo "PASS PenShell typechecks"
+# The approval signing key (mobile Pen L3-A, moved from GoatPen): both the device and the Simulator branch.
+swiftc -swift-version 5 -typecheck "$ios/ApprovalSigningKeys.swift"
+xcrun --sdk iphonesimulator swiftc -swift-version 5 -target arm64-apple-ios18.0-simulator -typecheck "$ios/ApprovalSigningKeys.swift"
+echo "PASS ApprovalSigningKeys typechecks (device and Simulator)"
