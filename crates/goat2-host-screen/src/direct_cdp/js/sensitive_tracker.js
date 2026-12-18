@@ -148,6 +148,24 @@
     }
   }
 
+  function inspectNode(node, depth) {
+    var d = typeof depth === "number" ? depth : 0;
+    if (!node || node.nodeType !== 1 || d > MAX_ROOT_DEPTH) return;
+    try {
+      markIfSensitive(node);
+      if (node.shadowRoot) {
+        observeRoot(node.shadowRoot, d + 1);
+        scanRoot(node.shadowRoot, d + 1);
+      }
+      var tag = readTag(node);
+      if (tag === "IFRAME" || tag === "FRAME") {
+        var childDoc = null;
+        try { childDoc = node.contentDocument; } catch (_) { childDoc = null; }
+        if (childDoc) ensureDocument(childDoc, d + 1);
+      }
+    } catch (_) {}
+  }
+
   function observeRoot(root, depth) {
     if (!root || typeof root !== "object" || depth > MAX_ROOT_DEPTH) return;
     if (observedRoots.has(root) || typeof MutationObserver !== "function") return;
@@ -171,7 +189,7 @@
               for (var j = 0; j < r.addedNodes.length; j += 1) {
                 var added = r.addedNodes[j];
                 if (added && added.nodeType === 1) {
-                  markIfSensitive(added);
+                  inspectNode(added, depth);
                   scanRoot(added, depth + 1);
                 }
               }
@@ -202,19 +220,7 @@
       }
       var all = root.querySelectorAll("*");
       for (var k = 0; k < all.length; k += 1) {
-        try {
-          var node = all[k];
-          if (node && node.shadowRoot) {
-            observeRoot(node.shadowRoot, d + 1);
-            scanRoot(node.shadowRoot, d + 1);
-          }
-          var tag = readTag(node);
-          if (tag === "IFRAME" || tag === "FRAME") {
-            var childDoc = null;
-            try { childDoc = node.contentDocument; } catch (_) { childDoc = null; }
-            if (childDoc) ensureDocument(childDoc, d + 1);
-          }
-        } catch (_) {}
+        inspectNode(all[k], d);
       }
     } catch (_) {}
   }

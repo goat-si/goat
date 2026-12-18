@@ -173,6 +173,16 @@ impl WsInstanceGuard {
         id
     }
 
+    /// Invalidates `ws_id` ONLY if it is still the active WebSocket instance, so closing an older
+    /// superseded socket never disturbs a newer active socket sharing this guard.
+    pub(crate) fn invalidate_if_current(&self, ws_id: u64) {
+        if ws_id != 0 {
+            let _ = self
+                .current_id
+                .compare_exchange(ws_id, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
     /// Returns true only when `ws_id` matches the active WebSocket instance.
     pub(crate) fn is_current(&self, ws_id: u64) -> bool {
         ws_id != 0 && self.current_id.load(Ordering::Acquire) == ws_id

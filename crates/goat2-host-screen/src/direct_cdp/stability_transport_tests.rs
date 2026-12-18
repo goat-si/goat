@@ -501,17 +501,18 @@ async fn shared_ws_instance_guard_suppresses_stale_socket_and_timeout_preserves_
     assert_eq!(timed_out.unwrap_err(), CdpError::Timeout);
     assert_eq!(sibling.unwrap()["ok"], "Test.fast");
 
-    // P1 #6: Activating a second connection on the shared guard supersedes conn1 cleanly.
+    // P1 #6 / R2 P0 #1: Closing superseded conn1 must NOT invalidate active conn2 on shared guard.
     let (conn2, _ev2) = CdpConnection::connect_ws_guarded(&url, soon(), shared_guard)
         .await
         .unwrap();
-    assert_eq!(
-        conn2
-            .call(None, "Test.active", json!({}), soon())
-            .await
-            .unwrap()["ok"],
-        "Test.active"
-    );
     conn1.close_now();
     assert!(!conn2.is_closed());
+    assert_eq!(
+        conn2
+            .call(None, "Test.activeAfterOldClose", json!({}), soon())
+            .await
+            .unwrap()["ok"],
+        "Test.activeAfterOldClose",
+        "active conn2 must still answer CDP calls after superseded conn1.close_now()"
+    );
 }

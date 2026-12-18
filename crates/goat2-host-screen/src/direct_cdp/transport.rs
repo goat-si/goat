@@ -172,6 +172,7 @@ pub struct CdpConnection {
     closed_tx: watch::Sender<bool>,
     closed: watch::Receiver<bool>,
     ws_guard: super::stability::WsInstanceGuard,
+    ws_id: u64,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -292,6 +293,7 @@ impl CdpConnection {
             closed_tx,
             closed: closed_rx,
             ws_guard,
+            ws_id,
             tasks: Mutex::new(Vec::new()),
         };
         (wiring, out_rx, events_rx, connection)
@@ -511,7 +513,7 @@ impl CdpConnection {
     }
 
     pub(crate) fn close_now(&self) {
-        let _ = self.ws_guard.activate_new();
+        self.ws_guard.invalidate_if_current(self.ws_id);
         let _ = self.closed_tx.send(true);
         if let Ok(mut tasks) = self.tasks.lock() {
             for task in tasks.drain(..) {
