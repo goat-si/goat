@@ -285,7 +285,7 @@ test("mobile-unsafe-dynamic-imports: native bridges load only through lazyNative
   assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/other.ts", loader), [1], "only the loader may reach the bridges");
   const bridge = '// Loaded only through loadFileSystem.\nexport * from "expo-file-system";\n';
   assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazy/fileSystem.ts", bridge), []);
-  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazy/pen.ts", 'export * from "@goat/example-native";\n'), []);
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazy/highlights.ts", 'export * from "@goat/mobile-highlights-native";\n'), []);
   for (const commonJs of ["react-native", "@react-native/assets-registry", "react-native-webview"]) {
     assert.deepEqual(
       lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazy/rn.ts", `export * from "${commonJs}";\n`),
