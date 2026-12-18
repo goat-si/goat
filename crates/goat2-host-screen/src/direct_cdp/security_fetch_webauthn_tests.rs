@@ -462,3 +462,103 @@ async fn browser_level_request_paused_event_replies_fail_and_continue_on_browser
             .expect("browser-level Fetch replies should be dispatched");
     }
 }
+
+#[tokio::test]
+async fn malformed_request_paused_without_url_replies_fail_and_untracked_or_oopif_loopback_blocked()
+{
+    let transport = Arc::new(RecordingTransport::new());
+    let (browser, ctx, _tx) = make_test_browser(transport.clone(), vec![]).await;
+    // Tab on a loopback origin with a grant for 127.0.0.1:3000.
+    ctx.grants.grant("http://127.0.0.1:3000/");
+    insert_tab(&browser, &ctx, "http://127.0.0.1:3000/");
+    {
+        let mut state = browser.state.lock().unwrap();
+        state
+            .frames
+            .navigated("srcdoc-in-lb", "about:srcdoc", Some("main-frame-1"));
+        state.frames.navigated(
+            "oopif-in-lb",
+            "https://untrusted.example/",
+            Some("main-frame-1"),
+        );
+    }
+
+    // P0 #2a: Untracked frame attempting public URL MUST fail closed at browser level.
+    assert!(
+        !evaluate_browser_paused(
+            &browser,
+            &json!({
+                "requestId": "req-untracked-public",
+                "frameId": "foreign-frame-99",
+                "resourceType": "Document",
+                "request": {"url": "https://public.example/"}
+            })
+        ),
+        "untracked frame must fail closed even on public URLs"
+    );
+
+    // P0 #2b: Cross-origin OOPIF & srcdoc inside loopback parent MUST NOT escalate to loopback.
+    for (fid, req_id) in [
+        ("oopif-in-lb", "req-oopif-lb"),
+        ("srcdoc-in-lb", "req-srcdoc-lb"),
+    ] {
+        assert!(
+            !evaluate_browser_paused(
+                &browser,
+                &json!({
+                    "requestId": req_id,
+                    "frameId": fid,
+                    "resourceType": "Document",
+                    "request": {"url": "http://127.0.0.1:9222/json/list"}
+                })
+            ),
+            "{fid} inside loopback parent must not navigate to loopback"
+        );
+    }
+
+    // P0 #1 + #2b per-tab path: malformed request without /request/url AND per-tab srcdoc loopback
+    // escalation both reply Fetch.failRequest (never hang or fail open).
+    super::events::handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::browser(),
+            method: "Fetch.requestPaused".to_owned(),
+            params: json!({"requestId": "req-missing-url", "request": {}}),
+        },
+    );
+    super::events::handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::session("sess-1"),
+            method: "Fetch.requestPaused".to_owned(),
+            params: json!({
+                "requestId": "req-pertab-srcdoc-lb",
+                "frameId": "srcdoc-in-lb",
+                "resourceType": "Document",
+                "request": {"url": "http://127.0.0.1:9222/json/list"}
+            }),
+        },
+    );
+
+    let wait_until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let calls = transport.recorded();
+        let failed_missing = calls.iter().any(|(t, m, p)| {
+            t == &CdpTarget::browser()
+                && m == "Fetch.failRequest"
+                && p["requestId"] == "req-missing-url"
+        });
+        let failed_pertab = calls.iter().any(|(t, m, p)| {
+            t == &CdpTarget::session("sess-1")
+                && m == "Fetch.failRequest"
+                && p["requestId"] == "req-pertab-srcdoc-lb"
+        });
+        if failed_missing && failed_pertab {
+            break;
+        }
+        let notified = transport.notify.notified();
+        tokio::time::timeout_at(wait_until, notified)
+            .await
+            .expect("malformed and per-tab SSRF Fetch.failRequest should be dispatched");
+    }
+}

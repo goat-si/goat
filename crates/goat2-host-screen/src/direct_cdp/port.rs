@@ -8,7 +8,7 @@
 use super::browser::{Browser, BrowserOptions, PolicyFn};
 use super::outcome::{self, refused};
 use super::process::{self, LaunchError};
-use super::stability::BrowserOwnership;
+use super::stability::{BrowserOwnership, WsInstanceGuard};
 use super::tab::{Controller, TabHandle};
 use crate::screen::headless_browser::HeadlessReadiness;
 use crate::screen::relay::TabSend;
@@ -28,6 +28,7 @@ use receipts::{Receipts, agent_policy, open_tab_request};
 struct PortInner {
     config: DirectCdpConfig,
     ownership: BrowserOwnership,
+    ws_guard: WsInstanceGuard,
     policy: Arc<Mutex<ScreenBrowserPolicy>>,
     browser: tokio::sync::Mutex<Option<Arc<Browser>>>,
     closed: AtomicBool,
@@ -63,6 +64,7 @@ impl DirectCdpTabPort {
             inner: Arc::new(PortInner {
                 config,
                 ownership,
+                ws_guard: WsInstanceGuard::new(),
                 policy: Arc::new(Mutex::new(ScreenBrowserPolicy {
                     generation: 0,
                     agent_access: true,
@@ -200,6 +202,7 @@ impl DirectCdpTabPort {
             policy,
             max_tabs_per_thread: self.inner.config.max_tabs_per_thread,
             max_tabs_total: self.inner.config.max_tabs_total,
+            ws_guard: self.inner.ws_guard.clone(),
         };
         let launch_by = deadline.min(Instant::now() + self.inner.config.launch_timeout);
         match Browser::launch(&options, self.inner.epoch[..8].to_owned(), launch_by).await {
@@ -241,7 +244,8 @@ impl DirectCdpTabPort {
             .to_owned();
         let effecting = outcome::is_effecting(&op);
         let opens = matches!(op.as_str(), "open" | "open_with_profile");
-        if opens && self.executable().is_none() {
+        if opens && self.inner.ownership == BrowserOwnership::Managed && self.executable().is_none()
+        {
             // The fallback port reports browser_not_installed from readiness().
             return TabSend::Unavailable;
         }

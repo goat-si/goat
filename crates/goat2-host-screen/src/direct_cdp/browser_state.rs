@@ -26,6 +26,8 @@ pub(crate) struct BrowserOptions {
     /// Open tabs allowed per thread and in total (popups count too).
     pub(crate) max_tabs_per_thread: usize,
     pub(crate) max_tabs_total: usize,
+    /// Shared WebSocket instance guard across browser relaunches/reconnects.
+    pub(crate) ws_guard: super::stability::WsInstanceGuard,
 }
 
 /// What a session is attached to.

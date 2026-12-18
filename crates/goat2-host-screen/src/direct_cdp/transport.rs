@@ -171,6 +171,7 @@ pub struct CdpConnection {
     out: mpsc::UnboundedSender<String>,
     closed_tx: watch::Sender<bool>,
     closed: watch::Receiver<bool>,
+    ws_guard: super::stability::WsInstanceGuard,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -269,18 +270,19 @@ impl Wiring {
 }
 
 impl CdpConnection {
-    fn wire() -> (Wiring, mpsc::UnboundedReceiver<String>, CdpEvents, Self) {
+    fn wire(
+        ws_guard: super::stability::WsInstanceGuard,
+    ) -> (Wiring, mpsc::UnboundedReceiver<String>, CdpEvents, Self) {
         let pending: Pending = Arc::default();
         let (out, out_rx) = mpsc::unbounded_channel();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let (closed_tx, closed_rx) = watch::channel(false);
-        let ws_guard = super::stability::WsInstanceGuard::new();
         let ws_id = ws_guard.activate_new();
         let wiring = Wiring {
             pending: pending.clone(),
             events: events_tx,
             closed: closed_tx.clone(),
-            ws_guard,
+            ws_guard: ws_guard.clone(),
             ws_id,
         };
         let connection = Self {
@@ -289,15 +291,27 @@ impl CdpConnection {
             out,
             closed_tx,
             closed: closed_rx,
+            ws_guard,
             tasks: Mutex::new(Vec::new()),
         };
         (wiring, out_rx, events_rx, connection)
     }
 
     /// Connects to a browser WebSocket endpoint; only `ws://` on a loopback address is accepted.
+    #[cfg(test)]
     pub(crate) async fn connect_ws(
         url: &str,
         deadline: Instant,
+    ) -> Result<(Self, CdpEvents), CdpError> {
+        Self::connect_ws_guarded(url, deadline, super::stability::WsInstanceGuard::new()).await
+    }
+
+    /// Connects to a loopback browser WebSocket endpoint bound to a shared [`WsInstanceGuard`] so
+    /// reconnecting or closing supersedes older sockets (`current_ws != event_ws`).
+    pub(crate) async fn connect_ws_guarded(
+        url: &str,
+        deadline: Instant,
+        ws_guard: super::stability::WsInstanceGuard,
     ) -> Result<(Self, CdpEvents), CdpError> {
         let parsed = url::Url::parse(url).map_err(|_| CdpError::Connect)?;
         let loopback = match parsed.host() {
@@ -314,18 +328,21 @@ impl CdpConnection {
         let connect =
             tokio_tungstenite::connect_async_with_config(parsed.as_str(), Some(config), false);
         match tokio::time::timeout_at(deadline, connect).await {
-            Ok(Ok((ws, _))) => Ok(Self::over_ws(ws)),
+            Ok(Ok((ws, _))) => Ok(Self::over_ws_guarded(ws, ws_guard)),
             Ok(Err(_)) => Err(CdpError::Connect),
             Err(_) => Err(CdpError::Timeout),
         }
     }
 
-    /// Runs the connection over an open WebSocket.
-    pub(crate) fn over_ws<S>(ws: tokio_tungstenite::WebSocketStream<S>) -> (Self, CdpEvents)
+    /// Runs the connection over an open WebSocket using a shared [`WsInstanceGuard`].
+    pub(crate) fn over_ws_guarded<S>(
+        ws: tokio_tungstenite::WebSocketStream<S>,
+        ws_guard: super::stability::WsInstanceGuard,
+    ) -> (Self, CdpEvents)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let (wiring, mut out_rx, events, connection) = Self::wire();
+        let (wiring, mut out_rx, events, connection) = Self::wire(ws_guard);
         let (mut sink, mut stream) = ws.split();
         let writer = tokio::spawn(async move {
             while let Some(frame) = out_rx.recv().await {
@@ -464,7 +481,11 @@ impl CdpConnection {
             Ok(Ok(result)) => result.map(|value| redact_accessibility_answer(method, value)),
             Ok(Err(_)) => Err(CdpError::Closed),
             Err(_) => {
-                if let Some(f) = fence {
+                // Per-call deadline timeout forgets ONLY this call id so sibling calls sharing
+                // the same CallFence remain intact; `forget_fenced` runs only on fence cancel.
+                if let Some(f) = fence
+                    && f.is_cancelled()
+                {
                     self.forget_fenced(id, f);
                 } else {
                     self.forget(id);
@@ -490,6 +511,7 @@ impl CdpConnection {
     }
 
     pub(crate) fn close_now(&self) {
+        let _ = self.ws_guard.activate_new();
         let _ = self.closed_tx.send(true);
         if let Ok(mut tasks) = self.tasks.lock() {
             for task in tasks.drain(..) {

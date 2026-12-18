@@ -96,6 +96,17 @@ fn zero_width_and_whitespace_normalization_catches_obfuscated_secrets() {
         "[redacted]",
     );
     assert_eq!(cjk_out, "메모: [redacted] 끝");
+
+    // P1 #10: 4-5 char secret-named cookies must keep word boundaries (no false-positive corruption).
+    let cookie_redactor = DynamicSecretRedactor::new(&DynamicSecrets {
+        cookies: vec![("sid".to_owned(), "hello".to_owned())],
+        sensitive_values: Vec::new(),
+    })
+    .unwrap();
+    assert_eq!(
+        cookie_redactor.redact_text("othello he\u{200B}llo world"),
+        "othello [REDACTED] world"
+    );
 }
 
 #[test]

@@ -231,11 +231,16 @@
       return null;
     }
     var type = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
-    if (tag === "INPUT" && (type === "hidden" || type === "button" || type === "submit" || type === "reset")) {
+    var trackedSensitive = false;
+    if (tracker && typeof tracker.isTrackedSensitive === "function") {
+      try { trackedSensitive = Boolean(tracker.isTrackedSensitive(el)); } catch (_) {}
+    }
+    if (!trackedSensitive && tag === "INPUT" && (type === "hidden" || type === "button" || type === "submit" || type === "reset")) {
       return null;
     }
     var kind = "other";
-    if (tag === "TEXTAREA") kind = "textarea";
+    if (trackedSensitive) kind = "password";
+    else if (tag === "TEXTAREA") kind = "textarea";
     else if (tag === "SELECT") kind = "select";
     else if (isEditable && tag !== "INPUT") kind = "contenteditable";
     else if (
@@ -248,14 +253,14 @@
     var filled = false;
     var checked = undefined;
     var selected = undefined;
-    if (tag === "INPUT" && (type === "checkbox" || type === "radio")) {
+    if (!trackedSensitive && tag === "INPUT" && (type === "checkbox" || type === "radio")) {
       checked = Boolean(el.checked);
       filled = checked;
-    } else if (tag === "SELECT") {
+    } else if (!trackedSensitive && tag === "SELECT") {
       var optsList = Array.from(el.selectedOptions || []);
       selected = optsList.map(function(o) { return (o.label || o.textContent || "").trim(); }).filter(Boolean);
       filled = selected.length > 0;
-    } else if (tag === "INPUT" && type === "file") {
+    } else if (!trackedSensitive && tag === "INPUT" && type === "file") {
       filled = Boolean(el.files && el.files.length > 0);
     } else if (tag === "INPUT" || tag === "TEXTAREA") {
       filled = safeReadFieldValue(el, tag).length > 0;
@@ -275,17 +280,13 @@
       el.getAttribute("placeholder") || "",
       el.getAttribute("title") || ""
     ].concat(associatedLabels);
-    var excludedControl = tag === "INPUT" && Boolean(NON_SENSITIVE_INPUT_TYPES[type]);
-    var trackedSensitive = false;
-    if (tracker && typeof tracker.isTrackedSensitive === "function") {
-      try { trackedSensitive = Boolean(tracker.isTrackedSensitive(el)); } catch (_) {}
-    }
+    var excludedControl = !trackedSensitive && tag === "INPUT" && Boolean(NON_SENSITIVE_INPUT_TYPES[type]);
     var rawFieldValue = (tag === "INPUT" || tag === "TEXTAREA")
       ? safeReadFieldValue(el, tag)
       : (isEditable ? (el.textContent || "") : "");
-    var sensitive = false;
-    if (!excludedControl) {
-      sensitive = trackedSensitive || type === "password" || maskedByCss || SENSITIVE_AUTOCOMPLETE.test(autocomplete);
+    var sensitive = trackedSensitive;
+    if (!sensitive && !excludedControl) {
+      sensitive = type === "password" || maskedByCss || SENSITIVE_AUTOCOMPLETE.test(autocomplete);
       if (!sensitive) {
         for (var i = 0; i < hints.length; i += 1) {
           if (hints[i] && SENSITIVE_HINT.test(hints[i])) {
@@ -303,7 +304,7 @@
     if (el.required === true || el.getAttribute("aria-required") === "true") state.required = true;
     if (checked !== undefined) state.checked = checked;
     if (selected !== undefined) state.selected = selected;
-    if (!sensitive && (kind === "number" || kind === "range") && rawFieldValue.length > 0 && !containsLuhnCardNumber(rawFieldValue)) {
+    if (!sensitive && !trackedSensitive && (kind === "number" || kind === "range") && rawFieldValue.length > 0 && !containsLuhnCardNumber(rawFieldValue)) {
       state.value = rawFieldValue;
     }
     return { field: state, sensitive: sensitive };

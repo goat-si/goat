@@ -1,6 +1,6 @@
 (function () {
   var TRACKER_KEY = "__goat2_sensitive_tracker__";
-  if (globalThis[TRACKER_KEY] && globalThis[TRACKER_KEY].version === 1) {
+  if (globalThis[TRACKER_KEY] && globalThis[TRACKER_KEY].version === 2) {
     try {
       globalThis[TRACKER_KEY].ensureDocument(document);
     } catch (_) {}
@@ -8,6 +8,7 @@
   }
 
   var SENSITIVE_AC = /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)\b/i;
+  var MAX_ROOT_DEPTH = 32;
 
   function safeGetter(proto, prop) {
     try {
@@ -31,7 +32,7 @@
     : null;
 
   var docSets = new WeakMap();
-  var observedDocs = new WeakSet();
+  var observedRoots = new WeakSet();
 
   function getDocSet(doc) {
     var key = doc || document;
@@ -106,7 +107,8 @@
       var ac = readAttr(el, "autocomplete") || "";
       if (ac && SENSITIVE_AC.test(ac)) return true;
       if (nativeGetComputedStyle) {
-        var st = nativeGetComputedStyle(el);
+        var view = (el.ownerDocument && el.ownerDocument.defaultView) || null;
+        var st = view && typeof view.getComputedStyle === "function" ? view.getComputedStyle(el) : nativeGetComputedStyle(el);
         var sec = String(st ? (st.getPropertyValue("-webkit-text-security") || st.webkitTextSecurity || "") : "").trim().toLowerCase();
         if (sec && sec !== "none") return true;
       }
@@ -146,25 +148,10 @@
     }
   }
 
-  function scanRoot(root) {
-    try {
-      if (!root || typeof root.querySelectorAll !== "function") return;
-      var fields = root.querySelectorAll("input, textarea, [autocomplete]");
-      for (var i = 0; i < fields.length; i += 1) {
-        try {
-          markIfSensitive(fields[i]);
-        } catch (_) {}
-      }
-    } catch (_) {}
-  }
-
-  function ensureDocument(doc) {
-    var targetDoc = doc || document;
-    if (!targetDoc || typeof targetDoc !== "object") return;
-    getDocSet(targetDoc);
-    scanRoot(targetDoc);
-    if (observedDocs.has(targetDoc) || typeof MutationObserver !== "function") return;
-    observedDocs.add(targetDoc);
+  function observeRoot(root, depth) {
+    if (!root || typeof root !== "object" || depth > MAX_ROOT_DEPTH) return;
+    if (observedRoots.has(root) || typeof MutationObserver !== "function") return;
+    observedRoots.add(root);
     try {
       var observer = new MutationObserver(function (records) {
         for (var i = 0; i < records.length; i += 1) {
@@ -185,15 +172,14 @@
                 var added = r.addedNodes[j];
                 if (added && added.nodeType === 1) {
                   markIfSensitive(added);
-                  scanRoot(added);
+                  scanRoot(added, depth + 1);
                 }
               }
             }
           } catch (_) {}
         }
       });
-      var obsRoot = targetDoc.documentElement || targetDoc;
-      observer.observe(obsRoot, {
+      observer.observe(root, {
         subtree: true,
         childList: true,
         attributes: true,
@@ -203,8 +189,47 @@
     } catch (_) {}
   }
 
+  function scanRoot(root, depth) {
+    var d = typeof depth === "number" ? depth : 0;
+    if (!root || typeof root !== "object" || d > MAX_ROOT_DEPTH) return;
+    try {
+      if (typeof root.querySelectorAll !== "function") return;
+      var fields = root.querySelectorAll("input, textarea, [autocomplete]");
+      for (var i = 0; i < fields.length; i += 1) {
+        try {
+          markIfSensitive(fields[i]);
+        } catch (_) {}
+      }
+      var all = root.querySelectorAll("*");
+      for (var k = 0; k < all.length; k += 1) {
+        try {
+          var node = all[k];
+          if (node && node.shadowRoot) {
+            observeRoot(node.shadowRoot, d + 1);
+            scanRoot(node.shadowRoot, d + 1);
+          }
+          var tag = readTag(node);
+          if (tag === "IFRAME" || tag === "FRAME") {
+            var childDoc = null;
+            try { childDoc = node.contentDocument; } catch (_) { childDoc = null; }
+            if (childDoc) ensureDocument(childDoc, d + 1);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  function ensureDocument(doc, depth) {
+    var d = typeof depth === "number" ? depth : 0;
+    var targetDoc = doc || document;
+    if (!targetDoc || typeof targetDoc !== "object" || d > MAX_ROOT_DEPTH) return;
+    getDocSet(targetDoc);
+    observeRoot(targetDoc, d);
+    scanRoot(targetDoc, d);
+  }
+
   globalThis[TRACKER_KEY] = {
-    version: 1,
+    version: 2,
     ensureDocument: ensureDocument,
     scanRoot: scanRoot,
     markIfSensitive: markIfSensitive,
@@ -217,6 +242,6 @@
   };
 
   try {
-    ensureDocument(document);
+    ensureDocument(document, 0);
   } catch (_) {}
 })();

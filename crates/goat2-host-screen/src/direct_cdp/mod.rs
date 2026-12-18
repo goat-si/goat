@@ -84,6 +84,7 @@ mod security_redaction_tests;
 pub(crate) mod sensitive_redaction;
 pub(crate) mod socks;
 pub(crate) mod stability;
+pub(crate) mod stability_recovery;
 #[cfg(test)]
 mod stability_transport_tests;
 pub(crate) mod tab;

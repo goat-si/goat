@@ -137,30 +137,12 @@ pub(super) fn handle_with_target(
                     found
                 };
                 if let Some((tab_id, headless)) = tab_info {
-                    if headless {
-                        let browser = browser.clone();
-                        tokio::spawn(async move {
-                            let deadline = Instant::now() + CALL_BUDGET;
-                            if super::stability::recover_crashed_target_once(
-                                &browser, &tab_id, deadline,
-                            )
-                            .await
-                            .is_err()
-                            {
-                                browser
-                                    .state
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .drop_tab(&tab_id);
-                            }
-                        });
-                    } else {
-                        browser
-                            .state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .drop_tab(&tab_id);
-                    }
+                    super::stability::spawn_crashed_tab_recovery(
+                        browser,
+                        tab_id,
+                        headless,
+                        CALL_BUDGET,
+                    );
                 }
             }
         }
@@ -169,30 +151,12 @@ pub(super) fn handle_with_target(
                 let headless = browser
                     .with_tab(&tab_id, |t| t.external_tab_id.is_none())
                     .unwrap_or(false);
-                if headless {
-                    let browser = browser.clone();
-                    tokio::spawn(async move {
-                        let deadline = Instant::now() + CALL_BUDGET;
-                        if super::stability::recover_crashed_target_once(
-                            &browser, &tab_id, deadline,
-                        )
-                        .await
-                        .is_err()
-                        {
-                            browser
-                                .state
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .drop_tab(&tab_id);
-                        }
-                    });
-                } else {
-                    browser
-                        .state
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .drop_tab(&tab_id);
-                }
+                super::stability::spawn_crashed_tab_recovery(
+                    browser,
+                    tab_id,
+                    headless,
+                    CALL_BUDGET,
+                );
             }
         }
         "Target.targetInfoChanged" => {
@@ -311,9 +275,7 @@ fn on_request_paused(
     raw_target: Option<&CdpTarget>,
     params: &Value,
 ) {
-    let (Some(request_id), Some(url)) =
-        (str_at(params, "/requestId"), str_at(params, "/request/url"))
-    else {
+    let Some(request_id) = str_at(params, "/requestId") else {
         return;
     };
     let reply_target = match raw_target {
@@ -327,60 +289,72 @@ fn on_request_paused(
     let is_document = str_at(params, "/resourceType") == Some("Document");
     let is_browser_level = session.is_none()
         && raw_target.is_none_or(|t| t.external_tab_id.is_none() && t.session_id.is_none());
-    let allowed = if is_browser_level {
-        // Browser-level Fetch fence event (catches sandboxed `srcdoc` and early OOPIFs).
-        super::fetch_fence::evaluate_browser_paused(browser, params)
-    } else if let Some(session) = session {
-        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-        let role = state.sessions.get(session).cloned();
-        let (tab, worker_url, context_id) = match &role {
-            Some(SessionRole::Tab(tab)) => (Some(tab.clone()), None, None),
-            Some(SessionRole::Child {
-                tab,
-                context,
-                worker_url,
-            }) => (tab.clone(), worker_url.clone(), context.clone()),
-            // A session the guard does not know: nothing it sends may pass.
-            None => (None, None, None),
-        };
-        let entry = tab.as_ref().and_then(|t| state.tabs.get(t));
-        let context = entry
-            .map(|t| t.context.clone())
-            .or_else(|| context_id.and_then(|id| state.contexts.get(&id).cloned()));
-        let previous = str_at(params, "/redirectedRequestId")
-            .and_then(|id| state.hops.get(id))
-            .cloned();
-        let decision = match (role.is_some(), context) {
-            (true, Some(context)) => {
-                let is_main_frame = matches!(role, Some(SessionRole::Tab(_)))
-                    && entry.is_some_and(|t| Some(t.main_frame_id.as_str()) == frame_id);
-                let frame_url = frame_id
-                    .and_then(|f| state.frames.url.get(f).cloned())
-                    .or(worker_url);
-                let parent_url =
-                    frame_id.and_then(|f| state.frames.parent_url(f).map(str::to_owned));
-                let paused = PausedRequest {
-                    url,
-                    is_document,
-                    is_main_frame,
-                    frame_url: frame_url.as_deref(),
-                    parent_frame_url: parent_url.as_deref(),
-                    previous_hop: previous.as_deref(),
-                };
-                guard::allow_paused(
-                    &paused,
-                    &(browser.policy)(),
-                    browser.egress,
-                    &context.grants,
-                )
-            }
-            _ => false,
-        };
-        state.remember_hop(request_id, url);
-        decision
-    } else {
-        // Unknown external tab/session: fail closed.
-        false
+    let allowed = match str_at(params, "/request/url") {
+        None => false,
+        Some(_) if is_browser_level => {
+            // Browser-level Fetch fence event (catches sandboxed `srcdoc` and early OOPIFs).
+            super::fetch_fence::evaluate_browser_paused(browser, params)
+        }
+        Some(url) if session.is_some() => {
+            let session = session.unwrap_or_default();
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            let role = state.sessions.get(session).cloned();
+            let (tab, worker_url, context_id) = match &role {
+                Some(SessionRole::Tab(tab)) => (Some(tab.clone()), None, None),
+                Some(SessionRole::Child {
+                    tab,
+                    context,
+                    worker_url,
+                }) => (tab.clone(), worker_url.clone(), context.clone()),
+                // A session the guard does not know: nothing it sends may pass.
+                None => (None, None, None),
+            };
+            let entry = tab.as_ref().and_then(|t| state.tabs.get(t));
+            let context = entry
+                .map(|t| t.context.clone())
+                .or_else(|| context_id.and_then(|id| state.contexts.get(&id).cloned()));
+            let previous = str_at(params, "/redirectedRequestId")
+                .and_then(|id| state.hops.get(id))
+                .cloned();
+            let decision = match (role.is_some(), context) {
+                (true, Some(context)) => {
+                    let is_main_frame = matches!(role, Some(SessionRole::Tab(_)))
+                        && entry.is_some_and(|t| Some(t.main_frame_id.as_str()) == frame_id);
+                    let frame_url = frame_id
+                        .and_then(|f| state.frames.url.get(f).cloned())
+                        .or(worker_url);
+                    let parent_url =
+                        frame_id.and_then(|f| state.frames.parent_url(f).map(str::to_owned));
+                    let effective_parent = super::fetch_fence::effective_child_document_parent(
+                        is_main_frame,
+                        is_document,
+                        frame_url.as_deref(),
+                        parent_url.as_deref(),
+                    );
+                    let paused = PausedRequest {
+                        url,
+                        is_document,
+                        is_main_frame,
+                        frame_url: frame_url.as_deref(),
+                        parent_frame_url: effective_parent,
+                        previous_hop: previous.as_deref(),
+                    };
+                    guard::allow_paused(
+                        &paused,
+                        &(browser.policy)(),
+                        browser.egress,
+                        &context.grants,
+                    )
+                }
+                _ => false,
+            };
+            state.remember_hop(request_id, url);
+            decision
+        }
+        Some(_) => {
+            // Unknown external tab/session: fail closed.
+            false
+        }
     };
     let (method, verdict) = if allowed {
         ("Fetch.continueRequest", json!({"requestId": request_id}))
@@ -514,6 +488,14 @@ fn on_attached(
         }
         if is_frame {
             let _ = call("Page.enable", json!({})).await;
+            let _ = call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({
+                    "source": super::sensitive_redaction::SENSITIVE_TRACKER_SCRIPT,
+                    "worldName": super::tab::WORLD_NAME,
+                }),
+            )
+            .await;
         }
         let _ = call(
             "Target.setAutoAttach",

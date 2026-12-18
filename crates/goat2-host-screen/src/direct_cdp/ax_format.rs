@@ -99,22 +99,70 @@ fn format_ax_line(node: &Value, depth: usize) -> String {
         .pointer("/role/value")
         .and_then(Value::as_str)
         .unwrap_or("generic");
+    let protected = node_is_protected(node);
     let mut line = format!("{indent}{role}");
     if let Some(name) = node
         .pointer("/name/value")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        line.push_str(&format!(" {name:?}"));
+        let safe_name = super::redact::mask_password_bullets(name);
+        line.push_str(&format!(" {safe_name:?}"));
     }
     if let Some(val) = node.pointer("/value/value") {
         match val {
-            Value::String(s) if !s.is_empty() => line.push_str(&format!(" value={s:?}")),
-            Value::Number(n) => line.push_str(&format!(" value={n}")),
+            Value::String(s) if !s.is_empty() => {
+                if protected {
+                    line.push_str(&format!(" value={:?}", super::redact::FIXED_PASSWORD_MASK));
+                } else {
+                    let safe_val = super::redact::mask_password_bullets(s);
+                    line.push_str(&format!(" value={safe_val:?}"));
+                }
+            }
+            Value::Number(n) => {
+                if protected {
+                    line.push_str(&format!(" value={:?}", super::redact::FIXED_PASSWORD_MASK));
+                } else {
+                    line.push_str(&format!(" value={n}"));
+                }
+            }
             _ => {}
         }
     }
     line
+}
+
+/// Marks every descendant of a depth-pruned node as visited and counts non-ignored omitted nodes
+/// so depth-capped subtrees are never re-emitted at depth 0 as disconnected roots.
+fn mark_pruned_subtree<'a>(
+    children: &'a [Value],
+    by_id: &HashMap<&'a str, &'a Value>,
+    visited: &mut HashSet<&'a str>,
+    omitted_count: &mut usize,
+) {
+    let mut queue: Vec<&'a str> = children.iter().filter_map(Value::as_str).collect();
+    while let Some(cid) = queue.pop() {
+        if !visited.insert(cid) {
+            continue;
+        }
+        let Some(node) = by_id.get(cid).copied() else {
+            continue;
+        };
+        if !node
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            *omitted_count = omitted_count.saturating_add(1);
+        }
+        if let Some(grandkids) = node.get("childIds").and_then(Value::as_array) {
+            for gcid in grandkids.iter().filter_map(Value::as_str) {
+                if !visited.contains(gcid) {
+                    queue.push(gcid);
+                }
+            }
+        }
+    }
 }
 
 /// Formats a CDP AX tree (`{ "nodes": [...] }`) respecting `opts.limit` and `opts.max_depth`,
@@ -177,13 +225,15 @@ pub fn format_ax_tree_bounded(ax_tree: &Value, opts: &AxFormatOptions) -> Format
                 omitted_count = omitted_count.saturating_add(1);
             }
         }
-        if depth < opts.max_depth
-            && let Some(children) = node.get("childIds").and_then(Value::as_array)
-        {
-            for cid in children.iter().rev().filter_map(Value::as_str) {
-                if !visited.contains(cid) {
-                    stack.push((cid, depth + 1));
+        if let Some(children) = node.get("childIds").and_then(Value::as_array) {
+            if depth < opts.max_depth {
+                for cid in children.iter().rev().filter_map(Value::as_str) {
+                    if !visited.contains(cid) {
+                        stack.push((cid, depth + 1));
+                    }
                 }
+            } else {
+                mark_pruned_subtree(children, &by_id, &mut visited, &mut omitted_count);
             }
         }
     }

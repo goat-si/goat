@@ -10,6 +10,7 @@
 //! (Unix) or closes its kill-on-close job (Windows) on shutdown and on drop.
 
 use super::profile_lock::{ProfileLock, probe_devtools_active_port};
+use super::stability::WsInstanceGuard;
 use super::transport::{CdpConnection, CdpError, CdpEvents};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -222,9 +223,19 @@ fn new_profile_dir() -> std::io::Result<PathBuf> {
 
 impl BrowserProcess {
     /// Starts the browser and opens its DevTools connection before `deadline`.
+    #[cfg(test)]
     pub(crate) async fn launch(
         spec: &LaunchSpec,
         deadline: Instant,
+    ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
+        Self::launch_guarded(spec, deadline, WsInstanceGuard::new()).await
+    }
+
+    /// Starts the browser and opens its DevTools connection bound to a shared [`WsInstanceGuard`].
+    pub(crate) async fn launch_guarded(
+        spec: &LaunchSpec,
+        deadline: Instant,
+        ws_guard: WsInstanceGuard,
     ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
         let profile_dir = new_profile_dir().map_err(|_| LaunchError::Spawn)?;
         let profile_lock = match ProfileLock::acquire(&profile_dir, Duration::from_secs(60)) {
@@ -280,14 +291,17 @@ impl BrowserProcess {
         })
         .await;
         // On every error below, dropping `process` kills the tree and removes the profile.
-        let url = match found {
-            Ok(Some(url)) => url,
+        let (url, connect_deadline) = match found {
+            Ok(Some(url)) => (url, deadline),
             Ok(None) => {
                 if let Some(active_url) =
                     probe_devtools_active_port(&process.profile_dir, Duration::from_millis(500))
                         .await
                 {
-                    active_url
+                    (
+                        active_url,
+                        deadline.max(Instant::now() + Duration::from_secs(2)),
+                    )
                 } else {
                     return Err(LaunchError::Exited);
                 }
@@ -297,7 +311,10 @@ impl BrowserProcess {
                     probe_devtools_active_port(&process.profile_dir, Duration::from_millis(500))
                         .await
                 {
-                    active_url
+                    (
+                        active_url,
+                        deadline.max(Instant::now() + Duration::from_secs(2)),
+                    )
                 } else {
                     return Err(LaunchError::Timeout);
                 }
@@ -305,7 +322,8 @@ impl BrowserProcess {
         };
         // Keep draining stderr (never logged) so the browser never blocks on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        let (connection, events) = CdpConnection::connect_ws(&url, deadline).await?;
+        let (connection, events) =
+            CdpConnection::connect_ws_guarded(&url, connect_deadline, ws_guard).await?;
         process.touch_profile_heartbeat();
         Ok((process, connection, events))
     }

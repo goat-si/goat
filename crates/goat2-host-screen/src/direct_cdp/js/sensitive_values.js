@@ -116,12 +116,12 @@
         var el = els[i];
         var tag = el.tagName ? el.tagName.toUpperCase() : "";
         var type = tag === "INPUT" ? (safeAttr(el, "type") || "text").toLowerCase() : "";
-        if (tag === "INPUT" && EXCLUDED_TYPES[type]) continue;
+        var tracked = tracker && typeof tracker.isTrackedSensitive === "function" ? Boolean(tracker.isTrackedSensitive(el)) : false;
+        if (!tracked && tag === "INPUT" && EXCLUDED_TYPES[type]) continue;
         var val = safeVal(el, tag);
         if (!val) continue;
         var style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
         var ts = String(style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "").trim().toLowerCase();
-        var tracked = tracker && typeof tracker.isTrackedSensitive === "function" ? Boolean(tracker.isTrackedSensitive(el)) : false;
         var sensitive = tracked || type === "password" || (ts !== "" && ts !== "none");
         if (!sensitive && val.length < 3) continue;
         if (!sensitive) sensitive = SENSITIVE_AC.test(safeAttr(el, "autocomplete"));
@@ -138,7 +138,9 @@
           seen.add(val);
           out.push(val);
         }
-      } catch (_) {}
+      } catch (_) {
+        complete = false;
+      }
     }
     var hosts = root.querySelectorAll ? root.querySelectorAll("*") : [];
     for (var k = 0; k < hosts.length && complete; k += 1) {

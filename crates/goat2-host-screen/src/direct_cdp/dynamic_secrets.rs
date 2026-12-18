@@ -210,13 +210,13 @@ fn matches_at(text: &str, pos: usize, needle: &str) -> bool {
 }
 pub(crate) struct DynamicSecretRedactor {
     needles: Vec<(String, bool)>,
-    raw_secrets: Vec<String>,
+    raw_secrets: Vec<(String, bool)>,
     numbers: HashSet<u64>,
 }
 impl DynamicSecretRedactor {
     pub(crate) fn new(snapshot: &DynamicSecrets) -> Option<Self> {
         let mut needles: HashMap<String, bool> = HashMap::new();
-        let mut raw_secrets: Vec<String> = Vec::new();
+        let mut raw_secrets: Vec<(String, bool)> = Vec::new();
         let mut numbers = HashSet::new();
         let mut add = |s: String, w: bool| {
             needles.entry(s).and_modify(|old| *old &= w).or_insert(w);
@@ -227,8 +227,8 @@ impl DynamicSecretRedactor {
             if trimmed.is_empty() {
                 continue;
             }
-            raw_secrets.push(raw.clone());
             let short = trimmed.len() < 4 || short_digits(trimmed);
+            raw_secrets.push((raw.clone(), short));
             for form in forms(raw) {
                 if !form.is_empty() {
                     let w = short || form.len() < 4 || short_digits(&form);
@@ -257,7 +257,7 @@ impl DynamicSecretRedactor {
                 continue;
             }
             let w = trimmed.len() < 6;
-            raw_secrets.push(val.clone());
+            raw_secrets.push((val.clone(), w));
             for form in forms(val) {
                 if form.len() >= 3 {
                     add(form.clone(), w || form.len() < 4);
@@ -300,7 +300,7 @@ impl DynamicSecretRedactor {
                 i += c.len_utf8();
             }
         }
-        super::sensitive_redaction::redact_normalized_secrets(
+        super::sensitive_redaction::redact_normalized_secrets_with_flags(
             &out,
             &self.raw_secrets,
             goat2_host_secrets::redact::replacement(),

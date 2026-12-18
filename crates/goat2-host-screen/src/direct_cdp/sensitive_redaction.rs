@@ -117,10 +117,39 @@ pub(crate) fn redact_normalized_secrets(
     secrets: &[String],
     replacement: &str,
 ) -> String {
-    let needles = prepare_normalized_needles(secrets);
-    if needles.is_empty() || text.is_empty() {
+    let entries: Vec<(String, bool)> = secrets.iter().map(|s| (s.clone(), false)).collect();
+    redact_normalized_secrets_with_flags(text, &entries, replacement)
+}
+
+/// Redacts secrets after zero-width/whitespace normalization while respecting per-secret
+/// `word_bounded` requirements (for example 3-5 char secret-named cookies).
+pub(crate) fn redact_normalized_secrets_with_flags(
+    text: &str,
+    secrets: &[(String, bool)],
+    replacement: &str,
+) -> String {
+    if secrets.is_empty() || text.is_empty() {
         return text.to_owned();
     }
+    let mut unique: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for (raw, caller_wb) in secrets {
+        let norm = normalize_for_secret_match(raw).trim().to_owned();
+        if norm.is_empty() {
+            continue;
+        }
+        let wb = *caller_wb || needs_word_boundary(&norm);
+        // If any source requires an unbounded match for the same string, preserve unboundedness.
+        unique
+            .entry(norm)
+            .and_modify(|old| *old &= wb)
+            .or_insert(wb);
+    }
+    if unique.is_empty() {
+        return text.to_owned();
+    }
+    let mut needles: Vec<(String, bool)> = unique.into_iter().collect();
+    needles.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+
     let (norm, spans) = normalize_with_spans(text);
     if norm.is_empty() || spans.is_empty() {
         return text.to_owned();
@@ -139,11 +168,10 @@ pub(crate) fn redact_normalized_secrets(
     };
 
     let mut orig_ranges: Vec<(usize, usize)> = Vec::new();
-    for needle in &needles {
-        let word_bounded = needs_word_boundary(needle);
+    for (needle, word_bounded) in &needles {
         for (start_byte, _) in norm.match_indices(needle) {
             let end_byte = start_byte + needle.len();
-            if word_bounded && !normalized_word_boundaries(&norm, start_byte, end_byte) {
+            if *word_bounded && !normalized_word_boundaries(&norm, start_byte, end_byte) {
                 continue;
             }
             let Some(start_ci) = char_index_at(start_byte) else {

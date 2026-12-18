@@ -139,6 +139,51 @@ fn bounded_ax_formatting_enforces_limit_node_cap_and_handles_cycles() {
     assert_eq!(formatted.lines.len(), 5);
     assert!(formatted.truncated);
     assert!(formatted.omitted_count >= 15);
+
+    // P1 #9: max_depth MUST prune deep subtrees (never re-emitting them at depth 0) AND redact protected nodes.
+    let deep_and_secret = json!({
+        "nodes": [
+            {
+                "nodeId": "r",
+                "role": {"type": "role", "value": "textbox"},
+                "name": {"type": "computedString", "value": "Password"},
+                "value": {"type": "string", "value": "hunter2"},
+                "properties": [{"name": "protected", "value": {"type": "boolean", "value": true}}],
+                "childIds": ["c1"]
+            },
+            {
+                "nodeId": "c1",
+                "role": {"type": "role", "value": "generic"},
+                "name": {"type": "computedString", "value": "depth-1"},
+                "childIds": ["c2"]
+            },
+            {
+                "nodeId": "c2",
+                "role": {"type": "role", "value": "text"},
+                "name": {"type": "computedString", "value": "too-deep-node"}
+            }
+        ]
+    });
+    let pruned = format_ax_tree_bounded(
+        &deep_and_secret,
+        &AxFormatOptions {
+            limit: 20,
+            max_depth: 1,
+        },
+    );
+    assert_eq!(pruned.node_count, 2);
+    assert_eq!(pruned.omitted_count, 1);
+    assert!(pruned.truncated);
+    assert!(
+        !pruned.lines.join("\n").contains("too-deep-node"),
+        "depth-pruned node must not be emitted at depth 0"
+    );
+    assert!(
+        !pruned.lines.join("\n").contains("hunter2")
+            && pruned.lines[0].contains(super::redact::FIXED_PASSWORD_MASK),
+        "protected AX node value must be masked in formatted output: {:?}",
+        pruned.lines
+    );
 }
 
 #[tokio::test]
@@ -243,8 +288,17 @@ async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
             worker_url: None,
         },
     );
+    state.sessions.insert(
+        "sess-oopif-nested".to_owned(),
+        SessionRole::Child {
+            tab: Some("tab-1".to_owned()),
+            context: Some("ctx-1".to_owned()),
+            worker_url: None,
+        },
+    );
     let mut frame_sessions = HashMap::new();
     frame_sessions.insert("oopif-1".to_owned(), "sess-oopif-1".to_owned());
+    frame_sessions.insert("oopif-nested".to_owned(), "sess-oopif-nested".to_owned());
     state.tabs.insert(
         "tab-1".to_owned(),
         TabEntry {
@@ -293,8 +347,15 @@ async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
     cleanup_detached_oopif(&mut state, Some("sess-oopif-1"), None, None);
     assert!(!state.sessions.contains_key("sess-oopif-1"));
     assert!(
-        !state.tabs["tab-1"].frame_sessions.contains_key("oopif-1"),
-        "frame_sessions must remove detached OOPIF"
+        !state.sessions.contains_key("sess-oopif-nested"),
+        "nested child OOPIF session must be cleaned up (P1 #8)"
+    );
+    assert!(
+        !state.tabs["tab-1"].frame_sessions.contains_key("oopif-1")
+            && !state.tabs["tab-1"]
+                .frame_sessions
+                .contains_key("oopif-nested"),
+        "frame_sessions must remove detached OOPIF and nested child OOPIFs"
     );
     assert!(
         !state.frames.url.contains_key("oopif-1") && !state.frames.url.contains_key("oopif-nested"),

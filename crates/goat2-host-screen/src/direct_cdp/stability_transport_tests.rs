@@ -434,4 +434,84 @@ async fn zero_window_macos_fallback_and_liveness_and_reattach_recovery() {
             .any(|(_, m, _)| m == "Page.reload"),
         "Target.crashed recovery must reload the re-attached session"
     );
+    assert!(
+        transport
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, m, _)| m == "Emulation.setDeviceMetricsOverride"),
+        "reattach must restore viewport emulation"
+    );
+
+    // P0 #4: Duplicate in-flight crash recovery returns AlreadyInFlight and must NOT drop the tab.
+    browser
+        .reattaching_tabs
+        .lock()
+        .unwrap()
+        .insert("tab-1".to_owned());
+    let dup = recover_crashed_target_once(&browser, "tab-1", soon()).await;
+    assert_eq!(dup, Err(super::stability::ReattachError::AlreadyInFlight));
+    assert!(
+        browser.with_tab("tab-1", |_| ()).is_some(),
+        "AlreadyInFlight must not drop the live tab"
+    );
+    browser.reattaching_tabs.lock().unwrap().remove("tab-1");
+}
+
+#[tokio::test]
+async fn shared_ws_instance_guard_suppresses_stale_socket_and_timeout_preserves_siblings() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let id = frame["id"].as_u64().unwrap();
+                    let method = frame["method"].as_str().unwrap().to_owned();
+                    if method == "Test.silent" {
+                        continue;
+                    }
+                    ws.send(Message::Text(
+                        json!({"id": id, "result": {"ok": method}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+            });
+        }
+    });
+
+    let url = format!("ws://{addr}/devtools/browser/shared");
+    let shared_guard = WsInstanceGuard::new();
+    let (conn1, _ev1) = CdpConnection::connect_ws_guarded(&url, soon(), shared_guard.clone())
+        .await
+        .unwrap();
+    // P1 #5: Single-call deadline timeout on a shared CallFence must NOT cancel sibling calls.
+    let fence = CallFence::new();
+    let short_deadline = Instant::now() + Duration::from_millis(40);
+    let (timed_out, sibling) = tokio::join!(
+        conn1.call_fenced(None, "Test.silent", json!({}), short_deadline, Some(&fence)),
+        conn1.call_fenced(None, "Test.fast", json!({}), soon(), Some(&fence)),
+    );
+    assert_eq!(timed_out.unwrap_err(), CdpError::Timeout);
+    assert_eq!(sibling.unwrap()["ok"], "Test.fast");
+
+    // P1 #6: Activating a second connection on the shared guard supersedes conn1 cleanly.
+    let (conn2, _ev2) = CdpConnection::connect_ws_guarded(&url, soon(), shared_guard)
+        .await
+        .unwrap();
+    assert_eq!(
+        conn2
+            .call(None, "Test.active", json!({}), soon())
+            .await
+            .unwrap()["ok"],
+        "Test.active"
+    );
+    conn1.close_now();
+    assert!(!conn2.is_closed());
 }

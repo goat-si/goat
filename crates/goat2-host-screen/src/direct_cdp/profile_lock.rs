@@ -74,6 +74,32 @@ pub(crate) struct ProfileLock {
     nonce: String,
 }
 
+/// Grace window before an unparseable lockfile is treated as corrupt (guards against non-atomic writers).
+const CORRUPT_LOCK_GRACE: Duration = Duration::from_secs(2);
+
+/// Atomically publishes `bytes` to `path` by writing+fsyncing a unique sibling temp file and
+/// linking it via `hard_link` (atomic `AlreadyExists` with complete contents on first visibility).
+fn atomic_create_lockfile(profile_dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = profile_dir.join(format!("{LOCK_FILE_NAME}.tmp-{}", random_nonce()));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    drop(file);
+    let link_res = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    link_res
+}
+
+fn lockfile_older_than(path: &Path, min_age: Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|mtime| mtime.elapsed().ok())
+        .is_some_and(|age| age >= min_age)
+}
+
 impl ProfileLock {
     /// Atomically acquires `<profile_dir>/.goat2-cdp.lock`, reclaiming stale locks whose PID is
     /// dead or whose heartbeat has expired past `stale_after`.
@@ -97,12 +123,8 @@ impl ProfileLock {
             let serialized =
                 serde_json::to_vec(&payload).map_err(|e| ProfileLockError::Io(e.to_string()))?;
 
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut file) => {
-                    if let Err(err) = file.write_all(&serialized).and_then(|()| file.sync_all()) {
-                        let _ = std::fs::remove_file(&path);
-                        return Err(ProfileLockError::Io(err.to_string()));
-                    }
+            match atomic_create_lockfile(profile_dir, &path, &serialized) {
+                Ok(()) => {
                     return Ok(Self {
                         path,
                         pid,
@@ -112,8 +134,14 @@ impl ProfileLock {
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     let Some(existing) = read_lock_payload(&path) else {
-                        // Corrupt/empty lockfile: remove and retry atomic creation.
-                        let _ = std::fs::remove_file(&path);
+                        if !lockfile_older_than(&path, CORRUPT_LOCK_GRACE) {
+                            return Err(ProfileLockError::AlreadyHeld { pid: 0 });
+                        }
+                        let reclaim_tmp = profile_dir
+                            .join(format!("{LOCK_FILE_NAME}.reclaim-{}", random_nonce()));
+                        if std::fs::rename(&path, &reclaim_tmp).is_ok() {
+                            let _ = std::fs::remove_file(&reclaim_tmp);
+                        }
                         continue;
                     };
                     let heartbeat_expired = now.saturating_sub(existing.heartbeat_ms) > stale_ms;
@@ -122,7 +150,7 @@ impl ProfileLock {
                         return Err(ProfileLockError::AlreadyHeld { pid: existing.pid });
                     }
                     // Reclaim stale lock safely: move aside with a unique temp name before unlink
-                    // so concurrent reclaimers race cleanly on `create_new(true)`.
+                    // so concurrent reclaimers race cleanly on atomic hard_link publication.
                     let reclaim_tmp =
                         profile_dir.join(format!("{LOCK_FILE_NAME}.reclaim-{}", random_nonce()));
                     if std::fs::rename(&path, &reclaim_tmp).is_ok() {

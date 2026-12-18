@@ -101,7 +101,8 @@ impl Browser {
             proxy_url: proxy.proxy_url(),
             sandbox: options.sandbox,
         };
-        let (process, conn, events) = BrowserProcess::launch(&spec, deadline).await?;
+        let (process, conn, events) =
+            BrowserProcess::launch_guarded(&spec, deadline, options.ws_guard.clone()).await?;
         let transport: Arc<dyn CdpTransport> = Arc::new(conn);
         let lifecycle: Arc<dyn TabLifecycleAdapter> =
             Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
