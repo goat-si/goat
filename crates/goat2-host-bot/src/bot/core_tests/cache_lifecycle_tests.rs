@@ -60,7 +60,7 @@ impl BotCacheLifecycleHook for Recorder {
             .unwrap()
             .iter()
             .any(|s| matches!(s, Seen::Settled(x) if &x.thread == thread));
-        stopped.then(|| CacheKeepWarmStatus {
+        stopped.then_some(CacheKeepWarmStatus {
             state: CacheKeepWarmState::Stopped,
             action: CacheLifecycleAction::Keepwarm,
             pings_sent: 1,

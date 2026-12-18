@@ -58,7 +58,7 @@
   "settings.bot.economy.cache.off": "끔",
   "settings.bot.economy.cache.title": "1시간 캐시",
   "settings.bot.economy.cache.window": "캐시 유지",
-  "settings.bot.economy.cache.windowDescription": "마지막 답변 후 약 50분마다 작은 캐시 요청을 전송해요.",
+  "settings.bot.economy.cache.windowDescription": "열려 있는 채팅에서 직접 메시지를 보낸 뒤 약 50분마다 작은 캐시 요청을 전송해요.",
   "settings.bot.economy.fast.allowEffort": "낮은 추론 강도 허용",
   "settings.bot.economy.fast.allowEffortDescription": "적합한 빠른 모델이 없으면 추론을 덜 사용해요.",
   "settings.bot.economy.fast.automatic": "자동",

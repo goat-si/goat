@@ -3,6 +3,11 @@
 //! Strict mode is safe to request only after the provider supports it and the host has wired both
 //! streamed argument validation and permission/D5 policy mediation. A per-provider preference is
 //! a preference on an already verified route, never evidence that the route is verified.
+//!
+//! Destructive and security tools (deleting, removing, handoffs, `pull_request.action`,
+//! approvals, permissions, credentials, ...: [is_strict_protected]) never get `strict: false`,
+//! whatever the provider's preference says: on a verified route they always get `strict: true`,
+//! and an unverified route omits the key for every tool, as before.
 
 use serde_json::Value;
 
@@ -26,13 +31,119 @@ pub const LIVE_ROUTE: ToolSchemaStrictRoute = ToolSchemaStrictRoute {
     tool_schema_strict: None,
 };
 
-/// Resolves the value to emit, or `None` to omit `strict` on an unverified route.
-pub fn resolve_openai_tool_strict(route: &ToolSchemaStrictRoute) -> Option<bool> {
+/// Who the tool is, as far as strict mode cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolStrictIdentity<'a> {
+    /// The tool's name as the model sees it (`delete_thread`, `pull_request.action`,
+    /// `mcp__goat__handoff_create`, `deleteThread`, ...).
+    pub name: &'a str,
+    /// The MCP `destructiveHint` annotation, when the tool declares one.
+    pub destructive_hint: Option<bool>,
+}
+
+/// Word stems that mark a destructive or security tool. A name token starting with one of them
+/// protects the tool; a false match only keeps a tool strict, never loosens one.
+pub const STRICT_PROTECTED_STEMS: &[&str] = &[
+    "delet",
+    "remov",
+    "destroy",
+    "purg",
+    "wipe",
+    "eras",
+    "drop",
+    "truncat",
+    "revok",
+    "kill",
+    "terminat",
+    "reset",
+    "force",
+    "merg",
+    "handoff",
+    "approv",
+    "deny",
+    "denied",
+    "decision",
+    "consent",
+    "grant",
+    "permission",
+    "escalat",
+    "elevat",
+    "sudo",
+    "secret",
+    "credential",
+    "password",
+    "token",
+    "authoriz",
+    "authenticat",
+    "login",
+    "logout",
+    "vault",
+    "uninstall",
+];
+/// Token sequences that protect a tool as a whole (`pull_request.action` merges and closes).
+pub const STRICT_PROTECTED_SEQUENCES: &[&[&str]] = &[&["pull", "request", "action"]];
+
+/// The lowercase words of a tool name: split at every non-alphanumeric character and at each
+/// lower-to-upper camelCase step (`pullRequest.action` -> `pull`, `request`, `action`).
+fn name_tokens(name: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut previous_lower = false;
+    for c in name.chars() {
+        if !c.is_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            previous_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && previous_lower && !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+        previous_lower = c.is_lowercase() || c.is_ascii_digit();
+        current.extend(c.to_lowercase());
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Whether the tool deletes, hands off, acts on a pull request, approves or touches permissions
+/// or credentials (or declares `destructiveHint: true`, or has no name to judge by). Such a tool
+/// never gets `strict: false`.
+pub fn is_strict_protected(tool: &ToolStrictIdentity<'_>) -> bool {
+    if tool.destructive_hint == Some(true) {
+        return true;
+    }
+    let tokens = name_tokens(tool.name);
+    if tokens.is_empty() {
+        return true;
+    }
+    let stem = |t: &String| STRICT_PROTECTED_STEMS.iter().any(|s| t.starts_with(s));
+    let sequence = |seq: &&[&str]| {
+        tokens
+            .windows(seq.len())
+            .any(|w| w.iter().zip(seq.iter()).all(|(t, s)| t == s))
+    };
+    tokens.iter().any(stem) || STRICT_PROTECTED_SEQUENCES.iter().any(sequence)
+}
+
+/// Resolves the value to emit for `tool`, or `None` to omit `strict` on an unverified route.
+/// A protected tool ([is_strict_protected]) is `Some(true)` on a verified route, even when the
+/// provider prefers `strict: false`.
+pub fn resolve_openai_tool_strict(
+    route: &ToolSchemaStrictRoute,
+    tool: &ToolStrictIdentity<'_>,
+) -> Option<bool> {
     if route.supports_strict_mode != Some(true)
         || !route.host_argument_validation_wired
         || !route.permission_mediation_wired
     {
         return None;
+    }
+    if is_strict_protected(tool) {
+        return Some(true);
     }
     Some(route.tool_schema_strict.unwrap_or(false))
 }
@@ -75,6 +186,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const LOOKUP: ToolStrictIdentity<'static> = ToolStrictIdentity {
+        name: "lookup",
+        destructive_hint: None,
+    };
+
+    fn named(name: &str) -> ToolStrictIdentity<'_> {
+        ToolStrictIdentity {
+            name,
+            destructive_hint: None,
+        }
+    }
+
     fn route(
         supports_strict_mode: Option<bool>,
         host_argument_validation_wired: bool,
@@ -95,12 +218,10 @@ mod tests {
             for validation in [false, true] {
                 for mediation in [false, true] {
                     for override_value in [None, Some(false), Some(true)] {
-                        let actual = resolve_openai_tool_strict(&route(
-                            supports,
-                            validation,
-                            mediation,
-                            override_value,
-                        ));
+                        let actual = resolve_openai_tool_strict(
+                            &route(supports, validation, mediation, override_value),
+                            &LOOKUP,
+                        );
                         let verified = supports == Some(true) && validation && mediation;
                         let expected = verified.then_some(override_value.unwrap_or(false));
                         assert_eq!(
@@ -122,16 +243,129 @@ mod tests {
             route(Some(true), true, false, Some(true)),
             route(Some(true), false, false, Some(true)),
         ] {
-            assert_eq!(resolve_openai_tool_strict(&unverified), None);
+            assert_eq!(resolve_openai_tool_strict(&unverified, &LOOKUP), None);
         }
         assert_eq!(
-            resolve_openai_tool_strict(&route(Some(true), true, true, Some(true))),
+            resolve_openai_tool_strict(&route(Some(true), true, true, Some(true)), &LOOKUP),
             Some(true)
         );
         assert_eq!(
-            resolve_openai_tool_strict(&route(Some(true), true, true, None)),
+            resolve_openai_tool_strict(&route(Some(true), true, true, None), &LOOKUP),
             Some(false)
         );
+    }
+
+    /// Destructive and security tools, in every naming style the routes use.
+    const PROTECTED: &[&str] = &[
+        "delete_thread",
+        "thread.delete",
+        "deleteThread",
+        "artifact.delete",
+        "mcp__goat__artifact_delete",
+        "remove_worktree",
+        "handoff.create",
+        "mcp__goat_direct__handoff_create",
+        "goat_handoff_create",
+        "pull_request.action",
+        "pull_request_action",
+        "pullRequestAction",
+        "mcp__goat__goat_pull_request_action",
+        "approve_request",
+        "approval.respond",
+        "request_approval",
+        "deny_permission",
+        "decision.request",
+        "permissions.grant",
+        "revoke_token",
+        "secret.write",
+        "kill_process",
+        "git_force_push",
+        "merge_branch",
+    ];
+
+    #[test]
+    fn destructive_and_security_tools_never_get_strict_false() {
+        for name in PROTECTED {
+            let tool = named(name);
+            assert!(is_strict_protected(&tool), "{name} is protected");
+            for supports in [None, Some(false), Some(true)] {
+                for validation in [false, true] {
+                    for mediation in [false, true] {
+                        for override_value in [None, Some(false), Some(true)] {
+                            let r = route(supports, validation, mediation, override_value);
+                            let actual = resolve_openai_tool_strict(&r, &tool);
+                            assert_ne!(actual, Some(false), "{name} on {r:?}");
+                            let verified = supports == Some(true) && validation && mediation;
+                            assert_eq!(actual, verified.then_some(true), "{name} on {r:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_provider_preferring_strict_false_still_keeps_protected_tools_strict() {
+        let loose = route(Some(true), true, true, Some(false));
+        assert_eq!(resolve_openai_tool_strict(&loose, &LOOKUP), Some(false));
+        for name in [
+            "thread.delete",
+            "handoff.create",
+            "pull_request.action",
+            "approve",
+        ] {
+            let mut tool = json!({"type": "function", "name": name, "parameters": {}});
+            apply_openai_tool_strict(&mut tool, resolve_openai_tool_strict(&loose, &named(name)));
+            assert_eq!(tool["strict"], json!(true), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_destructive_hint_or_a_missing_name_protects_the_tool() {
+        let hinted = ToolStrictIdentity {
+            name: "lookup",
+            destructive_hint: Some(true),
+        };
+        assert!(is_strict_protected(&hinted));
+        assert!(is_strict_protected(&named("")));
+        assert!(is_strict_protected(&named("__")));
+        let not_hinted = ToolStrictIdentity {
+            name: "lookup",
+            destructive_hint: Some(false),
+        };
+        assert!(!is_strict_protected(&not_hinted));
+    }
+
+    #[test]
+    fn ordinary_tools_follow_the_provider_preference() {
+        for name in [
+            "lookup",
+            "thread.read",
+            "pull_request.read",
+            "pull_request.list",
+            "web_search",
+            "file_read",
+            "list_models",
+            "requestStatus",
+        ] {
+            assert!(!is_strict_protected(&named(name)), "{name} is ordinary");
+            let r = route(Some(true), true, true, None);
+            assert_eq!(resolve_openai_tool_strict(&r, &named(name)), Some(false));
+        }
+    }
+
+    #[test]
+    fn camel_case_and_separators_split_into_words() {
+        assert_eq!(
+            name_tokens("pullRequest.action"),
+            ["pull", "request", "action"]
+        );
+        assert_eq!(
+            name_tokens("mcp__goat__thread_send"),
+            ["mcp", "goat", "thread", "send"]
+        );
+        assert_eq!(name_tokens("HTTPGet"), ["httpget"]);
+        assert!(name_tokens("..").is_empty());
     }
 
     #[test]
@@ -183,9 +417,11 @@ mod tests {
 
     #[test]
     fn live_route_never_emits_strict() {
-        assert_eq!(resolve_openai_tool_strict(&LIVE_ROUTE), None);
+        assert_eq!(resolve_openai_tool_strict(&LIVE_ROUTE, &LOOKUP), None);
+        let delete = named("thread.delete");
+        assert_eq!(resolve_openai_tool_strict(&LIVE_ROUTE, &delete), None);
         let mut tool = json!({"type": "function", "name": "lookup", "strict": true});
-        apply_openai_tool_strict(&mut tool, resolve_openai_tool_strict(&LIVE_ROUTE));
+        apply_openai_tool_strict(&mut tool, resolve_openai_tool_strict(&LIVE_ROUTE, &LOOKUP));
         assert_eq!(tool, json!({"type": "function", "name": "lookup"}));
     }
 }

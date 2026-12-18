@@ -58,7 +58,7 @@
   "settings.bot.economy.cache.off": "Выкл.",
   "settings.bot.economy.cache.title": "Кэш на 1 час",
   "settings.bot.economy.cache.window": "Поддерживать кэш",
-  "settings.bot.economy.cache.windowDescription": "Отправлять небольшой кэшированный запрос примерно каждые 50 минут после последнего ответа.",
+  "settings.bot.economy.cache.windowDescription": "После вашего собственного сообщения в открытом чате отправлять небольшой кэшированный запрос примерно каждые 50 минут.",
   "settings.bot.economy.fast.allowEffort": "Разрешить меньшие усилия рассуждения",
   "settings.bot.economy.fast.allowEffortDescription": "Использовать меньше рассуждений, если быстрая модель не подходит.",
   "settings.bot.economy.fast.automatic": "Автоматически",

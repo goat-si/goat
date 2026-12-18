@@ -16,8 +16,9 @@ Backlog: B-13. Branch `feat/bot-sprint-w2-b13-fast-tier-keepwarm` from `origin/g
 
 ## Loop
 
-`$cxc-loop` is not installed on the lane VM; the lane followed Plan, Audit, Build, Check, Done by
-hand (this entry). Sub-lanes: Grok 4.7 (keepwarm manager; its run ended on a provider billing limit
+`$cxc-loop` was not installed on the lane VM when the lane started. It was installed later, but it
+expects a host goal and goalplan this lane never had, so the lane kept following Plan, Audit,
+Build, Check, Done by hand (this entry). Sub-lanes: Grok 4.7 (keepwarm manager; its run ended on a provider billing limit
 right after its 27 tests passed, the lane owner finished verification), Kimi 3.1 (web settings and
 inspector, OpenAI `strict` resolver; its first run ended on a provider rate limit and a second run
 finished it). Independent review: Astra 6.3 (high effort, default tier).
@@ -100,6 +101,46 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
   validation and permission mediation are both wired; an override never forces emission), JSON
   application for Chat and Responses shapes with stale-key removal, and `LIVE_ROUTE` (resolves None).
 
+## Owner and GOAT2GOAT requirements (2026-12-18, shared service layer)
+
+The owner asked that B-13 sit in the shared service layer so other threads can opt in later, with
+conservative defaults. How each point holds on the final head:
+
+1. **Fast tier never changes a coding thread or its billing tier.** The routing rules
+   (`goat2-host-ports` `bot::fast_route`) do not depend on the thread kind. A thread routes only
+   with an enabled opt-in, and the only opt-in source today is `BotProfile.fastRouting`. A coding
+   thread has none and keeps its model (live host test
+   `a_coding_thread_never_routes_even_beside_an_opted_in_bot`). Every routed selection runs on the
+   standard service tier. The primary's `serviceTier` (Codex Fast is `priority`, alias `fast`) is
+   dropped, `serviceTier: default` is pinned when the model has a tier menu, and a model whose menu
+   lacks `default` is never a route (`a_fast_route_always_runs_on_the_standard_service_tier`;
+   carrying the primary's tier fails it). Automated, agent, routine and background turns never
+   route.
+2. **Keepwarm and expiry compaction serve opted-in, open, recently active threads only.** A turn
+   arms only when a person's own message started its run (`cache_lifecycle::person_turn` reads the
+   run's `run.started` inputs. A system, routine, webhook, board-wake, child, agent or MCP input, or
+   a usage-limit retry, never arms). It also arms only on an open thread (`thread_open`, meaning
+   neither the thread nor its bot is archived and the chat tab is not closed). Dispatch checks
+   openness again. The window (3 to 24 hours, chosen by the person) counts from that person's turn,
+   and new input ends it. Threads without an opt-in source are never armed. The settings text now
+   says this.
+3. **Destructive and security tools never get `strict: false`.** `resolve_openai_tool_strict` now
+   takes a `ToolStrictIdentity` (name, MCP `destructiveHint`). `is_strict_protected` covers
+   delete, remove, handoff, `pull_request.action`, approval, decision, permission, grant, revoke,
+   secret, credential, token, merge, force and related stems in every naming style (dotted, snake,
+   camelCase, MCP-prefixed), plus a missing name. On a verified route these tools always resolve to
+   `Some(true)`, even when the provider prefers `false`. Unverified routes still omit the key for
+   every tool. Tests sweep all route and override combinations. Removing the guard fails 2 tests.
+4. **Settings registry.** B-13 adds no server settings key: `fastRouting` and `cachePolicy` are
+   `BotProfile` fields changed through `update_bot`, and `ServerSettingsPatch` is unchanged, so
+   `SETTINGS_ACCESS` needs no new entry. The settings access and parity tests were run (see
+   Verification). Opening fast routing or keepwarm to general threads later needs a real opt-in
+   setting, and that key must be classified in `SETTINGS_ACCESS`.
+5. **Option (a), OPT-13 and mobile.** Option (a) is unchanged. `git merge-tree` of the final head
+   with OPT-13 (#6424, `054dadd5`) is conflict-free. The shared files are `ws_host.rs`,
+   `host-ports/src/api.rs` and `thread-store/src/store.rs`, with additive edits on both sides.
+   `apps/mobile` is untouched.
+
 ## Known gaps
 
 - **Open gap (Stage 2 follow-up)**: an automatic post-send retry on the bot's own model after a
@@ -139,7 +180,11 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
   top of `df17c81d`: post-send retry, latch and reason prefix removed; `begin_run.rs` is byte-identical
   to base; the web card hides for remote bots. The P2s on the retry marker and the stop-held
   `queued_run.start` retry no longer apply.
-- Round 4 (final, against the Option (a) contract): see below.
+- Round 4 (`ed384fb0`, against the Option (a) contract): PASS, 0 P0 / 0 P1. P2: the card's
+  capability hooks still subscribed to the home client for a remote bot. Fixed in `59692159`: both
+  hooks get a null client for a remote bot, and a test asserts it. P2: dispatch should bind jobs to
+  the armed instance and session before a production driver ships (Known gaps).
+- Round 5 (final head, against Option (a) and the owner requirements above): see Verification.
 
 ## Verification (fresh, this VM)
 

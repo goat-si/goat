@@ -278,20 +278,11 @@ impl Drop for BudgetReservation {
     }
 }
 
+#[derive(Default)]
 struct ThreadSlot {
     generation: u64,
     task: Option<tokio::task::JoinHandle<()>>,
     status: Option<CacheKeepWarmStatus>,
-}
-
-impl Default for ThreadSlot {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            task: None,
-            status: None,
-        }
-    }
 }
 
 struct Inner {

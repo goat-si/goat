@@ -58,7 +58,7 @@
   "settings.bot.economy.cache.off": "关闭",
   "settings.bot.economy.cache.title": "1 小时缓存",
   "settings.bot.economy.cache.window": "保持缓存",
-  "settings.bot.economy.cache.windowDescription": "上次回复后，每约 50 分钟发送一次小型缓存请求。",
+  "settings.bot.economy.cache.windowDescription": "在打开的聊天中发送你自己的消息后，每约 50 分钟发送一次小型缓存请求。",
   "settings.bot.economy.fast.allowEffort": "允许较低的推理强度",
   "settings.bot.economy.fast.allowEffortDescription": "没有合适的快速模型时减少推理。",
   "settings.bot.economy.fast.automatic": "自动",

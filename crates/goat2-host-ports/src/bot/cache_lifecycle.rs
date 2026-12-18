@@ -143,21 +143,23 @@ impl BotCacheLifecycleHook for NoCacheLifecycle {
 mod tests {
     use super::*;
 
+    // The schedule's invariants, checked when the crate compiles.
+    const _: () = assert!(
+        PING_AFTER_MS + BUSY_RETRY_MS < CACHE_TTL_MS,
+        "the retry still lands warm"
+    );
+    const _: () = assert!(MIN_TTL_MS >= 3_600_000);
+    const _: () = assert!(MIN_COMPACT_TOKENS > MIN_KEEPWARM_TOKENS);
+
     #[test]
     fn constants_match_the_spec() {
         assert_eq!(PING_AFTER_MS, 3_000_000);
-        assert!(
-            PING_AFTER_MS + BUSY_RETRY_MS < CACHE_TTL_MS,
-            "the retry still lands warm"
-        );
         assert_eq!(
             (CACHE_TTL_MS as f64 * FIRE_AT_TTL_SHARE) as u64,
             54 * 60_000
         );
-        assert!(MIN_TTL_MS >= 3_600_000);
         assert_eq!(DEFAULT_WINDOW_MINUTES, 180);
         assert_eq!(MAX_WINDOW_MINUTES, 1_440);
-        assert!(MIN_COMPACT_TOKENS > MIN_KEEPWARM_TOKENS);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use goat2_contracts::{
     ModelSelection, ProviderOptionDescriptor, QueuedInput, RunId, ServerProviderEntry, ThreadCard,
-    ThreadId, ThreadKind,
+    ThreadKind,
 };
 use goat2_host_ports::bot::fast_route::{
     self, CatalogModel, CatalogOption, EFFORT_OPTION_ID, FastRoute, FastRouteTurn,

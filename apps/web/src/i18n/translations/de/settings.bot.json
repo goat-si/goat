@@ -58,7 +58,7 @@
   "settings.bot.economy.cache.off": "Aus",
   "settings.bot.economy.cache.title": "1-Stunden-Cache",
   "settings.bot.economy.cache.window": "Cache warm halten",
-  "settings.bot.economy.cache.windowDescription": "Nach der letzten Antwort etwa alle 50 Minuten eine kleine zwischengespeicherte Anfrage senden.",
+  "settings.bot.economy.cache.windowDescription": "Nach deiner eigenen Nachricht in einem offenen Chat etwa alle 50 Minuten eine kleine zwischengespeicherte Anfrage senden.",
   "settings.bot.economy.fast.allowEffort": "Geringeren Reasoning-Aufwand erlauben",
   "settings.bot.economy.fast.allowEffortDescription": "Weniger Reasoning verwenden, wenn kein schnelleres Modell passt.",
   "settings.bot.economy.fast.automatic": "Automatisch",

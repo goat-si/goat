@@ -58,7 +58,7 @@
   "settings.bot.economy.cache.off": "Desactivado",
   "settings.bot.economy.cache.title": "Caché de 1 hora",
   "settings.bot.economy.cache.window": "Mantener la caché activa",
-  "settings.bot.economy.cache.windowDescription": "Envía una pequeña solicitud en caché cada 50 minutos aproximadamente tras la última respuesta.",
+  "settings.bot.economy.cache.windowDescription": "Tras tu propio mensaje en un chat abierto, envía una pequeña solicitud en caché cada 50 minutos aproximadamente.",
   "settings.bot.economy.fast.allowEffort": "Permitir menos esfuerzo de razonamiento",
   "settings.bot.economy.fast.allowEffortDescription": "Usa menos razonamiento cuando ningún modelo más rápido sea adecuado.",
   "settings.bot.economy.fast.automatic": "Automático",

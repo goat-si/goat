@@ -234,6 +234,34 @@ async fn fast_replies_are_off_by_default() {
     host.shutdown().await;
 }
 
+/// Owner requirement: a coding (user) thread keeps its own model for every message, even next to
+/// a bot that opted in on the same host and instance; only an opted-in thread is ever routed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_coding_thread_never_routes_even_beside_an_opted_in_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, codex) = host_with_catalog(dir.path(), |_| {}).await;
+    let bot = member(&host);
+    enable_fast(&host, &bot, "fast-on").await;
+    let start: goat2_contracts::ClientFrame = serde_json::from_value(json!({
+        "type": "start_thread", "reqId": "coding", "clientRequestId": "coding",
+        "kind": "user", "title": "Coding",
+        "modelSelection": {"instanceId": "codex", "model": "claude-opus-5"},
+        "cwd": dir.path(), "text": "hello"
+    }))
+    .unwrap();
+    let tid = host.command(start).await.unwrap().thread_id.unwrap();
+    eventually("first turn", || turn_models(&codex, &tid).len() == 1).await;
+    finish(&host, &codex, &tid, "Hi.").await;
+    for (n, text) in ["thanks", "고마워", "hi"].into_iter().enumerate() {
+        say(&host, &tid, &format!("c-{n}"), text).await;
+        eventually("next turn", || turn_models(&codex, &tid).len() == n + 2).await;
+        finish(&host, &codex, &tid, "Sure.").await;
+    }
+    assert_eq!(turn_models(&codex, &tid), ["claude-opus-5"; 4]);
+    assert!(accepted_kinds(&host, &tid).iter().all(Option::is_none));
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_opted_in_quick_message_runs_on_the_same_instance_fast_sibling() {
     let dir = tempfile::tempdir().unwrap();

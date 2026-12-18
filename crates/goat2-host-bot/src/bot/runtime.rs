@@ -400,7 +400,7 @@ impl BotRuntime for BotService {
         let bot = card_kind == ThreadKind::Bot;
         super::run_finished(host, card_kind, thread, run, outcome, last_answer);
         if bot {
-            super::cache_lifecycle::run_finished(host, thread, outcome);
+            super::cache_lifecycle::run_finished(host, thread, run, outcome);
         }
     }
 

@@ -227,7 +227,8 @@ fn explicit_fast_model_must_be_in_the_same_catalog() {
     )
     .unwrap();
     assert_eq!(route.selection.model, "claude-haiku-4");
-    assert_eq!(route.selection.options, None);
+    // No parent options to carry; the model's tier menu gets the standard tier pinned.
+    assert_eq!(route.selection.options, Some(vec![standard()]));
     assert!(
         resolve_fast_route(&pick("gpt-5-mini"), &quick("hi"), &primary, &codex(), &cat).is_none()
     );
@@ -326,4 +327,119 @@ fn effort_downgrade_needs_opt_in_no_pin_and_a_catalog_value() {
     let mut bare = model("claude-opus-5", 200_000);
     bare.options.clear();
     assert!(resolve_fast_route(&allow, &quick("hi"), &primary, &codex(), &[bare]).is_none());
+}
+
+fn standard() -> ProviderOptionSelection {
+    ProviderOptionSelection {
+        id: SERVICE_TIER_OPTION_ID.into(),
+        value: ProviderOptionSelectionValue::Text(STANDARD_SERVICE_TIER.into()),
+    }
+}
+
+fn with_tier(mut selection: ModelSelection, tier: &str) -> ModelSelection {
+    let options = selection.options.get_or_insert_with(Vec::new);
+    options.retain(|o| o.id != SERVICE_TIER_OPTION_ID);
+    options.push(ProviderOptionSelection {
+        id: SERVICE_TIER_OPTION_ID.into(),
+        value: ProviderOptionSelectionValue::Text(tier.into()),
+    });
+    selection
+}
+
+fn tiers_of(route: &FastRoute) -> Vec<ProviderOptionSelectionValue> {
+    route
+        .selection
+        .options
+        .iter()
+        .flatten()
+        .filter(|o| o.id == SERVICE_TIER_OPTION_ID)
+        .map(|o| o.value.clone())
+        .collect()
+}
+
+/// A fast route never bills a faster tier (Codex Fast is `priority`, alias `fast`): the primary's
+/// tier is never carried, the standard tier is pinned where the model has a tier menu, and a
+/// model whose menu lacks the standard tier is never a route.
+#[test]
+fn a_fast_route_always_runs_on_the_standard_service_tier() {
+    let cat = catalog();
+    let allow = BotFastRoutingConfig {
+        allow_effort_downgrade: true,
+        ..on()
+    };
+    for tier in ["priority", "fast", "flex", "default"] {
+        let primary = with_tier(sel("claude", "claude-opus-5", Some("high")), tier);
+        let sibling = resolve_fast_route(&on(), &quick("thanks"), &primary, &codex(), &cat)
+            .expect("a sibling route");
+        assert_eq!(sibling.kind, FastRouteKind::SiblingModel);
+        assert_eq!(
+            tiers_of(&sibling),
+            [standard().value.clone()],
+            "sibling from {tier}"
+        );
+        let own = [model("claude-opus-5", 200_000)];
+        let lowered = resolve_fast_route(&allow, &quick("thanks"), &primary, &codex(), &own)
+            .expect("an effort route");
+        assert_eq!(lowered.kind, FastRouteKind::EffortDowngrade);
+        assert_eq!(
+            tiers_of(&lowered),
+            [standard().value.clone()],
+            "effort from {tier}"
+        );
+    }
+
+    // A tier menu without the standard tier: neither the sibling nor the effort route exists.
+    let mut priority_only = model("claude-haiku-4", 200_000);
+    priority_only.options[1].choices = Some(vec!["priority".into()]);
+    let primary = sel("claude", "claude-opus-5", Some("high"));
+    let cat = [model("claude-opus-5", 200_000), priority_only.clone()];
+    assert!(resolve_fast_route(&on(), &quick("thanks"), &primary, &codex(), &cat).is_none());
+    let own_priority_only = CatalogModel {
+        slug: "claude-opus-5".into(),
+        ..priority_only
+    };
+    assert!(
+        resolve_fast_route(
+            &allow,
+            &quick("thanks"),
+            &primary,
+            &codex(),
+            &[own_priority_only]
+        )
+        .is_none()
+    );
+
+    // No tier menu at all: no tier is sent.
+    let mut plain = model("claude-haiku-4", 200_000);
+    plain.options.truncate(1);
+    let primary = with_tier(sel("claude", "claude-opus-5", Some("high")), "priority");
+    let cat = [model("claude-opus-5", 200_000), plain];
+    let route = resolve_fast_route(&on(), &quick("thanks"), &primary, &codex(), &cat).unwrap();
+    assert!(tiers_of(&route).is_empty());
+}
+
+/// A thread without an enabled opt-in (every coding thread today) keeps its own selection,
+/// including its tier, whatever the message and the catalog say.
+#[test]
+fn without_an_enabled_opt_in_nothing_routes() {
+    let primary = with_tier(sel("claude", "claude-opus-5", Some("high")), "default");
+    let cat = catalog();
+    let off = BotFastRoutingConfig {
+        enabled: false,
+        fast_model: Some("claude-haiku-4".into()),
+        allow_effort_downgrade: true,
+    };
+    for text in ["thanks", "hi", "ok", "?"] {
+        assert!(resolve_fast_route(&off, &quick(text), &primary, &codex(), &cat).is_none());
+        assert!(
+            resolve_fast_route(
+                &BotFastRoutingConfig::default(),
+                &quick(text),
+                &primary,
+                &codex(),
+                &cat
+            )
+            .is_none()
+        );
+    }
 }

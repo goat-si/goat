@@ -5,18 +5,28 @@
 //! through [HostCachePort] to the thread's engine factory, never as a message in the thread.
 //! Host-core only forwards (`BotRuntime::cache_keepwarm_status`, `cache_policy_changed`,
 //! `cache_keepwarm_supported`) and never depends on this crate.
+//!
+//! Only opted-in, open and recently active threads are ever served. A turn arms only when its
+//! run was started by a person's own message ([person_turn]: never a routine, webhook, board
+//! wake, agent, child or usage-limit retry), and only on an open thread ([thread_open]: neither
+//! the thread nor its bot archived, a chat tab not closed). Dispatch checks openness again. The
+//! armed window (at most [goat2_host_ports::bot::cache_lifecycle::MAX_WINDOW_MINUTES]) counts
+//! from that person's turn, so an idle or background thread is never pinged. Threads without an
+//! opt-in source (every non-bot thread today) are never armed.
 
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    BotProfile, CacheKeepWarmStatus, ProviderAuthSource, RunOutcome, ThreadCard, ThreadId,
-    ThreadKind,
+    BotProfile, CacheKeepWarmStatus, LogEvent, ProviderAuthSource, RunId, RunOutcome, ThreadCard,
+    ThreadId, ThreadKind,
 };
 use goat2_host_ports::bot::cache_lifecycle::{
     BotCacheLifecycleHook, CACHE_TTL_MS, CacheLifecyclePort, CachePingUsage, CacheRequestError,
     CacheTtlClass, CacheTurnSettled,
 };
+use goat2_host_ports::core::queue_policy::is_person_authored;
+use goat2_host_ports::core::usage_limit::retry_origin_run_of_input;
 
 use super::HostBots;
 use crate::core::{Host, WeakHost};
@@ -26,6 +36,8 @@ use crate::engine::{EngineError, EngineFactory};
 const METERED_CACHE_TTL_MS: u64 = 5 * 60_000;
 /// The provider driver whose subscription sign-in gets the 1-hour prompt cache.
 pub const ONE_HOUR_CACHE_DRIVER: &str = "claudeAgent";
+/// How many of the newest log lines [person_turn] reads for the run's start and its inputs.
+const PERSON_TURN_PAGE: usize = 400;
 
 /// The bot services' cache lifecycle hook; tests swap it ([set_hook]) before host start.
 pub struct HookSlot(RwLock<Arc<dyn BotCacheLifecycleHook>>);
@@ -130,9 +142,60 @@ fn instance_ttl_class(host: &Host, card: &ThreadCard) -> CacheTtlClass {
     })
 }
 
-/// A bot run finished: a completed turn arms its bot's cache policy, if it has one; a bot without
-/// one is forgotten.
-pub(crate) fn run_finished(host: &Host, thread: &ThreadId, outcome: &RunOutcome) {
+/// The thread is open: neither it nor its bot is archived, and it is the bot's own chat or a
+/// chat tab that is not closed.
+pub fn thread_open(bot: &BotProfile, card: &ThreadCard) -> bool {
+    chat_open(bot, &card.id, card.archived_at.is_some())
+}
+
+/// [thread_open] by the thread's id and whether it is archived.
+fn chat_open(bot: &BotProfile, thread: &ThreadId, archived: bool) -> bool {
+    if archived || bot.archived_at.is_some() {
+        return false;
+    }
+    bot.session_thread_id == *thread
+        || bot
+            .chat_tabs
+            .iter()
+            .any(|tab| tab.thread_id == *thread && tab.closed_at.is_none())
+}
+
+/// `run` was started by a person's own message: one of the inputs its `run.started` names is
+/// person-authored (a person in the app or a chat channel; never an agent, MCP tool, child, system
+/// or routine input) and not a usage-limit retry. A run whose start or inputs `events` does not
+/// show counts as not a person's.
+pub fn person_turn<'a>(events: impl IntoIterator<Item = &'a LogEvent>, run: &RunId) -> bool {
+    let events: Vec<&LogEvent> = events.into_iter().collect();
+    let Some(inputs) = events.iter().find_map(|event| match event {
+        LogEvent::RunStarted(started) if &started.run_id == run => Some(&started.input_ids),
+        _ => None,
+    }) else {
+        return false;
+    };
+    events.iter().any(|event| {
+        matches!(event, LogEvent::InputAccepted(input)
+            if inputs.contains(&input.input_id)
+                && is_person_authored(
+                    &input.from,
+                    input.created_by.as_ref(),
+                    input.sender_thread_id.as_ref(),
+                    input.creation_source.as_ref(),
+                )
+                && retry_origin_run_of_input(&input.input_id).is_none())
+    })
+}
+
+fn run_was_person_turn(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
+    let store = host.store();
+    let last = store.last_seq(thread).unwrap_or(0);
+    store
+        .read_page(thread, last + 1, PERSON_TURN_PAGE)
+        .is_ok_and(|(lines, _)| person_turn(lines.iter().map(|l| &l.event), run))
+}
+
+/// A bot run finished: a completed person's turn on an open thread arms its bot's cache policy,
+/// if it has one; anything else forgets the thread.
+pub(crate) fn run_finished(host: &Host, thread: &ThreadId, run: &RunId, outcome: &RunOutcome) {
     if *outcome != RunOutcome::Completed {
         return;
     }
@@ -140,13 +203,18 @@ pub(crate) fn run_finished(host: &Host, thread: &ThreadId, outcome: &RunOutcome)
         return;
     };
     let hook = hook(host);
-    let Some(policy) = bot.cache_policy.filter(|p| p.any_enabled()) else {
+    let Some(policy) = bot.cache_policy.clone().filter(|p| p.any_enabled()) else {
         hook.forget(thread);
         return;
     };
     let Some(card) = host.store().card(thread) else {
         return;
     };
+    // Only an open thread a person just used: never a background, routine or archived one.
+    if !thread_open(&bot, &card) || !run_was_person_turn(host, thread, run) {
+        hook.forget(thread);
+        return;
+    }
     // Nothing is armed for an engine that cannot send the requests.
     if supporting_factory(host, card.engine.provider_instance_id.as_str()).is_none() {
         hook.forget(thread);
@@ -193,8 +261,8 @@ const NOT_SENT: CacheRequestError = CacheRequestError::Failed {
 
 impl HostCachePort {
     /// The thread's engine factory and conversation, checked again at dispatch: the thread is
-    /// idle, its bot still has this part of the policy on, and its instance still has the 1-hour
-    /// cache. Busy while a run is active or input waits; never sent otherwise.
+    /// idle and still open, its bot still has this part of the policy on, and its instance still
+    /// has the 1-hour cache. Busy while a run is active or input waits; never sent otherwise.
     fn authorized(
         &self,
         thread: &ThreadId,
@@ -205,7 +273,11 @@ impl HostCachePort {
             return Err(CacheRequestError::Busy);
         }
         let card = host.store().card(thread).ok_or(NOT_SENT)?;
-        let policy = super::registry::bot_of_thread(&host, thread).and_then(|b| b.cache_policy);
+        let bot = super::registry::bot_of_thread(&host, thread).ok_or(NOT_SENT)?;
+        if !thread_open(&bot, &card) {
+            return Err(NOT_SENT);
+        }
+        let policy = bot.cache_policy;
         let on = policy.is_some_and(|p| {
             if compact {
                 p.expiry_compaction_enabled
@@ -274,6 +346,93 @@ impl CacheLifecyclePort for HostCachePort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn events(value: serde_json::Value) -> Vec<LogEvent> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn accepted(id: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut input = json!({
+            "type": "input.accepted", "inputId": id, "clientRequestId": id,
+            "from": {"kind": "user"}, "mode": "followup", "text": "hi"
+        });
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        input
+    }
+
+    fn started(run: &str, inputs: &[&str]) -> serde_json::Value {
+        json!({"type": "run.started", "runId": run, "inputIds": inputs, "generation": 1,
+               "engineRef": null})
+    }
+
+    #[test]
+    fn only_a_run_a_person_started_counts_as_recent_activity() {
+        let run = RunId::new("r1".to_owned());
+        let person = events(json!([accepted("a", json!({})), started("r1", &["a"])]));
+        assert!(person_turn(&person, &run));
+        // Background and automated starts never arm: system (routines, board wakes, webhooks),
+        // a child's report, an agent's or MCP tool's message, another thread's agent.
+        for extra in [
+            json!({"from": {"kind": "system"}}),
+            json!({"from": {"kind": "child", "threadId": "t-child"}}),
+            json!({"createdBy": "agent"}),
+            json!({"creationSource": "mcp"}),
+            json!({"senderThreadId": "t-other"}),
+        ] {
+            let lines = events(json!([accepted("a", extra.clone()), started("r1", &["a"])]));
+            assert!(!person_turn(&lines, &run), "{extra}");
+        }
+        // A person's message that is not this run's input does not count.
+        let other = events(json!([accepted("a", json!({})), started("r1", &["b"])]));
+        assert!(!person_turn(&other, &run));
+        // A run whose start the page does not show does not count.
+        assert!(!person_turn(
+            &events(json!([accepted("a", json!({}))])),
+            &run
+        ));
+        // A batch with a person's message among automated ones is the person's turn.
+        let mixed = events(json!([
+            accepted("s", json!({"from": {"kind": "system"}})),
+            accepted("a", json!({})),
+            started("r1", &["s", "a"])
+        ]));
+        assert!(person_turn(&mixed, &run));
+    }
+
+    fn bot() -> BotProfile {
+        serde_json::from_value(json!({
+            "botId": "b", "name": "B", "purpose": "chat",
+            "face": {"shape": "round", "color": "#000", "goat": false},
+            "role": "member", "sessionThreadId": "t-main",
+            "defaultModelSelection": {"instanceId": "codex", "model": "m"},
+            "chatTabs": [
+                {"threadId": "t-tab"},
+                {"threadId": "t-closed", "closedAt": "2026-12-18T00:00:00Z"}
+            ],
+            "createdAt": "2026-12-18T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_an_open_thread_is_served() {
+        let mut bot = bot();
+        let id = |s: &str| ThreadId::new(s.to_owned());
+        assert!(chat_open(&bot, &id("t-main"), false), "the bot's own chat");
+        assert!(chat_open(&bot, &id("t-tab"), false), "an open tab");
+        assert!(!chat_open(&bot, &id("t-closed"), false), "a closed tab");
+        assert!(
+            !chat_open(&bot, &id("t-elsewhere"), false),
+            "not the bot's chat"
+        );
+        assert!(!chat_open(&bot, &id("t-main"), true), "an archived thread");
+        bot.archived_at = Some("2026-12-18T00:00:00Z".into());
+        assert!(!chat_open(&bot, &id("t-main"), false), "an archived bot");
+    }
 
     #[test]
     fn only_a_claude_subscription_gets_the_one_hour_class() {

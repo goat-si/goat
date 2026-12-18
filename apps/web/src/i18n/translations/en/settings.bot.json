@@ -58,7 +58,7 @@
   "settings.bot.economy.cache.off": "Off",
   "settings.bot.economy.cache.title": "1-hour cache",
   "settings.bot.economy.cache.window": "Keep cache warm",
-  "settings.bot.economy.cache.windowDescription": "Send a small cached request about every 50 minutes after the last reply.",
+  "settings.bot.economy.cache.windowDescription": "After your own message in an open chat, send a small cached request about every 50 minutes.",
   "settings.bot.economy.fast.allowEffort": "Allow lower reasoning effort",
   "settings.bot.economy.fast.allowEffortDescription": "Use less reasoning when no faster model fits.",
   "settings.bot.economy.fast.automatic": "Automatic",

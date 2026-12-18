@@ -23,6 +23,16 @@
 //! only options the candidate offers. The effort-only fallback ([FastRouteKind::EffortDowngrade])
 //! needs [BotFastRoutingConfig::allow_effort_downgrade], no effort the person pinned, and a
 //! `low` (else `none`) value the model's catalog offers.
+//!
+//! A fast route never means a faster billing tier: every routed selection runs on the standard
+//! service tier ([STANDARD_SERVICE_TIER]). Any `serviceTier` the primary carried (Codex Fast is
+//! `priority`, alias `fast`) is dropped; a model whose catalog offers a tier menu gets the
+//! standard tier pinned, and a model whose menu lacks it is never a route.
+//!
+//! The rules are the same for every thread kind: a thread routes only when its owner opted in
+//! with an enabled config. Today the only opt-in source is a bot's
+//! `BotProfile.fastRouting`; every other thread (coding threads included) has none and keeps
+//! its model and tier untouched.
 
 use goat2_contracts::{
     BotFastRoutingConfig, FallbackKind, FallbackReason, ModelSelection, ProviderInstanceId,
@@ -44,8 +54,17 @@ pub const FAST_MODEL_MARKERS: &[&str] = &[
 ];
 /// The option id of a model's reasoning effort.
 pub const EFFORT_OPTION_ID: &str = "reasoningEffort";
+/// The option id of a model's billing tier (Codex Fast is its `priority` choice).
+pub const SERVICE_TIER_OPTION_ID: &str = "serviceTier";
+/// The tier every fast-routed turn runs on.
+pub const STANDARD_SERVICE_TIER: &str = "default";
 /// Parent options a switched model never inherits.
-pub const DROPPED_OPTION_IDS: &[&str] = &[EFFORT_OPTION_ID, "variant", "thinking"];
+pub const DROPPED_OPTION_IDS: &[&str] = &[
+    EFFORT_OPTION_ID,
+    "variant",
+    "thinking",
+    SERVICE_TIER_OPTION_ID,
+];
 /// The effort values the fallback tries, in order.
 pub const DOWNGRADE_EFFORTS: &[&str] = &["low", "none"];
 
@@ -187,18 +206,42 @@ fn offers(model: &CatalogModel, option: &ProviderOptionSelection) -> bool {
     })
 }
 
-/// The primary's options a switched model keeps: never effort or variant, only those it offers.
+/// The service tier a fast-routed turn on `model` runs with: the standard tier when the model's
+/// catalog has a tier menu offering it, nothing when it has no tier menu, and Err when its menu
+/// lacks the standard tier (the route would run on a faster, dearer tier).
+fn standard_tier(model: &CatalogModel) -> Result<Option<ProviderOptionSelection>, ()> {
+    let Some(menu) = model
+        .options
+        .iter()
+        .find(|o| o.id == SERVICE_TIER_OPTION_ID)
+    else {
+        return Ok(None);
+    };
+    match &menu.choices {
+        Some(choices) if choices.iter().any(|c| c == STANDARD_SERVICE_TIER) => {
+            Ok(Some(ProviderOptionSelection {
+                id: SERVICE_TIER_OPTION_ID.into(),
+                value: ProviderOptionSelectionValue::Text(STANDARD_SERVICE_TIER.into()),
+            }))
+        }
+        _ => Err(()),
+    }
+}
+
+/// The primary's options a switched model keeps: never effort, variant or tier, only those it
+/// offers; plus the standard tier when the model has a tier menu.
 fn carried_options(
     primary: &ModelSelection,
     to: &CatalogModel,
 ) -> Option<Vec<ProviderOptionSelection>> {
-    let kept: Vec<_> = primary
+    let mut kept: Vec<_> = primary
         .options
         .iter()
         .flatten()
         .filter(|o| !DROPPED_OPTION_IDS.contains(&o.id.as_str()) && offers(to, o))
         .cloned()
         .collect();
+    kept.extend(standard_tier(to).ok().flatten());
     (!kept.is_empty()).then_some(kept)
 }
 
@@ -215,8 +258,12 @@ pub fn resolve_fast_route(
     if skip_reason(config, turn).is_some() || *catalog_instance != primary.instance_id {
         return None;
     }
-    let usable =
-        |m: &&CatalogModel| m.slug != primary.model && !m.refused && fits(m, turn.used_tokens);
+    let usable = |m: &&CatalogModel| {
+        m.slug != primary.model
+            && !m.refused
+            && fits(m, turn.used_tokens)
+            && standard_tier(m).is_ok()
+    };
     let candidate = match &config.fast_model {
         Some(explicit) => catalog.iter().filter(|m| &m.slug == explicit).find(usable),
         // A primary that is already a fast model has no faster sibling to look for.
@@ -251,6 +298,7 @@ fn effort_downgrade(
     let own = catalog
         .iter()
         .find(|m| m.slug == primary.model && !m.refused)?;
+    let tier = standard_tier(own).ok()?;
     let choices = own
         .options
         .iter()
@@ -276,13 +324,14 @@ fn effort_downgrade(
         .options
         .iter()
         .flatten()
-        .filter(|o| o.id != EFFORT_OPTION_ID)
+        .filter(|o| o.id != EFFORT_OPTION_ID && o.id != SERVICE_TIER_OPTION_ID)
         .cloned()
         .collect();
     options.push(ProviderOptionSelection {
         id: EFFORT_OPTION_ID.into(),
         value: ProviderOptionSelectionValue::Text((*target).into()),
     });
+    options.extend(tier);
     Some(FastRoute {
         selection: ModelSelection {
             instance_id: primary.instance_id.clone(),

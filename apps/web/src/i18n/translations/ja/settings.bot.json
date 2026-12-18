@@ -58,7 +58,7 @@
   "settings.bot.economy.cache.off": "オフ",
   "settings.bot.economy.cache.title": "1時間キャッシュ",
   "settings.bot.economy.cache.window": "キャッシュを維持",
-  "settings.bot.economy.cache.windowDescription": "最後の応答後、約50分ごとに小さなキャッシュ済みリクエストを送信します。",
+  "settings.bot.economy.cache.windowDescription": "開いているチャットで自分がメッセージを送った後、約50分ごとに小さなキャッシュ済みリクエストを送信します。",
   "settings.bot.economy.fast.allowEffort": "低い推論強度を許可",
   "settings.bot.economy.fast.allowEffortDescription": "適合する高速モデルがない場合は推論を減らします。",
   "settings.bot.economy.fast.automatic": "自動",
