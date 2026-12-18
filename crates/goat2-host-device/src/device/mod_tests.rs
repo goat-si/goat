@@ -1505,9 +1505,8 @@ fn physical_ios_upstream_error_keeps_the_sanitized_device_reason() {
     }
 }
 
-/// #6351: pixels GOAT's privacy curtain holds back are a retryable `privacy_curtain_active` with a
-/// next step, and a screenshot before any observation is `not_observed`; neither says
-/// `control_disabled` (which asks the person to switch on control that is already on).
+/// #6351: pixels a privacy curtain holds back are a retryable `privacy_curtain_active` with a next
+/// step, never `control_disabled` (which asks the person to switch on control that is already on).
 #[test]
 fn physical_ios_withheld_pixels_are_not_control_disabled() {
     use crate::physical_ios::PhysicalIosError;
@@ -1520,25 +1519,7 @@ fn physical_ios_withheld_pixels_are_not_control_disabled() {
     assert_eq!(curtain.reason, "privacy_curtain_active");
     assert!(curtain.retryable);
     assert!(!curtain.message.to_ascii_lowercase().contains("control is"));
-    let unobserved = DeviceService::map_physical_ios_error(
-        "screenshot",
-        "local",
-        "UDID-1",
-        PhysicalIosError::NotObserved,
-    );
-    assert_eq!(unobserved.reason, "not_observed");
-    assert!(!unobserved.retryable);
-    assert!(
-        unobserved.message.contains("observe"),
-        "{}",
-        unobserved.message
-    );
-    for code in ["privacy_curtain_active", "not_observed"] {
-        assert!(
-            super::agent::physical_ios_recovery_hint(code).is_some(),
-            "{code}"
-        );
-    }
+    assert!(curtain.message.contains("observe"), "{}", curtain.message);
 }
 
 /// Review P1: while a close is shutting a device down, a new open of that device is refused

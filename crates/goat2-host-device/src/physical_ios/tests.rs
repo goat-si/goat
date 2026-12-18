@@ -4387,6 +4387,33 @@ fn upstream_detail_is_sanitized_and_bounded() {
         assert!(cleaned.contains(kept), "{kept} missing: {cleaned}");
     }
     let long = detail(&"word ".repeat(200)).unwrap();
+    // Review cases: a short credential after a scheme, `key:value` secrets, an address as a value,
+    // a path with spaces; a real device message stays readable.
+    for (raw, leaked) in [
+        ("Authorization: Bearer abc123", "abc123"),
+        ("rejected Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        ("auth failed password:shortvalue", "shortvalue"),
+        ("connect host=10.0.0.1 refused", "10.0.0.1"),
+        ("no file at /Users/John Smith/Library/x.plist", "John"),
+        ("no file at /Users/John Smith/Library/x.plist", "Smith"),
+        ("cannot reach fe80::1 on the link", "fe80"),
+    ] {
+        let cleaned = detail(raw).unwrap();
+        assert!(
+            !cleaned.contains(leaked),
+            "{leaked} leaked from {raw:?}: {cleaned}"
+        );
+    }
+    assert_eq!(
+        detail("Authorization: Bearer abc123").as_deref(),
+        Some("Authorization: Bearer <redacted>")
+    );
+    assert_eq!(
+        detail("connect host=10.0.0.1 refused").as_deref(),
+        Some("connect host=<address> refused")
+    );
+    let real = "Developer mode is not enabled on device (kAMDMobileImageMounterDiskImageRestricted, CoreDeviceError 12040) on iOS 18.6.2";
+    assert_eq!(detail(real).as_deref(), Some(real));
     assert_eq!(long.chars().count(), UPSTREAM_DETAIL_MAX_CHARS);
     assert!(long.ends_with('…'));
     assert_eq!(detail("   \n\t "), None);

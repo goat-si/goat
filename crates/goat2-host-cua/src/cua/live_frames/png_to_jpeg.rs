@@ -74,6 +74,14 @@ impl TranscodeMemo {
         // Transcode outside the lock: other targets keep their own hits meanwhile.
         let result = transcode_uncached(png_bytes, max_width, max_bytes);
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another caller may have transcoded the same picture meanwhile: keep one entry.
+        if entries.iter().any(|entry| {
+            entry.max_width == max_width
+                && entry.max_bytes == max_bytes
+                && entry.png.as_slice() == png_bytes
+        }) {
+            return result;
+        }
         if entries.len() >= MEMO_ENTRIES {
             entries.pop_front();
         }
@@ -663,12 +671,12 @@ pub(super) mod tests {
 
     #[test]
     fn an_unchanged_screenshot_is_transcoded_once() {
-        // Sizes no other test uses, so the shared memo holds nothing for them yet.
+        let memo = TranscodeMemo::new();
         let still = make_test_png_rgba(203, 61, 2);
         let changed = make_test_png_rgba(203, 61, 4);
         take_transcodes();
-        let first = transcode_png_to_jpeg_bounded(&still, 480, 256 * 1024).unwrap();
-        let again = transcode_png_to_jpeg_bounded(&still, 480, 256 * 1024).unwrap();
+        let first = memo.transcode(&still, 480, 256 * 1024).unwrap();
+        let again = memo.transcode(&still, 480, 256 * 1024).unwrap();
         assert_eq!(first, again, "a reused JPEG is the same JPEG");
         assert_eq!(
             take_transcodes(),
@@ -676,10 +684,15 @@ pub(super) mod tests {
             "the unchanged screenshot is decoded and encoded once"
         );
         // Other pixels or other bounds are a new transcode.
-        assert!(transcode_png_to_jpeg_bounded(&changed, 480, 256 * 1024).is_some());
-        let narrow = transcode_png_to_jpeg_bounded(&still, 100, 256 * 1024).unwrap();
+        assert!(memo.transcode(&changed, 480, 256 * 1024).is_some());
+        let narrow = memo.transcode(&still, 100, 256 * 1024).unwrap();
         assert_eq!((narrow.1, narrow.2), (100, 30));
         assert_eq!(take_transcodes(), 2);
+        // The host's capture path goes through the shared memo and answers the same JPEG.
+        assert_eq!(
+            transcode_png_to_jpeg_bounded(&still, 480, 256 * 1024),
+            Some(first)
+        );
     }
 
     #[test]

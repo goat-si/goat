@@ -153,13 +153,10 @@ pub enum PhysicalIosError {
     /// Lock state could not be confirmed. Agent capture and input fail closed. An operator
     /// may still receive a picture if the device supplied one.
     LockStateUnknown,
-    /// Pixels are held back for a moment: a GOAT privacy hold (such as a secret fill) is up, or
-    /// the curtain moved while the capture was in flight. Retryable; never a statement that
-    /// control is off.
+    /// Pixels are held back: a privacy curtain is up (GOAT's own, such as a secret fill, a pause or
+    /// an emergency stop, or the device's until a confirmed observation), or the curtain moved while
+    /// the capture was in flight. Retryable; never a statement that control is off (#6351).
     PrivacyCurtainActive,
-    /// The device withheld the screenshot and no observation of it has succeeded on this host yet.
-    /// The agent observes first; a failing observe then names the real cause.
-    NotObserved,
     UpstreamError(String),
     /// A person's control change could not be saved (`config.json`); a Disable stays in effect.
     SettingsFailed(String),
@@ -222,7 +219,6 @@ impl PhysicalIosError {
             Self::DeviceBusy => "device_busy",
             Self::LockStateUnknown => "lock_state_unknown",
             Self::PrivacyCurtainActive => "privacy_curtain_active",
-            Self::NotObserved => "not_observed",
             Self::UpstreamError(_) => "upstream_error",
             Self::SettingsFailed(_) => "settings_failed",
         }
@@ -285,9 +281,6 @@ impl PhysicalIosError {
             Self::PrivacyCurtainActive => {
                 "The screen is held back by the privacy curtain; retry shortly"
             }
-            Self::NotObserved => {
-                "No observation of this device has succeeded yet; observe it first"
-            }
             Self::UpstreamError(_) => "Device operation failed",
             Self::SettingsFailed(_) => "The device control setting could not be saved",
         }
@@ -306,21 +299,32 @@ impl PhysicalIosError {
 
 /// Longest sanitized upstream detail, in characters (an ellipsis marks a cut).
 pub const UPSTREAM_DETAIL_MAX_CHARS: usize = 160;
+/// Longest word kept as written.
+const DETAIL_WORD_MAX_CHARS: usize = 48;
+/// Most digits a kept word may hold (error numbers, versions); more reads as an identifier.
+const DETAIL_WORD_MAX_DIGITS: usize = 6;
 
-/// Words naming a secret: the value after `<word>=` or `<word>:` (or after `Bearer`) is replaced.
-const SECRET_KEYS: [&str; 8] = [
+/// Keys naming a secret: the value after `<key>=`, `<key>:` or `<key>: ` is replaced.
+const SECRET_KEYS: [&str; 10] = [
     "token",
     "secret",
     "password",
     "passwd",
+    "pwd",
     "bearer",
     "authorization",
     "apikey",
     "api_key",
+    "cookie",
 ];
+/// Authorization schemes: kept, and the credential after them replaced.
+const AUTH_SCHEMES: [&str; 3] = ["bearer", "basic", "digest"];
 
-/// Sanitizes one upstream error message (see [`PhysicalIosError::public_detail`]); `None` when
-/// nothing readable is left.
+/// Sanitizes one upstream error message (see [`PhysicalIosError::public_detail`]) with an allowlist:
+/// a word stays as written only when it is plain text (ASCII letters, at most six digits, `_ - . '`,
+/// at most 48 characters, not an address, device identifier or token). Anything else becomes
+/// `<path>`, `<address>`, `<device>` or `<redacted>`, and the value after a secret key or an
+/// authorization scheme is always replaced. `None` when nothing readable is left.
 pub(crate) fn sanitize_upstream_detail(raw: &str) -> Option<String> {
     let mut words: Vec<String> = Vec::new();
     let mut redact_next = false;
@@ -328,14 +332,21 @@ pub(crate) fn sanitize_upstream_detail(raw: &str) -> Option<String> {
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|w| !w.is_empty())
     {
-        if std::mem::take(&mut redact_next) {
+        let bare = bare_lower(word);
+        if redact_next {
+            // `Authorization: Bearer <credential>`: the scheme stays, the credential goes.
+            if AUTH_SCHEMES.contains(&bare.as_str()) {
+                words.push(sanitize_detail_word(word));
+                continue;
+            }
+            redact_next = false;
             words.push("<redacted>".to_owned());
             continue;
         }
-        let lower = word.to_ascii_lowercase();
-        let bare = lower.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-        if bare == "bearer" || (SECRET_KEYS.contains(&bare) && lower.ends_with(':')) {
-            words.push(word.to_owned());
+        if (SECRET_KEYS.contains(&bare.as_str()) && word.ends_with(':'))
+            || AUTH_SCHEMES.contains(&bare.as_str())
+        {
+            words.push(sanitize_detail_word(word));
             redact_next = true;
             continue;
         }
@@ -353,46 +364,84 @@ pub(crate) fn sanitize_upstream_detail(raw: &str) -> Option<String> {
     Some(cut)
 }
 
+/// `word` lowercased without the punctuation around it.
+fn bare_lower(word: &str) -> String {
+    word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .to_ascii_lowercase()
+}
+
+/// One word with its surrounding punctuation kept and its core sanitized.
 fn sanitize_detail_word(word: &str) -> String {
-    // `key=value` with a secret key keeps the key only.
-    if let Some((key, _)) = word.split_once('=') {
-        let key_lower = key.to_ascii_lowercase();
-        let bare = key_lower.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-        if SECRET_KEYS.iter().any(|k| bare.ends_with(k)) {
-            return format!("{key}=<redacted>");
-        }
-    }
-    let core = word.trim_matches(|c: char| {
+    let is_wrap = |c: char| {
         matches!(
             c,
-            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '<' | '>' | '.' | ':'
+            '"' | '\''
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ';'
+                | '<'
+                | '>'
+                | '.'
+                | ':'
+                | '!'
+                | '?'
         )
-    });
+    };
+    let core = word.trim_matches(is_wrap);
     if core.is_empty() {
         return word.to_owned();
     }
-    let replacement = if core.starts_with('/')
-        || core.starts_with('~')
-        || core.starts_with("\\\\")
-        || core.contains(":\\")
-        || core.matches('/').count() >= 2
-    {
-        Some("<path>")
-    } else if core.contains('@') {
-        Some("<redacted>")
-    } else if looks_like_device_id(core) {
-        Some("<device>")
-    } else if looks_like_address(core) {
-        Some("<address>")
-    } else if looks_like_secret(core) {
-        Some("<redacted>")
-    } else {
-        None
-    };
-    match replacement {
-        Some(replacement) => word.replacen(core, replacement, 1),
-        None => word.to_owned(),
+    let start = word.len() - word.trim_start_matches(is_wrap).len();
+    let end = start + core.len();
+    format!("{}{}{}", &word[..start], sanitize_core(core), &word[end..])
+}
+
+fn sanitize_core(core: &str) -> String {
+    if looks_like_address(core) {
+        return "<address>".to_owned();
     }
+    // `key=value` or `key:value`: the key as a word; the value replaced after a secret key,
+    // sanitized otherwise.
+    if let Some(at) = core.find(['=', ':'])
+        && at > 0
+    {
+        let (key, value) = (&core[..at], &core[at + 1..]);
+        let value = if value.is_empty() {
+            String::new()
+        } else if SECRET_KEYS.iter().any(|k| bare_lower(key).ends_with(k)) {
+            "<redacted>".to_owned()
+        } else {
+            sanitize_core(value)
+        };
+        return format!("{}{}{value}", sanitize_core(key), &core[at..=at]);
+    }
+    if is_plain_word(core) {
+        return core.to_owned();
+    }
+    if core.contains(['/', '\\']) {
+        "<path>"
+    } else if looks_like_device_id(core) {
+        "<device>"
+    } else {
+        "<redacted>"
+    }
+    .to_owned()
+}
+
+/// Plain text a person or agent can read without learning anything identifying.
+fn is_plain_word(word: &str) -> bool {
+    word.chars().count() <= DETAIL_WORD_MAX_CHARS
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '\''))
+        && word.chars().filter(char::is_ascii_digit).count() <= DETAIL_WORD_MAX_DIGITS
+        && !looks_like_device_id(word)
+        && !looks_like_secret(word)
 }
 
 /// A UDID, ECID or UUID: hex digits and dashes with at least 16 hex digits.
@@ -417,12 +466,9 @@ fn looks_like_address(word: &str) -> bool {
     v6.contains(':') && v6.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
-/// A long run of token characters that mixes letters and digits (keys, tickets, cookies).
+/// A long word that mixes letters and digits (keys, tickets, cookies).
 fn looks_like_secret(word: &str) -> bool {
-    word.len() >= 24
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-' | '.'))
+    word.len() >= 20
         && word.chars().any(|c| c.is_ascii_digit())
         && word.chars().any(|c| c.is_ascii_alphabetic())
 }

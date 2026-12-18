@@ -156,6 +156,11 @@ fn claude_transcript() -> String {
         format!(r#"{{"type":"assistant","timestamp":"2026-12-01T11:00:01Z",{}}}"#, claude_usage("m1", 10)),
         // A null camel-case id hides the snake-case one, as in `get_session_id_field`.
         r#"{"type":"user","sessionId":null,"session_id":"hidden","timestamp":"2026-12-01T11:00:02Z"}"#.to_owned(),
+        // A positional array is not a record: it changes nothing (serde alone would read it).
+        r#"["user","wrong-session",null]"#.to_owned(),
+        // Valid for the peek but rejected by the full parse (number out of range): its session
+        // id must not stick.
+        r#"{"type":"user","sessionId":"poisoned","timestamp":"2026-12-01T11:00:03Z","x":1e999}"#.to_owned(),
     ];
     for n in 0..30 {
         lines.push(format!(
@@ -180,7 +185,7 @@ fn claude_transcript() -> String {
 }
 
 #[test]
-fn claude_lines_the_parser_ignores_skip_the_full_parse_but_keep_their_session_id() {
+fn claude_lines_the_parser_ignores_skip_the_full_parse_and_session_ids_apply_as_before() {
     let transcript = claude_transcript();
     let (cursor, stats, parses) = scan(UsageProvider::Claude, &transcript);
     let (events, parser, malformed) = reference(UsageProvider::Claude, &transcript);
@@ -193,9 +198,8 @@ fn claude_lines_the_parser_ignores_skip_the_full_parse_but_keep_their_session_id
     assert_eq!(sessions, ["claude-s-1", "claude-s-2", "claude-s-2"]);
     assert_eq!(cursor.parser.session_id, parser.session_id);
     assert_eq!(stats.malformed_lines_skipped, malformed);
-    assert_eq!(stats.malformed_lines_skipped, 1);
-    assert_eq!(
-        parses, 3,
-        "only the three assistant lines take the full parse"
-    );
+    assert_eq!(stats.malformed_lines_skipped, 2);
+    // The three assistant lines, the three lines that change the session id (to claude-s-1, to
+    // the rejected one, to claude-s-2) and the array; none of the 30 tool results.
+    assert_eq!(parses, 7, "full parses");
 }

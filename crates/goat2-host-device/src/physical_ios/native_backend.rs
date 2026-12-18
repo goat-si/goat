@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 
 use super::native_backend_map::{
     CachedViewport, classify_descriptor, descriptor_to_info, edge_swipe_request,
-    elements_from_detail, lock_known_unlocked, map_live_effect, map_phone_error, map_receipt_error,
-    orientation_from_detail, to_live_input_event,
+    elements_from_detail, lock_known_unlocked, map_live_effect, map_observe_receipt_error,
+    map_phone_error, map_receipt_error, orientation_from_detail, to_live_input_event,
 };
 use super::native_daemon::{DaemonConfig, DaemonWsEndpoint, NativeDaemon};
 use super::native_input::DaemonInputChannels;
@@ -57,9 +57,6 @@ struct NativeState {
     last_snapshots: HashMap<String, SnapshotId>,
     keep_awake: HashSet<String>,
     fingerprints: HashMap<String, super::native_backend_uds::ScreenFingerprint>,
-    /// Devices with at least one confirmed observation or screenshot on this backend, so a
-    /// screenshot the device withholds before any can say so ([`PhysicalIosError::NotObserved`]).
-    observed: HashSet<String>,
     #[cfg(test)]
     test_observe_capture: Option<TestCaptureHook>,
 }
@@ -491,16 +488,6 @@ impl NativeRustIosBackend {
             .unwrap_or(PhysicalIosError::PrivacyCurtainActive)
     }
 
-    /// Records a confirmed observation or screenshot of `dev_id`.
-    pub(super) fn note_observed(&self, dev_id: &str) {
-        self.lock_state().observed.insert(dev_id.to_owned());
-    }
-
-    /// `true` once `dev_id` had a confirmed observation or screenshot on this backend.
-    pub(super) fn was_observed(&self, dev_id: &str) -> bool {
-        self.lock_state().observed.contains(dev_id)
-    }
-
     /// Operator HID commands use the daemon lease directly. They never run an agent's
     /// foreground, taint or privacy state machine and never lift its curtain.
     async fn operator_hid(
@@ -659,22 +646,11 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         let dev_id = self.resolve_device_id(udid).await;
         let epoch = self.pixel_epoch(&dev_id)?;
         if self.uds {
-            let png = match self.daemon_capture_png(&dev_id).await {
-                // The device withheld the picture while GOAT's own curtain is down and nothing of
-                // this device was observed yet: say so instead of blaming control or the curtain.
-                Err(PhysicalIosError::PrivacyCurtainActive)
-                    if !self.adapter.privacy_curtain().is_active(&dev_id)
-                        && !self.was_observed(&dev_id) =>
-                {
-                    return Err(PhysicalIosError::NotObserved);
-                }
-                other => other?,
-            };
+            let png = self.daemon_capture_png(&dev_id).await?;
             // The curtain may have moved while the capture was in flight: never release it then.
             if !self.pixels_still_allowed(&dev_id, epoch) {
                 return Err(self.withheld_pixels_error(&dev_id));
             }
-            self.note_observed(&dev_id);
             return Ok(png);
         }
         if self.direct_ios_driver {
@@ -697,7 +673,6 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             if !self.pixels_still_allowed(&dev_id, epoch) {
                 return Err(self.withheld_pixels_error(&dev_id));
             }
-            self.note_observed(&dev_id);
             return Ok(png);
         }
         if self.foreground_state(udid).await?.locked {
@@ -716,8 +691,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
-        map_receipt_error(&receipt)?;
-        self.note_observed(&dev_id);
+        map_observe_receipt_error(&receipt)?;
         let (prev_obs, observation_id) = {
             let mut st = self.lock_state();
             let prev = st

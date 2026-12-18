@@ -182,8 +182,8 @@ pub(super) fn scan_file(
                 // Most Codex and Claude lines (tool output, messages, reasoning) can neither add an
                 // event nor change the parser state: one borrowed pass reads their `type` (and,
                 // for Claude, the session id) without building a `Value` tree. Every line is still
-                // validated, so malformed lines are counted exactly as before.
-                match peek_line(provider, trimmed, &mut cursor.parser) {
+                // checked as JSON, so malformed lines are counted as before.
+                match peek_line(provider, trimmed, &cursor.parser) {
                     LinePeek::Skip => continue,
                     LinePeek::Malformed => {
                         stats.malformed_lines_skipped += 1;
@@ -740,11 +740,15 @@ impl ClaudeLinePeek<'_> {
     }
 }
 
-/// One borrowed pass over `line`. Codex and Claude lines the parser would ignore are skipped
-/// (a Claude line's session id is applied to `parser` exactly as the parser would); other
-/// providers always take the full parse.
-fn peek_line(provider: UsageProvider, line: &[u8], parser: &mut FileParserState) -> LinePeek {
-    if !matches!(provider, UsageProvider::Codex | UsageProvider::Claude) {
+/// One borrowed pass over `line`, deciding whether it needs the full parse. It never changes the
+/// parser state itself: a Claude line whose session id differs from the parser's takes the full
+/// parse, so the parser applies it exactly as before (and only for a line the full parse accepts).
+/// Only JSON objects are peeked (serde would also read a positional array into the peek struct);
+/// other lines and other providers always take the full parse.
+fn peek_line(provider: UsageProvider, line: &[u8], parser: &FileParserState) -> LinePeek {
+    if !matches!(provider, UsageProvider::Codex | UsageProvider::Claude)
+        || line.first() != Some(&b'{')
+    {
         return LinePeek::Parse;
     }
     // The full parse rejects invalid UTF-8 anywhere; a skipped field is not checked by serde.
@@ -758,16 +762,13 @@ fn peek_line(provider: UsageProvider, line: &[u8], parser: &mut FileParserState)
             Err(err) => peek_error(&err),
         },
         UsageProvider::Claude => match serde_json::from_str::<ClaudeLinePeek<'_>>(line) {
-            Ok(peek) => {
-                if let Some(session_id) = peek.session_id() {
-                    parser.session_id = Some(session_id);
-                }
-                if peek.record_type.as_deref() == Some("assistant") {
+            Ok(peek) if peek.record_type.as_deref() == Some("assistant") => LinePeek::Parse,
+            Ok(peek) => match peek.session_id() {
+                Some(session_id) if parser.session_id.as_deref() != Some(session_id.as_str()) => {
                     LinePeek::Parse
-                } else {
-                    LinePeek::Skip
                 }
-            }
+                _ => LinePeek::Skip,
+            },
             Err(err) => peek_error(&err),
         },
         _ => LinePeek::Parse,

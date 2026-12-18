@@ -251,7 +251,14 @@ fn folded_fresh_replay_charges_only_the_lines_it_sends_against_the_budget() {
         .iter()
         .rposition(|(line, _)| matches!(line.event, LogEvent::RunStarted(_)))
         .unwrap();
-    let older_sent: usize = folded.lines[..latest_start]
+    // The checkpoint right before the latest turn opens the always-whole latest part, as in an
+    // unfolded replay; every line older than it counts against the budget.
+    let boundary = latest_start - 1;
+    assert!(matches!(
+        folded.lines[boundary].0.event,
+        LogEvent::Checkpoint(_)
+    ));
+    let older_sent: usize = folded.lines[..boundary]
         .iter()
         .map(|(_, bytes)| bytes)
         .sum();

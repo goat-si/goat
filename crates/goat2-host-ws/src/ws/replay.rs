@@ -332,8 +332,9 @@ pub(super) fn native_agents_at_seq(
 /// The rule that picks a fresh replay's start, sent on every `thread_caught_up` so a client drops
 /// lines it kept under another rule (owner 2026-12-01, G28: cached threads opened blank). Bump it
 /// whenever the start rule changes. 1: the latest turns ([scan_fresh_tail]); 3: branch-aware fresh
-/// tail so switching back to an older sibling never omits active-branch ancestors.
-pub(super) const REPLAY_RULE: u32 = 3;
+/// tail so switching back to an older sibling never omits active-branch ancestors; 4: a folded fresh
+/// tail charges its byte budget only for the lines it sends, so it may start at an older turn.
+pub(super) const REPLAY_RULE: u32 = 4;
 
 /// How far back [scan_fresh_tail] reads for the latest turn, in log seqs (unknown event types count
 /// too): a latest turn longer than this (items, inputs and requests, not text deltas) opens at its
