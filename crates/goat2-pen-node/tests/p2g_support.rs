@@ -16,7 +16,10 @@ fn build(package: &str, name: &str) -> PathBuf {
     let cache = dir.join("cache");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::create_dir_all(&cache).unwrap();
-    let output = dir.join(name);
+    // Separate test binaries may build the same oracle at once.
+    let output_dir = dir.join(format!("process-{}", std::process::id()));
+    std::fs::create_dir_all(&output_dir).unwrap();
+    let output = output_dir.join(name);
     let mut command = Command::new("go");
     command
         .env("HOME", home.path())
