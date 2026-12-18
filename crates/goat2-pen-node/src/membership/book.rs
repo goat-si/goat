@@ -139,6 +139,19 @@ impl InviteBook {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// An empty book that is already retired: it admits nobody, makes no invite and writes nothing (the placeholder
+    /// while the mesh is being replaced).
+    pub fn retired(home: &Home) -> InviteBook {
+        InviteBook {
+            home: home.clone(),
+            st: Mutex::new(State {
+                offers: Offers::default(),
+                signals: HashMap::new(),
+                retired: true,
+            }),
+        }
+    }
+
     /// `commitLocked`: settles expired invites, writes `next` (unless retired) and makes it the book; a failed write
     /// leaves the book as it was. Signals of invites that are gone or ended are dropped.
     fn commit(&self, st: &mut State, now: i64, mut next: Offers) -> Result<(), String> {

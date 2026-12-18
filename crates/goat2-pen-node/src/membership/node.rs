@@ -51,6 +51,8 @@ pub struct Membership {
     book: Mutex<Arc<InviteBook>>,
     versions: Mutex<BTreeMap<String, String>>,
     versions_save: Mutex<()>,
+    /// One config save at a time from its snapshot to its write (Go's `cfgSave`).
+    cfg_save: Mutex<()>,
     joining_out: AtomicBool,
     /// Go's `admitMu`: serializes a served join with a token join's or an adopt's replacement.
     pub(crate) admit: tokio::sync::Mutex<()>,
@@ -105,6 +107,7 @@ impl Membership {
             book: Mutex::new(Arc::new(book)),
             versions: Mutex::new(versions),
             versions_save: Mutex::new(()),
+            cfg_save: Mutex::new(()),
             joining_out: AtomicBool::new(false),
             admit: tokio::sync::Mutex::new(()),
             leaving: AtomicBool::new(false),
@@ -125,6 +128,10 @@ impl Membership {
 
     pub(crate) fn swap_book(&self, b: InviteBook) -> Arc<InviteBook> {
         std::mem::replace(&mut *lock(&self.book), Arc::new(b))
+    }
+
+    pub(crate) fn set_book(&self, b: Arc<InviteBook>) {
+        *lock(&self.book) = b;
     }
 
     /// This node's signPub (its key in the view).
@@ -215,6 +222,7 @@ impl Membership {
 
     /// `saveConfig`: writes the held config, keeping a download relay `relay download` set on disk since.
     pub(crate) fn save_config(&self) -> Result<(), String> {
+        let _one = lock(&self.cfg_save);
         let cfg = self.core.config();
         self.core
             .home()

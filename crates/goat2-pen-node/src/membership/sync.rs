@@ -5,14 +5,21 @@
 //! is committed: a batch that would bind an account or lock the mesh commits nothing, fails the node closed and ends
 //! the session with 4507 (not kept). A batch whose save fails stays in memory and is published (received revocations
 //! take effect), but the session closes 4507 so the peer does not count it as taken (Go's save-failure rule); the
-//! responder's `done` retries an unsaved set first.
+//! responder's `done` retries an unsaved set first. A line whose records only wait in the pool (their signer's admit
+//! has not arrived yet) is committed too, so the pool keeps them until the admit promotes them (Go's store keeps its
+//! pool across lines); it changes no saved record, so a failed save does not fail the session.
+//!
+//! A session is pinned to the mesh it started in (Go's session holds the `*mesh.Store` it was given): once a join or
+//! an adopt replaced the mesh, the session reads, sends and merges nothing more and closes 4401.
+//!
+//! [`Core::commit_mesh`]: crate::runtime::Core::commit_mesh
 //!
 //! Owner: lane P2-B (membership). Ports `pen/internal/mesh/sync.go` (the session loops and `take` over the store),
 //! `pen/internal/daemon/accept.go:281-308,383-408` (`serveMesh`, `carriesPeerRevoke`) and `daemon.go:1247-1256`
 //! (`onMerged`'s log).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, MutexGuard};
 
 use goat2_pen_net::conn::Link;
 use goat2_pen_proto::mesh::b64;
@@ -36,8 +43,14 @@ pub(crate) enum Side {
     Responder,
 }
 
-const NOTHING_NEW: &str = "\u{0}nothing new";
-const NOTHING_NEW_FULL: &str = "\u{0}nothing new, full";
+/// The sentinel of a commit abandoned because the mesh was replaced since the session began.
+const STALE: &str = "\u{0}the mesh was replaced";
+
+/// What one records line did.
+struct Took {
+    added: bool,
+    full: bool,
+}
 
 /// `carriesPeerRevoke`: whether a batch merged on a peer's own session holds that peer's revoke (a revoke naming it,
 /// or a compromised revoke after which it is no longer a member). `v` is the view after the batch.
@@ -59,8 +72,10 @@ fn carries_peer_revoke(v: &View, noise: &str, added: &[Record]) -> bool {
 }
 
 impl Membership {
-    fn mesh(&self) -> std::sync::MutexGuard<'_, MeshFile> {
-        self.core.mesh.lock().unwrap_or_else(|e| e.into_inner())
+    /// The mesh writer's state while it is still the mesh `pinned` names; none once it was replaced.
+    fn pinned_mesh(&self, pinned: &str) -> Option<MutexGuard<'_, MeshFile>> {
+        let m = self.core.mesh.lock().unwrap_or_else(|e| e.into_inner());
+        (m.set.mesh_id == pinned).then_some(m)
     }
 
     /// `serveMesh`: the responder side of a `mesh` stream from the member whose Noise key is `peer`. `deferred`, when
@@ -96,7 +111,8 @@ impl Membership {
         }
     }
 
-    /// One sync session with the member whose Noise key (base64url) is `peer`, until `deadline`.
+    /// One sync session with the member whose Noise key (base64url) is `peer`, until `deadline`, pinned to the mesh
+    /// this node is in when it starts.
     pub(crate) async fn sync(
         &self,
         link: &dyn Link,
@@ -106,14 +122,15 @@ impl Membership {
         deadline: Instant,
     ) -> Result<(), SessionError> {
         let mut lines = Lines::new(link, deadline);
-        let hello = {
-            let m = self.mesh();
-            Msg {
+        let (pinned, hello) = {
+            let m = self.core.mesh.lock().unwrap_or_else(|e| e.into_inner());
+            let hello = Msg {
                 t: "hello".into(),
                 pen: announce(&m.set, &self.announce()),
                 have: Some(m.set.hashes()),
                 ..Msg::default()
-            }
+            };
+            (m.set.mesh_id.clone(), hello)
         };
         lines.write(&hello).await?;
         let (mut sent_done, mut got_hello, mut received) = (false, false, 0usize);
@@ -127,12 +144,14 @@ impl Membership {
                         return Err(protocol_error(&lines).await);
                     }
                     got_hello = true;
-                    let (epoch, missing) = {
-                        let mf = self.mesh();
+                    let read = self.pinned_mesh(&pinned).map(|mf| {
                         (
                             refuse_epoch(&mf.set, &m),
                             mf.set.missing_from(m.have.as_deref().unwrap_or(&[])),
                         )
+                    });
+                    let Some((epoch, missing)) = read else {
+                        return Err(lines.close(close_code::NOT_ADMITTED).await);
                     };
                     if let Err(c) = epoch {
                         return Err(lines.close(c.0).await);
@@ -149,7 +168,10 @@ impl Membership {
                         sent_done = true;
                     }
                 }
-                "records" => self.take(&lines, &m, &mut received, peer, deferred).await?,
+                "records" => {
+                    self.take(&lines, &m, &mut received, peer, &pinned, deferred)
+                        .await?;
+                }
                 "done" => {
                     if side == Side::Initiator {
                         if !sent_done {
@@ -161,9 +183,13 @@ impl Membership {
                         return Err(protocol_error(&lines).await);
                     }
                     // done tells the initiator its records are kept: a set still holding unwritten records retries first
-                    if self.mesh().unsaved() {
+                    let Some(unsaved) = self.pinned_mesh(&pinned).map(|m| m.unsaved()) else {
+                        return Err(lines.close(close_code::NOT_ADMITTED).await);
+                    };
+                    if unsaved {
                         self.core.retry_save();
-                        if self.mesh().unsaved() {
+                        let still = self.pinned_mesh(&pinned).map(|m| m.unsaved());
+                        if still != Some(false) {
                             return Err(lines.close(close_code::NOT_KEPT).await);
                         }
                     }
@@ -186,6 +212,7 @@ impl Membership {
         m: &Msg,
         received: &mut usize,
         peer: &str,
+        pinned: &str,
         deferred: Option<&AtomicBool>,
     ) -> Result<(), SessionError> {
         *received += m.records.as_ref().map_or(0, Vec::len);
@@ -197,41 +224,41 @@ impl Membership {
             return Ok(());
         }
         let res = self.core.commit_mesh(|mf| {
-            let merged = mf.set.merge(&recs);
-            if merged.added.is_empty() {
-                return Err(if merged.full {
-                    NOTHING_NEW_FULL
-                } else {
-                    NOTHING_NEW
-                }
-                .to_owned());
+            if mf.set.mesh_id != pinned {
+                return Err(STALE.to_owned());
             }
+            // committed even when nothing is stored: records waiting for their signer's admit stay in the pool
+            let merged = mf.set.merge(&recs);
             if let Some(d) = deferred
+                && !merged.added.is_empty()
                 && carries_peer_revoke(mf.set.view(), peer, &merged.added)
             {
                 d.store(true, Ordering::SeqCst);
             }
-            Ok(merged.full)
+            Ok(Took {
+                added: !merged.added.is_empty(),
+                full: merged.full,
+            })
         });
         match res {
             Ok(c) => {
                 let n = self.core.records();
-                if n >= MAX_ORDINARY {
+                if c.value.added && n >= MAX_ORDINARY {
                     self.core.log(&format!(
                         "mesh holds {n} records: new members, names, locks and bindings are refused (revokes until {MAX_RECORDS}); start a new mesh"
                     ));
                 }
-                if c.save_error.is_some() {
+                // a failed save of records received fails the sync; a line that stored nothing has nothing unsaved
+                if c.save_error.is_some() && c.value.added {
                     return Err(lines.close(close_code::NOT_KEPT).await);
                 }
-                if c.value {
+                if c.value.full {
                     return Err(lines.close(close_code::MESH_FULL).await);
                 }
                 Ok(())
             }
-            Err(CommitError::Rejected(r)) if r == NOTHING_NEW => Ok(()),
-            Err(CommitError::Rejected(r)) if r == NOTHING_NEW_FULL => {
-                Err(lines.close(close_code::MESH_FULL).await)
+            Err(CommitError::Rejected(r)) if r == STALE => {
+                Err(lines.close(close_code::NOT_ADMITTED).await)
             }
             // a D7a refusal (the node is failed closed now) or a node already failed closed: nothing was kept
             Err(_) => Err(lines.close(close_code::NOT_KEPT).await),

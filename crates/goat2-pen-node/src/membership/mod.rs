@@ -179,10 +179,10 @@ impl Lane for MembershipLane {
     }
 }
 
-/// `pruneInvites` every `every`: an unused invite does not keep its secret in offers.json past its expiry.
+/// `pruneInvites` at start and every `every`: an unused invite does not keep its secret in offers.json past its expiry.
 async fn prune_loop(m: Arc<Membership>, every: Duration, mut stop: StopSignal) {
+    // the first tick is at once: the start's prune (daemon.go:678)
     let mut t = tokio::time::interval(every);
-    t.tick().await;
     loop {
         tokio::select! {
             _ = t.tick() => {

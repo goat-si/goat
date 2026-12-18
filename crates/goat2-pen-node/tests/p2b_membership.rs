@@ -14,7 +14,7 @@ mod common;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,13 +28,15 @@ use goat2_pen_node::membership::{
 use goat2_pen_node::runtime::ports::{LinkDriver, RelayPlan};
 use goat2_pen_node::runtime::{CloseWhy, Live};
 use goat2_pen_node::{Core, Install, Lane, StopReason};
-use goat2_pen_proto::identity::{PenIdentity, node_id};
+use goat2_pen_proto::identity::{PenIdentity, fill_random, node_id};
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::lines::{LineReader, Msg, encode_line};
-use goat2_pen_proto::mesh::record::{RecordFields, TYPE_LOCK, TYPE_REVOKE};
+use goat2_pen_proto::mesh::record::{
+    Card, RecordFields, TYPE_ADMIT, TYPE_LOCK, TYPE_NAME, TYPE_REVOKE,
+};
 use goat2_pen_proto::noise::{invite_id, join_psk};
 use goat2_pen_proto::tokens::invite::InviteToken;
-use goat2_pen_proto::wire::close_code;
+use goat2_pen_proto::wire::{ChannelTag, close_code};
 use goat2_pen_store::mesh_file::{JOINED_FILE, MeshFile};
 use serde_json::{Value, json};
 
@@ -57,11 +59,19 @@ impl Lane for NoLinks {
 
 /// The nodes of one test, by node id.
 #[derive(Default)]
-struct Net(Mutex<HashMap<String, Arc<Membership>>>);
+struct Net {
+    nodes: Mutex<HashMap<String, Arc<Membership>>>,
+    /// Mesh sessions dialed.
+    dials: AtomicUsize,
+    /// Admitted mesh sessions the gate closed.
+    sweeps: AtomicUsize,
+    /// The node whose next mesh dial first fails it closed (a refused batch arriving meanwhile).
+    fail_on_dial: Mutex<Option<String>>,
+}
 
 impl Net {
     fn get(&self, id: &str) -> Option<Arc<Membership>> {
-        self.0.lock().unwrap().get(id).cloned()
+        self.nodes.lock().unwrap().get(id).cloned()
     }
 }
 
@@ -79,11 +89,20 @@ impl MemberDialer for PipeDialer {
         m: &'a goat2_pen_proto::mesh::view::Member,
     ) -> BoxFuture<'a, Result<(MeshLink, String), LinkError>> {
         Box::pin(async move {
+            self.0.dials.fetch_add(1, Ordering::SeqCst);
+            {
+                let mut f = self.0.fail_on_dial.lock().unwrap();
+                if f.as_deref() == Some(core.keys().node_id.as_str()) {
+                    *f = None;
+                    core.enter_fail_closed("a refused batch arrived (test)");
+                }
+            }
             let peer = self
                 .0
                 .get(&m.node_id)
                 .ok_or(LinkError::closed(close_code::OFFLINE))?;
             let me = noise_of(core);
+            let net = Arc::clone(&self.0);
             let me_b64 = core.keys().noise_pub.clone();
             let (x, y) = pipe();
             let deferred = Arc::new(AtomicBool::new(false));
@@ -97,6 +116,7 @@ impl MemberDialer for PipeDialer {
                         d.load(Ordering::SeqCst) || v.member_by_noise(&me_b64).is_some()
                     }),
                     close: Box::new(move |_| {
+                        net.sweeps.fetch_add(1, Ordering::SeqCst);
                         tokio::spawn(async move { y2.close(close_code::NOT_ADMITTED).await });
                     }),
                 })
@@ -174,23 +194,28 @@ impl Node {
 }
 
 async fn node(net: &Arc<Net>, relays: &[&str]) -> Node {
+    node_with(net, relays, 8).await
+}
+
+async fn node_with(net: &Arc<Net>, relays: &[&str], push_concurrency: usize) -> Node {
     let s = scratch(relays);
     let lane = MembershipLane::new(MembershipOptions {
         dialer: Some(Arc::new(PipeDialer(Arc::clone(net)))),
         push_timeout: Duration::from_secs(5),
+        push_concurrency,
         ..MembershipOptions::default()
     });
     let run = start(&s, s.options(), &[&lane, &NoLinks]).await;
     let m = lane.node().unwrap();
-    net.0
+    net.nodes
         .lock()
         .unwrap()
         .insert(run.core.keys().node_id.clone(), m);
     Node { s, lane, run }
 }
 
-/// `joiner` joins `inviter`'s mesh as `name` through the ops; the inviter's `invite --wait` answer.
-async fn join(inviter: &Node, joiner: &Node, name: &str) -> Value {
+/// `joiner` joins `inviter`'s mesh as `name` through the ops; the inviter's `invite --wait` answer and the token.
+async fn join(inviter: &Node, joiner: &Node, name: &str) -> (Value, String) {
     let mut c = Client::verified(&inviter.s.sock()).await;
     c.send(b"{\"op\":\"invite\",\"ttlMs\":60000,\"wait\":true}\n")
         .await;
@@ -202,7 +227,7 @@ async fn join(inviter: &Node, joiner: &Node, name: &str) -> Value {
         .ask(json!({"op": "join", "token": token, "name": name}))
         .await;
     assert!(ls["members"].as_array().is_some(), "{ls}");
-    c.json().await
+    (c.json().await, token)
 }
 
 /// A permission change undone on drop (so the scratch folder can be removed).
@@ -242,7 +267,7 @@ async fn invite_join_push_revoke_and_the_sweep() {
         node(&net, &[RELAY]).await,
         node(&net, &[RELAY]).await,
     );
-    let admitted = join(&a, &b, "node-b").await;
+    let (admitted, token) = join(&a, &b, "node-b").await;
     assert_eq!(admitted["t"], "admitted");
     assert_eq!(admitted["member"]["name"], "node-b");
     assert!(
@@ -250,6 +275,16 @@ async fn invite_join_push_revoke_and_the_sweep() {
         "delivered joins say nothing more: {admitted}"
     );
     assert_eq!(b.names(), ["node-a", "node-b"]);
+    // a used invite admits nobody else
+    let d = node(&net, &[RELAY]).await;
+    let e = d
+        .ask(json!({"op": "join", "token": token, "name": "node-d"}))
+        .await;
+    assert_eq!(
+        e["error"],
+        "the invite is unknown, expired or already used (4401)"
+    );
+    assert_eq!(d.names(), ["node-a"], "its own mesh, unchanged");
     assert_eq!(b.run.core.view().mesh_id, a.run.core.view().mesh_id);
     // the burned invite is gone from offers.json, and the join's config change is on disk
     assert!(!a.m().book().any_live(a.run.core.now_ms()));
@@ -391,7 +426,7 @@ async fn bound_lines_refused(a: &Node) {
 async fn push_raw(
     link: &dyn Link,
     have: Vec<String>,
-    records: Vec<goat2_pen_proto::mesh::record::Record>,
+    lines: Vec<Vec<goat2_pen_proto::mesh::record::Record>>,
 ) -> LinkError {
     let send = |m: Msg| async move {
         for p in encode_line(&m).unwrap() {
@@ -413,12 +448,14 @@ async fn push_raw(
             break;
         }
     }
-    send(Msg {
-        t: "records".into(),
-        records: Some(records.into_iter().map(Some).collect()),
-        ..Msg::default()
-    })
-    .await;
+    for records in lines {
+        send(Msg {
+            t: "records".into(),
+            records: Some(records.into_iter().map(Some).collect()),
+            ..Msg::default()
+        })
+        .await;
+    }
     send(Msg {
         t: "done".into(),
         ..Msg::default()
@@ -469,7 +506,7 @@ async fn d7a_a_sync_batch_that_locks_the_mesh_fails_the_node_closed() {
         m.serve_mesh(y.as_ref(), &peer, None).await
     });
     let x: MeshLink = x;
-    let end = push_raw(x.as_ref(), have, vec![rev, lock]).await;
+    let end = push_raw(x.as_ref(), have, vec![vec![rev, lock]]).await;
     assert_eq!(end.code(), close_code::NOT_KEPT, "{end}");
     assert_eq!(served.await.unwrap(), close_code::NOT_KEPT);
     let reason = a.run.core.fail_closed().expect("failed closed");
@@ -621,4 +658,206 @@ async fn leave_revokes_itself_deletes_the_keys_and_stops() {
         assert!(!a.s.path(f).exists(), "{f}");
     }
     assert!(a.s.path("left").exists());
+}
+
+/// Reads until the first whole line (the responder's hello).
+async fn read_hello(link: &dyn Link) {
+    let mut r = LineReader::default();
+    loop {
+        r.push(&link.recv().await.unwrap());
+        if let Some(m) = r.next_line().unwrap() {
+            assert_eq!(m.t, "hello");
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_record_ahead_of_its_signers_admit_waits_in_the_pool() {
+    let net = Arc::new(Net::default());
+    let (a, b) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    join(&a, &b, "node-b").await;
+    // B admits a new machine X, and X renames itself; A gets X's record one line before X's admit
+    let x = PenIdentity::generate().unwrap();
+    let mut set = MeshFile::load(&a.s.home).unwrap().unwrap().set;
+    let have = set.hashes();
+    set.self_key = b.s.id.sign_pub_b64();
+    let at = a.run.core.now_ms();
+    let mut nonce = [0u8; 16];
+    fill_random(&mut nonce).unwrap();
+    let card = Card::make(
+        &x,
+        ChannelTag::Release,
+        &set.mesh_id,
+        &b.run.core.keys().node_id,
+        &b64::encode(&nonce),
+        "node-x",
+    )
+    .unwrap();
+    let admit = RecordFields {
+        card: Some(card),
+        ..RecordFields::default()
+    };
+    // `append` counts from the set's own signer: start each signer's chain from its own records
+    set.self_n = 0;
+    set.self_last = String::new();
+    let admit = set.append(&b.s.id, TYPE_ADMIT, at, &admit).unwrap();
+    let rename = RecordFields {
+        subject: x.sign_pub_b64(),
+        name: "node-x2".into(),
+        ..RecordFields::default()
+    };
+    set.self_n = 0;
+    set.self_last = String::new();
+    set.self_key = x.sign_pub_b64();
+    let rename = set.append(&x, TYPE_NAME, at + 1, &rename).unwrap();
+    assert_eq!(set.view().members[&x.sign_pub_b64()].name, "node-x2");
+    let (l, y) = pipe();
+    let m = a.m();
+    let peer = noise_of(&b.run.core);
+    let served = tokio::spawn(async move {
+        let y: MeshLink = y;
+        m.serve_mesh(y.as_ref(), &peer, None).await
+    });
+    let l: MeshLink = l;
+    let end = push_raw(l.as_ref(), have, vec![vec![rename], vec![admit]]).await;
+    assert_eq!(end.code(), close_code::NORMAL, "{end}");
+    assert_eq!(served.await.unwrap(), close_code::NORMAL);
+    // the pooled record was kept across the lines and promoted by the admit, in memory and on disk
+    let x_key = x.sign_pub_b64();
+    assert_eq!(a.run.core.view().members[&x_key].name, "node-x2");
+    let disk = MeshFile::load(&a.s.home)
+        .unwrap()
+        .unwrap()
+        .set
+        .compute_view();
+    assert_eq!(disk.members[&x_key].name, "node-x2");
+}
+
+#[tokio::test]
+async fn a_session_ends_once_its_mesh_is_replaced() {
+    let net = Arc::new(Net::default());
+    let (a, c) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    let (l, y) = pipe();
+    let m = a.m();
+    let peer = noise_of(&c.run.core);
+    let served = tokio::spawn(async move {
+        let y: MeshLink = y;
+        m.serve_mesh(y.as_ref(), &peer, None).await
+    });
+    let l: MeshLink = l;
+    read_hello(l.as_ref()).await;
+    // while the session waits for the initiator's hello, A joins C's mesh
+    let token = c.ask(json!({"op": "invite", "ttlMs": 60000})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ls = a
+        .ask(json!({"op": "join", "token": token, "name": "node-a2"}))
+        .await;
+    assert_eq!(ls["members"].as_array().unwrap().len(), 2, "{ls}");
+    let hello = Msg {
+        t: "hello".into(),
+        pen: "2.0".into(),
+        ..Msg::default()
+    };
+    for p in encode_line(&hello).unwrap() {
+        l.send(&p).await.unwrap();
+    }
+    // the old session sends nothing of the new mesh and closes 4401
+    let mut got = Vec::new();
+    let end = loop {
+        match l.recv().await {
+            Ok(p) => got.push(p),
+            Err(e) => break e,
+        }
+    };
+    assert!(
+        got.is_empty(),
+        "{} bytes of the new mesh leaked",
+        got.concat().len()
+    );
+    assert_eq!(end.code(), close_code::NOT_ADMITTED);
+    assert_eq!(served.await.unwrap(), close_code::NOT_ADMITTED);
+}
+
+#[tokio::test]
+async fn a_replaced_mesh_whose_invites_stay_on_disk_admits_nobody() {
+    let net = Arc::new(Net::default());
+    let (a, c) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    let old = a.ask(json!({"op": "invite", "ttlMs": 60000})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let old = InviteToken::parse(ChannelTag::Release, &old).unwrap();
+    let old = invite_id(ChannelTag::Release, old.secret.as_slice());
+    let joiner = noise_of(&c.run.core);
+    assert!(a.m().join_psk(&old, &joiner).is_some());
+    // offers.json becomes a folder holding a file: removing it fails while every other write works
+    std::fs::remove_file(a.s.path("offers.json")).unwrap();
+    std::fs::create_dir(a.s.path("offers.json")).unwrap();
+    std::fs::write(a.s.path("offers.json").join("x"), b"x").unwrap();
+    let token = c.ask(json!({"op": "invite", "ttlMs": 60000})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let e = a
+        .ask(json!({"op": "join", "token": token, "name": "node-a2"}))
+        .await;
+    assert!(
+        e["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be removed"),
+        "{e}"
+    );
+    assert!(a.run.core.fail_closed().unwrap().contains("offers.json"));
+    assert!(
+        a.m().join_psk(&old, &joiner).is_none(),
+        "the old mesh's invite admits nobody"
+    );
+}
+
+#[tokio::test]
+async fn a_leave_that_fails_closed_midway_keeps_the_keys() {
+    let net = Arc::new(Net::default());
+    let a = node_with(&net, &[RELAY], 1).await;
+    let (b, c) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    join(&a, &b, "node-b").await;
+    join(&a, &c, "node-c").await;
+    // the first dial of A's leave fails A closed, as a refused batch arriving meanwhile would
+    *net.fail_on_dial.lock().unwrap() = Some(a.run.core.keys().node_id.clone());
+    let e = a.ask(json!({"op": "leave"})).await;
+    assert!(
+        e["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("this node failed closed: "),
+        "{e}"
+    );
+    assert!(a.s.path("identity.json").exists());
+    assert!(!a.s.path("left").exists());
+    // a failed-closed node dials nobody
+    let dials = net.dials.load(Ordering::SeqCst);
+    for r in a.m().push_all().await.unwrap() {
+        assert!(
+            r.result.starts_with("error: this node failed closed: "),
+            "{r:?}"
+        );
+    }
+    assert_eq!(net.dials.load(Ordering::SeqCst), dials);
+}
+
+#[tokio::test]
+async fn a_members_own_leave_is_taken_before_its_session_closes() {
+    let net = Arc::new(Net::default());
+    let (a, b) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    join(&a, &b, "node-b").await;
+    let b_key = b.run.core.keys().sign_pub.clone();
+    let sweeps = net.sweeps.load(Ordering::SeqCst);
+    let r = b.ask(json!({"op": "leave"})).await;
+    assert_eq!(r["results"][0]["result"], "taken", "{r}");
+    assert!(a.run.core.view().revoked.contains_key(&b_key));
+    // the session that carried B's own revoke stayed open until A's done: the gate did not close it
+    assert_eq!(net.sweeps.load(Ordering::SeqCst), sweeps);
 }

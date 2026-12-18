@@ -82,6 +82,10 @@ impl Membership {
             )?;
         }
         let mut res = self.push_to(before).await;
+        // D7a: a batch refused during the push failed the node closed; it keeps its keys and says why
+        if let Some(r) = self.core.fail_closed() {
+            return Err(format!("this node failed closed: {r}"));
+        }
         if let Some(rs) = res.as_mut() {
             // a member that refuses this key already holds a revoke of it
             for r in rs.iter_mut().filter(|r| r.result == "refused") {
@@ -92,6 +96,12 @@ impl Membership {
             }
         }
         self.core.stop_uplinks(halt::LEFT);
+        // The keys go under the mesh writer, which the D7a fail-closed transition also takes: a node that failed
+        // closed during the push (a refused batch may carry revocations) keeps its keys and reports why.
+        let _writer = self.core.mesh.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = self.core.fail_closed() {
+            return Err(format!("this node failed closed: {r}"));
+        }
         let _g = home.lock().map_err(|e| e.to_string())?;
         // written before the keys go, so a supervisor restarting the node finds it
         home.write_atomic(LEFT_MARKER, b"", 0o600)

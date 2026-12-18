@@ -101,6 +101,7 @@ pub(crate) async fn join_session(
     .await?;
     let mesh_id = m.mesh;
     let mut recs = Vec::new();
+    let mut got = 0usize;
     loop {
         let m = c.read().await?;
         match m.t.as_str() {
@@ -111,8 +112,10 @@ pub(crate) async fn join_session(
                 });
             }
             "records" => {
+                // Go counts every element of the line, null ones included
+                got += m.records.as_ref().map_or(0, Vec::len);
                 recs.extend(m.records.into_iter().flatten().flatten());
-                if recs.len() > MAX_RECORDS {
+                if got > MAX_RECORDS {
                     link.close(close_code::CRYPTO).await;
                     return Err(SessionError::other("join: more than 4096 records").into());
                 }
@@ -463,19 +466,29 @@ impl Membership {
         relays: Option<Vec<String>>,
         name: &str,
     ) -> Result<(), String> {
-        self.core
-            .replace_mesh(move |m| {
-                *m = store;
-                m.adopt();
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?;
-        self.book().retire();
-        self.core
-            .home()
-            .remove(OFFERS_FILE)
-            .map_err(|e| e.to_string())?;
-        self.swap_book(InviteBook::load(self.core.home())?);
+        // the old mesh's invites admit nobody from here on: a placeholder that holds none and writes nothing serves
+        // the lookups (join PSKs) until the replacement is decided
+        let home = self.core.home().clone();
+        let old = self.swap_book(InviteBook::retired(&home));
+        if let Err(e) = self.core.replace_mesh(move |m| {
+            *m = store;
+            m.adopt();
+            Ok(())
+        }) {
+            self.set_book(old);
+            return Err(e.to_string());
+        }
+        old.retire();
+        if let Err(e) = home.remove(OFFERS_FILE) {
+            // a restart would load the old mesh's invites for the new one: admit nobody until the file is gone
+            let why = format!(
+                "{} of the replaced mesh could not be removed ({e}); remove it, then start the node again",
+                home.path(OFFERS_FILE).display()
+            );
+            self.core.enter_fail_closed(&why);
+            return Err(why);
+        }
+        self.swap_book(InviteBook::load(&home)?);
         let changed = relays
             .as_ref()
             .is_some_and(|r| *r != self.core.config().relay_list());

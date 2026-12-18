@@ -117,6 +117,10 @@ impl Membership {
         if b64::decode_key(&m.noise_pub).is_none() {
             return "error: bad member key".into();
         }
+        // D7a: a node that failed closed (perhaps on a batch an earlier push of this round received) dials nobody
+        if let Some(r) = self.core.fail_closed() {
+            return format!("error: this node failed closed: {r}");
+        }
         let Some(dialer) = self.dialer() else {
             return format!("error: {NO_DIALER}");
         };
@@ -127,6 +131,10 @@ impl Membership {
             Ok(Err(e)) => return self.result_of(m, &e.into()),
             Ok(Ok(x)) => x,
         };
+        if let Some(r) = self.core.fail_closed() {
+            link.close(close_code::NORMAL).await;
+            return format!("error: this node failed closed: {r}");
+        }
         let r = self
             .sync(link.as_ref(), &m.noise_pub, Side::Initiator, None, deadline)
             .await;
