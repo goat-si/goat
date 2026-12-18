@@ -186,7 +186,7 @@ describe("ModelChip IME guards (W7-3c)", () => {
     expect(document.querySelector('[aria-label="Persistence mode"]')).toBeNull();
   });
 
-  it("cycles a Fast Mode switch from the rail's monochrome bolt and changes only that option", () => {
+  it("shows the rail bolt only off Standard and cycles a Fast Mode switch back to Standard in one click", () => {
     const altered = structuredClone(entries);
     const model = altered.find((entry) => entry.instanceId === "codex")!.probe.models.find((item) => item.slug === initialSelection.model)!;
     model.capabilities!.optionDescriptors = [
@@ -194,16 +194,27 @@ describe("ModelChip IME guards (W7-3c)", () => {
       { type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: false },
     ];
     const onChange = vi.fn();
-    render(<ProvidersProvider port={makePort(altered)}><ModelChip selection={initialSelection} onChange={onChange} label="Thread" /></ProvidersProvider>);
+    function Chip() {
+      const [selection, set] = useState<Selection>(initialSelection);
+      return <ModelChip selection={selection} onChange={(next) => { onChange(next); set(next); }} label="Thread" />;
+    }
+    render(<ProvidersProvider port={makePort(altered)}><Chip /></ProvidersProvider>);
+    // Standard: no bolt on the rail.
+    expect(document.querySelector("[data-model-speed-cycle]")).toBeNull();
+    act(() => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-effort-corner="speed"]')!.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-effort-subcard="speed"] [data-choice-row="fast"]')!.click());
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ options: [{ id: "fastMode", value: true }] }));
     const bolt = document.querySelector<HTMLButtonElement>("[data-model-speed-cycle]")!;
-    expect(bolt.getAttribute("data-model-speed-cycle")).toBe("standard");
-    expect(bolt.hasAttribute("data-model-chip-speed")).toBe(false);
-    expect(bolt.querySelector('[data-speed-glyph="standard"]')).not.toBeNull();
+    expect(bolt.getAttribute("data-model-speed-cycle")).toBe("fast");
+    expect(bolt.getAttribute("data-model-chip-speed")).toBe("fast");
+    expect(bolt.querySelector('[data-speed-glyph="fast"]')).not.toBeNull();
+    act(() => document.dispatchEvent(keyDownEvent("Escape")));
     act(() => bolt.click());
-    expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ options: [{ id: "fastMode", value: true }] }));
-    // One click changes the speed; no popover opens.
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ options: [{ id: "fastMode", value: false }] }));
+    // One click changed the speed, opened nothing, and Standard hides the bolt again.
     expect(document.querySelector("[data-effort-layer], [data-model-panel]")).toBeNull();
+    expect(document.querySelector("[data-model-speed-cycle]")).toBeNull();
   });
 
   it("ignores document Escape during IME composition (isComposing: true and keyCode: 229) without closing the popover", () => {

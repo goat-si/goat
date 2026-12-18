@@ -316,12 +316,13 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   // speed hints switch off while the chip is locked.
   return (
     <div ref={ref} data-model-chip="" data-model-chip-variant={variant} style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 0 : 8, minWidth: 0, flexShrink: 1 }}>
-      {composer && selected && speed ? (
+      {/* The rail shows the bolt only for Fast and Ultrafast (owner 2026-12-18); Standard is set from the popover or picker. */}
+      {composer && selected && speed && tierChoice ? (
         <HintTooltip label={lockedReason ? undefined : t("modelChip.speed.cycle", { speed: speedLabel })}>
-          <button type="button" data-model-speed-cycle={speed.choices[speed.index]?.level ?? "standard"} data-model-chip-speed={tierChoice?.key}
+          <button type="button" data-model-speed-cycle={tierChoice.level} data-model-chip-speed={tierChoice.key}
             aria-label={t("modelChip.speed.cycle", { speed: speedLabel })} disabled={off || applying}
             onClick={() => { setOpen(false); setEffortOpen(false); handlePick(cycleSpeed(selection, model)); }}>
-            <SpeedGlyph level={speed.choices[speed.index]?.level ?? "standard"} size={13} />
+            <SpeedGlyph level={tierChoice.level} size={13} />
           </button>
         </HintTooltip>
       ) : null}

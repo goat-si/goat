@@ -30,8 +30,9 @@ export function stopForKey(key: string, index: number, count: number): number | 
   }
 }
 
-/** Inset of the first and last stop from the track ends, so the knob never leaves the well. */
-const INSET = { horizontal: 12, vertical: 11 } as const;
+/** Inset of the first and last stop from the track ends: the knob centre (horizontal) or the centre of the 30px ink
+ * capsule inside its 2px bezel (vertical), so the fill always ends on a stop. */
+const INSET = { horizontal: 12, vertical: 17 } as const;
 
 export function EffortSlider({ orientation, steps, index, label, disabled = false, dimmed = false, sliderRef, onCommit }: {
   readonly orientation: "horizontal" | "vertical";
