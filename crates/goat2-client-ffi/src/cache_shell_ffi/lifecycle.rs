@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use goat2_client_cache::LifecycleOutcome;
+use goat2_client_cache::kv::MAX_SIBLING_GENERATION;
 use goat2_client_cache::legacy_import::SiblingShellStore;
 
 use crate::cache::{
@@ -10,7 +11,7 @@ use crate::cache::{
     MAX_DRAIN_BUDGET_MS,
 };
 use crate::cache_shell_ffi::CacheShellHandle;
-use crate::cache_shell_ffi::convert::{quiesce_report_from_crate, untouched_quiesce_report};
+use crate::cache_shell_ffi::convert::{early_quiesce_report, quiesce_report_from_crate};
 use crate::cache_shell_ffi::types::{CacheShellError, CacheShellStats};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,9 +43,13 @@ impl LifecycleDriver {
         if !self.backgrounded {
             return None;
         }
+        let next = self
+            .generation
+            .checked_add(1)
+            .filter(|&g| g <= MAX_SIBLING_GENERATION)?;
         self.backgrounded = false;
         self.resigned = false;
-        self.generation += 1;
+        self.generation = next;
         Some(self.generation)
     }
 
@@ -52,9 +57,13 @@ impl LifecycleDriver {
         if !self.resigned && !self.backgrounded {
             return None;
         }
+        let next = self
+            .generation
+            .checked_add(1)
+            .filter(|&g| g <= MAX_SIBLING_GENERATION)?;
         self.backgrounded = false;
         self.resigned = false;
-        self.generation += 1;
+        self.generation = next;
         Some(self.generation)
     }
 
@@ -212,9 +221,30 @@ impl CacheShellHandle {
         Ok(store)
     }
 
+    fn early_report(state: &HandleState, outcome: CacheQuiesceOutcome) -> CacheQuiesceReport {
+        let (open_conns, active_txs, close_failures) = match &state.store {
+            Some(store) => {
+                let s = store.stats();
+                (s.open_connections, s.active_transactions, s.close_failures)
+            }
+            None => (0, 0, 0),
+        };
+        early_quiesce_report(
+            outcome,
+            state.driver.generation,
+            Self::phase_of(state),
+            open_conns,
+            active_txs,
+            close_failures,
+        )
+    }
+
     pub(crate) fn pause_writes_impl(&self, generation: u64) -> CacheTransition {
         let mut state = lock(&self.state);
-        if state.closed || generation < state.driver.generation {
+        if state.closed
+            || generation < state.driver.generation
+            || generation > MAX_SIBLING_GENERATION
+        {
             return Self::transition(&state, CacheLifecycleOutcome::NoChange);
         }
         let was_resigned = state.driver.resigned;
@@ -239,20 +269,12 @@ impl CacheShellHandle {
         let (store, stale_or_closed) = {
             let mut state = lock(&self.state);
             if state.closed {
-                return untouched_quiesce_report(
-                    CacheQuiesceOutcome::NothingOpen,
-                    state.driver.generation,
-                    CachePhase::Closed,
-                );
+                return Self::early_report(&state, CacheQuiesceOutcome::NothingOpen);
             }
-            if generation < state.driver.generation {
+            if generation < state.driver.generation || generation > MAX_SIBLING_GENERATION {
                 (
                     None,
-                    Some(untouched_quiesce_report(
-                        CacheQuiesceOutcome::Stale,
-                        state.driver.generation,
-                        Self::phase_of(&state),
-                    )),
+                    Some(Self::early_report(&state, CacheQuiesceOutcome::Stale)),
                 )
             } else {
                 if generation > state.driver.generation {
@@ -270,7 +292,10 @@ impl CacheShellHandle {
 
     pub(crate) fn resume_writes_impl(&self, generation: u64) -> CacheTransition {
         let mut state = lock(&self.state);
-        if state.closed || generation <= state.driver.generation {
+        if state.closed
+            || generation <= state.driver.generation
+            || generation > MAX_SIBLING_GENERATION
+        {
             return Self::transition(&state, CacheLifecycleOutcome::NoChange);
         }
         state.driver.generation = generation;
@@ -292,11 +317,7 @@ impl CacheShellHandle {
         let (store, generation) = {
             let mut state = lock(&self.state);
             if state.closed {
-                return untouched_quiesce_report(
-                    CacheQuiesceOutcome::NothingOpen,
-                    state.driver.generation,
-                    CachePhase::Closed,
-                );
+                return Self::early_report(&state, CacheQuiesceOutcome::NothingOpen);
             }
             state.driver.background();
             (state.store.clone(), state.driver.generation)
@@ -308,18 +329,10 @@ impl CacheShellHandle {
         let (store, generation) = {
             let state = lock(&self.state);
             if state.closed {
-                return untouched_quiesce_report(
-                    CacheQuiesceOutcome::NothingOpen,
-                    state.driver.generation,
-                    CachePhase::Closed,
-                );
+                return Self::early_report(&state, CacheQuiesceOutcome::NothingOpen);
             }
             if !state.driver.backgrounded {
-                return untouched_quiesce_report(
-                    CacheQuiesceOutcome::Stale,
-                    state.driver.generation,
-                    Self::phase_of(&state),
-                );
+                return Self::early_report(&state, CacheQuiesceOutcome::Stale);
             }
             (state.store.clone(), state.driver.generation)
         };
@@ -393,11 +406,7 @@ impl CacheShellHandle {
             }
             None => {
                 let state = lock(&self.state);
-                untouched_quiesce_report(
-                    CacheQuiesceOutcome::NothingOpen,
-                    state.driver.generation,
-                    Self::phase_of(&state),
-                )
+                Self::early_report(&state, CacheQuiesceOutcome::NothingOpen)
             }
         }
     }

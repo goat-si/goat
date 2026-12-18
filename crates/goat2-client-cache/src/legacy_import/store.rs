@@ -11,7 +11,7 @@ use crate::kv::{self, KvEntry, KvStats, KvWrite, SiblingDbEngine, SiblingEngineS
 use crate::legacy_import::importer::{
     apply_staged_import, confirm_cleanup_complete_on_conn, read_migration_report_on_conn,
 };
-use crate::legacy_import::sources::{LegacyImportSources, stage_legacy_sources};
+use crate::legacy_import::sources::{LegacyImportSources, stage_legacy_sources_tracked};
 use crate::legacy_import::{MigrationPhase, MigrationReport};
 use crate::shell_cards::{
     self, ShellCardCountFilter, ShellCardCounts, ShellCardDelta, ShellCardPage, ShellCardPageQuery,
@@ -358,7 +358,8 @@ impl SiblingShellStore {
     /// Runs the race-free, crash-safe one-time legacy import.
     ///
     /// Fast-paths if already `ImportedPendingCleanup` or `Complete` without touching legacy files;
-    /// otherwise stages legacy sources read-only outside the write lock, then commits atomically.
+    /// otherwise stages legacy sources read-only under suspension accounting (`ExternalOpGuard`),
+    /// then commits atomically under `PRAGMA synchronous = FULL` before authorizing cleanup.
     pub fn legacy_import_run(
         &self,
         generation: u64,
@@ -372,9 +373,12 @@ impl SiblingShellStore {
         ) {
             return Ok(existing);
         }
-        let staged = stage_legacy_sources(sources, now_ms)?;
+        let staged = {
+            let guard = self.engine.begin_external_read(generation)?;
+            stage_legacy_sources_tracked(sources, now_ms, &guard)?
+        };
         self.engine
-            .write(generation, WriteClass::Essential, move |c| {
+            .write_durable(generation, WriteClass::Essential, move |c| {
                 apply_staged_import(c, &staged, now_ms)
             })
     }
@@ -385,7 +389,7 @@ impl SiblingShellStore {
         now_ms: i64,
     ) -> Result<MigrationReport, CacheError> {
         self.engine
-            .write(generation, WriteClass::Essential, move |c| {
+            .write_durable(generation, WriteClass::Essential, move |c| {
                 confirm_cleanup_complete_on_conn(c, now_ms)
             })
     }

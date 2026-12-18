@@ -17,11 +17,24 @@ fn floor_char_boundary(input: &str, max_bytes: usize) -> &str {
     &input[..end]
 }
 
+/// Returns `true` for Unicode combining diacritical marks that SQLite's `unicode61 remove_diacritics 2`
+/// folds into the preceding character rather than treating as token separators.
+fn is_combining_diacritic(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+    )
+}
+
 /// Converts arbitrary user text into a safe FTS5 prefix-AND query (`"tok1"* AND "tok2"*`).
 ///
 /// - Strips NUL/control characters and splits on non-alphanumeric delimiters matching SQLite's
-///   `unicode61` tokenizer so operators (`AND`, `OR`, `NOT`, `NEAR`, `:`, `^`, `*`, `"`, `(`, `)`)
-///   are treated strictly as literal terms or separators.
+///   `unicode61` tokenizer (preserving combining marks inside a token so decomposed Unicode such
+///   as `cafe\u{0301}ine` matches composed `caféine`).
 /// - Deduplicates tokens case-insensitively and caps at `MAX_FTS_QUERY_TOKENS`.
 /// - Returns `None` when the input contains no searchable tokens (empty / punctuation-only).
 pub fn build_safe_fts_query(raw: &str) -> Option<String> {
@@ -33,6 +46,9 @@ pub fn build_safe_fts_query(raw: &str) -> Option<String> {
     for ch in bounded.chars() {
         if ch.is_alphanumeric() {
             current.push(ch);
+        } else if is_combining_diacritic(ch) {
+            // Skip combining marks without breaking the active token so decomposed input matches
+            // SQLite `unicode61 remove_diacritics 2` indexed tokens.
         } else if !current.is_empty() {
             push_token(&mut current, &mut seen, &mut tokens);
             if tokens.len() >= MAX_FTS_QUERY_TOKENS {

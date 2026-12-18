@@ -142,6 +142,43 @@ fn kv_prefix_scan_uses_exact_utf8_range_and_handles_wildcards_and_unicode() {
 #[test]
 fn kv_clear_volatile_preserves_durable_catalog_cutover_and_crash_latches() {
     let conn = mem_kv_conn();
+    // Protected cutover namespace is blocked from generic kv::set/delete/delete_namespace
+    // and only writable through internal cutover state machine.
+    assert!(matches!(
+        kv::set(
+            &conn,
+            &KvWrite {
+                namespace: "cutover".into(),
+                key: "phase".into(),
+                value: "\"complete\"".into(),
+                durability: KvDurability::Volatile,
+                expires_at_ms: None,
+                updated_at_ms: 10,
+            }
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        kv::delete(&conn, "cutover", "phase"),
+        Err(CacheError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        kv::delete_namespace(&conn, "cutover"),
+        Err(CacheError::InvalidInput(_))
+    ));
+    kv::ops::set_internal(
+        &conn,
+        &KvWrite {
+            namespace: "cutover".into(),
+            key: "phase".into(),
+            value: "\"complete\"".into(),
+            durability: KvDurability::Volatile,
+            expires_at_ms: None,
+            updated_at_ms: 10,
+        },
+    )
+    .expect("internal cutover write");
+
     let writes = vec![
         // Volatile cache entries (MUST be cleared).
         KvWrite {
@@ -170,15 +207,7 @@ fn kv_clear_volatile_preserves_durable_catalog_cutover_and_crash_latches() {
             expires_at_ms: None,
             updated_at_ms: 10,
         },
-        // Protected cutover & crash_latch namespaces even if caller passes Volatile (MUST survive).
-        KvWrite {
-            namespace: "cutover".into(),
-            key: "phase".into(),
-            value: "\"complete\"".into(),
-            durability: KvDurability::Volatile,
-            expires_at_ms: None,
-            updated_at_ms: 10,
-        },
+        // Protected crash_latch namespace even if caller passes Volatile (MUST survive).
         KvWrite {
             namespace: "crash_latch".into(),
             key: "boot_count".into(),
@@ -379,4 +408,114 @@ fn sibling_db_engine_enforces_50_suspension_cycles_and_wal_pragmas() {
     assert_eq!(all.len(), 50);
     assert!(engine.open_connection_count() >= 2);
     assert!(engine.trim_memory().expect("trim drops idle readers") >= 1);
+}
+
+#[test]
+fn kv_batch_aggregate_byte_cap_and_durable_sync_full_mode_are_enforced() {
+    let conn = mem_kv_conn();
+    let big_val = "x".repeat(3 * 1024 * 1024);
+    let oversized_batch = vec![
+        KvWrite {
+            namespace: "bulk".into(),
+            key: "k1".into(),
+            value: big_val.clone(),
+            durability: KvDurability::Volatile,
+            expires_at_ms: None,
+            updated_at_ms: 1,
+        },
+        KvWrite {
+            namespace: "bulk".into(),
+            key: "k2".into(),
+            value: big_val.clone(),
+            durability: KvDurability::Volatile,
+            expires_at_ms: None,
+            updated_at_ms: 1,
+        },
+        KvWrite {
+            namespace: "bulk".into(),
+            key: "k3".into(),
+            value: big_val,
+            durability: KvDurability::Volatile,
+            expires_at_ms: None,
+            updated_at_ms: 1,
+        },
+    ];
+    assert!(matches!(
+        kv::set_batch(&conn, &oversized_batch),
+        Err(CacheError::InvalidInput(_))
+    ));
+
+    // Verify write_durable runs under PRAGMA synchronous = FULL (2) and restores NORMAL (1).
+    let dir = tempfile::tempdir().expect("tempdir");
+    let engine = SiblingDbEngine::open(
+        dir.path().join(SHELL_STORE_FILENAME),
+        1,
+        CacheConfig::default(),
+        Arc::new(KvOnlySchema),
+    )
+    .expect("open");
+    let sync_during_durable: i64 = engine
+        .write_durable(1, WriteClass::Essential, |c| {
+            let level: i64 = c.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+            Ok(level)
+        })
+        .expect("durable write");
+    assert_eq!(
+        sync_during_durable, 2,
+        "expected PRAGMA synchronous = FULL (2)"
+    );
+    let sync_after: i64 = engine
+        .write(1, WriteClass::Essential, |c| {
+            let level: i64 = c.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+            Ok(level)
+        })
+        .expect("normal write");
+    assert_eq!(
+        sync_after, 1,
+        "expected PRAGMA synchronous restored to NORMAL (1)"
+    );
+}
+
+#[test]
+fn external_readonly_connections_are_counted_and_awaited_by_quiesce() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ext_db = dir.path().join("legacy.db");
+    {
+        let c = Connection::open(&ext_db).expect("create legacy");
+        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);")
+            .expect("seed");
+    }
+    let engine = Arc::new(
+        SiblingDbEngine::open(
+            dir.path().join(SHELL_STORE_FILENAME),
+            1,
+            CacheConfig::default(),
+            Arc::new(KvOnlySchema),
+        )
+        .expect("open"),
+    );
+    let baseline_open = engine.open_connection_count();
+    let guard = engine.begin_external_read(1).expect("admit external");
+    let ext_conn = guard.open_readonly_sqlite(&ext_db).expect("open tracked");
+    assert_eq!(engine.open_connection_count(), baseline_open + 1);
+
+    let started_quiesce = Arc::new(std::sync::Barrier::new(2));
+    let eng_q = Arc::clone(&engine);
+    let bar_q = Arc::clone(&started_quiesce);
+    let quiescer = std::thread::spawn(move || {
+        bar_q.wait();
+        eng_q.quiesce_and_close(1, 0)
+    });
+    started_quiesce.wait();
+    // Wait until quiesce signals cancellation to our external guard (no sleep).
+    while guard.check_cancelled().is_ok() {
+        std::thread::yield_now();
+    }
+    drop(ext_conn);
+    drop(guard);
+
+    let report = quiescer.join().expect("join quiesce");
+    assert_eq!(report.outcome, QuiesceOutcome::Closed);
+    assert_eq!(report.open_connections_after, 0);
+    assert_eq!(engine.open_connection_count(), 0);
 }

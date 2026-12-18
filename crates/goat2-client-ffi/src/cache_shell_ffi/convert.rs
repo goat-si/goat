@@ -68,10 +68,13 @@ pub(crate) fn quiesce_report_from_crate(
     }
 }
 
-pub(crate) fn untouched_quiesce_report(
+pub(crate) fn early_quiesce_report(
     outcome: CacheQuiesceOutcome,
     generation: u64,
     phase: CachePhase,
+    open_connections_after: u32,
+    active_transactions_after: u32,
+    close_failures: u32,
 ) -> CacheQuiesceReport {
     CacheQuiesceReport {
         outcome,
@@ -83,9 +86,9 @@ pub(crate) fn untouched_quiesce_report(
         deadline_expired: false,
         checkpoint: None,
         resumed_during_drain: false,
-        open_connections_after: 0,
-        active_transactions_after: 0,
-        close_failures: 0,
+        open_connections_after,
+        active_transactions_after,
+        close_failures,
         elapsed_micros: 0,
     }
 }

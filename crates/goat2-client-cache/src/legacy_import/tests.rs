@@ -7,10 +7,9 @@ use rusqlite::Connection;
 
 use crate::error::CacheError;
 use crate::fts::FtsSearchQuery;
-use crate::kv::{KvDurability, KvWrite};
 use crate::legacy_import::{
-    AppGroupEntry, CUTOVER_NAMESPACE, CUTOVER_PHASE_KEY, LegacyImportSources, MigrationPhase,
-    SiblingShellStore,
+    AppGroupEntry, CUTOVER_NAMESPACE, CUTOVER_PHASE_KEY, CUTOVER_REPORT_KEY, LegacyImportSources,
+    MAX_LEGACY_ROWS, MigrationPhase, SiblingShellStore,
 };
 use crate::sibling_store::SHELL_STORE_FILENAME;
 use crate::{CacheConfig, ReadClass, WriteClass};
@@ -121,9 +120,7 @@ fn legacy_import_reads_only_imports_idempotently_and_survives_clear_volatile() {
     let outbox_dir = dir.path().join("thread-outbox");
     fs::create_dir_all(&outbox_dir).expect("mkdir outbox");
     let msg_path = outbox_dir.join("msg-1.json");
-    let bad_path = outbox_dir.join("corrupt.json");
     fs::write(&msg_path, "{\"messageId\":\"msg-1\",\"text\":\"hello\"}").expect("write msg");
-    fs::write(&bad_path, "{not valid json").expect("write corrupt");
 
     create_legacy_hot_shell_db(&hot_shell_path);
     create_legacy_client_db(&client_db_path);
@@ -271,30 +268,20 @@ fn legacy_import_recovers_after_interrupted_importing_crash_and_is_race_free() {
     let hot_shell_path = dir.path().join("goat-hot-shell.db");
     create_legacy_hot_shell_db(&hot_shell_path);
 
-    let store = Arc::new(
-        SiblingShellStore::open(
-            dir.path().join(SHELL_STORE_FILENAME),
-            1,
-            CacheConfig::default(),
-        )
-        .expect("open"),
-    );
+    let sibling_path = dir.path().join(SHELL_STORE_FILENAME);
+    let store =
+        Arc::new(SiblingShellStore::open(&sibling_path, 1, CacheConfig::default()).expect("open"));
 
-    // Simulate a previous crash that left cutover/phase stuck at `importing`.
-    store
-        .kv_set(
-            1,
-            WriteClass::Essential,
-            KvWrite {
-                namespace: CUTOVER_NAMESPACE.into(),
-                key: CUTOVER_PHASE_KEY.into(),
-                value: "\"importing\"".into(),
-                durability: KvDurability::Durable,
-                expires_at_ms: None,
-                updated_at_ms: 100,
-            },
+    // Simulate a previous crash that left cutover/phase stuck at `importing` via raw SQLite.
+    {
+        let raw = Connection::open(&sibling_path).expect("raw open");
+        raw.execute(
+            "INSERT OR REPLACE INTO kv_entries (namespace, key, value, durable, expires_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, 1, NULL, 100)",
+            rusqlite::params![CUTOVER_NAMESPACE, CUTOVER_PHASE_KEY, "\"importing\""],
         )
         .expect("seed interrupted phase");
+    }
 
     let sources = LegacyImportSources {
         hot_shell_db_path: Some(hot_shell_path),
@@ -323,4 +310,134 @@ fn legacy_import_recovers_after_interrupted_importing_crash_and_is_race_free() {
     assert_eq!(r1.phase, Some(MigrationPhase::ImportedPendingCleanup));
     assert_eq!(r1, r2);
     assert_eq!(r1.imported_shell_cards, 2);
+}
+
+#[test]
+fn legacy_import_fails_closed_on_overflow_corrupt_outbox_and_missing_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Overflow (> MAX_LEGACY_ROWS) in durable note_outbox MUST fail closed without advancing phase.
+    let overflow_db = dir.path().join("overflow-client.db");
+    {
+        let conn = Connection::open(&overflow_db).expect("open overflow db");
+        conn.execute_batch(
+            "CREATE TABLE note_outbox (
+                environment_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (environment_id, path)
+            ) WITHOUT ROWID;",
+        )
+        .expect("schema");
+        let tx = conn.unchecked_transaction().expect("tx");
+        {
+            let mut stmt = tx
+                .prepare("INSERT INTO note_outbox VALUES ('env-1', ?1, '{}', ?2)")
+                .expect("prepare");
+            for i in 0..=(MAX_LEGACY_ROWS as i64) {
+                stmt.execute(rusqlite::params![format!("n/{i}.md"), i])
+                    .expect("insert");
+            }
+        }
+        tx.commit().expect("commit");
+    }
+
+    let store = SiblingShellStore::open(
+        dir.path().join(SHELL_STORE_FILENAME),
+        1,
+        CacheConfig::default(),
+    )
+    .expect("open store");
+    let overflow_err = store.legacy_import_run(
+        1,
+        &LegacyImportSources {
+            client_db_path: Some(overflow_db),
+            ..LegacyImportSources::default()
+        },
+        1000,
+    );
+    assert!(matches!(overflow_err, Err(CacheError::InvalidInput(_))));
+    assert_eq!(
+        store
+            .legacy_import_status(1, ReadClass::Required, 1000)
+            .expect("status")
+            .phase,
+        None
+    );
+
+    // 2. Corrupt thread-outbox JSON MUST fail closed rather than silently authorizing deletion.
+    let bad_outbox = dir.path().join("bad-outbox");
+    fs::create_dir_all(&bad_outbox).expect("mkdir");
+    fs::write(bad_outbox.join("broken.json"), "{corrupt").expect("write");
+    assert!(matches!(
+        store.legacy_import_run(
+            1,
+            &LegacyImportSources {
+                thread_outbox_dir: Some(bad_outbox),
+                ..LegacyImportSources::default()
+            },
+            1000
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
+
+    // 3. Clean WAL-mode legacy DB must NOT acquire new -wal / -shm sidecar files during read-only import.
+    let wal_dir = tempfile::tempdir().expect("wal dir");
+    let clean_wal_db = wal_dir.path().join("clean-wal-hot.db");
+    {
+        let conn = Connection::open(&clean_wal_db).expect("open");
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE hot_shell_kv (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID;
+             INSERT INTO hot_shell_kv VALUES ('goat.catalog.metadata.v2', '{}', 42);
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .expect("seed clean wal");
+    }
+    let wal_sidecar = wal_dir.path().join("clean-wal-hot.db-wal");
+    let shm_sidecar = wal_dir.path().join("clean-wal-hot.db-shm");
+    assert!(!wal_sidecar.exists());
+    assert!(!shm_sidecar.exists());
+
+    let sibling_path = wal_dir.path().join(SHELL_STORE_FILENAME);
+    let wal_store =
+        SiblingShellStore::open(&sibling_path, 1, CacheConfig::default()).expect("open wal store");
+    let rep = wal_store
+        .legacy_import_run(
+            1,
+            &LegacyImportSources {
+                hot_shell_db_path: Some(clean_wal_db),
+                ..LegacyImportSources::default()
+            },
+            2000,
+        )
+        .expect("import clean wal");
+    assert_eq!(rep.phase, Some(MigrationPhase::ImportedPendingCleanup));
+    assert!(
+        !wal_sidecar.exists(),
+        "read-only import created -wal sidecar"
+    );
+    assert!(
+        !shm_sidecar.exists(),
+        "read-only import created -shm sidecar"
+    );
+
+    // 4. Deleting persisted cutover/report MUST fail closed on status and confirm_cleanup!
+    {
+        let raw = Connection::open(&sibling_path).expect("raw open");
+        raw.execute(
+            "DELETE FROM kv_entries WHERE namespace = ?1 AND key = ?2",
+            rusqlite::params![CUTOVER_NAMESPACE, CUTOVER_REPORT_KEY],
+        )
+        .expect("delete report");
+    }
+    assert!(matches!(
+        wal_store.legacy_import_status(1, ReadClass::Required, 2100),
+        Err(CacheError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        wal_store.legacy_import_confirm_cleanup(1, 2100),
+        Err(CacheError::InvalidInput(_))
+    ));
 }

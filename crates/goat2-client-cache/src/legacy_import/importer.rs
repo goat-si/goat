@@ -3,36 +3,67 @@
 use rusqlite::Connection;
 
 use crate::error::CacheError;
-use crate::kv::{self, KvDurability, KvWrite};
+use crate::kv::{self, KvDurability, KvWrite, RESERVED_CUTOVER_NAMESPACE};
 use crate::legacy_import::sources::{
     LegacyImportSources, StagedLegacyImport, stage_legacy_sources,
 };
 use crate::legacy_import::{MigrationPhase, MigrationReport};
 use crate::shell_cards::{self, MAX_SHELL_CARD_BATCH_OPS};
 
-/// Protected durable KV namespace storing cutover state (`NEVER` wiped by `clear_volatile()`).
-pub const CUTOVER_NAMESPACE: &str = "cutover";
+/// Protected durable KV namespace storing cutover state (`NEVER` wiped by `clear_volatile()`
+/// and blocked from generic KV mutations).
+pub const CUTOVER_NAMESPACE: &str = RESERVED_CUTOVER_NAMESPACE;
 /// Key holding JSON-encoded `MigrationPhase`.
 pub const CUTOVER_PHASE_KEY: &str = "phase";
 /// Key holding JSON-encoded `MigrationReport` (including `CleanupManifest`).
 pub const CUTOVER_REPORT_KEY: &str = "report";
 
 /// Reads the current persisted `MigrationReport` and `MigrationPhase` from `kv_entries`.
+///
+/// Fails closed if the phase is `ImportedPendingCleanup` or `Complete` while the persisted
+/// report is missing, malformed, or phase-inconsistent (never fabricating an empty manifest).
 pub fn read_migration_report_on_conn(
     conn: &Connection,
     now_ms: i64,
 ) -> Result<MigrationReport, CacheError> {
     let phase = read_phase(conn, now_ms)?;
-    if let Some(entry) = kv::get(conn, CUTOVER_NAMESPACE, CUTOVER_REPORT_KEY, now_ms)?
-        && let Ok(mut report) = serde_json::from_str::<MigrationReport>(&entry.value)
-    {
-        report.phase = phase;
-        return Ok(report);
+    match phase {
+        None => Ok(MigrationReport::default()),
+        Some(MigrationPhase::Importing) => {
+            if let Some(entry) = kv::get(conn, CUTOVER_NAMESPACE, CUTOVER_REPORT_KEY, now_ms)?
+                && let Ok(mut report) = serde_json::from_str::<MigrationReport>(&entry.value)
+            {
+                report.phase = Some(MigrationPhase::Importing);
+                return Ok(report);
+            }
+            Ok(MigrationReport {
+                phase: Some(MigrationPhase::Importing),
+                ..MigrationReport::default()
+            })
+        }
+        Some(
+            terminal_or_pending @ (MigrationPhase::ImportedPendingCleanup
+            | MigrationPhase::Complete),
+        ) => {
+            let Some(entry) = kv::get(conn, CUTOVER_NAMESPACE, CUTOVER_REPORT_KEY, now_ms)? else {
+                return Err(CacheError::InvalidInput(format!(
+                    "cutover migration report missing for phase {terminal_or_pending:?}"
+                )));
+            };
+            let report = serde_json::from_str::<MigrationReport>(&entry.value).map_err(|err| {
+                CacheError::InvalidInput(format!(
+                    "corrupt cutover migration report for phase {terminal_or_pending:?}: {err}"
+                ))
+            })?;
+            if report.phase != Some(terminal_or_pending) {
+                return Err(CacheError::InvalidInput(format!(
+                    "cutover migration report phase {:?} does not match marker {:?}",
+                    report.phase, terminal_or_pending
+                )));
+            }
+            Ok(report)
+        }
     }
-    Ok(MigrationReport {
-        phase,
-        ..MigrationReport::default()
-    })
 }
 
 fn read_phase(conn: &Connection, now_ms: i64) -> Result<Option<MigrationPhase>, CacheError> {
@@ -58,7 +89,7 @@ fn persist_phase_and_report(
     let report_json = serde_json::to_string(report).map_err(|err| {
         CacheError::InvalidInput(format!("failed to encode migration report: {err}"))
     })?;
-    kv::set(
+    kv::ops::set_internal(
         conn,
         &KvWrite {
             namespace: CUTOVER_NAMESPACE.to_owned(),
@@ -69,7 +100,7 @@ fn persist_phase_and_report(
             updated_at_ms: now_ms,
         },
     )?;
-    kv::set(
+    kv::ops::set_internal(
         conn,
         &KvWrite {
             namespace: CUTOVER_NAMESPACE.to_owned(),
@@ -101,7 +132,6 @@ pub fn apply_staged_import(
         return read_migration_report_on_conn(conn, now_ms);
     }
 
-    // Record `Importing` first inside the transaction (survives explicit multi-step tooling too).
     let importing_report = MigrationReport {
         phase: Some(MigrationPhase::Importing),
         ..MigrationReport::default()
@@ -151,8 +181,8 @@ pub fn run_legacy_import_on_conn(
 
 /// Marks legacy cleanup verified and transitions `ImportedPendingCleanup -> Complete`.
 ///
-/// Idempotent when already `Complete`. Fails closed if migration has not yet reached
-/// `ImportedPendingCleanup`.
+/// Idempotent when already `Complete` (with a valid persisted report). Fails closed if migration
+/// has not reached `ImportedPendingCleanup` or if the persisted report is missing/corrupt.
 pub fn confirm_cleanup_complete_on_conn(
     conn: &Connection,
     now_ms: i64,

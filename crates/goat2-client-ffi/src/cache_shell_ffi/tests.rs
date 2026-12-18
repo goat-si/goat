@@ -348,3 +348,56 @@ fn cache_shell_handle_contains_panics_and_validates_config() {
         Err(CacheShellError::InvalidConfig { .. })
     ));
 }
+
+#[test]
+fn cache_shell_handle_stale_quiesce_reports_real_open_handles_and_rejects_generation_overflow() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = CacheShellHandle::new(
+        dir.path()
+            .join(SHELL_STORE_FILENAME)
+            .to_string_lossy()
+            .into_owned(),
+        default_cache_shell_config(),
+    )
+    .expect("new");
+
+    // Open writer + reader so live handle count is >= 2.
+    handle
+        .kv_set(
+            1,
+            CacheWriteClass::Essential,
+            FfiKvWrite {
+                namespace: "ns".into(),
+                key: "k".into(),
+                value: "v".into(),
+                durability: FfiKvDurability::Durable,
+                expires_at_ms: None,
+                updated_at_ms: 10,
+            },
+        )
+        .expect("set");
+    let _ = handle
+        .kv_get(1, CacheReadClass::Required, "ns".into(), "k".into(), 10)
+        .expect("get");
+    let live = handle.open_connection_count();
+    assert!(live >= 2);
+
+    // Stale quiesce_and_close(0, 0) MUST report actual open handle count, never synthetic 0.
+    let stale_q = handle.quiesce_and_close(0, 0);
+    assert_eq!(stale_q.outcome, CacheQuiesceOutcome::Stale);
+    assert_eq!(stale_q.open_connections_after, live);
+
+    // Stale background_time_expiring while Active MUST also report actual open handle count.
+    let stale_exp = handle.background_time_expiring();
+    assert_eq!(stale_exp.outcome, CacheQuiesceOutcome::Stale);
+    assert_eq!(stale_exp.open_connections_after, live);
+
+    // Generation above i64::MAX (including u64::MAX) MUST be rejected cleanly with zero overflow panic.
+    let overflow_q = handle.quiesce_and_close(u64::MAX, 0);
+    assert_eq!(overflow_q.outcome, CacheQuiesceOutcome::Stale);
+    assert_eq!(overflow_q.open_connections_after, live);
+    assert_eq!(handle.generation(), 1);
+    let fg = handle.will_enter_foreground();
+    assert_eq!(fg.generation, 1);
+    assert_eq!(fg.outcome, CacheLifecycleOutcome::NoChange);
+}

@@ -111,6 +111,7 @@ impl Drop for SiblingTxGuard {
 pub(crate) enum WriterCommand {
     Write {
         generation: u64,
+        durable_sync: bool,
         op: WriteOp,
         reply: SyncSender<Result<Box<dyn Any + Send>, CacheError>>,
     },
@@ -211,11 +212,12 @@ fn run_writer(
         match cmd {
             WriterCommand::Write {
                 generation,
+                durable_sync,
                 op,
                 reply,
             } => {
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    execute_write(&conn, shared, cancel, generation, op)
+                    execute_write(&conn, shared, cancel, generation, durable_sync, op)
                 }))
                 .unwrap_or(Err(CacheError::WriterGone));
                 if !conn.conn().is_autocommit() {
@@ -254,15 +256,33 @@ fn run_writer(
     }
 }
 
+/// RAII guard restoring `PRAGMA synchronous = NORMAL` after a `FULL`-synced durable commit.
+struct FullSyncGuard<'a> {
+    conn: &'a Connection,
+}
+
+impl Drop for FullSyncGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.conn.pragma_update(None, "synchronous", "NORMAL");
+    }
+}
+
 fn execute_write(
     conn: &CountedSiblingConn,
     shared: &Shared,
     cancel: &SiblingWriterCancel,
     generation: u64,
+    durable_sync: bool,
     op: WriteOp,
 ) -> Result<Box<dyn Any + Send>, CacheError> {
     let started = Instant::now();
     let mut op = Some(op);
+    let _sync_guard = if durable_sync {
+        conn.conn().pragma_update(None, "synchronous", "FULL")?;
+        Some(FullSyncGuard { conn: conn.conn() })
+    } else {
+        None
+    };
     loop {
         if cancel.is_cancelled() {
             return Err(CacheError::Interrupted);
@@ -322,6 +342,9 @@ fn execute_write(
                     return Err(CacheError::from(err));
                 }
                 shared.record_commit();
+                if durable_sync && !cancel.is_cancelled() {
+                    let _ = passive_checkpoint(conn);
+                }
                 return Ok(value);
             }
             Err(err) => {

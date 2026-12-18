@@ -317,19 +317,13 @@ pub fn query_page_keyset(
         validate_non_empty("cursor.thread_id", &cursor.thread_id)?;
         match (&query.environment_id, &cursor.environment_id) {
             (Some(_), _) | (None, None) => {
-                clauses.push("(sort_ts_ms < ? OR (sort_ts_ms = ? AND thread_id < ?))");
-                params_vec.push(Value::Integer(cursor.updated_at_ms));
+                clauses.push("(sort_ts_ms, thread_id) < (?, ?)");
                 params_vec.push(Value::Integer(cursor.updated_at_ms));
                 params_vec.push(Value::Text(cursor.thread_id.clone()));
             }
             (None, Some(cursor_env)) => {
                 validate_non_empty("cursor.environment_id", cursor_env)?;
-                clauses.push(
-                    "(sort_ts_ms < ? OR (sort_ts_ms = ? AND thread_id < ?) OR (sort_ts_ms = ? AND thread_id = ? AND environment_id < ?))",
-                );
-                params_vec.push(Value::Integer(cursor.updated_at_ms));
-                params_vec.push(Value::Integer(cursor.updated_at_ms));
-                params_vec.push(Value::Text(cursor.thread_id.clone()));
+                clauses.push("(sort_ts_ms, thread_id, environment_id) < (?, ?, ?)");
                 params_vec.push(Value::Integer(cursor.updated_at_ms));
                 params_vec.push(Value::Text(cursor.thread_id.clone()));
                 params_vec.push(Value::Text(cursor_env.clone()));

@@ -237,3 +237,53 @@ fn fts5_escaping_never_panics_or_errors_on_adversarial_inputs() {
     // Punctuation-only produces None so SQLite MATCH is never invoked.
     assert!(build_safe_fts_query("\"\"\"***:::").is_none());
 }
+
+#[test]
+fn fts5_integrity_check_detects_external_content_divergence_and_decomposed_unicode_matches() {
+    let conn = mem_fts_conn();
+    shell_cards::upsert_cards(
+        &conn,
+        &[card(
+            "env-1",
+            "t1",
+            "thread",
+            "caféine synthesis",
+            "composed diacritic title",
+            "proj-u",
+            true,
+            100,
+        )],
+    )
+    .expect("seed");
+
+    // Decomposed Unicode query ("cafe\u{0301}ine") must match composed "caféine".
+    let decomposed_hits = fts::search_shell_cards(
+        &conn,
+        &FtsSearchQuery {
+            query: "cafe\u{0301}ine".into(),
+            ..FtsSearchQuery::default()
+        },
+    )
+    .expect("decomposed search");
+    assert_eq!(decomposed_hits.len(), 1);
+    assert_eq!(decomposed_hits[0].thread_id, "t1");
+
+    // Deliberately bypass the update trigger to induce external-content divergence.
+    conn.execute_batch("DROP TRIGGER shell_cards_au;")
+        .expect("drop au trigger");
+    conn.execute(
+        "UPDATE shell_cards SET title = 'diverged title' WHERE thread_id = 't1'",
+        [],
+    )
+    .expect("bypass update");
+
+    // rank = 1 integrity-check MUST detect the mismatch against backing shell_cards!
+    assert!(
+        fts::verify_fts_integrity(&conn).is_err(),
+        "expected external-content integrity check to catch divergence"
+    );
+
+    // Rebuild restores full consistency and passes integrity check.
+    fts::rebuild_fts_index(&conn).expect("rebuild");
+    fts::verify_fts_integrity(&conn).expect("integrity passes after rebuild");
+}

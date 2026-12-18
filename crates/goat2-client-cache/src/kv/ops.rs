@@ -5,7 +5,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::CacheError;
 use crate::kv::{
     DEFAULT_KV_PREFIX_LIMIT, KvDurability, KvEntry, KvStats, KvWrite, MAX_KV_BATCH_OPS,
-    MAX_KV_PREFIX_LIMIT, MAX_KV_VALUE_BYTES, PROTECTED_DURABLE_KEYS, PROTECTED_DURABLE_NAMESPACES,
+    MAX_KV_BATCH_TOTAL_BYTES, MAX_KV_PREFIX_LIMIT, MAX_KV_VALUE_BYTES, PROTECTED_DURABLE_KEYS,
+    PROTECTED_DURABLE_NAMESPACES, RESERVED_CUTOVER_NAMESPACE,
 };
 
 fn validate_namespace(namespace: &str) -> Result<(), CacheError> {
@@ -18,6 +19,15 @@ fn validate_namespace(namespace: &str) -> Result<(), CacheError> {
         return Err(CacheError::InvalidInput(
             "kv namespace exceeds 256 bytes".into(),
         ));
+    }
+    Ok(())
+}
+
+fn reject_reserved_namespace(namespace: &str) -> Result<(), CacheError> {
+    if namespace == RESERVED_CUTOVER_NAMESPACE {
+        return Err(CacheError::InvalidInput(format!(
+            "kv namespace {RESERVED_CUTOVER_NAMESPACE:?} is reserved for migration state"
+        )));
     }
     Ok(())
 }
@@ -151,7 +161,14 @@ pub fn get_batch(
 }
 
 /// Upserts a single KV entry (upgrading protected namespaces/keys to durable automatically).
+/// Rejects writes targeting the reserved `"cutover"` migration namespace.
 pub fn set(conn: &Connection, write: &KvWrite) -> Result<(), CacheError> {
+    reject_reserved_namespace(&write.namespace)?;
+    set_internal(conn, write)
+}
+
+/// Internal upsert used by the cutover state machine to persist reserved migration markers.
+pub(crate) fn set_internal(conn: &Connection, write: &KvWrite) -> Result<(), CacheError> {
     validate_write(write)?;
     let durable = i64::from(write.effective_durability() == KvDurability::Durable);
     let mut stmt = conn.prepare_cached(
@@ -174,7 +191,8 @@ pub fn set(conn: &Connection, write: &KvWrite) -> Result<(), CacheError> {
     Ok(())
 }
 
-/// Upserts a batch of KV entries inside the caller's active transaction.
+/// Upserts a batch of KV entries inside the caller's active transaction, enforcing both entry
+/// count (`MAX_KV_BATCH_OPS`) and aggregate byte (`MAX_KV_BATCH_TOTAL_BYTES`) caps.
 pub fn set_batch(conn: &Connection, writes: &[KvWrite]) -> Result<u64, CacheError> {
     if writes.is_empty() {
         return Ok(0);
@@ -185,8 +203,19 @@ pub fn set_batch(conn: &Connection, writes: &[KvWrite]) -> Result<u64, CacheErro
             writes.len()
         )));
     }
+    let mut total_bytes: usize = 0;
     for write in writes {
+        reject_reserved_namespace(&write.namespace)?;
         validate_write(write)?;
+        total_bytes = total_bytes
+            .saturating_add(write.namespace.len())
+            .saturating_add(write.key.len())
+            .saturating_add(write.value.len());
+        if total_bytes > MAX_KV_BATCH_TOTAL_BYTES {
+            return Err(CacheError::InvalidInput(format!(
+                "kv batch total size ({total_bytes} bytes) exceeds MAX_KV_BATCH_TOTAL_BYTES ({MAX_KV_BATCH_TOTAL_BYTES})"
+            )));
+        }
     }
     let mut stmt = conn.prepare_cached(
         "INSERT INTO kv_entries (namespace, key, value, durable, expires_at_ms, updated_at_ms)
@@ -214,8 +243,10 @@ pub fn set_batch(conn: &Connection, writes: &[KvWrite]) -> Result<u64, CacheErro
 }
 
 /// Deletes a single KV entry; returns `true` if a row existed.
+/// Rejects mutations targeting the reserved `"cutover"` migration namespace.
 pub fn delete(conn: &Connection, namespace: &str, key: &str) -> Result<bool, CacheError> {
     validate_namespace(namespace)?;
+    reject_reserved_namespace(namespace)?;
     validate_key(key)?;
     let mut stmt =
         conn.prepare_cached("DELETE FROM kv_entries WHERE namespace = ?1 AND key = ?2")?;
@@ -224,8 +255,10 @@ pub fn delete(conn: &Connection, namespace: &str, key: &str) -> Result<bool, Cac
 }
 
 /// Deletes all entries in `namespace`.
+/// Rejects mutations targeting the reserved `"cutover"` migration namespace.
 pub fn delete_namespace(conn: &Connection, namespace: &str) -> Result<u64, CacheError> {
     validate_namespace(namespace)?;
+    reject_reserved_namespace(namespace)?;
     let mut stmt = conn.prepare_cached("DELETE FROM kv_entries WHERE namespace = ?1")?;
     let changed = stmt.execute(params![namespace])?;
     Ok(u64::try_from(changed).unwrap_or(u64::MAX))

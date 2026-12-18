@@ -3,6 +3,7 @@
 //! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/legacy_import.rs` and `legacy_import/**`.
 
 pub mod importer;
+mod snapshot;
 pub mod sources;
 pub mod store;
 
@@ -17,7 +18,7 @@ pub use importer::{
 };
 pub use sources::{
     AppGroupEntry, LegacyImportSources, MAX_LEGACY_FILE_BYTES, MAX_LEGACY_FILES, MAX_LEGACY_ROWS,
-    StagedLegacyImport, stage_legacy_sources,
+    MAX_STAGED_IMPORT_BYTES, StagedLegacyImport, stage_legacy_sources,
 };
 pub use store::{SHELL_STORE_SCHEMA_VERSION, ShellStoreSchema, SiblingShellStore};
 

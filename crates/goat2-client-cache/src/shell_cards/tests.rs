@@ -260,3 +260,63 @@ fn delta_upsert_prune_and_atomic_environment_sync_preserve_other_scopes() {
     .expect("query_cards");
     assert_eq!(records.len(), 2);
 }
+
+#[test]
+fn keyset_tuple_pagination_uses_composite_index_seek_without_table_scan() {
+    let conn = mem_cards_conn();
+    let mut batch = Vec::with_capacity(200);
+    for i in 0..200 {
+        batch.push(make_card(
+            if i % 2 == 0 { "env-a" } else { "env-b" },
+            &format!("thr-{i:04}"),
+            "thread",
+            "active",
+            true,
+            0,
+            10_000 - i,
+        ));
+    }
+    shell_cards::upsert_cards(&conn, &batch).expect("seed 200");
+
+    let global_plan: String = conn
+        .query_row(
+            "EXPLAIN QUERY PLAN
+             SELECT environment_id, thread_id, kind, title, subtitle, project_id, status, owned,
+                    unread_count, sort_ts_ms, json_blob
+             FROM shell_cards
+             WHERE (sort_ts_ms, thread_id, environment_id) < (?1, ?2, ?3)
+             ORDER BY sort_ts_ms DESC, thread_id DESC, environment_id DESC
+             LIMIT 11",
+            rusqlite::params![9_900_i64, "thr-0100", "env-a"],
+            |r| r.get(3),
+        )
+        .expect("explain global");
+    assert!(
+        global_plan.contains("SEARCH shell_cards USING")
+            && global_plan.contains("INDEX shell_cards_keyset_all"),
+        "expected composite index seek on shell_cards_keyset_all, got: {global_plan}"
+    );
+    assert!(
+        !global_plan.contains("USE TEMP B-TREE"),
+        "unexpected temp B-tree in keyset plan: {global_plan}"
+    );
+
+    let env_plan: String = conn
+        .query_row(
+            "EXPLAIN QUERY PLAN
+             SELECT environment_id, thread_id, kind, title, subtitle, project_id, status, owned,
+                    unread_count, sort_ts_ms, json_blob
+             FROM shell_cards
+             WHERE environment_id = ?1 AND (sort_ts_ms, thread_id) < (?2, ?3)
+             ORDER BY sort_ts_ms DESC, thread_id DESC, environment_id DESC
+             LIMIT 11",
+            rusqlite::params!["env-a", 9_900_i64, "thr-0100"],
+            |r| r.get(3),
+        )
+        .expect("explain env");
+    assert!(
+        env_plan.contains("SEARCH shell_cards USING")
+            && env_plan.contains("INDEX shell_cards_keyset_env"),
+        "expected composite index seek on shell_cards_keyset_env, got: {env_plan}"
+    );
+}

@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::error::CacheError;
+use crate::kv::MAX_SIBLING_GENERATION;
 use crate::kv::engine::{SiblingDbEngine, State, lock};
 use crate::{LifecycleOutcome, Phase, QuiesceOutcome, QuiesceReport, ReadClass};
 
@@ -55,7 +56,7 @@ impl SiblingDbEngine {
     /// `willResignActive`: stops admitting optional writes and speculative reads.
     pub fn pause_writes(&self, generation: u64) -> LifecycleOutcome {
         let mut st = lock(&self.shared.state);
-        if generation < st.epoch {
+        if generation < st.epoch || generation > MAX_SIBLING_GENERATION {
             return LifecycleOutcome::Stale;
         }
         if st.phase == Phase::Faulted {
@@ -84,7 +85,7 @@ impl SiblingDbEngine {
         let budget = Duration::from_millis(deadline_ms);
         let deadline = started + budget;
         let mut st = lock(&self.shared.state);
-        if generation < st.epoch {
+        if generation < st.epoch || generation > MAX_SIBLING_GENERATION {
             return self.report(&st, QuiesceOutcome::Stale, started);
         }
         if generation > st.epoch {
@@ -134,12 +135,19 @@ impl SiblingDbEngine {
             interrupted += u32::from(slot.interrupt());
         }
         st.drain.interrupted_reads += interrupted;
-        while st.pending_writes > 0 || !st.reads.is_empty() {
+        while st.pending_writes > 0
+            || !st.reads.is_empty()
+            || !st.external_ops.is_empty()
+            || st.active_trims > 0
+        {
             let now = Instant::now();
             if now >= st.drain.deadline {
                 st.drain.expired = true;
                 if let Some(inner) = st.inner.as_ref() {
                     inner.writer.canceller().cancel_and_interrupt();
+                }
+                for (_, cancel_flag) in &st.external_ops {
+                    cancel_flag.store(true, Ordering::SeqCst);
                 }
                 let mut count = 0u32;
                 for slot in st.reads.iter_mut() {
@@ -185,7 +193,7 @@ impl SiblingDbEngine {
     /// `willEnterForeground`: advances generation and arms lazy reopen on next admitted operation.
     pub fn resume_writes(&self, generation: u64) -> LifecycleOutcome {
         let mut st = lock(&self.shared.state);
-        if generation <= st.epoch {
+        if generation <= st.epoch || generation > MAX_SIBLING_GENERATION {
             return LifecycleOutcome::Stale;
         }
         if st.phase == Phase::Faulted {

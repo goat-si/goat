@@ -3,13 +3,15 @@
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, InterruptHandle, Transaction, TransactionBehavior};
 
 use crate::error::CacheError;
+use crate::kv::MAX_SIBLING_GENERATION;
+use crate::kv::external::ExternalOpGuard;
 use crate::kv::quiesce::{DrainState, admit};
 use crate::kv::writer::{
     ConnRole, CountedSiblingConn, SiblingCounters, SiblingTxGuard, SiblingWriterCancel,
@@ -51,8 +53,11 @@ pub(crate) struct State {
     pub(crate) inner: Option<Inner>,
     pub(crate) incarnation: u64,
     pub(crate) pending_writes: u32,
+    pub(crate) active_trims: u32,
     pub(crate) reads: Vec<ReadSlot>,
     pub(crate) next_read_id: u64,
+    pub(crate) external_ops: Vec<(u64, Arc<AtomicBool>)>,
+    pub(crate) next_external_op_id: u64,
     pub(crate) drain: DrainState,
     pub(crate) last_report: Option<QuiesceReport>,
     pub(crate) closing: Option<Arc<SiblingWriterCancel>>,
@@ -165,8 +170,11 @@ impl SiblingDbEngine {
                 inner: None,
                 incarnation: 0,
                 pending_writes: 0,
+                active_trims: 0,
                 reads: Vec::new(),
                 next_read_id: 0,
+                external_ops: Vec::new(),
+                next_external_op_id: 0,
                 drain: DrainState::new(Instant::now()),
                 last_report: None,
                 closing: None,
@@ -232,7 +240,49 @@ impl SiblingDbEngine {
         T: Send + 'static,
         F: FnOnce(&Connection) -> Result<T, CacheError> + Send + 'static,
     {
-        if generation > i64::MAX as u64 {
+        self.write_inner(generation, class, false, f)
+    }
+
+    /// Runs a write closure under `PRAGMA synchronous = FULL` (WAL `fsync` on `COMMIT` plus
+    /// best-effort passive checkpoint) for irreplaceable durable operations such as legacy cutover.
+    pub fn write_durable<T, F>(
+        &self,
+        generation: u64,
+        class: WriteClass,
+        f: F,
+    ) -> Result<T, CacheError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, CacheError> + Send + 'static,
+    {
+        self.write_inner(generation, class, true, f)
+    }
+
+    /// Admits a suspension-tracked external read operation (used by legacy cutover staging).
+    pub(crate) fn begin_external_read(
+        &self,
+        generation: u64,
+    ) -> Result<ExternalOpGuard, CacheError> {
+        if generation > MAX_SIBLING_GENERATION {
+            return Err(CacheError::InvalidInput(format!(
+                "generation {generation} exceeds i64::MAX"
+            )));
+        }
+        ExternalOpGuard::begin(&self.shared, generation)
+    }
+
+    fn write_inner<T, F>(
+        &self,
+        generation: u64,
+        class: WriteClass,
+        durable_sync: bool,
+        f: F,
+    ) -> Result<T, CacheError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, CacheError> + Send + 'static,
+    {
+        if generation > MAX_SIBLING_GENERATION {
             return Err(CacheError::InvalidInput(format!(
                 "generation {generation} exceeds i64::MAX"
             )));
@@ -258,6 +308,7 @@ impl SiblingDbEngine {
         if sender
             .send(WriterCommand::Write {
                 generation,
+                durable_sync,
                 op: boxed_op,
                 reply,
             })
@@ -300,9 +351,10 @@ impl SiblingDbEngine {
     }
 
     /// Releases idle reader handles and runs `PRAGMA shrink_memory` on the active writer without
-    /// reopening a quiescent/draining/faulted store. Returns count of dropped idle readers.
+    /// reopening a quiescent/draining/faulted store. Tracked in `active_trims` so a concurrent
+    /// `quiesce_and_close` awaits idle reader closure before evaluating `open_connection_count()`.
     pub fn trim_memory(&self) -> Result<u32, CacheError> {
-        let (idle, dropped_readers, writer_sender) = {
+        let (idle, dropped_readers, writer_sender, _trim_guard) = {
             let mut st = lock(&self.shared.state);
             if matches!(
                 st.phase,
@@ -317,15 +369,26 @@ impl SiblingDbEngine {
             let count = idle.len();
             inner.readers_open = inner.readers_open.saturating_sub(count);
             let sender = inner.writer.sender();
-            (idle, u32::try_from(count).unwrap_or(u32::MAX), sender)
+            st.active_trims += 1;
+            let guard = TrimGuard {
+                shared: Arc::clone(&self.shared),
+            };
+            (
+                idle,
+                u32::try_from(count).unwrap_or(u32::MAX),
+                sender,
+                guard,
+            )
         };
         drop(idle);
         let (reply, rx) = std::sync::mpsc::sync_channel(1);
         if writer_sender
             .send(WriterCommand::TrimMemory { reply })
             .is_ok()
+            && let Ok(Err(err)) = rx.recv()
+            && !matches!(err, CacheError::Interrupted | CacheError::WriterGone)
         {
-            let _ = rx.recv();
+            return Err(err);
         }
         Ok(dropped_readers)
     }
@@ -406,6 +469,18 @@ impl SiblingDbEngine {
             Some(inner) if inner.incarnation == incarnation => inner.idle_readers.push(conn),
             _ => drop(conn),
         }
+        self.shared.cv.notify_all();
+    }
+}
+
+struct TrimGuard {
+    shared: Arc<Shared>,
+}
+
+impl Drop for TrimGuard {
+    fn drop(&mut self) {
+        let mut st = lock(&self.shared.state);
+        st.active_trims = st.active_trims.saturating_sub(1);
         self.shared.cv.notify_all();
     }
 }

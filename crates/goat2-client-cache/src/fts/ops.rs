@@ -85,10 +85,11 @@ pub fn rebuild_fts_index(conn: &Connection) -> Result<(), CacheError> {
     Ok(())
 }
 
-/// Runs SQLite FTS5's built-in integrity check against `shell_cards`.
+/// Runs SQLite FTS5's external-content integrity check (`rank = 1`) verifying every indexed
+/// entry against the backing `shell_cards` content table.
 pub fn verify_fts_integrity(conn: &Connection) -> Result<(), CacheError> {
     conn.execute(
-        "INSERT INTO shell_cards_fts(shell_cards_fts) VALUES('integrity-check')",
+        "INSERT INTO shell_cards_fts(shell_cards_fts, rank) VALUES('integrity-check', 1)",
         [],
     )?;
     Ok(())

@@ -3,6 +3,7 @@
 //! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/kv.rs` and `kv/**`.
 
 pub mod engine;
+pub(crate) mod external;
 pub mod ops;
 mod quiesce;
 mod writer;
@@ -22,10 +23,17 @@ pub use ops::{
 pub const MAX_KV_VALUE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum operations in a single atomic KV batch write or batch get.
 pub const MAX_KV_BATCH_OPS: usize = 512;
+/// Maximum aggregate UTF-8 bytes across all entries in a single `set_batch` call (8 MiB).
+pub const MAX_KV_BATCH_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum valid lifecycle generation accepted by the sibling engine (`i64::MAX`).
+pub const MAX_SIBLING_GENERATION: u64 = i64::MAX as u64;
 /// Default limit for `prefix_scan` when caller passes `None`.
 pub const DEFAULT_KV_PREFIX_LIMIT: u32 = 100;
 /// Hard ceiling for `prefix_scan` rows per call.
 pub const MAX_KV_PREFIX_LIMIT: u32 = 1_000;
+
+/// Reserved namespace owned exclusively by the cutover migration state machine (blocked from generic KV mutations).
+pub const RESERVED_CUTOVER_NAMESPACE: &str = "cutover";
 
 /// Namespaces that are always durable and NEVER cleared by `clear_volatile()` (OPT-20-B parity).
 pub const PROTECTED_DURABLE_NAMESPACES: &[&str] = &[
