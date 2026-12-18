@@ -21,9 +21,15 @@ android {
     }
   }
 
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-highlights-core/src/main/java']
+    }
+  }
+
   externalNativeBuild {
     cmake {
-      path 'src/main/cpp/CMakeLists.txt'
+      path '../../../../../native/android/libs/goat-highlights-core/src/main/cpp/CMakeLists.txt'
       version '3.22.1'
     }
   }
