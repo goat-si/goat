@@ -15,7 +15,6 @@ use zeroize::Zeroizing;
 
 use super::super::Account;
 use super::super::client::{Ctx, Sentinel};
-use super::seams;
 use super::state::{ACCOUNT_STATE_FILE, ENTITLEMENT_TOKEN_FILE, LocalAccountState, trim_bytes};
 
 /// `errLoginFlightForgotten` (`login_flight.go:48`).
@@ -102,7 +101,7 @@ impl Account {
                 (snapshot, switched, had_ent)
             });
             if switched {
-                let _ = seams::clear_vouches(self);
+                self.clear_vouches_locked();
             }
             self.log_err(
                 ACCOUNT_STATE_FILE,
@@ -252,7 +251,7 @@ impl Account {
                 (clear_vouches, prev_tok, next_tok, snapshot)
             });
             if clear_vouches {
-                let _ = seams::clear_vouches(self);
+                self.clear_vouches_locked();
             }
             self.log_err(
                 ACCOUNT_STATE_FILE,
@@ -271,7 +270,7 @@ impl Account {
         self.lift_deletion_hold(); // a sign-in; a nil or empty state lifts nothing
         self.reconcile_account_uplinks(prev_tok != next_tok);
         self.poke_entitlement_refresh();
-        seams::poke_vouch(self);
+        self.poke_vouch();
         Ok(())
     }
 }

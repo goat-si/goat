@@ -20,7 +20,7 @@ use super::super::client::{Client, Ctx};
 use super::claims::{compute_entitlement_refresh_delay, entitlement_allows_relay};
 use super::state::{ACCOUNT_STATE_FILE, ENTITLEMENT_TOKEN_FILE, LocalAccountState};
 use super::wallsleep::{WallWait, go_duration, wait_until_wall, wall_sub};
-use super::{seams, status::valid_push_gateway_url};
+use super::status::valid_push_gateway_url;
 use crate::runtime::{StopSignal, options::LogSink};
 
 /// `defaultEntitlementRefreshMinBackoff`.
@@ -413,7 +413,7 @@ impl Account {
                 self.core
                     .log("entitlement refreshed via /v1/entitlement/refresh");
             }
-            seams::poke_vouch(&self);
+            self.poke_vouch();
         }
     }
 }

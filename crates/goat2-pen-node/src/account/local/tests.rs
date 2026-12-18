@@ -67,7 +67,6 @@ fn node(f: impl FnOnce(&mut DaemonOptions, &mut AccountOptions)) -> Node {
     let lane = AccountLane::new(ao);
     d.install(&lane).unwrap();
     let acct = lane.node().unwrap();
-    acct.local.test_empty_parts.store(true, Ordering::SeqCst);
     Node {
         _dir: dir,
         home,
@@ -323,21 +322,24 @@ async fn logout_clears_the_account_revokes_push_devices_and_answers_in_go_shape(
 }
 
 #[tokio::test]
-async fn an_unconnected_part_fails_the_logout_after_its_teardown() {
+async fn a_failed_sign_out_fence_fails_the_logout_after_its_teardown() {
     let n = node(|_, _| {});
     let a = &n.acct;
     a.set_local_account_state_now(Some(signed_in_state("tok-1")));
-    a.local.test_empty_parts.store(false, Ordering::SeqCst);
-    let line = ops::answer(a, &req(r#"{"op":"account.logout"}"#)).await;
-    assert_eq!(
-        String::from_utf8(line).unwrap(),
-        "{\"error\":\"account part joiner is not connected yet\\naccount part admission is not connected yet\"}\n"
+    // The joiner's fence cannot be written or removed: a non-empty folder stands where login-starts.json goes.
+    let fence = n.home.path("login-starts.json");
+    std::fs::create_dir_all(fence.join("keep")).unwrap();
+    let line = String::from_utf8(ops::answer(a, &req(r#"{"op":"account.logout"}"#)).await).unwrap();
+    assert!(
+        line.starts_with(r#"{"error":"login-starts.json: "#),
+        "the fence's error is the answer: {line}"
     );
     assert!(
         !a.signed_in(),
         "Go tears down before it reports the write error"
     );
     assert!(a.is_signed_out_marker());
+    std::fs::remove_dir_all(&fence).unwrap();
 }
 
 #[tokio::test]

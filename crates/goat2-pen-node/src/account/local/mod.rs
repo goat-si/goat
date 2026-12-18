@@ -121,9 +121,6 @@ pub(crate) struct Part {
     pub(crate) running: AtomicBool,
     /// `signOutChecks`.
     pub(crate) sign_out_checks: AtomicU64,
-    /// Unit tests: seams answer as Go does with the other parts' state empty.
-    #[cfg(test)]
-    pub(crate) test_empty_parts: AtomicBool,
 }
 
 impl std::fmt::Debug for Part {
@@ -165,8 +162,6 @@ impl Part {
             mesh_join: Mutex::new(None),
             running: AtomicBool::new(false),
             sign_out_checks: AtomicU64::new(0),
-            #[cfg(test)]
-            test_empty_parts: AtomicBool::new(false),
         })
     }
 }

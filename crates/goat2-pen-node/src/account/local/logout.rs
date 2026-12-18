@@ -176,7 +176,7 @@ impl Account {
             let generation = self.bump_acct_gen_locked();
             let mut errs: Vec<String> = Vec::new();
             // The fence first (#5558): no sign-in started before this sign-out may finish after it.
-            if let Err(e) = seams::login_flights_forget(self) {
+            if let Err(e) = self.joiner.flights.forget() {
                 errs.push(e);
             }
             let (account_id, push, had_ent, had_account) = self.local.cell.with(|i| {
@@ -195,7 +195,7 @@ impl Account {
                     None => Default::default(),
                 }
             });
-            let _ = seams::clear_vouches(self);
+            self.clear_vouches_locked();
             let mut push_err = |r: Result<(), String>| {
                 if let Err(e) = r {
                     errs.push(e);
@@ -207,13 +207,13 @@ impl Account {
             if let Some(c) = &clients {
                 c.clear_phone_admits();
             }
-            push_err(seams::clear_qr_challenges(self));
+            push_err(self.pending_clear_qr_challenges());
             push_err(clients.as_ref().map_or(Ok(()), |c| {
                 c.revoke_all_temp_web(self.core.now_ms()).map(|_| ())
             }));
             self.set_signed_out_marker(true);
             // Before acct_save is released: a background account join must not clear account-signed-out or re-bind.
-            let _ = seams::cancel_account_join_non_blocking(self, true);
+            self.cancel_account_join_non_blocking(true);
             (account_id, push, had_ent, had_account, generation, errs)
         };
         if let Some(c) = &clients {
