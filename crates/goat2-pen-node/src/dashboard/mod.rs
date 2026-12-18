@@ -150,6 +150,8 @@ struct Running {
 #[derive(Default)]
 struct Slot {
     running: Option<Running>,
+    /// Servers closed by the admission gate, kept until someone waits for their port and connections to close.
+    closed_servers: Vec<Arc<Server>>,
     /// Set once the daemon stops or fails closed: no dashboard opens again (`dashClosed`).
     closed: bool,
 }
@@ -198,8 +200,10 @@ impl Dash {
             let live = Live {
                 keep: Box::new(|_| true),
                 close: Box::new(move |_| {
-                    if let Some(d) = weak.upgrade() {
-                        d.take(&c, true);
+                    if let Some(d) = weak.upgrade()
+                        && let Some(srv) = d.take(&c, true)
+                    {
+                        lock(&d.slot).closed_servers.push(srv);
                     }
                 }),
             };
@@ -235,9 +239,15 @@ impl Dash {
         Some(r.srv)
     }
 
-    /// `stopDashboard`: whether a dashboard was running; returns once its port and connections are closed.
+    /// `stopDashboard`: whether a dashboard was running; returns once its port and connections, and those of a
+    /// server the admission gate closed, are closed.
     async fn stop(&self, core: &Core, closing: bool) -> bool {
-        match self.take(core, closing) {
+        let running = self.take(core, closing);
+        let earlier = std::mem::take(&mut lock(&self.slot).closed_servers);
+        for srv in earlier {
+            srv.join().await;
+        }
+        match running {
             Some(srv) => {
                 srv.join().await;
                 true
