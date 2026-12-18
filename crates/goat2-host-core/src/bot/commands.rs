@@ -487,7 +487,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
     .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
-    host.bot_runtime().cache_policy_changed(host, &updated);
+    if change.cache_policy.is_some() {
+        host.bot_runtime().cache_policy_changed(host, &updated);
+    }
     if caps_changed {
         host.withdraw_live_memory(None);
     }

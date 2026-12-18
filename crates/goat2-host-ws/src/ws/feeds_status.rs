@@ -500,6 +500,7 @@ pub(super) async fn host_status(
                         bot_tools: host.serves_bot_tools(),
                         // B-13: update_bot.fastRouting / cachePolicy are kept, cards carry cacheKeepWarm.
                         bot_turn_economy: host.serves_bot_turn_economy(),
+                        bot_cache_keepwarm: host.serves_bot_cache_keepwarm(),
                         pool_owner: value.pool_owner.clone(),
                         pool_main: value.pool_main.clone(),
                         // W2-Pool Step 3: who answers for the Pool's main bot, the primary computer, failover.

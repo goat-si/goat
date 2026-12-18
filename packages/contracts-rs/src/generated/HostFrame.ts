@@ -616,6 +616,12 @@ botTools?: boolean,
  */
 botTurnEconomy?: boolean,
 /**
+ * True when an engine of this host can send a cache-only keepwarm request and an
+ * expiry compaction (B-13 `EngineFactory::supports_cache_keepwarm`): the bot cache
+ * settings show only then. Omitted when false.
+ */
+botCacheKeepwarm?: boolean,
+/**
  * Applied auto Hub and its roster on the owner and secondaries. Clients must
  * check phase and bind actions to this generation and roster revision.
  */

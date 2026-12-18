@@ -1327,6 +1327,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         tailnet_peers: false,
         bot_tools: false,
         bot_turn_economy: false,
+        bot_cache_keepwarm: false,
         machine_identity: false,
         thread_find: false,
         conversation_branching: false,

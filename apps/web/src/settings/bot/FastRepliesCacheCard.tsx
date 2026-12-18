@@ -63,6 +63,8 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
   const ids = useId();
   const client = useClient();
   const supported = useHostCapability(client, "botTurnEconomy");
+  // The cache section needs an engine that serves the cache requests (B-13 Part B).
+  const cacheSupported = useHostCapability(client, "botCacheKeepwarm") === true;
   const entries = useProviderEntries();
   const fastCmd = useCardCommand(bot.botId + ":fast-routing");
   const cacheCmd = useCardCommand(bot.botId + ":cache-policy");
@@ -111,7 +113,7 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
       <details data-economy-details="" className="rounded-lg">
         <summary className="cursor-pointer rounded-md py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span style={text(13, INK, 500)}>{t("settings.bot.economy.summaryTitle")}</span>{" "}
-          <span style={text(12, MUTED)}>{fastSummary + " · " + cacheSummary}</span>
+          <span style={text(12, MUTED)}>{cacheSupported ? fastSummary + " · " + cacheSummary : fastSummary}</span>
         </summary>
         <div className="mt-4 flex flex-col gap-4">
           <section aria-labelledby={ids + "fast-title"} data-economy-section="fast" className="flex flex-col gap-3 rounded-xl bg-(--surface-code-well) p-3">
@@ -155,7 +157,7 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
             />
           </section>
 
-          <section aria-labelledby={ids + "cache-title"} data-economy-section="cache" className="flex flex-col gap-3 rounded-xl bg-(--surface-code-well) p-3">
+          {cacheSupported ? <section aria-labelledby={ids + "cache-title"} data-economy-section="cache" className="flex flex-col gap-3 rounded-xl bg-(--surface-code-well) p-3">
             <h3 id={ids + "cache-title"} className="m-0" style={text(13, INK, 600)}>{t("settings.bot.economy.cache.title")}</h3>
             <div className="flex flex-col gap-2">
               <div className="flex flex-col gap-1">
@@ -182,7 +184,7 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
               onDiscard={() => { setCacheDraft(null); cacheCmd.setError(null); }}
               onSave={() => void saveCache()}
             />
-          </section>
+          </section> : null}
         </div>
       </details>
     </BotCard>

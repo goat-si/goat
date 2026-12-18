@@ -705,7 +705,7 @@ impl Actor {
         settings: &TurnSettings,
         fallback_reason: Option<goat2_contracts::FallbackReason>,
     ) -> Option<Box<goat2_contracts::ActualExecution>> {
-        let fast = self.fast_refusal(false, fallback_reason.as_ref()).is_some();
+        let fast = self.fast_route_of(fallback_reason.as_ref()).is_some();
         if !fast && !crate::bot::model_policy::enabled(&self.host) {
             return None;
         }
@@ -726,15 +726,12 @@ impl Actor {
         )))
     }
 
-    /// B-13: `why` if a fast route and (`check_start`) nothing of the start reached the engine.
-    pub(super) fn fast_refusal<'a>(
+    /// B-13: `why` when the run was fast-routed.
+    pub(super) fn fast_route_of<'a>(
         &self,
-        check_start: bool,
         why: Option<&'a goat2_contracts::FallbackReason>,
     ) -> Option<&'a goat2_contracts::FallbackReason> {
-        let fold = || self.host.inner.store.fold(&self.id);
         why.filter(|w| w.kind == goat2_contracts::FallbackKind::FastRoute)
-            .filter(|_| !check_start || !fold().is_some_and(|f| f.active_run_reached_engine))
     }
 
     #[inline(never)]

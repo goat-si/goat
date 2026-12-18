@@ -86,8 +86,14 @@ describe("Settings > Bots > Advanced > Fast replies and cache (B-13)", () => {
     expect(updates(transport)).toEqual([]);
   });
 
-  it("renders collapsed with safe defaults when the host advertises botTurnEconomy", async () => {
+  it("shows fast replies without the cache section until an engine serves cache requests", async () => {
     const { host } = await mount({ botTurnEconomy: true });
+    expect(section(host, "fast")).not.toBeNull();
+    expect(section(host, "cache")).toBeNull();
+  });
+
+  it("renders collapsed with safe defaults when the host advertises botTurnEconomy", async () => {
+    const { host } = await mount({ botTurnEconomy: true, botCacheKeepwarm: true });
     expect(card(host)).not.toBeNull();
     expect(card(host)?.querySelector<HTMLDetailsElement>("details")?.open).toBe(false);
     expect(card(host)?.textContent).toContain("Fast replies off · Keepwarm off");
@@ -104,7 +110,7 @@ describe("Settings > Bots > Advanced > Fast replies and cache (B-13)", () => {
         : entry;
     });
     const bot: BotProfile = { ...SCOUT, defaultModelSelection: { instanceId: "codex-2", model: "work-main" } };
-    const { host } = await mount({ botTurnEconomy: true }, bot, entries);
+    const { host } = await mount({ botTurnEconomy: true, botCacheKeepwarm: true }, bot, entries);
     clickSwitch(section(host, "fast"), "Fast replies");
     const options = [...section(host, "fast")!.querySelectorAll<HTMLOptionElement>("select option")];
     expect(options.map((option) => [option.value, option.textContent])).toEqual([["", "Automatic"], ["work-fast", "Work Fast"]]);
@@ -112,7 +118,7 @@ describe("Settings > Bots > Advanced > Fast replies and cache (B-13)", () => {
 
   it("saves only fastRouting with the selected same-instance model and effort downgrade", async () => {
     const bot: BotProfile = { ...SCOUT, fastRouting: { enabled: true, fastModel: "gpt-6.1-terra" } };
-    const { host, transport } = await mount({ botTurnEconomy: true }, bot);
+    const { host, transport } = await mount({ botTurnEconomy: true, botCacheKeepwarm: true }, bot);
     const select = section(host, "fast")?.querySelector<HTMLSelectElement>("select");
     expect(select).not.toBeNull();
     act(() => {
@@ -131,7 +137,7 @@ describe("Settings > Bots > Advanced > Fast replies and cache (B-13)", () => {
 
   it("maps Automatic to an absent fastModel", async () => {
     const bot: BotProfile = { ...SCOUT, fastRouting: { enabled: true, fastModel: "gpt-6.1-terra" } };
-    const { host, transport } = await mount({ botTurnEconomy: true }, bot);
+    const { host, transport } = await mount({ botTurnEconomy: true, botCacheKeepwarm: true }, bot);
     const select = section(host, "fast")?.querySelector<HTMLSelectElement>("select");
     act(() => {
       select!.value = "";
@@ -151,7 +157,7 @@ describe("Settings > Bots > Advanced > Fast replies and cache (B-13)", () => {
     { label: "24h", minutes: 1440 },
   ])("maps $label to $minutes and saves only cachePolicy", async ({ label, minutes }) => {
     const bot: BotProfile = { ...SCOUT, cachePolicy: { keepwarmWindowMinutes: 60, expiryCompactionEnabled: true } };
-    const { host, transport } = await mount({ botTurnEconomy: true }, bot);
+    const { host, transport } = await mount({ botTurnEconomy: true, botCacheKeepwarm: true }, bot);
     const radio = [...section(host, "cache")!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((candidate) => candidate.textContent === label);
     act(() => radio?.click());
     act(() => button(section(host, "cache"), "Save")?.click());
@@ -163,7 +169,7 @@ describe("Settings > Bots > Advanced > Fast replies and cache (B-13)", () => {
   });
 
   it("saves the expiry-compaction switch independently of keepwarm", async () => {
-    const { host, transport } = await mount({ botTurnEconomy: true });
+    const { host, transport } = await mount({ botTurnEconomy: true, botCacheKeepwarm: true });
     clickSwitch(section(host, "cache"), "Compact before the cache expires");
     act(() => button(section(host, "cache"), "Save")?.click());
     expect(updates(transport).at(-1)).toMatchObject({

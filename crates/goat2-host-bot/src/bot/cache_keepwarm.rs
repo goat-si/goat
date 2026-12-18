@@ -304,6 +304,17 @@ struct Shared {
     inner: Mutex<Inner>,
     budget: Mutex<KeepwarmBudget>,
     clock: Arc<dyn WallClock>,
+    /// Every generation ever handed out: a slot removed and created again never reuses one, so a
+    /// late wakeup of an aborted task can never match a newer job.
+    generations: std::sync::atomic::AtomicU64,
+}
+
+impl Shared {
+    fn fresh_generation(&self) -> u64 {
+        self.generations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -365,6 +376,7 @@ impl BotCacheLifecycleManager {
                 }),
                 budget: Mutex::new(KeepwarmBudget::new(budget_tokens_per_hour)),
                 clock,
+                generations: std::sync::atomic::AtomicU64::new(0),
             }),
         }
     }
@@ -391,7 +403,7 @@ impl BotCacheLifecycleManager {
                 let Some(slot) = inner.threads.get_mut(thread) else {
                     return;
                 };
-                slot.generation = slot.generation.wrapping_add(1);
+                slot.generation = self.shared.fresh_generation();
                 if let Some(task) = slot.task.take() {
                     task.abort();
                 }
@@ -423,7 +435,7 @@ impl BotCacheLifecycleManager {
             }
             let generation = {
                 let slot = inner.threads.entry(thread.clone()).or_default();
-                slot.generation = slot.generation.wrapping_add(1);
+                slot.generation = self.shared.fresh_generation();
                 if let Some(task) = slot.task.take() {
                     task.abort();
                 }
@@ -560,7 +572,7 @@ impl BotCacheLifecycleHook for BotCacheLifecycleManager {
         let mut inner = lock(&self.shared.inner);
         inner.shutdown = true;
         for slot in inner.threads.values_mut() {
-            slot.generation = slot.generation.wrapping_add(1);
+            slot.generation = self.shared.fresh_generation();
             if let Some(task) = slot.task.take() {
                 task.abort();
             }
@@ -804,7 +816,10 @@ async fn compact_once(shared: &Arc<Shared>, job: &Job) -> Step {
     let result = port.expiry_compact(&job.thread).await;
     if !live(shared, &job.thread, job.generation) {
         match &result {
-            Ok(()) => reservation.close(0),
+            Ok(()) => {
+                let estimate = reservation.estimate;
+                reservation.close(estimate);
+            }
             Err(CacheRequestError::Failed {
                 usage: Some(usage), ..
             }) => {
@@ -823,10 +838,9 @@ async fn compact_once(shared: &Arc<Shared>, job: &Job) -> Step {
     }
     match result {
         Ok(()) => {
-            // Compaction reports no usage. Closing at 0 does not bill the keepwarm cap for a
-            // request that did not name a cost. An abort while the call is in flight still drops
-            // the estimate.
-            reservation.settle(0);
+            // Compaction reports no usage: the dispatched request is charged its estimate.
+            let estimate = reservation.estimate;
+            reservation.settle(estimate);
             Step::Done
         }
         Err(CacheRequestError::Busy) => {

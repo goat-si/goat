@@ -280,7 +280,7 @@ async fn an_opted_in_quick_message_runs_on_the_same_instance_fast_sibling() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_fast_model_is_latched_and_the_reply_retries_once_on_the_bot_model() {
+async fn a_refused_fast_model_is_latched_and_its_resend_runs_on_the_bot_model() {
     let dir = tempfile::tempdir().unwrap();
     let (host, codex) = host_with_catalog(dir.path(), |_| {}).await;
     let bot = member(&host);
@@ -296,45 +296,46 @@ async fn a_refused_fast_model_is_latched_and_the_reply_retries_once_on_the_bot_m
         },
     );
     say(&host, &tid, "r-2", "고마워").await;
-    // The fake lists accepted starts only: the declined fast start shows as an unsent failed run
-    // naming the refused model, then the retry runs on the bot's own model.
-    eventually("the retry on the bot model", || {
-        turn_models(&codex, &tid).len() == 2
-    })
-    .await;
-    assert_eq!(
-        turn_models(&codex, &tid),
-        ["claude-opus-5", "claude-opus-5"]
-    );
-    assert!(
-        host.store().read_after(&tid, 0).unwrap().iter().any(|l| matches!(
-            &l.event,
-            LogEvent::RunFinished(done) if done.reason.as_deref().is_some_and(|r| r.contains("fast model claude-haiku-4 was refused"))
-        )),
-        "the declined fast start is recorded"
-    );
-    finish(&host, &codex, &tid, "천만에.").await;
-    // The retry answered the message: two accepted runs (the brief and the retry), and no
-    // resend request was opened for the declined start.
-    assert_eq!(accepted_kinds(&host, &tid), [None, None]);
-    assert!(
-        !host
-            .store()
+    // A declined start is held behind the usual resend request (nothing is retried on its own);
+    // the refused fast model is latched.
+    let resend = || {
+        host.store()
             .read_after(&tid, 0)
             .unwrap()
-            .iter()
-            .any(|l| matches!(&l.event, LogEvent::RequestOpened(_))),
-        "no resend request"
-    );
-    // The latch keeps the refused model out of later quick messages.
-    say(&host, &tid, "r-3", "고마워!").await;
-    eventually("third turn", || turn_models(&codex, &tid).len() == 3).await;
-    assert_eq!(turn_models(&codex, &tid)[2], "claude-opus-5");
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestOpened(opened) => Some(opened.request_id),
+                _ => None,
+            })
+    };
+    eventually("the resend request", || resend().is_some()).await;
     assert!(
         host.bot_services()
             .fast_route_latch
             .is_latched(&"codex".into(), "claude-haiku-4")
     );
+    assert_eq!(
+        turn_models(&codex, &tid),
+        ["claude-opus-5"],
+        "nothing else ran"
+    );
+    // The person's Resend runs on the bot's own model.
+    command(
+        &host,
+        json!({
+            "type": "resolve_request", "reqId": "rs", "clientRequestId": "rs-1",
+            "threadId": tid, "requestId": resend().unwrap(), "outcome": "resend"
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("the resent turn", || turn_models(&codex, &tid).len() == 2).await;
+    assert_eq!(turn_models(&codex, &tid)[1], "claude-opus-5");
+    finish(&host, &codex, &tid, "천만에.").await;
+    // Later quick messages keep away from the latched model.
+    say(&host, &tid, "r-3", "고마워!").await;
+    eventually("third turn", || turn_models(&codex, &tid).len() == 3).await;
+    assert_eq!(turn_models(&codex, &tid)[2], "claude-opus-5");
     host.shutdown().await;
 }
 

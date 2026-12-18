@@ -851,7 +851,8 @@ async fn compaction_fires_once_at_54m_and_not_again() {
     assert_eq!(ended.state, CacheKeepWarmState::Ended);
     assert_eq!(ended.pings_sent, 0);
     assert!(ended.next_at.is_none());
-    assert_eq!(env.manager.budget_totals(), (0, 0));
+    // Compaction reports no usage: the dispatched request is charged its estimate, never 0.
+    assert_eq!(env.manager.budget_totals(), (0, 201_024));
     elapse(HOUR * 2).await;
     assert_eq!(env.port.compact_count(), 1);
 }

@@ -2,15 +2,16 @@
 //! The bot services own the hook (a [super::cache_keepwarm::BotCacheLifecycleManager] by default):
 //! a completed bot turn arms its bot's cache policy, new input on the thread ends what is armed,
 //! the card serves the hook's status (`ThreadCard.cacheKeepWarm`), and the hook's requests go
-//! through [HostCachePort]. Host-core only forwards (`BotRuntime::cache_keepwarm_status`,
-//! `cache_policy_changed`) and never depends on this crate.
+//! through [HostCachePort] to the thread's engine factory, never as a message in the thread.
+//! Host-core only forwards (`BotRuntime::cache_keepwarm_status`, `cache_policy_changed`,
+//! `cache_keepwarm_supported`) and never depends on this crate.
 
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    BotProfile, CacheKeepWarmStatus, InputSource, ProviderAuthSource, RunOutcome, ThreadCard,
-    ThreadId, ThreadKind,
+    BotProfile, CacheKeepWarmStatus, ProviderAuthSource, RunOutcome, ThreadCard, ThreadId,
+    ThreadKind,
 };
 use goat2_host_ports::bot::cache_lifecycle::{
     BotCacheLifecycleHook, CACHE_TTL_MS, CacheLifecyclePort, CachePingUsage, CacheRequestError,
@@ -18,15 +19,13 @@ use goat2_host_ports::bot::cache_lifecycle::{
 };
 
 use super::HostBots;
-use crate::core::actor::{Msg, NewInput};
 use crate::core::{Host, WeakHost};
+use crate::engine::{EngineError, EngineFactory};
 
 /// The 5-minute cache of a metered API key.
 const METERED_CACHE_TTL_MS: u64 = 5 * 60_000;
 /// The provider driver whose subscription sign-in gets the 1-hour prompt cache.
 pub const ONE_HOUR_CACHE_DRIVER: &str = "claudeAgent";
-/// The client request id prefix of an expiry compaction input.
-pub const EXPIRY_COMPACT_REQUEST_PREFIX: &str = "bot-cache:expiry-compact:";
 
 /// The bot services' cache lifecycle hook; tests swap it ([set_hook]) before host start.
 pub struct HookSlot(RwLock<Arc<dyn BotCacheLifecycleHook>>);
@@ -87,6 +86,18 @@ pub(crate) fn activity(host: &Host, card: &ThreadCard) {
     if card.kind == ThreadKind::Bot {
         hook(host).activity(&card.id);
     }
+}
+
+/// `host_status.botCacheKeepwarm`: an engine of this host serves keepwarm and expiry compaction.
+pub(crate) fn supported(host: &Host) -> bool {
+    let providers = host.providers_service();
+    providers.current().is_some_and(|list| {
+        list.iter().any(|entry| {
+            providers
+                .factory_for_start(entry.instance_id.as_str())
+                .is_ok_and(|(factory, _, _)| factory.supports_cache_keepwarm())
+        })
+    })
 }
 
 /// Which cache the sign-in gets: only a Claude subscription sign-in has the 1-hour cache;
@@ -151,12 +162,9 @@ pub(crate) fn status(state: &super::BotState, thread: &ThreadId) -> Option<Cache
     state.cache_lifecycle.get().status(thread)
 }
 
-/// After an `update_bot`: with the cache policy off, the bot's chats forget whatever was armed
-/// (the hook republishes a card that had a status); with it on, the next completed turn arms it.
+/// `update_bot.cachePolicy` changed (shorter, partly off or off): every chat of the bot forgets
+/// what was armed under the old policy; the next completed turn arms the new one.
 pub(crate) fn policy_changed(host: &Host, bot: &BotProfile) {
-    if bot.cache_policy.as_ref().is_some_and(|p| p.any_enabled()) {
-        return;
-    }
     let hook = hook(host);
     let tabs = bot.chat_tabs.iter().map(|t| &t.thread_id);
     for thread in std::iter::once(&bot.session_thread_id).chain(tabs) {
@@ -175,81 +183,78 @@ const NOT_SENT: CacheRequestError = CacheRequestError::Failed {
 };
 
 impl HostCachePort {
-    /// The live host and the thread's card, or busy while a run is active or input waits.
-    fn idle_card(&self, thread: &ThreadId) -> Result<(Host, ThreadCard), CacheRequestError> {
+    /// The thread's engine factory and conversation, checked again at dispatch: the thread is
+    /// idle, its bot still has this part of the policy on, and its instance still has the 1-hour
+    /// cache. Busy while a run is active or input waits; never sent otherwise.
+    fn authorized(
+        &self,
+        thread: &ThreadId,
+        compact: bool,
+    ) -> Result<(Arc<dyn EngineFactory>, goat2_contracts::EngineRef), CacheRequestError> {
         let host = self.host.upgrade().ok_or(NOT_SENT)?;
         if host.runtime_of(thread).is_some_and(|rt| rt.busy) {
             return Err(CacheRequestError::Busy);
         }
         let card = host.store().card(thread).ok_or(NOT_SENT)?;
-        Ok((host, card))
-    }
-}
-
-#[async_trait]
-impl CacheLifecyclePort for HostCachePort {
-    /// One cache-only request through the provider's engine factory, on the thread's engine
-    /// reference: the cached prefix with zero user text and zero tools, never in the transcript.
-    async fn keepwarm_ping(&self, thread: &ThreadId) -> Result<CachePingUsage, CacheRequestError> {
-        let (host, card) = self.idle_card(thread)?;
+        let policy = super::registry::bot_of_thread(&host, thread).and_then(|b| b.cache_policy);
+        let on = policy.is_some_and(|p| {
+            if compact {
+                p.expiry_compaction_enabled
+            } else {
+                p.keepwarm_window_minutes.is_some()
+            }
+        });
+        if !on || instance_ttl_class(&host, &card) != CacheTtlClass::OneHourSubscription {
+            return Err(NOT_SENT);
+        }
         let engine_ref = card.engine_ref.clone().ok_or(NOT_SENT)?;
         let (factory, _, _) = host
             .providers_service()
             .factory_for_start(card.engine.provider_instance_id.as_str())
             .map_err(|_| NOT_SENT)?;
-        match factory.cache_keepwarm_ping(&engine_ref).await {
-            Ok(u) => Ok(CachePingUsage {
-                cache_read_tokens: u.cache_read_tokens,
-                cache_write_tokens: u.cache_write_tokens,
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-            }),
-            Err(crate::engine::EngineError::Unsupported(_)) => Err(CacheRequestError::Unsupported),
-            Err(err) => {
-                tracing::info!(target: "goat2_host_core::bot", %thread, %err, "cache keepwarm request failed");
-                Err(CacheRequestError::Failed {
-                    dispatched: true,
-                    usage: None,
-                })
+        Ok((factory, engine_ref))
+    }
+}
+
+fn dispatched(thread: &ThreadId, err: EngineError) -> CacheRequestError {
+    match err {
+        EngineError::Unsupported(_) => CacheRequestError::Unsupported,
+        err => {
+            tracing::info!(target: "goat2_host_core::bot", %thread, %err, "bot cache request failed");
+            CacheRequestError::Failed {
+                dispatched: true,
+                usage: None,
             }
         }
     }
+}
 
-    /// Queues the thread's native compaction (`/compact`) as a host input, on drivers that have
-    /// one (Codex, Pi, Omo, MHC).
-    async fn expiry_compact(&self, thread: &ThreadId) -> Result<(), CacheRequestError> {
-        let (host, card) = self.idle_card(thread)?;
-        let driver = card.engine_ref.as_ref().ok_or(NOT_SENT)?.driver.clone();
-        if !matches!(
-            goat2_engine_api::classify_input(&driver, "/compact", false),
-            goat2_engine_api::EngineInputKind::Compact { .. }
-        ) {
-            return Err(CacheRequestError::Unsupported);
-        }
-        let input = NewInput {
-            caller_run: None,
-            from: InputSource::System,
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
-            text: "/compact".into(),
-            attachments: Vec::new(),
-            context_records: Vec::new(),
-            mode: None,
-            client_request_id: format!(
-                "{EXPIRY_COMPACT_REQUEST_PREFIX}{}",
-                uuid::Uuid::new_v4().simple()
-            ),
-            kind: None,
-            source: None,
-            request_hash: None,
-            target_boundary: None,
-            model_override: None,
-        };
-        crate::core::commands::ask(&host, thread, |tx| Msg::Input(input, tx))
+#[async_trait]
+impl CacheLifecyclePort for HostCachePort {
+    /// One cache-only request on the thread's conversation: the cached prefix with zero user
+    /// text and zero tools, never in the transcript ([EngineFactory::cache_keepwarm_ping]).
+    async fn keepwarm_ping(&self, thread: &ThreadId) -> Result<CachePingUsage, CacheRequestError> {
+        let (factory, engine_ref) = self.authorized(thread, false)?;
+        let u = factory
+            .cache_keepwarm_ping(&engine_ref)
             .await
-            .map(|_| ())
-            .map_err(|_| NOT_SENT)
+            .map_err(|err| dispatched(thread, err))?;
+        Ok(CachePingUsage {
+            cache_read_tokens: u.cache_read_tokens,
+            cache_write_tokens: u.cache_write_tokens,
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+        })
+    }
+
+    /// The conversation's compaction, outside any turn and without a message in the thread
+    /// ([EngineFactory::cache_expiry_compact]).
+    async fn expiry_compact(&self, thread: &ThreadId) -> Result<(), CacheRequestError> {
+        let (factory, engine_ref) = self.authorized(thread, true)?;
+        factory
+            .cache_expiry_compact(&engine_ref)
+            .await
+            .map_err(|err| dispatched(thread, err))
     }
 
     fn status_changed(&self, thread: &ThreadId) {

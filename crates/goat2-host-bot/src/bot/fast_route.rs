@@ -5,31 +5,22 @@
 //! ([super::frame_turn]) are unchanged.
 
 use goat2_contracts::{
-    InputId, ModelSelection, ProviderOptionDescriptor, QueuedInput, RunId, ServerProviderEntry,
-    ThreadCard, ThreadId, ThreadKind,
+    ModelSelection, ProviderOptionDescriptor, QueuedInput, RunId, ServerProviderEntry, ThreadCard,
+    ThreadId, ThreadKind,
 };
 use goat2_host_ports::bot::fast_route::{
     self, CatalogModel, CatalogOption, EFFORT_OPTION_ID, FastRoute, FastRouteLatch, FastRouteTurn,
 };
 
+use goat2_host_ports::core::queue_policy::is_person_message;
+
 use super::{HostBots, fast_tier, from_person, model_policy};
 use crate::core::Host;
 
 /// Latches a route the provider refused before anything ran (it is never picked again in this
-/// host process); `input`'s retry runs once on the thread's own model.
-pub(crate) fn refused(
-    state: &super::BotState,
-    thread: &ThreadId,
-    input: Option<&InputId>,
-    route: &FastRoute,
-) {
-    if let Some(input) = input {
-        state
-            .fast_route_primary_once
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(thread.clone(), input.clone());
-    }
+/// host process); a resend of the refused message runs without it.
+pub(crate) fn refused(state: &super::BotState, thread: &ThreadId, route: &FastRoute) {
+    tracing::debug!(target: "goat2_host_core::bot", %thread, "fast route refused");
     let key = FastRouteLatch::key(route);
     if state
         .fast_route_latch
@@ -41,6 +32,15 @@ pub(crate) fn refused(
             "fast route refused by the provider; latched"
         );
     }
+}
+
+/// The same instance, model and options (in any order).
+fn same_selection(a: &ModelSelection, b: &ModelSelection) -> bool {
+    let mut a_options = a.options.clone().unwrap_or_default();
+    let mut b_options = b.options.clone().unwrap_or_default();
+    a_options.sort_by(|x, y| x.id.cmp(&y.id));
+    b_options.sort_by(|x, y| x.id.cmp(&y.id));
+    a.instance_id == b.instance_id && a.model == b.model && a_options == b_options
 }
 
 fn effort_of(selection: &ModelSelection) -> Option<String> {
@@ -110,17 +110,6 @@ pub(crate) fn fast_route(
     let [q] = batch else {
         return None;
     };
-    // The one retry after a refused fast route runs on the thread's own model.
-    let mut once = host
-        .bot_services()
-        .fast_route_primary_once
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if once.get(&card.id) == Some(&q.input_id) {
-        once.remove(&card.id);
-        return None;
-    }
-    drop(once);
     let bot = super::registry::bot_of_thread(host, &card.id)?;
     let config = bot.fast_routing.clone().filter(|c| c.enabled)?;
     let own = &card.engine.model_selection;
@@ -134,7 +123,8 @@ pub(crate) fn fast_route(
     let mut signals = fast_tier::FastTierInput {
         text: &q.text,
         attachments: q.attachments.len() + q.context_records.len(),
-        from_person: from_person(q),
+        // A person's own message, never a usage-limit retry that keeps the person's source.
+        from_person: from_person(q) && is_person_message(q),
         prior_turn_used_tools: false,
         context_usage_ratio: ratio,
         used_tokens: usage.map(|u| u.used_tokens),
@@ -145,9 +135,8 @@ pub(crate) fn fast_route(
         text: &q.text,
         from_person: signals.from_person,
         briefed,
-        model_pinned: q.model_override.is_some()
-            || own.instance_id != default.instance_id
-            || own.model != default.model,
+        // Any choice the person made for this chat (model, effort, variant) or this reply.
+        model_pinned: q.model_override.is_some() || !same_selection(own, default),
         effort_pinned: effort_of(own) != effort_of(default),
         used_tokens: signals.used_tokens,
     };
@@ -185,4 +174,47 @@ pub(crate) fn fast_route(
         "bot turn fast route"
     );
     Some(route)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_contracts::{ProviderOptionSelection, ProviderOptionSelectionValue};
+
+    fn sel(options: &[(&str, &str)]) -> ModelSelection {
+        ModelSelection {
+            instance_id: "claude".into(),
+            model: "claude-opus-5".into(),
+            options: (!options.is_empty()).then(|| {
+                options
+                    .iter()
+                    .map(|(id, v)| ProviderOptionSelection {
+                        id: (*id).into(),
+                        value: ProviderOptionSelectionValue::Text((*v).into()),
+                    })
+                    .collect()
+            }),
+        }
+    }
+
+    #[test]
+    fn a_chat_differing_in_effort_or_variant_from_the_bot_is_pinned() {
+        let bot = sel(&[("reasoningEffort", "high"), ("variant", "a")]);
+        let same_reordered = sel(&[("variant", "a"), ("reasoningEffort", "high")]);
+        assert!(same_selection(&bot, &same_reordered));
+        assert!(!same_selection(
+            &bot,
+            &sel(&[("reasoningEffort", "low"), ("variant", "a")])
+        ));
+        assert!(!same_selection(&bot, &sel(&[("reasoningEffort", "high")])));
+        assert!(!same_selection(
+            &sel(&[]),
+            &sel(&[("reasoningEffort", "high")])
+        ));
+        let other_model = ModelSelection {
+            model: "claude-haiku-4".into(),
+            ..sel(&[])
+        };
+        assert!(!same_selection(&sel(&[]), &other_model));
+    }
 }

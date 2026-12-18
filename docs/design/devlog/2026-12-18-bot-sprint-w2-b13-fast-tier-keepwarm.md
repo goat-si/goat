@@ -57,9 +57,14 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
   effort = the thread's effort differs from the bot's default effort; the bot-level
   `allowEffortDowngrade` switch is the person's consent to lower the default effort. A primary that is
   itself a fast model looks for no sibling. Unknown context usage never fits a candidate.
-- Refusal latch: a `Declined` start on a fast route, with nothing reaching the engine, latches
-  `(instance, model)` (or `model@effort`) in host-bot, ends the run unsent with its inputs back at the
-  front of the queue (the withdrawn-memory pattern) and runs that input once on the thread's own model.
+- Refusal latch: before a send, a fast model the catalog check refuses is never picked (zero side
+  effects). A `Declined` start on a fast route latches `(instance, model)` (or `model@effort`) in
+  host-bot and takes the normal resend hold; the person's Resend runs without the latched model.
+  (Round 1 had an automatic retry; the C-Gate review found that `Declined` also covers local errors
+  and that its no-effect check ran outside the write fence, so the automatic retry was removed.)
+- "From a person" uses `queue_policy::is_person_message` (a usage-limit retry keeps the person's
+  source but is not their message). "Pinned" compares the chat's whole selection (model, effort,
+  variant) with the bot's default.
 - **Part B**: seam `crates/goat2-host-ports/src/bot/cache_lifecycle.rs` (`BotCacheLifecycleHook`,
   `CacheLifecyclePort`, constants); manager `crates/goat2-host-bot/src/bot/cache_keepwarm.rs`; host
   wiring `crates/goat2-host-bot/src/bot/cache_lifecycle.rs`. The bot services (installed by the facade
@@ -79,8 +84,13 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
 - 1-hour class: only `claudeAgent` with a subscription sign-in. `derive_auth_source` also reports a
   signed-in Codex (ChatGPT) instance as a subscription, but that cache is not known to live an hour,
   so it is never pinged or compacted on the 54-minute schedule.
-- Expiry compaction is queued as a host `System` input `/compact` after an idle check (a race with a
-  person's message only reorders the compaction after that turn).
+- Both cache operations are engine-factory operations (`cache_keepwarm_ping`, `cache_expiry_compact`,
+  `supports_cache_keepwarm`; defaults unsupported), never a message in the thread. The port checks
+  again at dispatch: thread idle, the bot's policy still enables that action, the instance still has
+  the 1-hour class. Any `update_bot.cachePolicy` forgets what was armed; the next completed turn arms
+  the new policy. Generations come from one process-wide counter; a dispatched compaction is charged
+  its estimate. `host_status.botCacheKeepwarm` is true only when an engine supports the operations,
+  and the web cache section shows only then (Fast Replies show with `botTurnEconomy`).
 - **Part C**: `crates/goat2-engine-api/src/tool_schema_strict.rs`: fail-closed
   `resolve_openai_tool_strict` (None unless `supports_strict_mode == Some(true)` and host argument
   validation and permission mediation are both wired; an override never forces emission), JSON
@@ -88,13 +98,13 @@ finished it). Independent review: Astra 6.3 (high effort, default tier).
 
 ## Known gaps
 
-- No engine driver implements `EngineFactory::cache_keepwarm_ping` yet, so on a real host a keepwarm
-  window stops at its first request with `engine_unsupported` (shown in the bot inspector). The
-  scheduler, dual-clock guard, budget and status are wired and tested with a fake port, and the host
-  port is tested against a live fake host. A Claude driver change lands the request.
-- Because the 1-hour class is Claude-only and Claude has no native `/compact` input, expiry compaction
-  is reachable today only through the port directly (tested on Codex); on a real Claude bot it stops
-  with `engine_unsupported`.
+- Part B ships behind a switch: no engine driver implements the cache operations yet, so
+  `host_status.botCacheKeepwarm` is false on every host today and the cache settings stay hidden.
+  The scheduler, dual-clock guard, budget, status, dispatch checks and card overlay are wired and
+  tested (fake port; live fake host for the port, gating and overlay). A Claude driver implementing
+  `cache_keepwarm_ping` / `cache_expiry_compact` turns it on with no further host change.
+- P2 fix-forward: the web card reads the home host's capabilities; for a remote bot (Settings scope of
+  another machine) it should read that machine's.
 - No provider serializer emits OpenAI tool schemas yet; Part C resolves None on every live route.
 
 ## Verification

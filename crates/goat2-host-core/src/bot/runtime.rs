@@ -18,9 +18,9 @@ use async_trait::async_trait;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 use goat2_contracts::{
     BotChatTabAction, BotId, BotProfile, BotProposal, CacheKeepWarmStatus, CommandError,
-    CommandValue, EngineRef, FallbackReason, InputId, InputSource, LogLine, ModelSelection,
-    NotifyKind, PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput, RunId, RunOutcome,
-    ThreadCard, ThreadId, ThreadKind,
+    CommandValue, EngineRef, InputId, InputSource, LogLine, ModelSelection, NotifyKind,
+    PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput, RunId, RunOutcome, ThreadCard,
+    ThreadId, ThreadKind,
 };
 use goat2_host_ports::bot::fast_route::FastPick;
 
@@ -124,8 +124,12 @@ pub trait BotRuntime: Send + Sync + 'static {
     ) -> Option<FastPick> {
         None
     }
-    /// B-13: a fast-routed start of `input` was refused before anything ran.
-    fn fast_route_refused(&self, _: &ThreadId, _: Option<&InputId>, _: &FastPick) {}
+    /// B-13: the provider refused a fast-routed start; it is never picked again.
+    fn fast_route_refused(&self, _thread: &ThreadId, _pick: &FastPick) {}
+    /// B-13: an engine of this host serves cache keepwarm and expiry compaction.
+    fn cache_keepwarm_supported(&self, _host: &Host) -> bool {
+        false
+    }
     /// B-13 wire-only `ThreadCard.cacheKeepWarm` of a bot thread.
     fn cache_keepwarm_status(&self, _thread: &ThreadId) -> Option<CacheKeepWarmStatus> {
         None

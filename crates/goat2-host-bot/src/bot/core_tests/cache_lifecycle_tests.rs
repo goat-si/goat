@@ -166,30 +166,28 @@ async fn a_cache_policy_drives_the_installed_lifecycle_hook() {
         card.cache_keep_warm.and_then(|s| s.stopped_reason),
         Some(CacheKeepWarmStopReason::PingWasCold)
     );
-    // Idle: the fake engine has no cache-only request.
-    assert_eq!(
-        port().keepwarm_ping(&tid).await,
-        Err(CacheRequestError::Unsupported)
-    );
-    // Idle on a Codex session: the native compaction is queued as a host input.
-    assert_eq!(port().expiry_compact(&tid).await, Ok(()));
-    eventually("the compaction turn", || {
-        turn_models(&codex, &tid).len() == 3
-    })
-    .await;
-    assert!(host.store().read_after(&tid, 0).unwrap().iter().any(|l| matches!(
-        &l.event,
-        LogEvent::InputAccepted(i) if i.text == "/compact" && matches!(i.from, InputSource::System)
-    )));
+    // Idle, but rechecked at dispatch: a Codex sign-in is not the 1-hour class, so neither
+    // request is sent, and nothing is ever written to the thread for them.
+    let not_sent = Err(CacheRequestError::Failed {
+        dispatched: false,
+        usage: None,
+    });
+    assert_eq!(port().keepwarm_ping(&tid).await, not_sent);
+    assert_eq!(port().expiry_compact(&tid).await, not_sent.map(|_| ()));
+    assert_eq!(turn_models(&codex, &tid).len(), 2, "no compaction turn");
     assert!(
-        codex
-            .input_kinds()
+        !host
+            .store()
+            .read_after(&tid, 0)
+            .unwrap()
             .iter()
-            .any(|(t, kind)| t == &tid
-                && matches!(kind, crate::engine::EngineInputKind::Compact { .. })),
-        "the engine got a native compaction"
+            .any(|l| matches!(
+                &l.event,
+                LogEvent::InputAccepted(i) if matches!(i.from, InputSource::System)
+            ))
     );
-    finish(&host, &codex, &tid, "").await;
+    // No engine of this host serves the cache requests: the settings stay hidden.
+    assert!(!crate::api::WsHost::serves_bot_cache_keepwarm(&host));
     // Turning the policy off forgets the thread.
     command(
         &host,
