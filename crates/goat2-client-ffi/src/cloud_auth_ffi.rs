@@ -24,9 +24,9 @@ mod types;
 mod vault_tx;
 
 #[cfg(test)]
-mod tests;
+mod restart_tests;
 #[cfg(test)]
-mod tests_restart;
+mod tests;
 #[cfg(test)]
 mod tests_vault;
 

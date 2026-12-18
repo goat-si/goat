@@ -95,7 +95,7 @@ fn run_scrubbed_child(phase: &str, extra_envs: &[(&str, &str)]) {
     let mut cmd = std::process::Command::new(&exe);
     cmd.args([
         "--exact",
-        "cloud_auth_ffi::tests_restart::process_restart_child_probe",
+        "cloud_auth_ffi::restart_tests::process_restart_child_probe",
         "--nocapture",
     ])
     .env_clear();
