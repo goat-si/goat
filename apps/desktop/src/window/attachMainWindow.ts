@@ -5,7 +5,7 @@ import {
   MIN_MAIN_WINDOW_WIDTH,
   normalBoundsOnWindowDisplay,
 } from "./mainWindowPlacement.ts";
-import { createMainWindowNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
+import { createMainWindowNavigationGuard, createSubframeNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
 import { MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS } from "./rendererLoadPolicy.ts";
 import { DOC_VIEWER_PARTITION } from "../security/docViewerScheme.ts";
 import { isAllowedGuestAttachUrl } from "../preview/guestUrlPolicy.ts";
@@ -161,7 +161,7 @@ export function attachMainWindowNavigation(
   });
   const guard = createMainWindowNavigationGuard({ isAppUrl, openExternal: openExternalIfSafe, log });
   win.webContents.on("will-navigate", guard("navigate"));
-  win.webContents.on("will-frame-navigate", guard("navigate") as never);
+  win.webContents.on("will-frame-navigate", createSubframeNavigationGuard({ isAppUrl, log }));
   win.webContents.on("will-redirect", guard("redirect"));
 }
 

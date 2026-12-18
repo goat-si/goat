@@ -15,7 +15,7 @@ import {
 import { resolvePopoutWindowChromeOptions, sanitizeDisplayWorkAreas } from "./linuxChromePolicy.ts";
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
-import { isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
+import { createSubframeNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
 import {
   createThreadPopoutManager,
   THREAD_POPOUT_MIN_SIZE,
@@ -138,7 +138,7 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
       else void deps.openExternalIfSafe(url);
     };
   contents.on("will-navigate", guard("navigate"));
-  contents.on("will-frame-navigate", guard("navigate") as never);
+  contents.on("will-frame-navigate", createSubframeNavigationGuard({ isAppUrl: deps.isAppUrl, log: (m) => deps.log(`thread popout: ${m}`) }));
   contents.on("will-redirect", guard("redirect"));
   // #5630: trackpad scroll end, the update quit past beforeunload, wheel zoom and its traffic lights, as the main window.
   attachAppWindowLifecycle(win, {
