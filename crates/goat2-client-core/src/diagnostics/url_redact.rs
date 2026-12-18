@@ -24,8 +24,15 @@ const URL_SCHEMES: &[&str] = &[
     "goat2-approve:",
 ];
 
-/// Redact userinfo, `goat2-approve:` challenge payloads, and sensitive query/fragment parameters.
+const MAX_NESTED_URL_REDACT_DEPTH: u8 = 2;
+
+/// Redact userinfo, `goat2-approve:` challenge payloads, and sensitive query/fragment parameters
+/// (including nested URL-bearing query values such as `relay=wss://user:pass@host`).
 pub fn redact_url(raw_url: &str) -> String {
+    redact_url_depth(raw_url, MAX_NESTED_URL_REDACT_DEPTH)
+}
+
+fn redact_url_depth(raw_url: &str, depth: u8) -> String {
     let lower = raw_url.to_ascii_lowercase();
     if lower.starts_with("goat2-approve:") {
         return format!("goat2-approve:{REDACTED_PLACEHOLDER}");
@@ -35,17 +42,17 @@ pub fn redact_url(raw_url: &str) -> String {
     if let Some(q_idx) = work.find('?') {
         let frag_idx = work[q_idx + 1..].find('#').map(|rel| q_idx + 1 + rel);
         let query_end = frag_idx.unwrap_or(work.len());
-        let redacted_query = redact_query_pairs(&work[q_idx + 1..query_end]);
+        let redacted_query = redact_query_pairs(&work[q_idx + 1..query_end], depth);
         let mut rebuilt = String::with_capacity(work.len());
         rebuilt.push_str(&work[..=q_idx]);
         rebuilt.push_str(&redacted_query);
         if let Some(f_idx) = frag_idx {
             rebuilt.push('#');
-            rebuilt.push_str(&redact_query_pairs(&work[f_idx + 1..]));
+            rebuilt.push_str(&redact_query_pairs(&work[f_idx + 1..], depth));
         }
         work = rebuilt;
     } else if let Some(f_idx) = work.find('#') {
-        let redacted_frag = redact_query_pairs(&work[f_idx + 1..]);
+        let redacted_frag = redact_query_pairs(&work[f_idx + 1..], depth);
         let mut rebuilt = String::with_capacity(work.len());
         rebuilt.push_str(&work[..=f_idx]);
         rebuilt.push_str(&redacted_frag);
@@ -74,6 +81,7 @@ fn redact_headers_in_line(line: &str) -> String {
     let lower = body.to_ascii_lowercase();
     let bytes = body.as_bytes();
     let mut out = String::with_capacity(line.len());
+    let mut delim_stack: Vec<u8> = Vec::new();
     let mut pos = 0;
 
     while pos < bytes.len() {
@@ -102,8 +110,19 @@ fn redact_headers_in_line(line: &str) -> String {
             if body[..pos].trim().is_empty() {
                 break;
             }
-            pos = scan_inline_header_value_end(bytes, val_start);
+            let closing_delim = delim_stack.last().copied();
+            pos = scan_inline_header_value_end(bytes, val_start, closing_delim);
             continue;
+        }
+        let b = bytes[pos];
+        match b {
+            b'(' => delim_stack.push(b')'),
+            b'[' => delim_stack.push(b']'),
+            b'{' => delim_stack.push(b'}'),
+            b')' | b']' | b'}' if delim_stack.last() == Some(&b) => {
+                delim_stack.pop();
+            }
+            _ => {}
         }
         let ch = next_char_len(body, pos);
         out.push_str(&body[pos..pos + ch]);
@@ -114,20 +133,34 @@ fn redact_headers_in_line(line: &str) -> String {
     out
 }
 
-fn scan_inline_header_value_end(bytes: &[u8], start: usize) -> usize {
+fn scan_inline_header_value_end(bytes: &[u8], start: usize, closing_delim: Option<u8>) -> usize {
     let mut end = start;
     while end < bytes.len() {
         if bytes[end..].starts_with(REDACTED_BYTES) {
             end += REDACTED_BYTES.len();
             continue;
         }
-        match bytes[end] {
-            b'"' | b'\'' => {
-                end = scan_quoted_value_fail_closed(bytes, end);
-            }
-            b'{' | b')' | b']' | b'}' => break,
-            _ => end += 1,
+        let b = bytes[end];
+        if matches!(b, b'"' | b'\'') {
+            end = scan_quoted_value_fail_closed(bytes, end);
+            continue;
         }
+        // Stop before an adjacent embedded JSON object `{` so multi-line JSON isn't severed.
+        if b == b'{' {
+            break;
+        }
+        // Only terminate at an enclosing delimiter when it is NOT immediately followed by a
+        // cookie-pair separator `;` (preventing `theme=dark); sid=CANARY` from escaping).
+        if closing_delim == Some(b) {
+            let mut next = end + 1;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next >= bytes.len() || bytes[next] != b';' {
+                break;
+            }
+        }
+        end += 1;
     }
     end
 }
@@ -169,11 +202,6 @@ pub(super) fn redact_urls_in_text(input: &str) -> String {
     redact_urls_in_text_counted(input).0
 }
 
-/// Strictly `O(n)` single-pass URL scanner with `O(1)`-per-byte right-trimming:
-/// - Tracks `[` and `]` counts during the forward scan (excluding atomic `[REDACTED]`), so
-///   trimming arbitrary trailing `]` brackets never rescans the prefix.
-/// - Preserves IPv6 host brackets (`[::1]`), RFC 3986 userinfo sub-delimiters (`)`, `'`, `,`),
-///   multi-byte UTF-8 paths, and splits comma/semicolon-separated adjacent URLs.
 fn scan_url_end_counted(bytes: &[u8], lower_bytes: &[u8], start: usize) -> (usize, usize) {
     let mut end = start;
     let mut open_brackets = 0usize;
@@ -249,7 +277,7 @@ fn redact_url_userinfo(url: &str) -> String {
     out
 }
 
-fn redact_query_pairs(query: &str) -> String {
+fn redact_query_pairs(query: &str, depth: u8) -> String {
     if query.is_empty() {
         return String::new();
     }
@@ -260,19 +288,46 @@ fn redact_query_pairs(query: &str) -> String {
         }
         if let Some(eq_idx) = pair.find('=') {
             let raw_key = &pair[..eq_idx];
+            let raw_val = &pair[eq_idx + 1..];
             let decoded_key = percent_decode_ascii_lossy(raw_key);
             if is_sensitive_key(raw_key) || is_sensitive_key(&decoded_key) {
                 out.push_str(raw_key);
                 out.push('=');
                 out.push_str(REDACTED_PLACEHOLDER);
-            } else {
-                out.push_str(pair);
+                continue;
             }
-        } else {
-            out.push_str(pair);
+            if let Some(redacted_nested) = redact_nested_url_value(raw_val, depth) {
+                out.push_str(raw_key);
+                out.push('=');
+                out.push_str(&redacted_nested);
+                continue;
+            }
         }
+        out.push_str(pair);
     }
     out
+}
+
+fn redact_nested_url_value(raw_val: &str, depth: u8) -> Option<String> {
+    let decoded = percent_decode_ascii_lossy(raw_val);
+    let lower = decoded.to_ascii_lowercase();
+    let looks_like_url = lower.contains("://") || lower.starts_with("goat2-approve:");
+    if !looks_like_url {
+        return None;
+    }
+    if depth == 0 {
+        // Fail closed when nesting exceeds bounded recursion depth and value carries credentials.
+        if lower.contains('@') || lower.contains('?') || lower.starts_with("goat2-approve:") {
+            return Some(REDACTED_PLACEHOLDER.to_owned());
+        }
+        return None;
+    }
+    let scrubbed = redact_url_depth(&decoded, depth - 1);
+    if scrubbed != decoded {
+        Some(scrubbed)
+    } else {
+        None
+    }
 }
 
 fn is_url_start_boundary(bytes: &[u8], pos: usize) -> bool {

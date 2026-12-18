@@ -112,6 +112,10 @@ fn notification_handle_enforces_bundle_isolation_safe_generic_and_tap_routing() 
         "{\"to\\u006ben\":\"CANARY\"}",
         "reported \"password=CANARY\"",
         "{\"message\":\"retry with access_token=CANARY\"}",
+        "{\"message\":\"retry with password=\\\"CANARY\\\"\"}",
+        "goat2://pair?relay=wss://user:CANARY@relay.trygoat.ai/ws",
+        "goat2://pair?relay=wss%3A%2F%2Fuser%3ACANARY%40relay.trygoat.ai%2Fws",
+        "headers Cookie: theme=dark); sid=CANARY",
         "token eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.CANARY_SIG_1234.",
         "prefix-ghp_CANARY_TOKEN_9876543210",
     ]

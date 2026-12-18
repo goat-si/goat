@@ -1,8 +1,8 @@
 use super::redact_common::{
     MAX_REDACT_INPUT_BYTES, REDACTED_PLACEHOLDER, decode_json_key_escapes, is_key_boundary_before,
     is_key_char, is_sensitive_key, is_word_boundary_before, next_char_len,
-    scan_json_container_fail_closed, scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws,
-    truncate_utf8,
+    scan_escaped_quoted_value_fail_closed, scan_json_container_fail_closed,
+    scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws, truncate_utf8,
 };
 use super::url_redact::{redact_http_headers, redact_urls_in_text};
 
@@ -294,13 +294,25 @@ fn redact_kv_secrets(input: &str) -> String {
     redact_kv_secrets_counted(input).0
 }
 
-fn write_redacted_kv(out: &mut String, quote_char: Option<u8>) {
-    if let Some(q) = quote_char {
-        out.push(q as char);
-        out.push_str(REDACTED_PLACEHOLDER);
-        out.push(q as char);
-    } else {
-        out.push_str(REDACTED_PLACEHOLDER);
+enum KvRedactionFormat {
+    Unquoted,
+    Quoted(u8),
+    EscapedDoubleQuoted,
+}
+
+fn write_redacted_kv(out: &mut String, format: KvRedactionFormat) {
+    match format {
+        KvRedactionFormat::Unquoted => out.push_str(REDACTED_PLACEHOLDER),
+        KvRedactionFormat::Quoted(q) => {
+            out.push(q as char);
+            out.push_str(REDACTED_PLACEHOLDER);
+            out.push(q as char);
+        }
+        KvRedactionFormat::EscapedDoubleQuoted => {
+            out.push_str("\\\"");
+            out.push_str(REDACTED_PLACEHOLDER);
+            out.push_str("\\\"");
+        }
     }
 }
 
@@ -309,7 +321,7 @@ fn match_quoted_kv(
     bytes: &[u8],
     quote_start: usize,
     quote_end: usize,
-) -> Option<(usize, usize, Option<u8>)> {
+) -> Option<(usize, usize, KvRedactionFormat)> {
     if quote_end <= quote_start + 2 || bytes[quote_end - 1] != b'"' {
         return None;
     }
@@ -330,19 +342,18 @@ fn match_quoted_kv(
         b'"' | b'\'' => {
             let q = bytes[val_start];
             let val_end = scan_quoted_value_fail_closed(bytes, val_start);
-            Some((val_start, val_end, Some(q)))
+            Some((val_start, val_end, KvRedactionFormat::Quoted(q)))
         }
         b'[' | b'{' => {
             let val_end = scan_json_container_fail_closed(bytes, val_start);
-            Some((val_start, val_end, Some(b'"')))
+            Some((val_start, val_end, KvRedactionFormat::Quoted(b'"')))
         }
         _ => {
             let val_end = scan_token_end(bytes, val_start);
             if val_end > val_start {
                 let raw_val = &input[val_start..val_end];
                 if !matches!(raw_val, "null" | "true" | "false") {
-                    // Emit quoted JSON string placeholder so redacted JSON stays valid & idempotent.
-                    return Some((val_start, val_end, Some(b'"')));
+                    return Some((val_start, val_end, KvRedactionFormat::Quoted(b'"')));
                 }
             }
             None
@@ -355,7 +366,7 @@ fn match_unquoted_kv(
     bytes: &[u8],
     key_start: usize,
     key_end: usize,
-) -> Option<(usize, usize, Option<u8>)> {
+) -> Option<(usize, usize, KvRedactionFormat)> {
     let key = &input[key_start..key_end];
     if !is_sensitive_key(key) {
         return None;
@@ -379,20 +390,24 @@ fn match_unquoted_kv(
     if val_start >= bytes.len() {
         return None;
     }
+    if bytes[val_start] == b'\\' && val_start + 1 < bytes.len() && bytes[val_start + 1] == b'"' {
+        let val_end = scan_escaped_quoted_value_fail_closed(bytes, val_start);
+        return Some((val_start, val_end, KvRedactionFormat::EscapedDoubleQuoted));
+    }
     match bytes[val_start] {
         b'"' | b'\'' => {
             let q = bytes[val_start];
             let val_end = scan_quoted_value_fail_closed(bytes, val_start);
-            Some((val_start, val_end, Some(q)))
+            Some((val_start, val_end, KvRedactionFormat::Quoted(q)))
         }
         b'[' | b'{' => {
             let val_end = scan_json_container_fail_closed(bytes, val_start);
-            Some((val_start, val_end, None))
+            Some((val_start, val_end, KvRedactionFormat::Unquoted))
         }
         _ => {
             let val_end = scan_token_end(bytes, val_start);
             if val_end > val_start {
-                Some((val_start, val_end, None))
+                Some((val_start, val_end, KvRedactionFormat::Unquoted))
             } else {
                 None
             }

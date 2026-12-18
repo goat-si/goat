@@ -96,6 +96,24 @@ pub(super) fn skip_ascii_ws(bytes: &[u8], mut idx: usize) -> usize {
     idx
 }
 
+/// Advance past an escaped JSON-interior quoted string starting at `\"` (`backslash_start`).
+/// Fails closed: if truncated without a closing `\"`, returns `bytes.len()`.
+pub(super) fn scan_escaped_quoted_value_fail_closed(bytes: &[u8], backslash_start: usize) -> usize {
+    let mut idx = backslash_start + 2;
+    while idx < bytes.len() {
+        if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+            if bytes[idx + 1] == b'"' {
+                return idx + 2;
+            }
+            // Skip any other escaped pair (`\\`, `\n`, `\u`, etc.).
+            idx += 2;
+            continue;
+        }
+        idx += 1;
+    }
+    bytes.len()
+}
+
 /// Advance past a quoted JSON/header string starting at `quote_start` (`"` or `'`).
 /// Fails closed: if the string is truncated without a closing quote, returns `bytes.len()`.
 pub(super) fn scan_quoted_value_fail_closed(bytes: &[u8], quote_start: usize) -> usize {
