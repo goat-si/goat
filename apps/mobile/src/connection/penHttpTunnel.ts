@@ -367,10 +367,10 @@ function trackOwnerRequest(fence: PenOwnerFence, cancel: () => void): () => void
 /**
  * Retires a signed-out phone key's media. Call it after the key was deleted and before anything may store a new key
  * under the same reference. Synchronously it raises the reference's epoch, forgets its media URLs and cancels its
- * in-flight requests; then it commits the native retirement (one atomic increment in Go) and starts the native sweep
- * of the older generation's requests, pooled sessions, routes and streams without waiting for it. Resolves to
- * "committed", or "unsupported" on a native build without owner generations, where this reference never used the
- * loopback proxy and only its in-flight requests were cancelled. Rejects when native did not commit.
+ * in-flight requests; then it commits the retirement in the Rust HTTP service (one atomic increment) and starts its
+ * sweep of the older generation's requests, pooled sessions, routes and streams without waiting for it. Resolves to
+ * "committed", or "unsupported" when no Rust HTTP service runs in this process (nothing native holds this reference's
+ * work, and none is started for the cleanup). Rejects when Rust did not commit or its presence is unknown.
  */
 export async function retirePenOwnerMedia(phoneKeyRef: string): Promise<"committed" | "unsupported"> {
   const epoch = penOwnerEpoch(phoneKeyRef) + 1;

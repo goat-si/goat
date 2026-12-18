@@ -14,13 +14,13 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
   cancelOpen: vi.fn(),
   evictPenTunnelSessions: vi.fn(async () => 0),
-  isMediaProxyAvailable: vi.fn(),
   registerMediaProxyRoute: vi.fn(),
   unregisterMediaProxyRoute: vi.fn(),
-  penOwnerApisAvailable: vi.fn(() => true),
-  penOwnerGeneration: vi.fn(async (_owner: string) => 1),
-  commitPenOwnerRetirement: vi.fn(async (_owner: string) => 2),
-  sweepPenOwner: vi.fn(async (_owner: string, _belowGen: number) => 0),
+  penOwnerGeneration: vi.fn((_owner: string) => 1),
+  commitPenOwnerRetirement: vi.fn((_owner: string) => 2),
+  sweepPenOwner: vi.fn((_owner: string, _belowGen: number): unknown => 0),
+  retireRustPenTunnels: vi.fn(async () => undefined),
+  rustStarted: false,
   files: new Map<string, Uint8Array>(),
   deletedFiles: [] as string[],
   presentations: new Map<string, { readonly connection: { readonly phase: string } }>(),
@@ -39,32 +39,31 @@ vi.mock("expo-crypto", async () => {
   };
 });
 
-vi.mock("@goat/mobile-pen-native", () => ({
-  openSocket: mocks.openSocket,
-  closeSocket: mocks.closeSocket,
-  sendSpeech: mocks.sendSpeech,
-  allowedRelays: mocks.allowedRelays,
-  fetchToSink: mocks.fetchToSink,
-  upload: mocks.upload,
-  cancelOpen: mocks.cancelOpen,
-  evictPenTunnelSessions: mocks.evictPenTunnelSessions,
-  isMediaProxyAvailable: mocks.isMediaProxyAvailable,
-  registerMediaProxyRoute: mocks.registerMediaProxyRoute,
-  unregisterMediaProxyRoute: mocks.unregisterMediaProxyRoute,
-  penOwnerApisAvailable: mocks.penOwnerApisAvailable,
-  penOwnerGeneration: mocks.penOwnerGeneration,
-  commitPenOwnerRetirement: mocks.commitPenOwnerRetirement,
-  sweepPenOwner: mocks.sweepPenOwner,
-}));
+// Mobile Pen L3-A: Pen HTTP, media and speech run on Rust only. Importing the Go module fails the test.
+vi.mock("@goat/mobile-pen-native", () => {
+  throw new Error("the Go Pen module was loaded");
+});
 
-vi.mock("./penRelays", () => ({
+vi.mock("./penRelays", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./penRelays")>()),
   loadPenRelays: mocks.allowedRelays,
-  dialPenRelays: (allowed: readonly string[], relays: readonly string[]) =>
-    relays.filter((relay) => allowed.includes(relay)),
 }));
-// Whether this process made a Go dial (the Go-free native shell records it): only then can Go hold tunnel sessions.
-const shellState = vi.hoisted(() => ({ goUsed: true }));
-vi.mock("./penShell", () => ({ loadPenShell: async () => ({ goTransportUsed: () => shellState.goUsed }) }));
+vi.mock("./penShell", () => ({ goFreeLanCandidates: async (_nodeId: string) => [] }));
+// The Rust socket adapter speech dials with (GoatPenRs), its calls recorded on the shared spies.
+vi.mock("./penTransportBridge", () => ({
+  resolveRustPenAdapter: async () => ({
+    compiledRelays: () => ["wss://relay.example"],
+    openSocket: mocks.openSocket,
+    closeSocket: mocks.closeSocket,
+    sendSpeech: mocks.sendSpeech,
+    sendText: vi.fn(async () => undefined),
+    cancelOpen: mocks.cancelOpen,
+    onSocketMessage: () => () => undefined,
+    onSocketClose: () => () => undefined,
+  }),
+}));
+// The process-wide Rust tunnel retirement a cleanup runs when no Rust HTTP service started (penRustPaths.ts).
+vi.mock("./penRustPaths", () => ({ retireRustPenTunnels: mocks.retireRustPenTunnels }));
 
 vi.mock("expo-file-system", () => {
   class Directory {
@@ -157,7 +156,9 @@ vi.mock("./environment-owned-data-cleanup", () => ({ layerEnvironmentOwnedDataCl
 vi.mock("../lib/runtime", () => ({ runtime: {} }));
 
 import { fetchMobileAccountStatus } from "../features/settings/goat2AccountClient";
-import { setPenHttpMediaNativeForTests } from "./penHttpMediaBackend";
+import { penServicesLaunch, resetPenServicesSwitchForTests } from "../lib/penServicesSwitch";
+import { createMemoryKvBackend } from "../persistence/hot-shell-store";
+import { setPenHttpMediaNativeForTests, type PenHttpMediaNative } from "./penHttpMediaBackend";
 import {
   openPenSpeech,
   extractPenRequestPath,
@@ -200,10 +201,62 @@ const penTarget = {
   phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa",
 } as unknown as Goat2PenConnectionTarget;
 
+/**
+ * A fake GoatPenRs.HttpMedia. Requests arrive as JSON in the options shape the tunnel builds and are handed to the
+ * shared spies, whose results go back as JSON; owner calls are synchronous as in Rust (svc/owner_gen.rs).
+ */
+function fakeHttpMedia(): PenHttpMediaNative {
+  const run = (spy: (options: never) => unknown) => async (json: string) => {
+    mocks.rustStarted = true;
+    return JSON.stringify(await spy(JSON.parse(json) as never));
+  };
+  return {
+    version: () => 1,
+    started: () => mocks.rustStarted,
+    compiledRelays: () => ["wss://relay.example"],
+    ownerGeneration: (owner) => {
+      mocks.rustStarted = true;
+      return mocks.penOwnerGeneration(owner);
+    },
+    fetchToSink: run(mocks.fetchToSink),
+    upload: run(mocks.upload),
+    registerMediaProxyRoute: async (json) => {
+      mocks.rustStarted = true;
+      return JSON.stringify({ url: await mocks.registerMediaProxyRoute(JSON.parse(json)) });
+    },
+    unregisterMediaProxyRoute: (url) => void mocks.unregisterMediaProxyRoute(url),
+    cancel: (requestId) => {
+      void mocks.cancelOpen(requestId);
+      return true;
+    },
+    evict: () => {
+      void mocks.evictPenTunnelSessions();
+      return 0;
+    },
+    commitOwnerRetirement: (owner) => mocks.commitPenOwnerRetirement(owner),
+    sweepOwner: (owner, belowGen) => {
+      mocks.sweepPenOwner(owner, belowGen);
+      return 0;
+    },
+  };
+}
+
 beforeEach(() => {
   setPenHttpTunnelEnabled(null);
-  // These tests run Go: a binary without GoatPenRs.HttpMedia (penHttpTunnel.rustSwitch.test.ts covers Rust).
-  setPenHttpMediaNativeForTests(null);
+  // GoatPenRs.HttpMedia, the only backend (L3-A); penHttpTunnel.rustSwitch.test.ts covers its switch lifecycle.
+  mocks.rustStarted = false;
+  setPenHttpMediaNativeForTests(fakeHttpMedia());
+  resetPenServicesSwitchForTests();
+  penServicesLaunch({
+    kv: createMemoryKvBackend(),
+    isDurable: () => true,
+    isForeground: () => true,
+    subscribeAppState: () => ({ remove: () => undefined }),
+    native: () => ({ HttpMedia: { version: () => 1 } }),
+    reportError: (error) => {
+      throw error;
+    },
+  });
   resetPenMediaCacheForTests();
   mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
   mocks.allowedRelays.mockReset().mockResolvedValue(["wss://relay.example"]);
@@ -213,13 +266,12 @@ beforeEach(() => {
   mocks.fetchToSink.mockReset();
   mocks.upload.mockReset();
   mocks.cancelOpen.mockReset().mockResolvedValue(undefined);
-  mocks.isMediaProxyAvailable.mockReset().mockReturnValue(false);
   mocks.registerMediaProxyRoute.mockReset();
   mocks.unregisterMediaProxyRoute.mockReset().mockResolvedValue(undefined);
-  mocks.penOwnerApisAvailable.mockReset().mockReturnValue(true);
-  mocks.penOwnerGeneration.mockReset().mockResolvedValue(1);
-  mocks.commitPenOwnerRetirement.mockReset().mockResolvedValue(2);
-  mocks.sweepPenOwner.mockReset().mockResolvedValue(0);
+  mocks.penOwnerGeneration.mockReset().mockReturnValue(1);
+  mocks.commitPenOwnerRetirement.mockReset().mockReturnValue(2);
+  mocks.sweepPenOwner.mockReset().mockReturnValue(0);
+  mocks.retireRustPenTunnels.mockClear();
   mocks.files.clear();
   mocks.deletedFiles.length = 0;
   mocks.presentations.clear();
@@ -980,7 +1032,7 @@ describe("penHttpTunnel", () => {
       async (opts: { sinkPath: string; headers?: Record<string, string>; appendOn206?: boolean }) => {
         attempt += 1;
         if (attempt === 1) {
-          // Simulate native Go writing partial 4 bytes + strong ETag sidecar before relay drop.
+          // Simulate the native fetch writing partial 4 bytes + strong ETag sidecar before relay drop.
           mocks.files.set(opts.sinkPath, fullBytes.slice(0, 4));
           mocks.files.set(`${opts.sinkPath}.etag`, new TextEncoder().encode(strongETag));
           throw new Error("penbridge: http fetch body: unexpected EOF");
@@ -1122,7 +1174,6 @@ describe("penHttpTunnel", () => {
   });
 
   it("A1: resolves Pen videos to a loopback HTTP Range proxy URL immediately without full upfront download", async () => {
-    mocks.isMediaProxyAvailable.mockReturnValue(true);
     mocks.registerMediaProxyRoute.mockResolvedValueOnce(
       "http://127.0.0.1:49152/m/secret-token/route-1/clip.mp4",
     );
@@ -1157,22 +1208,9 @@ describe("penHttpTunnel", () => {
     expect(mocks.fetchToSink).not.toHaveBeenCalled();
   });
 
-  it("Compat: falls back cleanly when running on an older native binary without media proxy or appendOn206 support", async () => {
-    // 1. Old native binary without media proxy -> falls back to fetchPenAssetToCache without crashing.
-    mocks.isMediaProxyAvailable.mockReturnValue(false);
-    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
-      mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4]));
-      return { status: 200, headers: {}, contentType: "video/mp4", bytesWritten: 4 };
-    });
-    const fallbackUri = await resolvePenMediaStreamUrl({
-      target: penTarget,
-      relativeUrl: "/api/assets/tok-old-bin/clip.mp4",
-    });
-    expect(fallbackUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/videos\/[0-9a-f]+\.mp4$/);
-    expect(mocks.registerMediaProxyRoute).not.toHaveBeenCalled();
-
-    // 2. Old native binary that ignores appendOn206 and overwrites sinkPath with only the 206 tail:
-    // fetchPenAssetToCache detects size mismatch (6 !== 10), discards partial, and restarts cleanly from byte 0.
+  it("restarts from byte 0 when a resumed 206 leaves a staging file of the wrong size", async () => {
+    // A sink that holds only the 206 tail (appendOn206 not applied): fetchPenAssetToCache detects the size mismatch
+    // (6 !== 10), discards the partial file and restarts cleanly from byte 0.
     const fullBytes = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const strongETag = '"old-bin-v1"';
     let attempt = 0;
@@ -1217,7 +1255,7 @@ describe("penHttpTunnel", () => {
 });
 
 describe("Pen HTTP after resume", () => {
-  // The native fetch rejects once the resume path cancels its request, as goat-pen does.
+  // The native fetch rejects once the resume path cancels its request, as Rust does.
   const stalledUntilCancelled = () => {
     let requestId = "";
     mocks.fetchToSink.mockImplementationOnce((opts: { requestId: string }) => {
@@ -1272,28 +1310,25 @@ describe("Pen HTTP after resume", () => {
   });
 
 
-  it("drops the native bridge's pooled tunnel sessions so the next request dials fresh", async () => {
+  it("drops the Rust HTTP service's pooled tunnel sessions so the next request dials fresh", async () => {
+    mocks.rustStarted = true;
     mocks.evictPenTunnelSessions.mockClear();
     expect(resetPenHttpAfterResume({ startedBeforeMs: Date.now() })).toBe(0);
     await vi.waitFor(() => expect(mocks.evictPenTunnelSessions).toHaveBeenCalledOnce());
+    expect(mocks.retireRustPenTunnels).not.toHaveBeenCalled();
   });
 
-  it("evicts nothing and loads no Go when this process never made a Go dial", async () => {
+  it("retires only the Rust relay tunnels and starts no HTTP service when none runs", async () => {
     mocks.evictPenTunnelSessions.mockClear();
-    shellState.goUsed = false;
-    try {
-      // No request is in flight: a zero cutoff resets the same state without reading the clock.
-      expect(resetPenHttpAfterResume({ startedBeforeMs: 0 })).toBe(0);
-      // The eviction's own promise: it settles once the Go-use check answered (no timer involved).
-      await evictNativePenTunnelSessions();
-      expect(mocks.evictPenTunnelSessions).not.toHaveBeenCalled();
-    } finally {
-      shellState.goUsed = true;
-    }
+    // No request is in flight: a zero cutoff resets the same state without reading the clock.
+    expect(resetPenHttpAfterResume({ startedBeforeMs: 0 })).toBe(0);
+    await evictNativePenTunnelSessions();
+    expect(mocks.evictPenTunnelSessions).not.toHaveBeenCalled();
+    expect(mocks.retireRustPenTunnels).toHaveBeenCalled();
+    expect(mocks.rustStarted).toBe(false);
   });
 
   it("forgets loopback media-proxy URLs so the next play registers a fresh route", async () => {
-    mocks.isMediaProxyAvailable.mockReturnValue(true);
     mocks.registerMediaProxyRoute
       .mockResolvedValueOnce("http://127.0.0.1:49152/m/secret-token/route-1/clip.mp4")
       .mockResolvedValueOnce("http://127.0.0.1:49153/m/secret-token/route-2/clip.mp4");
@@ -1518,7 +1553,7 @@ describe("retiring a signed-out account key's media", () => {
 
   it("tags account-key requests with the generation read before the key; self-paired requests carry no tag", async () => {
     const order: string[] = [];
-    mocks.penOwnerGeneration.mockImplementation(async () => {
+    mocks.penOwnerGeneration.mockImplementation(() => {
       order.push("generation");
       return 3;
     });
@@ -1570,7 +1605,6 @@ describe("retiring a signed-out account key's media", () => {
 
     const registered = deferred<string>();
     mocks.registerMediaProxyRoute.mockReturnValueOnce(registered.promise);
-    mocks.isMediaProxyAvailable.mockReturnValue(true);
     const video = resolvePenMediaStreamUrl({ target: accountTarget, relativeUrl: "/api/assets/t/clip.mp4" });
     await waitUntil("the account registration", () => mocks.registerMediaProxyRoute.mock.calls.length === 1);
     expect(mocks.registerMediaProxyRoute.mock.calls[0]?.[0]).toMatchObject({ owner: ACCOUNT_REF });
@@ -1587,7 +1621,6 @@ describe("retiring a signed-out account key's media", () => {
     const self = fetchPenToSink({ target: penTarget, path: "/api/s", sinkPath: "file:///cache/s" });
     await waitUntil("both requests", () => mocks.fetchToSink.mock.calls.length === 2);
     const accountId = (mocks.fetchToSink.mock.calls.find((c) => (c[0] as { owner?: string }).owner === ACCOUNT_REF)?.[0] as { requestId: string }).requestId;
-    mocks.sweepPenOwner.mockReturnValue(new Promise<number>(() => undefined));
     const before = penOwnerEpoch(ACCOUNT_REF);
 
     await expect(retirePenOwnerMedia(ACCOUNT_REF)).resolves.toBe("committed");
@@ -1605,7 +1638,6 @@ describe("retiring a signed-out account key's media", () => {
   });
 
   it("keys media URLs by phone key reference and epoch, so a retired account URL is never handed out again", async () => {
-    mocks.isMediaProxyAvailable.mockReturnValue(true);
     mocks.registerMediaProxyRoute
       .mockResolvedValueOnce("http://127.0.0.1:49152/m/t/account-1/clip.mp4")
       .mockResolvedValueOnce("http://127.0.0.1:49152/m/t/self-1/clip.mp4")
@@ -1617,7 +1649,7 @@ describe("retiring a signed-out account key's media", () => {
     const selfUrl = await resolvePenMediaStreamUrl({ target: penTarget, relativeUrl: path });
     expect(selfUrl).not.toBe(accountUrl);
 
-    mocks.penOwnerGeneration.mockResolvedValue(2);
+    mocks.penOwnerGeneration.mockReturnValue(2);
     await retirePenOwnerMedia(ACCOUNT_REF);
     expect(peekPenMediaStreamUrl(accountTarget, path)).toBeNull();
     expect(peekPenMediaStreamUrl(penTarget, path)).toBe(selfUrl);
@@ -1625,35 +1657,6 @@ describe("retiring a signed-out account key's media", () => {
     expect(next).toBe("http://127.0.0.1:49152/m/t/account-2/clip.mp4");
     expect(mocks.registerMediaProxyRoute.mock.calls[2]?.[0]).toMatchObject({ owner: ACCOUNT_REF, ownerGen: 2 });
     expect(mocks.unregisterMediaProxyRoute).not.toHaveBeenCalled();
-  });
-
-  it("on an older native build never proxies account video but still proxies self-paired video", async () => {
-    mocks.penOwnerApisAvailable.mockReturnValue(false);
-    mocks.isMediaProxyAvailable.mockReturnValue(true);
-    mocks.registerMediaProxyRoute.mockResolvedValue("http://127.0.0.1:49152/m/t/self/clip.mp4");
-    mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string }) => {
-      mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4]));
-      return { status: 200, headers: {}, contentType: "video/mp4", bytesWritten: 4 };
-    });
-    const accountUri = await resolvePenMediaStreamUrl({ target: accountTarget, relativeUrl: "/api/assets/t/a.mp4" });
-    expect(accountUri).toMatch(/^file:\/\//);
-    expect(mocks.registerMediaProxyRoute).not.toHaveBeenCalled();
-    const accountCall = mocks.fetchToSink.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect("owner" in accountCall).toBe(false);
-    expect(mocks.penOwnerGeneration).not.toHaveBeenCalled();
-
-    const selfUri = await resolvePenMediaStreamUrl({ target: penTarget, relativeUrl: "/api/assets/t/s.mp4" });
-    expect(selfUri).toBe("http://127.0.0.1:49152/m/t/self/clip.mp4");
-
-    const pending = deferred<never>();
-    mocks.fetchToSink.mockReturnValueOnce(pending.promise);
-    const inFlight = fetchPenToSink({ target: accountTarget, path: "/api/x", sinkPath: "file:///cache/x" });
-    await waitUntil("the account request", () => mocks.fetchToSink.mock.calls.length === 2);
-    await expect(retirePenOwnerMedia(ACCOUNT_REF)).resolves.toBe("unsupported");
-    expect(mocks.cancelOpen).toHaveBeenCalledTimes(1);
-    expect(mocks.commitPenOwnerRetirement).not.toHaveBeenCalled();
-    pending.reject(new Error("cancelled"));
-    await expect(inFlight).rejects.toBeInstanceOf(PenOwnerRetiredError);
   });
 
   it("starts a new download for the new epoch instead of joining the retired one", async () => {
@@ -1678,8 +1681,7 @@ describe("retiring a signed-out account key's media", () => {
 });
 
 describe("retirement round 2", () => {
-  it("cancels or refuses a request whose key read finished just before the retirement on an older native build", async () => {
-    mocks.penOwnerApisAvailable.mockReturnValue(false);
+  it("cancels or refuses a request whose key read finished just before the retirement", async () => {
     const key = deferred<string>();
     mocks.getItemAsync.mockReturnValueOnce(key.promise);
     const pending = deferred<never>();
