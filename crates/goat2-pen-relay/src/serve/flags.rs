@@ -131,15 +131,24 @@ pub fn parse_trust_proxy_cidrs(raw: &str) -> Result<Vec<IpNet>, String> {
     Ok(out)
 }
 
-/// The parts of an origin Go's `url.Parse` would give: lower-case scheme, whether a user, path, query or fragment
-/// is present, and the host with its port (`u.Host`). `None` when Go would fail to parse it.
-struct OriginParts<'a> {
+/// The parts of an origin Go's `url.Parse` would give: the lower-case scheme, the host with its port as `u.Host`
+/// holds it (percent escapes decoded), and whether a user, a path, a query or a fragment is present (an empty
+/// query or fragment, as in `https://host?`, is none). `None` when Go would fail to parse it.
+struct OriginParts {
     scheme: String,
-    host: &'a str,
+    host: String,
     extra: bool,
 }
 
-fn parse_origin(s: &str) -> Option<OriginParts<'_>> {
+fn parse_origin(s: &str) -> Option<OriginParts> {
+    // url.Parse refuses ASCII control characters anywhere.
+    if s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    let (s, fragment) = match s.split_once('#') {
+        Some((before, after)) => (before, !after.is_empty()),
+        None => (s, false),
+    };
     let (scheme, rest) = s.split_once(':')?;
     let mut chars = scheme.chars();
     let first = chars.next()?;
@@ -148,58 +157,81 @@ fn parse_origin(s: &str) -> Option<OriginParts<'_>> {
     {
         return None;
     }
+    let scheme = scheme.to_ascii_lowercase();
     let Some(rest) = rest.strip_prefix("//") else {
         // An opaque URL ("https:host") has no host.
         return Some(OriginParts {
-            scheme: scheme.to_ascii_lowercase(),
-            host: "",
+            scheme,
+            host: String::new(),
             extra: true,
         });
     };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
+    let (rest, query) = match rest.split_once('?') {
+        Some((before, after)) => (before, !after.is_empty()),
+        None => (rest, false),
+    };
+    let end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
     let (user, host) = match authority.rfind('@') {
         Some(i) => (true, &authority[i + 1..]),
         None => (false, authority),
     };
-    if !valid_go_host(host) {
-        return None;
-    }
+    let host = go_parse_host(host)?;
     Some(OriginParts {
-        scheme: scheme.to_ascii_lowercase(),
+        scheme,
         host,
-        extra: user || !tail.is_empty(),
+        extra: user || !path.is_empty() || query || fragment,
     })
 }
 
-/// Go's `parseHost` checks: a bracketed IPv6 literal or a name of URL host characters, then an optional numeric
-/// port.
-fn valid_go_host(host: &str) -> bool {
-    let (name, port) = if let Some(inner) = host.strip_prefix('[') {
-        let Some(close) = inner.find(']') else {
-            return false;
-        };
+/// Go's `parseHost`: a bracketed IPv6 literal, or a name of URL host characters (any non-ASCII, ASCII letters and
+/// digits, `-._~!$&'()*+,;=:<>"`, and percent escapes of non-ASCII bytes or `%25`), then an optional numeric port.
+/// The host with its escapes decoded, as `u.Host`.
+fn go_parse_host(host: &str) -> Option<String> {
+    if let Some(inner) = host.strip_prefix('[') {
+        let close = inner.find(']')?;
         let after = &inner[close + 1..];
         if !after.is_empty() && !after.starts_with(':') {
-            return false;
+            return None;
         }
-        if inner[..close].parse::<std::net::Ipv6Addr>().is_err() {
-            return false;
+        if !after.bytes().skip(1).all(|b| b.is_ascii_digit()) {
+            return None;
         }
-        ("", after.strip_prefix(':'))
-    } else {
-        match host.rfind(':') {
-            Some(i) => (&host[..i], Some(&host[i + 1..])),
-            None => (host, None),
-        }
-    };
-    if let Some(port) = port
-        && !port.bytes().all(|b| b.is_ascii_digit())
-    {
-        return false;
+        inner[..close].parse::<std::net::Ipv6Addr>().ok()?;
+        return Some(host.to_owned());
     }
-    name.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=%".contains(&b))
+    if let Some(i) = host.rfind(':')
+        && !host[i + 1..].bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let b = host.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'%' {
+            let hex = |x: u8| (x as char).to_digit(16);
+            let (Some(hi), Some(lo)) = (
+                b.get(i + 1).and_then(|x| hex(*x)),
+                b.get(i + 2).and_then(|x| hex(*x)),
+            ) else {
+                return None;
+            };
+            if hi < 8 && &b[i..i + 3] != b"%25" {
+                return None;
+            }
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+            continue;
+        }
+        if c < 0x80 && !(c.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:<>\"".contains(&c)) {
+            return None;
+        }
+        out.push(c);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
 }
 
 /// `u.Hostname()`: the host without its port and brackets.
@@ -235,7 +267,7 @@ pub fn parse_ws_ticket_allowed_origins(raw: &str) -> Result<Vec<String>, String>
                 q(part)
             ));
         };
-        if o.scheme == "http" && !loopback_host(hostname(o.host)) {
+        if o.scheme == "http" && !loopback_host(hostname(&o.host)) {
             return Err(format!(
                 "--ws-ticket-allowed-origins: insecure non-loopback origin {} (want https://)",
                 q(part)

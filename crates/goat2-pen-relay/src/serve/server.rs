@@ -22,7 +22,7 @@ use tokio_rustls::TlsAcceptor;
 
 use super::LogSink;
 use super::acme::{AutocertManager, prepare_cache};
-use super::conn::{ConnSettings, DEFAULT_READ_TIMEOUT, Listener, serve_conn};
+use super::conn::{ConnSettings, DEFAULT_READ_TIMEOUT, Listener, WRITE_TIMEOUT, serve_conn};
 use super::files::go_errno_text;
 use super::flags::split_host_port;
 use super::keys::{EntitlementKeyStore, EntitlementKeys};
@@ -57,6 +57,8 @@ pub enum TlsMode {
 pub struct EntitlementOptions {
     /// The keys read at start (`parseEntitlementKeys`).
     pub keys: EntitlementKeys,
+    /// The SHA-256 of the key file bytes `keys` came from ([`super::keys::read_entitlement_keys`]).
+    pub keys_digest: Option<[u8; 32]>,
     /// The `--entitlement-key` flags, merged into every reload.
     pub key_flags: Vec<String>,
     /// `--entitlement-keys-file`, reloaded on change and on SIGHUP.
@@ -107,6 +109,8 @@ pub struct ServeOptions {
     pub getenv: Option<EnvReader>,
     /// The memory check the core asks before each upgrade; the process's cgroup when `None`.
     pub memory: Option<Arc<dyn MemoryPressure>>,
+    /// How long shutdown gives requests in flight; zero means [`SHUTDOWN_GRACE`] (tests shorten it).
+    pub shutdown_grace: Duration,
 }
 
 impl ServeOptions {
@@ -126,6 +130,7 @@ impl ServeOptions {
             admin_ready: None,
             getenv: None,
             memory: None,
+            shutdown_grace: Duration::ZERO,
         }
     }
 
@@ -266,8 +271,13 @@ where
         if e.keys.is_empty() && e.keys_file.is_none() {
             return None;
         }
-        let store =
-            EntitlementKeyStore::new(&e.key_flags, e.keys_file.clone(), e.keys, log.clone());
+        let store = EntitlementKeyStore::new(
+            &e.key_flags,
+            e.keys_file.clone(),
+            e.keys,
+            e.keys_digest,
+            log.clone(),
+        );
         key_store = Some(Arc::clone(&store));
         Some(EntitlementVerifierSettings {
             keys: store,
@@ -417,10 +427,14 @@ where
             listener: Listener::Admin,
             tls: None,
             read_timeout,
+            write_timeout: None,
         };
         let relay = Arc::clone(&built.service);
         let rx = stop_rx.clone();
-        tasks.spawn(accept_loop(admin_ln, settings, relay, None, rx));
+        // Go ignores the admin server's own Serve error (`_ = adminSrv.Serve(adminLn)`).
+        tasks.spawn(async move {
+            let _ = accept_loop(admin_ln, settings, relay, None, rx).await;
+        });
     }
     if keeper.keeps_state() {
         let every = if opts.meter_save_every.is_zero() {
@@ -459,8 +473,9 @@ where
         listener: Listener::Public,
         tls,
         read_timeout,
+        write_timeout: Some(WRITE_TIMEOUT),
     };
-    let public = tokio::spawn(accept_loop(
+    let mut public = tokio::spawn(accept_loop(
         ln,
         settings,
         Arc::clone(&built.service),
@@ -468,10 +483,23 @@ where
         stop_rx.clone(),
     ));
 
-    shutdown.await;
+    // Serve failing for any reason also ends the relay, so the shutdown below always runs (relaycmd.go:567-569).
+    let serve_error = tokio::select! {
+        () = shutdown => None,
+        ended = &mut public => Some(match ended {
+            Ok(Err(e)) => e,
+            Ok(Ok(())) => "the public listener stopped".to_owned(),
+            Err(e) => format!("the public listener failed: {e}"),
+        }),
+    };
 
     // Go: rs.Close(), the final save, then Shutdown of both servers bounded by one 5 s context.
-    let grace = tokio::time::Instant::now() + SHUTDOWN_GRACE;
+    let grace = tokio::time::Instant::now()
+        + if opts.shutdown_grace.is_zero() {
+            SHUTDOWN_GRACE
+        } else {
+            opts.shutdown_grace
+        };
     let _ = stop_tx.send(true);
     built.service.close().await;
     let k = Arc::clone(&keeper);
@@ -479,31 +507,59 @@ where
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
     let drain = async {
-        let _ = public.await;
+        if serve_error.is_none() {
+            let _ = (&mut public).await;
+        }
         while tasks.join_next().await.is_some() {}
     };
     if tokio::time::timeout_at(grace, drain).await.is_err() {
+        // Past the grace period every connection still open is dropped: aborting an accept loop drops the
+        // connection tasks it owns.
+        public.abort();
         tasks.abort_all();
+        let _ = public.await;
+        while tasks.join_next().await.is_some() {}
     }
-    saved.map_err(|e| {
-        Error::Config(format!(
-            "meter state not saved at shutdown: {}",
-            go_errno_text(&e)
-        ))
-    })
+    let saved =
+        saved.map_err(|e| format!("meter state not saved at shutdown: {}", go_errno_text(&e)));
+    // Go: errors.Join(serveErr, saveErr), one per line.
+    match (serve_error, saved) {
+        (None, Ok(())) => Ok(()),
+        (Some(e), Ok(())) | (None, Err(e)) => Err(Error::Config(e)),
+        (Some(a), Err(b)) => Err(Error::Config(format!("{a}\n{b}"))),
+    }
+}
+
+/// Whether an accept error is one Go's `Serve` retries (a `Temporary` error: a connection that went away before it
+/// was accepted, or a lack of descriptors, buffers or memory) rather than one that ends serving.
+fn temporary_accept_error(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    if matches!(
+        e.kind(),
+        ConnectionAborted | ConnectionReset | Interrupted | WouldBlock | TimedOut | OutOfMemory
+    ) {
+        return true;
+    }
+    // EMFILE, ENFILE and ENOMEM everywhere; ENOBUFS on Linux (105) and macOS (55); WSAEMFILE and WSAENOBUFS.
+    matches!(
+        e.raw_os_error(),
+        Some(12 | 23 | 24 | 105 | 55 | 10024 | 10055)
+    )
 }
 
 /// Accepts until `stop` turns true, serving each connection on its own task; then waits for them (the caller
-/// bounds the wait). With `admission` (the public listener) each connection must be admitted first; one past a cap
-/// is closed at once. Accept errors are retried after a pause that grows to 1 s, as Go's `Serve` does for
-/// temporary ones.
+/// bounds the wait, and aborting this task drops them). With `admission` (the public listener) each connection must
+/// be admitted first; one past a cap is closed at once, and an admitted one holds its place until its stream is
+/// dropped. Temporary accept errors are retried after a pause that grows to 1 s, as Go's `Serve` does; any other
+/// ends the loop with Go's `accept` error text.
 async fn accept_loop(
     ln: TcpListener,
     settings: ConnSettings,
     relay: Arc<dyn RelayService>,
     admission: Option<Arc<dyn Admission>>,
     mut stop: watch::Receiver<bool>,
-) {
+) -> Result<(), String> {
+    let addr = ln.local_addr().map(|a| a.to_string()).unwrap_or_default();
     let mut conns = JoinSet::new();
     let mut backoff = Duration::ZERO;
     loop {
@@ -515,6 +571,10 @@ async fn accept_loop(
             Ok(a) => {
                 backoff = Duration::ZERO;
                 a
+            }
+            Err(e) if !temporary_accept_error(&e) => {
+                drop(ln);
+                return Err(format!("accept tcp {addr}: {}", go_errno_text(&e)));
             }
             Err(_) => {
                 backoff = if backoff.is_zero() {
@@ -538,15 +598,13 @@ async fn accept_loop(
         let settings = settings.clone();
         let relay = Arc::clone(&relay);
         let rx = stop.clone();
-        conns.spawn(async move {
-            serve_conn(stream, remote, settings, relay, rx).await;
-            drop(guard);
-        });
+        conns.spawn(serve_conn(stream, remote, settings, relay, rx, guard));
         // Reap finished connections so the set does not grow with the relay's lifetime.
         while conns.try_join_next().is_some() {}
     }
     drop(ln);
     while conns.join_next().await.is_some() {}
+    Ok(())
 }
 
 /// Go's `time.Duration.String` for the whole-millisecond durations the relay prints (`1m0s`, `2s`, `1h0m0s`,

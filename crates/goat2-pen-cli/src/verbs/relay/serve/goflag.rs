@@ -146,6 +146,10 @@ fn parse_int(s0: &str) -> Result<i64, NumErr> {
 /// `strconv.ParseFloat(s, 64)` for decimal input and the special words; Go's hexadecimal floats are refused.
 fn parse_float(s: &str) -> Result<f64, NumErr> {
     let body = s.strip_prefix(['+', '-']).unwrap_or(s).to_ascii_lowercase();
+    // Go takes a sign before "inf" and "infinity" but not before "nan".
+    if body == "nan" && s.starts_with(['+', '-']) {
+        return Err(NumErr::Syntax);
+    }
     if matches!(body.as_str(), "inf" | "infinity" | "nan") {
         return s.parse::<f64>().map_err(|_| NumErr::Syntax);
     }
@@ -433,6 +437,9 @@ mod tests {
         assert_eq!(parse_float("2e3"), Ok(2000.0));
         assert_eq!(parse_float("1_0.5"), Ok(10.5));
         assert!(parse_float("NaN").unwrap().is_nan());
+        assert_eq!(parse_float("+NaN"), Err(NumErr::Syntax));
+        assert_eq!(parse_float("-nan"), Err(NumErr::Syntax));
+        assert_eq!(parse_float("+Inf"), Ok(f64::INFINITY));
         assert_eq!(parse_float("-Inf"), Ok(f64::NEG_INFINITY));
         assert_eq!(parse_float("1e400"), Err(NumErr::Range));
         for s in ["", "x", "1.5.5", "1,5", "_1"] {

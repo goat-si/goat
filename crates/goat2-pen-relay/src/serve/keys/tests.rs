@@ -151,8 +151,8 @@ fn jwks(kid: &str, k: [u8; 32]) -> String {
 fn p3d_unknown_kid_floods_are_rate_limited_and_same_size_rotations_are_seen() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), "jwks.json", &jwks("k1", key(1)));
-    let initial = parse_entitlement_keys(&[], Some(&path)).unwrap();
-    let ks = EntitlementKeyStore::new(&[], Some(path.clone()), initial, None);
+    let (initial, digest) = read_entitlement_keys(&[], Some(&path)).unwrap();
+    let ks = EntitlementKeyStore::new(&[], Some(path.clone()), initial, digest, None);
     for _ in 0..500 {
         assert_eq!(ks.lookup("unknown-attacker-kid"), None);
     }
@@ -172,7 +172,7 @@ fn p3d_unknown_kid_floods_are_rate_limited_and_same_size_rotations_are_seen() {
 fn p3d_a_bad_file_keeps_the_previous_keys_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), "keys", &format!("k1={}\n", b64(key(1))));
-    let initial = parse_entitlement_keys(&[], Some(&path)).unwrap();
+    let (initial, digest) = read_entitlement_keys(&[], Some(&path)).unwrap();
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = Arc::clone(&lines);
     let log: LogSink = Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_owned()));
@@ -180,6 +180,7 @@ fn p3d_a_bad_file_keeps_the_previous_keys_and_says_so() {
         &[format!("flag={}", b64(key(9)))],
         Some(path.clone()),
         initial,
+        digest,
         Some(log),
     );
     std::fs::write(&path, "garbage line\n").unwrap();
@@ -212,6 +213,7 @@ fn p3d_a_store_without_a_file_never_touches_the_file_system() {
         None,
         EntitlementKeys::from([("k".into(), key(1))]),
         None,
+        None,
     );
     for _ in 0..10 {
         assert_eq!(ks.lookup("k"), Some(key(1)));
@@ -226,8 +228,8 @@ fn p3d_a_store_without_a_file_never_touches_the_file_system() {
 async fn p3d_watch_picks_up_a_rotated_file_and_stops() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), "keys", &format!("a={}\n", b64(key(1))));
-    let initial = parse_entitlement_keys(&[], Some(&path)).unwrap();
-    let ks = EntitlementKeyStore::new(&[], Some(path.clone()), initial, None);
+    let (initial, digest) = read_entitlement_keys(&[], Some(&path)).unwrap();
+    let ks = EntitlementKeyStore::new(&[], Some(path.clone()), initial, digest, None);
     let (tx, rx) = tokio::sync::watch::channel(false);
     let stop = async move {
         let mut rx = rx;
@@ -253,5 +255,35 @@ async fn p3d_watch_picks_up_a_rotated_file_and_stops() {
         ks.stat_calls(),
         calls,
         "the watcher kept running after stop"
+    );
+}
+
+/// A rotation between the first parse and the store's start is not lost: the store keeps the digest of the bytes its
+/// keys came from, so the next check sees the new file.
+#[test]
+fn p3d_a_rotation_before_the_store_starts_is_still_picked_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "keys", &format!("a={}\n", b64(key(1))));
+    let (initial, digest) = read_entitlement_keys(&[], Some(&path)).unwrap();
+    std::fs::write(&path, format!("b={}\n", b64(key(2)))).unwrap();
+    let ks = EntitlementKeyStore::new(&[], Some(path.clone()), initial, digest, None);
+    assert_eq!(ks.kids(), ["a"]);
+    ks.check_and_reload();
+    assert_eq!(ks.kids(), ["b"]);
+}
+
+/// Go decodes `kid`, `pub` and `x` as strings before choosing: a numeric `x` beside a good `pub` fails the list
+/// form, and then the map form.
+#[test]
+fn p3d_a_malformed_x_fails_the_key_list_as_in_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = format!(
+        r#"{{"keys":[{{"kid":"k","pub":"{}","x":7}}]}}"#,
+        b64(key(1))
+    );
+    let path = write(dir.path(), "keys.json", &doc);
+    assert!(
+        err_text(parse_entitlement_keys(&[], Some(&path)))
+            .starts_with("--entitlement-keys-file: invalid JSON: ")
     );
 }

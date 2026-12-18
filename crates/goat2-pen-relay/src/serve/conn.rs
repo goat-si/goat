@@ -81,15 +81,25 @@ pub struct TimedIo<S> {
     deadlines: DeadlineHandle,
     read_timer: Option<(Instant, Pin<Box<Sleep>>)>,
     write_timer: Option<(Instant, Pin<Box<Sleep>>)>,
+    /// The connection's place in the accept-time caps (`listen.go` `capConn`): it lives as long as the stream,
+    /// so an upgraded socket keeps holding it until it closes.
+    _admission: Option<Box<dyn Send>>,
 }
 
 impl<S> TimedIo<S> {
+    /// Holds `admission` until the stream (or the socket it is upgraded to) is dropped.
+    pub fn holding(mut self, admission: Option<Box<dyn Send>>) -> Self {
+        self._admission = admission;
+        self
+    }
+
     pub fn new(inner: S, deadlines: DeadlineHandle) -> Self {
         TimedIo {
             inner,
             deadlines,
             read_timer: None,
             write_timer: None,
+            _admission: None,
         }
     }
 }
@@ -229,6 +239,8 @@ pub struct ConnSettings {
     pub listener: Listener,
     pub tls: Option<TlsAcceptor>,
     pub read_timeout: Duration,
+    /// [`WRITE_TIMEOUT`] on the public listener, none on the admin one.
+    pub write_timeout: Option<Duration>,
 }
 
 /// Serves one connection until it ends, is upgraded, or `shutdown` turns true; then hyper finishes the request in
@@ -239,11 +251,12 @@ pub async fn serve_conn(
     settings: ConnSettings,
     relay: Arc<dyn RelayService>,
     mut shutdown: watch::Receiver<bool>,
+    admission: Option<Box<dyn Send>>,
 ) {
     let deadlines = DeadlineHandle::default();
     match &settings.tls {
         None => {
-            let io = TimedIo::new(stream, deadlines.clone());
+            let io = TimedIo::new(stream, deadlines.clone()).holding(admission);
             run_http(
                 io,
                 remote,
@@ -257,6 +270,8 @@ pub async fn serve_conn(
         }
         Some(acceptor) => {
             let handshake = tokio::time::timeout(READ_HEADER_TIMEOUT, acceptor.accept(stream));
+            // The place in the caps is held through the handshake and then by the stream.
+            let admission = admission;
             let tls = tokio::select! {
                 r = handshake => match r {
                     Ok(Ok(tls)) => tls,
@@ -264,7 +279,7 @@ pub async fn serve_conn(
                 },
                 _ = shutdown.wait_for(|s| *s) => return,
             };
-            let io = TimedIo::new(tls, deadlines.clone());
+            let io = TimedIo::new(tls, deadlines.clone()).holding(admission);
             run_http(io, remote, true, &settings, relay, deadlines, &mut shutdown).await;
         }
     }
@@ -284,9 +299,10 @@ async fn run_http<S>(
     let peer = Peer { remote, tls };
     let listener = settings.listener;
     let read_timeout = settings.read_timeout;
+    let write_timeout = settings.write_timeout;
     let service = service_fn(move |req| {
         let now = Instant::now();
-        let write = (listener == Listener::Public).then(|| now + WRITE_TIMEOUT);
+        let write = write_timeout.map(|t| now + t);
         deadlines.set(Some(now + read_timeout), write);
         let answer = match listener {
             Listener::Public => relay.serve(req, peer),

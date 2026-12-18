@@ -48,6 +48,34 @@ pub struct FakeGrant {
     pub expires_at: i64,
     pub can_relay: bool,
     pub scopes: Vec<String>,
+    /// The policy fields the core's ports read (`JTI`, `CapBytes`, `IssuedAt`, `IsUnmetered`, `ControlRate`,
+    /// `ControlBurst`, the effective rate), passed through untouched.
+    pub policy: GrantPolicy,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GrantPolicy {
+    pub jti: String,
+    pub cap_bytes: u64,
+    pub rate: f64,
+    pub issued_at: i64,
+    pub unmetered: bool,
+    pub control_rate: f64,
+    pub control_burst: f64,
+}
+
+impl GrantPolicy {
+    pub fn of(g: &dyn Grant) -> GrantPolicy {
+        GrantPolicy {
+            jti: g.jti().to_owned(),
+            cap_bytes: g.cap_bytes(),
+            rate: g.effective_rate_bytes_per_sec(),
+            issued_at: g.issued_at(),
+            unmetered: g.is_unmetered(),
+            control_rate: g.control_rate(),
+            control_burst: g.control_burst(),
+        }
+    }
 }
 
 impl FakeGrant {
@@ -58,6 +86,7 @@ impl FakeGrant {
             expires_at: (NOW_SECS + 3600) as i64,
             can_relay: true,
             scopes: Vec::new(),
+            policy: GrantPolicy::default(),
         }
     }
 }
@@ -88,13 +117,25 @@ impl Grant for FakeGrant {
         self.has_scope("client")
     }
     fn jti(&self) -> &str {
-        ""
+        &self.policy.jti
     }
     fn cap_bytes(&self) -> u64 {
-        0
+        self.policy.cap_bytes
     }
     fn effective_rate_bytes_per_sec(&self) -> f64 {
-        0.0
+        self.policy.rate
+    }
+    fn issued_at(&self) -> i64 {
+        self.policy.issued_at
+    }
+    fn is_unmetered(&self) -> bool {
+        self.policy.unmetered
+    }
+    fn control_rate(&self) -> f64 {
+        self.policy.control_rate
+    }
+    fn control_burst(&self) -> f64 {
+        self.policy.control_burst
     }
 }
 
@@ -313,6 +354,8 @@ pub struct FakeHost {
     pub budget: Arc<FakeBudget>,
     pub meter: Option<Arc<FakeMeter>>,
     pub quota: Option<FakeQuota>,
+    /// What the room asked to attach a meter and a quota for: the account and the grant's policy fields.
+    pub attached: Arc<Mutex<Vec<(&'static str, String, GrantPolicy)>>>,
 }
 
 impl FakeHost {
@@ -321,6 +364,7 @@ impl FakeHost {
             limits: Limits::DEFAULT,
             max_per_source: 1000,
             sockets: Arc::new(AtomicUsize::new(0)),
+            attached: Arc::default(),
             budget: Arc::new(FakeBudget {
                 queued: AtomicI64::new(0),
                 max: 64 << 20,
@@ -367,13 +411,23 @@ impl AccountRoomHost for FakeHost {
             }) as Box<dyn SocketSlot>
         })
     }
-    fn attach_meter(&self, _account_id: &str, _grant: &dyn Grant) -> Option<Box<dyn RoomMeter>> {
+    fn attach_meter(&self, account_id: &str, grant: &dyn Grant) -> Option<Box<dyn RoomMeter>> {
+        self.attached.lock().unwrap().push((
+            "meter",
+            account_id.to_owned(),
+            GrantPolicy::of(grant),
+        ));
         self.meter.as_ref().map(|m| {
             m.attached.fetch_add(1, Ordering::SeqCst);
             Box::new(MeterHandle(m.clone())) as Box<dyn RoomMeter>
         })
     }
-    fn attach_quota(&self, _account_id: &str, _grant: &dyn Grant) -> Option<Box<dyn RoomQuota>> {
+    fn attach_quota(&self, account_id: &str, grant: &dyn Grant) -> Option<Box<dyn RoomQuota>> {
+        self.attached.lock().unwrap().push((
+            "quota",
+            account_id.to_owned(),
+            GrantPolicy::of(grant),
+        ));
         self.quota.as_ref().map(|q| {
             q.attached.fetch_add(1, Ordering::SeqCst);
             Box::new(QuotaHandle {

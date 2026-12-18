@@ -33,13 +33,45 @@ type Seen = (
 #[derive(Default)]
 struct Core {
     closed: AtomicBool,
+    /// Set when a /hang request reached the core.
+    hung: Arc<AtomicBool>,
     parts: Mutex<Option<Seen>>,
 }
 
 impl RelayService for Core {
     fn serve(&self, req: Request<Incoming>, peer: Peer) -> BoxFuture<'static, Response<Body>> {
         let path = req.uri().path().to_owned();
-        Box::pin(async move { Response::new(body(format!("public {path} tls={}", peer.tls))) })
+        let hung = Arc::clone(&self.hung);
+        Box::pin(async move {
+            match path.as_str() {
+                // Answers 101 and echoes the upgraded stream until the client closes it.
+                "/upgrade" => {
+                    tokio::spawn(async move {
+                        if let Ok(up) = hyper::upgrade::on(req).await {
+                            let mut io = hyper_util::rt::TokioIo::new(up);
+                            let mut buf = [0u8; 64];
+                            while let Ok(n) = io.read(&mut buf).await {
+                                if n == 0 || io.write_all(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    Response::builder()
+                        .status(101)
+                        .header("connection", "upgrade")
+                        .header("upgrade", "echo")
+                        .body(body(String::new()))
+                        .unwrap()
+                }
+                // Never answers.
+                "/hang" => {
+                    hung.store(true, Ordering::SeqCst);
+                    std::future::pending().await
+                }
+                _ => Response::new(body(format!("public {path} tls={}", peer.tls))),
+            }
+        })
     }
     fn serve_admin(
         &self,
@@ -270,6 +302,8 @@ async fn p3d_admin_listener_entitlements_and_mode_line() {
     let keys_file = dir.path().join("keys");
     let k = |n: u8| goat2_pen_proto::identity::encode_b64url(&[n; 32]);
     std::fs::write(&keys_file, format!("a={}\n", k(1))).unwrap();
+    let (initial, digest) =
+        super::super::keys::read_entitlement_keys(&[], Some(&keys_file)).unwrap();
     let mut opts = ServeOptions::new("127.0.0.1:0", TlsMode::Plain);
     opts.traffic_log = Some(log);
     opts.admin_listen = "127.0.0.1:0".into();
@@ -278,7 +312,8 @@ async fn p3d_admin_listener_entitlements_and_mode_line() {
         let _ = admin_tx.send(a);
     }));
     opts.entitlement = Some(EntitlementOptions {
-        keys: super::super::keys::parse_entitlement_keys(&[], Some(&keys_file)).unwrap(),
+        keys: initial,
+        keys_digest: digest,
         key_flags: vec![],
         keys_file: Some(keys_file.clone()),
         issuer: "iss".into(),
@@ -542,4 +577,102 @@ fn p3d_durations_print_as_go() {
     ] {
         assert_eq!(go_duration(d), want);
     }
+}
+
+async fn upgrade(addr: SocketAddr) -> TcpStream {
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(
+        b"GET /upgrade HTTP/1.1\r\nHost: h\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut head = vec![0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(5), c.read(&mut head))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 101"));
+    c
+}
+
+/// listen.go's `capConn`: an upgraded socket keeps its place in the caps until it closes.
+#[tokio::test]
+async fn p3d_an_upgraded_socket_holds_its_place_in_the_caps() {
+    let mut f = Factory::new();
+    f.max_per_ip = 1;
+    let f = Arc::new(f);
+    let r = start(ServeOptions::new("127.0.0.1:0", TlsMode::Plain), f.clone()).await;
+    let mut up = upgrade(r.addr).await;
+    assert_eq!(
+        get(r.addr, "/x").await,
+        "",
+        "a second connection was served while the upgraded one was open"
+    );
+    up.write_all(b"ping").await.unwrap();
+    let mut buf = [0u8; 4];
+    up.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"ping");
+    drop(up);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if get(r.addr, "/x").await.ends_with("public /x tls=false") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the closed socket kept its place"
+        );
+        // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    r.stop.send(()).unwrap();
+    r.done.await.unwrap().unwrap();
+}
+
+/// Go's `Shutdown` context: a request that never ends is dropped when the grace period runs out, and serving
+/// returns.
+#[tokio::test]
+async fn p3d_shutdown_drops_what_is_still_open_after_the_grace_period() {
+    let f = Arc::new(Factory::new());
+    let mut opts = ServeOptions::new("127.0.0.1:0", TlsMode::Plain);
+    opts.shutdown_grace = Duration::from_millis(200);
+    let r = start(opts, f.clone()).await;
+    let mut hung = TcpStream::connect(r.addr).await.unwrap();
+    hung.write_all(b"GET /hang HTTP/1.1\r\nHost: h\r\n\r\n")
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !f.core.hung.load(Ordering::SeqCst) {
+        assert!(tokio::time::Instant::now() < deadline);
+        // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let stopped = tokio::time::Instant::now();
+    r.stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), r.done)
+        .await
+        .expect("serving did not return after the grace period")
+        .unwrap()
+        .unwrap();
+    let mut out = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), hung.read_to_end(&mut out)).await;
+    assert!(read.is_ok(), "the hung connection was left open");
+    assert!(
+        stopped.elapsed() >= Duration::from_millis(150),
+        "the request in flight got no grace period"
+    );
+    assert!(out.is_empty());
+}
+
+#[test]
+fn p3d_accept_errors_split_as_go_temporary() {
+    use std::io::{Error as IoError, ErrorKind};
+    assert!(temporary_accept_error(&IoError::from(
+        ErrorKind::ConnectionAborted
+    )));
+    assert!(temporary_accept_error(&IoError::from_raw_os_error(24)));
+    assert!(!temporary_accept_error(&IoError::from(
+        ErrorKind::InvalidInput
+    )));
+    assert!(!temporary_accept_error(&IoError::from_raw_os_error(9)));
 }

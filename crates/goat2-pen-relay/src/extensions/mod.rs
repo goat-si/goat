@@ -52,6 +52,14 @@ pub trait Grant: Send + Sync + 'static {
     /// `EffectiveRateBytesPerSec`: above 0 an account room attaches a quota bucket even when the relay enforces no
     /// quota (`accountroom.go:225`).
     fn effective_rate_bytes_per_sec(&self) -> f64;
+    /// `IssuedAt`, Unix seconds; 0 when the token has none. Revocations cut off by issue time compare against it.
+    fn issued_at(&self) -> i64;
+    /// `IsUnmetered`: the account's metered sessions are not charged against a cap.
+    fn is_unmetered(&self) -> bool;
+    /// `ControlRate` and `ControlBurst`: the entitlement's own control allowance, 0 when it sets none
+    /// (`meter.go` `applyEntitlement`).
+    fn control_rate(&self) -> f64;
+    fn control_burst(&self) -> f64;
 }
 
 /// Why a presented entitlement token was refused (Go's `ErrEntitlementRevoked` against every other error).

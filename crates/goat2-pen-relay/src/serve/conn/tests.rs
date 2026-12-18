@@ -17,6 +17,8 @@ use crate::service::Body;
 #[derive(Default)]
 struct FakeRelay {
     peers: StdMutex<Vec<(Peer, bool)>>,
+    /// Signalled when `/slow` starts handling a request.
+    slow_started: Arc<tokio::sync::Notify>,
 }
 
 fn body(s: &'static str) -> Body {
@@ -33,6 +35,7 @@ impl FakeRelay {
         admin: bool,
     ) -> BoxFuture<'static, Response<Body>> {
         self.peers.lock().unwrap().push((peer, admin));
+        let slow_started = Arc::clone(&self.slow_started);
         Box::pin(async move {
             match req.uri().path() {
                 "/echo" => {
@@ -67,6 +70,7 @@ impl FakeRelay {
                         .unwrap()
                 }
                 "/slow" => {
+                    slow_started.notify_one();
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     Response::new(body("slow done"))
                 }
@@ -112,7 +116,7 @@ async fn start(settings: ConnSettings) -> Server {
             tokio::select! {
                 acc = ln.accept() => {
                     let (s, remote) = acc.unwrap();
-                    conns.spawn(serve_conn(s, remote, settings.clone(), r.clone(), rx.clone()));
+                    conns.spawn(serve_conn(s, remote, settings.clone(), r.clone(), rx.clone(), None));
                 }
                 _ = stop_rx.wait_for(|s| *s) => break,
             }
@@ -132,6 +136,7 @@ fn plain(listener: Listener, read_timeout: Duration) -> ConnSettings {
         listener,
         tls: None,
         read_timeout,
+        write_timeout: (listener == Listener::Public).then_some(WRITE_TIMEOUT),
     }
 }
 
@@ -139,7 +144,10 @@ async fn raw(addr: SocketAddr, request: &[u8]) -> String {
     let mut s = TcpStream::connect(addr).await.unwrap();
     s.write_all(request).await.unwrap();
     let mut out = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await;
+    tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out))
+        .await
+        .expect("the server neither answered nor closed")
+        .expect("reading the answer");
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -192,7 +200,13 @@ async fn p3d_a_request_body_slower_than_the_read_timeout_is_cut_off() {
 /// relaycmd_test.go TestUpgradedSocketsOutliveTheHTTPServersReadTimeout, at the connection level.
 #[tokio::test]
 async fn p3d_upgraded_sockets_outlive_the_read_and_write_timeouts() {
-    let s = start(plain(Listener::Public, Duration::from_millis(150))).await;
+    let s = start(ConnSettings {
+        listener: Listener::Public,
+        tls: None,
+        read_timeout: Duration::from_millis(150),
+        write_timeout: Some(Duration::from_millis(150)),
+    })
+    .await;
     let mut c = TcpStream::connect(s.addr).await.unwrap();
     c.write_all(
         b"GET /upgrade HTTP/1.1\r\nHost: h\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
@@ -239,7 +253,7 @@ async fn p3d_headers_past_go_max_header_bytes_are_refused() {
     )
     .await;
     assert!(
-        !got.starts_with("HTTP/1.1 200"),
+        got.starts_with("HTTP/1.1 431"),
         "{}",
         &got[..got.len().min(80)]
     );
@@ -252,7 +266,9 @@ async fn p3d_shutdown_lets_the_request_in_flight_finish_then_closes() {
     c.write_all(b"GET /slow HTTP/1.1\r\nHost: h\r\n\r\n")
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(Duration::from_secs(10), s.relay.slow_started.notified())
+        .await
+        .expect("the handler never started");
     s.stop.send(true).unwrap();
     let mut out = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut out))
@@ -282,6 +298,7 @@ async fn p3d_tls_connections_are_served_and_marked_tls() {
         listener: Listener::Public,
         tls: Some(TlsAcceptor::from(cfg)),
         read_timeout: DEFAULT_READ_TIMEOUT,
+        write_timeout: Some(WRITE_TIMEOUT),
     })
     .await;
     let mut roots = rustls::RootCertStore::empty();
@@ -318,6 +335,7 @@ async fn p3d_a_stalled_tls_handshake_does_not_hold_shutdown() {
         listener: Listener::Public,
         tls: Some(TlsAcceptor::from(cfg)),
         read_timeout: DEFAULT_READ_TIMEOUT,
+        write_timeout: Some(WRITE_TIMEOUT),
     })
     .await;
     let _silent = TcpStream::connect(s.addr).await.unwrap();

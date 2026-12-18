@@ -130,7 +130,8 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// `writeFileAtomic`: streams `write` into a temporary file beside `path` with mode `perm` (unix), syncs it,
 /// renames it over `path` and syncs the folder (unix only: Windows cannot open a folder for syncing), so a reader
-/// sees the old file or the whole new one, and a power cut cannot bring the old one back. On any error the temporary
+/// sees the old file or the whole new one, and a power cut cannot bring the old one back. Unlike Go, a failed folder
+/// sync is an error. On any error the temporary
 /// is removed and `path` is untouched.
 pub fn write_file_atomic(
     path: &Path,
@@ -159,10 +160,10 @@ pub fn write_file_atomic(
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    // Go ignores this sync; a save whose rename is not durable is reported here, so the meter keeper marks the
+    // counts changed and saves them again.
     #[cfg(unix)]
-    if let Ok(d) = File::open(parent_dir(path)) {
-        let _ = d.sync_all();
-    }
+    File::open(parent_dir(path))?.sync_all()?;
     Ok(())
 }
 

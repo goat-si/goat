@@ -435,3 +435,40 @@ async fn p3d_peer_close_is_answered_and_releases_everything() {
         0
     );
 }
+
+/// The core's meter and quota ports and the revocation kick see every policy field of the member's entitlement
+/// (jti, cap, rate, issue time, unmetered, control allowance), so P3-A and P3-C can apply Go's rules
+/// (`accountroom.go:206-231`, `relayserver.go:1113-1145`) through them.
+#[tokio::test]
+async fn p3d_the_grant_reaches_the_meter_quota_and_kick_whole() {
+    let mut g = FakeGrant::account("acct_policy");
+    g.policy = GrantPolicy {
+        jti: "jti-1".into(),
+        cap_bytes: 7 << 20,
+        rate: 1234.0,
+        issued_at: 1_899_999_000,
+        unmetered: true,
+        control_rate: 64.0,
+        control_burst: 4096.0,
+    };
+    let relay = start(gate_with(&[("p", g.clone())]), FakeHost::new()).await;
+    let mut m = join(&relay, "acct_policy", "p", &tag(0x11)).await;
+    ping(&mut m).await;
+    let seen = relay.host.attached.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            ("meter", "acct_policy".to_owned(), g.policy.clone()),
+            ("quota", "acct_policy".to_owned(), g.policy.clone()),
+        ]
+    );
+    assert_eq!(relay.rooms.kick(|x| x.jti() == "jti-2"), 0);
+    assert_eq!(
+        relay
+            .rooms
+            .kick(|x| x.jti() == "jti-1" && x.issued_at() < 1_900_000_000),
+        1
+    );
+    assert_eq!(ended(&mut m).await, Ended::Close(4403, String::new()));
+    relay.settled().await;
+}

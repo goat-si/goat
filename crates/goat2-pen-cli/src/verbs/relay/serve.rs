@@ -29,7 +29,7 @@ use goat2_pen_relay::serve::flags::{
     loopback_host, parse_quota_flags, parse_traffic_nodes, parse_trust_proxy_cidrs,
     parse_ws_ticket_allowed_origins, split_host_port, valid_room_id, validate_admin_config,
 };
-use goat2_pen_relay::serve::keys::parse_entitlement_keys;
+use goat2_pen_relay::serve::keys::read_entitlement_keys;
 use goat2_pen_relay::serve::push_env::Getenv;
 use goat2_pen_relay::serve::server::{
     EntitlementOptions, RelayFactory, ServeOptions, TlsMode, serve,
@@ -326,8 +326,8 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     let key_flags = fs.multi_values("entitlement-key");
     let keys_file = fs.str("entitlement-keys-file");
     let keys_path = (!keys_file.is_empty()).then(|| PathBuf::from(&keys_file));
-    let keys =
-        parse_entitlement_keys(&key_flags, keys_path.as_deref()).map_err(|e| bad(e.to_string()))?;
+    let (keys, keys_digest) =
+        read_entitlement_keys(&key_flags, keys_path.as_deref()).map_err(|e| bad(e.to_string()))?;
     if !entitlement_room.is_empty()
         && (!valid_room_id(&entitlement_room) || !valid_node_id(&entitlement_room))
     {
@@ -501,6 +501,7 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     opts.admin_listen = admin_listen;
     opts.entitlement = (!keys.is_empty() || keys_path.is_some()).then_some(EntitlementOptions {
         keys,
+        keys_digest,
         key_flags,
         keys_file: keys_path,
         issuer,

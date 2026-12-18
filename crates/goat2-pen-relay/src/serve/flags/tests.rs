@@ -147,6 +147,28 @@ fn p3d_ws_ticket_origins_parse_as_go() {
             "{bad}"
         );
     }
+    // Go's url.Parse: non-ASCII hosts, an empty query or fragment, escapes of non-ASCII bytes are fine.
+    assert_eq!(
+        parse_ws_ticket_allowed_origins(
+            "https://Bücher.example,https://example.org?,https://example.net#,https://b%C3%BCcher.test"
+        )
+        .unwrap(),
+        [
+            "https://bücher.example",
+            "https://example.org",
+            "https://example.net",
+            "https://bücher.test"
+        ]
+    );
+    for bad in [
+        "https://x%zz.test",
+        "https://x%41.test",
+        "https://a.test?q",
+        "https://a.test#f2",
+        "https://a\tb",
+    ] {
+        assert!(parse_ws_ticket_allowed_origins(bad).is_err(), "{bad}");
+    }
     assert_eq!(
         parse_ws_ticket_allowed_origins("http://evil.example").unwrap_err(),
         "--ws-ticket-allowed-origins: insecure non-loopback origin \"http://evil.example\" (want https://)"

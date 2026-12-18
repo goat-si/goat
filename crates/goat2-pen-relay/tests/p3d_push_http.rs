@@ -80,6 +80,18 @@ impl Grant for TestGrant {
     fn effective_rate_bytes_per_sec(&self) -> f64 {
         0.0
     }
+    fn issued_at(&self) -> i64 {
+        0
+    }
+    fn is_unmetered(&self) -> bool {
+        false
+    }
+    fn control_rate(&self) -> f64 {
+        0.0
+    }
+    fn control_burst(&self) -> f64 {
+        0.0
+    }
 }
 
 #[derive(Default)]

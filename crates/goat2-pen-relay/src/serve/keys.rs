@@ -129,12 +129,12 @@ fn list_form(doc: &serde_json::Value) -> Option<Vec<(String, String)>> {
             }
             _ => return None,
         };
+        // Go decodes all three into strings before it picks one, so a malformed `x` fails the list form even
+        // beside a good `pub`.
         let kid = string_member(entry, "kid").ok()?;
-        let mut public = string_member(entry, "pub").ok()?;
-        if public.is_empty() {
-            public = string_member(entry, "x").ok()?;
-        }
-        out.push((kid, public));
+        let public = string_member(entry, "pub").ok()?;
+        let x = string_member(entry, "x").ok()?;
+        out.push((kid, if public.is_empty() { x } else { public }));
     }
     if out.is_empty() { None } else { Some(out) }
 }
@@ -146,13 +146,37 @@ pub fn parse_entitlement_keys(
     flags: &[String],
     keys_file: Option<&Path>,
 ) -> Result<EntitlementKeys, Error> {
+    read_entitlement_keys(flags, keys_file).map(|(keys, _)| keys)
+}
+
+/// [`parse_entitlement_keys`], with the SHA-256 digest of the very bytes the key file's keys came from (`None`
+/// without a key file), so the key store's change check never pairs keys with another version of the file.
+pub fn read_entitlement_keys(
+    flags: &[String],
+    keys_file: Option<&Path>,
+) -> Result<(EntitlementKeys, Option<[u8; 32]>), Error> {
+    match keys_file {
+        None => Ok((parse_keys(flags, None)?, None)),
+        Some(path) => {
+            let raw = std::fs::read(path).map_err(|e| {
+                config(format!(
+                    "--entitlement-keys-file: {}",
+                    go_path_error("open", path, &e)
+                ))
+            })?;
+            let keys = parse_keys(flags, Some(&raw))?;
+            Ok((keys, Some(Sha256::digest(&raw).into())))
+        }
+    }
+}
+
+/// `parseEntitlementKeys` over the key file's bytes, already read.
+fn parse_keys(flags: &[String], keys_file: Option<&[u8]>) -> Result<EntitlementKeys, Error> {
     let mut c = Collector {
         keys: EntitlementKeys::new(),
     };
-    if let Some(path) = keys_file {
+    if let Some(raw) = keys_file {
         const SOURCE: &str = "--entitlement-keys-file";
-        let raw = std::fs::read(path)
-            .map_err(|e| config(format!("{SOURCE}: {}", go_path_error("open", path, &e))))?;
         let trimmed = raw.trim_ascii();
         if trimmed.first() == Some(&b'{') {
             let doc: Result<serde_json::Value, _> = serde_json::from_slice(trimmed);
@@ -224,18 +248,17 @@ impl std::fmt::Debug for EntitlementKeyStore {
 }
 
 impl EntitlementKeyStore {
-    /// `newEntitlementKeyStore`: `initial` is what [`parse_entitlement_keys`] read at start; the file's digest is
-    /// taken now, so an unchanged file is not parsed again.
+    /// `newEntitlementKeyStore`: `initial` and `initial_digest` are what [`read_entitlement_keys`] read at start
+    /// (Go hashes the file again here, which can pair the keys with a newer file; this takes the digest of the bytes
+    /// the keys came from), so an unchanged file is not parsed again and a changed one always is.
     pub fn new(
         flags: &[String],
         keys_file: Option<PathBuf>,
         initial: EntitlementKeys,
+        initial_digest: Option<[u8; 32]>,
         log: Option<LogSink>,
     ) -> Arc<Self> {
-        let digest = keys_file
-            .as_deref()
-            .and_then(|p| std::fs::read(p).ok())
-            .map(|raw| Sha256::digest(&raw).into());
+        let digest = initial_digest;
         let s = EntitlementKeyStore {
             static_flags: flags.to_vec(),
             keys_file,
@@ -349,7 +372,9 @@ impl EntitlementKeyStore {
         if *digest == Some(sum) {
             return;
         }
-        match parse_entitlement_keys(&self.static_flags, Some(path)) {
+        // The keys and the digest come from the same read, so a rotation between two reads cannot leave the old
+        // keys under the new file's digest.
+        match parse_keys(&self.static_flags, Some(&raw)) {
             Ok(parsed) => {
                 self.store(parsed);
                 *digest = Some(sum);
@@ -372,7 +397,7 @@ impl EntitlementKeyStore {
             Err(poisoned) => poisoned.into_inner(),
         };
         let raw = std::fs::read(path).map_err(|e| config(go_path_error("open", path, &e)))?;
-        let parsed = parse_entitlement_keys(&self.static_flags, Some(path))?;
+        let parsed = parse_keys(&self.static_flags, Some(&raw))?;
         self.store(parsed);
         *digest = Some(Sha256::digest(&raw).into());
         self.last_stat.store(self.now_nanos(), Ordering::Relaxed);

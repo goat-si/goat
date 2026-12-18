@@ -32,6 +32,16 @@ fn rust() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_goat2-pen-rust"))
 }
 
+/// The decoder's own words after "invalid JSON: " differ between Go's encoding/json and serde_json (a documented
+/// difference); everything before them, the exit code and stdout must match.
+fn json_reason((code, out, err): (Option<i32>, String, String)) -> (Option<i32>, String, String) {
+    let err = match err.find("invalid JSON: ") {
+        Some(i) => format!("{}invalid JSON: <decoder message>\n", &err[..i]),
+        None => err,
+    };
+    (code, out, err)
+}
+
 fn run(bin: &Path, home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let mut cmd = Command::new(bin);
     cmd.env_clear()
@@ -240,10 +250,48 @@ fn p3d_bad_relay_serve_command_lines_match_go() {
             "same",
         ],
     ];
+    // A key list whose `x` is a number beside a good `pub`: Go refuses it as invalid JSON.
+    let keys = tempfile::tempdir().unwrap();
+    let numeric_x = keys.path().join("numeric-x.json");
+    std::fs::write(
+        &numeric_x,
+        r#"{"keys":[{"kid":"k","pub":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","x":7}]}"#,
+    )
+    .unwrap();
+    let numeric_x = numeric_x.to_str().unwrap().to_owned();
+    let plain = ["--plain", "--listen", "127.0.0.1:0"];
+    let with = |extra: &[&str]| -> Vec<String> {
+        plain.iter().chain(extra).map(|a| (*a).to_owned()).collect()
+    };
+    let more: Vec<Vec<String>> = vec![
+        with(&["--ws-ticket-allowed-origins", "https://x%zz.test"]),
+        with(&["--ws-ticket-allowed-origins", "https://x%41.test"]),
+        with(&["--ws-ticket-allowed-origins", "https://a.test?q=1"]),
+        with(&["--ws-ticket-allowed-origins", "https://a.test:x"]),
+        with(&["--ws-ticket-allowed-origins", "http://[::2]:80"]),
+        with(&["--entitlement-keys-file", &numeric_x]),
+        with(&[
+            "--quota-fps",
+            "-1",
+            "--max-sockets",
+            "0x10",
+            "--max-per-ip",
+            "0",
+        ]),
+        with(&["--max-sockets", "1_000", "--max-per-ip", "0"]),
+        vec!["--quota-fps".into(), "+NaN".into()],
+        vec!["--quota-fps".into(), "-nan".into()],
+        vec!["--quota-fps".into(), "+Inf".into()],
+    ];
+    let all: Vec<Vec<&str>> = cases
+        .iter()
+        .map(|c| c.to_vec())
+        .chain(more.iter().map(|c| c.iter().map(String::as_str).collect()))
+        .collect();
     let mut diffs = Vec::new();
-    for args in cases {
-        let g = run(go(), home.path(), args);
-        let r = run(rust(), home.path(), args);
+    for args in &all {
+        let g = json_reason(run(go(), home.path(), args));
+        let r = json_reason(run(rust(), home.path(), args));
         if g != r {
             diffs.push(format!("{args:?}\n  go:   {g:?}\n  rust: {r:?}"));
         }
@@ -252,7 +300,7 @@ fn p3d_bad_relay_serve_command_lines_match_go() {
         diffs.is_empty(),
         "{} of {} differ:\n{}",
         diffs.len(),
-        cases.len(),
+        all.len(),
         diffs.join("\n")
     );
     let leftover: Vec<_> = std::fs::read_dir(home.path()).unwrap().collect();
