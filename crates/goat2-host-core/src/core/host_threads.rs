@@ -28,7 +28,11 @@ impl Host {
     /// Threads with a fence entry now (tests).
     #[cfg(any(test, feature = "test-support"))]
     pub fn fence_entries(&self) -> usize {
-        self.inner.fences.lock().expect("fences").len()
+        self.inner
+            .fences
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     /// Ask an existing thread actor to stop its warm idle engine session before restoring or
@@ -189,7 +193,11 @@ impl Host {
     /// Handles of tracked tasks the host still keeps (finished ones are dropped as it goes).
     #[cfg(any(test, feature = "test-support"))]
     pub fn kept_task_handles(&self) -> usize {
-        self.inner.tasks.lock().expect("tasks").kept()
+        self.inner
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .kept()
     }
 
     /// Aborts every task tracked after the first `from` (tests: a task stopped before it ran).
@@ -477,7 +485,7 @@ impl Host {
     pub(crate) fn forget_thread(&self, id: &ThreadId) {
         self.stream_clear(id);
         {
-            let mut fences = self.inner.fences.lock().expect("fences");
+            let mut fences = self.inner.fences.lock().unwrap_or_else(|e| e.into_inner());
             if fences
                 .get(id)
                 .is_some_and(|fence| Arc::strong_count(fence) == 1)

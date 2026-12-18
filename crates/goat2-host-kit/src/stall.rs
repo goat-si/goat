@@ -287,7 +287,12 @@ impl StallRecorder {
     pub fn flush_within(&self, wait: Duration) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind};
         let deadline = Instant::now() + wait;
-        let tx = match &*self.inner.sink.lock().expect("stall") {
+        let tx = match &*self
+            .inner
+            .sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
             LogSink::Started(tx) => tx.clone(),
             LogSink::Unstarted(_) => return Ok(()),
             LogSink::Stopped => return Err(Error::from(ErrorKind::BrokenPipe)),
