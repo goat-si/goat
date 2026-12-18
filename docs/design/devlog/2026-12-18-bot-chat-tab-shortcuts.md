@@ -65,11 +65,14 @@ is out of scope here.
   `apps/desktop/src/window/DesktopApplicationMenu.test.ts` checks that no menu accelerator takes the bot tab keys.
   `apps/web/src/defaultKeybindings.test.ts` checks that no default chords conflict on macOS, Windows and Linux.
 - Web vitest over `src/ui-state`, `src/bot-home`, `src/browser`, `src/components/settings`, `src/rightPanel`,
-  `src/sideChat`, `src/defaultKeybindings.test.ts`, `src/keybindingsStore.test.ts` and `src/keybindings.test.ts`: 147
-  files and 916 tests passed. An earlier broad run had `sessionUiStore.test.ts` time out 3 times under load; it passed
-  alone and in this run.
-  Desktop `node --test src/window/DesktopApplicationMenu.test.ts`: 13 passed. `packages/contracts` and
-  `packages/shared` suites: 1098 and 1835 passed.
+  `src/sideChat`, `src/defaultKeybindings.test.ts`, `src/keybindingsStore.test.ts` and `src/keybindings.test.ts` on
+  `1c929ea4fb`: 147 files and 919 tests passed. An earlier broad run had `sessionUiStore.test.ts` time out 3 times
+  under load; it passed alone and in the later runs.
+  Desktop `node --test` over `src/window/DesktopApplicationMenu.test.ts` and `src/preview/{Manager,Input,ipc}.test.ts`:
+  59 passed. `packages/contracts` and `packages/shared` suites: 1098 and 1835 passed.
+- Real browser: the prototype web app (`pnpm dev`, demo host) in headless Chromium on macOS. On a new Standup tab,
+  Option+R in the composer opened the rename dialog for that tab, F2 started the inline rename and Cmd+W closed the
+  tab, with no page errors. The PR description carries the screenshots.
 - `pnpm run typecheck` in apps/web, apps/desktop, packages/contracts and packages/shared, `pnpm lint:oxlint`,
   `pnpm check:ratchets`, `node scripts/check-discipline.ts` and `git diff --check`: exit 0.
 
