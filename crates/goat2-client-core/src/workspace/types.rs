@@ -248,6 +248,9 @@ pub struct ThreadListSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkspaceChange {
+    FullResyncRequired {
+        revision: u64,
+    },
     WorkspaceReset {
         revision: u64,
         project_count: u64,
@@ -337,7 +340,8 @@ pub enum WorkspaceChange {
 impl WorkspaceChange {
     pub fn revision(&self) -> u64 {
         match self {
-            Self::WorkspaceReset { revision, .. }
+            Self::FullResyncRequired { revision }
+            | Self::WorkspaceReset { revision, .. }
             | Self::ListInvalidated { revision }
             | Self::ProjectUpserted { revision, .. }
             | Self::ProjectRemoved { revision, .. }
@@ -359,7 +363,9 @@ impl WorkspaceChange {
 
     pub fn estimated_bytes(&self) -> u64 {
         match self {
-            Self::WorkspaceReset { .. } | Self::ListInvalidated { .. } => CHANGE_OVERHEAD_BYTES,
+            Self::FullResyncRequired { .. }
+            | Self::WorkspaceReset { .. }
+            | Self::ListInvalidated { .. } => CHANGE_OVERHEAD_BYTES,
             Self::ProjectUpserted { project, .. } => project.estimated_bytes(),
             Self::ProjectRemoved { key, .. } => {
                 (key.environment_id.len() + key.project_id.len()) as u64 + CHANGE_OVERHEAD_BYTES

@@ -291,6 +291,9 @@ pub struct FfiFocusState {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiWorkspaceChange {
+    FullResyncRequired {
+        revision: u64,
+    },
     WorkspaceReset {
         revision: u64,
         project_count: u64,

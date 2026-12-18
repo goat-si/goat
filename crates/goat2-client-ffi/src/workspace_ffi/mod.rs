@@ -37,6 +37,7 @@ pub use records::{
     FfiWorkspaceChange, FfiWorkspaceChangeBatch, FfiWorkspaceHandleStats, FfiWorkspaceTab,
 };
 
+use goat2_client_core::CHANGE_OVERHEAD_BYTES;
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::workspace::WorkspaceCore;
 use state::{HandleState, PendingWake, lock_state};
@@ -89,6 +90,12 @@ impl WorkspaceHandle {
         Ok(out)
     }
 
+    fn drop_listener_safely(&self, listener: Arc<dyn WorkspaceChangeListener>) {
+        if catch_unwind(AssertUnwindSafe(move || drop(listener))).is_err() {
+            self.listener_failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     fn deliver_wake(&self, pending: PendingWake) -> Result<(), FfiWorkspaceError> {
         let PendingWake {
             listener,
@@ -99,8 +106,8 @@ impl WorkspaceHandle {
             catch_unwind(AssertUnwindSafe(|| listener.on_changes_available(signal))),
             Ok(Ok(()))
         );
-        // Drop foreign listener Arc explicitly while zero locks are held.
-        drop(listener);
+        // Drop foreign listener Arc outside every lock with panic containment.
+        self.drop_listener_safely(listener);
         if !delivered {
             self.listener_failures.fetch_add(1, Ordering::Relaxed);
             lock_state(&self.state)?.rearm_if_generation(generation);
@@ -139,8 +146,7 @@ impl WorkspaceHandle {
         };
         match result {
             Err(rejected_listener) => {
-                // Drop rejected foreign listener Arc outside the mutex.
-                drop(rejected_listener);
+                self.drop_listener_safely(rejected_listener);
                 Err(FfiWorkspaceError::ChangeListenerTaken)
             }
             Ok((id, wake)) => {
@@ -169,8 +175,9 @@ impl WorkspaceHandle {
             }
         };
         let removed = dropped.is_some();
-        // Drop foreign listener Arc outside the mutex.
-        drop(dropped);
+        if let Some(listener) = dropped {
+            self.drop_listener_safely(listener);
+        }
         Ok(removed)
     }
 
@@ -181,7 +188,7 @@ impl WorkspaceHandle {
         let budget = if byte_budget == 0 {
             WORKSPACE_DEFAULT_DRAIN_BATCH_BYTES
         } else {
-            byte_budget.min(WORKSPACE_MAX_DRAIN_BATCH_BYTES)
+            byte_budget.clamp(CHANGE_OVERHEAD_BYTES, WORKSPACE_MAX_DRAIN_BATCH_BYTES)
         };
         let mut guard = lock_state(&self.state)?;
         let batch = guard.core.drain_changes(budget);

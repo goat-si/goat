@@ -335,6 +335,9 @@ impl From<ThreadSessionSnapshot> for FfiThreadSessionSnapshot {
 impl From<WorkspaceChange> for FfiWorkspaceChange {
     fn from(v: WorkspaceChange) -> Self {
         match v {
+            WorkspaceChange::FullResyncRequired { revision } => {
+                Self::FullResyncRequired { revision }
+            }
             WorkspaceChange::WorkspaceReset {
                 revision,
                 project_count,

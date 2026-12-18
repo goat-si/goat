@@ -485,3 +485,39 @@ fn stale_failing_callback_never_rearms_a_newer_drain_cycle() {
     assert_eq!(listener.calls.load(Ordering::SeqCst), 2);
     assert_eq!(handle.stats().expect("stats").listener_failures, 1);
 }
+
+#[test]
+fn panicking_listener_drop_is_contained_and_counted() {
+    struct PanickingDropListener;
+
+    impl WorkspaceChangeListener for PanickingDropListener {
+        fn on_changes_available(
+            &self,
+            _signal: FfiWorkspaceChangeSignal,
+        ) -> Result<(), FfiWorkspaceListenerError> {
+            Ok(())
+        }
+    }
+
+    impl Drop for PanickingDropListener {
+        fn drop(&mut self) {
+            panic!("simulated drop panic");
+        }
+    }
+
+    let handle = WorkspaceHandle::new();
+    let sub1 = handle
+        .subscribe(Arc::new(PanickingDropListener))
+        .expect("sub1");
+    // Rejected second subscribe drops the extra listener safely without unwinding.
+    assert!(matches!(
+        handle.subscribe(Arc::new(PanickingDropListener)),
+        Err(FfiWorkspaceError::ChangeListenerTaken)
+    ));
+    assert_eq!(handle.stats().expect("stats").listener_failures, 1);
+
+    // Unsubscribe drops the active listener safely without unwinding.
+    assert!(handle.unsubscribe(sub1).expect("unsub1"));
+    assert_eq!(handle.stats().expect("stats").listener_failures, 2);
+    assert!(!handle.stats().expect("stats").listener_attached);
+}

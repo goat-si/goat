@@ -207,6 +207,20 @@ impl ThreadSessionStore {
         force: bool,
     ) -> Result<Option<u64>, WorkspaceError> {
         validate_key(&snapshot.key)?;
+        for item in &snapshot.items {
+            if item.item_id.trim().is_empty() {
+                return Err(WorkspaceError::InvalidQuery {
+                    field: "item_id".to_owned(),
+                    reason: "must not be empty".to_owned(),
+                });
+            }
+        }
+        for approval in &snapshot.pending_approvals {
+            validate_request_id(&approval.request_id)?;
+        }
+        for ask in &snapshot.pending_asks {
+            validate_request_id(&ask.request_id)?;
+        }
         let candidate = SessionState::from_snapshot(snapshot);
         if !force && let Some(existing) = self.sessions.get(&candidate.key) {
             if candidate.base_revision < existing.base_revision {

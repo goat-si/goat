@@ -1,7 +1,7 @@
 //! Unified deterministic [`WorkspaceCore`] combining workspace list projection, thread detail
 //! sessions, active-scope focus / hidden-tab freeze, and bounded byte-budgeted change draining.
 
-use crate::workspace::queue::WorkspaceChangeQueue;
+use crate::workspace::queue::{SessionBaseLookup, WorkspaceChangeQueue};
 use crate::workspace::session_types::{
     ConversationItem, FocusState, PendingApprovalCard, PendingAskCard, StreamApplyOutcome,
     StreamingDelta, ThreadSessionKey, ThreadSessionSnapshot, TurnLifecycleStatus, WorkspaceStats,
@@ -60,7 +60,12 @@ impl WorkspaceCore {
     }
 
     pub fn drain_changes(&mut self, byte_budget: u64) -> WorkspaceChangeBatch {
-        self.queue.drain(byte_budget)
+        let sessions = &self.sessions;
+        self.queue
+            .drain_with_session_lookup(byte_budget, |key| match sessions.base_revision(key) {
+                Some(base) => SessionBaseLookup::Open(base),
+                None => SessionBaseLookup::Closed,
+            })
     }
 
     pub fn set_active_tab(&mut self, tab: WorkspaceTab) {
@@ -136,7 +141,10 @@ impl WorkspaceCore {
     fn push_queue(&mut self, change: WorkspaceChange) {
         let sessions = &self.sessions;
         self.queue
-            .push_with_session_bases(change, |key| sessions.base_revision(key));
+            .push_with_session_lookup(change, |key| match sessions.base_revision(key) {
+                Some(base) => SessionBaseLookup::Open(base),
+                None => SessionBaseLookup::Closed,
+            });
     }
 
     fn emit_list_change(&mut self, build: impl FnOnce(u64) -> WorkspaceChange) -> u64 {

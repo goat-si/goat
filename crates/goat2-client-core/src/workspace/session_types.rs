@@ -165,18 +165,27 @@ pub struct PendingApprovalCard {
     pub created_at_ms: i64,
 }
 
+/// Per-element overhead charged for serialized vector entries (options, questions) so large
+/// collections of empty strings cannot bypass byte-budgeted FFI draining.
+const VEC_ELEM_OVERHEAD_BYTES: u64 = 16;
+
 impl PendingApprovalCard {
     pub(crate) fn estimated_bytes(&self) -> u64 {
-        let opts_len: usize = self.options.iter().map(String::len).sum();
-        (self.request_id.len()
+        let opts_bytes: u64 = self
+            .options
+            .iter()
+            .map(|opt| (opt.len() as u64).saturating_add(VEC_ELEM_OVERHEAD_BYTES))
+            .fold(0u64, u64::saturating_add);
+        let scalar_bytes = (self.request_id.len()
             + self.item_id.as_ref().map_or(0, String::len)
             + self.request_kind.len()
             + self.title.len()
             + self.detail.len()
             + self.reason.as_ref().map_or(0, String::len)
-            + self.app_name.as_ref().map_or(0, String::len)
-            + opts_len) as u64
-            + CHANGE_OVERHEAD_BYTES
+            + self.app_name.as_ref().map_or(0, String::len)) as u64;
+        scalar_bytes
+            .saturating_add(opts_bytes)
+            .saturating_add(CHANGE_OVERHEAD_BYTES)
     }
 }
 
@@ -214,27 +223,32 @@ pub struct PendingAskCard {
 
 impl PendingAskCard {
     pub(crate) fn estimated_bytes(&self) -> u64 {
-        let q_len: usize = self
+        let q_bytes: u64 = self
             .questions
             .iter()
             .map(|q| {
-                q.question_id.len()
-                    + q.prompt.len()
-                    + q.options
-                        .iter()
-                        .map(|o| {
-                            o.option_id.len()
-                                + o.label.len()
-                                + o.description.as_ref().map_or(0, String::len)
-                        })
-                        .sum::<usize>()
+                let opt_bytes: u64 = q
+                    .options
+                    .iter()
+                    .map(|o| {
+                        ((o.option_id.len()
+                            + o.label.len()
+                            + o.description.as_ref().map_or(0, String::len))
+                            as u64)
+                            .saturating_add(VEC_ELEM_OVERHEAD_BYTES)
+                    })
+                    .fold(0u64, u64::saturating_add);
+                ((q.question_id.len() + q.prompt.len()) as u64)
+                    .saturating_add(VEC_ELEM_OVERHEAD_BYTES)
+                    .saturating_add(opt_bytes)
             })
-            .sum();
-        (self.request_id.len()
+            .fold(0u64, u64::saturating_add);
+        let scalar_bytes = (self.request_id.len()
             + self.item_id.as_ref().map_or(0, String::len)
-            + self.title.as_ref().map_or(0, String::len)
-            + q_len) as u64
-            + CHANGE_OVERHEAD_BYTES
+            + self.title.as_ref().map_or(0, String::len)) as u64;
+        scalar_bytes
+            .saturating_add(q_bytes)
+            .saturating_add(CHANGE_OVERHEAD_BYTES)
     }
 }
 
