@@ -12,6 +12,11 @@ android {
     versionCode 1
     versionName '0.0.0'
   }
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-agent-notifications-core/src/main/java']
+    }
+  }
   testOptions {
     unitTests.includeAndroidResources = true
   }

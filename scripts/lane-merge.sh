@@ -313,23 +313,12 @@ markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- .
 pen_gate() {
   grep -q '^pen/' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
-  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... ) || return 1
-  # The phone's Pen client (owner 2026-11-30, PRD part9/stack §5) must build for both phones: gomobile binds pen/mobile;
-  # until gomobile is on every gate machine, a cross-build of the package stands in for it.
-  ( cd pen && GOOS=android GOARCH=arm64 go build ./mobile && GOOS=ios GOARCH=arm64 go build ./mobile ) ||
-    { echo "pen/mobile does not build for android/arm64 or ios/arm64"; return 1; }
+  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
 }
 # apps/mobile (Part 9, Expo/RN, v1 toolchain package-local) and packages/{contracts,shared,client-runtime,pen-protocol} (the v1 closure only mobile imports):
 # pnpm -r typecheck below already covers them; this adds the mobile unit tests (vite-plus, ~1 min) when the
 # candidate changes them or the shared pnpm manifests (M-0, 2026-11-30). Native iOS/Android builds stay in
 # the mobile lanes and EAS, not here.
-# apps/mobile/modules/goat-pen/go (M-A, the phone's Pen + WebSocket bridge, its own go.mod over pen/mobile):
-# gofmt + vet + test when it changes. Capped like the other mobile runs (owner 2026-11-30, macbookpro2 load).
-goat_pen_gate() {
-  grep -q '^apps/mobile/modules/goat-pen/go/' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
-  command -v go >/dev/null || { echo "apps/mobile/modules/goat-pen/go changed but go is not installed on this machine"; return 1; }
-  ( cd apps/mobile/modules/goat-pen/go && [ -z "$(gofmt -l .)" ] && go vet ./... && go test -p 4 -parallel 4 ./... )
-}
 mobile_gate() {
   # Inputs the mobile tests read besides the two trees (pen-cc-01 r1 finding 5): node-runtime.ts (vitest globalSetup) and
   # the other scripts/lib helpers, root package.json (engines.node), the tsconfig bases, license and brand inputs.
@@ -559,7 +548,7 @@ gates() {
       if stage_cached tests "$lk"; then echo "long tests: passed before on the same Rust inputs (key ${rk:0:12}): skipped"
       else cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1; stage_pass tests "$lk"; fi
   fi
-  pen_gate && goat_pen_gate && mobile_gate
+  pen_gate && mobile_gate
   )
 }
 lock() {

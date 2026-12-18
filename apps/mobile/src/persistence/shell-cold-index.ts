@@ -18,8 +18,12 @@ import { utf8ByteLength } from "@goat2/client";
 
 export const SHELL_COLD_INDEX_VERSION = 2 as const;
 export const SHELL_COLD_INDEX_CHUNK_CARDS = 128;
-/** UTF-8 bytes of header plus chunks; past it the baseline is not kept (about 8,000 typical cards). */
-export const MAX_SHELL_COLD_INDEX_BYTES = 4 * 1024 * 1024;
+/**
+ * UTF-8 bytes of header plus chunks per machine; past it the baseline is not kept (about 2,000
+ * typical cards) and that machine starts with a full subscribe. Twenty paired machines at 4 MiB
+ * each could have filled goat-hot-shell.db with 80 MiB.
+ */
+export const MAX_SHELL_COLD_INDEX_BYTES = 1024 * 1024;
 
 const HEADER_KEY_PREFIX = "goat2:shell-index:";
 const HASH_CHARS = 16;

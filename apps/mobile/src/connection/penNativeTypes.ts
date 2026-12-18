@@ -1,6 +1,6 @@
 // The TypeScript contracts of the phone's Pen surfaces (options, results, events, the socket transport shape the Rust
-// adapter implements), as the Go-linked @goat/mobile-pen-native package declared them. Mobile Pen L3-A moved them here so
-// no production module names that package (L3-B deletes it); types only, nothing here runs.
+// adapter implements), as the Go-linked package declared them. Mobile Pen L3-A moved them here and L3-B deleted that
+// package; types only, nothing here runs.
 
 export type SocketPurpose = "machine" | "pairing";
 
@@ -86,7 +86,13 @@ export interface AccountRoomKeyFetchResult {
  * racer: a machine socket opened beside one it may replace (the foreground resume race). With the machine socket cap
  * enforced it may take one slot past MAX_ACTIVE_SOCKETS, never more; the slot frees when either socket closes.
  */
-export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose; racer?: boolean }
+export interface SocketOptions extends NodeOptions {
+  path: string;
+  purpose?: SocketPurpose;
+  racer?: boolean;
+  /** The environment this socket serves; the Rust adapter scopes the native frame batcher by it (penActiveScope.ts). */
+  environmentId?: string;
+}
 export type HttpFetchMethod = "GET" | "HEAD";
 export type HttpUploadMethod = "POST" | "PUT" | "PATCH";
 /**

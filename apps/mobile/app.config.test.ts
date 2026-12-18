@@ -62,6 +62,7 @@ it.each([
     expect(config.ios?.infoPlist?.GOATLegacyPreIos26PreviewAllowed).toBe(
       value === "development" ? true : undefined,
     );
+    expect(config.ios?.infoPlist?.CADisableMinimumFrameDurationOnPhone).toBe(true);
   },
 );
 

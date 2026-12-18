@@ -372,6 +372,8 @@ impl Host {
             store.as_ref(),
             &cell_journals,
         );
+        // Optional journal upkeep after fence and receipt reconciliation, off the startup path.
+        cell_journals.spawn_background_upkeep();
         let site_notes = match crate::screen::site_notes::SiteNotesStore::open(
             &opts.data_dir.join("site_notes.sqlite"),
         ) {
@@ -585,7 +587,7 @@ impl Host {
                     seq: 0,
                     wake: Arc::default(),
                 }),
-                tasks: Mutex::new(Vec::new()),
+                tasks: Mutex::default(),
                 merge_tasks: Mutex::new(Vec::new()),
                 shutdown_lock: tokio::sync::Mutex::new(()),
                 #[cfg(any(test, feature = "test-support"))]

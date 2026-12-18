@@ -6,14 +6,17 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf
 // freezeGuard records each Expo binding. Also cover native callbacks that can
 // re-enter the module after a stop, an interruption or a replacement call.
 it("serializes Android audio control and callback work away from the UI looper", () => {
-  const source = read("./android/src/main/java/expo/modules/goatnativecontrols/GoatLiveAudioModule.kt");
+  const wrapper = read("./android/src/main/java/expo/modules/goatnativecontrols/GoatLiveAudioModule.kt");
+  const core = read("../../../../native/android/libs/goat-platform-core/src/main/java/si/goat/mobile/platform/GoatLiveAudioCore.kt");
+  const source = wrapper + "\n" + core;
   expect(source).toContain("Executors.newSingleThreadExecutor");
-  expect(source.match(/\.runOnQueue\(audioScope\)/g)).toHaveLength(3);
+  expect(wrapper.match(/\.runOnQueue\(controller\.audioScope\)/g)).toHaveLength(3);
   expect(source).not.toMatch(/Queues\.MAIN|Looper\.getMainLooper|runOnUiThread/);
-  expect(source).toMatch(/TextToSpeech\(context\) \{ status ->\s*audioScope\.launch/);
-  expect(source).toMatch(/OnDestroy \{\s*audioScope\.launch/);
-  expect(source).toContain("audioDispatcher.close()");
-  expect(source).toMatch(/thread\(name = "GoatLiveAudio"\) \{[\s\S]*?recorder\.read\(/);
+  expect(core).toMatch(/TextToSpeech\(context\) \{ status ->\s*audioScope\.launch/);
+  expect(wrapper).toMatch(/OnDestroy \{\s*controller\.destroy\(\)/);
+  expect(core).toMatch(/fun destroy\(\) \{\s*audioScope\.launch/);
+  expect(core).toContain("audioDispatcher.close()");
+  expect(core).toMatch(/thread\(name = "GoatLiveAudio"\) \{[\s\S]*?recorder\.read\(/);
 });
 
 it("keeps only the UIKit foreground check on main and invalidates pending starts on iOS", () => {

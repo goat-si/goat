@@ -44,6 +44,18 @@ describe("createInboxReturnTracker", () => {
     vi.clearAllTimers();
     vi.useRealTimers();
   });
+  it("reuses observations for unchanged arrays until a grace expires", () => {
+    const tracker = createInboxReturnTracker();
+    tracker.observe([thread("a", true)]);
+    const rows = [thread("a", false)];
+    const held = tracker.observe(rows);
+    expect(tracker.observe(rows)).toBe(held);
+    vi.advanceTimersByTime(2_000);
+    const expired = tracker.observe(rows);
+    expect(expired).not.toBe(held);
+    expect(expired.isWorking(rows[0]!)).toBe(false);
+    expect(held.isWorking(rows[0]!)).toBe(true);
+  });
   it("stamps a thread when it stops working, but never on the first observation", () => {
     const tracker = createInboxReturnTracker();
     const first = tracker.observe([thread("a", true), thread("b", false)]);
@@ -235,6 +247,15 @@ describe("createInboxReturnTracker", () => {
     vi.advanceTimersByTime(2_000);
     expect(notify).not.toHaveBeenCalled();
     expect(tracker.returnedAt(thread("a", false))).toBeUndefined();
+  });
+
+  it("reuses the observation for a new array containing the same thread objects", () => {
+    const tracker = createInboxReturnTracker();
+    const a = thread("a", true);
+    const b = thread("b", false);
+    const first = tracker.observe([a, b]);
+    expect(tracker.observe([a, b])).toBe(first);
+    expect(tracker.observe([a, { ...b, pinnedAt: "2026-01-01T00:00:00Z" }])).not.toBe(first);
   });
 });
 

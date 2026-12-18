@@ -7,8 +7,8 @@ import * as Schema from "effect/Schema";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { readLocalNodeId, useLocalNodeId } from "./fleetSnapshot.ts";
-import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, subscribeNewThreadDraft, useListedProjects, useNewThreadDraft } from "../newThreadDraft";
+import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client-runtime/state/models";
+import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, readNewThreadDraft, subscribeNewThreadDraft, useListedProjects } from "../newThreadDraft";
 import { InNewThreadHero } from "../inNewThreadHero";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
@@ -21,7 +21,7 @@ import { cardEnvironmentId, cardShell, projectFolderOf } from "../sidebar/cardSh
 import { InThreadSidebar } from "../sidebar/inThreadSidebar";
 import { currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { InCommandPalette } from "../palette/inCommandPalette.ts";
-import { useForgePort } from "../forge/forgePort.ts";
+import { useForgeCapability } from "../forge/forgePort.ts";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
 export { useTurnThreadCardPlace } from "./turnThreadCardPlace.ts";
 
@@ -180,22 +180,44 @@ export async function waitForProject(
   return listedProjects().find((project) => project.id === ref.projectId) ?? null;
 }
 
+export interface Goat2EnvironmentServerConfig {
+  readonly environment: {
+    readonly capabilities: {
+      readonly pullRequests?: boolean;
+      readonly threadPullRequests?: boolean;
+      readonly threadPullRequestLinking?: boolean;
+      readonly commandOutputStreaming?: boolean;
+    };
+  };
+  // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
+  // card offers no git rows and no usage limits.
+  readonly scratchWorkspaceRoot?: string;
+  readonly usageLimitSources?: ServerConfig["usageLimitSources"];
+}
+
 /** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2's one config (below) reports
  * no pull request capabilities (only commandOutputStreaming, P3-R), so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
-export function useServerConfigs(): ReadonlyMap<
-  EnvironmentId,
-  {
-    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean; readonly threadPullRequestLinking?: boolean; readonly commandOutputStreaming?: boolean } };
-    // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
-    // card offers no git rows and no usage limits.
-    readonly scratchWorkspaceRoot?: string;
-    readonly usageLimitSources?: ServerConfig["usageLimitSources"];
-  }
-> {
+export function useServerConfigs(): ReadonlyMap<EnvironmentId, Goat2EnvironmentServerConfig> {
   // The host links and unlinks a thread's pull requests (link_thread_pull_request) when it has a forge, so the lifted
   // CommandPalette offers "Link pull request to thread" (v1 CommandPalette.tsx:1367-1381 reads threadPullRequestLinking).
-  const { enabled: forgeEnabled } = useForgePort(useOptionalHostClient());
+  // Subscribe only to the boolean forge capability so PR updates and git actions never re-render config readers.
+  const forgeEnabled = useForgeCapability(useOptionalHostClient());
   return forgeEnabled ? GOAT2_SERVER_CONFIGS_WITH_PR_LINKING : GOAT2_SERVER_CONFIGS;
+}
+
+/** Scoped single-environment server config selector: skips subscribing to forge capability for non-local environments or when linking capability is not needed. */
+export function useServerConfig(
+  environmentId: EnvironmentId | null,
+  options?: { readonly trackForgeLinking?: boolean },
+): Goat2EnvironmentServerConfig | undefined {
+  const client = useOptionalHostClient();
+  const trackForge =
+    options?.trackForgeLinking !== false && environmentId === GOAT2_ENVIRONMENT_ID;
+  const forgeEnabled = useForgeCapability(client, trackForge);
+  if (environmentId === null) return undefined;
+  return (trackForge && forgeEnabled ? GOAT2_SERVER_CONFIGS_WITH_PR_LINKING : GOAT2_SERVER_CONFIGS).get(
+    environmentId,
+  );
 }
 // Lane F (details card): this machine's config with only what GOAT 2 knows: no pull request capabilities (P3-W reads
 // them), and the no-project folder as v1's scratch root, so a No project draft gets no git rows (ThreadDetailsPanel.tsx:96-100).
@@ -510,22 +532,42 @@ export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | 
   return cardShell(card, cards, client ? readLocalNodeId(client) : undefined);
 }
 
+const READ_NULL_DRAFT = () => null;
+const READ_NULL_PROJECT = () => null;
+
 /** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (and remote draft projects when
  * targeting another machine, lane N7), so the toolbar and branch picker see the draft's project. */
 export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
-  const projects = useListedProjects();
-  const draft = useNewThreadDraft();
+  const isLocal = ref !== null && ref.environmentId === GOAT2_ENVIRONMENT_ID;
+  const isRemote = ref !== null && !isLocal;
+  const localProjectId = isLocal ? ref.projectId : null;
+  const localProject = useSyncExternalStore(
+    isLocal ? subscribeNewThreadDraft : NO_SUBSCRIBE,
+    isLocal
+      ? () => listedProjects().find((p) => p.id === localProjectId) ?? null
+      : READ_NULL_PROJECT,
+    READ_NULL_PROJECT,
+  );
+  const draft = useSyncExternalStore(
+    isRemote ? subscribeNewThreadDraft : NO_SUBSCRIBE,
+    isRemote ? readNewThreadDraft : READ_NULL_DRAFT,
+    READ_NULL_DRAFT,
+  );
   if (ref === null) return null;
-  if (ref.environmentId === GOAT2_ENVIRONMENT_ID) {
-    return projects.find((p) => p.id === ref.projectId) ?? null;
+  if (isLocal) {
+    return localProject;
   }
-  if (draft.machine && draft.machine.nodeId === ref.environmentId) {
+  if (draft?.machine && draft.machine.nodeId === ref.environmentId) {
     return draftProjects(draft).find((p) => p.id === ref.projectId) ?? null;
   }
   return null;
 }
 /** Lane F (BranchToolbar): v1 useThreadProjection; GOAT 2 has no v1 thread projections (threads come from the host log). */
 export function useThreadProjection(_ref: ScopedThreadRef | null): EnvironmentThread | null {
+  return null;
+}
+/** Quiet metadata thread projection without streaming text deltas (matches v1 useQuietThreadProjection). */
+export function useQuietThreadProjection(_ref: ScopedThreadRef | null): EnvironmentThreadStructure | null {
   return null;
 }
 

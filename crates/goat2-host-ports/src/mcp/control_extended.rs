@@ -461,7 +461,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 56] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 57] = [
     SettingSchemaSpec {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -943,6 +943,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 56] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("The order of providers is chosen by a person in Settings > Providers."),
+    },
+    SettingSchemaSpec {
+        key: "modelFavorites",
+        value_type: "array",
+        description: "Models the person starred in the model picker ({provider, model} each, in the order starred).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person stars models in the model picker."),
     },
     SettingSchemaSpec {
         key: "remoteLiveAccess",

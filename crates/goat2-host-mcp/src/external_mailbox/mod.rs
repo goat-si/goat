@@ -16,7 +16,7 @@ use base64::Engine as _;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::api::{
     ErrorCode, MailboxCloseResult, MailboxMessage, MailboxMessageKind, MailboxReadResult,
@@ -148,10 +148,21 @@ impl MailboxError {
     }
 }
 
-#[derive(Default)]
 struct WaiterState {
     active: HashSet<String>,
     notifiers: HashMap<String, Arc<Notify>>,
+    count_tx: watch::Sender<usize>,
+}
+
+impl Default for WaiterState {
+    fn default() -> Self {
+        let (count_tx, _count_rx) = watch::channel(0);
+        Self {
+            active: HashSet::new(),
+            notifiers: HashMap::new(),
+            count_tx,
+        }
+    }
 }
 
 struct WaiterGuard {
@@ -163,6 +174,8 @@ impl Drop for WaiterGuard {
     fn drop(&mut self) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.active.remove(&self.peer_id);
+        let active_len = guard.active.len();
+        guard.count_tx.send_replace(active_len);
         if let Some(n) = guard.notifiers.get(&self.peer_id)
             && Arc::strong_count(n) <= 1
         {
@@ -369,6 +382,24 @@ impl ExternalMailboxStore {
             .len()
     }
 
+    /// Number of currently active `mailbox.wait` callers.
+    pub fn active_waiter_count(&self) -> usize {
+        self.waiters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .active
+            .len()
+    }
+
+    /// Subscribe to live changes in `active_waiter_count()`.
+    pub fn subscribe_active_waiter_count(&self) -> watch::Receiver<usize> {
+        self.waiters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .count_tx
+            .subscribe()
+    }
+
     /// Returns `true` if `peer_id` exists and has not expired at `now_ms`.
     pub fn has_live_peer(&self, peer_id: &str, now_ms: i64) -> Result<bool, MailboxError> {
         let peer_id = peer_id.trim();
@@ -532,6 +563,8 @@ impl ExternalMailboxStore {
             )));
         }
         guard.active.insert(peer_id.to_owned());
+        let active_len = guard.active.len();
+        guard.count_tx.send_replace(active_len);
         let notify = guard
             .notifiers
             .entry(peer_id.to_owned())

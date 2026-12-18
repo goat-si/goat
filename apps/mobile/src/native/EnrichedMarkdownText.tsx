@@ -17,7 +17,9 @@ import {
 import {
   isValidElement,
   useCallback,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
@@ -50,6 +52,9 @@ import {
   enrichedLinkVariantPattern,
 } from "../lib/enrichedLinkPresentation";
 
+const MARKDOWN_CONTAINER_STYLE = { flexShrink: 1, minWidth: 0 } as const;
+const MATH_MD4C_FLAGS = { latexMath: true } as const;
+
 /**
  * Diagram and math fences, as web draws them, and code enriched-markdown cannot colour.
  * Diagrams and math stay native until the library reports them complete; fallback code keeps one block throughout.
@@ -74,8 +79,8 @@ function codeBlockElement(
         // A blank line would end the paragraph, and so the math, early.
         markdown={`$$\n${block.code.replace(/\n\s*\n/g, "\n").trim()}\n$$`}
         markdownStyle={markdownStyle}
-        md4cFlags={{ latexMath: true }}
-        containerStyle={{ flexShrink: 1, minWidth: 0 }}
+        md4cFlags={MATH_MD4C_FLAGS}
+        containerStyle={MARKDOWN_CONTAINER_STYLE}
         flavor="github"
         selectable
         selectionColor={textStyle.selectionColor}
@@ -305,78 +310,95 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   }, [props.markdown, resolveImageSource]);
   const streaming = props.streaming === true;
   const openCode = useMemo(() => streamingFenceCode(markdown, streaming), [markdown, streaming]);
-  const renderMarkdown = (openAndroidMenu?: () => void) => {
-    const onLinkLongPress =
-      Platform.OS === "android" && props.fileContextMenu
-        ? ({ url }: { url: string }) => {
-            const menu = props.fileContextMenu?.(url) ?? {
-              title: url,
-              actions: [
-                { id: "enriched-open-link", title: "Open link" },
-                { id: "enriched-copy-link", title: "Copy link" },
-              ],
-            };
-            setActiveMenu({ url, menu });
-            openAndroidMenu?.();
-          }
-        : Platform.OS === "android" && props.onLinkLongPress
-          ? ({ url }: { url: string }) => props.onLinkLongPress?.(url)
-          : undefined;
+  const hardSoftBreaks = !!(props.preserveSoftBreaks || props.preserveLeadingWhitespace);
+  const md4cFlags = useMemo(
+    () => ({
+      latexMath: mathRenderingEnabled,
+      hardSoftBreaks,
+      admonitions: true,
+      preserveWindowsPaths: true,
+    }),
+    [mathRenderingEnabled, hardSoftBreaks],
+  );
+  const wrapperStyle = useMemo(
+    () =>
+      props.marginTop === undefined && props.marginBottom === undefined
+        ? MARKDOWN_CONTAINER_STYLE
+        : {
+            flexShrink: 1,
+            minWidth: 0,
+            marginTop: props.marginTop,
+            marginBottom: props.marginBottom,
+          },
+    [props.marginTop, props.marginBottom],
+  );
+  const imagePressTarget = props.onImagePress ?? props.onLinkPress;
+  const handleImagePress = useMemo(
+    () => (imagePressTarget ? ({ url }: { url: string }) => imagePressTarget(url) : undefined),
+    [imagePressTarget],
+  );
+  const hasLinkPress = Boolean(props.onLinkPress || props.onImagePress);
+  const handleLinkPress = useMemo(
+    () => (hasLinkPress ? ({ url }: { url: string }) => onLinkPress(url) : undefined),
+    [hasLinkPress, onLinkPress],
+  );
+  const openAndroidMenuRef = useRef<(() => void) | undefined>(undefined);
+  const onLinkLongPressProp = props.onLinkLongPress;
+  const handleLinkLongPress = useMemo(() => {
+    if (Platform.OS !== "android") return undefined;
+    if (fileContextMenu) {
+      return ({ url }: { url: string }) => {
+        const menu = fileContextMenu(url) ?? {
+          title: url,
+          actions: [
+            { id: "enriched-open-link", title: "Open link" },
+            { id: "enriched-copy-link", title: "Copy link" },
+          ],
+        };
+        setActiveMenu({ url, menu });
+        openAndroidMenuRef.current?.();
+      };
+    }
+    return onLinkLongPressProp
+      ? ({ url }: { url: string }) => onLinkLongPressProp(url)
+      : undefined;
+  }, [fileContextMenu, onLinkLongPressProp]);
 
-    return (
-      <View
-        style={{
-          flexShrink: 1,
-          minWidth: 0,
-          marginTop: props.marginTop,
-          marginBottom: props.marginBottom,
-        }}
-      >
-        <OpenFenceCodeContext value={openCode}>
-          <EnrichedMarkdownText
-            key={imageRouteKey}
-            markdown={displayMarkdown}
-            markdownStyle={markdownStyle}
-            writingDirection={props.writingDirection}
-            onLinksChange={onLinksChange}
-            renderers={renderers}
-            resolveImageSource={resolveNativeImageSource}
-            onImagePress={
-              props.onImagePress || props.onLinkPress
-                ? ({ url }) => (props.onImagePress ?? props.onLinkPress)?.(url)
-                : undefined
-            }
-            linkRecognition={linkRecognition}
-            containerStyle={{ flexShrink: 1, minWidth: 0 }}
-            flavor="github"
-            selectable={props.selectable ?? true}
-            selectionClipboard={selectionClipboard}
-            selectionMenuConfig={selectionMenuConfig}
-            selectionColor={props.textStyle.selectionColor}
-            selectionHandleColor={props.textStyle.selectionHandleColor}
-            md4cFlags={{
-              latexMath: mathRenderingEnabled,
-              hardSoftBreaks: !!(props.preserveSoftBreaks || props.preserveLeadingWhitespace),
-              admonitions: true,
-              preserveWindowsPaths: true,
-            }}
-            enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
-            onTaskListItemPress={props.onTaskListItemPress}
-            enableCodeBlockWrapToggle
-            spoilerOverlay="solid"
-            onLinkPress={
-              props.onLinkPress || props.onImagePress ? ({ url }) => onLinkPress(url) : undefined
-            }
-            onLinkLongPress={onLinkLongPress}
-            linkContextMenuItems={linkContextMenuItems}
-            linkPillContent={linkPillContent}
-          />
-        </OpenFenceCodeContext>
-      </View>
-    );
-  };
+  const markdownElement = (
+    <View style={wrapperStyle}>
+      <OpenFenceCodeContext value={openCode}>
+        <EnrichedMarkdownText
+          key={imageRouteKey}
+          markdown={displayMarkdown}
+          markdownStyle={markdownStyle}
+          writingDirection={props.writingDirection}
+          onLinksChange={onLinksChange}
+          renderers={renderers}
+          resolveImageSource={resolveNativeImageSource}
+          onImagePress={handleImagePress}
+          linkRecognition={linkRecognition}
+          containerStyle={MARKDOWN_CONTAINER_STYLE}
+          flavor="github"
+          selectable={props.selectable ?? true}
+          selectionClipboard={selectionClipboard}
+          selectionMenuConfig={selectionMenuConfig}
+          selectionColor={props.textStyle.selectionColor}
+          selectionHandleColor={props.textStyle.selectionHandleColor}
+          md4cFlags={md4cFlags}
+          enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
+          onTaskListItemPress={props.onTaskListItemPress}
+          enableCodeBlockWrapToggle
+          spoilerOverlay="solid"
+          onLinkPress={handleLinkPress}
+          onLinkLongPress={handleLinkLongPress}
+          linkContextMenuItems={linkContextMenuItems}
+          linkPillContent={linkPillContent}
+        />
+      </OpenFenceCodeContext>
+    </View>
+  );
 
-  return Platform.OS === "android" && props.fileContextMenu ? (
+  return Platform.OS === "android" && fileContextMenu ? (
     <Menu
       shouldOpenOnLongPress
       title={activeMenu?.menu.title}
@@ -390,18 +412,26 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       onPressAction={({ nativeEvent }) => {
         if (activeMenu) performMenuAction(activeMenu.url, nativeEvent.event);
       }}
-      style={{ flexShrink: 1, minWidth: 0 }}
+      style={MARKDOWN_CONTAINER_STYLE}
     >
-      <MarkdownMenuAnchor renderMarkdown={renderMarkdown} />
+      <MarkdownMenuAnchor openMenuRef={openAndroidMenuRef}>{markdownElement}</MarkdownMenuAnchor>
     </Menu>
   ) : (
-    renderMarkdown()
+    markdownElement
   );
 }
 
 function MarkdownMenuAnchor(props: {
-  readonly renderMarkdown: (openMenu?: () => void) => ReactNode;
+  readonly openMenuRef: { current: (() => void) | undefined };
   readonly onLongPress?: () => void;
+  readonly children: ReactNode;
 }) {
-  return props.renderMarkdown(props.onLongPress);
+  const { openMenuRef, onLongPress } = props;
+  useLayoutEffect(() => {
+    openMenuRef.current = onLongPress;
+    return () => {
+      if (openMenuRef.current === onLongPress) openMenuRef.current = undefined;
+    };
+  }, [openMenuRef, onLongPress]);
+  return props.children;
 }

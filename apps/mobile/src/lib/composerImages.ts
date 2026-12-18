@@ -1,4 +1,7 @@
-import { LEGACY_COMPOSER_PASTE_DIRECTORY } from "@goat2/contracts/legacyT3Names";
+import {
+  LEGACY_COMPOSER_PASTE_DIRECTORY,
+  LEGACY_COMPOSER_PREVIEW_DIRECTORY,
+} from "@goat2/contracts/legacyT3Names";
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
@@ -22,7 +25,7 @@ import {
 import { audioMimeType } from "@goat2/client/audio-mime";
 import { imageMimeType } from "@goat2/client/image-mime";
 import { videoMimeType } from "@goat2/client/video-mime";
-import { fitComposerImage, renderPhoto } from "./composerImageFit";
+import { discardRenderedImages, fitComposerImage, renderPhoto } from "./composerImageFit";
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";
 import { writeFileAtomically } from "./atomic-file";
@@ -123,6 +126,164 @@ export function composerAttachmentInlineUri(
 
 const OWNED_PASTED_IMAGE_DIRECTORY = LEGACY_COMPOSER_PASTE_DIRECTORY;
 const ATTACHMENT_COPY_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Cache folders where the photo and document pickers, the image manipulator and the attachment
+ * strip's preview copies leave files nobody deleted: a phone measured 119 MB in ImagePicker and
+ * 69 MB in ImageManipulator, some of it two weeks old.
+ */
+export const COMPOSER_TEMP_CACHE_DIRECTORIES: ReadonlyArray<string> = [
+  "ImagePicker",
+  "ImageManipulator",
+  "DocumentPicker",
+  LEGACY_COMPOSER_PREVIEW_DIRECTORY,
+  LEGACY_COMPOSER_PASTE_DIRECTORY,
+];
+/** Temp files older than this are no longer part of any pick, paste or render in progress. */
+export const COMPOSER_TEMP_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** File previews pickComposerImages handed out this launch; the stale sweep leaves them. */
+const retainedPickedPreviewUris = new Set<string>();
+
+/** Picks, pastes and camera imports running now. A picker copy can keep its source's old file time. */
+let composerTempFileUsers = 0;
+/** A stale sweep that found an import running; it runs once the last one finishes. */
+let sweepAfterTempFileUse: (() => void) | null = null;
+
+async function usingComposerTempFiles<T>(run: () => Promise<T>): Promise<T> {
+  composerTempFileUsers += 1;
+  try {
+    return await run();
+  } finally {
+    composerTempFileUsers -= 1;
+    const deferredSweep = composerTempFileUsers === 0 ? sweepAfterTempFileUse : null;
+    if (deferredSweep !== null) {
+      sweepAfterTempFileUse = null;
+      deferredSweep();
+    }
+  }
+}
+
+function comparableFilePath(uri: string): string {
+  let path = uri.replace(/^file:\/\//, "");
+  try {
+    path = decodeURI(path);
+  } catch {
+    // Keep the raw path; it is only compared.
+  }
+  // iOS reports the same container under /var and /private/var.
+  return path.replace(/^\/private\//, "/");
+}
+
+/** True for a file inside one of COMPOSER_TEMP_CACHE_DIRECTORIES of the app cache at cacheUri. */
+export function isComposerTempCacheFileUri(uri: string, cacheUri: string): boolean {
+  if (!uri.startsWith("file:")) return false;
+  const root = comparableFilePath(cacheUri).replace(/\/?$/, "/");
+  const path = comparableFilePath(uri);
+  if (!path.startsWith(root)) return false;
+  const segments = path.slice(root.length).split("/");
+  return (
+    segments.length >= 2 &&
+    !segments.includes("..") &&
+    COMPOSER_TEMP_CACHE_DIRECTORIES.includes(segments[0] ?? "")
+  );
+}
+
+/**
+ * Deletes the copies a picker made in the app cache once their bytes are attached, copied or
+ * refused. A URI outside the picker cache folders (a person's file, a document) is left alone.
+ */
+async function deletePickerCopies(uris: ReadonlyArray<string | null | undefined>): Promise<void> {
+  const candidates = [...new Set(uris.filter((uri): uri is string => typeof uri === "string"))];
+  if (candidates.length === 0) return;
+  try {
+    const { File, Paths } = await loadFileSystem();
+    const cacheUri = (Paths.cache as { readonly uri?: string } | undefined)?.uri;
+    if (cacheUri === undefined) return;
+    for (const uri of candidates) {
+      if (!isComposerTempCacheFileUri(uri, cacheUri)) continue;
+      try {
+        const file = new File(uri);
+        if (file.exists) file.delete();
+      } catch (error) {
+        console.warn("[composer-images] could not remove a picker copy", error);
+      }
+    }
+  } catch (error) {
+    console.warn("[composer-images] could not remove picker copies", error);
+  }
+}
+
+export interface ComposerTempSweep {
+  readonly deletedFiles: number;
+  readonly deletedBytes: number;
+  /** True when an import was running; the sweep then runs after it instead. */
+  readonly deferred: boolean;
+}
+
+/**
+ * Deletes picker, manipulator and preview copies older than maxAgeMs from the app cache, the ones an
+ * earlier launch left when it was killed mid-pick or kept for a preview. Draft attachments live in
+ * the documents folder and are never touched; previews handed out this launch are kept. A file's
+ * age counts from the later of its creation and modification, and while any pick, paste or camera
+ * import runs the sweep waits for it.
+ */
+export async function sweepStaleComposerTempFiles(options?: {
+  readonly now?: number;
+  readonly maxAgeMs?: number;
+}): Promise<ComposerTempSweep> {
+  const { Directory, File, Paths } = await loadFileSystem();
+  if (composerTempFileUsers > 0) {
+    sweepAfterTempFileUse = () => {
+      void sweepStaleComposerTempFiles({ maxAgeMs: options?.maxAgeMs }).catch((error: unknown) => {
+        console.warn("[composer-images] could not sweep stale temp files", error);
+      });
+    };
+    return { deletedFiles: 0, deletedBytes: 0, deferred: true };
+  }
+  const now = options?.now ?? Date.now();
+  const maxAgeMs = options?.maxAgeMs ?? COMPOSER_TEMP_FILE_MAX_AGE_MS;
+  let deletedFiles = 0;
+  let deletedBytes = 0;
+  const sweep = (directory: InstanceType<typeof Directory>, depth: number): void => {
+    let entries: ReturnType<typeof directory.list>;
+    try {
+      entries = directory.list();
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry instanceof File) {
+        if (retainedPickedPreviewUris.has(entry.uri)) continue;
+        const times = [entry.modificationTime, entry.creationTime].filter(
+          (time): time is number => typeof time === "number",
+        );
+        if (times.length === 0 || now - Math.max(...times) <= maxAgeMs) continue;
+        const bytes = typeof entry.size === "number" ? entry.size : 0;
+        try {
+          entry.delete();
+          deletedFiles += 1;
+          deletedBytes += bytes;
+        } catch (error) {
+          console.warn("[composer-images] could not remove a stale temp file", error);
+        }
+      } else if (entry instanceof Directory && depth < 2) {
+        sweep(entry, depth + 1);
+        try {
+          if (entry.list().length === 0) entry.delete();
+        } catch {
+          // An emptied folder that stays costs nothing.
+        }
+      }
+    }
+  };
+  for (const name of COMPOSER_TEMP_CACHE_DIRECTORIES) {
+    const directory = new Directory(Paths.cache, name);
+    if (directory.exists === false) continue;
+    sweep(directory, 0);
+  }
+  return { deletedFiles, deletedBytes, deferred: false };
+}
 
 export async function persistComposerAttachmentFile(
   uri: string,
@@ -280,7 +441,7 @@ export function resolvePickedFileMimeType(
   return trimmed.length > 0 ? trimmed : "application/octet-stream";
 }
 
-export async function pickComposerFiles(input: {
+async function pickComposerFilesNow(input: {
   readonly existingCount: number;
   readonly maxBytes?: number;
 }): Promise<{
@@ -319,13 +480,16 @@ export async function pickComposerFiles(input: {
   const attachments: DraftComposerAttachment[] = [];
   let error: string | null = null;
   let exceededAttachmentLimit = false;
+  let processed = 0;
   for (const file of result.assets) {
     if (attachments.length >= remainingSlots) {
       exceededAttachmentLimit = true;
       break;
     }
+    processed += 1;
     // SAF can return blank display names, but the wire contract rejects them; fill before persisting.
     const name = file.name.trim().length > 0 ? file.name : "file";
+    let renderedUri: string | null = null;
     try {
       const mimeType = imageMimeType({ name, mimeType: file.mimeType ?? "" });
       const resolvedMimeType = resolvePickedFileMimeType(name, file.mimeType);
@@ -349,6 +513,7 @@ export async function pickComposerFiles(input: {
           mimeType,
           base64: original,
         });
+        renderedUri = candidate?.uri ?? null;
         const fitted =
           candidate !== null &&
           estimateBase64ByteSize(candidate.base64) <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
@@ -367,15 +532,21 @@ export async function pickComposerFiles(input: {
           mimeType,
           sizeBytes,
           dataUrl,
-          previewUri: fitted?.uri ?? dataUrl,
+          // The bytes are in the data URL, so the render file is deleted below.
+          previewUri: dataUrl,
         });
       } finally {
         await removePersistedComposerAttachmentFile(attachment.fileUri);
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : `Could not read '${name}'.`;
+    } finally {
+      // The picker's cache copy was persisted or refused; either way it is no longer read.
+      await discardRenderedImages([renderedUri]);
+      await deletePickerCopies([file.uri]);
     }
   }
+  await deletePickerCopies(result.assets.slice(processed).map((file) => file.uri));
   if (exceededAttachmentLimit) {
     error = `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} files per message.`;
   }
@@ -561,7 +732,7 @@ async function attachCameraShot(asset: {
  * draft a shot recovered after an Android process death goes to (recoverPendingComposerCameraPhoto).
  * Never rejects: the result carries any failure, since the + menu calls this from a native callback.
  */
-export async function captureComposerPhoto(input: {
+async function captureComposerPhotoNow(input: {
   readonly existingCount: number;
   readonly target?: ComposerCameraTarget | null;
 }): Promise<ComposerCameraCaptureResult> {
@@ -703,7 +874,7 @@ async function captureComposerPhotoWithImagePicker(
  * After Android killed the app while its camera was open, takes the shot the camera finished and
  * the thread draft it was taken for. A shot whose draft is unknown is deleted; null when none.
  */
-export async function takePendingComposerCameraPhoto(): Promise<{
+async function takePendingComposerCameraPhotoNow(): Promise<{
   readonly target: ComposerCameraTarget;
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
@@ -751,21 +922,39 @@ async function loadPasteClipboard() {
   }
 }
 
+/**
+ * Library photos whose previewUri stays a readable file, for callers that read the picked bytes
+ * from it (the media studio). The stale temp sweep removes those files after a day.
+ */
 export async function pickComposerImages(input: { readonly existingCount: number }): Promise<{
   readonly images: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
 }> {
-  const result = await pickComposerMedia(input);
+  const result = await usingComposerTempFiles(() => pickLibraryMedia(input, { keepPreviewFiles: true }));
   return {
     images: result.attachments.filter((attachment) => attachment.type === "image"),
     error: result.error,
   };
 }
 
+/**
+ * Photos and videos from the library for a message. Photos preview from their bytes, like a camera
+ * shot, so the picker's cache copies and every render are deleted once read.
+ */
 export async function pickComposerMedia(input: {
   readonly existingCount: number;
   readonly maxVideoBytes?: number;
 }): Promise<{
+  readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+  readonly error: string | null;
+}> {
+  return usingComposerTempFiles(() => pickLibraryMedia(input, { keepPreviewFiles: false }));
+}
+
+async function pickLibraryMedia(
+  input: { readonly existingCount: number; readonly maxVideoBytes?: number },
+  options: { readonly keepPreviewFiles: boolean },
+): Promise<{
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly error: string | null;
 }> {
@@ -818,92 +1007,112 @@ export async function pickComposerMedia(input: {
 
   const attachments: DraftComposerAttachment[] = [];
   let error: string | null = null;
+  let processed = 0;
 
   for (const asset of result.assets) {
     if (attachments.length >= remainingSlots) {
       error = `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} attachments per message.`;
       break;
     }
-    const mimeType = asset.mimeType?.toLowerCase();
-    if (asset.type === "video" || mimeType?.startsWith("video/")) {
-      if (input.maxVideoBytes === undefined) {
-        error = "Video attachments are unavailable here.";
+    processed += 1;
+    const renderedUris: string[] = [];
+    let keptPreviewUri: string | null = null;
+    try {
+      const mimeType = asset.mimeType?.toLowerCase();
+      if (asset.type === "video" || mimeType?.startsWith("video/")) {
+        if (input.maxVideoBytes === undefined) {
+          error = "Video attachments are unavailable here.";
+          continue;
+        }
+        try {
+          const { File } = await loadFileSystem();
+          const file = new File(asset.uri);
+          const videoName = asset.fileName?.trim() || file.name || "video";
+          // The attachment owns a copy in the documents folder, so the picker's copy goes below.
+          attachments.push(
+            await createComposerFileAttachment({
+              uri: asset.uri,
+              name: videoName,
+              mimeType: resolvePickedFileMimeType(videoName, mimeType || file.type),
+              sizeBytes: asset.fileSize ?? null,
+              maxBytes: clampFileAttachmentUploadBytes(input.maxVideoBytes),
+            }),
+          );
+        } catch (cause) {
+          error =
+            cause instanceof Error ? cause.message : `Could not read '${asset.fileName ?? "video"}'.`;
+        }
         continue;
       }
+      if (asset.type !== "image" && !mimeType?.startsWith("image/")) {
+        error = `Unsupported file type for '${asset.fileName ?? "image"}'.`;
+        continue;
+      }
+
+      const name = asset.fileName?.trim() || "image";
+      // Android content streams can exceed their reported size; measure the file before loading bytes into JS.
+      let sourceBytes: number | null = null;
       try {
         const { File } = await loadFileSystem();
-        const file = new File(asset.uri);
-        const videoName = asset.fileName?.trim() || file.name || "video";
-        attachments.push(
-          await createComposerFileAttachment({
+        sourceBytes = new File(asset.uri).size;
+      } catch {
+        sourceBytes = null;
+      }
+      // Pass through supported, under-cap originals unchanged to preserve transparency and animation.
+      const originalMimeType =
+        mimeType !== undefined &&
+        isProviderSendTurnSupportedImageMimeType(mimeType) &&
+        sourceBytes !== null &&
+        sourceBytes > 0 &&
+        sourceBytes <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+          ? mimeType
+          : null;
+
+      let image: { base64: string; mimeType: string; name: string; previewUri: string };
+      try {
+        if (originalMimeType !== null) {
+          const { File } = await loadFileSystem();
+          const base64 = await new File(asset.uri).base64();
+          const fitted = await fitComposerImage({
             uri: asset.uri,
-            name: videoName,
-            mimeType: resolvePickedFileMimeType(videoName, mimeType || file.type),
-            sizeBytes: asset.fileSize ?? null,
-            maxBytes: clampFileAttachmentUploadBytes(input.maxVideoBytes),
-          }),
-        );
-      } catch (cause) {
-        error =
-          cause instanceof Error ? cause.message : `Could not read '${asset.fileName ?? "video"}'.`;
+            mimeType: originalMimeType,
+            base64,
+          });
+          if (fitted !== null) renderedUris.push(fitted.uri);
+          image = {
+            base64: fitted?.base64 ?? base64,
+            mimeType: originalMimeType,
+            name,
+            previewUri: fitted?.uri ?? asset.uri,
+          };
+        } else {
+          image = await renderComposerPhoto(asset.uri, name);
+          renderedUris.push(image.previewUri);
+        }
+      } catch {
+        error = `Failed to read '${name}'.`;
+        continue;
       }
-      continue;
-    }
-    if (asset.type !== "image" && !mimeType?.startsWith("image/")) {
-      error = `Unsupported file type for '${asset.fileName ?? "image"}'.`;
-      continue;
-    }
 
-    const name = asset.fileName?.trim() || "image";
-    // Android content streams can exceed their reported size; measure the file before loading bytes into JS.
-    let sourceBytes: number | null = null;
-    try {
-      const { File } = await loadFileSystem();
-      sourceBytes = new File(asset.uri).size;
-    } catch {
-      sourceBytes = null;
-    }
-    // Pass through supported, under-cap originals unchanged to preserve transparency and animation.
-    const originalMimeType =
-      mimeType !== undefined &&
-      isProviderSendTurnSupportedImageMimeType(mimeType) &&
-      sourceBytes !== null &&
-      sourceBytes > 0 &&
-      sourceBytes <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
-        ? mimeType
-        : null;
-
-    let image: { base64: string; mimeType: string; name: string; previewUri: string };
-    try {
-      if (originalMimeType !== null) {
-        const { File } = await loadFileSystem();
-        const base64 = await new File(asset.uri).base64();
-        const fitted = await fitComposerImage({
-          uri: asset.uri,
-          mimeType: originalMimeType,
-          base64,
-        });
-        image = {
-          base64: fitted?.base64 ?? base64,
-          mimeType: originalMimeType,
-          name,
-          previewUri: fitted?.uri ?? asset.uri,
-        };
+      const attachment = composerImageAttachment(name, image);
+      if (typeof attachment === "string") {
+        error = attachment;
+        continue;
+      }
+      if (options.keepPreviewFiles) {
+        keptPreviewUri = image.previewUri;
+        retainedPickedPreviewUris.add(keptPreviewUri);
+        attachments.push(attachment);
       } else {
-        image = await renderComposerPhoto(asset.uri, name);
+        attachments.push({ ...attachment, previewUri: attachment.dataUrl ?? image.previewUri });
       }
-    } catch {
-      error = `Failed to read '${name}'.`;
-      continue;
+    } finally {
+      await discardRenderedImages(renderedUris.filter((uri) => uri !== keptPreviewUri));
+      if (asset.uri !== keptPreviewUri) await deletePickerCopies([asset.uri]);
     }
-
-    const attachment = composerImageAttachment(name, image);
-    if (typeof attachment === "string") {
-      error = attachment;
-      continue;
-    }
-    attachments.push(attachment);
   }
+  // Picks beyond the attachment limit were never read.
+  await deletePickerCopies(result.assets.slice(processed).map((asset) => asset.uri));
 
   return {
     attachments,
@@ -911,7 +1120,7 @@ export async function pickComposerMedia(input: {
   };
 }
 
-export async function pasteComposerClipboard(input: { readonly existingCount: number }): Promise<
+async function pasteComposerClipboardNow(input: { readonly existingCount: number }): Promise<
   | {
       readonly images: ReadonlyArray<DraftComposerImageAttachment>;
       readonly text: null;
@@ -959,6 +1168,8 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
       mimeType: "image/png",
       base64: pastedBase64,
     });
+    // The paste previews from its data URL, so the render's file is not read again.
+    await discardRenderedImages([fitted?.uri]);
     const base64 = fitted?.base64 ?? pastedBase64;
     const dataUrl = fitted ? `data:image/png;base64,${base64}` : image.data;
     const sizeBytes = estimateBase64ByteSize(base64);
@@ -1056,7 +1267,7 @@ export async function discardPastedImages(uris: ReadonlyArray<string>): Promise<
   }
 }
 
-export async function convertPastedImagesToAttachments(input: {
+async function convertPastedImagesToAttachmentsNow(input: {
   readonly uris: ReadonlyArray<string>;
   readonly existingCount?: number;
 }): Promise<{
@@ -1137,4 +1348,36 @@ export async function convertPastedImagesToAttachments(input: {
   }
 
   return { attachments, error };
+}
+
+/**
+ * The entry points that read picker, camera, paste or render files. Each counts as a user of the
+ * composer temp folders for its whole run, so the stale sweep never deletes a file mid-import.
+ */
+export function pickComposerFiles(
+  ...args: Parameters<typeof pickComposerFilesNow>
+): ReturnType<typeof pickComposerFilesNow> {
+  return usingComposerTempFiles(() => pickComposerFilesNow(...args));
+}
+
+export function captureComposerPhoto(
+  ...args: Parameters<typeof captureComposerPhotoNow>
+): ReturnType<typeof captureComposerPhotoNow> {
+  return usingComposerTempFiles(() => captureComposerPhotoNow(...args));
+}
+
+export function takePendingComposerCameraPhoto(): ReturnType<typeof takePendingComposerCameraPhotoNow> {
+  return usingComposerTempFiles(() => takePendingComposerCameraPhotoNow());
+}
+
+export function pasteComposerClipboard(
+  ...args: Parameters<typeof pasteComposerClipboardNow>
+): ReturnType<typeof pasteComposerClipboardNow> {
+  return usingComposerTempFiles(() => pasteComposerClipboardNow(...args));
+}
+
+export function convertPastedImagesToAttachments(
+  ...args: Parameters<typeof convertPastedImagesToAttachmentsNow>
+): ReturnType<typeof convertPastedImagesToAttachmentsNow> {
+  return usingComposerTempFiles(() => convertPastedImagesToAttachmentsNow(...args));
 }

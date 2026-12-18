@@ -2,6 +2,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { syncDocumentPlatformAttribute } from "../lib/platform.ts";
 import { workspaceRelativeFilePath } from "../workspaceRelativePath.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
+import { runningCardCounts } from "../host/cardSelectors.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):
 // - onDeepLink: validates and navigates to goat-thread://v1/<threadId> (bot thread in Bot mode, user thread in Threads mode)
 //   and opens Settings at the page a settings link names (#5621)
@@ -139,12 +140,7 @@ export function deepLinkThreadKey(rawThreadId: unknown, rawMachineId: unknown, d
 
 /** True when at least one local (non-forwarded, non-fenced) thread is actively running. */
 export function hasActiveLocalRunningThread(cards: Readonly<Record<string, ThreadCard>>): boolean {
-  for (const card of Object.values(cards)) {
-    if (card.status === "running" && card.fenced == null && card.machine == null) {
-      return true;
-    }
-  }
-  return false;
+  return runningCardCounts(cards).local > 0;
 }
 
 function isAbsoluteLocalPath(rawPath: string): boolean {

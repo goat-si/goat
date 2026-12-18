@@ -583,7 +583,7 @@ function MachineMemory(props: HostMemoryBrowserProps) {
                   accessibilityRole="button"
                   accessibilityLabel={row.name}
                   onPress={() => setActiveFolder(row.name)}
-                  className="min-h-[54px] flex-row items-center gap-3.5 border-b border-border py-2.5 active:bg-row-hover"
+                  className="-mx-2 min-h-[54px] flex-row items-center gap-3.5 rounded-xl px-2 py-2.5 active:bg-row-hover"
                 >
                   <SymbolView name="folder.fill" size={18} tintColorClassName="accent-icon" />
                   <View className="min-w-0 flex-1">
@@ -608,7 +608,7 @@ function MachineMemory(props: HostMemoryBrowserProps) {
                   accessibilityRole="button"
                   accessibilityLabel={row.secondaryLabel === null ? row.entry.path : `${row.displayName}, ${row.entry.path}`}
                   onPress={() => void openFile(row.entry.path, row.secondaryLabel === null ? null : row.displayName)}
-                  className="min-h-[54px] flex-row items-center gap-3.5 border-b border-border py-2.5 active:bg-row-hover"
+                  className="-mx-2 min-h-[54px] flex-row items-center gap-3.5 rounded-xl px-2 py-2.5 active:bg-row-hover"
                 >
                   <SymbolView name="doc.text" size={18} tintColorClassName="accent-icon" />
                   <View className="min-w-0 flex-1">

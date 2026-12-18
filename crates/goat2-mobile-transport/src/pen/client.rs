@@ -1,6 +1,6 @@
 //! Async mobile Pen 2 WebSocket client (`PenClientSocket`):
 //!
-//! Layers (matching Go `pen/mobile` + `apps/mobile/modules/goat-pen/go/socket.go`):
+//! Layers (matching the Go phone client and its `socket.go` bridge, deleted in mobile Pen L3-B):
 //! 1. Outer WebSocket transport to relay (`wss://.../v1/client/<nodeId>?channel=control`, using
 //!    Apple system trust or rustls with WebPKI roots) or direct listener
 //!    (`ws://<validated_ip:port>/v1/client/<nodeId>`, no proxies/redirects/credentials), with
@@ -202,7 +202,7 @@ impl PenClientError {
     }
 }
 
-/// Go's words for a 4429 (`pen/mobile/mobile.go` `explain`): the app reads "(4429)" as busy (`penPaths.ts`).
+/// Go's words for a 4429 (the deleted Go phone client's `explain`): the app reads "(4429)" as busy (`penPaths.ts`).
 pub const BUSY_MESSAGE: &str = "the node is busy (4429): a relay or node cap, such as this phone's session slots, is full; try again";
 
 /// The error of a relay session that ended with the (effective) close code `code`. A relay's close reason text is
@@ -728,7 +728,7 @@ pub fn failback_probe_url(relay: &str, node_id: &str) -> Result<String, PenClien
     Ok(url)
 }
 
-/// Ask `relay` whether it carries `node_id` right now (Go `pen/mobile` `ProbeRelay`): one client socket, a text
+/// Ask `relay` whether it carries `node_id` right now (the deleted Go phone client's `ProbeRelay`): one client socket, a text
 /// `ping`, and `Ok` once the relay answers `pong` (the node's uplink is up there). A relay where the node has no
 /// uplink closes 4404 before any `pong` ([`PenClientError::Offline`]). The socket is closed 1000 before any
 /// handshake message, so the node only sees a race loser's OPEN and CLOSE and no phone slot is taken. No relay
@@ -1119,7 +1119,7 @@ pub fn listed_session(opts: &PenDialOptions) -> PenSession {
     }
 }
 
-/// The hints a phone-side cache holds for one node (`pen/mobile` `DirectAddrCache`): direct
+/// The hints a phone-side cache holds for one node (the deleted Go phone client's `DirectAddrCache`): direct
 /// candidates (bare `ip:port` or MagicDNS names) and the relays the node itself told the phone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CachedHints {
@@ -2567,7 +2567,7 @@ pub async fn upgrade_inner_websocket(
     Ok(ws)
 }
 
-/// Bounded and cancellable inner HTTP/1.1 WebSocket upgrade (`apps/mobile/modules/goat-pen/go/socket.go:309-314`).
+/// Bounded and cancellable inner HTTP/1.1 WebSocket upgrade (as the deleted Go bridge's `socket.go` did).
 pub async fn upgrade_inner_websocket_with_cancel(
     io: PenIo,
     node_id: &str,
@@ -2585,7 +2585,7 @@ pub async fn upgrade_inner_websocket_with_cancel(
     .await
 }
 
-// ---- Quad100 MagicDNS resolver (pen/mobile/magicnames.go) ----
+// ---- Quad100 MagicDNS resolver (ported from the deleted Go phone client's magicnames.go) ----
 
 /// Parses a `<name>.<tailnet>.ts.net:<port>` MagicDNS hint into `(hostname, port)`.
 pub fn parse_magicdns_hint(raw: &str) -> Option<(String, u16)> {

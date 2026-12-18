@@ -61,6 +61,10 @@ export function scopedInboxThreadKey(item: HostDecisionItem): string | null {
   return rawThreadId ? threadKey(rawThreadId, item.machine) : null;
 }
 
+const hasAuthoritativeHostRequestId = (item: HostDecisionItem): boolean =>
+  trimNonEmpty(item.pending?.requestId) !== undefined ||
+  trimNonEmpty(item.dock?.requestId) !== undefined;
+
 const hostRequestIdOf = (item: HostDecisionItem): string =>
   trimNonEmpty(item.pending?.requestId) ?? trimNonEmpty(item.dock?.requestId) ?? item.id;
 
@@ -301,6 +305,9 @@ function hostItemToPendingRequest(
     const prompt = trimNonEmpty(item.pending?.approval?.prompt);
     const detail = title !== "Request" ? title : (prompt ?? context ?? title);
     const reason = context && context !== detail ? context : prompt && prompt !== detail ? prompt : undefined;
+    // Never enable live approval actions when the Hub-forwarded summary lacks an authoritative
+    // pending/dock requestId or is marked truncated (open-thread-only until live detail resolves).
+    const canRespond = hasAuthoritativeHostRequestId(item) && item.truncated !== true;
     return {
       kind: "approval",
       request: {
@@ -310,7 +317,7 @@ function hostItemToPendingRequest(
         detail,
         ...(reason !== undefined ? { reason } : {}),
         options: [],
-        responseCapability: "live",
+        responseCapability: canRespond ? "live" : "not_resumable",
         supportsFeedback: false,
       },
     };

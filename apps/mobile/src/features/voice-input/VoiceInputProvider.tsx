@@ -1,7 +1,8 @@
-import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat2/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import type { EnvironmentId } from "@goat2/contracts";
 import {
   createContext,
+  createElement,
   use,
   useCallback,
   useEffect,
@@ -10,13 +11,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { AppState, Platform } from "react-native";
-import * as Option from "effect/Option";
+import { AppState } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
 
 import { currentLiveCall, setDictating } from "../../state/liveCall";
-import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
-import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import {
   VOICE_RECORDING_LIMIT_SECONDS,
   voiceInputBlocksSubmission,
@@ -25,14 +23,18 @@ import {
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import type { VoiceInputTarget } from "./voiceInputSession";
 import type { VoiceInputRuntime } from "./voiceInputRuntime";
-import { voiceGrantAtom } from "./voiceGrant";
-import { voiceRequestContextsAtom } from "./voiceEnvironment";
-import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
+import type { VoiceAvailabilitySnapshot } from "./VoiceAvailabilityObserver";
 
 const INITIAL_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 const VOICE_METERING_INTERVAL_MS = 80;
+const INITIAL_AVAILABILITY: VoiceAvailabilitySnapshot = {
+  isAvailable: false,
+  isAvailableForEnvironment: () => false,
+};
 
 type VoiceInputRuntimeModule = typeof import("./voiceInputRuntime");
+type VoiceAvailabilityObserverComponent =
+  typeof import("./VoiceAvailabilityObserver").VoiceAvailabilityObserver;
 
 // expo-audio, the recorder and the transcribers load the first time someone starts dictating.
 let voiceInputRuntimeModule: VoiceInputRuntimeModule | undefined;
@@ -40,6 +42,10 @@ function loadVoiceInputRuntime(): VoiceInputRuntimeModule {
   voiceInputRuntimeModule ??= require("./voiceInputRuntime") as VoiceInputRuntimeModule;
   return voiceInputRuntimeModule;
 }
+
+// Speech availability probing, voiceGrant (Keychain/FS), and voiceEnvironment load only when a composer mounts.
+let loadedVoiceAvailabilityObserver: VoiceAvailabilityObserverComponent | undefined;
+const loadVoiceAvailabilityObserverModule = () => import("./VoiceAvailabilityObserver");
 
 // Showcase builds set EXPO_PUBLIC_SHOWCASE; other builds never load the showcase controls here.
 function nativeShowcaseSceneActive(): boolean {
@@ -83,11 +89,52 @@ export function createDeferredVoiceInputSession(create: () => VoiceInputRuntime)
   };
 }
 
-const VoiceInputContext = createContext<ReturnType<typeof useVoiceInputRuntime> | null>(null);
+const VoiceInputContext = createContext<ReturnType<typeof useVoiceInputRuntime>["value"] | null>(
+  null,
+);
 
 export function VoiceInputProvider({ children }: { readonly children: ReactNode }) {
-  const runtime = useVoiceInputRuntime();
-  return <VoiceInputContext value={runtime}>{children}</VoiceInputContext>;
+  const {
+    value,
+    availabilityRequested,
+    resetAvailabilityRequest,
+    onAvailabilityChange,
+    onGrantInvalidated,
+  } = useVoiceInputRuntime();
+  const [Observer, setObserver] = useState<VoiceAvailabilityObserverComponent | null>(
+    () => loadedVoiceAvailabilityObserver ?? null,
+  );
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Load the voice availability observer lazily when a composer mounts.
+  useEffect(() => {
+    if (!availabilityRequested || Observer !== null) return;
+    let active = true;
+    void loadVoiceAvailabilityObserverModule().then(
+      (mod) => {
+        loadedVoiceAvailabilityObserver = mod.VoiceAvailabilityObserver;
+        if (active) setObserver(() => mod.VoiceAvailabilityObserver);
+      },
+      () => {
+        if (active) resetAvailabilityRequest();
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [availabilityRequested, Observer, resetAvailabilityRequest]);
+
+  return (
+    <VoiceInputContext value={value}>
+      {availabilityRequested && Observer !== null
+        ? createElement(Observer, {
+            showcaseActive: nativeShowcaseSceneActive(),
+            onAvailabilityChange,
+            onGrantInvalidated,
+          })
+        : null}
+      {children}
+    </VoiceInputContext>
+  );
 }
 
 export function useGlobalVoiceInput() {
@@ -98,15 +145,14 @@ export function useGlobalVoiceInput() {
 
 function useVoiceInputRuntime() {
   const registry = use(RegistryContext);
-  const remoteContexts = useAtomValue(voiceRequestContextsAtom);
-  const voiceGrant = useAtomValue(voiceGrantAtom);
-  const grantedScope = useEnvironmentScope(
-    voiceGrant?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
-  const grantedConnection = usePreparedConnection(voiceGrant?.environmentId ?? null);
-  useAtomMount(mobilePreferencesAtom);
-  useAtomMount(updateMobilePreferencesAtom);
+  const [availabilityRequested, setAvailabilityRequested] = useState(false);
+  const [availability, setAvailability] = useState<VoiceAvailabilitySnapshot>(INITIAL_AVAILABILITY);
+  const requestAvailability = useCallback(() => {
+    setAvailabilityRequested(true);
+  }, []);
+  const resetAvailabilityRequest = useCallback(() => {
+    setAvailabilityRequested(false);
+  }, []);
   const [{ state, ownerKey, label }, setState] = useState({
     state: INITIAL_STATE,
     ownerKey: null as string | null,
@@ -221,50 +267,35 @@ function useVoiceInputRuntime() {
     [session],
   );
   const cancel = useCallback(() => session.runtime?.session.controller.cancel(), [session]);
-  const localAvailable = getLocalVoiceTranscriber() !== null || nativeShowcaseSceneActive();
-  const selectedAvailable =
-    voiceGrant !== null &&
-    voiceGrant !== undefined &&
-    Platform.OS === "ios" &&
-    grantedScope &&
-    Option.isSome(grantedConnection) &&
-    grantedConnection.value.target._tag !== "HubProxyConnectionTarget" &&
-    remoteContexts.has(voiceGrant.environmentId);
-  const grantIdentity = voiceGrant === undefined ? "loading" : (voiceGrant?.id ?? "device");
-  const previousGrant = useRef({ identity: grantIdentity, available: selectedAvailable });
-  // oxlint-disable-next-line goat/react-effect-budget -- Stop microphone and network work when consent or its connection changes.
-  useEffect(() => {
-    const previous = previousGrant.current;
-    previousGrant.current = { identity: grantIdentity, available: selectedAvailable };
-    if (previous.identity !== grantIdentity || (previous.available && !selectedAvailable))
-      session.runtime?.session.controller.cancel();
-  }, [session, grantIdentity, selectedAvailable]);
-  const isAvailableForEnvironment = (environmentId: EnvironmentId | null) =>
-    voiceGrant === undefined
-      ? false
-      : voiceGrant !== null
-        ? selectedAvailable
-        : localAvailable ||
-          (Platform.OS === "ios" && environmentId !== null && remoteContexts.has(environmentId));
+  const onGrantInvalidated = useCallback(
+    () => session.runtime?.session.controller.cancel(),
+    [session],
+  );
+  const isAvailableForEnvironment = useCallback(
+    (environmentId: EnvironmentId | null) => availability.isAvailableForEnvironment(environmentId),
+    [availability],
+  );
 
   return {
-    isAvailable:
-      voiceGrant === undefined
-        ? false
-        : voiceGrant !== null
-          ? selectedAvailable
-          : localAvailable || (Platform.OS === "ios" && remoteContexts.size > 0),
-    isAvailableForEnvironment,
-    state,
-    audioLevels,
-    elapsedSeconds,
-    isBusy: voiceInputBlocksSubmission(state),
-    ownerKey,
-    label,
-    focusedOwners,
-    setOwnerFocused,
-    session,
-    stop,
-    cancel,
+    availabilityRequested,
+    resetAvailabilityRequest,
+    onAvailabilityChange: setAvailability,
+    onGrantInvalidated,
+    value: {
+      isAvailable: availability.isAvailable,
+      isAvailableForEnvironment,
+      requestAvailability,
+      state,
+      audioLevels,
+      elapsedSeconds,
+      isBusy: voiceInputBlocksSubmission(state),
+      ownerKey,
+      label,
+      focusedOwners,
+      setOwnerFocused,
+      session,
+      stop,
+      cancel,
+    },
   };
 }

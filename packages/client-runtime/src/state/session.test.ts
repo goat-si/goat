@@ -580,6 +580,19 @@ describe("environment session state", () => {
         );
         const stopCuaPerm = createCommandPermissions(runtime, WS_METHODS.computerUseStopAll);
         expect(registry.get(updateSettingsPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        // #6330: model picker stars are the one settings change a paired phone sends (settings:write).
+        const starInput = {
+          patch: { setModelFavorites: [{ provider: "codex", model: "gpt-6-luna", favorite: true }] },
+        };
+        expect(
+          registry.get(updateSettingsPerm.permissionAtom(penTarget.environmentId, starInput)),
+        ).toBe(true);
+        yield* updateSettingsPerm.authorize(registry, penTarget.environmentId, starInput);
+        expect(
+          (yield* updateSettingsPerm
+            .authorize(registry, penTarget.environmentId, { patch: { enableCua: false } })
+            .pipe(Effect.flip)).message,
+        ).toBe("This action is only available on the host desktop app.");
         expect(registry.get(resumeCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
         expect(registry.get(penResumeCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
         expect(registry.get(cloneProjectPerm.permissionAtom(penTarget.environmentId))).toBe(false);

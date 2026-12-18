@@ -2,10 +2,9 @@
 //! assets in `pen/internal/daemon/dashboard/` by `include_str!`; the host keys this node publishes and the
 //! `known_hosts` it writes; and the ssh config `ssh-config` writes and the daemon keeps current.
 //!
-//! [`DashboardLane`] attaches all of it ([`crate::runtime::Lane`]). The integrator adds one line to `goat2-pen-cli`'s
-//! `up` verb after the membership lane:
-//! `daemon.install(&DashboardLane::new(DashboardOptions::from_env(channel)?.presence(...)))`, the presence hook being
-//! `MembershipLane::node()`'s `refresh_presence` (and later P2-G's pending book through [`DashboardOptions::pending`]).
+//! [`DashboardLane`] attaches all of it ([`crate::runtime::Lane`]). `crate::wiring::NodeLanes` installs it after the
+//! membership and account lanes, with the presence hook (P2-B's `refresh_presence`) and P2-G's pending book
+//! ([`DashboardOptions::pending`]); `goat2-pen-cli`'s `up` passes [`DashboardOptions::from_env`] with the ssh config.
 //!
 //! - Op `dashboard` starts the server once (`127.0.0.1` only; see `server`) and mints a fresh one-time token
 //!   ([`session`]); it answers `{"url","file","expiresAt"}`. Op `dashboard-stop` closes the server and every session and
@@ -112,10 +111,8 @@ impl DashboardOptions {
     /// (whose `known_hosts` replaces `~/.ssh/goat2-pen/known_hosts`; the folder is taken as the OS gives it, so a
     /// name that is not UTF-8 is never mistaken for an unset one).
     ///
-    /// The ssh config refresh (Go's `OnView`) stays off here: `goat2-pen-rust pipe` opens no sessions until lane P2-D's
-    /// opener is wired (`goat2-pen-cli/src/verbs/pipe.rs` `session_opener`), and a refresh would point an installed
-    /// config, Go's included, at it. The integrator turns it on with [`DashboardOptions::ssh_config`] in the change
-    /// that wires the opener.
+    /// The ssh config refresh (Go's `OnView`) is added by `up` with [`DashboardOptions::ssh_config`] (it needs this
+    /// binary's path, whose `pipe` the config runs).
     pub fn from_env(ch: ChannelTag) -> Result<Self, String> {
         let var = |k: &str| std::env::var(env_name(ch, k)).unwrap_or_default();
         let known_hosts = hostkeys::known_hosts_in(std::env::var_os(env_name(ch, "SSH_DIR")), ch)

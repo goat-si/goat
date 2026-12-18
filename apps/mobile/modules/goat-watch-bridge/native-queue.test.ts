@@ -19,6 +19,7 @@ describe("GoatWatchBridge native module invariants", () => {
     expect(swift).toContain("bufferedUserInfoReplies");
     expect(swift).toContain('"no_listener"');
     expect(swift).toContain("queue.async");
+    expect(swift).toContain("WCSession.default.delegate = nil");
     expect(swift).not.toContain("DispatchQueue.main.sync");
     expect(swift).not.toContain("DispatchSemaphore");
   });

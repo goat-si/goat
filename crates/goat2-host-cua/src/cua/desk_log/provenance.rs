@@ -676,6 +676,28 @@ pub async fn is_full_access_cua_run_with_views<H: CuaProvenanceHost>(
     is_full_access_cua_run_inner(host, views, thread_id, run_id, None, 0, &mut walk).await
 }
 
+/// The thread is in full-access and not in Plan mode right now.
+pub fn full_access_mode_now<H: CuaProvenanceHost>(host: &H, thread_id: &ThreadId) -> bool {
+    host.store().card(thread_id).is_some_and(|card| {
+        card.engine.runtime_mode == RuntimeMode::FullAccess && !host.card_in_plan_mode(&card)
+    })
+}
+
+/// Whether a run may skip an approval card that full-access lifts (owner 2026-12-18): full-access,
+/// not Plan, and [is_full_access_cua_run_with_views] provenance, so scheduled runs, unattended
+/// wakes, untrusted bots and unverified agent or Pen 2 dispatches keep their card. The mode is read
+/// again after the slow walk, so a downgrade during it refuses the shortcut.
+pub async fn full_access_person_run_with_views<H: CuaProvenanceHost>(
+    host: &H,
+    views: Option<&Arc<LogViews<DeskEvents>>>,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+) -> bool {
+    full_access_mode_now(host, thread_id)
+        && is_full_access_cua_run_with_views(host, views, thread_id, run_id).await
+        && full_access_mode_now(host, thread_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

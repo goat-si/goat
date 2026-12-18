@@ -518,6 +518,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             req_id: "seed-b".into(),
             client_request_id: "seed-b".into(),
             provider_order: None,
+            set_model_favorites: None,
             allowed_model_providers: None,
             remote_live_access: None,
             notifications: None,
@@ -1355,6 +1356,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             req_id: "set-title-b".into(),
             client_request_id: "set-title-b".into(),
             provider_order: None,
+            set_model_favorites: None,
             allowed_model_providers: None,
             remote_live_access: None,
             notifications: None,
@@ -2032,11 +2034,15 @@ async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
     assert_eq!(inst_status["status"], "ok", "{inst_status}");
     assert_eq!(inst_status["value"]["instanceId"], "codex-2");
 
-    // 5. provider.login with handoff:'aside' ALWAYS requires explicit single-call human approval
-    //    even inside FullAccess mode (full_access_bypass = false, allow_session = false).
+    // 5. Outside FullAccess, provider.login with handoff:'aside' requires explicit single-call
+    //    human approval (allow_session = false). FullAccess runs it directly (the gate unit test
+    //    covers that, since passing the gate here would launch the real Aside CLI).
+    let (_auto_tid, auto_token) = mesh
+        .start_thread("provider-lifecycle-aside-auto", RuntimeMode::Auto)
+        .await;
     let aside_gated = goat_call(
         &mesh.mcp_url,
-        &token,
+        &auto_token,
         "provider.login",
         json!({
             "host": "device-b",

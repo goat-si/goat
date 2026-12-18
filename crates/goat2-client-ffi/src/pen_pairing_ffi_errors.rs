@@ -210,7 +210,7 @@ pub(super) fn one_line(s: &str) -> bool {
     !s.trim().is_empty() && !s.contains('\n') && !s.contains('\r')
 }
 
-/// A queued admission as the Go bridge's JSON (`pen/mobile/account_auth.go` `AccountPhoneAdmitResult`).
+/// A queued admission as the Go bridge's JSON (`AccountPhoneAdmitResult`; Go oracle `pen/internal/phoneoracle/admit.go`).
 pub(super) fn admission_json(a: &AccountPhoneAdmit) -> String {
     serde_json::json!({
         "requestId": a.request_id,

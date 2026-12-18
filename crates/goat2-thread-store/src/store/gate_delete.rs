@@ -48,6 +48,11 @@ impl Store {
         let mut slot = lock(&entry);
         // A compaction writes its segment without the thread lock (a short poll, as in delete).
         while slot.compacting {
+            // A compaction still queued for the worker is taken back instead of waited for.
+            self.take_back_queued_compaction(&mut slot);
+            if !slot.compacting {
+                break;
+            }
             drop(slot);
             std::thread::sleep(std::time::Duration::from_millis(5));
             slot = lock(&entry);
@@ -154,6 +159,11 @@ impl Store {
         // can never write into a folder that a same-id create reuses.
         // (A short poll: one store-wide Condvar cannot wait on different slot mutexes.)
         while slot.compacting {
+            // A compaction still queued for the worker is taken back instead of waited for.
+            self.take_back_queued_compaction(&mut slot);
+            if !slot.compacting {
+                break;
+            }
             drop(slot);
             std::thread::sleep(std::time::Duration::from_millis(5));
             slot = lock(&entry);

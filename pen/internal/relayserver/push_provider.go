@@ -30,7 +30,7 @@ func ValidPushKind(kind string) bool {
 	}
 }
 
-// Push device platforms and gateway environments (pen/mobile/push.go uses the same strings).
+// Push device platforms and gateway environments (the phone's goat2-mobile-transport svc/push.rs uses the same strings).
 const (
 	PushPlatformIOS     = "ios"
 	PushPlatformAndroid = "android"

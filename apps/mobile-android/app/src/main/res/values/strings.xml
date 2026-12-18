@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_bots">Bots</string>
+    <string name="tab_threads">Threads</string>
+    <string name="tab_inbox">Inbox</string>
+    <string name="tab_library">Library</string>
+    <string name="action_new_thread">New thread</string>
+    <string name="action_pair_machine">Pair machine</string>
+    <string name="action_open_account">Account and connections</string>
+    <string name="action_back">Back</string>
+</resources>

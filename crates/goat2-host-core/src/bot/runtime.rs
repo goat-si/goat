@@ -249,6 +249,15 @@ pub trait BotRuntime: Send + Sync + 'static {
         peer: &str,
         fence: Option<&goat2_host_peer::rpc::PeerBrainFence>,
     ) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, PeerFenceRefusal>;
+    /// This machine's own brain fence, quorum-checked for a machine outside its Pool record
+    /// (#6312): a [goat2_host_peer::rpc::BrainFenceConfirmation]. No bot services: Pool off.
+    async fn confirm_own_fence(
+        &self,
+        _: &Host,
+        _: &goat2_host_peer::rpc::PeerBrainFence,
+    ) -> Result<serde_json::Value, PeerFenceRefusal> {
+        Err(PeerFenceRefusal::PoolOff)
+    }
     async fn receive_replica(
         &self,
         host: &Host,

@@ -842,6 +842,8 @@ export type * from "./MeshHello.ts";
 export type * from "./MessageId.ts";
 export type * from "./ModelBadge.ts";
 export type * from "./ModelCapabilities.ts";
+export type * from "./ModelFavorite.ts";
+export type * from "./ModelFavoriteChange.ts";
 export type * from "./ModelInputModalities.ts";
 export type * from "./ModelOutputModalities.ts";
 export type * from "./ModelSelection.ts";

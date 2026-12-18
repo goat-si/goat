@@ -2,6 +2,8 @@ package expo.modules.goatwidgetexpiry
 
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import si.goat.mobile.widgetexpiry.WidgetExpiryReceiver
+import si.goat.mobile.widgetexpiry.WidgetPresenceGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher

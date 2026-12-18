@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botIdOfSessionThread, botRows, botSessionThreadIdOf, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads } from "./cardSelectors.ts";
+import { botIdOfSessionThread, botRows, botSessionThreadIdOf, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads, runningCardCounts } from "./cardSelectors.ts";
 import { publishCardRevision } from "./cardRevisions.ts";
 import { emptyState, type HostState } from "./store.ts";
 import type { ThreadCard } from "./wire.ts";
@@ -42,6 +42,71 @@ function stateWith(cards: ThreadCard[]): HostState {
   for (const c of cards) map[c.id] = c;
   return { ...emptyState(), cards: map, cardsCaughtUp: true };
 }
+
+it("does not read unrelated cards when updating an existing worker", () => {
+  const parent = { threadId: "owner", byItemId: "1" };
+  const old = stateWith([makeCard("a", { parent }), makeCard("unrelated")]);
+  workerThreads(old, "owner");
+  const cards = { ...old.cards, a: makeCard("a", { parent, status: "running" }) };
+  publishCardRevision(old.cards, cards, new Set(["a"]));
+  Object.defineProperty(cards, "unrelated", { get: () => { throw new Error("unrelated card read"); } });
+  expect(workerThreads({ ...old, cards }, "owner").map(card => card.status)).toEqual(["running"]);
+});
+
+it("matches a full worker rebuild across 200 randomized revisions", () => {
+  let state = stateWith([]);
+  let seed = 7248;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed >>> 8; };
+  for (let step = 0; step < 200; step++) {
+    const id = `t${rand() % 25}`;
+    const cards = { ...state.cards };
+    if (rand() % 5 === 0) delete cards[id];
+    else cards[id] = makeCard(id, {
+      parent: { threadId: `p${rand() % 4}`, byItemId: "x" },
+      status: rand() % 2 ? "running" : "idle",
+      archivedAt: rand() % 7 === 0 ? "2026-01-01T00:00:00Z" : null,
+      updatedAt: `2026-12-01T10:${String(rand() % 60).padStart(2, "0")}:00Z`,
+    });
+    publishCardRevision(state.cards, cards, new Set([id]));
+    state = { ...state, cards };
+    for (let p = 0; p < 4; p++) {
+      expect(workerThreads(state, `p${p}`)).toEqual(workerThreads({ ...state, cards: { ...cards } }, `p${p}`));
+    }
+  }
+});
+
+it("keeps stable card order when an equal-id worker moves to a parent", () => {
+  const machine = { nodeId: "peer", name: "Peer" };
+  const first = makeCard("same", { machine });
+  const launchedBy = { kind: "launch", threadId: "owner", environmentId: "goat2-local", environmentLabel: null, threadTitle: null } as const;
+  const second = makeCard("same", { machine: { nodeId: "peer2", name: "Peer 2" }, launchedBy });
+  const cards = { [threadKey(first.id, first.machine)]: first, [threadKey(second.id, second.machine)]: second };
+  const state = { ...emptyState(), cards };
+  workerThreads(state, "owner");
+  const key = threadKey(first.id, first.machine);
+  const next = { ...cards, [key]: { ...first, launchedBy } };
+  publishCardRevision(cards, next, new Set([key]));
+  expect(workerThreads({ ...state, cards: next }, "owner")).toEqual(workerThreads({ ...state, cards: { ...next } }, "owner"));
+});
+
+it("updates running counts from the published delta without reading unchanged cards", () => {
+  const previous = { a: makeCard("a", { status: "running" }), b: makeCard("b") };
+  expect(runningCardCounts(previous)).toEqual({ running: 1, local: 1 });
+  const next = { ...previous, b: makeCard("b", { status: "running", machine: { nodeId: "remote", name: "Remote" } }) };
+  publishCardRevision(previous, next, new Set(["b"]));
+  Object.defineProperty(next, "a", { get: () => { throw new Error("unchanged card read"); } });
+  expect(runningCardCounts(next)).toEqual({ running: 2, local: 1 });
+});
+
+it("updates running counts for removals and transitions", () => {
+  const a = makeCard("a", { status: "running" });
+  const b = makeCard("b", { status: "running", machine: { nodeId: "remote", name: "Remote" } });
+  const first = { a, b };
+  expect(runningCardCounts(first)).toEqual({ running: 2, local: 1 });
+  const second = { b: makeCard("b") };
+  publishCardRevision(first, second, new Set(["a", "b"]));
+  expect(runningCardCounts(second)).toEqual({ running: 0, local: 0 });
+});
 
 describe("botRows before the host's roster answer is complete (desktop update, owner 2026-12-18)", () => {
   const profile = { botId: "b-7", name: "Atlas", purpose: "Runs my week", role: "main" as const, sessionThreadId: "t-7", face: { shape: "hex", color: "moss", goat: false }, defaultModelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } };

@@ -652,3 +652,361 @@ fn a_finished_card_asks_for_a_replay_only_when_it_becomes_the_lowest_held_card()
     q.changed(card("early", 4, "t", "2026-11-01T00:00:00Z"));
     assert_eq!(q.resume_from(), None, "a refill is wanted");
 }
+
+fn running(id: &str, seq: u64, at: &str) -> ThreadCard {
+    let mut c = card(id, seq, "t", at);
+    c.status = goat2_contracts::ThreadStatus::Running;
+    c
+}
+
+fn needs_you_card(
+    id: &str,
+    seq: u64,
+    at: &str,
+    status: goat2_contracts::ThreadStatus,
+) -> ThreadCard {
+    let mut c = card(id, seq, "t", at);
+    c.status = status;
+    c.needs_you = Some(goat2_contracts::NeedsYou {
+        kind: goat2_contracts::RequestKind::Approval,
+        summary: format!("approve {id}"),
+    });
+    c
+}
+
+/// Fail-first scale invariant: a `needs_you` / inbox / running card is NEVER evicted by cap or by
+/// newer running/quiet cards, in live delivery or replay.
+#[test]
+fn needs_you_and_running_cards_are_never_evicted_past_cap() {
+    // Live path: 2 newer running cards fill cap(2); an older NeedsYou card and an idle card with
+    // needs_you/open_resends must STILL be admitted and NEVER evicted.
+    let mut p = MachineCards::new(machine(), cap(2));
+    p.changed(running("run-1", 1, "2026-11-30T01:00:00Z"));
+    p.changed(running("run-2", 2, "2026-11-30T02:00:00Z"));
+    p.changed(needs_you_card(
+        "ask-old",
+        3,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    p.changed(needs_you_card(
+        "ask-idle-status",
+        4,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::Idle,
+    ));
+    let mut resend = card("resend-old", 5, "t", "2026-10-01T00:00:00Z");
+    resend.open_resends = Some(1);
+    p.changed(resend);
+    p.caught_up(Epoch::new("r"), 5);
+
+    for must_keep in ["run-1", "run-2", "ask-old", "ask-idle-status", "resend-old"] {
+        assert!(
+            p.contains_thread(&ThreadId::new(must_keep)),
+            "live projection evicted protected card {must_keep}"
+        );
+    }
+
+    // Replay path: 2 newer running + 2 older needs_you + 5 newer quiet cards on cap(2) must keep
+    // ALL running and needs_you cards and omit only the quiet cards.
+    let mut q = MachineCards::new(machine(), cap(2));
+    q.reset(Epoch::new("r2"));
+    for i in 0..5u64 {
+        q.changed(card(
+            &format!("quiet-{i}"),
+            i + 1,
+            "t",
+            "2026-12-01T00:00:00Z",
+        ));
+    }
+    q.changed(running("run-a", 6, "2026-11-30T01:00:00Z"));
+    q.changed(running("run-b", 7, "2026-11-30T02:00:00Z"));
+    q.changed(needs_you_card(
+        "ask-a",
+        8,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    q.changed(needs_you_card(
+        "ask-b",
+        9,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::Idle,
+    ));
+    q.caught_up(Epoch::new("r2"), 9);
+
+    for must_keep in ["run-a", "run-b", "ask-a", "ask-b"] {
+        assert!(
+            q.contains_thread(&ThreadId::new(must_keep)),
+            "replay evicted protected card {must_keep}"
+        );
+    }
+    assert_eq!(q.omitted(), 5, "only quiet cards should be omitted");
+}
+
+#[test]
+fn same_seq_promotion_of_omitted_card_admits_protected_but_still_rejects_tombstone() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.reset(Epoch::new("e1"));
+    p.changed(card("a", 1, "newer quiet", "2026-12-01T00:00:00Z"));
+    p.caught_up(Epoch::new("e1"), 1);
+
+    // Older quiet card B arrives at seq 2 and is omitted under cap(1).
+    p.changed(card("b", 2, "older quiet", "2026-10-01T00:00:00Z"));
+    assert!(!p.contains_thread(&ThreadId::new("b")));
+    assert_eq!(p.omitted(), 1);
+    let rev_before = p.inbox_revision();
+
+    // B is republished at the SAME card_seq = 2 now carrying needs_you -> must be promoted!
+    let promoted = needs_you_card(
+        "b",
+        2,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    );
+    let changes = p.changed(promoted);
+    assert!(!changes.is_empty());
+    assert!(p.contains_thread(&ThreadId::new("b")));
+    assert_eq!(p.inbox_len(), 1);
+    assert!(p.inbox_revision() > rev_before);
+
+    // Explicit removal (tombstone) at seq 3 must still reject a same-seq needs_you republish!
+    p.removed(ThreadId::new("b"), 3);
+    assert!(!p.contains_thread(&ThreadId::new("b")));
+    let tombstoned = needs_you_card(
+        "b",
+        3,
+        "2026-12-05T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    );
+    assert!(p.changed(tombstoned).is_empty());
+    assert!(!p.contains_thread(&ThreadId::new("b")));
+}
+
+#[test]
+fn protected_cards_enforce_hard_protected_cap_and_prefer_inbox_over_running() {
+    let mut p = MachineCards::with_protected_cap(machine(), cap(1), cap(3));
+    p.reset(Epoch::new("e1"));
+    p.changed(running("run-1", 1, "2026-12-01T01:00:00Z"));
+    p.changed(running("run-2", 2, "2026-12-01T02:00:00Z"));
+    p.changed(running("run-3", 3, "2026-12-01T03:00:00Z"));
+    p.caught_up(Epoch::new("e1"), 3);
+    assert_eq!(p.len(), 3);
+    assert_eq!(p.protected_omitted(), 0);
+
+    // An older inbox card arrives when protected_cap(3) is full of Running cards -> evicts oldest
+    // Running card (`run-1`) and records explicit protected overflow accounting.
+    p.changed(needs_you_card(
+        "ask-1",
+        4,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    assert_eq!(p.len(), 3);
+    assert!(p.contains_thread(&ThreadId::new("ask-1")));
+    assert!(!p.contains_thread(&ThreadId::new("run-1")));
+    assert_eq!(p.protected_omitted(), 1);
+
+    // Replay with 5 protected cards (3 inbox + 2 running) on protected_cap(3) keeps all 3 inbox
+    // cards and bounds total held cards strictly at 3.
+    p.reset(Epoch::new("e2"));
+    p.changed(running("r-a", 1, "2026-12-02T01:00:00Z"));
+    p.changed(running("r-b", 2, "2026-12-02T02:00:00Z"));
+    for i in 1..=3u64 {
+        p.changed(needs_you_card(
+            &format!("i-{i}"),
+            i + 2,
+            &format!("2026-10-0{i}T00:00:00Z"),
+            goat2_contracts::ThreadStatus::NeedsYou,
+        ));
+    }
+    p.caught_up(Epoch::new("e2"), 5);
+    assert_eq!(p.len(), 3);
+    assert_eq!(p.inbox_len(), 3);
+    assert_eq!(p.protected_omitted(), 2);
+}
+
+#[test]
+fn inbox_parent_metadata_survives_cap_eviction_and_replay_and_cleans_up_on_resolution() {
+    let parent_ref = || goat2_contracts::ParentRef {
+        thread_id: ThreadId::new("parent-p"),
+        by_item_id: goat2_contracts::ItemId::new("item-1"),
+        wake_policy: goat2_contracts::ParentWakePolicy::Always,
+    };
+
+    // Live eviction path: cap(1), quiet parent P with title + bot_id, child C with needs_you evicts P.
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.reset(Epoch::new("e1"));
+    let mut parent = card("parent-p", 1, "Parent Workflow", "2026-11-01T00:00:00Z");
+    parent.bot_id = Some(goat2_contracts::BotId::new("bot-ops"));
+    p.changed(parent);
+    p.caught_up(Epoch::new("e1"), 1);
+
+    let mut child = needs_you_card(
+        "child-c",
+        2,
+        "2026-11-02T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    );
+    child.parent = Some(parent_ref());
+    child.bot_id = None;
+    p.changed(child.clone());
+
+    assert!(!p.contains_thread(&ThreadId::new("parent-p")));
+    let meta = p
+        .inbox_parent_meta(&ThreadId::new("parent-p"))
+        .expect("evicted parent metadata must survive for open inbox child");
+    assert_eq!(meta.title, "Parent Workflow");
+    assert_eq!(meta.bot_id.as_ref().map(|b| b.as_str()), Some("bot-ops"));
+
+    // Updating the omitted parent card updates preserved metadata and bumps inbox_revision.
+    let rev_before = p.inbox_revision();
+    let mut renamed_parent = card("parent-p", 3, "Renamed Parent", "2026-11-01T01:00:00Z");
+    renamed_parent.bot_id = Some(goat2_contracts::BotId::new("bot-renamed"));
+    p.changed(renamed_parent);
+    assert!(p.inbox_revision() > rev_before);
+    let updated_meta = p.inbox_parent_meta(&ThreadId::new("parent-p")).unwrap();
+    assert_eq!(updated_meta.title, "Renamed Parent");
+    assert_eq!(
+        updated_meta.bot_id.as_ref().map(|b| b.as_str()),
+        Some("bot-renamed")
+    );
+
+    // Resolving the final inbox child cleans up preserved parent metadata (zero leak).
+    let mut resolved = card("child-c", 4, "t", "2026-11-03T00:00:00Z");
+    resolved.parent = Some(parent_ref());
+    p.changed(resolved);
+    assert!(p.inbox_parent_meta(&ThreadId::new("parent-p")).is_none());
+
+    // Replay path: cap(1) with parent P and inbox child C preserves P's metadata.
+    let mut q = MachineCards::new(machine(), cap(1));
+    q.reset(Epoch::new("e2"));
+    let mut parent2 = card("parent-p", 1, "Replay Parent", "2026-11-01T00:00:00Z");
+    parent2.bot_id = Some(goat2_contracts::BotId::new("bot-replay"));
+    q.changed(parent2);
+    q.changed(child);
+    q.caught_up(Epoch::new("e2"), 2);
+    assert!(!q.contains_thread(&ThreadId::new("parent-p")));
+    let replay_meta = q.inbox_parent_meta(&ThreadId::new("parent-p")).unwrap();
+    assert_eq!(replay_meta.title, "Replay Parent");
+    assert_eq!(
+        replay_meta.bot_id.as_ref().map(|b| b.as_str()),
+        Some("bot-replay")
+    );
+}
+
+#[test]
+fn protected_overflow_refills_on_settlement_and_clears_demoted_omission() {
+    let mut p = MachineCards::with_protected_cap(machine(), cap(1), cap(3));
+    p.reset(Epoch::new("e1"));
+    for i in 1..=3u64 {
+        p.changed(needs_you_card(
+            &format!("ask-{i}"),
+            i,
+            &format!("2026-12-0{i}T00:00:00Z"),
+            goat2_contracts::ThreadStatus::NeedsYou,
+        ));
+    }
+    p.caught_up(Epoch::new("e1"), 3);
+    // 4th older inbox card is omitted into omitted_protected.
+    p.changed(needs_you_card(
+        "ask-0",
+        4,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    assert_eq!(p.protected_omitted(), 1);
+    assert!(!p.needs_replay());
+
+    // Resolving a held inbox card into quiet trims it under cap(1) and MUST request replay to
+    // bring back `ask-0` into the freed protected slot.
+    p.changed(card("ask-1", 5, "resolved", "2026-12-04T00:00:00Z"));
+    assert!(
+        p.needs_replay(),
+        "settling a protected card with omitted protected overflow must request replay"
+    );
+
+    // Demoting an omitted protected card to quiet clears stale `omitted_protected` membership.
+    let mut q = MachineCards::with_protected_cap(machine(), cap(1), cap(2));
+    q.reset(Epoch::new("e2"));
+    q.changed(needs_you_card(
+        "i1",
+        1,
+        "2026-12-02T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    q.changed(needs_you_card(
+        "i2",
+        2,
+        "2026-12-03T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    q.caught_up(Epoch::new("e2"), 2);
+    q.changed(needs_you_card(
+        "i0",
+        3,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    assert_eq!(q.protected_omitted(), 1);
+    q.changed(card("i0", 4, "quiet now", "2026-10-02T00:00:00Z"));
+    assert_eq!(q.protected_omitted(), 0);
+}
+
+#[test]
+fn pin_rotation_cannot_bypass_protected_cap_ceiling() {
+    let mut p = MachineCards::with_protected_cap(machine(), cap(1), cap(2));
+    p.reset(Epoch::new("e1"));
+    p.caught_up(Epoch::new("e1"), 0);
+    for i in 0..(MAX_PINNED_CARDS + 6) {
+        let id = format!("pin-{i}");
+        p.pin(ThreadId::new(id.clone()));
+        p.changed(running(&id, (i + 1) as u64, "2026-12-01T00:00:00Z"));
+    }
+    assert!(
+        p.len() <= MAX_PINNED_CARDS + 2,
+        "held count {} exceeded MAX_PINNED_CARDS + protected_cap",
+        p.len()
+    );
+}
+
+#[test]
+fn previously_omitted_parent_triggers_recovery_and_accepts_same_seq_metadata_refresh() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.reset(Epoch::new("e1"));
+    let mut parent = card("parent-p", 1, "Initial Parent", "2026-10-01T00:00:00Z");
+    parent.bot_id = Some(goat2_contracts::BotId::new("bot-1"));
+    p.changed(parent);
+    p.changed(card("newer-q", 2, "Newer Quiet", "2026-12-01T00:00:00Z"));
+    p.caught_up(Epoch::new("e1"), 2);
+    assert!(!p.contains_thread(&ThreadId::new("parent-p")));
+    assert!(!p.needs_replay());
+
+    // Child C becomes needs_you referencing already-omitted parent-p -> must request replay.
+    let mut child = needs_you_card(
+        "child-c",
+        3,
+        "2026-12-02T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    );
+    child.parent = Some(goat2_contracts::ParentRef {
+        thread_id: ThreadId::new("parent-p"),
+        by_item_id: goat2_contracts::ItemId::new("item-1"),
+        wake_policy: goat2_contracts::ParentWakePolicy::Always,
+    });
+    p.changed(child);
+    assert!(
+        p.needs_replay(),
+        "registering an already-omitted inbox parent must request replay to recover metadata"
+    );
+
+    // Same-sequence refresh of omitted parent updates metadata and bumps inbox_revision.
+    let rev_before = p.inbox_revision();
+    let mut same_seq_parent = card("parent-p", 1, "Refreshed Parent", "2026-10-01T00:00:00Z");
+    same_seq_parent.bot_id = Some(goat2_contracts::BotId::new("bot-2"));
+    p.changed(same_seq_parent);
+    assert!(p.inbox_revision() > rev_before);
+    let meta = p.inbox_parent_meta(&ThreadId::new("parent-p")).unwrap();
+    assert_eq!(meta.title, "Refreshed Parent");
+    assert_eq!(meta.bot_id.as_ref().map(|b| b.as_str()), Some("bot-2"));
+}

@@ -268,9 +268,44 @@ impl RemoteSide {
                     }
                     m.delivered = answer.cursor.card_seq;
                 } else {
+                    let mut released = HashSet::new();
                     for change in changes.iter() {
                         if change_seq(change) > m.delivered {
-                            client.remote_change(tx, sub_id, &machine, change);
+                            let visible = match change {
+                                CardChange::Changed(card) => client
+                                    .pages
+                                    .as_ref()
+                                    .is_none_or(|pages| pages.hidden.remote_refresh(&node, card)),
+                                CardChange::Removed { thread_id, .. } => {
+                                    if let Some(pages) = &client.pages {
+                                        pages.hidden.remote_reveal(&node, thread_id);
+                                    }
+                                    true
+                                }
+                            };
+                            if visible {
+                                client.remote_change(tx, sub_id, &machine, change);
+                            }
+                            // A launcher archived, settled or removed: its hidden launched threads go out.
+                            let launcher = match change {
+                                CardChange::Changed(card) => {
+                                    project_pages::unfolds_launched(card).then(|| card.id.as_str())
+                                }
+                                CardChange::Removed { thread_id, .. } => Some(thread_id.as_str()),
+                            };
+                            if let (Some(launcher), Some(pages)) = (launcher, &client.pages) {
+                                released.extend(pages.hidden.remote_release(&node, launcher));
+                            }
+                        }
+                    }
+                    if !released.is_empty()
+                        && let Some(answer) = self.hub.answer_one(&node)
+                    {
+                        for change in &answer.changes {
+                            if matches!(change, CardChange::Changed(card) if released.contains(&card.id))
+                            {
+                                client.remote_change(tx, sub_id, &machine, change);
+                            }
                         }
                     }
                 }

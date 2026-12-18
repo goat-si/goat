@@ -9,7 +9,13 @@ export type ProjectCardRequest = { "kind": "initial",
 /**
  * Defaults to updated_at. Also supports created_at and settled.
  */
-sort?: string, } | { "kind": "next", projectId: string | null, nodeId?: string,
+sort?: string,
+/**
+ * Also page quiet launched threads: each launcher keeps its newest
+ * [LAUNCH_PAGE_INITIAL], and a `card_page` with `parentThreadId` counts the rest
+ * ([LAUNCH_PAGES_CAPABILITY]). Omitted when false.
+ */
+launchChildren?: boolean, } | { "kind": "next", projectId: string | null, nodeId?: string,
 /**
  * Opaque page cursor. Pass null to start a different sort order.
  */
@@ -21,4 +27,36 @@ before?: string,
 /**
  * Restrict the title scan before ranking so another project cannot consume the window.
  */
-scopes?: Array<ProjectCardScope>, };
+scopes?: Array<ProjectCardScope>, } | { "kind": "children", parentThreadId: string, nodeId?: string,
+/**
+ * Opaque page cursor from the launcher's last `card_page`.
+ */
+before: string | null, } | { "kind": "list",
+/**
+ * Restrict to one remote machine (requires `includeRemote: true`). Omit for all machines.
+ */
+nodeId?: string,
+/**
+ * Restrict to this host's local threads only (ignored when `nodeId` is set). Omitted when false.
+ */
+localOnly?: boolean,
+/**
+ * Optional status filter: `all` (default), `needs_you`, `active`, or `quiet`.
+ */
+status?: string,
+/**
+ * Optional case-insensitive title substring filter.
+ */
+query?: string,
+/**
+ * Defaults to `updated_at`. Also supports `created_at` and `settled`.
+ */
+sort?: string,
+/**
+ * Page size (default [FLEET_LIST_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).
+ */
+limit?: number,
+/**
+ * Opaque keyset cursor from the previous `card_page`.
+ */
+before?: string, };

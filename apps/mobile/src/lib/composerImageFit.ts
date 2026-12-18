@@ -10,6 +10,32 @@ import { loadFileSystem, loadImageManipulator } from "../native/lazyNativeModule
 const PHOTO_JPEG_QUALITY = 0.85;
 const MAX_BYTE_LIMIT_SHRINKS = 3;
 
+/**
+ * Deletes image manipulator output this app rendered and no longer reads, such as a render whose
+ * bytes are already in a data URL. Never throws; data and content URIs are skipped.
+ */
+export async function discardRenderedImages(
+  uris: ReadonlyArray<string | null | undefined>,
+): Promise<void> {
+  const rendered = [
+    ...new Set(uris.filter((uri): uri is string => typeof uri === "string" && uri.startsWith("file:"))),
+  ];
+  if (rendered.length === 0) return;
+  try {
+    const { File } = await loadFileSystem();
+    for (const uri of rendered) {
+      try {
+        const file = new File(uri);
+        if (file.exists) file.delete();
+      } catch (error) {
+        console.warn("[composer-images] could not remove a rendered image", error);
+      }
+    }
+  } catch (error) {
+    console.warn("[composer-images] could not remove rendered images", error);
+  }
+}
+
 function shrinkToByteLimit(
   size: { readonly width: number; readonly height: number },
   bytes: number,

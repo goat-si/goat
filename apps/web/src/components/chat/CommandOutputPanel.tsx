@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef } from "react";
 import { useWebT } from "../../i18n/index";
 import { capToolOutput } from "./toolOutputDisplayCap";
 import { useTheme } from "../../hooks/useTheme";
-import { useServerConfigs } from "../../state/entities";
+import { useServerConfig } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { CopyRegion } from "./ToolCallCard";
@@ -17,7 +17,8 @@ const FOLLOW_SLACK_PX = 8;
 
 export function useCommandOutputStreaming(environmentId: EnvironmentId): boolean {
   return (
-    useServerConfigs().get(environmentId)?.environment.capabilities.commandOutputStreaming === true
+    useServerConfig(environmentId, { trackForgeLinking: false })?.environment.capabilities
+      .commandOutputStreaming === true
   );
 }
 
@@ -48,9 +49,10 @@ export function CommandOutputPanel(props: {
   const t = useWebT();
 
   useLayoutEffect(() => {
+    if (text.length === 0) return;
     const element = scrollRef.current;
     if (element && followRef.current) element.scrollTop = element.scrollHeight;
-  });
+  }, [text]);
 
   if (text.length === 0) {
     if (error) return <OutputLoadError error={error} />;

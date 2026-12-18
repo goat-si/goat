@@ -29,7 +29,7 @@ export interface PenMachine {
 
 export type PenMachineStorage = SecureItems;
 
-/** Most MagicDNS names one machine keeps (pen/mobile maxNodeNames). */
+/** Most MagicDNS names one machine keeps (the Go phone client's maxNodeNames). */
 export const MAX_MANUAL_DIRECT_NAMES = 2;
 
 /** The direct candidates a dial to this machine passes on: the phone's routes, then the pairing QR's. */

@@ -13,6 +13,37 @@ export const preparationFailed = (card: Pick<ThreadCard, "workspace"> | null | u
 // The failed-start rule is shared with the phone (@goat2/client failedStart.ts); its web call sites import it from here.
 export { FAILED_START_SUMMARY, isFailedStartHold };
 
+type RunningCard = Pick<ThreadCard, "status"> & Partial<Pick<ThreadCard, "fenced" | "machine">>;
+type RunningCards = Readonly<Record<string, RunningCard>>;
+interface RunningIndex { counts: { running: number; local: number }; cards: WeakRef<RunningCards> }
+const runningIndexes = new WeakMap<object, WeakRef<RunningIndex>>();
+const runningByCards = new WeakMap<RunningCards, { token: object; index: RunningIndex }>();
+
+/** Running counts follow card publications without revisiting unchanged cards. */
+export function runningCardCounts(cards: RunningCards): { running: number; local: number } {
+  const rev = cardRevision(cards as Readonly<Record<string, ThreadCard>>);
+  const hit = runningByCards.get(cards);
+  if (hit?.token === rev.token) return hit.index.counts;
+  const prior = rev.previous && runningIndexes.get(rev.previous)?.deref();
+  const oldCards = prior?.cards.deref();
+  let running = prior && oldCards && rev.ids ? prior.counts.running : 0;
+  let local = prior && oldCards && rev.ids ? prior.counts.local : 0;
+  const add = (card: RunningCard | undefined, sign: number) => {
+    if (card?.status !== "running") return;
+    running += sign;
+    if (card.fenced == null && card.machine == null) local += sign;
+  };
+  if (oldCards && rev.ids && prior) {
+    for (const id of rev.ids) { add(oldCards[id], -1); add(cards[id], 1); }
+  } else {
+    for (const id in cards) add(cards[id], 1);
+  }
+  const index = { counts: { running, local }, cards: new WeakRef(cards) };
+  runningIndexes.set(rev.token, new WeakRef(index));
+  runningByCards.set(cards, { token: rev.token, index });
+  return index.counts;
+}
+
 export type BotTaskBucket = "needs_you" | "failed" | "running" | "done";
 
 const BOT_TASK_BUCKET_RANK: Readonly<Record<BotTaskBucket, number>> = {
@@ -83,6 +114,8 @@ export interface BotRowData {
 interface CardIndex {
   readonly workersByParent: Map<string, ThreadCard[]>;
   readonly sortedWorkersByParent: Map<string, ThreadCard[]>;
+  readonly cards: WeakRef<Record<string, ThreadCard>>;
+  readonly ownersByCard: Map<string, string[]>;
   readonly previous: WeakRef<CardIndex> | undefined;
 }
 
@@ -156,7 +189,13 @@ function getCardIndex(cards: Record<string, ThreadCard>, localNodeId: string | n
   const cached = hit?.token === rev.token ? hit.indexes.get(localNodeId) : undefined;
   if (cached) return cached;
   const previous = rev.previous && cardIndexes.get(rev.previous)?.get(localNodeId)?.deref();
-  const workersByParent = new Map<string, ThreadCard[]>();
+  const oldCards = previous?.cards.deref();
+  const canDelta = previous && oldCards && oldCards !== cards && rev.ids && rev.ids.every((key) => {
+    const old = oldCards[key], next = cards[key];
+    return old && next && old.id === next.id && old.machine?.nodeId === next.machine?.nodeId;
+  });
+  const workersByParent = canDelta ? new Map(previous.workersByParent) : new Map<string, ThreadCard[]>();
+  const ownersByCard = canDelta ? new Map(previous.ownersByCard) : new Map<string, string[]>();
   const addWorker = (ownerKey: string, card: ThreadCard) => {
     if (!ownerKey || ownerKey === threadKey(card.id, card.machine)) return;
     let list = workersByParent.get(ownerKey);
@@ -166,21 +205,56 @@ function getCardIndex(cards: Record<string, ThreadCard>, localNodeId: string | n
     }
     list.push(card);
   };
-  for (const id in cards) {
+  const ownersOf = (c: ThreadCard): string[] => {
+    if (c.archivedAt) return [];
+    const result: string[] = [];
+    const parentId = c.parent?.threadId ?? null;
+    if (parentId) result.push(threadKey(parentId, c.machine));
+    if (c.launchedBy?.threadId && c.launchedBy.threadId !== parentId) result.push(resolveLauncherOwnerKey(c, c.launchedBy, cards, localNodeId));
+    return result.filter((owner) => owner && owner !== threadKey(c.id, c.machine));
+  };
+  if (canDelta && rev.ids && oldCards) {
+    for (const id of rev.ids) {
+      const old = oldCards[id], card = cards[id];
+      if (!old || !card) throw new Error("Card revision changed during indexing");
+      const oldOwners = ownersByCard.get(id) ?? [];
+      const newOwners = ownersOf(card);
+      for (const owner of new Set([...oldOwners, ...newOwners])) {
+        const list = [...(workersByParent.get(owner) ?? [])];
+        const at = list.indexOf(old);
+        if (at >= 0 && newOwners.includes(owner)) list[at] = card;
+        else {
+          if (at >= 0) list.splice(at, 1);
+          if (newOwners.includes(owner)) {
+            list.push(card);
+            // Equal ids on different machines compare equal, so retain map insertion order.
+            if (list.some((other) => other !== card && other.id === card.id)) {
+              const order = new Map<ThreadCard, number>();
+              Object.keys(cards).forEach((key, position) => {
+                const current = cards[key], before = oldCards[key];
+                if (current) order.set(current, position);
+                if (before) order.set(before, position);
+              });
+              list.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+            }
+          }
+        }
+        if (list.length) workersByParent.set(owner, list); else workersByParent.delete(owner);
+      }
+      ownersByCard.set(id, newOwners);
+    }
+  } else for (const id in cards) {
     const c = cards[id];
     if (!c) continue;
-    if (!c.archivedAt) {
-      const parentId = c.parent?.threadId ?? null;
-      const launchedBy = c.launchedBy ?? null;
-      if (parentId) addWorker(threadKey(parentId, c.machine), c);
-      if (launchedBy?.threadId && launchedBy.threadId !== parentId) {
-        addWorker(resolveLauncherOwnerKey(c, launchedBy, cards, localNodeId), c);
-      }
-    }
+    const owners = ownersOf(c);
+    ownersByCard.set(id, owners);
+    for (const owner of owners) addWorker(owner, c);
   }
   const index: CardIndex = {
     workersByParent,
     sortedWorkersByParent: new Map(),
+    cards: new WeakRef(cards),
+    ownersByCard,
     previous: previous ? new WeakRef(previous) : undefined,
   };
   let indexes = cardIndexes.get(rev.token);
@@ -263,7 +337,9 @@ export function workerThreads(state: HostState, parentThreadId: string, localNod
   if (cached) return cached;
   const raw = index.workersByParent.get(parentThreadId);
   if (!raw || raw.length === 0) return EMPTY_WORKERS;
-  let sorted = raw.length === 1 ? raw : sortBotTasks(raw);
+  const keyed = raw.map((card) => ({ card, rank: BOT_TASK_BUCKET_RANK[botTaskBucket(card)], time: card.updatedAt }));
+  keyed.sort((a, b) => a.rank - b.rank || (a.time < b.time ? 1 : a.time > b.time ? -1 : 0) || a.card.id.localeCompare(b.card.id));
+  let sorted = keyed.map(({ card }) => card);
   const previous = index.previous?.deref()?.sortedWorkersByParent.get(parentThreadId);
   if (previous && previous.length === sorted.length && sorted.every((card, i) => card === previous[i])) sorted = previous;
   index.sortedWorkersByParent.set(parentThreadId, sorted);

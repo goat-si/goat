@@ -18,11 +18,13 @@ export function usePagedThreadSearch(
   projectIds: readonly ProjectId[] | undefined, pages: readonly ProjectPageState[],
   shells: readonly { environmentId: string; projectId: string }[] = [],
   scopedKeys: ReadonlySet<string> | null = null,
+  /** Launchers hold back threads (launch_pages/1): those can sit in any project, so the title read is not scoped. */
+  titleUnscoped = false,
 ) {
   const query = rawQuery.trim();
   const partial = pager !== undefined;
   const tail = useSyncExternalStore(pager?.subscribe ?? noSubscribe, pager?.getSearchSnapshot ?? noSearch, noSearch);
-  const scopes = projectIds && pages.flatMap(({ projectId, nodeId }) =>
+  const scopes = titleUnscoped ? undefined : projectIds && pages.flatMap(({ projectId, nodeId }) =>
     projectId === null ? [] : [{ projectId, ...(nodeId ? { nodeId } : {}) }]);
   const scopeKey = scopes && JSON.stringify(scopes);
   // Fully loaded checkouts have no page metadata. Retain their physical

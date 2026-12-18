@@ -14,6 +14,7 @@ import expo.modules.notifications.service.NotificationsService
 import org.json.JSONObject
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import si.goat.mobile.agentnotifications.AgentNotifications
 
 class GoatAgentNotificationsModule : Module() {
   override fun definition() = ModuleDefinition {

@@ -636,6 +636,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             mcp_eager_servers,
             disabled_built_in_skills,
             provider_order,
+            set_model_favorites,
             remote_live_access,
             pull_request_watch_policy,
             machine,
@@ -643,13 +644,15 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             // A phone may change, on this machine only, what reaches it (notifications), its own
             // composer's prompt suggestions, the default execution machine and the person's memory and Dreaming choices (#5921:
             // memory on/off, retention, L1 approval, automatic Dreaming and which providers may
-            // receive memory for Dreaming, so consent can be revoked from the phone). The Dreaming
-            // model, sync and semantic index, and every other host setting stay on a local UI.
+            // receive memory for Dreaming, so consent can be revoked from the phone) and the models
+            // the person starred in the model picker (#6330). The Dreaming model, sync and semantic
+            // index, and every other host setting stay on a local UI.
             let has_phone_patch = goat_bot_alerts.is_some()
                 || notifications.is_some()
                 || proactive_bot.is_some()
                 || default_execution_machine.is_some()
                 || prompt_suggestions.is_some()
+                || set_model_favorites.is_some()
                 || memory_enabled.is_some()
                 || memory_episodic_retention.is_some()
                 || memory_dream_enabled.is_some()

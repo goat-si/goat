@@ -10,6 +10,11 @@ export const QUIET_RESUME_MS = 5_000;
 
 export type ConnectionWakeup =
   | "suspend"
+  /**
+   * The app went to the background (mobile). Connected sockets stay open, but no redial timer, health-check tick or
+   * upgrade dial runs until a foreground wakeup (application-active*) or an explicit connect or retry.
+   */
+  | "background"
   | "application-active"
   | "application-active-probe"
   | "application-active-long"

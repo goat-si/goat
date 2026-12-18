@@ -96,12 +96,9 @@ function withSecurityHeaders(response: Response, security: Readonly<Record<strin
   });
 }
 
-/**
- * Must run synchronously during process bootstrap, before Electron emits `ready`.
- */
-export function registerDesktopSchemePrivilegesSync(
+export function desktopSchemePrivileges(
   extraSchemes: ReadonlyArray<Electron.CustomScheme> = [],
-): void {
+): Electron.CustomScheme[] {
   const privileges = {
     standard: true,
     secure: true,
@@ -109,14 +106,23 @@ export function registerDesktopSchemePrivilegesSync(
     corsEnabled: true,
     stream: true,
   };
-  Electron.protocol.registerSchemesAsPrivileged([
+  return [
     // Custom schemes skip Chromium's V8 code cache unless they opt in.
-    // Dev stays off: Vite serves changing code at stable URLs.
+    // Packaged production and nightly builds serve content-hashed bundles; Dev stays off for Vite HMR.
     { scheme: DESKTOP_PRODUCTION_SCHEME, privileges: { ...privileges, codeCache: true } },
     { scheme: DESKTOP_DEVELOPMENT_SCHEME, privileges },
-    { scheme: DESKTOP_NIGHTLY_SCHEME, privileges },
+    { scheme: DESKTOP_NIGHTLY_SCHEME, privileges: { ...privileges, codeCache: true } },
     ...extraSchemes,
-  ]);
+  ];
+}
+
+/**
+ * Must run synchronously during process bootstrap, before Electron emits `ready`.
+ */
+export function registerDesktopSchemePrivilegesSync(
+  extraSchemes: ReadonlyArray<Electron.CustomScheme> = [],
+): void {
+  Electron.protocol.registerSchemesAsPrivileged(desktopSchemePrivileges(extraSchemes));
 }
 
 // v1 resolves content types with effect/http/Mime; GOAT 2 lists what the vite build emits.
