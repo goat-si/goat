@@ -28,7 +28,7 @@ public protocol GoatCoreClientProtocol: Sendable {
     func markAllInboxRead() async throws
 
     // Thread Detail & Composer
-    func loadThreadDetail(threadID: String) async throws -> ThreadDetailSnapshot
+    func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot
     func sendMessage(
         threadID: String,
         text: String,
@@ -56,6 +56,11 @@ public extension GoatCoreClientProtocol {
     /// Convenience overload matching M2-B signature for plain-text sends.
     func sendMessage(threadID: String, text: String) async throws -> ThreadMessageItem {
         try await sendMessage(threadID: threadID, text: text, attachments: [], configuration: nil)
+    }
+
+    /// Convenience overload matching M2-B signature when machine scope is implicit.
+    func loadThreadDetail(threadID: String) async throws -> ThreadDetailSnapshot {
+        try await loadThreadDetail(threadID: threadID, machineID: nil)
     }
 }
 
@@ -124,7 +129,7 @@ public struct UnconfiguredGoatCoreClient: GoatCoreClientProtocol {
         throw GoatCoreError.coreBindingNotAttached(operation: "markAllInboxRead")
     }
 
-    public func loadThreadDetail(threadID: String) async throws -> ThreadDetailSnapshot {
+    public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadThreadDetail(\(threadID))")
     }
 

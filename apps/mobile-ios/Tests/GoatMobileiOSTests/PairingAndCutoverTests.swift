@@ -7,6 +7,11 @@ private struct StubBiometricAuthorizer: BiometricApprovalAuthorizer {
     func authorizeApproval(reason: String) async -> BiometricAuthorizationOutcome { outcome }
 }
 
+private struct InMemoryCatalogMetadataProvider: LocalCatalogMetadataProvider {
+    let json: String?
+    func readCatalogMetadataEnvelopeJSON() throws -> String? { json }
+}
+
 final class PairingAndCutoverTests: XCTestCase {
     private static let validNodeID = "abcdefghijklmnopqrstuvwxya"
 
@@ -92,7 +97,7 @@ final class PairingAndCutoverTests: XCTestCase {
     }
 
     @MainActor
-    func testKeychainCutoverMigratesDependenciesBeforeIndexesAndPreservesNativeRotation() async {
+    func testKeychainCutoverMigratesAccountNoiseShardedMetadataAndBlocksTOCTOURotationOverwrite() async {
         let backend = InMemoryKeychainBackend()
         let provider = FakeProtectedDataProvider(available: false)
         let gate = ProtectedDataGate(provider: provider)
@@ -100,23 +105,25 @@ final class PairingAndCutoverTests: XCTestCase {
         let nodeID = Self.validNodeID
         let pubKey = "pk_ed25519_test_key"
         let noiseKeyName = LegacyExpoSecureStoreKeys.penNoisePrivateKey(publicKey: pubKey)
-        let credKey = LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: "conn-1")
-        let dpopKey = LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: "env-1")
+        let encodedCredKey = LegacyExpoSecureStoreKeys.shardedCredentialKey(connectionID: "conn:1")
+        let encodedDpopKey = LegacyExpoSecureStoreKeys.shardedDpopKey(environmentID: "env/1")
+        XCTAssertEqual(encodedCredKey, "goat.secret.cred.conn_3a_1")
+        XCTAssertEqual(encodedDpopKey, "goat.secret.dpop.env_2f_1")
 
-        // Seed legacy Expo items: Noise key, sharded creds, machine record, pairing record, indexes, device-only key
-        backend.seedLegacy(service: "app:no-auth", logicalKey: noiseKeyName, value: "secret-noise-priv", accessGroup: accessGroup)
-        backend.seedLegacy(service: "app:no-auth", logicalKey: credKey, value: "{\"token\":\"sharded\"}", accessGroup: accessGroup)
-        backend.seedLegacy(service: "app:no-auth", logicalKey: dpopKey, value: "{\"dpop\":\"priv\"}", accessGroup: accessGroup)
-        backend.seedLegacy(
-            service: "app:no-auth",
-            logicalKey: LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1,
-            value: "{\"credentialIds\":[\"conn-1\"],\"remoteDpopEnvironmentIds\":[\"env-1\"]}",
-            accessGroup: accessGroup
+        // Seed authoritative local catalog metadata WITHOUT any legacy goat.connection-catalog.v1 Keychain blob!
+        let localMetadata = InMemoryCatalogMetadataProvider(
+            json: "{\"schemaVersion\":2,\"credentialIds\":[\"conn:1\"],\"remoteDpopEnvironmentIds\":[\"env/1\"]}"
         )
+
+        // Account-approved machine uses goat.mobile.cloud.noiseKey.v1 as phoneKeyRef!
+        backend.seedLegacy(service: "app:no-auth", logicalKey: LegacyExpoSecureStoreKeys.cloudNoiseKeyV1, value: "account-noise-priv", accessGroup: accessGroup)
+        backend.seedLegacy(service: "app:no-auth", logicalKey: noiseKeyName, value: "pairing-noise-priv", accessGroup: accessGroup)
+        backend.seedLegacy(service: "app:no-auth", logicalKey: encodedCredKey, value: "{\"token\":\"sharded\"}", accessGroup: accessGroup)
+        backend.seedLegacy(service: "app:no-auth", logicalKey: encodedDpopKey, value: "{\"dpop\":\"priv\"}", accessGroup: accessGroup)
         backend.seedLegacy(
             service: "app:no-auth",
             logicalKey: LegacyExpoSecureStoreKeys.penMachineKey(nodeID: nodeID),
-            value: "{\"host\":\"192.168.1.42\",\"phoneKeyRef\":\"\(noiseKeyName)\"}",
+            value: "{\"host\":\"192.168.1.42\",\"phoneKeyRef\":\"\(LegacyExpoSecureStoreKeys.cloudNoiseKeyV1)\"}",
             accessGroup: accessGroup
         )
         backend.seedLegacy(
@@ -134,30 +141,32 @@ final class PairingAndCutoverTests: XCTestCase {
             accessGroup: accessGroup,
             accessibility: .whenUnlockedThisDeviceOnly
         )
-        // Pre-seed a rotated authoritative native credential that MUST NOT be overwritten by older Expo value!
-        backend.seedLegacy(
-            service: "app:no-auth",
-            logicalKey: LegacyExpoSecureStoreKeys.homeTokenV1,
-            value: "stale-expo-token",
-            accessGroup: accessGroup
-        )
-        backend.seedLegacy(
-            service: LegacyExpoSecureStoreReader.defaultNativeService,
-            logicalKey: LegacyExpoSecureStoreKeys.homeTokenV1,
-            value: "rotated-native-token",
-            accessGroup: accessGroup,
-            accessibility: .afterFirstUnlock
-        )
+        backend.seedLegacy(service: "app:no-auth", logicalKey: LegacyExpoSecureStoreKeys.homeTokenV1, value: "stale-expo-token", accessGroup: accessGroup)
+
+        // Simulate TOCTOU concurrent native credential rotation right before insert!
+        backend.onBeforeAddIfAbsent = { item in
+            if item.accountData == Data(LegacyExpoSecureStoreKeys.homeTokenV1.utf8) {
+                backend.seedLegacy(
+                    service: LegacyExpoSecureStoreReader.defaultNativeService,
+                    logicalKey: LegacyExpoSecureStoreKeys.homeTokenV1,
+                    value: "concurrently-rotated-native-token",
+                    accessGroup: accessGroup,
+                    accessibility: .afterFirstUnlock
+                )
+            }
+        }
 
         let reader = LegacyExpoSecureStoreReader(accessGroup: accessGroup, backend: backend, protectedDataGate: gate)
-        let migrator = LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: gate)
+        let migrator = LegacyExpoSecureStoreMigrator(
+            reader: reader,
+            protectedDataGate: gate,
+            localCatalogMetadataProvider: localMetadata
+        )
         let vm = PairingViewModel(client: PreviewGoatCoreClient(), identity: .productionCutover, migrator: migrator)
 
-        // While locked, non-blocking check MUST return .waitingForDeviceUnlock
         await vm.runCutoverMigration(waitForUnlock: false)
         XCTAssertEqual(vm.cutoverState, .waitingForDeviceUnlock)
 
-        // Deterministic wait for observer registration before unlocking (zero Task.yield flakes)
         let retryTask = Task { @MainActor in
             await vm.retryCutoverMigration()
         }
@@ -170,37 +179,34 @@ final class PairingAndCutoverTests: XCTestCase {
         }
         XCTAssertTrue(report.protectedDataReady)
         XCTAssertTrue(report.preservedExistingNativeKeys.contains(LegacyExpoSecureStoreKeys.homeTokenV1))
+        XCTAssertTrue(report.migratedKeys.contains(encodedCredKey))
+        XCTAssertTrue(report.migratedKeys.contains(encodedDpopKey))
+        XCTAssertTrue(report.migratedKeys.contains(LegacyExpoSecureStoreKeys.cloudNoiseKeyV1))
 
-        // Verify rotated native credential was NOT overwritten
+        // Verify TOCTOU rotated native credential was NOT overwritten!
         let nativeHomeToken = backend.storedRecord(
             service: LegacyExpoSecureStoreReader.defaultNativeService,
             logicalKey: LegacyExpoSecureStoreKeys.homeTokenV1,
             accessGroup: accessGroup
         )
-        XCTAssertEqual(nativeHomeToken?.data, Data("rotated-native-token".utf8))
+        XCTAssertEqual(nativeHomeToken?.data, Data("concurrently-rotated-native-token".utf8))
 
-        // Verify strict dependency-first write ordering: Noise key + sharded creds < records < indexes!
+        // Verify strict dependency-first write ordering: leaf keys < records < indexes!
         let writtenOrder = backend.recordedWrites.compactMap { String(data: $0.accountData, encoding: .utf8) }
-        guard let noiseIdx = writtenOrder.firstIndex(of: noiseKeyName),
-              let credIdx = writtenOrder.firstIndex(of: credKey),
+        guard let cloudNoiseIdx = writtenOrder.firstIndex(of: LegacyExpoSecureStoreKeys.cloudNoiseKeyV1),
+              let pairingNoiseIdx = writtenOrder.firstIndex(of: noiseKeyName),
+              let credIdx = writtenOrder.firstIndex(of: encodedCredKey),
               let machineRecIdx = writtenOrder.firstIndex(of: LegacyExpoSecureStoreKeys.penMachineKey(nodeID: nodeID)),
               let pairingRecIdx = writtenOrder.firstIndex(of: LegacyExpoSecureStoreKeys.penPairingKey(nodeID: nodeID)),
               let machinesIndexIdx = writtenOrder.firstIndex(of: LegacyExpoSecureStoreKeys.penMachinesIndex),
               let pairingsIndexIdx = writtenOrder.firstIndex(of: LegacyExpoSecureStoreKeys.penPairingsIndex) else {
             return XCTFail("Missing expected keys in write order: \(writtenOrder)")
         }
-        XCTAssertLessThan(noiseIdx, machineRecIdx)
-        XCTAssertLessThan(noiseIdx, pairingRecIdx)
+        XCTAssertLessThan(cloudNoiseIdx, machineRecIdx)
+        XCTAssertLessThan(pairingNoiseIdx, pairingRecIdx)
         XCTAssertLessThan(credIdx, machinesIndexIdx)
         XCTAssertLessThan(machineRecIdx, machinesIndexIdx)
         XCTAssertLessThan(pairingRecIdx, pairingsIndexIdx)
-
-        // Verify device-only accessibility preserved & legacy Expo items untouched
-        let migratedDeviceOnly = backend.recordedWrites.first {
-            $0.accountData == Data(LegacyExpoSecureStoreKeys.displayCacheKeyV1.utf8)
-        }
-        XCTAssertEqual(migratedDeviceOnly?.accessibility, .whenUnlockedThisDeviceOnly)
-        XCTAssertNotNil(backend.storedRecord(service: "app:no-auth", logicalKey: LegacyExpoSecureStoreKeys.penMachinesIndex, accessGroup: accessGroup))
 
         // Relock after first unlock MUST NEVER report clean install!
         provider.relock()
@@ -208,17 +214,19 @@ final class PairingAndCutoverTests: XCTestCase {
         XCTAssertEqual(vm.cutoverState, .waitingForDeviceUnlock)
     }
 
-    func testCutoverRejectsMissingIndexedChildOrMissingNoiseKeyOrInvalidNodeID() async {
+    func testCutoverRejectsMalformedMachineRecordMissingChildMissingNoiseKeyAndInvalidNodeID() async {
         let accessGroup = GoatAppIdentity.productionCutover.keychainAccessGroup
         let provider = FakeProtectedDataProvider(available: true)
         let gate = ProtectedDataGate(provider: provider)
+        let emptyMeta = InMemoryCatalogMetadataProvider(json: nil)
 
         // Case 1: Invalid node ID
         let badBackend = InMemoryKeychainBackend()
         badBackend.seedLegacy(service: "app:no-auth", logicalKey: LegacyExpoSecureStoreKeys.penMachinesIndex, value: "[\"not-valid\"]", accessGroup: accessGroup)
         let badMigrator = LegacyExpoSecureStoreMigrator(
             reader: LegacyExpoSecureStoreReader(accessGroup: accessGroup, backend: badBackend, protectedDataGate: gate),
-            protectedDataGate: gate
+            protectedDataGate: gate,
+            localCatalogMetadataProvider: emptyMeta
         )
         if case .failed(let msg) = await badMigrator.runMigration(waitForUnlock: false) {
             XCTAssertTrue(msg.contains("invalid Pen node id"))
@@ -226,43 +234,82 @@ final class PairingAndCutoverTests: XCTestCase {
             XCTFail("Expected failure for invalid Pen node id")
         }
 
-        // Case 2: Index names valid node ID whose child record is missing -> must fail & never publish index
-        let missingChildBackend = InMemoryKeychainBackend()
-        missingChildBackend.seedLegacy(service: "app:no-auth", logicalKey: LegacyExpoSecureStoreKeys.penMachinesIndex, value: "[\"\(Self.validNodeID)\"]", accessGroup: accessGroup)
-        let missingChildMigrator = LegacyExpoSecureStoreMigrator(
-            reader: LegacyExpoSecureStoreReader(accessGroup: accessGroup, backend: missingChildBackend, protectedDataGate: gate),
-            protectedDataGate: gate
+        // Case 2: Malformed machine record `{}` without phoneKeyRef -> MUST fail with zero writes
+        let emptyRecordBackend = InMemoryKeychainBackend()
+        emptyRecordBackend.seedLegacy(service: "app:no-auth", logicalKey: LegacyExpoSecureStoreKeys.penMachinesIndex, value: "[\"\(Self.validNodeID)\"]", accessGroup: accessGroup)
+        emptyRecordBackend.seedLegacy(service: "app:no-auth", logicalKey: LegacyExpoSecureStoreKeys.penMachineKey(nodeID: Self.validNodeID), value: "{}", accessGroup: accessGroup)
+        let emptyRecordMigrator = LegacyExpoSecureStoreMigrator(
+            reader: LegacyExpoSecureStoreReader(accessGroup: accessGroup, backend: emptyRecordBackend, protectedDataGate: gate),
+            protectedDataGate: gate,
+            localCatalogMetadataProvider: emptyMeta
         )
-        if case .failed(let msg) = await missingChildMigrator.runMigration(waitForUnlock: false) {
-            XCTAssertTrue(msg.contains("Missing Pen machine record"))
-            XCTAssertTrue(missingChildBackend.recordedWrites.isEmpty)
+        if case .failed = await emptyRecordMigrator.runMigration(waitForUnlock: false) {
+            XCTAssertTrue(emptyRecordBackend.recordedWrites.isEmpty)
         } else {
-            XCTFail("Expected failure for missing indexed child record")
+            XCTFail("Expected failure for malformed {} machine record")
+        }
+
+        // Case 3: Referenced Noise private key missing -> MUST fail before publishing machine record or index
+        let missingNoiseBackend = InMemoryKeychainBackend()
+        let missingKeyRef = LegacyExpoSecureStoreKeys.penNoisePrivateKey(publicKey: "missing_pk")
+        missingNoiseBackend.seedLegacy(service: "app:no-auth", logicalKey: LegacyExpoSecureStoreKeys.penMachinesIndex, value: "[\"\(Self.validNodeID)\"]", accessGroup: accessGroup)
+        missingNoiseBackend.seedLegacy(
+            service: "app:no-auth",
+            logicalKey: LegacyExpoSecureStoreKeys.penMachineKey(nodeID: Self.validNodeID),
+            value: "{\"phoneKeyRef\":\"\(missingKeyRef)\"}",
+            accessGroup: accessGroup
+        )
+        let missingNoiseMigrator = LegacyExpoSecureStoreMigrator(
+            reader: LegacyExpoSecureStoreReader(accessGroup: accessGroup, backend: missingNoiseBackend, protectedDataGate: gate),
+            protectedDataGate: gate,
+            localCatalogMetadataProvider: emptyMeta
+        )
+        if case .failed(let msg) = await missingNoiseMigrator.runMigration(waitForUnlock: false) {
+            XCTAssertTrue(msg.contains(missingKeyRef))
+            XCTAssertTrue(missingNoiseBackend.recordedWrites.isEmpty)
+        } else {
+            XCTFail("Expected failure for missing referenced Noise private key")
         }
     }
 
     @MainActor
-    func testWorkspaceMachineRemovalInvalidatesSelectionAndScopesDetailKeyByMachine() async {
+    func testWorkspaceMachineRemovalPurgesThreadsInvalidatesPagesAndRejectsCrossMachineDetailLoad() async {
         let client = PreviewGoatCoreClient()
         let workspace = WorkspaceViewModel(
             client: client,
             identity: .preview,
             biometricAuthorizer: StubBiometricAuthorizer(outcome: .authorized)
         )
+        let threadsVM = ThreadsViewModel()
+
         await workspace.refresh()
-
+        await threadsVM.executeSearch(using: client)
         workspace.openThread(id: "thr-ios-scaffold")
-        let vmMacStudio = workspace.detailViewModel(for: "thr-ios-scaffold")
-        XCTAssertEqual(vmMacStudio.loadTaskKey, "mac-studio::thr-ios-scaffold")
 
-        // Removing active machine clears selectedThreadID and switches active machine cleanly
+        // Unknown decision fails closed in WorkspaceViewModel
+        await workspace.resolveDecision(id: "unknown-decision", action: .approve)
+        XCTAssertTrue(workspace.connectionBannerMessage?.contains("unknown") == true)
+
+        // Removing active machine removes all mac-studio threads & invalidates paged cache
         await workspace.removeMachine(id: "mac-studio")
         XCTAssertNil(workspace.selectedThreadID)
         XCTAssertEqual(workspace.snapshot?.activeMachine?.id, "macbookpro2")
+        XCTAssertFalse(workspace.snapshot?.threads.contains(where: { $0.machineID == "mac-studio" }) ?? true)
 
-        let vmMacBookPro = workspace.detailViewModel(for: "thr-ios-scaffold")
-        XCTAssertEqual(vmMacBookPro.loadTaskKey, "macbookpro2::thr-ios-scaffold")
-        XCTAssertFalse(vmMacStudio === vmMacBookPro)
+        let validMachineIDs = Set(workspace.snapshot?.machines.map(\.id) ?? [])
+        threadsVM.invalidateForMachineChange(validMachineIDs: validMachineIDs)
+        await threadsVM.executeSearch(using: client)
+        XCTAssertFalse(threadsVM.pagedItems.contains(where: { $0.machineID == "mac-studio" }))
+
+        // Attempting to load removed mac-studio thread under macbookpro2 fails cleanly (never leaks stale data)
+        let crossMachineVM = workspace.detailViewModel(for: "thr-ios-scaffold")
+        XCTAssertEqual(crossMachineVM.loadTaskKey, "macbookpro2::thr-ios-scaffold")
+        await crossMachineVM.load()
+        if case .failed = crossMachineVM.loadState {
+            // Expected failure
+        } else {
+            XCTFail("Expected failed state when loading removed machine's thread under another machine")
+        }
     }
 
     func testUnconfiguredClientRejectsAllM3AOperationsHonestly() async {

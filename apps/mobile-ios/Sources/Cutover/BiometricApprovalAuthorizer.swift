@@ -3,7 +3,7 @@ import Foundation
 import LocalAuthentication
 #endif
 
-/// Result of enforcing biometric / device-owner authentication before resolving a protected approval.
+/// Result of enforcing biometric authentication before resolving a protected approval.
 public enum BiometricAuthorizationOutcome: Sendable, Equatable {
     case authorized
     case cancelled
@@ -30,20 +30,22 @@ public struct FailClosedBiometricAuthorizer: BiometricApprovalAuthorizer {
 }
 
 #if canImport(LocalAuthentication)
-/// Production iOS/macOS authenticator backed by `LocalAuthentication.LAContext`.
-/// Always fails closed on denial, cancellation, or unavailable policy.
+/// Production iOS/macOS biometric-only authenticator backed by `LocalAuthentication.LAContext`
+/// using `.deviceOwnerAuthenticationWithBiometrics` (strictly no passcode fallback).
+/// Always fails closed on denial, cancellation, or unavailable biometrics.
 public struct LocalAuthenticationBiometricAuthorizer: BiometricApprovalAuthorizer {
     public init() {}
 
     public func authorizeApproval(reason: String) async -> BiometricAuthorizationOutcome {
         let context = LAContext()
+        context.localizedFallbackTitle = ""
         var policyError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
-            return .unavailable(policyError?.localizedDescription ?? "Device authentication is unavailable.")
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &policyError) else {
+            return .unavailable(policyError?.localizedDescription ?? "Biometric authentication is unavailable.")
         }
 
         return await withCheckedContinuation { continuation in
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
+            context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, error in
                 if success {
                     continuation.resume(returning: .authorized)
                     return
@@ -52,14 +54,14 @@ public struct LocalAuthenticationBiometricAuthorizer: BiometricApprovalAuthorize
                     switch laError.code {
                     case .userCancel, .systemCancel, .appCancel:
                         continuation.resume(returning: .cancelled)
-                    case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
+                    case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet, .biometryLockout:
                         continuation.resume(returning: .unavailable(laError.localizedDescription))
                     default:
                         continuation.resume(returning: .denied(laError.localizedDescription))
                     }
                 } else {
                     continuation.resume(
-                        returning: .denied(error?.localizedDescription ?? "Authentication failed.")
+                        returning: .denied(error?.localizedDescription ?? "Biometric authentication failed.")
                     )
                 }
             }

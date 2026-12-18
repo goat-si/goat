@@ -150,7 +150,7 @@ public final class ThreadDetailViewModel {
         let gen = loadGeneration
         loadState = .loading
         do {
-            let detail = try await client.loadThreadDetail(threadID: threadID)
+            let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
             guard gen == loadGeneration else { return }
             applyLoadedDetail(detail)
         } catch {
@@ -293,9 +293,26 @@ public final class ThreadDetailViewModel {
         stagedAttachments.append(attachment)
     }
 
-    /// Validates and stages real files picked via `.fileImporter` (never fabricates placeholder files).
-    public func stageImportedFileURLs(_ urls: [URL]) {
+    /// Validates readability and copies picked files into app-owned staging while security-scoped access
+    /// is active so attachment bytes stay readable after file picker dismissal and across offline outbox retry.
+    public func stageImportedFileURLs(_ urls: [URL], stagingDirectory: URL? = nil) {
         sendErrorMessage = nil
+        let targetDir: URL
+        if let stagingDirectory {
+            targetDir = stagingDirectory
+        } else {
+            let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            targetDir = base.appendingPathComponent("t3-composer-attachments", isDirectory: true)
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        } catch {
+            sendErrorMessage = "Could not prepare attachment staging folder: \(error.localizedDescription)"
+            return
+        }
+
         for url in urls {
             let didAccess = url.startAccessingSecurityScopedResource()
             defer {
@@ -307,21 +324,40 @@ public final class ThreadDetailViewModel {
                 sendErrorMessage = "Only local files can be attached."
                 continue
             }
-            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .isRegularFileKey])
-            guard values?.isRegularFile != false else {
+            guard FileManager.default.fileExists(atPath: url.path),
+                  FileManager.default.isReadableFile(atPath: url.path) else {
+                sendErrorMessage = "Selected file '\(url.lastPathComponent)' could not be read."
+                continue
+            }
+            let values: URLResourceValues
+            do {
+                values = try url.resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey])
+            } catch {
+                sendErrorMessage = "Could not inspect '\(url.lastPathComponent)': \(error.localizedDescription)"
+                continue
+            }
+            guard values.isRegularFile == true else {
                 sendErrorMessage = "Folders cannot be attached directly."
                 continue
             }
-            let byteSize = Int64(values?.fileSize ?? 0)
-            let mimeType = values?.contentType?.preferredMIMEType ?? "application/octet-stream"
-            let item = ComposerAttachmentItem(
-                id: "att-\(url.lastPathComponent)-\(byteSize)-\(url.path.hashValue)",
-                fileName: url.lastPathComponent,
-                mimeType: mimeType,
-                sizeLabel: StorageCacheBreakdown.formatBytes(byteSize),
-                localURI: url.absoluteString
-            )
-            addStagedAttachment(item)
+
+            let sanitizedName = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+            let stagedURL = targetDir.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(sanitizedName)")
+            do {
+                let data = try Data(contentsOf: url)
+                try data.write(to: stagedURL, options: .atomic)
+                let mimeType = values.contentType?.preferredMIMEType ?? "application/octet-stream"
+                let item = ComposerAttachmentItem(
+                    id: "att-\(stagedURL.lastPathComponent)",
+                    fileName: sanitizedName,
+                    mimeType: mimeType,
+                    sizeLabel: StorageCacheBreakdown.formatBytes(Int64(data.count)),
+                    localURI: stagedURL.absoluteString
+                )
+                addStagedAttachment(item)
+            } catch {
+                sendErrorMessage = "Could not copy '\(sanitizedName)' into staging: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -331,10 +367,15 @@ public final class ThreadDetailViewModel {
 
     public func resolveInlineApproval(decisionID: String, action: InboxDecisionAction) async {
         sendErrorMessage = nil
-        let matchingApproval = messages.compactMap(\.inlineApproval).first { $0.decisionID == decisionID }
-        if action == .approve, (matchingApproval?.requiresBiometricApproval ?? false) {
+        // Fail closed if approval metadata is missing or already resolved.
+        guard let matchingApproval = messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
+              matchingApproval.resolutionLabel == nil else {
+            sendErrorMessage = "Cannot resolve unknown or already-resolved approval \(decisionID)."
+            return
+        }
+        if action == .approve && matchingApproval.requiresBiometricApproval {
             let outcome = await biometricAuthorizer.authorizeApproval(
-                reason: "Authenticate to approve: \(matchingApproval?.title ?? "Protected action")"
+                reason: "Authenticate to approve: \(matchingApproval.title)"
             )
             switch outcome {
             case .authorized:
@@ -344,6 +385,13 @@ public final class ThreadDetailViewModel {
                 return
             case .denied(let reason), .unavailable(let reason):
                 sendErrorMessage = reason
+                return
+            }
+            // Revalidate decision identity after biometric prompt before dispatching.
+            guard let current = messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
+                  current == matchingApproval,
+                  current.resolutionLabel == nil else {
+                sendErrorMessage = "Approval \(decisionID) changed before authorization completed."
                 return
             }
         }

@@ -3,12 +3,20 @@ import Foundation
 extension PreviewGoatCoreClient {
     // MARK: - Thread Detail & Composer
 
-    public func loadThreadDetail(threadID: String) async throws -> ThreadDetailSnapshot {
+    public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         try checkForcedError()
         return try lock.withLock {
+            if let machineID, !snapshot.machines.contains(where: { $0.id == machineID }) {
+                throw GoatCoreError.environmentOffline(environmentID: machineID)
+            }
             let allThreads = snapshot.threads + page2Threads
             guard let summary = allThreads.first(where: { $0.id == threadID }) else {
                 throw GoatCoreError.rpcFailure(message: "Thread \(threadID) not found")
+            }
+            if let machineID, summary.machineID != machineID {
+                throw GoatCoreError.rpcFailure(
+                    message: "Thread \(threadID) belongs to \(summary.machineID), not \(machineID)."
+                )
             }
             let config = composerConfigByThreadID[threadID] ?? ComposerConfiguration(
                 modelID: "claude-opus-4-6",

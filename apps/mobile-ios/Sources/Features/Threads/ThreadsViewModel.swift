@@ -86,6 +86,8 @@ public final class ThreadsViewModel {
     public func executeSearch(using client: any GoatCoreClientProtocol) async {
         searchGeneration &+= 1
         let gen = searchGeneration
+        nextCursor = nil
+        hasMore = false
         actionErrorMessage = nil
         do {
             let page = try await client.searchThreads(query: activeSearchQuery)
@@ -97,6 +99,19 @@ public final class ThreadsViewModel {
         } catch {
             guard gen == searchGeneration else { return }
             actionErrorMessage = error.localizedDescription
+        }
+    }
+
+    /// Invalidates cached remote search pages and stale machine filters whenever the host list
+    /// or active host changes (preventing removed-machine rows from lingering).
+    public func invalidateForMachineChange(validMachineIDs: Set<String>) {
+        searchGeneration &+= 1
+        pagedItems = []
+        nextCursor = nil
+        hasMore = false
+        hasSyncedRemoteSearch = false
+        if let selected = selectedMachineID, !validMachineIDs.contains(selected) {
+            selectedMachineID = nil
         }
     }
 

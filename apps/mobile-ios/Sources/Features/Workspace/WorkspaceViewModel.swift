@@ -175,9 +175,11 @@ public final class WorkspaceViewModel {
     }
 
     public func resolveDecision(id: String, action: InboxDecisionAction) async {
-        if action == .approve,
-           let item = snapshot?.inboxItems.first(where: { $0.id == id }),
-           item.requiresBiometricApproval {
+        guard let item = snapshot?.inboxItems.first(where: { $0.id == id }) else {
+            connectionBannerMessage = "Cannot resolve unknown decision \(id)."
+            return
+        }
+        if action == .approve && item.requiresBiometricApproval {
             let authOutcome = await biometricAuthorizer.authorizeApproval(
                 reason: "Authenticate to approve: \(item.title)"
             )
@@ -189,6 +191,11 @@ public final class WorkspaceViewModel {
                 return
             case .denied(let reason), .unavailable(let reason):
                 connectionBannerMessage = reason
+                return
+            }
+            // Revalidate decision identity after suspension before dispatching resolution.
+            guard snapshot?.inboxItems.first(where: { $0.id == id }) == item else {
+                connectionBannerMessage = "Decision \(id) changed before approval completed."
                 return
             }
         }

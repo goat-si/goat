@@ -214,8 +214,8 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.markAllInboxRead()
     }
 
-    func loadThreadDetail(threadID: String) async throws -> ThreadDetailSnapshot {
-        try await inner.loadThreadDetail(threadID: threadID)
+    func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
+        try await inner.loadThreadDetail(threadID: threadID, machineID: machineID)
     }
 
     func sendMessage(

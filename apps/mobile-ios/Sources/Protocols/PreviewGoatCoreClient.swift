@@ -108,9 +108,22 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     public func removeMachine(id: String) async throws -> WorkspaceSnapshot {
         try checkForcedError()
         return lock.withLock {
+            let removedMachine = snapshot.machines.first(where: { $0.id == id })
+            let removedName = removedMachine?.name
             let remaining = snapshot.machines.filter { $0.id != id }
+            let remainingThreads = snapshot.threads.filter { $0.machineID != id && $0.machineName != removedName }
+            page2Threads = page2Threads.filter { $0.machineID != id && $0.machineName != removedName }
+            let remainingThreadIDs = Set((remainingThreads + page2Threads).map(\.id))
+            let remainingBots = snapshot.bots.filter { $0.machineName != removedName && $0.machineName != id }
+            let remainingInbox = snapshot.inboxItems.filter { remainingThreadIDs.contains($0.threadID) }
             let active = snapshot.activeMachine?.id == id ? remaining.first : snapshot.activeMachine
-            snapshot = copySnapshot(activeMachine: active, machines: remaining)
+            snapshot = copySnapshot(
+                activeMachine: active,
+                machines: remaining,
+                bots: remainingBots,
+                threads: remainingThreads,
+                inboxItems: remainingInbox
+            )
             return snapshot
         }
     }

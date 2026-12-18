@@ -19,6 +19,7 @@ public final class GoatAppBootstrap: Sendable {
         protectedDataGate: ProtectedDataGate,
         taskRunner: any SuspensionBackgroundTaskRunner,
         keychainBackend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend(),
+        localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)? = nil,
         suspensionCoordinator: SerialSuspensionCoordinator = SerialSuspensionCoordinator()
     ) {
         self.identity = identity
@@ -31,7 +32,9 @@ public final class GoatAppBootstrap: Sendable {
         self.legacySecureStoreReader = reader
         self.legacySecureStoreMigrator = LegacyExpoSecureStoreMigrator(
             reader: reader,
-            protectedDataGate: protectedDataGate
+            protectedDataGate: protectedDataGate,
+            localCatalogMetadataProvider: localCatalogMetadataProvider
+                ?? UserDefaultsCatalogMetadataProvider(appGroupIdentifier: identity.appGroupIdentifier)
         )
         self.suspensionCoordinator = suspensionCoordinator
         self.suspensionDriver = GoatSuspensionDriver(

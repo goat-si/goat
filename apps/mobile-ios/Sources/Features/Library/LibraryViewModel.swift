@@ -12,6 +12,8 @@ public final class LibraryViewModel {
     public private(set) var actionErrorMessage: String?
 
     private var privacyWriteGeneration: UInt64 = 0
+    private var pendingPrivacyWrite: NotificationPrivacyMode?
+    private var isDrainingPrivacyWrites: Bool = false
     private var appearanceWriteGeneration: UInt64 = 0
 
     public init() {}
@@ -42,29 +44,38 @@ public final class LibraryViewModel {
         }
     }
 
+    /// Serializes persistent privacy writes so rapid toggles execute in order without racing the backend.
     public func updateNotificationPrivacy(
         _ mode: NotificationPrivacyMode,
         using client: any GoatCoreClientProtocol
     ) async {
         privacyWriteGeneration &+= 1
-        let gen = privacyWriteGeneration
-        actionErrorMessage = nil
-        do {
-            let saved = try await client.updateNotificationPrivacy(mode)
-            guard gen == privacyWriteGeneration else { return }
-            if case .loaded(let existing) = settingsState {
-                settingsState = .loaded(
-                    LibrarySettingsSnapshot(
-                        notificationPrivacy: saved,
-                        appearance: existing.appearance,
-                        storage: existing.storage,
-                        diagnostics: existing.diagnostics
+        pendingPrivacyWrite = mode
+        guard !isDrainingPrivacyWrites else { return }
+        isDrainingPrivacyWrites = true
+        defer { isDrainingPrivacyWrites = false }
+
+        while let nextMode = pendingPrivacyWrite {
+            pendingPrivacyWrite = nil
+            let gen = privacyWriteGeneration
+            actionErrorMessage = nil
+            do {
+                let saved = try await client.updateNotificationPrivacy(nextMode)
+                if gen == privacyWriteGeneration, case .loaded(let existing) = settingsState {
+                    settingsState = .loaded(
+                        LibrarySettingsSnapshot(
+                            notificationPrivacy: saved,
+                            appearance: existing.appearance,
+                            storage: existing.storage,
+                            diagnostics: existing.diagnostics
+                        )
                     )
-                )
+                }
+            } catch {
+                if gen == privacyWriteGeneration {
+                    actionErrorMessage = error.localizedDescription
+                }
             }
-        } catch {
-            guard gen == privacyWriteGeneration else { return }
-            actionErrorMessage = error.localizedDescription
         }
     }
 

@@ -166,7 +166,12 @@ public final class LegacyExpoSecureStoreReader: Sendable {
             accessGroup: accessGroup,
             accessibility: targetAccessibility
         )
-        let writeStatus = backend.upsert(writeItem)
+        let writeStatus: OSStatus = overwriteExistingNative
+            ? backend.upsert(writeItem)
+            : backend.addIfAbsent(writeItem)
+        if writeStatus == errSecDuplicateItem && !overwriteExistingNative {
+            return .alreadyPresentInNative
+        }
         if writeStatus == errSecInteractionNotAllowed {
             return .postponedInteractionNotAllowed
         }

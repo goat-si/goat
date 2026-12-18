@@ -44,8 +44,8 @@ public final class InboxViewModel {
         inlineAnswerDrafts[itemID] = text
     }
 
-    /// Resolves an approval decision. When `item.requiresBiometricApproval` is true and `action == .approve`,
-    /// requires verified biometric authorization before dispatching to `client.resolveDecision`.
+    /// Resolves an approval decision. Requires full `InboxDecisionItem` metadata (never accepts bare IDs)
+    /// so biometric-protected decisions always enforce verified biometric authorization before dispatching.
     public func resolve(
         item: InboxDecisionItem,
         action: InboxDecisionAction,
@@ -68,27 +68,6 @@ public final class InboxViewModel {
             }
             try await client.resolveDecision(decisionID: item.id, action: action)
         }
-    }
-
-    /// Resolves an unprotected decision by ID (fail-closed if caller requires biometric enforcement).
-    public func resolve(
-        itemID: String,
-        action: InboxDecisionAction,
-        requiresBiometricApproval: Bool = false,
-        using client: any GoatCoreClientProtocol,
-        authorizer: any BiometricApprovalAuthorizer = FailClosedBiometricAuthorizer()
-    ) async -> Bool {
-        let synthetic = InboxDecisionItem(
-            id: itemID,
-            threadID: "",
-            kind: .approval,
-            title: "Protected approval",
-            summary: "",
-            sourceLabel: "",
-            ageLabel: "",
-            requiresBiometricApproval: requiresBiometricApproval
-        )
-        return await resolve(item: synthetic, action: action, using: client, authorizer: authorizer)
     }
 
     public func submitAnswer(

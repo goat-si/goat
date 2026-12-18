@@ -94,17 +94,32 @@ final class ThreadDetailComposerTests: XCTestCase {
         await vm.updateComposerConfiguration(nextConfig)
         XCTAssertEqual(vm.composerConfig, nextConfig)
 
-        // Real file staging via stageImportedFileURLs (zero fabricated snippet files)
+        // Real file staging copies bytes into app-owned staging while access is active and rejects nonexistent files
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-m3a-\(UUID().uuidString)")
+        let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-m3a-stage-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        let patchURL = tempDir.appendingPathComponent("real-diff.patch")
-        try Data("diff --git a/a.swift b/a.swift\n".utf8).write(to: patchURL)
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+            try? FileManager.default.removeItem(at: stagingDir)
+        }
 
-        vm.stageImportedFileURLs([patchURL])
+        // Nonexistent file MUST be rejected (zero staged attachments + explicit error)
+        let missingURL = tempDir.appendingPathComponent("does-not-exist.txt")
+        vm.stageImportedFileURLs([missingURL], stagingDirectory: stagingDir)
+        XCTAssertTrue(vm.stagedAttachments.isEmpty)
+        XCTAssertNotNil(vm.sendErrorMessage)
+
+        let patchURL = tempDir.appendingPathComponent("real-diff.patch")
+        let patchPayload = Data("diff --git a/a.swift b/a.swift\n".utf8)
+        try patchPayload.write(to: patchURL)
+
+        vm.stageImportedFileURLs([patchURL], stagingDirectory: stagingDir)
         XCTAssertEqual(vm.stagedAttachments.count, 1)
         XCTAssertEqual(vm.stagedAttachments[0].fileName, "real-diff.patch")
-        XCTAssertEqual(vm.stagedAttachments[0].localURI, patchURL.absoluteString)
+        // Delete original file to prove staged copy retains bytes after picker dismissal / scope end
+        try FileManager.default.removeItem(at: patchURL)
+        let stagedFileURL = try XCTUnwrap(URL(string: vm.stagedAttachments[0].localURI))
+        XCTAssertEqual(try Data(contentsOf: stagedFileURL), patchPayload)
 
         vm.draftText = "Review attached patch"
         await vm.sendDraft()
@@ -117,13 +132,17 @@ final class ThreadDetailComposerTests: XCTestCase {
         let client = PreviewGoatCoreClient()
         client.simulateOfflineForThreadIDs.insert("thr-keychain")
 
-        // Fail-closed authorizer blocks biometric inline approval
+        // Fail-closed authorizer blocks biometric inline approval AND unknown decision IDs fail closed
         let failClosedVM = ThreadDetailViewModel(
             threadID: "thr-keychain",
             machineID: "mac-studio",
             client: client,
             biometricAuthorizer: ThreadTestBiometricAuthorizer(outcome: .denied("Biometric check failed"))
         )
+        // Before load() populates metadata, approving dec-1 MUST fail closed!
+        await failClosedVM.resolveInlineApproval(decisionID: "dec-1", action: .approve)
+        XCTAssertTrue(failClosedVM.sendErrorMessage?.contains("unknown") == true)
+
         await failClosedVM.load()
         XCTAssertTrue(failClosedVM.isMachineOffline)
 

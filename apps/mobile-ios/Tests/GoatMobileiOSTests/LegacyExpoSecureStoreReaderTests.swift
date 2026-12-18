@@ -91,6 +91,7 @@ final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable
     private(set) var recordedWrites: [NativeKeychainWriteItem] = []
     var simulateInteractionNotAllowed: Bool = false
     var corruptNextReadBackForService: String?
+    var onBeforeAddIfAbsent: ((NativeKeychainWriteItem) -> Void)?
 
     func seedLegacy(
         service: String,
@@ -157,6 +158,28 @@ final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable
                 genericData: item.genericData,
                 accessGroup: item.accessGroup
             )
+            store[key] = StoredRecord(data: item.valueData, accessibility: item.accessibility)
+            return errSecSuccess
+        }
+    }
+
+    func addIfAbsent(_ item: NativeKeychainWriteItem) -> OSStatus {
+        let hook = lock.withLock { onBeforeAddIfAbsent }
+        hook?(item)
+        return lock.withLock {
+            if simulateInteractionNotAllowed {
+                return errSecInteractionNotAllowed
+            }
+            let key = EntryKey(
+                service: item.service,
+                accountData: item.accountData,
+                genericData: item.genericData,
+                accessGroup: item.accessGroup
+            )
+            if store[key] != nil {
+                return errSecDuplicateItem
+            }
+            recordedWrites.append(item)
             store[key] = StoredRecord(data: item.valueData, accessibility: item.accessibility)
             return errSecSuccess
         }

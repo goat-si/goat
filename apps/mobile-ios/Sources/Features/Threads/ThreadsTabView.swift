@@ -51,6 +51,15 @@ public struct ThreadsTabView: View {
         .onChange(of: viewModel.searchQuery) { _, _ in
             Task { await viewModel.executeSearch(using: workspace.client) }
         }
+        .onChange(of: workspace.snapshot?.machines.map(\.id) ?? []) { _, machineIDs in
+            viewModel.invalidateForMachineChange(validMachineIDs: Set(machineIDs))
+            Task { await viewModel.executeSearch(using: workspace.client) }
+        }
+        .onChange(of: workspace.snapshot?.activeMachine?.id) { _, _ in
+            let valid = Set(workspace.snapshot?.machines.map(\.id) ?? [])
+            viewModel.invalidateForMachineChange(validMachineIDs: valid)
+            Task { await viewModel.executeSearch(using: workspace.client) }
+        }
         .task {
             if case .loaded = workspace.loadState, !viewModel.hasSyncedRemoteSearch {
                 await viewModel.executeSearch(using: workspace.client)
