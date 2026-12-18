@@ -326,6 +326,9 @@ jobs:
       # on goat2 (a tag run reads the caches of the default branch). Its steps up to the cache are these, with the same
       # env, so the rust-cache key (toolchains, CARGO_*, CFLAGS, CXXFLAGS, RUST*) matches; signpath-workflows.test.ts
       # checks both. A release run never saves. Stable restores nothing: the build SignPath signs starts cold.
+      # The CRT/SDK cache holds XWIN_CACHE_DIR/xwin only (its DONE mark skips the download), never the clang-cl symlink
+      # cargo-xwin 0.24.2 writes beside it: a restored link to a moved clang makes its setup fail with EEXIST. Its key is
+      # used by no other job (setup-cargo-xwin caches the whole XWIN_CACHE_DIR under xwin-cache-v0.24.2-*).
       - name: Restore the Rust build cache
         if: ${{ runner.environment == 'github-hosted' && needs.prepare.outputs.channel == 'nightly' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -339,8 +342,8 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' && needs.prepare.outputs.channel == 'nightly' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: ${{ runner.temp }}/xwin-cache
-          key: xwin-cache-v0.24.2-${{ matrix.rust_target }}
+          path: ${{ runner.temp }}/xwin-cache/xwin
+          key: goat2-release-xwin-v0.24.2-${{ matrix.rust_target }}
 
       - name: Build Rust host binaries
         run: |

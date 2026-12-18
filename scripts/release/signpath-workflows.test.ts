@@ -578,7 +578,14 @@ NodeTest.test("Windows cross-build cache: ci.yml warms it on goat2 with the rele
   NodeAssert.match(stepUses(releaseXwin), /^actions\/cache\/restore@[0-9a-f]{40}$/, "a release run restores and never saves");
   NodeAssert.match(stepUses(warmXwin), /^actions\/cache@[0-9a-f]{40}$/);
   NodeAssert.equal(stepUses(releaseXwin).split("@")[1], stepUses(warmXwin).split("@")[1]);
-  NodeAssert.deepEqual([...stepWith(releaseXwin)], [["path", "${{ runner.temp }}/xwin-cache"], ["key", "xwin-cache-v0.24.2-${{ matrix.rust_target }}"]]);
+  // Only XWIN_CACHE_DIR/xwin (CRT, SDK and the DONE mark): cargo-xwin 0.24.2 fails on a restored clang-cl symlink whose
+  // target moved, and the key is the release cross-build's own (setup-cargo-xwin writes xwin-cache-v0.24.2-*).
+  NodeAssert.deepEqual([...stepWith(releaseXwin)], [["path", "${{ runner.temp }}/xwin-cache/xwin"], ["key", "goat2-release-xwin-v0.24.2-${{ matrix.rust_target }}"]]);
+  const githubDir = new URL("../../.github/", import.meta.url);
+  const keyUsers = (NodeFS.readdirSync(githubDir, { recursive: true }) as string[])
+    .filter((name) => /\.ya?ml$/.test(name) && NodeFS.readFileSync(new URL(name, githubDir), "utf8").includes("goat2-release-xwin-"))
+    .map((name) => name.split(NodePath.sep).join("/")).sort();
+  NodeAssert.deepEqual(keyUsers, ["workflows/ci.yml", "workflows/goat2-windows-release.yml"], "no other job writes or reads the release CRT/SDK cache");
   NodeAssert.deepEqual([...stepWith(warmXwin)], [...stepWith(releaseXwin)]);
   NodeAssert.match(jobSteps(xbuild).get("Install pinned cargo-xwin and the LLVM tools path") ?? "", /\n\s+echo "XWIN_CACHE_DIR=\$RUNNER_TEMP\/xwin-cache" >> "\$GITHUB_ENV"\n/);
   const releaseNames = releaseSteps.map(([name]) => name);

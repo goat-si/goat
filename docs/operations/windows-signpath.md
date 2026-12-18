@@ -77,10 +77,12 @@ A cold cross-build of all four binaries in one four-core job took 101 minutes fo
 `desktop_windows` waited for it. Three things keep the Windows run shorter.
 
 - The host and aux jobs build in parallel (step 4 above).
-- Nightly cross-builds set `CARGO_PROFILE_RELEASE_LTO=false` (Cargo's per-crate thin-local LTO). Stable leaves it unset,
+- Nightly Rust builds set `CARGO_PROFILE_RELEASE_LTO=false` (Cargo's per-crate thin-local LTO), in the cross-builds and in
+  a desktop leg that builds natively. Stable leaves it unset,
   so `lto = "thin"` from `Cargo.toml` applies in full.
 - Nightly cross-builds restore the dependency cache (`Swatinem/rust-cache`, shared key
-  `goat2-release-xbuild-v2-<key>-nightly`) and the MSVC CRT and Windows SDK download (`xwin-cache-v0.24.2-<target>`).
+  `goat2-release-xbuild-v2-<key>-nightly`) and the MSVC CRT and Windows SDK download (`goat2-release-xwin-v0.24.2-<target>`,
+  only `XWIN_CACHE_DIR/xwin`, so cargo-xwin's `clang-cl` symlink is made fresh on each runner).
   The `ci.yml` job `warm-windows-xbuild-cache` saves both on `goat2` when `ci.yml` is dispatched there with
   `lane=warm-hosted-cache`. A run on a tag can only read caches saved on the default branch, and a release
   run never saves one. Dispatch that lane after the Rust manifests, the lockfile or the toolchain change. The warm job runs the
