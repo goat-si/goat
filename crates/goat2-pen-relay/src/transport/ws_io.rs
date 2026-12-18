@@ -126,30 +126,7 @@ impl WsConn {
     pub async fn write_frame(&self, opcode: u8, payload: &[u8]) -> io::Result<()> {
         let write = async {
             let mut w = self.w.lock().await;
-            if self.state().sent || self.abort.is_aborted() {
-                return Err(closed());
-            }
-            let mut head = frame_header(opcode, payload.len());
-            if payload.len() <= READ_CHUNK {
-                head.extend_from_slice(payload);
-                w.write_all(&head).await?;
-            } else {
-                w.write_all(&head).await?;
-                w.write_all(payload).await?;
-            }
-            w.flush().await?;
-            if opcode == OP_CLOSE {
-                let received = {
-                    let mut st = self.state();
-                    st.sent = true;
-                    st.received
-                };
-                self.close_sent.notify_waiters();
-                if received && !self.cas_closing() {
-                    self.abort.abort();
-                }
-            }
-            Ok(())
+            self.write_locked(&mut w, opcode, payload).await
         };
         tokio::select! {
             biased;
@@ -158,25 +135,69 @@ impl WsConn {
         }
     }
 
+    /// The frame itself, with the write lock held.
+    async fn write_locked(&self, w: &mut BoxWrite, opcode: u8, payload: &[u8]) -> io::Result<()> {
+        if self.state().sent || self.abort.is_aborted() {
+            return Err(closed());
+        }
+        let mut head = frame_header(opcode, payload.len());
+        if payload.len() <= READ_CHUNK {
+            head.extend_from_slice(payload);
+            w.write_all(&head).await?;
+        } else {
+            w.write_all(&head).await?;
+            w.write_all(payload).await?;
+        }
+        w.flush().await?;
+        if opcode == OP_CLOSE {
+            let received = {
+                let mut st = self.state();
+                st.sent = true;
+                st.received
+            };
+            self.close_sent.notify_waiters();
+            if received && !self.cas_closing() {
+                self.abort.abort();
+            }
+        }
+        Ok(())
+    }
+
     /// A control frame within five seconds, waiting for the write lock included (`writeControl`).
     pub async fn write_control(&self, opcode: u8, payload: &[u8]) -> io::Result<()> {
         self.write_control_until(tokio::time::Instant::now() + CONTROL_WAIT, opcode, payload)
             .await
     }
 
-    /// A control frame by `deadline`. Past it the connection goes, as coder/websocket closes a connection whose
-    /// write deadline passed: a frame left half written must not be followed by another.
+    /// A control frame by `deadline` (`writeFrame` under `writeControl`'s context). Missing it while waiting for the
+    /// write lock fails this frame only: the frame being written keeps its own time. Missing it once this frame's
+    /// bytes are going out closes the connection, as coder/websocket closes one whose write deadline passed, so a
+    /// frame left half written is never followed by another.
     pub async fn write_control_until(
         &self,
         deadline: tokio::time::Instant,
         opcode: u8,
         payload: &[u8],
     ) -> io::Result<()> {
-        match tokio::time::timeout_at(deadline, self.write_frame(opcode, payload)).await {
+        let timed_out = || Err(io::Error::from(io::ErrorKind::TimedOut));
+        let lock = tokio::select! {
+            biased;
+            () = self.abort.aborted() => return Err(closed()),
+            l = tokio::time::timeout_at(deadline, self.w.lock()) => l,
+        };
+        let Ok(mut w) = lock else {
+            return timed_out();
+        };
+        let write = tokio::select! {
+            biased;
+            () = self.abort.aborted() => return Err(closed()),
+            r = tokio::time::timeout_at(deadline, self.write_locked(&mut w, opcode, payload)) => r,
+        };
+        match write {
             Ok(r) => r,
             Err(_) => {
                 self.abort.abort();
-                Err(io::Error::from(io::ErrorKind::TimedOut))
+                timed_out()
             }
         }
     }
@@ -1030,6 +1051,31 @@ mod tests {
         assert!(abort.is_aborted());
         assert!(conn.write_frame(OP_BINARY, b"after").await.is_err());
         drop(writer.await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pong_that_cannot_get_the_write_lock_fails_alone() {
+        // A 100-byte DATA frame is stuck in a 16-byte pipe the peer does not read: it holds the write lock. A pong
+        // that times out waiting for the lock fails, the connection stays, and the DATA write finishes once the peer
+        // reads (coder/websocket write.go:243-248: the lock wait fails before any I/O deadline is armed).
+        let (ours, mut theirs) = tokio::io::duplex(16);
+        let (_, b) = budget(32 << 20);
+        let abort = Abort::new();
+        let (conn, _rd) = split(ours, b, Arc::clone(&abort));
+        let data = {
+            let conn = Arc::clone(&conn);
+            tokio::spawn(async move { conn.write_frame(OP_BINARY, &[9; 100]).await })
+        };
+        tokio::task::yield_now().await;
+        let pong = conn.write_control(OP_PONG, b"p").await;
+        assert_eq!(pong.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(
+            !abort.is_aborted(),
+            "a lock wait past the deadline does not end the connection"
+        );
+        let (op, p) = server_frame(&mut theirs).await;
+        assert_eq!((op, p.len()), (OP_BINARY, 100));
+        data.await.unwrap().unwrap();
     }
 
     #[tokio::test]
