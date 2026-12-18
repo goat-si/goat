@@ -161,7 +161,8 @@ pub fn build_silent_recap_from_lines(
                 }
                 TurnItemBody::AssistantMessage { text, .. } => {
                     // A turn echo the agent leaked after its text is never part of a recap.
-                    let trimmed = strip_leaked_turn_echo(text.trim()).trim();
+                    let stripped = strip_leaked_turn_echo(text.trim());
+                    let trimmed = stripped.trim();
                     if !trimmed.is_empty() && !is_no_reply_placeholder(trimmed) {
                         let clean = double_redact(trimmed, MAX_SNIPPET_CHARS);
                         if !clean.is_empty() {
@@ -269,8 +270,9 @@ pub(crate) fn resolve_fallback_summary(
     worker_thread_id: &ThreadId,
     existing_summary: &str,
 ) -> String {
-    // A turn echo the agent leaked after its summary is never part of it.
-    let trimmed = strip_leaked_turn_echo(existing_summary.trim()).trim();
+    // A turn echo the agent leaked into its summary is never part of it.
+    let stripped = strip_leaked_turn_echo(existing_summary.trim());
+    let trimmed = stripped.trim();
     if !trimmed.is_empty() && !is_no_reply_placeholder(trimmed) {
         return if trimmed.len() == existing_summary.trim().len() {
             existing_summary.to_owned()

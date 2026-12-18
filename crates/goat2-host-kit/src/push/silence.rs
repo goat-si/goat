@@ -140,37 +140,92 @@ fn is_turn_echo_role_line(line: &str) -> bool {
         .any(|role| line.eq_ignore_ascii_case(role))
 }
 
-/// Whether `line` opens (or closes) one of [TURN_ECHO_TAGS]: `<USER_REQUEST>`, `</USER_REQUEST>`,
-/// `<user_query id="1">`.
-fn is_turn_echo_tag_line(line: &str) -> bool {
-    let Some(rest) = line.trim_start().strip_prefix('<') else {
-        return false;
-    };
-    let rest = rest.strip_prefix('/').unwrap_or(rest);
-    let end = rest
-        .find(|c: char| c == '>' || c.is_whitespace())
-        .unwrap_or(rest.len());
-    if end == rest.len() {
-        return false;
-    }
-    let name = &rest[..end];
-    TURN_ECHO_TAGS
-        .iter()
-        .any(|tag| name.eq_ignore_ascii_case(tag))
-}
-
 fn is_goat_wake_line(line: &str) -> bool {
     line.trim_start().starts_with(GOAT_WAKE_PREFIX)
 }
 
-/// How far what follows a no-reply marker line is a leaked turn echo.
+/// How far what follows a no-reply marker line is a leaked turn echo ([classify_turn_echo]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TurnEcho {
+    /// An answer: text that is not internal.
     No,
-    /// Nothing decides it yet: blank lines, a role line alone, or a line that may still become a
-    /// template tag or a GOAT wake.
-    Possible,
-    Confirmed,
+    /// Nothing internal yet and nothing that decides it: blank lines, role lines, or an unfinished
+    /// line that may still become internal (streaming only).
+    Pending,
+    /// Everything is internal, with at least one envelope or GOAT wake.
+    Internal,
+}
+
+/// The most of a leaked turn echo after a marker line that is classified (and held while
+/// streaming); a longer tail is an answer.
+const ECHO_TAIL_MAX_BYTES: usize = 16 * 1024;
+
+/// What a line of a leaked turn echo is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Envelope<'a> {
+    /// A template tag alone on its line (`<USER_REQUEST>`, attributes allowed): its block follows.
+    Open(&'a str),
+    /// A template tag with its text right after it (`<USER_REQUEST>[GOAT watchdog: ...]`) and no
+    /// closing tag on the line: a block only when its closing tag follows.
+    OpenWithText(&'a str),
+    /// A whole block on one line (`<USER_REQUEST>hi</USER_REQUEST>`) and nothing after it.
+    Whole(&'a str),
+    /// A closing tag alone (`</USER_REQUEST>`).
+    Close,
+}
+
+/// The template tag name at the start of `rest` (after `<` or `</`), delimited by `>` or a space.
+fn template_tag_name(rest: &str) -> Option<&str> {
+    let end = rest.find(|c: char| c == '>' || c.is_whitespace())?;
+    let name = &rest[..end];
+    TURN_ECHO_TAGS
+        .iter()
+        .any(|tag| name.eq_ignore_ascii_case(tag))
+        .then_some(name)
+}
+
+/// The byte offset just past the first closing tag `</name>` (ASCII case ignored) in `text`.
+fn find_close_tag(text: &str, name: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = text[from..].find("</") {
+        let start = from + i + 2;
+        if text
+            .get(start..start + name.len())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        {
+            let after = text[start + name.len()..].trim_start();
+            if after.starts_with('>') {
+                return Some(text.len() - after.len() + 1);
+            }
+        }
+        from = start;
+    }
+    None
+}
+
+/// The envelope shape of `line`, or None for any other line. A tag followed by a space and words
+/// (`<USER_REQUEST> is the tag used for input.`) is prose, as is a whole tag with text after it.
+fn envelope_line(line: &str) -> Option<Envelope<'_>> {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix("</") {
+        let name = template_tag_name(rest)?;
+        let after = rest[name.len()..].trim_start().strip_prefix('>')?;
+        return after.trim().is_empty().then_some(Envelope::Close);
+    }
+    let rest = line.strip_prefix('<')?;
+    let name = template_tag_name(rest)?;
+    let after = &rest[rest.find('>')? + 1..];
+    if after.trim().is_empty() {
+        return Some(Envelope::Open(name));
+    }
+    match find_close_tag(after, name) {
+        Some(end) => after[end..]
+            .trim()
+            .is_empty()
+            .then_some(Envelope::Whole(name)),
+        None if after.starts_with(char::is_whitespace) => None,
+        None => Some(Envelope::OpenWithText(name)),
+    }
 }
 
 fn prefix_of(word: &str, part: &str) -> bool {
@@ -199,43 +254,88 @@ fn may_start_echo_line(partial: &str, after_role: bool) -> bool {
         || GOAT_WAKE_PREFIX.starts_with(p)
 }
 
-/// Classifies `rest`, what follows a no-reply marker line: a leaked turn echo is a template tag
-/// or a GOAT wake opening its first non-empty line, or a role line whose next non-empty line is
-/// one. A role line alone is not enough (`No response.\nUser:\nPlease retry` is an answer).
-fn classify_turn_echo(rest: &str) -> TurnEcho {
+/// Classifies `rest`, what follows a no-reply marker line. It is a leaked turn echo when all of
+/// it is internal: template envelopes (a tag alone on its line through its closing tag, or a whole
+/// tag on one line), GOAT wakes and role lines, with at least one envelope or wake. Any other text
+/// is an answer, also after a closed envelope (`NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\nreal
+/// answer` is an answer). `streaming`: `rest` may still grow, so an unfinished line that may still
+/// become internal, and a tag with text whose closing tag has not come yet, are internal for now;
+/// on a final text the latter is prose unless its closing tag follows.
+fn classify_turn_echo(rest: &str, streaming: bool) -> TurnEcho {
+    if rest.len() > ECHO_TAIL_MAX_BYTES {
+        return TurnEcho::No;
+    }
+    let mut open_block: Option<&str> = None;
     let mut after_role = false;
-    for raw in rest.split_inclusive('\n') {
+    let mut internal = false;
+    let mut offset = 0;
+    let mut carried: Option<&str> = None;
+    loop {
+        let raw = match carried.take() {
+            Some(tail) => tail,
+            None => {
+                let Some(line) = rest[offset..].split_inclusive('\n').next() else {
+                    break;
+                };
+                offset += line.len();
+                line
+            }
+        };
+        if let Some(name) = open_block {
+            if let Some(end) = find_close_tag(raw, name) {
+                open_block = None;
+                let tail = &raw[end..];
+                if !tail.trim().is_empty() {
+                    carried = Some(tail);
+                }
+            }
+            continue;
+        }
         let complete = raw.ends_with('\n');
         let line = raw.trim();
         if line.is_empty() {
             if complete {
                 continue;
             }
-            return TurnEcho::Possible;
+            break;
         }
-        if is_turn_echo_tag_line(line) || is_goat_wake_line(line) {
-            return TurnEcho::Confirmed;
+        let envelope = envelope_line(line);
+        if let Some(Envelope::OpenWithText(name)) = envelope
+            && !streaming
+            && find_close_tag(&rest[offset..], name).is_none()
+        {
+            return TurnEcho::No;
         }
-        if !complete {
-            return if may_start_echo_line(raw, after_role) {
-                TurnEcho::Possible
-            } else {
-                TurnEcho::No
-            };
+        match envelope {
+            Some(Envelope::Open(name) | Envelope::OpenWithText(name)) => open_block = Some(name),
+            Some(Envelope::Whole(_) | Envelope::Close) => {}
+            None if is_goat_wake_line(line) => {}
+            None if !complete => {
+                if streaming && may_start_echo_line(raw, after_role) {
+                    break;
+                }
+                return TurnEcho::No;
+            }
+            None if is_turn_echo_role_line(line) => {
+                after_role = true;
+                continue;
+            }
+            None => return TurnEcho::No,
         }
-        if !after_role && is_turn_echo_role_line(line) {
-            after_role = true;
-            continue;
-        }
-        return TurnEcho::No;
+        internal = true;
+        after_role = false;
     }
-    TurnEcho::Possible
+    if internal {
+        TurnEcho::Internal
+    } else {
+        TurnEcho::Pending
+    }
 }
 
-/// Whether `rest` (what follows a no-reply marker line) is a leaked turn echo
+/// Whether `rest` (what follows a no-reply marker line, a final text) is a leaked turn echo
 /// ([classify_turn_echo]): after a marker that says "no reply", none of it is an answer.
 pub fn starts_with_turn_echo(rest: &str) -> bool {
-    classify_turn_echo(rest) == TurnEcho::Confirmed
+    classify_turn_echo(rest, false) == TurnEcho::Internal
 }
 
 /// A code fence line: its character and how many open it (three or more backticks or tildes).
@@ -264,50 +364,111 @@ fn fenced(fence: &mut Option<(char, usize)>, line: &str) -> bool {
     }
 }
 
-/// Antigravity's own turn envelope opening a line: cut even without a role line before it.
-fn is_envelope_open_line(line: &str) -> bool {
-    line.starts_with("<USER_REQUEST>") || line.starts_with("<ADDITIONAL_METADATA>")
+/// Antigravity's own envelope tags: an envelope of these is an echo even without a role line.
+fn is_antigravity_envelope(name: &str) -> bool {
+    name.eq_ignore_ascii_case("user_request") || name.eq_ignore_ascii_case("additional_metadata")
 }
 
-/// Byte offset of the line where a leaked turn echo starts in `text`, outside fenced code: a role
-/// line ([TURN_ECHO_ROLES]) whose next non-empty line is a prompt-template tag or a GOAT system
-/// wake, or Antigravity's `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` opening a line. Strict, so a
-/// real answer that only mentions a role or a tag keeps every word.
-pub fn leaked_turn_echo_start(text: &str) -> Option<usize> {
+/// `text` without the turn echoes the agent leaked into it, outside fenced code. An echo starts at
+/// a role line ([TURN_ECHO_ROLES]) whose next non-empty line is a template envelope
+/// ([envelope_line]) or a GOAT wake, or at Antigravity's own `<USER_REQUEST>` /
+/// `<ADDITIONAL_METADATA>` envelope; it runs through the envelope's closing tag and the blank
+/// lines, role lines, GOAT wakes and envelopes right after it. Text before and after an echo is
+/// kept (a tag in prose, `<USER_REQUEST> is the tag used for input.`, is not an envelope); text
+/// with no echo comes back as it is.
+pub fn strip_leaked_turn_echo(text: &str) -> std::borrow::Cow<'_, str> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode<'a> {
+        Normal,
+        Block(&'a str),
+        After,
+    }
+    /// The mode an envelope line starts (None: a closing tag alone starts nothing).
+    fn opens(e: Envelope<'_>) -> Option<Mode<'_>> {
+        match e {
+            Envelope::Open(name) | Envelope::OpenWithText(name) => Some(Mode::Block(name)),
+            Envelope::Whole(_) => Some(Mode::After),
+            Envelope::Close => None,
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut removed = false;
     let mut fence: Option<(char, usize)> = None;
+    let mut mode = Mode::Normal;
+    // Where the pending role line starts in `out` (it and the blank lines after it are the
+    // echo's when an envelope or a wake comes next).
+    let mut role_at: Option<usize> = None;
     let mut offset = 0;
-    let mut role_line_at: Option<usize> = None;
-    for line in text.split_inclusive('\n') {
-        let at = offset;
-        offset += line.len();
-        let trimmed = line.trim();
-        if fenced(&mut fence, trimmed) {
-            role_line_at = None;
+    let mut carried: Option<&str> = None;
+    loop {
+        let raw = match carried.take() {
+            Some(tail) => tail,
+            None => {
+                let Some(line) = text[offset..].split_inclusive('\n').next() else {
+                    break;
+                };
+                offset += line.len();
+                line
+            }
+        };
+        let trimmed = raw.trim();
+        if let Mode::Block(name) = mode {
+            if let Some(end) = find_close_tag(raw, name) {
+                mode = Mode::After;
+                let tail = &raw[end..];
+                if !tail.trim().is_empty() {
+                    carried = Some(tail);
+                }
+            }
             continue;
+        }
+        if mode == Mode::Normal && fenced(&mut fence, trimmed) {
+            role_at = None;
+            out.push_str(raw);
+            continue;
+        }
+        let envelope = envelope_line(trimmed).filter(|e| match e {
+            Envelope::OpenWithText(name) => find_close_tag(&text[offset..], name).is_some(),
+            _ => true,
+        });
+        if mode == Mode::After {
+            if trimmed.is_empty() || is_turn_echo_role_line(trimmed) || is_goat_wake_line(trimmed) {
+                continue;
+            }
+            match envelope {
+                Some(Envelope::Close) => continue,
+                Some(e) => {
+                    mode = opens(e).unwrap_or(Mode::After);
+                    continue;
+                }
+                None => mode = Mode::Normal,
+            }
         }
         if trimmed.is_empty() {
+            out.push_str(raw);
             continue;
         }
-        if let Some(role_at) = role_line_at
-            && (is_turn_echo_tag_line(trimmed) || is_goat_wake_line(trimmed))
-        {
-            return Some(role_at);
+        let antigravity = matches!(
+            envelope,
+            Some(Envelope::Open(n) | Envelope::OpenWithText(n) | Envelope::Whole(n)) if is_antigravity_envelope(n)
+        );
+        let after_role =
+            role_at.is_some() && (envelope.and_then(opens).is_some() || is_goat_wake_line(trimmed));
+        if after_role || antigravity {
+            if let Some(at) = role_at.take().filter(|_| after_role) {
+                out.truncate(at);
+            }
+            removed = true;
+            mode = envelope.and_then(opens).unwrap_or(Mode::After);
+            continue;
         }
-        if is_envelope_open_line(trimmed) {
-            return Some(at);
-        }
-        role_line_at = is_turn_echo_role_line(trimmed).then_some(at);
+        role_at = is_turn_echo_role_line(trimmed).then_some(out.len());
+        out.push_str(raw);
     }
-    None
-}
-
-/// `text` without a leaked turn echo ([leaked_turn_echo_start]) and the blank space before it.
-/// An answer the model wrote before the echo is kept whole; text with no echo is unchanged.
-pub fn strip_leaked_turn_echo(text: &str) -> &str {
-    match leaked_turn_echo_start(text) {
-        Some(at) => text[..at].trim_end(),
-        None => text,
+    if !removed {
+        return std::borrow::Cow::Borrowed(text);
     }
+    std::borrow::Cow::Owned(out.trim_end().to_owned())
 }
 
 /// Whole replies a model writes when it means to say nothing at all (Codex models told to "end
@@ -649,25 +810,18 @@ fn could_be_quoted_marker_prefix(text: &str) -> bool {
 /// None when the reply does not start with one.
 fn marker_then_echo(buf: &str) -> Option<TurnEcho> {
     let (first, rest) = first_unit_and_rest(buf)?;
-    is_whole_placeholder(first).then(|| classify_turn_echo(rest))
+    is_whole_placeholder(first).then(|| classify_turn_echo(rest, true))
 }
 
-/// Whether a streamed reply is a marker line followed by a leaked turn echo that is already sure:
-/// all the rest of such a reply is held and dropped.
-fn is_confirmed_marker_then_echo(buf: &str) -> bool {
-    marker_then_echo(buf) == Some(TurnEcho::Confirmed)
-}
-
-/// Whether a streamed reply that starts with a complete marker line may still turn into a leaked
-/// turn echo once more text arrives (`NO_REPLY\nus`, `NO_REPLY\nuser\n<USER_RE`, `NO_REPLY\n[GO`).
-/// What is held after the marker is bounded by twice [BOT_NO_REPLY_HOLD_MAX_BYTES].
+/// Whether a streamed reply that starts with a complete marker line may still be a leaked turn
+/// echo as a whole (`NO_REPLY\nus`, `NO_REPLY\nuser\n<USER_RE`, a block still open): held until
+/// text that is not internal comes (then all of it goes out) or the reply ends. Never decided
+/// early: an answer may follow a closed envelope.
 fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
-    match marker_then_echo(buf) {
-        Some(TurnEcho::Confirmed) => true,
-        Some(TurnEcho::Possible) => first_unit_and_rest(buf)
-            .is_some_and(|(_, rest)| rest.len() <= 2 * BOT_NO_REPLY_HOLD_MAX_BYTES),
-        _ => false,
-    }
+    matches!(
+        marker_then_echo(buf),
+        Some(TurnEcho::Pending | TurnEcho::Internal)
+    )
 }
 
 /// Holds the opening prefix of a streamed bot reply while it still matches any no-reply
@@ -697,8 +851,7 @@ impl BotNoReplyStreamHold {
             return StreamHoldAction::Holding;
         }
         self.buffer.push_str(chunk);
-        if starts_with_confirmed_silent(&self.buffer) || is_confirmed_marker_then_echo(&self.buffer)
-        {
+        if starts_with_confirmed_silent(&self.buffer) {
             self.confirmed_silent = true;
             self.buffer.clear();
             return StreamHoldAction::Holding;
@@ -780,219 +933,8 @@ impl SilenceMarkerStreamHold {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn silent_reply_matches_exact_markers_and_silent_prefix_only() {
-        assert!(is_silent_reply("[SILENT]"));
-        assert!(is_silent_reply("  [SILENT] no changes today  "));
-        assert!(is_silent_reply("[SILENT]\nno changes"));
-        assert!(is_silent_reply("nothing_to_do"));
-        assert!(is_silent_reply("[NOTHING_TO_DO]"));
-        assert!(is_silent_reply("NO_REPORT"));
-        assert!(is_silent_reply("no_reply"));
-
-        // Prose and code blocks quoting markers are NEVER suppressed.
-        assert!(!is_silent_reply("```\nNO_REPLY\n```"));
-        assert!(!is_silent_reply("`NO_REPORT`"));
-        assert!(!is_silent_reply(
-            "I checked and will not send NO_REPLY here."
-        ));
-        assert!(!is_silent_reply("Status: [SILENT]"));
-        assert!(!is_silent_reply("[SILENT]ly done"));
-    }
-
-    #[test]
-    fn triage_decision_ignores_code_blocks_and_matches_standalone_final_line() {
-        assert_eq!(
-            parse_triage_decision("<decision>DONT_NOTIFY</decision>"),
-            Some(TriageDecision::DontNotify)
-        );
-        assert_eq!(
-            parse_triage_decision("Summary line.\n<decision>NOTIFY</decision>\n"),
-            Some(TriageDecision::Notify)
-        );
-        assert_eq!(
-            parse_triage_decision("```xml\n<decision>DONT_NOTIFY</decision>\n```"),
-            None
-        );
-        assert_eq!(
-            parse_triage_decision("Mentioned `<decision>DONT_NOTIFY</decision>` in prose"),
-            None
-        );
-    }
-
-    #[test]
-    fn stream_hold_suppresses_complete_silent_and_releases_on_divergence() {
-        let mut hold = SilenceMarkerStreamHold::new();
-        assert_eq!(hold.push("NO_"), StreamHoldAction::Holding);
-        assert_eq!(hold.push("REPLY"), StreamHoldAction::Holding);
-        assert_eq!(hold.finish(), None);
-
-        let mut prose = SilenceMarkerStreamHold::new();
-        assert_eq!(prose.push("NO_"), StreamHoldAction::Holding);
-        assert_eq!(
-            prose.push("actually real reply"),
-            StreamHoldAction::Emit("NO_actually real reply".into())
-        );
-        assert_eq!(prose.push("!"), StreamHoldAction::Emit("!".into()));
-        assert_eq!(prose.finish(), Some(String::new()));
-    }
-
-    #[test]
-    fn no_reply_placeholders_match_whole_replies_only() {
-        for placeholder in [
-            "NO_REPLY",
-            "No response.",
-            "(no response)",
-            "*No reply.*",
-            "[no_response]",
-            "No final message.",
-            "  no-reply  ",
-            "[SILENT]",
-            "nothing_to_do",
-            "(응답 없음)",
-            // A marker alone in backticks or a code fence is no answer either (bug report
-            // 2026-12-18: wrapped markers reached the bot chat).
-            "```\nNO_REPLY\n```",
-            "`NO_REPLY`",
-        ] {
-            assert!(is_no_reply_placeholder(placeholder), "{placeholder:?}");
-        }
-        for answer in [
-            "",
-            "No response from the staging server yet.",
-            "No.",
-            "None.",
-            "I sent no reply because the thread was closed.",
-            "```\nNO_REPLY\nand more\n```",
-        ] {
-            assert!(!is_no_reply_placeholder(answer), "{answer:?}");
-        }
-    }
-
-    #[test]
-    fn bot_no_reply_prefix_matches_shared_rust_ts_parity_vectors() {
-        let long_silent = format!("[SILENT] {}", "x".repeat(120));
-        let utf8_63 = format!("{}응", " ".repeat(60));
-        let utf8_66 = format!("{}응", " ".repeat(63));
-        let spaces_64 = " ".repeat(BOT_NO_REPLY_HOLD_MAX_BYTES);
-        let spaces_65 = " ".repeat(BOT_NO_REPLY_HOLD_MAX_BYTES + 1);
-        let cases: [(&str, bool); 66] = [
-            ("", true),
-            (" ", true),
-            ("\n  \t", true),
-            ("N", true),
-            ("NO", true),
-            ("NO_", true),
-            ("NO_REP", true),
-            ("NO_REPLY", true),
-            ("  \nNO_REPLY  ", true),
-            ("no_reply", true),
-            ("no-reply", true),
-            ("**NO_REPLY**", true),
-            ("(NO_REPLY)", true),
-            ("NO_REPLY.", true),
-            ("No", true),
-            ("No ", true),
-            ("No_", true),
-            ("No-", true),
-            ("No response", true),
-            ("No response.", true),
-            ("(no response)", true),
-            ("[no_response]", true),
-            ("*No reply.*", true),
-            ("No final message.", true),
-            ("no further response", true),
-            ("no reply needed", true),
-            ("no response needed", true),
-            ("No reply  ", true),
-            ("응", true),
-            ("응답", true),
-            ("응답 ", true),
-            ("(응답 없음)", true),
-            ("답변 없음.", true),
-            ("[", true),
-            ("[SIL", true),
-            ("[SILENT]", true),
-            ("[SILENT] no changes today", true),
-            (long_silent.as_str(), true),
-            ("nothing_to", true),
-            ("nothing_to_do", true),
-            ("[NOTHING_TO_DO]", true),
-            ("NO_REPORT", true),
-            ("(", true),
-            ("**", true),
-            (utf8_63.as_str(), true),
-            (utf8_66.as_str(), false),
-            (spaces_64.as_str(), true),
-            (spaces_65.as_str(), false),
-            ("No.", false),
-            ("No!", false),
-            ("No. ", false),
-            ("Noted", false),
-            ("Now", false),
-            ("NO_PROBLEM", false),
-            ("NO_REPLY: actually here is the answer", false),
-            ("NO_REPLY actually", false),
-            ("No response. More", false),
-            ("No response from the staging server yet.", false),
-            // Wrapped markers are whole placeholders since 2026-12-18 (bot-host-noreply-harden).
-            ("```\nNO_REPLY\n```", true),
-            ("`NO_REPLY`", true),
-            ("Status: [SILENT]", false),
-            ("[SILENT]ly done", false),
-            ("[silent]", false),
-            ("(NO_REPORT)", false),
-            ("응답이 왔어요", false),
-            ("답변 드릴게요", false),
-        ];
-        for (input, expected) in cases {
-            assert_eq!(
-                could_be_no_reply_placeholder_prefix(input),
-                expected,
-                "parity mismatch for {input:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn bot_no_reply_stream_hold_handles_chunks_divergence_short_replies_and_long_silent() {
-        let mut hold = BotNoReplyStreamHold::new();
-        assert_eq!(hold.push("  \nNO"), StreamHoldAction::Holding);
-        assert_eq!(hold.push("_REP"), StreamHoldAction::Holding);
-        assert_eq!(hold.push("LY  "), StreamHoldAction::Holding);
-        assert!(hold.is_holding());
-        assert_eq!(hold.finish(), None);
-
-        let mut diverged = BotNoReplyStreamHold::new();
-        assert_eq!(diverged.push("NO_REPLY"), StreamHoldAction::Holding);
-        assert_eq!(
-            diverged.push(": actually"),
-            StreamHoldAction::Emit("NO_REPLY: actually".into())
-        );
-        assert!(!diverged.is_holding());
-        assert_eq!(diverged.push("!"), StreamHoldAction::Emit("!".into()));
-        assert_eq!(diverged.finish(), Some(String::new()));
-
-        let mut short_real = BotNoReplyStreamHold::new();
-        assert_eq!(short_real.push("No"), StreamHoldAction::Holding);
-        assert_eq!(short_real.finish(), Some("No".into()));
-
-        let mut long_silent = BotNoReplyStreamHold::new();
-        assert_eq!(long_silent.push("[SIL"), StreamHoldAction::Holding);
-        assert_eq!(long_silent.push("ENT] "), StreamHoldAction::Holding);
-        assert!(long_silent.confirmed_silent);
-        assert!(long_silent.buffer.is_empty());
-        assert_eq!(
-            long_silent.push(&"reason ".repeat(100)),
-            StreamHoldAction::Holding
-        );
-        assert!(long_silent.buffer.is_empty());
-        assert_eq!(long_silent.finish(), None);
-    }
-}
+#[path = "silence_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "silence_echo_tests.rs"]

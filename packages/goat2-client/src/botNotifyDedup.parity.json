@@ -260,6 +260,34 @@
     [
       "```\nNO_REPLY\n```\nHere is the answer.",
       false
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\n정상 답변입니다.",
+      false
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST> is the tag used for input.\nHere is the explanation.",
+      false
+    ],
+    [
+      "<USER_REQUEST> is the tag used for input.\nHere is the explanation.",
+      false
+    ],
+    [
+      "NO_REPLY\nuser\n<USER_REQUEST>[GOAT watchdog: STALLED] internal</USER_REQUEST>",
+      true
+    ],
+    [
+      "NO_REPLY\n<remote_reports>\nLane finished\n</remote_reports>",
+      true
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST>[GOAT watchdog: STALLED] x\n</USER_REQUEST>\n<ADDITIONAL_METADATA>t</ADDITIONAL_METADATA>",
+      true
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST>[GOAT watchdog: STALLED] x",
+      false
     ]
   ],
   "holdPrefix": [
@@ -673,6 +701,30 @@
     ],
     [
       "\"[SILENT]",
+      true
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\n정상 답변입니다.",
+      false
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\n정",
+      false
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\n",
+      true
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST> is the tag used for input.\nHere is the explanation.",
+      false
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST>[GOAT watchdog: STALLED] x",
+      true
+    ],
+    [
+      "NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog:",
       true
     ]
   ]

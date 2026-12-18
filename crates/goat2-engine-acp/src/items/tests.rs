@@ -2128,17 +2128,24 @@ fn v2_array_agent_message_and_leading_whitespace_guard() {
 #[test]
 fn an_echoed_prompt_template_turn_never_reaches_the_assistant_item() {
     let chunk = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
-    for chunks in [
-        vec![
-            "NO_REPLY",
-            "\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH] Your worker for \"x\" (thr_1) stopped at 2026-12-18T01:02:03Z without reporting a result.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-18T10:02:03+09:00.\n</ADDITIONAL_METADATA>",
-        ],
-        vec![
-            "NO_REPLY\nus",
-            "er\n<USER_",
-            "REQUEST>\n[GOAT watchdog: SILENT_DEATH] x\n</USER_REQUEST>",
-            "\n<ADDITIONAL_METADATA>t</ADDITIONAL_METADATA>\nmodel\nRetrying.",
-        ],
+    for (chunks, want) in [
+        (
+            vec![
+                "NO_REPLY",
+                "\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH] Your worker for \"x\" (thr_1) stopped at 2026-12-18T01:02:03Z without reporting a result.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-18T10:02:03+09:00.\n</ADDITIONAL_METADATA>",
+            ],
+            "NO_REPLY\n",
+        ),
+        // Text after the closed envelopes is kept (the role line before it is the echo's).
+        (
+            vec![
+                "NO_REPLY\nus",
+                "er\n<USER_",
+                "REQUEST>\n[GOAT watchdog: SILENT_DEATH] x\n</USER_REQUEST>",
+                "\n<ADDITIONAL_METADATA>t</ADDITIONAL_METADATA>\nmodel\nRetrying.",
+            ],
+            "NO_REPLY\nRetrying.",
+        ),
     ] {
         let mut p = projector();
         let mut out = Vec::new();
@@ -2165,8 +2172,8 @@ fn an_echoed_prompt_template_turn_never_reaches_the_assistant_item() {
                 _ => None,
             })
             .collect();
-        assert_eq!(completed, vec!["NO_REPLY\n"], "{chunks:?}");
-        assert_eq!(p.answer, "NO_REPLY\n");
+        assert_eq!(completed, vec![want], "{chunks:?}");
+        assert_eq!(p.answer, want);
     }
 }
 

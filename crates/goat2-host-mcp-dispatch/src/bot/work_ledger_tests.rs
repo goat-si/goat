@@ -1966,6 +1966,7 @@ fn a_run_whose_start_is_gone_is_bounded_by_the_run_before_it() {
         usage_limited: false,
         completed: true,
         handed_on: false,
+        finished_seq: 0,
     };
     let mut ends = vec![end("r1", T0 + 10), end("r2", T0 + 20), end("r3", T0 + 30)];
     let starts = std::collections::HashMap::from([("r2".to_owned(), T0 + 15)]);
@@ -1987,6 +1988,7 @@ fn only_a_known_start_lets_a_timed_report_count() {
         usage_limited: false,
         completed: true,
         handed_on: false,
+        finished_seq: 0,
     }];
     fill_starts(&mut ends, &std::collections::HashMap::new(), T0);
     assert!(!ends[0].start_exact, "inferred");

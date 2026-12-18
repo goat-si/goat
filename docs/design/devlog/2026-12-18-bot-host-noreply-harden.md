@@ -115,3 +115,31 @@ verdict yet: owner disposition requested.
 - `crates/goat2-thread-store/src/find.rs` `is_bot_no_reply_placeholder` (Cmd+F projection mirror of
   `apps/web` `projectThread.ts`) still matches only exact `NO_REPLY` / `No response.`; owned with
   the web projection.
+
+
+## 2026-12-18 (later): BOT-VERIFIER-ASTRA findings on PR #6384
+
+Reported by the fleet hub (BOT-VERIFIER-ASTRA on head `6c695946`); fixed in a follow-up commit on
+the same branch (no rebase).
+
+- P1: a template tag after a marker line made the whole rest silent, hiding an answer after a
+  closed block (`NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\n정상 답변입니다.`; broke
+  `apps/web/src/bot-home/botReplySanitizer.test.ts`). Now a message is silent only when everything
+  after the marker line is internal (envelopes through their closing tag, GOAT wakes, role lines).
+  The stream hold no longer drops the rest early: it holds while the tail is internal (at most
+  16 KiB) and releases all of it when other text comes.
+- P1: `strip_leaked_turn_echo` erased `<USER_REQUEST> is the tag used for input.` and cut everything
+  after an echo. An envelope is now a tag alone on its line, a whole `<tag>...</tag>` line, or a tag
+  with its text right after it whose closing tag follows; a tag followed by a space and words is
+  prose. Echoes are taken out and the text after them kept (it returns `Cow<str>`). The engine guard
+  follows the same rule (text after a closed echo is kept, the role lines around it dropped).
+- `silence.rs` inline tests moved to `silence_tests.rs` (945 lines).
+- Catch-up judges only new run ends and reads the worker log once (`run_ends_held`, `RunEnd.finished_seq`).
+
+Verification (observed, Linux cc VM): `cargo test -p goat2-host-kit -p goat2-engine-acp
+-p goat2-host-bot -p goat2-host-ws -p goat2-host-slack -p goat2-host-scheduler` 49 binaries, 2434
+passed, 0 failed; `-p goat2-host-mcp-dispatch --lib bot::work_ledger_tests` 92/92; clippy
+`-D warnings` (host-kit, engine-acp, host-bot, host-mcp-dispatch) clean; `@goat2/client` 2607/2608
+under cargo load (`utf8.test.ts` 8 MiB case; 3/3 when rerun alone), `botNotifyDedup.test.ts` with
+72 + 109 shared vectors, typecheck clean; `apps/web` `src/bot-home` + `src/host` Vitest 1031/1031
+(incl. `botReplySanitizer.test.ts` 9/9); check-ratchets exit 0; check-layers ok.

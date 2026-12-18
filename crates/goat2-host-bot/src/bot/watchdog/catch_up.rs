@@ -18,9 +18,11 @@ pub struct RunEnd {
     pub completed: bool,
     /// The run completed with work it handed on still in flight (its children, a launch or
     /// dispatch owing a result, an active goal, or input it went straight on with): the
-    /// completion gate holds such a run end back ([super::waiting::run_end_held]),
+    /// completion gate holds such a run end back ([super::waiting::run_ends_held]),
     /// so its result comes from a later run.
     pub handed_on: bool,
+    /// The log position of its `run.finished` line.
+    pub finished_seq: u64,
 }
 
 /// Every run of `thread` that finished at or after `since_ms`, oldest first, each with its
@@ -41,8 +43,6 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
     };
     let mut before = last + 1;
     let mut ends: Vec<RunEnd> = Vec::new();
-    // The `run.finished` seq of each end in `ends`.
-    let mut end_seqs: Vec<u64> = Vec::new();
     let mut starts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut usage_limited_runs: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -61,7 +61,6 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
             match &line.event {
                 LogEvent::RunFinished(f) => match at {
                     Some(at) if at >= since_ms => {
-                        end_seqs.push(line.seq);
                         ends.push(RunEnd {
                             run_id: f.run_id.to_string(),
                             at_ms: at,
@@ -71,6 +70,7 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
                             usage_limited: false,
                             completed: f.outcome == goat2_contracts::RunOutcome::Completed,
                             handed_on: false,
+                            finished_seq: line.seq,
                         });
                     }
                     _ => past_window = true,
@@ -99,9 +99,6 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
         if !older || (past_window && all_started) {
             break;
         }
-    }
-    for (end, seq) in ends.iter_mut().zip(&end_seqs) {
-        end.handed_on = end.completed && run_end_held(host, thread, *seq);
     }
     ends.reverse();
     for end in &mut ends {
@@ -171,7 +168,7 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 .map_or(active_start, |next| next.started_at_ms)
         })
         .collect();
-    let fresh: Vec<(RunEnd, Option<i64>)> = work_ledger::with(host, |l| {
+    let mut fresh: Vec<(RunEnd, Option<i64>)> = work_ledger::with(host, |l| {
         ends.into_iter()
             .zip(windows)
             .filter(|(e, _)| !l.run_end_seen(&card.id, &e.run_id))
@@ -179,6 +176,17 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
     });
     if fresh.is_empty() {
         return Some(false);
+    }
+    // Did the completion gate hold each new completed run end back (one read of the log)?
+    let judged_end = |e: &RunEnd| e.completed && !e.by_person;
+    let seqs: Vec<u64> = fresh
+        .iter()
+        .filter(|(e, _)| judged_end(e))
+        .map(|(e, _)| e.finished_seq)
+        .collect();
+    let held = run_ends_held(host, &card.id, &seqs);
+    for ((e, _), held) in fresh.iter_mut().filter(|(e, _)| judged_end(e)).zip(held) {
+        e.handed_on = held;
     }
     let idle = card.active_run_id.is_none();
     // Each run that ended without the person stopping it: did its own result reach the bot?

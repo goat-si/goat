@@ -212,19 +212,6 @@ function isTurnEchoRoleLine(line: string): boolean {
   return TURN_ECHO_ROLES.some((role) => asciiEqualsLower(body, role));
 }
 
-/** Whether `line` opens (or closes) one of the template tags: <USER_REQUEST>, </USER_REQUEST>, <user_query id="1">. */
-function isTurnEchoTagLine(line: string): boolean {
-  const body = line.trimStart();
-  if (!body.startsWith("<")) return false;
-  let rest = body.slice(1);
-  if (rest.startsWith("/")) rest = rest.slice(1);
-  let end = 0;
-  while (end < rest.length && rest.charAt(end) !== ">" && !isSpace(rest.charAt(end))) end += 1;
-  if (end === rest.length) return false;
-  const name = rest.slice(0, end);
-  return TURN_ECHO_TAGS.some((tag) => asciiEqualsLower(name, tag));
-}
-
 function isGoatWakeLine(line: string): boolean {
   return line.trimStart().startsWith(GOAT_WAKE_PREFIX);
 }
@@ -244,40 +231,137 @@ function mayStartEchoLine(partial: string, afterRole: boolean): boolean {
   return GOAT_WAKE_PREFIX.startsWith(body);
 }
 
-type TurnEcho = "no" | "possible" | "confirmed";
-/** How much of one line {@link classifyTurnEcho} reads. */
-const CLASSIFY_LINE_HEAD = 4096;
+/** How far what follows a no-reply marker line is a leaked turn echo ({@link classifyTurnEcho}). */
+type TurnEcho = "no" | "pending" | "internal";
+/** The most of a leaked turn echo after a marker line that is classified; a longer tail is an answer. */
+const ECHO_TAIL_MAX_BYTES = 16 * 1024;
+
+/** Whether `rest` is longer than {@link ECHO_TAIL_MAX_BYTES} in UTF-8 (cheap for long texts: their length decides). */
+function echoTailTooLong(rest: string): boolean {
+  if (rest.length > ECHO_TAIL_MAX_BYTES) return true;
+  if (rest.length * 3 <= ECHO_TAIL_MAX_BYTES) return false;
+  return utf8ByteLength(rest, ECHO_TAIL_MAX_BYTES) > ECHO_TAIL_MAX_BYTES;
+}
+
+/** The template tag name at the start of `rest` (after "<" or "</"), delimited by ">" or a space. */
+function templateTagName(rest: string): string | null {
+  let end = 0;
+  while (end < rest.length && rest.charAt(end) !== ">" && !isSpace(rest.charAt(end))) end += 1;
+  if (end === rest.length) return null;
+  const name = rest.slice(0, end);
+  return TURN_ECHO_TAGS.some((tag) => asciiEqualsLower(name, tag)) ? name : null;
+}
+
+/** The index just past the first closing tag </name> (ASCII case ignored) in `text`, or -1. */
+function findCloseTag(text: string, name: string): number {
+  const lower = name.toLowerCase();
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf("</", from);
+    if (at < 0) return -1;
+    const start = at + 2;
+    if (asciiEqualsLower(text.slice(start, start + name.length), lower)) {
+      const after = text.slice(start + name.length).trimStart();
+      if (after.startsWith(">")) return text.length - after.length + 1;
+    }
+    from = start;
+  }
+}
 
 /**
- * Classifies `rest`, what follows a no-reply marker line: a leaked turn echo is a template tag or a GOAT wake opening its
- * first non-empty line, or a role line whose next non-empty line is one. A role line alone is not enough
- * ("No response.\nUser:\nPlease retry" is an answer). Reads only up to the first decisive line.
+ * What a line of a leaked turn echo is: a template tag alone on its line ("open"), one with its text right after it and no
+ * closing tag on the line ("openWithText": a block only when its closing tag follows), a whole block on one line with
+ * nothing after it ("whole"), or a closing tag alone ("close"). A tag followed by a space and words
+ * ("<USER_REQUEST> is the tag used for input.") is prose. Host twin: `envelope_line`.
  */
-function classifyTurnEcho(rest: string): TurnEcho {
+type Envelope = { kind: "open" | "openWithText" | "whole"; name: string } | { kind: "close" };
+
+function envelopeLine(text: string): Envelope | null {
+  const line = text.trim();
+  if (line.startsWith("</")) {
+    const rest = line.slice(2);
+    const name = templateTagName(rest);
+    if (name === null) return null;
+    const after = rest.slice(name.length).trimStart();
+    if (!after.startsWith(">")) return null;
+    return after.slice(1).trim().length === 0 ? { kind: "close" } : null;
+  }
+  if (!line.startsWith("<")) return null;
+  const rest = line.slice(1);
+  const name = templateTagName(rest);
+  if (name === null) return null;
+  const gt = rest.indexOf(">");
+  if (gt < 0) return null;
+  const after = rest.slice(gt + 1);
+  if (after.trim().length === 0) return { kind: "open", name };
+  const end = findCloseTag(after, name);
+  if (end >= 0) return after.slice(end).trim().length === 0 ? { kind: "whole", name } : null;
+  if (isSpace(after.charAt(0))) return null;
+  return { kind: "openWithText", name };
+}
+
+/**
+ * Classifies `rest`, what follows a no-reply marker line. It is a leaked turn echo ("internal") when all of it is internal:
+ * template envelopes, GOAT wakes and role lines, with at least one envelope or wake. Any other text is an answer, also
+ * after a closed envelope ("NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\nreal answer"). `streaming`: `rest` may still
+ * grow, so an unfinished line that may still become internal, and a tag with text whose closing tag has not come yet, are
+ * internal for now; on a final text the latter is prose unless its closing tag follows. Host twin: `classify_turn_echo`.
+ */
+function classifyTurnEcho(rest: string, streaming: boolean): TurnEcho {
+  if (echoTailTooLong(rest)) return "no";
+  let openBlock: string | null = null;
   let afterRole = false;
-  let pos = 0;
-  while (pos < rest.length) {
-    // Only a line's start decides (a role line is short, a tag or a wake opens its line): a long streamed line is
-    // neither searched nor copied whole on every delta. A line longer than the head reads as unfinished.
-    const head = rest.slice(pos, pos + CLASSIFY_LINE_HEAD);
-    const nl = head.indexOf("\n");
-    const complete = nl >= 0;
-    const raw = complete ? head.slice(0, nl + 1) : head;
-    pos = complete ? pos + nl + 1 : rest.length;
+  let internal = false;
+  let offset = 0;
+  let carried: string | null = null;
+  for (;;) {
+    let raw: string;
+    if (carried !== null) {
+      raw = carried;
+      carried = null;
+    } else {
+      if (offset >= rest.length) break;
+      const nl = rest.indexOf("\n", offset);
+      const end = nl < 0 ? rest.length : nl + 1;
+      raw = rest.slice(offset, end);
+      offset = end;
+    }
+    if (openBlock !== null) {
+      const end = findCloseTag(raw, openBlock);
+      if (end >= 0) {
+        openBlock = null;
+        const tail = raw.slice(end);
+        if (tail.trim().length > 0) carried = tail;
+      }
+      continue;
+    }
+    const complete = raw.endsWith("\n");
     const line = raw.trim();
     if (line.length === 0) {
       if (complete) continue;
-      return "possible";
+      break;
     }
-    if (isTurnEchoTagLine(line) || isGoatWakeLine(line)) return "confirmed";
-    if (!complete) return mayStartEchoLine(raw, afterRole) ? "possible" : "no";
-    if (!afterRole && isTurnEchoRoleLine(line)) {
-      afterRole = true;
-      continue;
+    const envelope = envelopeLine(line);
+    if (envelope?.kind === "openWithText" && !streaming && findCloseTag(rest.slice(offset), envelope.name) < 0) {
+      return "no";
     }
-    return "no";
+    if (envelope !== null) {
+      if (envelope.kind === "open" || envelope.kind === "openWithText") openBlock = envelope.name;
+    } else if (!isGoatWakeLine(line)) {
+      if (!complete) {
+        if (streaming && mayStartEchoLine(raw, afterRole)) break;
+        return "no";
+      }
+      if (isTurnEchoRoleLine(line)) {
+        afterRole = true;
+        continue;
+      }
+      return "no";
+    }
+    internal = true;
+    afterRole = false;
   }
-  return "possible";
+  return internal ? "internal" : "pending";
 }
 
 /** The longest first unit (UTF-16 units) a placeholder may be before a leaked turn echo. */
@@ -332,16 +416,18 @@ function firstUnitAndRest(text: string): readonly [string, string] | null {
 export function isBotNoReplyPlaceholder(text: string): boolean {
   if (isWholeNoReplyPlaceholder(text)) return true;
   const split = firstUnitAndRest(text);
-  return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1]) === "confirmed";
+  return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1], false) === "internal";
 }
 
-/** A streamed reply that starts with a complete placeholder line may still become a leaked turn echo (bounded). */
+/**
+ * A streamed reply that starts with a complete placeholder line may still be a leaked turn echo as a whole: held until
+ * text that is not internal comes (then all of it shows) or the reply ends. Never decided early: an answer may follow a
+ * closed envelope. Bounded by {@link ECHO_TAIL_MAX_BYTES}.
+ */
 function couldBeMarkerThenEchoPrefix(text: string): boolean {
   const split = firstUnitAndRest(text);
   if (split === null || !isWholeNoReplyPlaceholder(split[0])) return false;
-  const echo = classifyTurnEcho(split[1]);
-  if (echo === "confirmed") return true;
-  return echo === "possible" && utf8ByteLength(split[1], 2 * BOT_NO_REPLY_HOLD_MAX_BYTES) <= 2 * BOT_NO_REPLY_HOLD_MAX_BYTES;
+  return classifyTurnEcho(split[1], true) !== "no";
 }
 
 /** A streamed reply that opens with quotes or emphasis may still become a quoted silent marker ("[SIL, **NO_REP). */

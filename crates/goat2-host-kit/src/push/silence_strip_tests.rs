@@ -16,6 +16,15 @@ fn strip_cuts_a_leaked_turn_echo_off_a_real_answer() {
         "Done."
     );
     assert_eq!(strip_leaked_turn_echo("user\n<USER_REQUEST>\nhi"), "");
+    // The text after an echo is kept (verifier finding on #6384).
+    assert_eq!(
+        strip_leaked_turn_echo("Done.\nuser\n<USER_REQUEST>hi</USER_REQUEST>\nMore answer."),
+        "Done.\nMore answer."
+    );
+    assert_eq!(
+        strip_leaked_turn_echo("NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\n정상 답변입니다."),
+        "NO_REPLY\n정상 답변입니다."
+    );
 }
 
 #[test]
@@ -29,6 +38,8 @@ fn strip_keeps_answers_that_only_mention_roles_or_tags() {
         "assistant\nHello",
         // A lone tag that is not Antigravity's envelope is ordinary XML (C-gate review P2).
         "Here is the request:\n<user_query id=\"1\">hi</user_query>",
+        // A tag with prose after it is no envelope (verifier finding on #6384).
+        "<USER_REQUEST> is the tag used for input.\nHere is the explanation.",
         // A longer outer fence keeps a shorter inner one as code (C-gate review P2).
         "\u{60}\u{60}\u{60}\u{60}\n\u{60}\u{60}\u{60}\nuser\n<USER_REQUEST>\nhi\n\u{60}\u{60}\u{60}\n\u{60}\u{60}\u{60}\u{60}\nThat is the template.",
     ] {

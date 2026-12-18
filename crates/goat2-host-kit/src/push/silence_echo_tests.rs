@@ -64,6 +64,9 @@ fn answers_around_markers_stay_answers() {
         // A role line alone after a marker is no echo: it needs the template's tag after it.
         "No response.\nUser:\nPlease retry",
         "NO_REPLY\nuser",
+        // Text after a closed envelope, and a tag in prose (verifier findings on #6384).
+        "NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\n정상 답변입니다.",
+        "NO_REPLY\n<USER_REQUEST> is the tag used for input.\nHere is the explanation.",
     ] {
         assert!(!is_no_reply_placeholder(answer), "{answer:?}");
     }
@@ -209,4 +212,34 @@ fn shared_rust_ts_parity_vectors() {
             assert_eq!(check(text), want, "{key} {text:?}");
         }
     }
+}
+
+/// Verifier finding on #6384: an opening envelope is no irrevocable silence. Text after a closed
+/// envelope goes out whole, at once, in any chunking; an echo with nothing after it stays held.
+#[test]
+fn stream_hold_releases_text_after_a_closed_envelope_without_loss() {
+    let answer = "NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\n정상 답변입니다.";
+    for split in 1..answer.len() {
+        if !answer.is_char_boundary(split) {
+            continue;
+        }
+        let mut hold = BotNoReplyStreamHold::new();
+        let mut out = String::new();
+        for chunk in [&answer[..split], &answer[split..]] {
+            if let StreamHoldAction::Emit(text) = hold.push(chunk) {
+                out.push_str(&text);
+            }
+        }
+        out.push_str(&hold.finish().expect("an answer"));
+        assert_eq!(out, answer, "split at {split}");
+    }
+    let mut echo = BotNoReplyStreamHold::new();
+    for chunk in [
+        "NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>",
+        "\n",
+        "<ADDITIONAL_METADATA>t</ADDITIONAL_METADATA>",
+    ] {
+        assert_eq!(echo.push(chunk), StreamHoldAction::Holding, "{chunk:?}");
+    }
+    assert_eq!(echo.finish(), None);
 }
