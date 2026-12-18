@@ -20,8 +20,11 @@ use crate::kv::external::{ExternalOpGuard, TrackedExternalConn};
 use crate::kv::{KvDurability, KvWrite, MAX_KV_VALUE_BYTES, is_protected_durable};
 use crate::legacy_import::CleanupManifest;
 use crate::legacy_import::snapshot::{
-    decode_hot_shell_snapshot, encode_composite_key, list_user_tables, open_standalone_readonly,
-    stage_thread_outbox_dir, validate_note_outbox_payload, verify_table_columns,
+    decode_hot_shell_snapshot, encode_composite_key, open_standalone_readonly,
+    stage_thread_outbox_dir,
+};
+use crate::legacy_import::validate::{
+    list_user_tables, validate_note_outbox_payload, verify_table_columns,
 };
 use crate::shell_cards::ShellCardUpsert;
 use crate::sibling_store::SHELL_STORE_FILENAME;

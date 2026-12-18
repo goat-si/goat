@@ -6,11 +6,14 @@ pub mod importer;
 mod snapshot;
 pub mod sources;
 pub mod store;
+mod validate;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_edge;
+#[cfg(test)]
+mod tests_validate;
 
 use serde::{Deserialize, Serialize};
 
