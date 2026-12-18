@@ -76,6 +76,17 @@ function createRowViewabilityStore(initialRowKey: string | undefined) {
           : false;
     },
     onViewability(token: RowViewabilityToken) {
+      // Ignore an out-of-order false token from a previously recycled key after the current key is active.
+      if (
+        !token.isViewable &&
+        currentRowKey !== undefined &&
+        token.key !== undefined &&
+        token.key !== currentRowKey &&
+        lastToken !== null &&
+        lastToken.key === currentRowKey
+      ) {
+        return;
+      }
       lastToken = { key: token.key, isViewable: token.isViewable };
       recompute();
     },

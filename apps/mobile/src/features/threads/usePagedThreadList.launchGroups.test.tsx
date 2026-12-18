@@ -477,4 +477,127 @@ describe("OPT-19 / OPT-5 open P2: saved & route-expanded launch group 25-row ini
       registry.dispose();
     }
   });
+
+  it("re-arms initial read on the SAME reused pager after disconnect/reset/replace while 10 children survive in memory", async () => {
+    let attempt = 0;
+    const requests: ProjectCardRequest[] = [];
+    const sharedPager = new ProjectCardPager(async (request): Promise<ProjectPageAnswer> => {
+      requests.push(request);
+      attempt += 1;
+      if (attempt === 1) throw new Error("socket closed");
+      return {
+        cards: [],
+        pages: [
+          {
+            projectId: null,
+            parentThreadId: "launcher",
+            totalCount: 40,
+            remaining: 5,
+            before: "cursor-2",
+          },
+        ],
+      };
+    }, () => undefined);
+    sharedPager.replace([
+      {
+        projectId: null,
+        parentThreadId: "launcher",
+        totalCount: 40,
+        remaining: 30,
+        before: "cursor-1",
+      },
+    ]);
+    mocks.pagers.set(ENV_ID, sharedPager);
+
+    const registry = AtomRegistry.make();
+    registry.set(
+      preferencesAtom,
+      AsyncResult.success({
+        threadListLaunchGroupsExpanded: { [`${ENV_ID}:launcher`]: true },
+      }),
+    );
+
+    const retainedThreads = [
+      makeShell("launcher"),
+      ...Array.from({ length: 10 }, (_, i) => makeShell(`child-${i}`, "launcher")),
+    ];
+    const envs = new Set([ENV_ID]);
+
+    function Probe(props: { readonly connected: readonly EnvironmentId[] }) {
+      usePagedThreadList({
+        threads: retainedThreads,
+        pendingTasks: [],
+        environmentId: null,
+        projectRefs: null,
+        searchQuery: "",
+        searchMatches: new Map(),
+        settlementEnvironmentIds: envs,
+        snoozeEnvironmentIds: envs,
+        pinReorderEnvironmentIds: envs,
+        activeReorderEnvironmentIds: envs,
+        queuedThreadKeys: new Set(),
+        connected: props.connected,
+        projectKey: null,
+        visible: true,
+        now: NOW,
+        pendingOrder: null,
+        shelfPreferencesLoaded: true,
+        workingShelfEnabled: false,
+        workingShelfExpanded: true,
+        snoozedShelfExpanded: true,
+        settledShelfExpanded: true,
+        selectedThreadKey: null,
+      });
+      return null;
+    }
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe connected={[ENV_ID]} />
+          </RegistryContext.Provider>,
+        ),
+      );
+      // Initial read failed once; no failure loop.
+      expect(requests).toHaveLength(1);
+
+      // Disconnect + pager reset + reconnect reusing the EXACT SAME ProjectCardPager instance
+      // while the 10 children (and therefore the launch-group marker) remain mounted.
+      await act(async () => {
+        sharedPager.reset();
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe connected={[]} />
+          </RegistryContext.Provider>,
+        );
+      });
+      await act(async () => {
+        sharedPager.replace([
+          {
+            projectId: null,
+            parentThreadId: "launcher",
+            totalCount: 40,
+            remaining: 30,
+            before: "cursor-1",
+          },
+        ]);
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe connected={[ENV_ID]} />
+          </RegistryContext.Provider>,
+        );
+      });
+
+      expect(requests).toEqual([
+        { kind: "children", parentThreadId: "launcher", before: "cursor-1" },
+        { kind: "children", parentThreadId: "launcher", before: "cursor-1" },
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+      registry.dispose();
+    }
+  });
 });
