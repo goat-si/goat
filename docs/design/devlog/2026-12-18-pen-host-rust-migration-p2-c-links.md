@@ -92,7 +92,48 @@ Gates: `cargo test --locked -p goat2-pen-node -p goat2-pen-cli`; `cargo clippy -
 
 ## Decisions
 
-(filled in during the build)
+The plan audit (below) asked for four P1 changes; the build makes each:
+
+1. **Relay changes commit under the D7a writer.** Op `relays`, `reload_relays` (P2-B's `reconnect`) and a learner
+   take the links' relay-change lock, then P2-A's mesh writer, and refuse (`this node failed closed: <reason>`, or
+   `the pen daemon is stopping`) once the node failed closed or stops, before config.json or `relays-learned.json` is
+   written (`links/recovery.rs` `commit_guard`). The guards are released before `Core::start_uplinks`, which takes the
+   lifecycle lock itself. Test: a relay change after the fail-closed transition is refused and config.json is unchanged.
+2. **Every task is owned.** Uplink and renewal tasks are spawned through the links' tracker; `LinkDriver::stop` (shutdown,
+   the gate's hold, the fail-closed transition) cancels every slot and renewal at once, the lane task waits for all of
+   them on shutdown, and dropping the lane task (P2-A ends lane tasks past its drain bound) aborts them. `daemon.json`
+   is rewritten under the slot state lock and only while uplinks run, so nothing writes it after the stop. Tests: the
+   daemon's stop leaves no task and no `daemon.json`; the fail-closed state ends every uplink task while the daemon runs.
+3. **Renewal is Go's handover.** A slot tracks its socket (`connected`) apart from its published state; while a renewal
+   runs, the old socket's drop and log lines are held back; the fresh slot keeps its state privately and reports nothing
+   until swapped in; the relay takes it by its first pong or the old socket's 4409; a superseding renewal waits for the
+   previous one and never cuts a waiting fresh uplink short; token digests skip slots already on the token; in-band
+   renewal is bounded to 10 s as a whole; a given-up renewal makes the next 4409 on that relay within 30 s redial at
+   once. Tests: in-band renewal on a Go relay that checks entitlements (no new socket); an in-band refusal followed by a
+   make-before-break renewal on a new socket with every `watch.snapshot` frame still `up`.
+4. **Recovery stays on the channel's list.** `LinkOptions::new(channel, recovery)` uses that channel's compiled list
+   (`GOAT2_PEN_RELAY_RECOVERY` turns it off); the plan is recomputed from config.json, the learned list and the
+   channel list on every use, so a tampered or stale learned entry is never dialed; eligibility is checked again under
+   the relay-change lock. `Links::relay_plan` and `Links::note_member_relay` are public for P2-D's inbound and outgoing
+   sessions, and `Links::set_relays` for P2-B's mesh replacement. Tests: fallback, learning, closing, restart; a file of
+   another configured list, an off-list entry, a private-relay home.
+
+P2 items taken: a changed list and a changed `relaysOff` marker are told apart; `reconnect` keeps the held config when
+the file is absent and restarts unchanged lists when an uplink is `replaced`; config saves keep a `downloadRelay`
+written meanwhile; op `relays` answers `base_status` (Go's `d.status()`); `Links::ups` counts every current uplink
+coming up (P2-B's `pushAll`), `daemon.json` is rewritten on down too, `relay_reached_up` / `relay_last_up_ms` keep
+the LAN advice latches (P2-F), `Entitlement::rejected` carries auth refusals (P2-G); the wake test waits for the timer
+to register, moves the wall and awake readings apart, acknowledges every tick and counts authentications per relay
+(no wake at exactly 10 s, one redial at 60 s, none on the next tick); CLI tests cover usage, no-op and refused edits
+(file bytes unchanged), unsafe installer origins, the Dev default and a Go daemon refused with nothing changed.
+
+Deviation from Go: `relay ls` with a daemon that fails the implementation check exits 1 (as goat2-pen-rust's `ls`
+does) where Go's `relay ls` would fall back to config.json.
+
+Integration (P2-A integrator, outside this lane's files): `crates/goat2-pen-cli/src/verbs/up.rs` adds
+`daemon.install(&LinksLane::new(LinkOptions::new(channel, env_bool(true, &[env("RELAY_RECOVERY")]))))`, and
+`crates/goat2-pen-cli/tests/t3_control.rs`'s case that expects a start needing uplinks to be refused changes with it.
+P2-D consumes `Links::accept_queue`; P2-G calls `Links::renew_uplinks` and sets `LinkOptions::entitlement`.
 
 ## Active Branches/SHAs
 
