@@ -23,6 +23,7 @@ import {
 } from "@goat2/shared/keybindings";
 import { isElectron } from "./electronEnv";
 import { isFileTreeFocused, isFileViewFocused } from "./lib/fileViewFocus";
+import { isBotChatFocused } from "./lib/botChatFocus";
 import { isNotesPageOpen } from "./notes/notesPageVisibility";
 import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
@@ -208,6 +209,11 @@ export function resolveShortcutCommand(
   const context = resolveContext(options);
   if (options?.context?.editableFocus === undefined && typeof document !== "undefined") {
     context.editableFocus = isEditableFocused(event.target ?? document.activeElement);
+  }
+  // Read from the key's own target, as editableFocus is, so every listener resolving this event agrees; labels and
+  // forwarded page chords (effectiveShortcutsForCommand) leave it unset, so the botTab rules never hide the global ones.
+  if (options?.context?.botChatFocus === undefined && typeof document !== "undefined") {
+    context.botChatFocus = isBotChatFocused(event.target ?? document.activeElement);
   }
 
   for (let index = keybindings.length - 1; index >= 0; index -= 1) {

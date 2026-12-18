@@ -3,9 +3,13 @@
 // each tab then keeps its own model through the composer's model chip. Double-click (or F2) renames a tab; closing keeps
 // its thread so Reopen brings the last closed chat back. Flat, borderless tabs; the active one takes the selected-row
 // fill (DESIGN.md FE-COLOR-RESTRAINT-01, FE-PILL-NEST-01); pure CSS hover.
-import { useState, type KeyboardEvent } from "react";
+// The botTab.* keybindings (#6310: Cmd/Ctrl+T, Cmd/Ctrl+W, F2, Ctrl+Tab, ...) reach the mounted bar through
+// ui-state/botTabCommands.ts and act on the active tab without clicking it first.
+import { useRef, useState, type KeyboardEvent } from "react";
 import type { BotChatTabRow } from "./botChatTabs.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { registerBotTabCommands, type BotTabCommand } from "../ui-state/botTabCommands.ts";
+import { useStableCallback } from "../lib/useLatest.ts";
 import "./botChatTabs.css";
 
 export interface BotChatTabBarProps {
@@ -35,17 +39,65 @@ const REOPEN = "M3.5 8a4.5 4.5 0 1 0 1.4-3.3M3.5 3v2.6h2.6";
 export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, onSelect, onNew, onClose, onReopen, onRename }: BotChatTabBarProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  // Where a rename started from the keyboard returns focus (the composer) once Enter or Escape ends it.
+  const returnFocus = useRef<HTMLElement | null>(null);
+  // Set once a rename ends, so the blur that returning focus causes neither saves twice nor saves a cancelled one.
+  const renameEnded = useRef(false);
   const startRename = (tab: BotChatTabRow) => {
+    renameEnded.current = false;
     setDraft(tab.title);
     setRenaming(tab.threadId);
   };
+  const restoreFocus = () => {
+    const back = returnFocus.current;
+    returnFocus.current = null;
+    if (back?.isConnected) back.focus({ preventScroll: true });
+  };
   const commit = () => {
+    if (renameEnded.current) return;
+    renameEnded.current = true;
     const id = renaming;
     setRenaming(null);
     const title = draft.trim();
     const before = tabs.find((t) => t.threadId === id)?.title;
     if (id && title && title !== before) onRename(id, title);
   };
+  const cancelRename = () => {
+    renameEnded.current = true;
+    setRenaming(null);
+  };
+  const runCommand = useStableCallback((command: BotTabCommand): boolean => {
+    const index = tabs.findIndex((t) => t.threadId === activeThreadId);
+    const active = tabs[index];
+    switch (command) {
+      case "new":
+        if (!busy) onNew();
+        return true;
+      case "close":
+        if (!active || active.primary) return false;
+        if (!busy) onClose(active.threadId);
+        return true;
+      case "reopen":
+        if (!canReopen) return false;
+        if (!busy) onReopen();
+        return true;
+      case "rename":
+        if (!active) return false;
+        returnFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+        startRename(active);
+        return true;
+      case "next":
+      case "previous": {
+        if (tabs.length < 2) return false;
+        const step = command === "next" ? 1 : -1;
+        const target = tabs[(Math.max(index, 0) + step + tabs.length) % tabs.length];
+        if (target) onSelect(target.threadId);
+        return true;
+      }
+    }
+  });
+  // A ref callback with cleanup (React 19) registers the bar for its mounted lifetime; its identity never changes.
+  const registerCommands = useStableCallback((node: HTMLDivElement | null) => (node ? registerBotTabCommands(runCommand) : undefined));
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>, tab: BotChatTabRow) => {
     if (isImeComposingEvent(event)) return;
     if (event.key === "F2") {
@@ -60,7 +112,7 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
     }
   };
   return (
-    <div className="bct-bar" role="tablist" aria-label={labels.tabs} data-bot-chat-tabs="">
+    <div ref={registerCommands} className="bct-bar" role="tablist" aria-label={labels.tabs} data-bot-chat-tabs="">
       {tabs.map((tab) => {
         const active = tab.threadId === activeThreadId;
         return (
@@ -90,8 +142,13 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
                 onKeyDown={(e) => {
                   e.stopPropagation();
                   if (isImeComposingEvent(e)) return;
-                  if (e.key === "Enter") commit();
-                  else if (e.key === "Escape") setRenaming(null);
+                  if (e.key === "Enter") {
+                    commit();
+                    restoreFocus();
+                  } else if (e.key === "Escape") {
+                    cancelRename();
+                    restoreFocus();
+                  }
                 }}
               />
             ) : (

@@ -92,6 +92,26 @@ describe("DesktopApplicationMenu Cmd/Ctrl+W hygiene", () => {
     }
   });
 
+  it("leaves the bot chat tab keys to the renderer on every platform (#6310: botTab.* and Alt+R)", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    // An accelerator as modifier set + key: Cmd, Ctrl and CmdOrCtrl all count as the platform's mod here.
+    const chord = (accelerator: string) => {
+      const parts = accelerator.split("+").map((part) => part.trim().toLowerCase());
+      const key = parts.pop() ?? "";
+      const mods = parts.map((part) => (/^(cmd|command|ctrl|control|cmdorctrl|commandorcontrol)$/.test(part) ? "mod" : part === "option" ? "alt" : part));
+      return [...new Set(mods)].toSorted().concat(key).join("+");
+    };
+    // Cmd/Ctrl+T, Cmd/Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab, Cmd/Ctrl+Shift+[ and ], F2, Alt+R.
+    const rendererChords = new Set(["mod+t", "mod+shift+t", "mod+tab", "mod+shift+tab", "mod+shift+[", "mod+shift+]", "f2", "alt+r"]);
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const accelerators = collectAccelerators(
+        buildApplicationMenuTemplate({ displayName: "GOAT 2", platform, startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {} }),
+      );
+      const claimed = accelerators.filter((acc) => rendererChords.has(chord(acc)));
+      assert.deepEqual(claimed, [], `platform=${platform} must leave the bot chat tab keys to the renderer`);
+    }
+  });
+
   it("closes DevTools on Cmd/Ctrl+W only when DevTools itself receives before-input-event", () => {
     const { attachDevToolsCloseShortcut } = loadDesktopApplicationMenu();
     const handlers: {

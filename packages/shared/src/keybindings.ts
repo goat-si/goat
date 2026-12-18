@@ -168,7 +168,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+n", command: "terminal.new", when: "terminalFocus" },
   { key: "mod+w", command: "terminal.close", when: "terminalFocus" },
   { key: "mod+w", command: "rightPanel.close", when: "!terminalFocus" },
-  { key: "mod+shift+t", command: "view.reopenClosed" },
+  // #6310: the bot chat reopens its own closed chat tab on this key (botTab.reopen below); this rule never acted there.
+  { key: "mod+shift+t", command: "view.reopenClosed", when: "!botChatFocus" },
   { key: "mod+d", command: "diff.toggle", when: "!terminalFocus" },
   { key: "mod+shift+j", command: "preview.toggle" },
   { key: "mod+r", command: "preview.refresh", when: "previewFocus" },
@@ -251,14 +252,28 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+arrowup", command: "modelPicker.previousProvider", when: "modelPickerOpen" },
   { key: "mod+shift+arrowdown", command: "modelPicker.nextProvider", when: "modelPickerOpen" },
   { key: "mod+o", command: "editor.openFavorite" },
-  { key: "mod+shift+[", command: "thread.previous" },
-  { key: "mod+shift+]", command: "thread.next" },
+  // #6310: in the bot chat these keys switch its chat tabs (botTab.previous / botTab.next below); the thread list
+  // never moved from the bot view.
+  { key: "mod+shift+[", command: "thread.previous", when: "!botChatFocus" },
+  { key: "mod+shift+]", command: "thread.next", when: "!botChatFocus" },
   { key: "alt+arrowup", command: "bot.previous", when: "!terminalFocus" },
   { key: "alt+arrowdown", command: "bot.next", when: "!terminalFocus" },
   { key: "alt+r", command: "thread.rename", when: "!terminalFocus" },
   { key: "mod+shift+c", command: "thread.copyReference", when: "!terminalFocus" },
   { key: "mod+shift+s", command: "thread.settle", when: "!terminalFocus" },
   { key: "mod+shift+p", command: "thread.pin", when: "!terminalFocus" },
+  // #6310: the bot chat's tabs. While the bot chat (its tab bar, transcript or composer) has focus, the browser and
+  // editor tab keys act on its chat tabs; they come after rightPanel.new, rightPanel.close, view.reopenClosed and
+  // thread.previous/next so they win there, and those keep the keys everywhere else. Ctrl+Tab is Ctrl on macOS too
+  // (Cmd+Tab is the app switcher). Alt+R (thread.rename) renames the showing tab through the rename dialog.
+  { key: "mod+t", command: "botTab.new", when: "botChatFocus" },
+  { key: "mod+w", command: "botTab.close", when: "botChatFocus" },
+  { key: "mod+shift+t", command: "botTab.reopen", when: "botChatFocus" },
+  { key: "f2", command: "botTab.rename", when: "botChatFocus" },
+  { key: "ctrl+tab", command: "botTab.next", when: "botChatFocus" },
+  { key: "ctrl+shift+tab", command: "botTab.previous", when: "botChatFocus" },
+  { key: "mod+shift+]", command: "botTab.next", when: "botChatFocus" },
+  { key: "mod+shift+[", command: "botTab.previous", when: "botChatFocus" },
   ...THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
     key: `mod+${index + 1}`,
     command,
