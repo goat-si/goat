@@ -3,9 +3,14 @@ import {
   ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
   COMPACT_THREAD_CACHE_SCHEMA_VERSION,
   StoredOrchestrationThreadSnapshot,
+  THREAD_CACHE_MAX_PAYLOAD_BYTES,
 } from "@goat2/client-runtime/platform";
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
+  type ServerConfig,
+  type ServerProvider,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -36,12 +41,18 @@ import {
 import * as MobileDatabase from "../persistence/mobile-database";
 import { appAtomRegistry } from "../state/atom-registry";
 import { threadOutboxManager } from "../state/thread-outbox";
+import { flushGoat2CursorPersistenceSync } from "./cursor-persistence";
 import {
+  BACKGROUND_TRIM_FOLLOW_UP_MS,
+  BACKGROUND_TRIM_MIN_INTERVAL_MS,
   collectDefaultProtectedThreadKeys,
   DEFAULT_PRUNE_EVERY_WRITES,
   hydrateCachedThreadTailPage,
+  installCacheStorageMaintenance,
   layer,
   make,
+  makeCacheStorageMaintenance,
+  trimMobileCacheStorage,
 } from "./environment-cache-store";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -1011,5 +1022,226 @@ describe("mobile SQLite environment cache store", () => {
           resetHotShellStoreForTests();
         }
       }),
+  );
+});
+
+describe("mobile cache write containment", () => {
+  const provider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug: "luna", name: "GPT-6-Luna", isCustom: false, isDefault: true, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  };
+  const serverConfig = (providers: ReadonlyArray<ServerProvider>): ServerConfig => ({
+    environment: {
+      environmentId: ENVIRONMENT_ID,
+      label: "Test",
+      platform: { os: "darwin", arch: "arm64" },
+      serverVersion: "0.0.0-test",
+      capabilities: { repositoryIdentity: true, connectionProbe: true },
+    },
+    auth: {
+      policy: "loopback-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie", "bearer-access-token"],
+      sessionCookieName: "goat_session",
+    },
+    cwd: "/tmp/workspace",
+    keybindingsConfigPath: "/tmp/workspace/keybindings.json",
+    keybindings: [],
+    issues: [],
+    providers,
+    availableEditors: [],
+    observability: {
+      logsDirectoryPath: "/tmp/logs",
+      localTracingEnabled: false,
+      otlpTracesEnabled: false,
+      otlpMetricsEnabled: false,
+      otlpLogsEnabled: false,
+    },
+    settings: DEFAULT_SERVER_SETTINGS,
+  });
+
+  it.effect("does not cache a thread past 4 MiB and drops its stale copy", () =>
+    Effect.gen(function* () {
+      const memory = makeDatabase();
+      const store = yield* make().pipe(Effect.provideService(MobileDatabase.MobileDatabase, memory.database));
+      yield* store.saveThread(ENVIRONMENT_ID, THREAD_SNAPSHOT);
+      const id = cacheId(ENVIRONMENT_ID, "thread", THREAD_ID);
+      expect(memory.values.has(id)).toBe(true);
+
+      const huge = threadSnapshotWithItems();
+      const [inherited, local] = huge.projection.visibleTurnItems;
+      const bigLocal = { ...local!, item: { ...local!.item, message: "x".repeat(THREAD_CACHE_MAX_PAYLOAD_BYTES) } };
+      const oversized = {
+        ...huge,
+        projection: {
+          ...huge.projection,
+          turnItems: [bigLocal.item, ...huge.projection.turnItems.slice(1)],
+          visibleTurnItems: [inherited!, bigLocal],
+        },
+      } as OrchestrationV2ThreadDetailSnapshot;
+      yield* store.saveThread(ENVIRONMENT_ID, oversized);
+      expect(memory.values.has(id)).toBe(false);
+      expect(memory.removed).toContain(id);
+    }),
+  );
+
+  it.effect("lets the latest write of a thread win and stops the one it overtook", () =>
+    Effect.gen(function* () {
+      const memory = makeDatabase();
+      let writes = 0;
+      const database = MobileDatabase.MobileDatabase.of({
+        ...memory.database,
+        saveCache: (...args) => {
+          writes += 1;
+          return memory.database.saveCache(...args);
+        },
+      });
+      const gate = Promise.withResolvers<void>();
+      let scrolling = true;
+      const store = yield* make({
+        threadEncoding: {
+          // The first save meets a scrolling list and waits; the second one does not.
+          isScrolling: () => scrolling,
+          waitHost: () => Effect.promise(() => gate.promise),
+        },
+      }).pipe(Effect.provideService(MobileDatabase.MobileDatabase, database));
+      const older = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, THREAD_SNAPSHOT));
+      yield* Effect.yieldNow;
+      scrolling = false;
+      const newer = { ...THREAD_SNAPSHOT, snapshotSequence: 9 };
+      yield* store.saveThread(ENVIRONMENT_ID, newer);
+      gate.resolve();
+      yield* Fiber.join(older);
+      expect(writes).toBe(1);
+      expect(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).toEqual(Option.some(newer));
+    }),
+  );
+
+  it.effect("reuses provider encodings of a re-sent server config", () =>
+    Effect.gen(function* () {
+      const memory = makeDatabase();
+      const store = yield* make().pipe(Effect.provideService(MobileDatabase.MobileDatabase, memory.database));
+      let reads = 0;
+      const watched = new Proxy(provider, {
+        get(target, key, receiver) {
+          if (key === "models") reads += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const config = serverConfig([watched]);
+      yield* store.saveServerConfig(ENVIRONMENT_ID, config);
+      expect(reads).toBeGreaterThan(0);
+
+      reads = 0;
+      yield* store.saveServerConfig(ENVIRONMENT_ID, config);
+      const changed = { ...config, cwd: "/tmp/other" };
+      yield* store.saveServerConfig(ENVIRONMENT_ID, changed);
+      expect(reads).toBe(0);
+      expect(yield* store.loadServerConfig(ENVIRONMENT_ID)).toEqual(
+        Option.some({ ...changed, providers: [provider] }),
+      );
+    }),
+  );
+
+  it.effect("trims storage after a prune, including the one-time auto-vacuum conversion", () =>
+    Effect.gen(function* () {
+      const memory = makeDatabase();
+      const trims: Array<MobileDatabase.TrimStorageOptions | undefined> = [];
+      const maintenance = {
+        trim: (options?: MobileDatabase.TrimStorageOptions) => {
+          trims.push(options);
+          return Promise.resolve();
+        },
+        onBackground: () => {},
+        noteWrite: () => {},
+      };
+      const database = MobileDatabase.MobileDatabase.of({
+        ...memory.database,
+        pruneLruCache: () =>
+          Effect.succeed({ evictedThreads: 1, evictedOtherRows: 0, remainingThreads: 0, remainingBytes: 0 }),
+      });
+      const store = yield* make({ pruneEveryWrites: 1, maintenance }).pipe(
+        Effect.provideService(MobileDatabase.MobileDatabase, database),
+      );
+      yield* store.saveThread(ENVIRONMENT_ID, THREAD_SNAPSHOT);
+      expect(trims).toEqual([{ convertAutoVacuum: true }]);
+    }),
+  );
+
+  it("trims on the way to the background and once more after the flushed writes land", async () => {
+    let clock = 1_000_000;
+    let databaseTrims = 0;
+    let hotShellTrims = 0;
+    const memory = makeDatabase();
+    const maintenance = makeCacheStorageMaintenance(
+      MobileDatabase.MobileDatabase.of({
+        ...memory.database,
+        trimStorage: () =>
+          Effect.sync(() => {
+            databaseTrims += 1;
+            return { checkpointBusy: false, vacuumedPages: 0, convertedAutoVacuum: false };
+          }),
+      }),
+      { now: () => clock, trimHotShell: () => void (hotShellTrims += 1) },
+    );
+    // A started trim is still running when onBackground returns: awaiting trim() joins it.
+    maintenance.onBackground();
+    await maintenance.trim();
+    expect(hotShellTrims).toBe(1);
+    // Inactive then background on iOS: one trim.
+    maintenance.onBackground();
+    expect(hotShellTrims).toBe(1);
+    clock += BACKGROUND_TRIM_MIN_INTERVAL_MS;
+    maintenance.onBackground();
+    await maintenance.trim();
+    expect(hotShellTrims).toBe(2);
+    // The flush's first write trims once more; later writes do not.
+    clock += 1_000;
+    maintenance.noteWrite();
+    await maintenance.trim();
+    expect(hotShellTrims).toBe(3);
+    maintenance.noteWrite();
+    expect(hotShellTrims).toBe(3);
+    // Past the follow-up window a write trims nothing.
+    clock += BACKGROUND_TRIM_MIN_INTERVAL_MS;
+    maintenance.onBackground();
+    await maintenance.trim();
+    clock += BACKGROUND_TRIM_FOLLOW_UP_MS + 1;
+    maintenance.noteWrite();
+    expect(hotShellTrims).toBe(4);
+    expect(databaseTrims).toBe(4);
+  });
+
+  it.effect("registers the trim with the app's background flush for the layer's lifetime", () =>
+    Effect.gen(function* () {
+      const calls: Array<string> = [];
+      const maintenance = {
+        trim: () => {
+          calls.push("trim");
+          return Promise.resolve();
+        },
+        onBackground: () => void calls.push("background"),
+        noteWrite: () => {},
+      };
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* installCacheStorageMaintenance(maintenance);
+          flushGoat2CursorPersistenceSync();
+          yield* Effect.promise(() => trimMobileCacheStorage());
+        }),
+      );
+      flushGoat2CursorPersistenceSync();
+      yield* Effect.promise(() => trimMobileCacheStorage());
+      expect(calls).toEqual(["background", "trim"]);
+    }),
   );
 });
