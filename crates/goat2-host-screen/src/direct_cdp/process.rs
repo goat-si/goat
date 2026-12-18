@@ -223,7 +223,7 @@ fn new_profile_dir() -> std::io::Result<PathBuf> {
 
 impl BrowserProcess {
     /// Starts the browser and opens its DevTools connection before `deadline`.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     pub(crate) async fn launch(
         spec: &LaunchSpec,
         deadline: Instant,
