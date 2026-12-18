@@ -17,6 +17,7 @@ import { goFreeLanCandidates } from "./penShell";
 import { retireRustPenTunnels } from "./penRustPaths";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import { loadCrypto, loadFileSystem } from "../native/lazyNativeModules";
+import { registerMemoryTrimHook } from "../lib/memoryWarningHooks";
 import {
   beginPenServiceOperation,
   penServiceActivation,
@@ -40,9 +41,11 @@ const MAX_PEN_RESUME_ATTEMPTS = 2;
 const PEN_MEDIA_CACHE_DIRECTORY = "goat-pen-media-cache";
 const PEN_VIDEO_CACHE_SUBDIRECTORY = "videos";
 const DEFAULT_IMAGE_CACHE_MAX_ENTRIES = 100;
-const DEFAULT_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_IMAGE_CACHE_MAX_BYTES = 48 * 1024 * 1024;
 const DEFAULT_VIDEO_CACHE_MAX_ENTRIES = 12;
-const DEFAULT_VIDEO_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+const DEFAULT_VIDEO_CACHE_MAX_BYTES = 96 * 1024 * 1024;
+/** Cached media older than this is deleted when the cache is trimmed, even under the byte caps. */
+export const PEN_MEDIA_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const PEN_HTTP_TUNNEL_DISABLED_ERROR =
   "Direct file and voice transfers aren't available on this computer yet.";
 
@@ -1154,7 +1157,10 @@ interface MediaCacheEntry {
 }
 
 interface MediaCachePool {
+  /** LRU order, oldest first. Files found on disk at launch are keyed by their URI until a request claims them. */
   readonly entries: Map<string, MediaCacheEntry>;
+  /** The entry key that tracks each cache file, so one file is never counted twice. */
+  readonly keysByUri: Map<string, string>;
   totalBytes: number;
   maxEntries: number;
   maxBytes: number;
@@ -1164,6 +1170,7 @@ interface MediaCachePool {
 function createMediaCachePool(maxEntries: number, maxBytes: number): MediaCachePool {
   return {
     entries: new Map<string, MediaCacheEntry>(),
+    keysByUri: new Map<string, string>(),
     totalBytes: 0,
     maxEntries,
     maxBytes,
@@ -1180,6 +1187,8 @@ const videoMediaCachePool = createMediaCachePool(
   DEFAULT_VIDEO_CACHE_MAX_BYTES,
 );
 const activeResumeFileNames = new Set<string>();
+/** Cache files a running download writes or replaces, by writer count; the trims never delete them. */
+const activeSinkUris = new Map<string, number>();
 const MAX_REGISTERED_MEDIA_PROXY_URLS = 64;
 interface RegisteredMediaProxyUrl {
   readonly url: string;
@@ -1258,6 +1267,7 @@ function loadExpoFileSystem() {
 
 function resetMediaCachePool(pool: MediaCachePool, maxEntries: number, maxBytes: number): void {
   pool.entries.clear();
+  pool.keysByUri.clear();
   pool.totalBytes = 0;
   pool.maxEntries = maxEntries;
   pool.maxBytes = maxBytes;
@@ -1270,7 +1280,9 @@ export function resetPenMediaCacheForTests(): void {
   penOwnerEpochs.clear();
   ownerRequests.clear();
   activeResumeFileNames.clear();
+  activeSinkUris.clear();
   registeredMediaProxyUrls.clear();
+  mediaDiskTrim = null;
   resetMediaCachePool(
     imageMediaCachePool,
     DEFAULT_IMAGE_CACHE_MAX_ENTRIES,
@@ -1291,8 +1303,7 @@ function peekPoolCacheEntry(pool: MediaCachePool, cacheKey: string): string | nu
   if (cachedFileCtor !== null) {
     const file = new cachedFileCtor(entry.uri);
     if (!file.exists || (typeof file.size === "number" && file.size <= 0)) {
-      pool.entries.delete(cacheKey);
-      pool.totalBytes = Math.max(0, pool.totalBytes - entry.bytes);
+      forgetMediaCacheEntry(pool, cacheKey, entry);
       return null;
     }
   }
@@ -1322,6 +1333,12 @@ export function peekPenAssetCache(
   }
 }
 
+function forgetMediaCacheEntry(pool: MediaCachePool, key: string, entry: MediaCacheEntry): void {
+  pool.entries.delete(key);
+  if (pool.keysByUri.get(entry.uri) === key) pool.keysByUri.delete(entry.uri);
+  pool.totalBytes = Math.max(0, pool.totalBytes - entry.bytes);
+}
+
 function touchMediaCacheEntry(
   pool: MediaCachePool,
   cacheKey: string,
@@ -1329,27 +1346,31 @@ function touchMediaCacheEntry(
   bytes: number,
 ): void {
   const previous = pool.entries.get(cacheKey);
-  if (previous !== undefined) {
-    pool.totalBytes = Math.max(0, pool.totalBytes - previous.bytes);
-    pool.entries.delete(cacheKey);
-  }
+  if (previous !== undefined) forgetMediaCacheEntry(pool, cacheKey, previous);
+  // The same file can be tracked under another key: found on disk at launch, or an older epoch.
+  const otherKey = pool.keysByUri.get(uri);
+  const other = otherKey === undefined ? undefined : pool.entries.get(otherKey);
+  if (otherKey !== undefined && other !== undefined) forgetMediaCacheEntry(pool, otherKey, other);
   const normalizedBytes = Math.max(0, Number.isFinite(bytes) ? Math.trunc(bytes) : 0);
   pool.entries.set(cacheKey, { uri, bytes: normalizedBytes });
+  pool.keysByUri.set(uri, cacheKey);
   pool.totalBytes += normalizedBytes;
 }
 
+/** Deletes least recently used files until the pool fits its caps; returns how many it deleted. */
 function evictMediaCacheIfNeeded(
   pool: MediaCachePool,
-  protectedKey: string,
+  protectedKey: string | null,
   FileCtor: typeof import("expo-file-system").File,
-): void {
+): number {
+  let deleted = 0;
   for (const [key, entry] of pool.entries) {
     if (pool.entries.size <= pool.maxEntries && pool.totalBytes <= pool.maxBytes) {
       break;
     }
-    if (key === protectedKey) continue;
-    pool.entries.delete(key);
-    pool.totalBytes = Math.max(0, pool.totalBytes - entry.bytes);
+    if (key === protectedKey || activeSinkUris.has(entry.uri)) continue;
+    forgetMediaCacheEntry(pool, key, entry);
+    deleted += 1;
     try {
       const staleFile = new FileCtor(entry.uri);
       if (staleFile.exists) staleFile.delete();
@@ -1357,6 +1378,7 @@ function evictMediaCacheIfNeeded(
       // Best-effort LRU cache eviction.
     }
   }
+  return deleted;
 }
 
 function deleteFileBestEffort(file: { readonly exists: boolean; delete(): void }): void {
@@ -1412,6 +1434,161 @@ function sweepStalePartFilesOnce(
     // Best-effort cleanup of orphaned staging files left behind by an earlier killed process.
   }
 }
+
+export interface PenMediaDiskTrim {
+  /** Files deleted: orphaned staging and response files, expired or empty media, and LRU overflow. */
+  readonly deletedFiles: number;
+  /** Bytes of cached media the image and video pools track after the trim. */
+  readonly trackedBytes: number;
+}
+
+/** Entry keys for files found on disk; a request for the same file re-keys it to its cache key. */
+const DISK_ENTRY_KEY_PREFIX = "disk\u0000";
+
+function cacheFileName(entry: { readonly uri: string; readonly name?: unknown }): string {
+  return typeof entry.name === "string" ? entry.name : (entry.uri.split("/").at(-1) ?? "");
+}
+
+/**
+ * Rebuilds one pool's LRU from the files in its directory and trims it: deletes staging files an
+ * earlier process left, empty files and files older than maxAgeMs that this launch has not used,
+ * forgets tracked files the OS purged, then deletes the oldest files until the caps hold. Files
+ * found on disk count as older than every file this launch used, oldest modification first.
+ */
+function trimMediaCacheDirectory(
+  pool: MediaCachePool,
+  directory: InstanceType<typeof import("expo-file-system").Directory>,
+  FileCtor: typeof import("expo-file-system").File,
+  now: number,
+  maxAgeMs: number,
+): number {
+  pool.sweptStalePartFiles = true;
+  if (typeof directory.list !== "function") return 0;
+  let listed: ReturnType<typeof directory.list>;
+  try {
+    listed = directory.list();
+  } catch {
+    return 0;
+  }
+  let deleted = 0;
+  const listedUris = new Set<string>();
+  const found: Array<{ readonly uri: string; readonly bytes: number; readonly modifiedAt: number }> = [];
+  const activePartMarker = `.part-${requestPrefix}-`;
+  for (const entry of listed) {
+    if (!(entry instanceof FileCtor)) continue;
+    const name = cacheFileName(entry);
+    listedUris.add(entry.uri);
+    if (activeSinkUris.has(entry.uri) || activeResumeFileNames.has(name)) continue;
+    if (name.includes(".part-") || name.includes(".resume-")) {
+      if (!name.includes(activePartMarker)) {
+        deleteFileBestEffort(entry);
+        deleted += 1;
+      }
+      continue;
+    }
+    const bytes = typeof entry.size === "number" ? entry.size : 0;
+    const modifiedAt = typeof entry.modificationTime === "number" ? entry.modificationTime : now;
+    const trackedKey = pool.keysByUri.get(entry.uri);
+    const usedThisLaunch = trackedKey !== undefined && !trackedKey.startsWith(DISK_ENTRY_KEY_PREFIX);
+    if (bytes <= 0 || (!usedThisLaunch && now - modifiedAt > maxAgeMs)) {
+      const tracked = trackedKey === undefined ? undefined : pool.entries.get(trackedKey);
+      if (trackedKey !== undefined && tracked !== undefined) forgetMediaCacheEntry(pool, trackedKey, tracked);
+      deleteFileBestEffort(entry);
+      deleted += 1;
+      continue;
+    }
+    if (trackedKey === undefined) found.push({ uri: entry.uri, bytes, modifiedAt });
+  }
+  for (const [key, entry] of pool.entries) {
+    if (!listedUris.has(entry.uri) && !activeSinkUris.has(entry.uri)) {
+      forgetMediaCacheEntry(pool, key, entry);
+    }
+  }
+  found.sort((left, right) => left.modifiedAt - right.modifiedAt);
+  const tracked = [...pool.entries];
+  pool.entries.clear();
+  for (const file of found) {
+    const key = `${DISK_ENTRY_KEY_PREFIX}${file.uri}`;
+    pool.entries.set(key, { uri: file.uri, bytes: file.bytes });
+    pool.keysByUri.set(file.uri, key);
+    pool.totalBytes += file.bytes;
+  }
+  for (const [key, entry] of tracked) pool.entries.set(key, entry);
+  return deleted + evictMediaCacheIfNeeded(pool, null, FileCtor);
+}
+
+/** Deletes tunnelled response bodies an earlier process left in the cache root when it was killed. */
+function sweepOrphanResponseFiles(
+  cacheDirectory: InstanceType<typeof import("expo-file-system").Directory>,
+  FileCtor: typeof import("expo-file-system").File,
+): number {
+  if (typeof cacheDirectory.list !== "function") return 0;
+  const ownPrefix = `pen-http-resp-${requestPrefix}-`;
+  let deleted = 0;
+  try {
+    for (const entry of cacheDirectory.list()) {
+      if (!(entry instanceof FileCtor)) continue;
+      const name = cacheFileName(entry);
+      if (name.startsWith("pen-http-resp-") && !name.startsWith(ownPrefix)) {
+        deleteFileBestEffort(entry);
+        deleted += 1;
+      }
+    }
+  } catch {
+    // Best-effort cleanup; the next trim tries again.
+  }
+  return deleted;
+}
+
+let mediaDiskTrim: Promise<PenMediaDiskTrim> | null = null;
+
+/**
+ * Trims the Pen media cache on disk. The image and video pools start empty in every process, so
+ * without this the files of earlier launches stayed forever: a phone measured 366 MB in 1,086
+ * files. Runs once after launch settles and again on memory warnings and backgrounding; calls
+ * while a trim runs share it.
+ */
+export function trimPenMediaDiskCache(options?: {
+  readonly now?: number;
+  readonly maxAgeMs?: number;
+}): Promise<PenMediaDiskTrim> {
+  mediaDiskTrim ??= (async () => {
+    const { Directory, File, Paths } = await loadExpoFileSystem();
+    const now = options?.now ?? Date.now();
+    const maxAgeMs = options?.maxAgeMs ?? PEN_MEDIA_CACHE_MAX_AGE_MS;
+    let deletedFiles = sweepOrphanResponseFiles(new Directory(Paths.cache), File);
+    const cacheRoot = new Directory(Paths.cache, PEN_MEDIA_CACHE_DIRECTORY);
+    if (cacheRoot.exists !== false) {
+      deletedFiles += trimMediaCacheDirectory(imageMediaCachePool, cacheRoot, File, now, maxAgeMs);
+      const videoDirectory = new Directory(cacheRoot, PEN_VIDEO_CACHE_SUBDIRECTORY);
+      if (videoDirectory.exists !== false) {
+        deletedFiles += trimMediaCacheDirectory(videoMediaCachePool, videoDirectory, File, now, maxAgeMs);
+      }
+    }
+    return {
+      deletedFiles,
+      trackedBytes: imageMediaCachePool.totalBytes + videoMediaCachePool.totalBytes,
+    };
+  })().finally(() => {
+    mediaDiskTrim = null;
+  });
+  return mediaDiskTrim;
+}
+
+/**
+ * For memory warnings and backgrounding: forgets cache entries whose files are gone and trims the
+ * disk cache to its age and size caps. Never rejects; null when the file system is unavailable.
+ */
+export async function evictMediaMemoryAndStaleDiskCache(): Promise<PenMediaDiskTrim | null> {
+  try {
+    return await trimPenMediaDiskCache();
+  } catch (error) {
+    console.warn("[pen-media] could not trim the media cache", error);
+    return null;
+  }
+}
+
+registerMemoryTrimHook("pen-media-cache", () => evictMediaMemoryAndStaleDiskCache());
 
 function parseContentRangeHeader(
   header: string | undefined,
@@ -1539,6 +1716,7 @@ export async function fetchPenAssetToCache(input: {
     let restartedFromZero = false;
     let totalBytesWritten = 0;
 
+    activeSinkUris.set(sinkFile.uri, (activeSinkUris.get(sinkFile.uri) ?? 0) + 1);
     try {
       while (true) {
         let resumeOffset =
@@ -1718,6 +1896,10 @@ export async function fetchPenAssetToCache(input: {
         }
       }
       throw error;
+    } finally {
+      const writers = (activeSinkUris.get(sinkFile.uri) ?? 1) - 1;
+      if (writers > 0) activeSinkUris.set(sinkFile.uri, writers);
+      else activeSinkUris.delete(sinkFile.uri);
     }
   })().finally(() => {
     // Keep the shared download deduplicated until it actually finishes, even if an earlier
