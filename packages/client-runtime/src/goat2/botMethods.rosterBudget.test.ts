@@ -20,6 +20,7 @@ const main = {
 
 const setup = Effect.gen(function* () {
   const cards = yield* Queue.unbounded<string>();
+  const standalone = yield* Queue.unbounded<string>();
   const statuses = yield* Queue.unbounded<string>();
   const host = makeHostDouble({
     command: () => ({ type: "command_result", ok: true, value: { inputId: "accepted" } }),
@@ -29,7 +30,7 @@ const setup = Effect.gen(function* () {
       subscribe_inbox: [{ type: "inbox", items: [] }],
     },
     onSend(frame) {
-      if (frame.type === "subscribe_cards" && frame.includeRemote) Queue.offerUnsafe(cards, frame.subId);
+      if (frame.type === "subscribe_cards") Queue.offerUnsafe(frame.includeRemote ? cards : standalone, frame.subId);
       if (frame.type === "subscribe_host_status") Queue.offerUnsafe(statuses, frame.subId);
     },
   });
@@ -48,13 +49,15 @@ const setup = Effect.gen(function* () {
   );
   yield* Queue.take(changes);
   const sync = yield* Queue.unbounded<void>();
-  yield* client[orchestration.subscribeShell]({}).pipe(
-    Stream.runForEach(item => Effect.sync(() => { if (item.kind === "synchronized") Queue.offerUnsafe(sync, undefined); })),
-    Effect.forkScoped,
-  );
-  const subId = yield* Queue.take(cards);
-  const push = (type: string, fields = {}) => host.push({ type, subId, ...fields });
-  return { client, host, push, sync, changed: Queue.take(changes) };
+  const openShell = Effect.gen(function* () {
+    yield* client[orchestration.subscribeShell]({}).pipe(
+      Stream.runForEach(item => Effect.sync(() => { if (item.kind === "synchronized") Queue.offerUnsafe(sync, undefined); })),
+      Effect.forkScoped,
+    );
+    const subId = yield* Queue.take(cards);
+    return (type: string, fields = {}) => host.push({ type, subId, ...fields });
+  });
+  return { client, host, openShell, standalone: Queue.take(standalone), sync, changed: Queue.take(changes) };
 });
 
 const cardSubscriptions = (host: ReturnType<typeof makeHostDouble>) =>
@@ -65,7 +68,8 @@ it.effect("a platform roster budget lets the first read wait out a slow catch-up
     expect(goat2BotRosterListWaitMs()).toBe(3_000);
     setGoat2BotRosterListWaitMs(15_000);
     yield* Effect.addFinalizer(() => Effect.sync(() => setGoat2BotRosterListWaitMs(Number.NaN)));
-    const { client, host, push, sync, changed } = yield* setup;
+    const { client, host, openShell, sync, changed } = yield* setup;
+    const push = yield* openShell;
     push("bot_changed", { bot: main });
     yield* changed;
     const read = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
@@ -82,6 +86,22 @@ it.effect("a platform roster budget lets the first read wait out a slow catch-up
     expect(owned.pollUnsafe()).toBeUndefined();
     yield* TestClock.adjust("10 millis");
     expect(yield* Effect.flip(Fiber.join(owned))).toMatchObject({ reason: "delivery_failed", rosterProblem: "timeout" });
+  }));
+
+it.effect("a shell that takes over a one-shot read late leaves it only the rest of the same budget", () =>
+  Effect.gen(function* () {
+    setGoat2BotRosterListWaitMs(15_000);
+    yield* Effect.addFinalizer(() => Effect.sync(() => setGoat2BotRosterListWaitMs(Number.NaN)));
+    const { client, openShell, standalone } = yield* setup;
+    const read = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+    yield* standalone;
+    yield* TestClock.adjust("14 seconds");
+    expect(read.pollUnsafe()).toBeUndefined();
+    yield* openShell;
+    yield* TestClock.adjust("990 millis");
+    expect(read.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust("10 millis");
+    expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed", rosterProblem: "timeout" });
   }));
 
 it("restores the three-second default for an invalid budget", () => {

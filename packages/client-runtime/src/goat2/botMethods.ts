@@ -744,8 +744,13 @@ function ensureBotsSnapshot(
     }
     // Commands may already know their target from a previous command result.
     if (purpose === "command" && store.bots.size > 0) return;
+    // A shell that claims the store mid-bootstrap gets only what is left of the same budget.
+    const start = yield* Clock.currentTimeMillis;
     yield* bootstrapGoat2BotsSnapshot(wire, store, timeoutMs);
-    if (store.shellSubscribers && !store.snapshotReady) yield* waitForStoreSnapshotWake(wire, store, timeoutMs);
+    const remaining = timeoutMs - ((yield* Clock.currentTimeMillis) - start);
+    if (store.shellSubscribers && !store.snapshotReady && remaining > 0) {
+      yield* waitForStoreSnapshotWake(wire, store, remaining);
+    }
   });
 }
 
