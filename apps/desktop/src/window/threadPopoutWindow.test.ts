@@ -107,6 +107,7 @@ function setup(options: { readonly createFails?: boolean } = {}) {
   const main = new FakeWindow();
   const created: FakeWindow[] = [];
   const closed: unknown[] = [];
+  const reclaimed: FakeWindow[] = [];
   const guard = new SecretCaptureGuard();
   const manager = createThreadPopoutManager<FakeWindow>({
     createWindow: (request) => {
@@ -117,10 +118,11 @@ function setup(options: { readonly createFails?: boolean } = {}) {
     },
     mainContents: () => (main.isDestroyed() ? undefined : main.webContents),
     secretCapture: { register: (win) => guard.register(asBrowserWindow(win)) },
+    idleReclaim: { attach: (win) => reclaimed.push(win) },
     onClosed: (ref) => closed.push(ref),
     log: () => {},
   });
-  return { main, created, guard, manager, closed };
+  return { main, created, guard, manager, closed, reclaimed };
 }
 
 describe("thread popout windows", () => {
@@ -157,24 +159,25 @@ describe("thread popout windows", () => {
     assert.equal(manager.list().length, 8);
   });
 
-  it("holds the main window unthrottled for thread popouts until the last popout closes", () => {
-    const { manager, created, main, closed } = setup();
+  it("attaches idle memory reclaim to each popout and does not keep a hidden main window unthrottled", () => {
+    const { manager, created, main, closed, reclaimed } = setup();
     manager.open({ threadId: "a", machineId: null });
     manager.open({ threadId: "b", machineId: "node-b" });
-    assert.equal(main.webContents.throttled, false);
-    assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), ["thread-popouts"]);
+    assert.deepEqual(reclaimed, created, "every opened popout is attached to idle memory reclaim");
+    assert.equal(main.webContents.throttled, true, "opening popouts must not unthrottle a hidden main window");
+    assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), []);
 
     created[0]!.close();
-    assert.equal(main.webContents.throttled, false, "one popout is still open");
+    assert.equal(main.webContents.throttled, true);
     assert.equal(manager.close({ threadId: "b", machineId: "node-b" }), true);
-    assert.equal(main.webContents.throttled, true, "the last popout released the main window");
+    assert.equal(main.webContents.throttled, true);
     assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), []);
     assert.equal(manager.close({ threadId: "b", machineId: "node-b" }), false);
     // The main page hears of each closed popout once, to take over the messages its outbox kept.
     assert.deepEqual(closed, [{ threadId: "a", machineId: null }, { threadId: "b", machineId: "node-b" }]);
   });
 
-  it("keeps a screencast's hold on the main window when the last popout closes, and the reverse", () => {
+  it("leaves an unrelated screencast hold on the main window intact while popouts open and close", () => {
     const { manager, main } = setup();
     const controller = createBackgroundThrottlingController();
     controller.attachWindow(main);
@@ -185,7 +188,7 @@ describe("thread popout windows", () => {
 
     manager.open({ threadId: "a", machineId: null });
     releaseCapture();
-    assert.equal(main.webContents.throttled, false, "the popout still needs the main window");
+    assert.equal(main.webContents.throttled, true, "releasing capture lets the main window throttle even with a popout open");
     manager.closeAll();
     assert.equal(main.webContents.throttled, true);
   });
@@ -311,30 +314,12 @@ describe("thread popout windows", () => {
     assert.deepEqual(manager.list(), []);
   });
 
-  it("retries a failed release of the main window's hold", () => {
-    const main = new FakeWindow();
-    let failures = 1;
-    const manager = createThreadPopoutManager<FakeWindow>({
-      createWindow: () => new FakeWindow(),
-      mainContents: () => main.webContents,
-      secretCapture: { register: () => {} },
-      holdThrottling: (contents, reason, held) => {
-        if (!held && failures > 0) {
-          failures -= 1;
-          holdBackgroundThrottlingOff(contents, reason, held);
-          contents.setBackgroundThrottling(false);
-          throw new Error("transient restore error");
-        }
-        holdBackgroundThrottlingOff(contents, reason, held);
-      },
-    });
-    manager.open({ threadId: "a", machineId: null });
-    manager.closeAll();
-    assert.equal(main.webContents.throttled, true);
-    assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), []);
+  it("wires idleReclaim through threadPopouts.ts to createThreadPopoutManager", () => {
+    const source = readFileSync(new URL("./threadPopouts.ts", import.meta.url), "utf8");
+    assert.match(source, /idleReclaim:\s*deps\.idleReclaim/u);
   });
 
-  it("moves the popouts' hold to a new main window", () => {
+  it("keeps mainWindowChanged safe when the main window is replaced while a popout is open", () => {
     let main = new FakeWindow();
     const first = main;
     const manager = createThreadPopoutManager<FakeWindow>({
@@ -343,12 +328,11 @@ describe("thread popout windows", () => {
       secretCapture: { register: () => {} },
     });
     manager.open({ threadId: "a", machineId: null });
-    assert.equal(first.webContents.throttled, false);
-    // The main window was replaced while a popout stayed open (its page kept the close from going through).
+    assert.equal(first.webContents.throttled, true);
     main = new FakeWindow();
     manager.mainWindowChanged();
-    assert.equal(first.webContents.throttled, true, "the old main window is released");
-    assert.equal(main.webContents.throttled, false, "the new main window is held");
+    assert.equal(first.webContents.throttled, true);
+    assert.equal(main.webContents.throttled, true);
     manager.closeAll();
     assert.equal(main.webContents.throttled, true);
   });

@@ -176,4 +176,71 @@ describe("Ghostty background rendering", () => {
       expect(unpaintedColumns).toEqual([]);
     },
   );
+
+  it("clips at most once per text row instead of per styled run", () => {
+    let clipCount = 0;
+    const fillTexts: Array<{ text: string; x: number; fillStyle: string }> = [];
+    const context = {
+      canvas: { width: 200, height: 40 },
+      fillStyle: "",
+      font: "",
+      textAlign: "start",
+      textBaseline: "alphabetic",
+      save() {},
+      restore() {},
+      resetTransform() {},
+      beginPath() {},
+      rect() {},
+      clip() {
+        clipCount += 1;
+      },
+      getTransform() {
+        return { a: 1, d: 1 };
+      },
+      clearRect() {},
+      fillRect() {},
+      fillText(text: string, x: number) {
+        fillTexts.push({ text, x, fillStyle: String(context.fillStyle) });
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    const styledCell = (text: string, r: number): GhosttyCell => ({
+      ...cell(background),
+      text,
+      foreground: { r, g: 128, b: 200 },
+    });
+
+    renderGhosttySnapshot({
+      context,
+      snapshot: {
+        ...snapshot(new Set([0])),
+        cols: 6,
+        rows: 1,
+        rowData: [
+          {
+            cells: [
+              styledCell("a", 10),
+              styledCell("b", 20),
+              styledCell("c", 30),
+              styledCell("d", 40),
+              styledCell("e", 50),
+              styledCell("f", 60),
+            ],
+            text: "abcdef",
+            isWrapContinuation: false,
+            wrapsToNext: false,
+          },
+        ],
+      },
+      metrics: { width: 10, height: 14, baseline: 11 },
+      fontSize: 12,
+      fontFamily: "monospace",
+      padding: 4,
+      forceFull: true,
+      cursorOn: false,
+    });
+
+    expect(fillTexts.map((entry) => entry.text)).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(clipCount).toBe(1);
+  });
 });
