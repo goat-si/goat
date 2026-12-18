@@ -127,8 +127,38 @@ vi.mock("react-native", async () => {
         : props.ListEmptyComponent,
       props.ListFooterComponent,
     );
+  class MockAnimatedValue {
+    value: number;
+    constructor(initial: number) {
+      this.value = initial;
+    }
+    setValue(next: number) {
+      this.value = next;
+    }
+    interpolate() {
+      return this;
+    }
+  }
   return {
     View,
+    Animated: {
+      View,
+      Text,
+      Value: MockAnimatedValue,
+      timing: (value: MockAnimatedValue, config?: { toValue?: number }) => ({
+        start: (cb?: (result: { finished: boolean }) => void) => {
+          if (typeof config?.toValue === "number") value.setValue(config.toValue);
+          cb?.({ finished: true });
+        },
+        stop: () => {},
+      }),
+    },
+    Easing: {
+      linear: (t: number) => t,
+      ease: (t: number) => t,
+      out: (fn: (t: number) => number) => fn,
+      inOut: (fn: (t: number) => number) => fn,
+    },
     // Buttons and the Load earlier spinner import it; nothing in these screens asserts on it.
     ActivityIndicator: () => null,
     AppState: {
