@@ -568,6 +568,14 @@ impl BotRuntime for BotService {
         pool_brain::verify_peer_fence(host, peer, fence).await
     }
 
+    async fn confirm_own_fence(
+        &self,
+        host: &Host,
+        fence: &goat2_host_peer::rpc::PeerBrainFence,
+    ) -> Result<goat2_host_peer::rpc::BrainFenceConfirmation, PeerFenceRefusal> {
+        pool_brain::confirm_own_fence(host, fence).await
+    }
+
     async fn receive_replica(
         &self,
         host: &Host,

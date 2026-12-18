@@ -890,8 +890,17 @@ pub async fn verify_fence_with(
     }
 }
 
-/// Verify the Pen-proved sender's live lease before applying a fenced RPC.
-/// Its permit deadline bounds every write, including after waits and across tasks.
+/// How long a receiver outside the sender's Pool record waits for the sender's confirmation.
+const CONFIRM_WAIT: Duration = Duration::from_secs(10);
+
+/// Verify the Pen-proved sender's live lease before applying a fenced RPC. `peer` is the sender's
+/// machine (device) id. Its permit deadline bounds every write, including after waits and across
+/// tasks.
+///
+/// A receiver whose record lists the sender checks the lease against that record. A receiver
+/// outside it (a machine of a larger fleet that is not a voter or learner of the Pool's record:
+/// it holds its own record, or none) has no copy of the lease, so it asks the sender to confirm
+/// its fence with the Pool's quorum and times the answer from before it asked (#6312).
 pub async fn verify_peer_fence(
     host: &Host,
     peer: &str,
@@ -900,6 +909,11 @@ pub async fn verify_peer_fence(
     let Some(fence) = fence else {
         return Ok(None);
     };
+    if fence.machine != peer {
+        return Err(PeerFenceRefusal::Mismatch {
+            claimed: fence.machine.clone(),
+        });
+    }
     let pool_on = host.bot_services().pool_on.load(Ordering::Relaxed);
     let record = if pool_on {
         let cp = host.control_plane();
@@ -907,16 +921,15 @@ pub async fn verify_peer_fence(
     } else {
         None
     };
-    let authority = || auto::accepts_peer(host, &record.as_ref()?.0, fence);
-    let stamp = if automatic(host) {
-        Some(authority().ok_or(PeerFenceRefusal::Fenced { holder: None })?)
-    } else {
-        None
+    let lists_sender = |node: &NodeBrain| {
+        let view = node.0.metrics_view();
+        view.voters.iter().chain(&view.learners).any(|m| m == peer)
     };
-    let verdict = verify_fence_with(record.as_ref(), pool_on, peer, fence).await;
-    if stamp.is_some() && authority() != stamp {
-        return Err(PeerFenceRefusal::Fenced { holder: None });
-    }
+    let verdict = if pool_on && !record.as_ref().is_some_and(lists_sender) {
+        confirm_with_sender(host, fence).await
+    } else {
+        verify_in_record(host, record.as_ref(), pool_on, peer, fence).await
+    };
     match &verdict {
         Ok(_) => {
             tracing::debug!(target: "goat2_host_core::bot::pool_brain", %peer, fence = fence.fence, "pool brain: peer dispatch fence confirmed")
@@ -931,6 +944,106 @@ pub async fn verify_peer_fence(
             until_wall_ms: p.until_wall_ms,
         })
     })
+}
+
+/// Check `fence` against this machine's own record, which holds the lease of machine `peer`.
+async fn verify_in_record(
+    host: &Host,
+    record: Option<&NodeBrain>,
+    pool_on: bool,
+    peer: &str,
+    fence: &PeerBrainFence,
+) -> Result<BrainPermit, PeerFenceRefusal> {
+    let authority = || auto::accepts_peer(host, &record?.0, fence);
+    let stamp = if automatic(host) {
+        Some(authority().ok_or(PeerFenceRefusal::Fenced { holder: None })?)
+    } else {
+        None
+    };
+    let verdict = verify_fence_with(record, pool_on, peer, fence).await;
+    if stamp.is_some() && authority() != stamp {
+        return Err(PeerFenceRefusal::Fenced { holder: None });
+    }
+    verdict
+}
+
+/// A receiver outside the sender's record: the sender confirms its own fence with its record's
+/// quorum. The permit counts from before the question was sent and never exceeds one lease, so
+/// it ends no later than the sender's own permit would (the same rule as [permit_of]).
+async fn confirm_with_sender(
+    host: &Host,
+    fence: &PeerBrainFence,
+) -> Result<BrainPermit, PeerFenceRefusal> {
+    use goat2_host_peer::rpc::BrainFenceConfirmation;
+    let (sent, sent_wall_ms) = (Instant::now(), now_ms());
+    let answer =
+        goat2_host_core::mcp::remote_dispatch::brain_fence_confirm_rpc(host, fence, CONFIRM_WAIT)
+            .await?;
+    let remaining_ms = match answer {
+        BrainFenceConfirmation::Live { remaining_ms } => remaining_ms,
+        BrainFenceConfirmation::Fenced { holder } => {
+            return Err(PeerFenceRefusal::Fenced {
+                holder: holder.filter(|h| *h != fence.machine),
+            });
+        }
+    };
+    let left = remaining_ms.min(AUTO_BRAIN_TTL_MS.max(BRAIN_TTL_MS));
+    let permit = BrainPermit {
+        until: sent + Duration::from_millis(left),
+        until_wall_ms: sent_wall_ms.saturating_add(left),
+        fence: fence.fence,
+    };
+    if !permit.valid_at(Instant::now(), now_ms()) {
+        return Err(PeerFenceRefusal::Unverified(
+            "the sending machine's confirmation arrived after its time ran out".into(),
+        ));
+    }
+    Ok(permit)
+}
+
+/// Hook (`/mesh/rpc` `brain_fence_confirm`, #6312): a machine outside this machine's Pool record
+/// received a write under `fence` and asks whether it still holds. Only this machine's own fence
+/// is answered, after the same check a receiver in the record makes (a fresh quorum check with
+/// [BRAIN_CHECK_MARGIN_MS] to spare, and the automatic Hub's authority). `remaining_ms` is what
+/// that permit has left when the answer is sent.
+pub async fn confirm_own_fence(
+    host: &Host,
+    fence: &PeerBrainFence,
+) -> Result<goat2_host_peer::rpc::BrainFenceConfirmation, PeerFenceRefusal> {
+    use crate::api::WsHost as _;
+    use goat2_host_peer::rpc::BrainFenceConfirmation;
+    let me = host.this_machine().map(|m| m.node_id);
+    if me.as_deref() != Some(fence.machine.as_str()) {
+        return Err(PeerFenceRefusal::Mismatch {
+            claimed: fence.machine.clone(),
+        });
+    }
+    let pool_on = host.bot_services().pool_on.load(Ordering::Relaxed);
+    let record = if pool_on {
+        let cp = host.control_plane();
+        cp.is_active().then(|| cp.node()).flatten().map(NodeBrain)
+    } else {
+        None
+    };
+    let permit = match verify_in_record(host, record.as_ref(), pool_on, &fence.machine, fence).await
+    {
+        Ok(permit) => permit,
+        Err(PeerFenceRefusal::Fenced { holder }) => {
+            return Ok(BrainFenceConfirmation::Fenced { holder });
+        }
+        Err(refusal) => return Err(refusal),
+    };
+    let left_mono = permit.until.saturating_duration_since(Instant::now());
+    let left_wall = permit.until_wall_ms.saturating_sub(now_ms());
+    let remaining_ms = u64::try_from(left_mono.as_millis())
+        .unwrap_or(u64::MAX)
+        .min(left_wall);
+    if remaining_ms == 0 {
+        return Err(PeerFenceRefusal::Unverified(
+            "the Pool's confirmation arrived after its time ran out".into(),
+        ));
+    }
+    Ok(BrainFenceConfirmation::Live { remaining_ms })
 }
 
 /// Hook (Pool join start, switch on): runs the keeper while this machine is in a Pool.

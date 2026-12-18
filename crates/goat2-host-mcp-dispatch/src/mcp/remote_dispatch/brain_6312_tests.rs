@@ -36,7 +36,13 @@ impl Fleet {
         }
     }
 
-    fn dials(mut self, device: &'static str, host: &Host, pen: &'static str, caps: Vec<String>) -> Self {
+    fn dials(
+        mut self,
+        device: &'static str,
+        host: &Host,
+        pen: &'static str,
+        caps: Vec<String>,
+    ) -> Self {
         self.targets.insert(device, (host.clone(), pen, caps));
         self
     }
@@ -71,7 +77,9 @@ impl PeerDialer for Fleet {
                 .await
                 .unwrap();
             while let Some(Ok(Message::Text(text))) = ws.next().await {
-                seen.lock().unwrap().push(serde_json::from_str(&text).unwrap());
+                seen.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&text).unwrap());
                 let req: PeerRpcRequest = serde_json::from_str(&text).unwrap();
                 let from = Peer {
                     node_id: me_pen.into(),
@@ -186,11 +194,22 @@ async fn a_fence_is_checked_against_the_device_bound_to_the_pen_proved_sender() 
         .set_peer_dialer(Arc::new(Fleet::new(RECEIVER_PEN, &[(SENDER_PEN, SENDER)])));
 
     let before = p.receiver_cards();
-    let ok = p.sender.mcp().thread_launch(&p.bot, launch("pen identity")).await;
+    let ok = p
+        .sender
+        .mcp()
+        .thread_launch(&p.bot, launch("pen identity"))
+        .await;
     assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
-    assert_eq!(p.receiver_cards(), before + 1, "the launch ran on the receiver");
+    assert_eq!(
+        p.receiver_cards(),
+        before + 1,
+        "the launch ran on the receiver"
+    );
     let wire = seen.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(wire["brainFence"]["machine"], SENDER, "the fence names the device");
+    assert_eq!(
+        wire["brainFence"]["machine"], SENDER,
+        "the fence names the device"
+    );
 
     let claim = |machine: &str| PeerBrainFence {
         bot_id: "goat".into(),
@@ -215,7 +234,11 @@ async fn a_fence_is_checked_against_the_device_bound_to_the_pen_proved_sender() 
         direct_launch(&p.bot.thread_id, "stranger", Some(claim(SENDER))),
     )
     .await;
-    assert_eq!(refusal(&stranger), Some("brain_fence_mismatch"), "{stranger:?}");
+    assert_eq!(
+        refusal(&stranger),
+        Some("brain_fence_mismatch"),
+        "{stranger:?}"
+    );
     assert_eq!(p.receiver_cards(), before, "no refused request ran");
     p.shutdown().await;
 }
@@ -283,7 +306,8 @@ async fn a_receiver_outside_the_senders_record_asks_the_sender_to_confirm_its_fe
     ));
     let back = |caps: Vec<String>| {
         Arc::new(
-            Fleet::new(OUTSIDE_PEN, &[(SENDER_PEN, SENDER)]).dials(SENDER, &p.sender, SENDER_PEN, caps),
+            Fleet::new(OUTSIDE_PEN, &[(SENDER_PEN, SENDER)])
+                .dials(SENDER, &p.sender, SENDER_PEN, caps),
         )
     };
     let all_caps = || {
@@ -301,7 +325,11 @@ async fn a_receiver_outside_the_senders_record_asks_the_sender_to_confirm_its_fe
         .thread_launch(&p.bot, launch_on(OUTSIDE, "outside"))
         .await;
     assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
-    assert_eq!(outside.cards(), before + 1, "the launch ran outside the record");
+    assert_eq!(
+        outside.cards(),
+        before + 1,
+        "the launch ran outside the record"
+    );
 
     // Stale: the sender still believes a permit under a fence its record no longer has.
     let stale = fence.fence + 1_000;
@@ -333,7 +361,10 @@ async fn a_receiver_outside_the_senders_record_asks_the_sender_to_confirm_its_fe
     // A sender that cannot confirm its fence (an older build): refused unconfirmed.
     p.renew().await;
     outside.host.set_peer_dialer(back(
-        all_caps().into_iter().filter(|c| c != CONFIRM_CAP).collect(),
+        all_caps()
+            .into_iter()
+            .filter(|c| c != CONFIRM_CAP)
+            .collect(),
     ));
     let current = held(&p.sender).unwrap();
     let from_sender = Peer {

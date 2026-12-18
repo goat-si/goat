@@ -1,0 +1,92 @@
+# Main bot remote writes refused on every Pen 2 peer (#6312)
+
+## Goal
+
+The Pool's main bot dispatches remote writes (`task.create`, `thread.launch`, remote send, stop,
+cancel) to every machine of a Pen 2 fleet while it holds a live brain lease, and a stale or
+foreign fence is still refused before anything runs (split-brain safety unchanged).
+
+## Baseline & Audit Evidence
+
+Baseline `origin/goat2` `f33db24edf`. Issue #6312 reported both refusals on Nightly
+`0.1.0-nightly.20261217.2`. Inferred from reading code, then reproduced (observed) by the tests below:
+
+- **`brain_fence_mismatch` on a Raft voter.** `crates/goat2-host-core/src/mcp/remote_dispatch/peer_entry.rs:476`
+  passed the Pen-authenticated `peer.node_id` to `verify_peer_fence`, while the sender's
+  `PeerBrainFence.machine` is its GOAT device id (`HeldBrain.machine` = the lease holder machine;
+  this machine's id comes from `goat2_fleet::identity::device_id`,
+  `crates/goat2-host-core/src/core/host_background.rs:616`). `verify_fence_with` compared them
+  (`crates/goat2-host-bot/src/bot/pool_brain.rs:857`) and never matched in production.
+  `fleet_hub.rs:130` already maps a Pen node to its bound device. The existing brain tests used one
+  string for both ids.
+- **`brain_fenced` on a non-voter.** A fleet machine outside the Pool's Raft record (its own solo
+  automatic record, or none) has no copy of the sender's lease. In automatic mode
+  `auto::accepts_peer` (`pool_brain_auto.rs:388-419`) needs the receiver's own Hub to name the
+  sender as main and the receiver as a reservation, so it returned None and
+  `pool_brain.rs:912` refused `Fenced { holder: None }` ("no machine holds the Pool's brain").
+
+## Wiring (four layers)
+
+| Layer | Site (PR head) | Before (`f33db24edf`) | After |
+|---|---|---|---|
+| Wire | `goat2-host-peer/src/peer.rs:368` | no way to confirm a fence remotely | capability `remote_dispatch.brain_fence_confirm/1`, advertised |
+| Wire | `goat2-host-peer/src/rpc/body.rs:588` | none | `PeerRpcBody::BrainFenceConfirm { fence }` (`brain_fence_confirm`) |
+| Wire | `goat2-host-peer/src/rpc.rs:87` | none | reply `BrainFenceConfirmation`: `live { remainingMs }` or `fenced { holder }` |
+| Wire | `goat2-host-peer/src/rpc.rs:256`, `access.rs:519` | none | not an agent write, needs `RemoteDispatch` (like origin reports back) |
+| Stream gate | `goat2-host-ws/src/ws/peer/rpc.rs:127,361` | none | known op for diagnostics, cut when its stream closes (a read) |
+| Host core | `remote_dispatch/peer_entry.rs:475` | `verify_peer_fence(&peer.node_id)` | `verify_peer_fence(fence_sender_machine(..))` |
+| Host core | `remote_dispatch/peer_entry.rs:506` | none | Pen node -> bound device only if bound, authorized and resolving back |
+| Host core | `remote_dispatch/brain_confirm.rs:14` | none | receiver asks `fence.machine`: checks hello device and capability, bounded wait |
+| Host core | `remote_dispatch/peer_dispatch.rs:984` | none | sender serves `brain_fence_confirm` through the bot runtime hook |
+| Host core | `bot/hooks/pool_brain.rs:86,164`, `bot/runtime.rs:231` | wire mapping inlined in peer_entry | `PeerFenceRefusal::wire`, `confirm_own_fence` hook (no-bots: `PoolOff`) |
+| Bot | `goat2-host-bot/src/bot/pool_brain.rs:904` | auto authority checked before the machine match | machine match first, then choose a path |
+| Bot | `pool_brain.rs:924` | always this machine's own record | record lists the sender -> `verify_in_record` (unchanged checks) |
+| Bot | `pool_brain.rs:973,1009` | refused `brain_fenced` | outside the record -> ask the sender; it answers its own fence only |
+
+## Decisions
+
+- Map the sender by `PeerDialer::bound_peer_identity` and accept the device only when
+  `is_bound_peer` holds and `resolve_ui_device(device)` resolves back to the same Pen node, the
+  two-way binding `fleet_hub.rs` requires. Otherwise keep the Pen node id, which a fence naming a
+  device never matches, so the request is refused as before.
+- A receiver whose record lists the sender (voter or learner in `metrics_view`) keeps the strict
+  local check, including every automatic Hub authority check. A receiver outside it cannot read the
+  lease, so it asks the sending machine for a fresh quorum check of its own fence. The sender runs
+  the same `verify_in_record` a member runs and answers what its permit has left. The receiver
+  counts that from before it asked and caps it at one lease (`AUTO_BRAIN_TTL_MS`), the rule
+  `permit_of` uses, so its deadline ends no later than the sender's own permit. A stale fence is
+  refused by the record's quorum. No answer, an older sender without the capability, or a late
+  answer all refuse (`brain_unverified`). Nothing runs unconfirmed.
+- Trust: the sender answers for its own lease. A full peer could already send an agent write with
+  no fence, so the fence exists to stop a stale brain from acting twice. The design doc
+  (`docs/design/2026-12-14-fleet-control-plane-auto-hub.md`) assumes honest admitted voters.
+- Pool-off receivers (`GOAT2_POOL=0`) still refuse fenced writes (`brain_unverified`), as before.
+- Not changed here: the manual-Pool replica push (`peer_dispatch.rs` `PoolReplicaPush` passes
+  `peer.node_id` to `pool_sync::receive`) compares the same two namespaces. Automatic Hubs refuse
+  version 1 replicas, so it does not affect #6312. It is listed under Open Gaps.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/3485bf5b` | #6312 lane | regressions, fix, this entry | regression `546f1097e4`, fix: see the PR head (2026-12-18) |
+
+## Verification Proofs
+
+- RED on the baseline plus the regression commit `546f1097e4` (observed):
+  - `cargo test --locked -p goat2-host-bot --lib issue_6312`: FAILED,
+    `a_machine_outside_the_hub_record_confirms_the_owners_fence_with_the_owner` panicked with
+    `Fenced { holder: None }` (`brain_fenced`, automatic solo record outside the Hub).
+  - `cargo test --locked -p goat2-host-mcp-dispatch --lib issue_6312`: 2 FAILED, both with
+    `PermissionDenied` / `brain_fence_mismatch` "the request carries the brain fence of m-solo, not
+    of the machine that sent it" (a receiver in the sender's record, and a manual-record receiver
+    outside it, where the machine check runs before the record lookup).
+- GREEN on the fix: the same two commands pass (1 and 2 tests). Wider suites and gates are listed in
+  the PR description.
+
+## Open Gaps
+
+1. P3: `pool_sync::receive` (manual Pool replica push) compares a replica's device id with the
+   Pen node id. Next step: pass `fence_sender_machine` there with its own regression.
+2. NOT RUN: a live multi-machine Nightly fleet (voter plus non-voters). Covered here by in-process
+   hosts over real `/mesh/rpc` WebSockets only.

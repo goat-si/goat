@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use goat2_contracts::ThreadId;
-use goat2_host_peer::rpc::PeerBrainFence;
+use goat2_host_peer::rpc::{BrainFenceConfirmation, PeerBrainFence};
 use goat2_host_ports::brain_deadline::BrainDeadline;
 
 use crate::core::Host;
@@ -81,6 +81,19 @@ pub enum PeerFenceRefusal {
     Fenced { holder: Option<String> },
 }
 
+impl PeerFenceRefusal {
+    /// The error a peer RPC answers this refusal with: code, reason and whether a retry may help.
+    pub fn wire(&self) -> (crate::api::ErrorCode, &'static str, bool) {
+        use crate::api::ErrorCode;
+        match self {
+            Self::Mismatch { .. } => (ErrorCode::PermissionDenied, "brain_fence_mismatch", false),
+            Self::PoolOff => (ErrorCode::FailedPrecondition, "brain_unverified", false),
+            Self::Unverified(_) => (ErrorCode::Unavailable, "brain_unverified", true),
+            Self::Fenced { .. } => (ErrorCode::FailedPrecondition, "brain_fenced", false),
+        }
+    }
+}
+
 impl std::fmt::Display for PeerFenceRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -144,4 +157,13 @@ pub async fn verify_peer_fence(
     host.bot_runtime()
         .verify_peer_fence(host, peer, fence)
         .await
+}
+
+/// Hook (`/mesh/rpc` `brain_fence_confirm`, #6312): this machine's own brain fence, checked with its
+/// Pool record's quorum for a machine outside that record that received a write under it.
+pub async fn confirm_own_fence(
+    host: &Host,
+    fence: &PeerBrainFence,
+) -> Result<BrainFenceConfirmation, PeerFenceRefusal> {
+    host.bot_runtime().confirm_own_fence(host, fence).await
 }

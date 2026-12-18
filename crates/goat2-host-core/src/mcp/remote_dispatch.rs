@@ -465,6 +465,8 @@ pub use peer_ui::{
 
 mod pool_replica;
 pub(crate) use pool_replica::pool_replica_push_rpc;
+mod brain_confirm;
+pub use brain_confirm::brain_fence_confirm_rpc;
 
 tokio::task_local! {
     static PEER_WORKSPACE_BINDING: Box<PeerWorkspaceBinding>;

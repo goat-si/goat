@@ -227,6 +227,12 @@ pub trait BotRuntime: Send + Sync + 'static {
         peer: &str,
         fence: Option<&goat2_host_peer::rpc::PeerBrainFence>,
     ) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, PeerFenceRefusal>;
+    /// This machine's own brain fence, quorum-checked for a machine outside its Pool record (#6312).
+    async fn confirm_own_fence(
+        &self,
+        host: &Host,
+        fence: &goat2_host_peer::rpc::PeerBrainFence,
+    ) -> Result<goat2_host_peer::rpc::BrainFenceConfirmation, PeerFenceRefusal>;
     async fn receive_replica(
         &self,
         host: &Host,
