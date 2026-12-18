@@ -185,12 +185,29 @@ impl MegazordInner {
             );
         }
 
-        // Handle empty terminal `is_final: true` frame cleanly without dropping completion signal.
+        // Handle empty terminal `is_final: true` frame cleanly without dropping completion signal
+        // (including when prior tokens are still buffered inside the 48ms OPT-7 coalescer window).
         if vd.text.is_empty() {
             if vd.is_final {
-                let flushed = self
-                    .flush_coalesced_internal(now_ms.saturating_add(DEFAULT_STREAM_COALESCE_MS))?;
-                if flushed == 0 {
+                let had_buffered = {
+                    let mut guard = self.lock_runtime()?;
+                    if let Some(meta) = guard.buffered_visible_meta.get_mut(&key) {
+                        meta.is_final = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if had_buffered {
+                    let _ = self.flush_coalesced_internal(
+                        now_ms.saturating_add(DEFAULT_STREAM_COALESCE_MS),
+                    )?;
+                }
+                let needs_explicit_final = !had_buffered || {
+                    let mut guard = self.lock_runtime()?;
+                    guard.buffered_visible_meta.remove(&key).is_some()
+                };
+                if needs_explicit_final {
                     self.emit_visible_chunk(
                         &vd.environment_id,
                         &vd.thread_id,

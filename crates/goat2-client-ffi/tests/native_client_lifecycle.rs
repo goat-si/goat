@@ -517,4 +517,64 @@ fn visible_delta_preserves_utf16_offsets_empty_is_final_metadata_and_130_thread_
         FfiNativeClientChange::VisibleThreadDelta { thread_id, text, is_final: true, .. }
             if thread_id == "thr-switch-129" && text == "ok"
     )));
+
+    // Regression: empty terminal is_final arriving within 48ms of buffered text (NO manual flush)
+    // MUST propagate is_final: true and finish active StreamingMarkdownSession!
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.clone(),
+                thread_id: "thr-fast-final".into(),
+            },
+            500,
+        )
+        .expect("focus fast-final");
+    let _ = handle.drain_changes(0).expect("drain");
+    let tok = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-fast-final",
+        "itemId": "item-ff",
+        "offset": 0,
+        "text": "buffered-chunk",
+        "isFinal": false
+    })
+    .to_string();
+    let fin = serde_json::json!({
+        "type": "text_append",
+        "threadId": "thr-fast-final",
+        "itemId": "item-ff",
+        "offset": 14,
+        "text": "",
+        "isFinal": true
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.clone(), socket_id.clone(), epoch, tok, 510)
+        .expect("ingest tok");
+    handle
+        .ingest_raw_frame(env_id, socket_id, epoch, fin, 520)
+        .expect("ingest empty fin within 48ms");
+    let ff_batch = handle.drain_changes(0).expect("drain ff");
+    let ff_deltas: Vec<_> = ff_batch
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            FfiNativeClientChange::VisibleThreadDelta {
+                offset_utf16,
+                text,
+                is_final,
+                ..
+            } => Some((*offset_utf16, text.clone(), *is_final)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ff_deltas, vec![(0, "buffered-chunk".to_owned(), true)]);
+    let ff_md = handle
+        .active_markdown_snapshot()
+        .expect("ff md")
+        .expect("ff md some");
+    assert!(
+        ff_md.finished,
+        "buffered chunk + empty is_final within 48ms must finish markdown"
+    );
 }
