@@ -191,6 +191,11 @@ TCP reset and the session-owned hold. All taken:
   own fail-closed transition now cuts B's earlier session), and `rawPayload` sorted through `serde_json::Value` (now
   sent as written).
 
+Verification of the round-2 fixes, same reviewer, on `d27f5fa164` (a narrow check of those findings, asked because
+the lane's brief requires 0 P0 and 0 P1 from this reviewer while AGENTS.md allows two full rounds): **APPROVE**, all
+three P1 resolved, no new P0 or P1. Its remaining P2 (a decrypt failure ignored a cut that won first and closed 4400)
+is fixed: the failure closes with the first cut's code, as `Secure::close` does.
+
 ## Open Gaps
 
 1. Integration (outside this lane's files): `daemon.install(&sessions_lane)` in `goat2-pen-cli`'s `up`; P2-C hands

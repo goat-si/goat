@@ -321,9 +321,14 @@ impl Link for Secure {
                     Ok(pt)
                 }
                 Err(_) => {
-                    self.cut.cut_local(close_code::CRYPTO);
-                    self.conn.close(close_code::CRYPTO).await;
-                    Err(LinkError::closed(close_code::CRYPTO))
+                    // A cut that won first (a revoke racing this record) keeps its code.
+                    let code = if self.cut.cut_local(close_code::CRYPTO) {
+                        close_code::CRYPTO
+                    } else {
+                        self.cut.code().unwrap_or(close_code::CRYPTO)
+                    };
+                    self.conn.close(code).await;
+                    Err(LinkError::closed(code))
                 }
             }
         })
