@@ -289,3 +289,32 @@ async fn only_an_eligible_voucher_vouches() {
         "a deletion hold stops vouching"
     );
 }
+
+/// TestMeshVouchLoop's timer (vouch.go:123-167): unrelated bus events (link changes every 5 min) do not push the next
+/// pass back. Over 20 minutes on a paused clock the loop runs its first pass and the one 15 min later either way.
+#[tokio::test(start_paused = true)]
+async fn link_events_keep_the_vouch_deadline() {
+    for with_events in [false, true] {
+        let (n, view) = voucher(Fake::new());
+        *lock(&view) = Arc::new(bound_view(&n, &[]));
+        let a = Arc::clone(&n.acct);
+        let stop = n.acct.core.bus().stop_signal();
+        let task = tokio::spawn(async move { a.mesh_vouch_loop(stop).await });
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+            if with_events {
+                n.acct
+                    .core
+                    .bus()
+                    .emit(crate::runtime::bus::Event::LinkChanged);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            n.acct.joiner.vouch_passes.load(Ordering::SeqCst),
+            2,
+            "with_events={with_events}"
+        );
+        task.abort();
+    }
+}

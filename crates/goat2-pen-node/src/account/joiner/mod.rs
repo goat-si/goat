@@ -142,6 +142,8 @@ pub(crate) struct Part {
     pub(crate) vouch_poke: tokio::sync::Notify,
     /// `vouchViewChanged`.
     pub(crate) vouch_changed: AtomicBool,
+    /// Vouch passes started (tests count them).
+    pub(crate) vouch_passes: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for Part {
@@ -178,6 +180,7 @@ impl Part {
             vouch_run: tokio::sync::Mutex::new(()),
             vouch_poke: tokio::sync::Notify::new(),
             vouch_changed: AtomicBool::new(false),
+            vouch_passes: std::sync::atomic::AtomicU64::new(0),
             opts: opts.clone(),
         })
     }

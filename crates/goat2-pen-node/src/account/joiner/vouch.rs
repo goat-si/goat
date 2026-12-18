@@ -281,6 +281,7 @@ impl Account {
     /// `vouchMembers`: one pass. See the module docs for the locks.
     pub(crate) async fn vouch_members(&self, changed: bool, ineligible: &str) -> Pass {
         let _run = self.joiner.vouch_run.lock().await;
+        self.joiner.vouch_passes.fetch_add(1, Ordering::SeqCst);
         let seams = &self.joiner.seams;
         let blocked = self.is_account_deleting()
             || seams.deletion_holds(self)
@@ -508,9 +509,11 @@ impl Account {
     }
 
     /// `meshVouchLoop`: serializes registry writes and bounds retries (10 s doubling to 5 min) even while the view
-    /// keeps changing. Ends with the daemon.
+    /// keeps changing. Ends with the daemon. As Go's one timer (vouch.go:123-167), the pass's deadline holds across
+    /// bus events that run no pass.
     pub(crate) async fn mesh_vouch_loop(&self, mut stop: StopSignal) {
-        let mut next = Duration::ZERO;
+        let mut next;
+        let mut deadline = tokio::time::Instant::now();
         let mut retry_after: Option<i64> = None;
         let mut backoff = Duration::from_secs(10);
         let mut ineligible = String::new();
@@ -518,7 +521,7 @@ impl Account {
         loop {
             tokio::select! {
                 _ = stop.stopped() => return,
-                () = tokio::time::sleep(next) => {}
+                () = tokio::time::sleep_until(deadline) => {}
                 () = self.joiner.vouch_poke.notified() => {}
                 ev = events.recv() => {
                     use tokio::sync::broadcast::error::RecvError;
@@ -558,6 +561,7 @@ impl Account {
             if next.is_zero() {
                 next = Duration::from_secs(1);
             }
+            deadline = tokio::time::Instant::now() + next;
         }
     }
 }
