@@ -177,8 +177,8 @@
 
 [data-effort-slider="vertical"] [data-effort-slider-fill] {
   background-image: linear-gradient(to top,
-    color-mix(in srgb, var(--fg-primary) 12%, transparent),
-    color-mix(in srgb, var(--fg-primary) 26%, transparent));
+    color-mix(in srgb, var(--fg-primary) 9%, transparent),
+    color-mix(in srgb, var(--fg-primary) 20%, transparent));
   border-top: 1.5px solid color-mix(in srgb, var(--fg-primary) 58%, transparent);
   bottom: 0;
   box-sizing: border-box;
@@ -186,6 +186,12 @@
   left: 0;
   right: 0;
   transition: height 140ms cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+html.dark [data-effort-slider="vertical"] [data-effort-slider-fill] {
+  background-image: linear-gradient(to top,
+    color-mix(in srgb, var(--fg-primary) 12%, transparent),
+    color-mix(in srgb, var(--fg-primary) 26%, transparent));
 }
 
 [data-effort-slider-stop] {
