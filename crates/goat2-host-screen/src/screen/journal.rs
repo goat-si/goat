@@ -25,9 +25,14 @@ pub const KV_MAX_ENTRIES_PER_THREAD: usize = 64;
 pub const KV_MAX_TOTAL_BYTES_PER_THREAD: usize = 128 * 1024;
 const KV_MAX_THREADS: i64 = 256;
 const JOURNAL_SIZE_LIMIT_BYTES: i64 = 67_108_864;
-/// An older `auto_vacuum = NONE` journal up to this size converts with one VACUUM
-/// ([CellJournalStore::convert_legacy_storage], run off the startup path).
-const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// An older `auto_vacuum = NONE` journal up to this size converts with one VACUUM in
+/// [CellJournalStore::background_upkeep]. The VACUUM holds the journal lock while it rewrites the
+/// file, so the cap keeps that hold short; a larger legacy file keeps its mode.
+const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Expired lineages [CellJournalStore::background_upkeep] deletes per lock hold.
+const UPKEEP_SWEEP_BATCH: i64 = 16;
+/// The connection's busy timeout (`init_conn`), restored after the upkeep's no-wait steps.
+const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 
 fn io_to_sqlite_err(err: std::io::Error) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
@@ -381,38 +386,54 @@ impl CellJournalStore {
             ttl_ms: duration_to_ms(ttl).max(1),
             max_lineages: max_lineages.max(1),
         };
-        store.sweep_at_open();
         Ok(store)
     }
 
-    /// Expired lineages were only removed when a new lineage started, so a host that stopped using
-    /// a thread kept them on disk. Delete the expired ones once at open (the lineage cap is still
-    /// enforced only when a lineage is admitted), then return a bounded batch of freed pages and
-    /// truncate the WAL, so a file left with a big WAL or freelist shrinks.
-    fn sweep_at_open(&self) {
-        let conn = self.conn.lock().unwrap();
-        Self::delete_expired_locked(&conn, now_epoch_ms(), None);
-        Self::maintain_locked(&conn);
-    }
-
-    /// One VACUUM that turns an older `auto_vacuum = NONE` journal (up to 64 MiB) incremental. It
-    /// holds the journal lock while it runs, so the host calls it on a background thread after
-    /// startup. A no-op on an incremental or in-memory journal.
-    pub fn convert_legacy_storage(&self) {
-        let conn = self.conn.lock().unwrap();
-        match goat2_thread_store::sqlite_space::convert_to_incremental(
-            &conn,
-            AUTO_VACUUM_CONVERSION_MAX_BYTES,
-        ) {
-            Ok(true) => {
-                tracing::info!("code cell journal converted to incremental auto_vacuum");
-                Self::maintain_locked(&conn);
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%error, "code cell journal auto_vacuum conversion skipped")
+    /// One-time storage upkeep the host runs on a background thread once startup reconciliation is
+    /// done; nothing here is needed for correctness.
+    ///
+    /// - Expired lineages were only removed when a new lineage started, so a host that stopped
+    ///   using a thread kept them on disk. They are deleted in batches of [UPKEEP_SWEEP_BATCH],
+    ///   releasing the lock between batches. The lineage cap stays an admission rule.
+    /// - An older `auto_vacuum = NONE` file up to [AUTO_VACUUM_CONVERSION_MAX_BYTES] converts with
+    ///   one VACUUM.
+    /// - Then a bounded freelist reclaim and an idle WAL truncate.
+    ///
+    /// Every step runs with busy timeout 0: a lock held by another process skips the work instead of
+    /// holding the journal while it waits.
+    pub fn background_upkeep(&self) {
+        loop {
+            let conn = self.conn.lock().unwrap();
+            let deleted = Self::without_busy_wait(&conn, |conn| {
+                Self::delete_expired_locked(conn, now_epoch_ms(), None, UPKEEP_SWEEP_BATCH)
+            });
+            if deleted < UPKEEP_SWEEP_BATCH as usize {
+                break;
             }
         }
+        let conn = self.conn.lock().unwrap();
+        Self::without_busy_wait(&conn, |conn| {
+            match goat2_thread_store::sqlite_space::convert_to_incremental(
+                conn,
+                AUTO_VACUUM_CONVERSION_MAX_BYTES,
+            ) {
+                Ok(true) => {
+                    tracing::info!("code cell journal converted to incremental auto_vacuum")
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "code cell journal auto_vacuum conversion skipped")
+                }
+            }
+            Self::maintain_locked(conn);
+        });
+    }
+
+    fn without_busy_wait<T>(conn: &Connection, work: impl FnOnce(&Connection) -> T) -> T {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let result = work(conn);
+        let _ = conn.busy_timeout(BUSY_TIMEOUT);
+        result
     }
 
     /// Bounded freelist reclaim and an idle WAL truncate after rows were deleted. Never inside a
@@ -493,28 +514,35 @@ impl CellJournalStore {
         if !fenced {
             return Err("thread is not fenced".into());
         }
-        tx.execute(
-            "DELETE FROM code_cell_kv WHERE thread_id = ?1",
-            params![thread_id],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM code_cell_pins WHERE thread_id = ?1",
-            params![thread_id],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM code_cell_steps WHERE thread_id = ?1",
-            params![thread_id],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM code_cell_journals WHERE thread_id = ?1",
-            params![thread_id],
-        )
-        .map_err(|e| e.to_string())?;
+        let mut deleted = tx
+            .execute(
+                "DELETE FROM code_cell_kv WHERE thread_id = ?1",
+                params![thread_id],
+            )
+            .map_err(|e| e.to_string())?;
+        deleted += tx
+            .execute(
+                "DELETE FROM code_cell_pins WHERE thread_id = ?1",
+                params![thread_id],
+            )
+            .map_err(|e| e.to_string())?;
+        deleted += tx
+            .execute(
+                "DELETE FROM code_cell_steps WHERE thread_id = ?1",
+                params![thread_id],
+            )
+            .map_err(|e| e.to_string())?;
+        deleted += tx
+            .execute(
+                "DELETE FROM code_cell_journals WHERE thread_id = ?1",
+                params![thread_id],
+            )
+            .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
-        Self::maintain_locked(&conn);
+        // An empty purge (a fence with nothing left behind) skips the upkeep.
+        if deleted > 0 {
+            Self::maintain_locked(&conn);
+        }
         Ok(())
     }
 

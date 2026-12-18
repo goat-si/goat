@@ -367,21 +367,22 @@ impl Host {
         cell_journals
             .reconcile_fences(|thread| store.card(&ThreadId::new(thread)).is_some())
             .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e)))?;
-        {
-            // A one-time VACUUM of an older journal file, kept off the startup path.
-            let journals = cell_journals.clone();
-            if let Err(error) = std::thread::Builder::new()
-                .name("cell-journal-storage".into())
-                .spawn(move || journals.convert_legacy_storage())
-            {
-                tracing::warn!(%error, "code cell journal storage conversion not started");
-            }
-        }
         crate::thread_actions::reconcile_delete_receipts_on_startup(
             &opts.data_dir,
             store.as_ref(),
             &cell_journals,
         );
+        {
+            // Optional journal upkeep (expired-lineage sweep, one-time VACUUM of an older file,
+            // reclaim), after fence and receipt reconciliation and off the startup path.
+            let journals = cell_journals.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("cell-journal-upkeep".into())
+                .spawn(move || journals.background_upkeep())
+            {
+                tracing::warn!(%error, "code cell journal upkeep not started");
+            }
+        }
         let site_notes = match crate::screen::site_notes::SiteNotesStore::open(
             &opts.data_dir.join("site_notes.sqlite"),
         ) {

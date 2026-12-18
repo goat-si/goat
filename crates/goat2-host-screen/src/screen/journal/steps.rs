@@ -199,18 +199,21 @@ impl CellJournalStore {
         now_ms >= effective_expiry
     }
 
-    /// Deletes unpinned lineages past their expiry (and approval grace), never the protected one.
-    /// Returns how many journal rows went (their steps and pins follow by cascade).
+    /// Deletes at most `limit` unpinned lineages past their expiry (and approval grace), never the
+    /// protected one; a negative limit removes them all. Returns how many journal rows went (their
+    /// steps and pins follow by cascade). A failed delete is logged and counts as none.
     pub(super) fn delete_expired_locked(
         conn: &Connection,
         now_ms: i64,
         protect: Option<(&str, &str)>,
+        limit: i64,
     ) -> usize {
         let grace_ms = duration_to_ms(APPROVAL_GRACE_TTL);
         let (protect_tid, protect_lid) = protect.unwrap_or(("", ""));
         // Remove unpinned expired lineages (never evicting the active lineage being ensured).
-        conn.execute(
-            "DELETE FROM code_cell_journals
+        let deleted = conn.execute(
+            "DELETE FROM code_cell_journals WHERE rowid IN (
+             SELECT rowid FROM code_cell_journals
              WHERE NOT (thread_id = ?3 AND lineage_id = ?4)
              AND NOT EXISTS (
                  SELECT 1 FROM code_cell_pins p
@@ -222,15 +225,19 @@ impl CellJournalStore {
                       AND (open_approval_until_ms + ?2) > expires_at_ms
                  THEN open_approval_until_ms + ?2
                  ELSE expires_at_ms
-             END",
-            params![now_ms, grace_ms, protect_tid, protect_lid],
-        )
-        .unwrap_or(0)
+             END
+             LIMIT ?5)",
+            params![now_ms, grace_ms, protect_tid, protect_lid, limit],
+        );
+        deleted.unwrap_or_else(|error| {
+            tracing::warn!(%error, "code cell journal expiry delete failed");
+            0
+        })
     }
 
     pub(super) fn gc_locked(&self, conn: &Connection, now_ms: i64, protect: Option<(&str, &str)>) {
         let (protect_tid, protect_lid) = protect.unwrap_or(("", ""));
-        let mut deleted = Self::delete_expired_locked(conn, now_ms, protect);
+        let mut deleted = Self::delete_expired_locked(conn, now_ms, protect, -1);
 
         // Enforce max_lineages by evicting oldest-touched unpinned lineages (never evicting the
         // lineage currently being ensured/written).

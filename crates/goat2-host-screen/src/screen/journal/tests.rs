@@ -812,7 +812,7 @@ fn assert_freelist_bounded(store: &CellJournalStore, peak_pages: i64) {
 }
 
 #[test]
-fn expired_lineages_are_swept_at_open_and_their_pages_reclaimed() {
+fn background_upkeep_sweeps_expired_lineages_and_reclaims_their_pages() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("code_cell_journals.sqlite");
     let peak;
@@ -830,7 +830,9 @@ fn expired_lineages_are_swept_at_open_and_their_pages_reclaimed() {
             .unwrap();
     }
     let store = CellJournalStore::open(&db_path).unwrap();
-    assert_eq!(steps_count(&store), 0, "expired steps are swept at open");
+    assert_eq!(steps_count(&store), 40, "open does no optional work");
+    store.background_upkeep();
+    assert_eq!(steps_count(&store), 0, "expired steps are swept in batches");
     assert_freelist_bounded(&store, peak);
     assert_eq!(
         journal_wal_bytes(&db_path),
@@ -892,14 +894,14 @@ fn a_legacy_journal_is_converted_off_the_open_path_and_keeps_its_steps() {
         0,
         "open never runs the VACUUM"
     );
-    store.convert_legacy_storage();
+    store.background_upkeep();
     assert_eq!(journal_pragma(&store, "auto_vacuum"), 2);
     let hit = store.replay_or_admit("t1", "lin_live", 0, "a.b", &args);
     assert!(matches!(hit, ReplayDecision::ReplayHit { .. }));
 }
 
 #[test]
-fn the_open_sweep_removes_only_expired_lineages_never_by_the_lineage_cap() {
+fn background_upkeep_removes_only_expired_lineages_never_by_the_lineage_cap() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("code_cell_journals.sqlite");
     {
@@ -919,6 +921,7 @@ fn the_open_sweep_removes_only_expired_lineages_never_by_the_lineage_cap() {
     }
     // Reopened with a cap below the live count: only the expired lineage goes.
     let store = CellJournalStore::open_with_limits(&db_path, Duration::from_secs(3600), 1).unwrap();
+    store.background_upkeep();
     let live: i64 = store
         .conn
         .lock()
