@@ -6,7 +6,9 @@
 //! mid-handshake, and a link accepted after that is closed before message 1 is read. A member's session then holds its
 //! own place, which a view that drops the peer cuts with 4401: the peer may also have been revoked between message 1
 //! and its confirmation, and is then closed 4401 at once (`accept.go:194-200`). Nothing is admitted from a message 1
-//! whose payload is not canonical (`respond::canonical`): it closes 4400.
+//! whose payload is not canonical (`respond::canonical`): it closes 4400. A payload carrying a `tempWebGrant` reaches
+//! admission only when Go reads its line into the same payload (`respond::go_reading`), and then as canonical, so the
+//! clients desk's decision on the grant stands (P2-H decision 6).
 //!
 //! Owner: lane P2-D (sessions). Ports `pen/internal/daemon/accept.go:33-236`.
 
