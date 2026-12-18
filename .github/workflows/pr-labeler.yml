@@ -5,6 +5,9 @@ name: PR labeler
 # lidge-jun/opencodex pr-labeler). pull_request_target gives fork PRs a token that can write labels, so the job never
 # checks out, builds or runs PR code: it checks out the default branch's scripts only and reads the PR through the
 # API inside actions/github-script. No PR text reaches a shell or an expression. Hosted runner only, never lidge.
+# Dependabot PRs are labeled too on purpose: the job is metadata-only, short and hosted, so the Dependabot opt-in and
+# pause guards that protect the lidge CI slots (docs/operations/dependabot.md) do not apply. Labels it writes with
+# GITHUB_TOKEN start no workflow run, so they never cancel or restart a PR's ci.yml run.
 
 on:
   pull_request_target:
@@ -24,8 +27,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      # Label writes on a PR number go through the issues API and need both scopes.
-      issues: write
+      # Label reads and writes on a PR number (issues label endpoints) and creating a missing repository label accept
+      # pull-requests: write; issues: write alone is refused for a PR number (lidge-jun/opencodex pr-labeler.yml).
       pull-requests: write
     steps:
       - name: Check out the trusted labeler scripts (default branch, never the PR head)

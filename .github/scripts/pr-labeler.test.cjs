@@ -131,8 +131,9 @@ test("hostile PR titles and paths yield taxonomy labels only", () => {
   for (const label of [...plan.add, ...plan.remove]) assert.ok(LABEL_BY_NAME.has(label), label);
 });
 
-function fakeGithub({ pr, files, commits = [], events = [], existingLabels = [], removeStatus }) {
-  const calls = { created: [], added: [], removed: [], info: [] };
+function fakeGithub({ pr, files, commits = [], events = [], eventsSeq, existingLabels = [], removeStatus }) {
+  const calls = { created: [], added: [], removed: [], info: [], addCalls: 0 };
+  let eventReads = 0;
   const known = new Set(existingLabels);
   const github = {
     paginate: async (fn, params) => (await fn(params)).data,
@@ -143,7 +144,7 @@ function fakeGithub({ pr, files, commits = [], events = [], existingLabels = [],
         listCommits: async () => ({ data: commits.map((message) => ({ commit: { message } })) }),
       },
       issues: {
-        listEvents: async () => ({ data: events }),
+        listEvents: async () => ({ data: eventsSeq ? eventsSeq[Math.min(eventReads++, eventsSeq.length - 1)] : events }),
         getLabel: async ({ name }) => {
           if (known.has(name)) return { data: { name } };
           const err = new Error("Not Found");
@@ -151,7 +152,7 @@ function fakeGithub({ pr, files, commits = [], events = [], existingLabels = [],
           throw err;
         },
         createLabel: async (label) => { calls.created.push(label); known.add(label.name); return { data: label }; },
-        addLabels: async ({ labels }) => { calls.added.push(...labels); return { data: [] }; },
+        addLabels: async ({ labels }) => { calls.addCalls++; calls.added.push(...labels); return { data: [] }; },
         removeLabel: async ({ name }) => {
           if (removeStatus) { const err = new Error("gone"); err.status = removeStatus; throw err; }
           calls.removed.push(name);
@@ -167,19 +168,20 @@ const context = { repo: { owner: "goat-si", repo: "goat" }, payload: { pull_requ
 
 test("runPrLabeler uses the live title and file list and applies the plan", async () => {
   const pr = { number: 12, title: "fix(mobile): pill wraps", labels: [{ name: "chore" }] };
-  const { github, core, calls } = fakeGithub({ pr, files: ["apps/mobile/src/Pill.tsx", "apps/mobile/ios/App/Info.plist"], existingLabels: ["bug", "area:mobile"] });
+  const { github, core, calls } = fakeGithub({ pr, files: ["apps/mobile/src/Pill.tsx", "apps/mobile/ios/App/Info.plist"], events: [{ event: "labeled", label: { name: "chore" }, actor: { login: "github-actions[bot]" } }], existingLabels: ["bug", "area:mobile"] });
   await runPrLabeler({ github, core, context });
   assert.deepEqual(sorted(calls.added), ["area:mobile", "bug", "os:ios"]);
+  assert.equal(calls.addCalls, 1, "every label goes in one call");
   assert.deepEqual(calls.removed, ["chore"]);
   assert.deepEqual(calls.created.map((l) => l.name), ["os:ios"]);
 });
 
 test("runPrLabeler tolerates a label removed concurrently and rethrows other errors", async () => {
   const pr = { number: 12, title: "fix(web): a", labels: [{ name: "chore" }] };
-  const gone = fakeGithub({ pr, files: ["apps/web/src/a.tsx"], existingLabels: ["bug", "area:web"], removeStatus: 404 });
+  const gone = fakeGithub({ pr, files: ["apps/web/src/a.tsx"], events: [{ event: "labeled", label: { name: "chore" }, actor: { login: "github-actions[bot]" } }], existingLabels: ["bug", "area:web"], removeStatus: 404 });
   await runPrLabeler({ github: gone.github, core: gone.core, context });
   assert.deepEqual(sorted(gone.calls.added), ["area:web", "bug"]);
-  const denied = fakeGithub({ pr, files: ["apps/web/src/a.tsx"], existingLabels: ["bug", "area:web"], removeStatus: 403 });
+  const denied = fakeGithub({ pr, files: ["apps/web/src/a.tsx"], events: [{ event: "labeled", label: { name: "chore" }, actor: { login: "github-actions[bot]" } }], existingLabels: ["bug", "area:web"], removeStatus: 403 });
   await assert.rejects(runPrLabeler({ github: denied.github, core: denied.core, context }), /gone/);
 });
 
@@ -188,4 +190,48 @@ test("runPrLabeler makes no write when nothing changes", async () => {
   const { github, core, calls } = fakeGithub({ pr, files: ["apps/web/src/a.tsx"] });
   await runPrLabeler({ github, core, context });
   assert.deepEqual([calls.added, calls.removed, calls.created], [[], [], []]);
+});
+
+test("a type label of unknown origin is never removed", () => {
+  const noHistory = planPrLabels({ title: "fix(web): a", files: ["apps/web/src/a.tsx"], currentLabels: ["enhancement"], events: [] });
+  assert.deepEqual(noHistory.remove, []);
+  assert.deepEqual(noHistory.add, ["area:web"]);
+  // A ghost actor counts as a person: the whole type group is left alone.
+  const ghost = planPrLabels({ title: "fix(web): a", files: [], currentLabels: ["enhancement"], events: [{ event: "labeled", label: { name: "enhancement" }, actor: null }] });
+  assert.deepEqual([ghost.add, ghost.remove, ghost.skippedGroups], [["area:web"], [], ["type"]]);
+});
+
+test("a person's label change between the first read and the write wins", async () => {
+  const pr = { number: 12, title: "fix(web): a", labels: [{ name: "chore" }] };
+  const human = [{ event: "labeled", label: { name: "chore" }, actor: { login: "github-actions[bot]" } }, { event: "unlabeled", label: { name: "chore" }, actor: { login: "maintainer" } }, { event: "labeled", label: { name: "chore" }, actor: { login: "maintainer" } }];
+  const { github, core, calls } = fakeGithub({ pr, files: ["apps/web/src/a.tsx"], eventsSeq: [[{ event: "labeled", label: { name: "chore" }, actor: { login: "github-actions[bot]" } }], human], existingLabels: ["bug", "area:web"] });
+  await runPrLabeler({ github, core, context });
+  assert.deepEqual(calls.removed, []);
+  assert.deepEqual(calls.added, ["area:web"]);
+});
+
+test("the replacement type is added before the stale one is removed", async () => {
+  const order = [];
+  const pr = { number: 12, title: "fix(web): a", labels: [{ name: "chore" }] };
+  const { github, core } = fakeGithub({ pr, files: ["apps/web/src/a.tsx"], events: [{ event: "labeled", label: { name: "chore" }, actor: { login: "github-actions[bot]" } }], existingLabels: ["bug", "area:web"] });
+  const add = github.rest.issues.addLabels, remove = github.rest.issues.removeLabel;
+  github.rest.issues.addLabels = async (p) => { order.push("add"); return add(p); };
+  github.rest.issues.removeLabel = async (p) => { order.push("remove"); return remove(p); };
+  await runPrLabeler({ github, core, context });
+  assert.deepEqual(order, ["add", "remove"]);
+});
+
+test("truncated file or commit lists turn the fallbacks off", () => {
+  const docs = { title: "Lane notes", files: ["docs/a.md"] };
+  assert.equal(planPrLabels({ ...docs, filesComplete: false }).type, null);
+  const commits = { title: "stack 3/5: carry", files: ["crates/goat2-host/src/a.rs"], commitMessages: ["fix(host): a"] };
+  assert.equal(planPrLabels({ ...commits, commitsComplete: false }).type, null);
+  assert.equal(planPrLabels(commits).type, "bug");
+});
+
+test("runPrLabeler marks lists GitHub truncated as incomplete", async () => {
+  const pr = { number: 12, title: "Lane notes", labels: [], changed_files: 3001 };
+  const { github, core, calls } = fakeGithub({ pr, files: ["docs/a.md"] });
+  await runPrLabeler({ github, core, context });
+  assert.deepEqual(calls.added, []);
 });

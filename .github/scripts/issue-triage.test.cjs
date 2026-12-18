@@ -155,3 +155,26 @@ test("runIssueTriage skips pull requests and closed issues", async () => {
   await runIssueTriage({ github: closed.github, core: closed.core, context: context({ number: 9 }) });
   assert.deepEqual(closed.calls.added, []);
 });
+
+test("a 422 on label creation is accepted only when the label now exists", async () => {
+  const { ensureLabels } = require("./label-sync.cjs");
+  const make = (existsAfter) => {
+    let created = false;
+    return {
+      rest: {
+        issues: {
+          getLabel: async () => {
+            if (created && existsAfter) return { data: {} };
+            const err = new Error("Not Found");
+            err.status = 404;
+            throw err;
+          },
+          createLabel: async () => { created = true; const err = new Error("Validation Failed"); err.status = 422; throw err; },
+        },
+      },
+    };
+  };
+  await ensureLabels(make(true), { owner: "o", repo: "r" }, ["bug"]);
+  await assert.rejects(ensureLabels(make(false), { owner: "o", repo: "r" }, ["bug"]), /Validation Failed/);
+  await assert.rejects(ensureLabels(make(true), { owner: "o", repo: "r" }, ["not-a-taxonomy-label"]), /outside the taxonomy/);
+});

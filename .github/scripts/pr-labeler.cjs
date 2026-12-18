@@ -57,17 +57,25 @@ function osLabelsFromPaths(paths) {
   return [...out];
 }
 
-function planPrLabels({ title, files, currentLabels, events, commitMessages } = {}) {
+/**
+ * filesComplete / commitsComplete: false when GitHub truncated the list (3000 files, 250 commits); the commit and
+ * docs-only fallbacks then abstain instead of guessing from part of the PR.
+ */
+function planPrLabels({ title, files, currentLabels, events, commitMessages, filesComplete = true, commitsComplete = true } = {}) {
   const paths = Array.isArray(files) ? files.map((f) => String(f ?? "")) : [];
   const current = new Set(t.labelsOf(currentLabels));
   const touched = t.humanTouchedGroups(events);
-  const docsOnly = paths.length > 0 && paths.every((path) => DOCS_PATH.test(path));
-  const type = detectTypeLabelFromTitle(title) ?? detectTypeLabelFromCommits(commitMessages) ?? (docsOnly ? "documentation" : null);
+  const owned = t.botOwnedLabels(events);
+  const docsOnly = filesComplete && paths.length > 0 && paths.every((path) => DOCS_PATH.test(path));
+  const type = detectTypeLabelFromTitle(title) ?? (commitsComplete ? detectTypeLabelFromCommits(commitMessages) : null) ?? (docsOnly ? "documentation" : null);
 
   const add = new Set();
   const remove = [];
-  if (type && !touched.has("type")) {
-    for (const label of t.TYPE_LABELS) if (label !== type && current.has(label)) remove.push(label);
+  // Only a type label the bot provably added is replaced. A different type of unknown origin (no labeled event by
+  // the bot) counts as a person's choice: the type stays as it is, with no second type added beside it.
+  const stale = [...t.TYPE_LABELS].filter((label) => label !== type && current.has(label));
+  if (type && !touched.has("type") && stale.every((label) => owned.has(label))) {
+    remove.push(...stale);
     if (!current.has(type)) add.add(type);
   }
   if (!touched.has("area")) {
@@ -79,26 +87,51 @@ function planPrLabels({ title, files, currentLabels, events, commitMessages } = 
   return { type, add: [...add], remove, skippedGroups: [...touched].sort() };
 }
 
-async function runPrLabeler({ github, context, core }) {
-  const { owner, repo } = context.repo;
-  const pull_number = context.payload.pull_request.number;
-  // Live reads: the title or the files can change while this job waits in its concurrency group.
+async function readPr(github, owner, repo, pull_number, lists) {
   const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
-  if (pr.state && pr.state !== "open") {
-    core.info("PR #" + pull_number + " is not open; nothing to label.");
-    return null;
-  }
-  const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number, per_page: 100 });
-  const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number, per_page: 100 });
+  const files = lists?.files ?? (await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number, per_page: 100 }));
+  const commits = lists?.commits ?? (await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number, per_page: 100 }));
   const events = await github.paginate(github.rest.issues.listEvents, { owner, repo, issue_number: pull_number, per_page: 100 });
-  const plan = planPrLabels({
+  const input = {
     title: pr.title,
     files: files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]),
     currentLabels: pr.labels,
     events,
     commitMessages: commits.map((c) => c.commit?.message || ""),
-  });
+    filesComplete: !(pr.changed_files > files.length),
+    commitsComplete: !(pr.commits > commits.length),
+  };
+  return { pr, files, commits, input };
+}
+
+async function runPrLabeler({ github, context, core }) {
+  const { owner, repo } = context.repo;
+  const pull_number = context.payload.pull_request.number;
+  // Live reads: the title or the files can change while this job waits in its concurrency group.
+  const first = await readPr(github, owner, repo, pull_number);
+  if (first.pr.state && first.pr.state !== "open") {
+    core.info("PR #" + pull_number + " is not open; nothing to label.");
+    return null;
+  }
+  let plan = planPrLabels(first.input);
+  if (plan.add.length || plan.remove.length) {
+    await ensureLabels(github, { owner, repo }, plan.add);
+    // Re-read labels and events right before writing so a person's change made meanwhile wins.
+    plan = planPrLabels((await readPr(github, owner, repo, pull_number, first)).input);
+  }
   if (plan.skippedGroups.length) core.info("PR #" + pull_number + ": left to maintainers: " + plan.skippedGroups.join(", "));
+  if (!plan.add.length && !plan.remove.length) {
+    core.info("PR #" + pull_number + ": no label changes.");
+    return plan;
+  }
+  // Add the replacement before removing the stale type, so a failure never leaves the PR without one. All additions
+  // go in one call. (Label events made with the workflow's GITHUB_TOKEN start no other workflow, so they never restart
+  // ci.yml; see docs/operations/issue-pr-labels.md.)
+  if (plan.add.length) {
+    await ensureLabels(github, { owner, repo }, plan.add);
+    await github.rest.issues.addLabels({ owner, repo, issue_number: pull_number, labels: plan.add });
+    core.info("PR #" + pull_number + ": added " + plan.add.join(", "));
+  }
   for (const name of plan.remove) {
     try {
       await github.rest.issues.removeLabel({ owner, repo, issue_number: pull_number, name });
@@ -106,13 +139,6 @@ async function runPrLabeler({ github, context, core }) {
     } catch (err) {
       if (err.status !== 404) throw err; // already removed
     }
-  }
-  if (plan.add.length) {
-    await ensureLabels(github, { owner, repo }, plan.add);
-    await github.rest.issues.addLabels({ owner, repo, issue_number: pull_number, labels: plan.add });
-    core.info("PR #" + pull_number + ": added " + plan.add.join(", "));
-  } else if (!plan.remove.length) {
-    core.info("PR #" + pull_number + ": no label changes.");
   }
   return plan;
 }

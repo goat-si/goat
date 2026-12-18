@@ -9,12 +9,15 @@
  *   ... --number 6312 --number 6333                                         # only these numbers
  *
  * Uses the gh CLI (argument arrays, never a shell). Labels applied this way come from the maintainer's account,
- * so the workflows treat those groups as set by a person afterwards.
+ * so the workflows treat those groups as set by a person afterwards, and each label event on an open PR restarts
+ * that PR's CI run (ci.yml listens to labeled). Apply to PRs when their CI is idle, or pass --number.
  */
 
 const { execFileSync } = require("node:child_process");
 const { runIssueTriage } = require("./issue-triage.cjs");
 const { runPrLabeler } = require("./pr-labeler.cjs");
+
+const MAX_PAGES = 200;
 
 function httpStatus(error) {
   const text = String(error?.stderr ?? "") + String(error?.message ?? "");
@@ -48,12 +51,13 @@ function ghClient({ repo, apply, exec = execFileSync, log = () => {} }) {
   return {
     paginate: async (fn, params) => {
       const all = [];
-      for (let page = 1; page <= 30; page++) {
+      for (let page = 1; ; page++) {
+        // Stop loudly instead of planning from a silently truncated list or event history.
+        if (page > MAX_PAGES) throw new Error("pagination exceeded " + MAX_PAGES + " pages; refusing to plan from a partial list");
         const { data } = await fn({ ...params, page });
         all.push(...data);
-        if (data.length < (params.per_page || 30)) break;
+        if (data.length < (params.per_page || 30)) return all;
       }
-      return all;
     },
     rest: {
       issues: {
@@ -93,13 +97,14 @@ function parseArgs(argv) {
 async function backfill({ repo, apply, numbers, exec = execFileSync, print = console.log }) {
   const github = ghClient({ repo, apply, exec, log: (line) => print("  " + (apply ? "" : "[dry run] ") + line) });
   const [owner, name] = repo.split("/");
-  const items = await github.paginate(
-    (p) => ({ data: JSON.parse(exec("gh", ["api", "repos/" + repo + "/issues?state=open&per_page=" + p.per_page + "&page=" + p.page], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })) }),
-    { per_page: 100 },
-  );
+  const items = numbers.length
+    ? await Promise.all(numbers.map(async (number) => (await github.rest.issues.get({ issue_number: number })).data))
+    : await github.paginate(
+      (p) => ({ data: JSON.parse(exec("gh", ["api", "repos/" + repo + "/issues?state=open&per_page=" + p.per_page + "&page=" + p.page], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })) }),
+      { per_page: 100 },
+    );
   const results = [];
   for (const item of items) {
-    if (numbers.length && !numbers.includes(item.number)) continue;
     const isPr = Boolean(item.pull_request);
     print((isPr ? "PR" : "Issue") + " #" + item.number);
     const core = { info: () => {} };
@@ -117,4 +122,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { ghClient, parseArgs, backfill, httpStatus };
+module.exports = { ghClient, parseArgs, backfill, httpStatus, MAX_PAGES };

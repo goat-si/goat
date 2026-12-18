@@ -1,7 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { ghClient, parseArgs, httpStatus } = require("./triage-backfill.cjs");
+const { ghClient, parseArgs, httpStatus, backfill, MAX_PAGES } = require("./triage-backfill.cjs");
 
 test("parseArgs requires a repo and positive numbers", () => {
   assert.deepEqual(parseArgs(["--repo", "goat-si/goat", "--apply", "--number", "7"]), { repo: "goat-si/goat", apply: true, numbers: [7] });
@@ -47,4 +47,23 @@ test("paginate stops at a short page", async () => {
   assert.deepEqual(pages, [1, 2]);
   assert.equal(httpStatus({ stderr: "HTTP 422" }), 422);
   assert.equal(httpStatus({}), undefined);
+});
+
+test("paginate refuses to plan from a list longer than its page limit", async () => {
+  const client = ghClient({ repo: "o/r", apply: false, exec: () => "[]" });
+  await assert.rejects(client.paginate(async () => ({ data: [1, 2] }), { per_page: 2 }), new RegExp("exceeded " + MAX_PAGES));
+});
+
+test("--number reads those items directly and never lists the repository", async () => {
+  const routes = [];
+  const exec = (cmd, args) => {
+    const route = args.find((a) => a.startsWith("repos/"));
+    routes.push(route);
+    if (route === "repos/o/r/issues/4100") return JSON.stringify({ number: 4100, state: "open", title: "dev merge record", body: "", labels: [] });
+    if (route.startsWith("repos/o/r/issues/4100/events")) return "[]";
+    throw new Error("unexpected route " + route);
+  };
+  const results = await backfill({ repo: "o/r", apply: false, numbers: [4100], exec, print: () => {} });
+  assert.deepEqual(results, [{ number: 4100, kind: "issue", add: [], remove: [] }]);
+  assert.ok(!routes.some((r) => r.includes("state=open")), "listed the repository");
 });

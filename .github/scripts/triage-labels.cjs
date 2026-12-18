@@ -194,9 +194,19 @@ function humanTouchedGroups(events, botActors = BOT_ACTORS) {
     if (event?.event !== "labeled" && event?.event !== "unlabeled") continue;
     const group = GROUP_OF.get(event.label?.name);
     const actor = event.actor?.login;
-    if (group && actor && !botActors.has(actor)) groups.add(group);
+    // An event without an actor (deleted account, ghost) has unknown ownership: treat it as a person's.
+    if (group && !(actor && botActors.has(actor))) groups.add(group);
   }
   return groups;
+}
+
+/** Labels whose latest "labeled" event came from the Actions bot: the only labels the bot may remove. */
+function botOwnedLabels(events, botActors = BOT_ACTORS) {
+  const latest = new Map();
+  for (const event of Array.isArray(events) ? events : []) {
+    if (event?.event === "labeled" && event.label?.name) latest.set(event.label.name, event.actor?.login);
+  }
+  return new Set([...latest].filter(([, actor]) => actor && botActors.has(actor)).map(([name]) => name));
 }
 
 function matchAll(rules, text) {
@@ -255,6 +265,7 @@ module.exports = {
   stripQuoted,
   labelsOf,
   humanTouchedGroups,
+  botOwnedLabels,
   matchAll,
   scopeAreas,
   lookup,

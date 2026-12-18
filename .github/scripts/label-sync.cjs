@@ -14,7 +14,13 @@ async function ensureLabels(github, { owner, repo }, names) {
       try {
         await github.rest.issues.createLabel({ owner, repo, name, color: spec.color, description: spec.description });
       } catch (createErr) {
-        if (createErr.status !== 422) throw createErr; // created concurrently
+        if (createErr.status !== 422) throw createErr;
+        // 422 is also a validation failure: accept it only when another run created the label meanwhile.
+        try {
+          await github.rest.issues.getLabel({ owner, repo, name });
+        } catch {
+          throw createErr;
+        }
       }
     }
   }

@@ -67,6 +67,18 @@ test("humanTouchedGroups ignores the Actions bot and labels outside the taxonomy
   ]);
   assert.deepEqual([...touched].sort(), ["area", "type"]);
   assert.deepEqual([...t.humanTouchedGroups(null)], []);
+  assert.deepEqual([...t.humanTouchedGroups([{ event: "labeled", label: { name: "os:ios" }, actor: null }])], ["os"]);
+});
+
+test("botOwnedLabels keeps only labels whose latest add came from the bot", () => {
+  const bot = { login: "github-actions[bot]" };
+  const owned = t.botOwnedLabels([
+    { event: "labeled", label: { name: "bug" }, actor: bot },
+    { event: "labeled", label: { name: "chore" }, actor: bot },
+    { event: "labeled", label: { name: "chore" }, actor: { login: "maintainer" } },
+    { event: "labeled", label: { name: "ux" }, actor: null },
+  ]);
+  assert.deepEqual([...owned], ["bug"]);
 });
 
 test("labelsOf accepts label objects and strings", () => {

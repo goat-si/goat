@@ -86,24 +86,35 @@ function planIssueLabels({ title, body, currentLabels, events } = {}) {
   return { add: [...add], found, skippedGroups: [...touched].sort() };
 }
 
+async function readIssue(github, owner, repo, issue_number) {
+  const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+  const events = await github.paginate(github.rest.issues.listEvents, { owner, repo, issue_number, per_page: 100 });
+  return { issue, input: { title: issue.title, body: issue.body, currentLabels: issue.labels, events } };
+}
+
 async function runIssueTriage({ github, context, core }) {
   const { owner, repo } = context.repo;
   const issue_number = context.payload.issue.number;
   if (context.payload.issue.pull_request) return null;
   // Read the live issue: the event payload can be older than an edit made while this job queued.
-  const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
-  if (issue.pull_request || issue.state !== "open") {
+  const first = await readIssue(github, owner, repo, issue_number);
+  if (first.issue.pull_request || first.issue.state !== "open") {
     core.info("Issue #" + issue_number + " is not an open issue; nothing to label.");
     return null;
   }
-  const events = await github.paginate(github.rest.issues.listEvents, { owner, repo, issue_number, per_page: 100 });
-  const plan = planIssueLabels({ title: issue.title, body: issue.body, currentLabels: issue.labels, events });
+  let plan = planIssueLabels(first.input);
+  if (plan.add.length) {
+    await ensureLabels(github, { owner, repo }, plan.add);
+    // Re-read right before writing so a person's label change made meanwhile wins.
+    plan = planIssueLabels((await readIssue(github, owner, repo, issue_number)).input);
+  }
   if (plan.skippedGroups.length) core.info("Issue #" + issue_number + ": left to maintainers: " + plan.skippedGroups.join(", "));
   if (!plan.add.length) {
     core.info("Issue #" + issue_number + ": no new labels.");
     return plan;
   }
   await ensureLabels(github, { owner, repo }, plan.add);
+  // One call for every label: one write, never a label-by-label series.
   await github.rest.issues.addLabels({ owner, repo, issue_number, labels: plan.add });
   core.info("Issue #" + issue_number + ": added " + plan.add.join(", "));
   return plan;
