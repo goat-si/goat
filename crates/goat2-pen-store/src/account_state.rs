@@ -21,8 +21,9 @@ use goat2_pen_proto::mesh::set::RecordSet;
 use goat2_pen_proto::mesh::view::View;
 use goat2_pen_proto::strictjson::{self, Value};
 use goat2_pen_proto::wire::ChannelTag;
+use zeroize::Zeroizing;
 
-use crate::atomic::read_file;
+use crate::atomic::{ZeroizingValue, read_file};
 use crate::mesh_file::{JOINED_FILE, MESH_FILE, StoreFile};
 use crate::pending::{PENDING_FILE, PendingFile};
 
@@ -78,9 +79,9 @@ fn refuse(file: &str, reason: impl Into<String>) -> Refusal {
 }
 
 /// Reads `name` in `dir`: `Ok(None)` only when it definitely does not exist.
-fn read(dir: &Path, name: &str) -> Result<Option<Vec<u8>>, Refusal> {
+fn read(dir: &Path, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Refusal> {
     match read_file(&dir.join(name)) {
-        Ok(b) => Ok(Some(b)),
+        Ok(b) => Ok(Some(Zeroizing::new(b))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(refuse(name, format!("unreadable ({e})"))),
     }
@@ -134,15 +135,17 @@ pub fn check_merge(set: &RecordSet, incoming: &[Record]) -> Result<(), Refusal> 
 /// The startup probe of D7a: `Ok(())` when `dir` holds no account or deletion state; otherwise the first file found.
 pub fn check_home(dir: &Path, ch: ChannelTag) -> Result<(), Refusal> {
     if let Some(b) = read(dir, ACCOUNT_STATE_FILE)? {
-        let v = strictjson::parse(&b)
-            .map_err(|e| refuse(ACCOUNT_STATE_FILE, format!("does not parse ({e})")))?;
-        let account = match &v {
+        let v = ZeroizingValue::new(
+            strictjson::parse(&b)
+                .map_err(|e| refuse(ACCOUNT_STATE_FILE, format!("does not parse ({e})")))?,
+        );
+        let account = Zeroizing::new(match &*v {
             Value::Object(_) => strictjson::Fields::of(&v, &["accountId"])
                 .and_then(|f| f.string("accountId"))
                 .map_err(|e| refuse(ACCOUNT_STATE_FILE, format!("does not decode ({e})")))?,
             Value::Null => String::new(),
             _ => return Err(refuse(ACCOUNT_STATE_FILE, "does not decode")),
-        };
+        });
         if !account.trim().is_empty() {
             return Err(refuse(ACCOUNT_STATE_FILE, "holds a signed-in account"));
         }
@@ -153,8 +156,10 @@ pub fn check_home(dir: &Path, ch: ChannelTag) -> Result<(), Refusal> {
         }
     }
     if let Some(b) = read(dir, PENDING_FILE)? {
-        let v = strictjson::parse(&b)
-            .map_err(|e| refuse(PENDING_FILE, format!("does not parse ({e})")))?;
+        let v = ZeroizingValue::new(
+            strictjson::parse(&b)
+                .map_err(|e| refuse(PENDING_FILE, format!("does not parse ({e})")))?,
+        );
         let f = PendingFile::from_value(&v)
             .map_err(|e| refuse(PENDING_FILE, format!("does not decode ({e})")))?;
         if f.holds_any() {

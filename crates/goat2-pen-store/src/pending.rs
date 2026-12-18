@@ -5,7 +5,9 @@
 
 use goat2_pen_proto::mesh::Card;
 use goat2_pen_proto::strictjson::{Fields, Value};
+use zeroize::{Zeroize as _, ZeroizeOnDrop};
 
+use crate::atomic::ZeroizingValue;
 use crate::dirs::Home;
 use crate::error::{Result, StoreError};
 
@@ -81,7 +83,29 @@ fn e(x: impl std::fmt::Display) -> StoreError {
     StoreError::json(PENDING_FILE, x)
 }
 
+/// Drop guard that wipes a partially decoded [`Pending`] if decoding fails before ownership transfers.
+struct PendingGuard(Pending);
+
+impl PendingGuard {
+    fn into_inner(mut self) -> Pending {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.0.zeroize_secrets();
+    }
+}
+
 impl Pending {
+    /// Zeroizes sensitive credential fields (`assertion`, `qr_challenge`, `verify_code`).
+    pub fn zeroize_secrets(&mut self) {
+        self.assertion.zeroize();
+        self.qr_challenge.zeroize();
+        self.verify_code.zeroize();
+    }
+
     /// Go's `json.Unmarshal` into `Pending`.
     pub fn from_value(v: &Value) -> Result<Self> {
         let f = Fields::of(v, NAMES).map_err(e)?;
@@ -93,32 +117,32 @@ impl Pending {
             };
         }
         let s = |n| f.string(n).map_err(e);
-        Ok(Pending {
-            id: s("id")?,
-            fingerprint: s("fingerprint")?,
-            name: s("name")?,
-            node_id: s("nodeId")?,
-            sign_pub: s("signPub")?,
-            email: s("email")?,
-            sub: s("sub")?,
-            account_id: s("accountId")?,
-            kid: s("kid")?,
-            issuer: s("issuer")?,
-            assertion: s("assertion")?,
-            at: f.i64("at").map_err(e)?,
-            card,
-            request_id: s("requestId")?,
-            qr_challenge: s("qrChallenge")?,
-            qr_expires_at: f.i64("qrExpiresAt").map_err(e)?,
-            qr_used: f.bool("qrUsed").map_err(e)?,
-            verify_code: s("verifyCode")?,
-            device_os: s("deviceOs")?,
-            observed_remote_addr: s("observedRemoteAddr")?,
-            host_fingerprint: s("hostFingerprint")?,
-            mesh_id: s("meshId")?,
-            approver_node_id: s("approverNodeId")?,
-            acct_gen: f.u64("acctGen").map_err(e)?,
-        })
+        let mut guard = PendingGuard(Pending::default());
+        guard.0.id = s("id")?;
+        guard.0.fingerprint = s("fingerprint")?;
+        guard.0.name = s("name")?;
+        guard.0.node_id = s("nodeId")?;
+        guard.0.sign_pub = s("signPub")?;
+        guard.0.email = s("email")?;
+        guard.0.sub = s("sub")?;
+        guard.0.account_id = s("accountId")?;
+        guard.0.kid = s("kid")?;
+        guard.0.issuer = s("issuer")?;
+        guard.0.assertion = s("assertion")?;
+        guard.0.at = f.i64("at").map_err(e)?;
+        guard.0.card = card;
+        guard.0.request_id = s("requestId")?;
+        guard.0.qr_challenge = s("qrChallenge")?;
+        guard.0.qr_expires_at = f.i64("qrExpiresAt").map_err(e)?;
+        guard.0.qr_used = f.bool("qrUsed").map_err(e)?;
+        guard.0.verify_code = s("verifyCode")?;
+        guard.0.device_os = s("deviceOs")?;
+        guard.0.observed_remote_addr = s("observedRemoteAddr")?;
+        guard.0.host_fingerprint = s("hostFingerprint")?;
+        guard.0.mesh_id = s("meshId")?;
+        guard.0.approver_node_id = s("approverNodeId")?;
+        guard.0.acct_gen = f.u64("acctGen").map_err(e)?;
+        Ok(guard.into_inner())
     }
 
     /// `Pending`'s JSON in Go's field order.
@@ -175,18 +199,41 @@ pub struct PendingFile {
     pub denied: Option<Vec<(String, i64)>>,
 }
 
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+impl ZeroizeOnDrop for PendingFile {}
+
 impl PendingFile {
+    /// Zeroizes sensitive credential fields on every queued [`Pending`] entry.
+    pub fn zeroize_secrets(&mut self) {
+        if let Some(list) = &mut self.pending {
+            for p in list {
+                p.zeroize_secrets();
+            }
+        }
+    }
+
     /// Go's `json.Unmarshal` into `pendingFile`.
     pub fn from_value(v: &Value) -> Result<Self> {
         let f = Fields::of(v, &["pending", "denied"]).map_err(e)?;
-        let pending = f
+        let mut out = PendingFile::default();
+        // Wrap decoded elements in `PendingGuard` while the list is collected so an error on a
+        // later element still wipes secrets decoded from earlier elements.
+        let guarded = f
             .list("pending", |p| match p {
-                Value::Null => Ok(Pending::default()),
+                Value::Null => Ok(PendingGuard(Pending::default())),
                 p => Pending::from_value(p)
+                    .map(PendingGuard)
                     .map_err(|x| goat2_pen_proto::strictjson::Error(x.to_string())),
             })
             .map_err(e)?;
-        let denied = f
+        out.pending =
+            guarded.map(|items| items.into_iter().map(PendingGuard::into_inner).collect());
+        out.denied = f
             .map("denied", |d| match d {
                 Value::Null => Ok(0),
                 d => d.as_i64().ok_or_else(|| {
@@ -194,7 +241,7 @@ impl PendingFile {
                 }),
             })
             .map_err(e)?;
-        Ok(PendingFile { pending, denied })
+        Ok(out)
     }
 
     /// D7a's predicate: the file holds a queued request or a denied key (before any filtering or expiry).
@@ -212,7 +259,24 @@ pub struct PendingBook {
     pub denied: Vec<(String, i64)>,
 }
 
+impl Drop for PendingBook {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+impl ZeroizeOnDrop for PendingBook {}
+
 impl PendingBook {
+    /// Zeroizes sensitive credential fields on every queued [`Pending`] entry.
+    pub fn zeroize_secrets(&mut self) {
+        if let Some(list) = &mut self.list {
+            for p in list {
+                p.zeroize_secrets();
+            }
+        }
+    }
+
     /// `saveLocked`'s value.
     pub fn to_value(&self) -> Value {
         Value::Object(vec![
@@ -238,24 +302,26 @@ impl PendingBook {
 impl Home {
     /// The raw file (for the D7a check), `None` when absent.
     pub fn read_pending_file(&self) -> Result<Option<PendingFile>> {
-        self.read_json(PENDING_FILE)?
+        self.read_json_zeroizing(PENDING_FILE)?
             .map(|v| PendingFile::from_value(&v))
             .transpose()
     }
 
     /// `loadPending`: keeps the requests whose card verifies.
     pub fn load_pending(&self) -> Result<PendingBook> {
-        let f = self.read_pending_file()?.unwrap_or_default();
+        let mut f = self.read_pending_file()?.unwrap_or_default();
         let mut list: Option<Vec<Pending>> = None;
-        for mut p in f.pending.unwrap_or_default() {
+        for mut p in f.pending.take().unwrap_or_default() {
             if p.card
                 .as_mut()
                 .is_some_and(|c| c.verify(self.channel()).is_ok())
             {
                 list.get_or_insert_with(Vec::new).push(p);
+            } else {
+                p.zeroize_secrets();
             }
         }
-        let mut denied = f.denied.unwrap_or_default();
+        let mut denied = f.denied.take().unwrap_or_default();
         denied.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         Ok(PendingBook { list, denied })
     }
@@ -263,6 +329,7 @@ impl Home {
     /// `saveLocked`: under the state lock.
     pub fn save_pending(&self, b: &PendingBook) -> Result<()> {
         let _g = self.lock()?;
-        self.write_json(PENDING_FILE, &b.to_value(), 0o600)
+        let val = ZeroizingValue::new(b.to_value());
+        self.write_json(PENDING_FILE, &val, 0o600)
     }
 }

@@ -10,7 +10,9 @@
 
 use goat2_pen_proto::mesh::bound::Subject;
 use goat2_pen_proto::strictjson::{self, Fields, Value};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::atomic::ZeroizingValue;
 use crate::dirs::Home;
 use crate::error::{Result, StoreError};
 
@@ -71,6 +73,27 @@ impl std::fmt::Debug for InviteFile {
     }
 }
 
+impl Zeroize for InviteFile {
+    fn zeroize(&mut self) {
+        if let Some(secret) = &mut self.secret {
+            secret.zeroize();
+        }
+        self.secret = None;
+        if let Some(bound_secret) = &mut self.bound_secret {
+            bound_secret.zeroize();
+        }
+        self.bound_secret = None;
+    }
+}
+
+impl Drop for InviteFile {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for InviteFile {}
+
 const NAMES: &[&str] = &[
     "id",
     "secret",
@@ -100,18 +123,19 @@ impl InviteFile {
                 s => Some(Subject::from_value(s).map_err(|x| StoreError::json(OFFERS_FILE, x))?),
             };
         }
-        Ok(InviteFile {
-            id: f.string("id").map_err(e)?,
-            secret: f.bytes("secret").map_err(e)?,
-            expires_at: f.i64("expiresAt").map_err(e)?,
-            subject,
-            mint_id: f.string("mintId").map_err(e)?,
-            bound_secret: f.bytes("boundSecret").map_err(e)?,
-            bound_expires_at: f.i64("boundExpiresAt").map_err(e)?,
-            state: f.string("state").map_err(e)?,
-            nonce: f.string("nonce").map_err(e)?,
-            at: f.i64("at").map_err(e)?,
-        })
+        // Populate incrementally so `Drop` wipes any secret already decoded if a later field fails.
+        let mut out = InviteFile::default();
+        out.id = f.string("id").map_err(e)?;
+        out.secret = f.bytes("secret").map_err(e)?;
+        out.expires_at = f.i64("expiresAt").map_err(e)?;
+        out.subject = subject;
+        out.mint_id = f.string("mintId").map_err(e)?;
+        out.bound_secret = f.bytes("boundSecret").map_err(e)?;
+        out.bound_expires_at = f.i64("boundExpiresAt").map_err(e)?;
+        out.state = f.string("state").map_err(e)?;
+        out.nonce = f.string("nonce").map_err(e)?;
+        out.at = f.i64("at").map_err(e)?;
+        Ok(out)
     }
 
     /// The entry's JSON; every member is `omitempty`.
@@ -156,43 +180,52 @@ impl InviteFile {
 
     /// `inviteFile.invite`.
     pub fn invite(&self) -> Invite {
-        let mut x = Invite {
+        let bound = self.subject.is_some() && !self.earlier_form();
+        Invite {
             id: self.id.clone(),
-            secret: self.secret.clone(),
-            expires_at: self.expires_at,
+            secret: if bound {
+                self.bound_secret.clone()
+            } else {
+                self.secret.clone()
+            },
+            expires_at: if bound {
+                self.bound_expires_at
+            } else {
+                self.expires_at
+            },
             subject: self.subject.clone(),
             mint_id: self.mint_id.clone(),
             state: self.state.clone(),
             nonce: self.nonce.clone(),
             at: self.at,
-        };
-        if self.subject.is_some() && !self.earlier_form() {
-            x.secret.clone_from(&self.bound_secret);
-            x.expires_at = self.bound_expires_at;
         }
-        x
     }
 }
 
 impl Invite {
+    /// Zeroizes the invite's secret bytes in place and clears `self.secret`.
+    pub fn zeroize_secret(&mut self) {
+        if let Some(secret) = &mut self.secret {
+            secret.zeroize();
+        }
+        self.secret = None;
+    }
+
     /// `Invite.MarshalJSON`: a bound invite's secret and expiry go under boundSecret and boundExpiresAt.
     pub fn file(&self) -> InviteFile {
-        let mut f = InviteFile {
+        let bound = self.subject.is_some();
+        InviteFile {
             id: self.id.clone(),
-            secret: self.secret.clone(),
-            expires_at: self.expires_at,
+            secret: if bound { None } else { self.secret.clone() },
+            expires_at: if bound { 0 } else { self.expires_at },
             subject: self.subject.clone(),
             mint_id: self.mint_id.clone(),
+            bound_secret: if bound { self.secret.clone() } else { None },
+            bound_expires_at: if bound { self.expires_at } else { 0 },
             state: self.state.clone(),
             nonce: self.nonce.clone(),
             at: self.at,
-            ..InviteFile::default()
-        };
-        if self.subject.is_some() {
-            f.bound_secret = f.secret.take();
-            f.bound_expires_at = std::mem::take(&mut f.expires_at);
         }
-        f
     }
 
     fn expired(&self, now_ms: i64) -> bool {
@@ -209,7 +242,25 @@ pub struct Offers {
     pub rewrite: bool,
 }
 
+impl Drop for Offers {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+impl ZeroizeOnDrop for Offers {}
+
 impl Offers {
+    /// Zeroizes every invite secret held in `by_id` and `fences`.
+    pub fn zeroize_secrets(&mut self) {
+        for x in &mut self.by_id {
+            x.zeroize_secret();
+        }
+        for x in &mut self.fences {
+            x.zeroize_secret();
+        }
+    }
+
     /// `LoadInvites`'s decode of the file's value.
     pub fn from_value(v: &Value) -> Result<Self> {
         let mut o = Offers::default();
@@ -229,29 +280,45 @@ impl Offers {
                 it => InviteFile::from_value(it)?,
             };
             o.rewrite = o.rewrite || f.earlier_form();
-            let x = f.invite();
+            let mut x = f.invite();
             if !x.id.is_empty() {
                 match o.by_id.iter_mut().find(|e| e.id == x.id) {
-                    Some(slot) => *slot = x,
+                    Some(slot) => {
+                        slot.zeroize_secret();
+                        *slot = x;
+                    }
                     None => o.by_id.push(x),
                 }
             } else if !x.mint_id.is_empty() && x.state == INVITE_CANCELLED {
                 match o.fences.iter_mut().find(|e| e.mint_id == x.mint_id) {
-                    Some(slot) => *slot = x,
+                    Some(slot) => {
+                        slot.zeroize_secret();
+                        *slot = x;
+                    }
                     None => o.fences.push(x),
                 }
+            } else {
+                x.zeroize_secret();
             }
         }
         Ok(o)
     }
 
     /// `commitLocked`'s settling at `now_ms`: an expired ordinary invite is dropped, an expired bound one becomes an
-    /// expired entry; then the list Go writes (entries, then fences).
+    /// expired entry; then the list Go writes (entries, then fences). Settled secrets are zeroized in place before
+    /// removal or replacement.
     pub fn settle(&mut self, now_ms: i64) {
-        self.by_id
-            .retain(|x| !(x.expired(now_ms) && x.subject.is_none()));
+        self.by_id.retain_mut(|x| {
+            if x.expired(now_ms) && x.subject.is_none() {
+                x.zeroize_secret();
+                false
+            } else {
+                true
+            }
+        });
         for x in &mut self.by_id {
             if x.expired(now_ms) {
+                x.zeroize_secret();
                 *x = Invite {
                     id: x.id.clone(),
                     subject: x.subject.clone(),
@@ -280,7 +347,7 @@ impl Home {
     /// `LoadInvites`: reads the book and moves an earlier-form bound entry to the current form at once (a failed write
     /// keeps `rewrite` set for the next save). Run the D7a home check before this: it may write.
     pub fn load_offers(&self) -> Result<Offers> {
-        let mut o = match self.read_json(OFFERS_FILE)? {
+        let mut o = match self.read_json_zeroizing(OFFERS_FILE)? {
             None => return Ok(Offers::default()),
             Some(v) => Offers::from_value(&v)?,
         };
@@ -299,7 +366,8 @@ impl Home {
         next.settle(now_ms);
         {
             let _g = self.lock()?;
-            self.write_json(OFFERS_FILE, &next.to_value(), 0o600)?;
+            let val = ZeroizingValue::new(next.to_value());
+            self.write_json(OFFERS_FILE, &val, 0o600)?;
         }
         next.rewrite = false;
         *o = next;
@@ -309,6 +377,7 @@ impl Home {
 
 /// Bytes of the offers file as Go would read them, for tests and probes that compare entries as a set.
 pub fn decode_offers(b: &[u8]) -> Result<Offers> {
-    let v = strictjson::parse(b).map_err(|e| StoreError::json(OFFERS_FILE, e))?;
+    let v =
+        ZeroizingValue::new(strictjson::parse(b).map_err(|e| StoreError::json(OFFERS_FILE, e))?);
     Offers::from_value(&v)
 }
