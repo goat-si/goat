@@ -111,11 +111,38 @@ Lane W1-F decisions, made from the brief and the code above:
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/bot-sprint-w1-f-outbound-webhooks` | W1-F | B-07 outbound webhooks | see PR (2026-12-18) |
+| `feat/bot-sprint-w1-f-outbound-webhooks` | W1-F | B-07 outbound webhooks | code `75a4d79f6` on `8c390143a`; tip in the PR (2026-12-18) |
 
 ## Verification Proofs
 
-PROOFS_PLACEHOLDER
+All on code head `75a4d79f6` (base `origin/goat2` `8c390143a`), Linux x86_64 lane VM, 2026-12-18:
+
+- `CARGO_INCREMENTAL=0 cargo test -p goat2-host-gateway -p goat2-host-core -p goat2-host-scheduler --no-fail-fast`
+  -> goat2-host-gateway 111 passed, 0 failed; goat2-host-core 653 passed, 0 failed, 1 ignored
+  (pre-existing); goat2-host-scheduler 68 passed, 0 failed.
+- `CARGO_INCREMENTAL=0 cargo test -p goat2-host --no-fail-fast` (with `LIBRARY_PATH` pointing at a
+  scratch `libstdc++.so` link: this VM has the runtime library only, so linking failed without it)
+  -> 1953 passed, 13 failed, 12 ignored across 167 test binaries. The 13 failures are environmental:
+  - 12 in `part2_mcp_events_policy_sandbox`, `project_script_sandbox`, `sandbox_launch`: the
+    VM's `PATH` holds a world-writable directory, which the sandbox refuses
+    (`ExecHijackBlocked`), and h28 needs `goat2-sandbox-exec` built first. After
+    `cargo build -p goat2-sandbox --bin goat2-sandbox-exec`, the three test binaries run with
+    `PATH=/usr/bin:/bin` -> 4 + 5 + 6 passed, 0 failed.
+  - 1 in `service_cli` (`service_install_is_enabled_without_opt_in`): no systemd user manager on
+    the VM. NOT RUN in a working environment.
+- `cargo clippy -p goat2-host-gateway -p goat2-host-core -p goat2-host-scheduler -p goat2-host --all-targets -- -D warnings` -> clean.
+- `cargo fmt -p goat2-host-gateway -p goat2-host-core -p goat2-host-scheduler -p goat2-host -- --check` -> clean.
+- `python3 scripts/check-layers.py --manifests` -> ok, 0 layer violations.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings; `git diff --check origin/goat2...HEAD` -> clean.
+- Timing proof (AGENTS.md fake-child rule; these tests use a worker task and bounded polls): the
+  outbound tests of all three crates run 50 times each from their built binaries with
+  `RUST_TEST_THREADS=4` while a `goat2-host` build loaded the CPU -> 0 failures (load 6.1 on 4 cores).
+- C-gate: Codex `gpt-6.3-astra`, reasoning high, service tier default. Round 1 on `889081e0e`:
+  BLOCK, 2 P1 (disabled subscriptions still sent; worker outlived host shutdown), fixed in
+  `75a4d79f6`. Round 2 on `75a4d79f6`: PASS, 0 P0/P1.
+- NOT RUN: `pnpm check:ratchets` (no `node_modules` on this VM; the Rust ratchets were checked by
+  hand: no new `todo!`, no new production `unwrap`/`expect`, every new file under 1000 lines);
+  macOS and Windows runs; GOAT 1 comparison.
 
 ## Open Gaps
 
@@ -126,3 +153,9 @@ PROOFS_PLACEHOLDER
 3. SQLite calls run on the async worker (as in the inbound gateway store). Volumes are small; move
    to `spawn_blocking` if the log grows hot.
 4. No manual redelivery or test-ping route yet.
+5. Review round 2 follow-ups (P2/P3, fix forward): the ingest task closes the bus and then
+   `try_recv`s, which can miss a sender holding a permit (use `recv` until `None`); the shutdown
+   drain is synchronous and can use up its budget before the rest of host cleanup (bound it);
+   a subscription change that lands after shutdown can turn the bus active again (check the stop
+   flag in `refresh_active`); `server.rs` starts the worker before later fallible start steps;
+   `unreachable_target_is_a_retryable_value_free_error` binds and drops a port (small reuse race).
