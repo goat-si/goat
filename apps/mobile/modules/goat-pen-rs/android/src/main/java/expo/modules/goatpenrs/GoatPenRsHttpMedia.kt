@@ -44,8 +44,8 @@ internal fun GoatPenRsModule.httpMediaDefinition(builder: ModuleDefinitionBuilde
       GoatPenHttpMediaHost.ensure(module.httpMediaChannel()).upload(requestJson, GoatPenRsHttpMediaCompletion(promise))
     }
     StaticAsyncFunction("uploadWithProgress") { requestJson: String, requestId: String, promise: Promise ->
-      val progress = GoatPenHttpUploadProgress(requestId) { name, body ->
-        module.sendEvent(name, body)
+      val progress = GoatPenHttpUploadProgress.weak(requestId, module) { target, name, body ->
+        target.sendEvent(name, body)
       }
       GoatPenHttpMediaHost.ensure(module.httpMediaChannel())
         .uploadWithProgress(requestJson, progress, GoatPenRsHttpMediaCompletion(promise))
@@ -54,8 +54,8 @@ internal fun GoatPenRsModule.httpMediaDefinition(builder: ModuleDefinitionBuilde
       val progress = if (requestId.isEmpty()) {
         null
       } else {
-        GoatPenHttpUploadProgress(requestId) { name, payload ->
-          module.sendEvent(name, payload)
+        GoatPenHttpUploadProgress.weak(requestId, module) { target, name, payload ->
+          target.sendEvent(name, payload)
         }
       }
       GoatPenHttpMediaHost.ensure(module.httpMediaChannel())

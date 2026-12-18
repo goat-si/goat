@@ -202,10 +202,14 @@ pub(crate) async fn build_request(
             .boxed(),
             _ => Full::new(b.clone()).map_err(|never| match never {}).boxed(),
         },
-        RequestBody::File { path, len } => {
-            let file = tokio::fs::File::open(path)
+        RequestBody::File { file, len } => {
+            let cloned = file
+                .try_clone()
+                .map_err(|e| PoolError::Io(format!("clone upload source handle: {e}")))?;
+            let mut file = tokio::fs::File::from_std(cloned);
+            file.seek(std::io::SeekFrom::Start(0))
                 .await
-                .map_err(|e| PoolError::Io(format!("open upload source: {e}")))?;
+                .map_err(|e| PoolError::Io(format!("rewind upload source: {e}")))?;
             ReaderBody {
                 file,
                 remaining: *len,

@@ -407,7 +407,12 @@ impl HttpPool {
             }
             UploadBody::File(path) => {
                 validate_file_path(path, "sourcePath")?;
-                let meta = tokio::fs::metadata(path)
+                // Open first and fstat the opened FD so a path swap cannot race between stat and open.
+                let file = tokio::fs::File::open(path)
+                    .await
+                    .map_err(|e| PoolError::Io(format!("open upload source: {e}")))?;
+                let meta = file
+                    .metadata()
                     .await
                     .map_err(|e| PoolError::Io(format!("stat upload source: {e}")))?;
                 if !meta.is_file() {
@@ -421,7 +426,7 @@ impl HttpPool {
                     )));
                 }
                 RequestBody::File {
-                    path: path.clone(),
+                    file: Arc::new(file.into_std().await),
                     len: meta.len(),
                 }
             }

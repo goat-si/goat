@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncSeekExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::oneshot;
 
 mod conn;
@@ -249,9 +249,9 @@ type ReqBody = BoxBody<Bytes, std::io::Error>;
 pub enum RequestBody {
     Empty,
     Bytes(Bytes),
-    /// A regular file of `len` bytes, read in chunks.
+    /// An already-opened regular file of `len` bytes, read in chunks from its FD.
     File {
-        path: PathBuf,
+        file: Arc<std::fs::File>,
         len: u64,
     },
 }

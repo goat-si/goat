@@ -264,7 +264,7 @@ mod tests {
             RequestBody::Empty,
             RequestBody::Bytes(Bytes::new()),
             RequestBody::File {
-                path: std::path::PathBuf::from("unused"),
+                file: Arc::new(tempfile::tempfile().expect("tempfile")),
                 len: 0,
             },
         ] {
@@ -275,6 +275,72 @@ mod tests {
         report_empty_upload_done(&RequestBody::Bytes(Bytes::from_static(b"x")), Some(&cb));
         assert_eq!(lock(&events).len(), 3);
         report_empty_upload_done(&RequestBody::Empty, None);
+    }
+
+    #[tokio::test]
+    async fn build_request_streams_and_rewinds_opened_fd_after_path_is_swapped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("upload.bin");
+        let original = b"original-fd-payload-0123456789".to_vec();
+        tokio::fs::write(&path, &original).await.expect("write");
+
+        let opened = tokio::fs::File::open(&path).await.expect("open");
+        let meta = opened.metadata().await.expect("fstat");
+        assert!(meta.is_file());
+        let body = RequestBody::File {
+            file: Arc::new(opened.into_std().await),
+            len: meta.len(),
+        };
+
+        // Unlink and replace the path with a different file before any request is built.
+        tokio::fs::remove_file(&path).await.expect("unlink");
+        tokio::fs::write(&path, b"swapped-longer-file-contents-that-must-not-be-read")
+            .await
+            .expect("swap");
+
+        let req = PoolRequest {
+            method: Method::PUT,
+            path: "/api/upload".into(),
+            headers: HeaderMap::new(),
+            body,
+        };
+        let target = PoolTarget {
+            phone_key: "phone".into(),
+            node_id: "node".into(),
+            node_noise_pub: "pub".into(),
+            service: "goat2".into(),
+        };
+
+        // Build and stream twice (initial + retry rewind) to prove FD reuse without path lookup.
+        for _ in 0..2 {
+            let events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+            let seen = Arc::clone(&events);
+            let http_req = build_request(
+                &target,
+                &req,
+                Some(Arc::new(move |s, t| lock(&seen).push((s, t)))),
+            )
+            .await
+            .expect("build_request");
+            assert_eq!(
+                http_req
+                    .headers()
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok()),
+                Some(original.len().to_string().as_str())
+            );
+            let collected = http_req
+                .into_body()
+                .collect()
+                .await
+                .expect("collect")
+                .to_bytes();
+            assert_eq!(collected.as_ref(), original.as_slice());
+            assert_eq!(
+                lock(&events).last().copied(),
+                Some((original.len() as u64, original.len() as u64))
+            );
+        }
     }
 
     #[tokio::test]
