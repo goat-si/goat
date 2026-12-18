@@ -247,6 +247,7 @@ fn window(
             before,
             total_count,
             remaining,
+            omitted_count: 0,
         },
     )
 }

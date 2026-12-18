@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use goat2_contracts::{Epoch, MachineRef, ThreadCard, ThreadId, ThreadStatus};
+use goat2_contracts::{BotId, Epoch, MachineRef, ThreadCard, ThreadId, ThreadStatus};
 use rand::RngCore as _;
 
 /// Removal records kept for catch-up; a cursor older than the oldest one dropped is unservable.
@@ -31,6 +31,18 @@ pub const MAX_HOT_CARDS: usize = 2_000;
 
 /// Maximum explicitly retained cards per remote machine.
 pub const MAX_PINNED_CARDS: usize = 64;
+
+/// Maximum additional non-pinned protected (`needs_you` / active) cards retained above `cap` per
+/// machine before oldest protected cards (active first, then inbox) are bounded into `omitted`.
+pub const MAX_PROTECTED_OVERFLOW: usize = 2_048;
+
+/// Lightweight parent context preserved for open inbox children even when their quiet parent card
+/// is evicted under cap pressure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxParentMeta {
+    pub title: String,
+    pub bot_id: Option<BotId>,
+}
 
 /// A change to forward to clients, numbered in this projection.
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +139,8 @@ pub struct MachineCards {
     generation: Epoch,
     last_seq: u64,
     cap: NonZeroUsize,
+    /// Hard upper bound on non-pinned held cards (protected overflow ceiling >= `cap`).
+    protected_cap: NonZeroUsize,
     /// The machine's store epoch and its last `cards_caught_up` cursor: where to resubscribe from.
     remote: Option<(Epoch, u64)>,
     fences: Fences,
@@ -144,12 +158,17 @@ pub struct MachineCards {
     /// the cap, one id and one seq per thread the machine has, removal records up to [MAX_REMOVALS], and during a
     /// replay the replayed cards themselves until `caught_up` (review of 9a996bac840, cc-02 P2 5).
     omitted: BTreeSet<ThreadId>,
+    /// Subset of `omitted` that were protected cards evicted/rejected past `protected_cap`.
+    omitted_protected: BTreeSet<ThreadId>,
     /// Held threads with an active `needs_you` request (non-fenced): O(K) hub inbox fan-in without
     /// scanning all held cards across 100 machines.
     inbox_ids: BTreeSet<ThreadId>,
     /// Reference counts of parent thread ids referenced by cards in `inbox_ids`, so parent title/bot
     /// changes also advance `inbox_revision`.
     inbox_parents: HashMap<ThreadId, usize>,
+    /// Bounded parent title/bot metadata preserved for parents referenced by `inbox_parents` when
+    /// the parent card itself is evicted or omitted under cap pressure.
+    inbox_parent_meta: HashMap<ThreadId, InboxParentMeta>,
     /// Bumped only when an inbox-projected card (or its parent's title/bot) changes.
     inbox_revision: u64,
     pins: VecDeque<ThreadId>,
@@ -222,7 +241,7 @@ fn parent_projection_differs(old: &ThreadCard, new: &ThreadCard) -> bool {
 /// Priority tier (`2` = inbox/`needs_you`, `1` = running/queued, `0` = quiet), then when it last
 /// moved, as an instant (RFC 3339 strings with other offsets or precision don't sort as text;
 /// review of bac49cdf4da). An unreadable time counts as the oldest. Inbox and running cards rank
-/// above every quiet one and are never evicted by cap (docs/lanes/goat2_fleet_scale_100.md H5).
+/// above every quiet one and are protected from quiet-card eviction up to `protected_cap`.
 type Activity = (u8, i64, u32);
 
 /// Which cards a full projection keeps: inbox cards first, then running/queued cards, then more
@@ -267,13 +286,26 @@ impl MachineCards {
         Self::new(machine, DEFAULT_HOT_CARDS)
     }
 
-    /// An empty projection of `machine` holding at most `cap` cards (the most recently active ones).
+    /// An empty projection of `machine` holding at most `cap` quiet cards (and up to
+    /// `cap + MAX_PROTECTED_OVERFLOW` non-pinned protected cards).
     pub fn new(machine: MachineRef, cap: NonZeroUsize) -> Self {
+        let protected_cap =
+            NonZeroUsize::new(cap.get().saturating_add(MAX_PROTECTED_OVERFLOW)).unwrap_or(cap);
+        Self::with_protected_cap(machine, cap, protected_cap)
+    }
+
+    /// An empty projection with explicit quiet `cap` and hard non-pinned `protected_cap` (>= `cap`).
+    pub fn with_protected_cap(
+        machine: MachineRef,
+        cap: NonZeroUsize,
+        protected_cap: NonZeroUsize,
+    ) -> Self {
         MachineCards {
             machine,
             generation: new_generation(),
             last_seq: 0,
             cap,
+            protected_cap: protected_cap.max(cap),
             remote: None,
             fences: Fences::default(),
             held: HashMap::new(),
@@ -283,8 +315,10 @@ impl MachineCards {
             floor: 0,
             by_activity: BTreeSet::new(),
             omitted: BTreeSet::new(),
+            omitted_protected: BTreeSet::new(),
             inbox_ids: BTreeSet::new(),
             inbox_parents: HashMap::new(),
+            inbox_parent_meta: HashMap::new(),
             inbox_revision: 0,
             pins: VecDeque::new(),
             staging: None,
@@ -387,6 +421,12 @@ impl MachineCards {
         self.omitted.len() as u64
     }
 
+    /// Protected (`needs_you` / active) cards omitted because non-pinned protected retention hit
+    /// `protected_cap`.
+    pub fn protected_omitted(&self) -> u64 {
+        self.omitted_protected.len() as u64
+    }
+
     /// Replays committed so far (the host reports it in its perf/stall record).
     pub fn replays(&self) -> u64 {
         self.replays
@@ -448,19 +488,22 @@ impl MachineCards {
             return Vec::new();
         }
         if !self.fences.admit(&card.id, card.card_seq) {
-            // C5-3: a card republished at the same cardSeq (the host's fence after a failed log write, mark_read's
-            // refresh) replaces the held one in place and goes on as a change; an identical repeat changes nothing
-            // (lane E, goat2 49a5cb333fc)
-            if self.fences.last.get(&card.id) == Some(&card.card_seq)
-                && self
+            // A card republished at the same cardSeq replaces the held one in place when its
+            // content changed, or promotes an omitted (non-removed) card that became protected or
+            // pinned. Tombstoned threads are never in `self.omitted` and remain rejected.
+            if self.fences.last.get(&card.id) == Some(&card.card_seq) {
+                let replace_held = self
                     .held
                     .get(&card.id)
-                    .is_some_and(|h| !same(&h.card, &card))
-            {
-                if self.mirror_enabled {
-                    self.mirror_delta(card.card_seq, vec![card.clone()], vec![]);
+                    .is_some_and(|h| !same(&h.card, &card));
+                let promote_omitted = self.omitted.contains(&card.id)
+                    && (self.pins.contains(&card.id) || is_protected_card(&card));
+                if replace_held || promote_omitted {
+                    if self.mirror_enabled {
+                        self.mirror_delta(card.card_seq, vec![card.clone()], vec![]);
+                    }
+                    return self.apply(card);
                 }
-                return self.apply(card);
             }
             return Vec::new();
         }
@@ -490,7 +533,12 @@ impl MachineCards {
         }
         self.fences.removed(&thread_id, remote_seq);
         self.omitted.remove(&thread_id);
+        self.omitted_protected.remove(&thread_id);
+        let removed_parent_meta = self.inbox_parent_meta.remove(&thread_id).is_some();
         if !self.held.contains_key(&thread_id) {
+            if removed_parent_meta && self.inbox_parents.contains_key(&thread_id) {
+                self.inbox_revision = self.inbox_revision.wrapping_add(1);
+            }
             return Vec::new();
         }
         // a place is free while cards are left out: only a replay can bring them back (the projection keeps only the
@@ -498,7 +546,7 @@ impl MachineCards {
         if !self.omitted.is_empty() {
             self.refill = true;
         }
-        self.remove(&thread_id).into_iter().collect()
+        self.remove(&thread_id, false).into_iter().collect()
     }
 
     /// The machine sent `cards_caught_up` with its cursor. After a replay this reports the differences.
@@ -550,40 +598,93 @@ impl MachineCards {
         self.remote = None;
     }
 
-    /// The replayed set, keeping every pinned, inbox (`needs_you`), and active (`running`/`queued`)
-    /// card plus the most recent quiet cards up to `self.cap`, then diffed against what is held:
-    /// removals, then changed and new cards in the machine's seq order. O(n log n) once per replay.
+    /// The replayed set, keeping every pinned card, protected (`needs_you` / active) cards up to
+    /// `self.protected_cap` (inbox strictly ahead of active), and the most recent quiet cards up to
+    /// `self.cap`, then diffed against what is held: removals, then changed and new cards in the
+    /// machine's seq order. Preserves `InboxParentMeta` for any referenced parent omitted by cap.
     fn commit(&mut self, cards: HashMap<ThreadId, ThreadCard>) -> Vec<CardChange> {
-        let (mut kept, mut quiet): (Vec<ThreadCard>, Vec<ThreadCard>) = cards
-            .into_values()
-            .partition(|card| self.pins.contains(&card.id) || is_protected_card(card));
-        let nonpinned_protected = kept
-            .iter()
-            .filter(|card| !self.pins.contains(&card.id))
-            .count();
-        let quiet_budget = self.cap.get().saturating_sub(nonpinned_protected);
+        let mut pinned = Vec::new();
+        let mut protected = Vec::new();
+        let mut quiet = Vec::new();
+        for card in cards.into_values() {
+            if self.pins.contains(&card.id) {
+                pinned.push(card);
+            } else if is_protected_card(&card) {
+                protected.push(card);
+            } else {
+                quiet.push(card);
+            }
+        }
+        protected.sort_by_key(|c| Reverse(rank(c)));
+        let keep_protected = protected.len().min(self.protected_cap.get());
+        let omitted_prot: Vec<ThreadCard> = protected.split_off(keep_protected);
+        let quiet_budget = self.cap.get().saturating_sub(keep_protected);
         quiet.sort_by_key(|c| Reverse(rank(c)));
-        let keep = quiet.len().min(quiet_budget);
-        self.omitted = quiet[keep..].iter().map(|c| c.id.clone()).collect();
-        quiet.truncate(keep);
+        let keep_quiet = quiet.len().min(quiet_budget);
+        let omitted_quiet: Vec<ThreadCard> = quiet.split_off(keep_quiet);
+
+        let mut kept = Vec::with_capacity(pinned.len() + protected.len() + quiet.len());
+        kept.extend(pinned);
+        kept.extend(protected);
         kept.extend(quiet);
         kept.sort_by_key(|c| c.card_seq);
-        let keep_ids: HashSet<&ThreadId> = kept.iter().map(|c| &c.id).collect();
+
+        let keep_ids: HashSet<ThreadId> = kept.iter().map(|c| c.id.clone()).collect();
+        let needed_parents: HashSet<ThreadId> = kept
+            .iter()
+            .filter(|c| projects_to_inbox(c))
+            .filter_map(|c| c.parent.as_ref().map(|p| p.thread_id.clone()))
+            .filter(|pid| !keep_ids.contains(pid))
+            .collect();
+
+        self.omitted.clear();
+        self.omitted_protected.clear();
+        let mut next_parent_meta: HashMap<ThreadId, InboxParentMeta> = HashMap::new();
+        for card in omitted_prot {
+            if needed_parents.contains(&card.id) {
+                next_parent_meta.insert(
+                    card.id.clone(),
+                    InboxParentMeta {
+                        title: card.title,
+                        bot_id: card.bot_id,
+                    },
+                );
+            }
+            self.omitted.insert(card.id.clone());
+            self.omitted_protected.insert(card.id);
+        }
+        for card in omitted_quiet {
+            if needed_parents.contains(&card.id) {
+                next_parent_meta.insert(
+                    card.id.clone(),
+                    InboxParentMeta {
+                        title: card.title,
+                        bot_id: card.bot_id,
+                    },
+                );
+            }
+            self.omitted.insert(card.id);
+        }
+
         let mut out = Vec::new();
         let drop: Vec<ThreadId> = self
             .held
             .keys()
-            .filter(|id| !keep_ids.contains(id))
+            .filter(|id| !keep_ids.contains(*id))
             .cloned()
             .collect();
         for id in drop {
-            out.extend(self.remove(&id));
+            out.extend(self.remove(&id, false));
         }
         for card in kept {
             match self.held.get(&card.id) {
                 Some(h) if same(&h.card, &card) => {}
                 _ => out.extend(self.apply(card)),
             }
+        }
+        if self.inbox_parent_meta != next_parent_meta {
+            self.inbox_parent_meta = next_parent_meta;
+            self.inbox_revision = self.inbox_revision.wrapping_add(1);
         }
         out
     }
@@ -614,6 +715,18 @@ impl MachineCards {
     /// Look up one held card in O(1).
     pub fn card(&self, id: &ThreadId) -> Option<Arc<ThreadCard>> {
         self.held.get(id).map(|h| h.card.clone())
+    }
+
+    /// Look up parent title/bot metadata for an inbox child's parent, falling back to the bounded
+    /// metadata cache when the quiet parent card itself was evicted under cap pressure.
+    pub fn inbox_parent_meta(&self, id: &ThreadId) -> Option<InboxParentMeta> {
+        if let Some(h) = self.held.get(id) {
+            return Some(InboxParentMeta {
+                title: h.card.title.clone(),
+                bot_id: h.card.bot_id.clone(),
+            });
+        }
+        self.inbox_parent_meta.get(id).cloned()
     }
 
     /// Held cards currently projecting into the Hub's remote inbox.
@@ -670,10 +783,50 @@ impl MachineCards {
         if let Some(count) = self.inbox_parents.get_mut(parent_id) {
             if *count <= 1 {
                 self.inbox_parents.remove(parent_id);
+                self.inbox_parent_meta.remove(parent_id);
             } else {
                 *count -= 1;
             }
         }
+    }
+
+    fn record_omitted_parent_meta(&mut self, card: &ThreadCard) {
+        if !self.inbox_parents.contains_key(&card.id) {
+            return;
+        }
+        let next = InboxParentMeta {
+            title: card.title.clone(),
+            bot_id: card.bot_id.clone(),
+        };
+        if self.inbox_parent_meta.get(&card.id) != Some(&next) {
+            self.inbox_parent_meta.insert(card.id.clone(), next);
+            self.inbox_revision = self.inbox_revision.wrapping_add(1);
+        }
+    }
+
+    fn evict_for_cap(
+        &mut self,
+        id: &ThreadId,
+        was_protected: bool,
+        incoming_inbox_parent: Option<&ThreadId>,
+    ) -> Option<CardChange> {
+        if (self.inbox_parents.contains_key(id) || incoming_inbox_parent == Some(id))
+            && let Some(old) = self.held.get(id)
+        {
+            self.inbox_parent_meta.insert(
+                id.clone(),
+                InboxParentMeta {
+                    title: old.card.title.clone(),
+                    bot_id: old.card.bot_id.clone(),
+                },
+            );
+        }
+        let change = self.remove(id, true);
+        self.omitted.insert(id.clone());
+        if was_protected {
+            self.omitted_protected.insert(id.clone());
+        }
+        change
     }
 
     fn apply(&mut self, mut card: ThreadCard) -> Vec<CardChange> {
@@ -683,6 +836,9 @@ impl MachineCards {
         let r = rank(&card);
         let pinned = self.pins.contains(&id);
         let protected = is_protected_card(&card);
+        let incoming_inbox_parent = projects_to_inbox(&card)
+            .then(|| card.parent.as_ref().map(|p| p.thread_id.clone()))
+            .flatten();
         if !self.held.contains_key(&id) {
             loop {
                 let nonpinned = self.nonpinned_held();
@@ -700,27 +856,52 @@ impl MachineCards {
                     .find(|rank| !self.pins.contains(&rank.1.0))
                     .cloned();
                 match worst {
-                    // Never evict a protected (`needs_you` / inbox / running / queued) card.
+                    // Always evict quiet cards ahead of pinned/protected cards.
                     Some(worst)
                         if worst.0.0 == TIER_QUIET && (pinned || protected || worst < r) =>
                     {
                         let worst_id = worst.1.0;
-                        out.extend(self.remove(&worst_id));
-                        self.omitted.insert(worst_id);
+                        out.extend(self.evict_for_cap(
+                            &worst_id,
+                            false,
+                            incoming_inbox_parent.as_ref(),
+                        ));
                     }
-                    _ if pinned || protected => {
-                        // All non-pinned held cards are protected too: admit above cap rather than
-                        // dropping or evicting an inbox/active card.
+                    _ if pinned => {
                         break;
                     }
+                    _ if protected => {
+                        if nonpinned < self.protected_cap.get() {
+                            break;
+                        }
+                        match worst {
+                            Some(worst) if worst < r => {
+                                let worst_id = worst.1.0;
+                                out.extend(self.evict_for_cap(
+                                    &worst_id,
+                                    true,
+                                    incoming_inbox_parent.as_ref(),
+                                ));
+                            }
+                            _ => {
+                                self.omitted.insert(id.clone());
+                                self.omitted_protected.insert(id.clone());
+                                self.record_omitted_parent_meta(&card);
+                                return out;
+                            }
+                        }
+                    }
                     _ => {
-                        self.omitted.insert(id);
+                        self.omitted.insert(id.clone());
+                        self.record_omitted_parent_meta(&card);
                         return out;
                     }
                 }
             }
         }
         self.omitted.remove(&id);
+        self.omitted_protected.remove(&id);
+        let prev_parent_meta = self.inbox_parent_meta.remove(&id);
         let seq = self.next();
         card.card_seq = seq;
         card.machine = Some(self.machine.clone());
@@ -762,12 +943,17 @@ impl MachineCards {
                 inbox_dirty = true;
             }
         }
-        if self.inbox_parents.contains_key(&id)
-            && old_card
-                .as_deref()
-                .is_none_or(|prev| parent_projection_differs(prev, &card))
-        {
-            inbox_dirty = true;
+        if self.inbox_parents.contains_key(&id) {
+            let parent_changed = if let Some(prev) = old_card.as_deref() {
+                parent_projection_differs(prev, &card)
+            } else if let Some(prev_meta) = prev_parent_meta.as_ref() {
+                prev_meta.title != card.title || prev_meta.bot_id != card.bot_id
+            } else {
+                true
+            };
+            if parent_changed {
+                inbox_dirty = true;
+            }
         }
         if inbox_dirty {
             self.inbox_revision = self.inbox_revision.wrapping_add(1);
@@ -797,14 +983,13 @@ impl MachineCards {
                 match worst {
                     Some(worst) if worst.0.0 == TIER_QUIET => {
                         let worst_id = worst.1.0;
-                        out.extend(self.remove(&worst_id));
-                        self.omitted.insert(worst_id);
+                        out.extend(self.evict_for_cap(&worst_id, false, None));
                     }
                     _ => break,
                 }
             }
         }
-        // A held card that ranked down (went back in time, or finished: fleet scale H5) may now rank below a card left
+        // A held card that ranked down (went back in time, or finished) may now rank below a card left
         // out, but only when it became the lowest held card that is not pinned (pins are never trimmed): every card
         // left out ranked below that card when it was left out, and a finished card that still outranks another such
         // card outranks them all. So a run finishing on a machine over the cap does not replay the whole machine unless
@@ -823,14 +1008,14 @@ impl MachineCards {
         out
     }
 
-    fn remove(&mut self, id: &ThreadId) -> Option<CardChange> {
+    fn remove(&mut self, id: &ThreadId, evicted: bool) -> Option<CardChange> {
         let old = self.held.remove(id)?;
         if self.inbox_ids.remove(id) {
             if let Some(parent) = old.card.parent.as_ref() {
                 self.remove_inbox_parent(&parent.thread_id);
             }
             self.inbox_revision = self.inbox_revision.wrapping_add(1);
-        } else if self.inbox_parents.contains_key(id) {
+        } else if !evicted && self.inbox_parents.contains_key(id) {
             self.inbox_revision = self.inbox_revision.wrapping_add(1);
         }
         self.by_activity

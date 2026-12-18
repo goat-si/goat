@@ -9,4 +9,10 @@ export type ProjectCardPage = { projectId: string | null, nodeId?: string, befor
  * The launcher whose quiet launched threads this page counts ([LAUNCH_PAGES_CAPABILITY]).
  * Omitted on project and search pages.
  */
-parentThreadId?: string, };
+parentThreadId?: string,
+/**
+ * Cards omitted from held remote projections in scope when a peer exceeded
+ * `REMOTE_CARDS_CAP`; non-zero signals partial fleet coverage (deeper history lives on the
+ * owning machine). Omitted when zero.
+ */
+omittedCount?: number, };

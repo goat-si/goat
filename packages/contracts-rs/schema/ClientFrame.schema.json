@@ -5511,14 +5511,11 @@
               "type": "string"
             },
             "limit": {
-              "description": "Page size (default [FLEET_LIST_PAGE_STEP], clamped to `1..=FLEET_LIST_PAGE_MAX`).",
+              "description": "Page size (default [FLEET_LIST_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).",
               "format": "uint32",
               "maximum": 100,
               "minimum": 1,
-              "type": [
-                "integer",
-                "null"
-              ]
+              "type": "integer"
             },
             "localOnly": {
               "description": "Restrict to this host's local threads only (ignored when `nodeId` is set). Omitted when false.",

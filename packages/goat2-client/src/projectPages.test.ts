@@ -79,6 +79,13 @@ describe("ProjectCardPager fleet list pages (100-machine scale)", () => {
 
     const project = { projectId: "p", before: "x", totalCount: 200, remaining: 190 };
     pager.replace([project]);
+    // Without explicit fleetThreadPages capability, list() refuses without sending a frame.
+    expect(pager.fleetListSupported).toBe(false);
+    await expect(pager.list({ nodeId: "node-100", status: "all", limit: 50 })).resolves.toBe(false);
+    expect(requests).toHaveLength(0);
+
+    pager.setFleetListSupport(true);
+    expect(pager.fleetListSupported).toBe(true);
     const projectsBefore = pager.getSnapshot();
     const launchesBefore = pager.getLaunchSnapshot();
 
@@ -87,6 +94,8 @@ describe("ProjectCardPager fleet list pages (100-machine scale)", () => {
     expect(pager.getListSnapshot()).toMatchObject({
       totalCount: 200,
       remaining: 150,
+      omittedCount: 0,
+      partial: false,
       loading: false,
       failed: false,
       request: { kind: "list", nodeId: "node-100", status: "all", limit: 50, before: "cur-1" },
@@ -96,11 +105,132 @@ describe("ProjectCardPager fleet list pages (100-machine scale)", () => {
 
     await expect(pager.moreListResults()).resolves.toBe(true);
     expect(requests[1]).toEqual({ kind: "list", nodeId: "node-100", status: "all", limit: 50, before: "cur-1" });
-    expect(pager.getListSnapshot()).toMatchObject({ totalCount: 200, remaining: 0, loading: false, failed: false });
+    expect(pager.getListSnapshot()).toMatchObject({ totalCount: 200, remaining: 0, omittedCount: 0, partial: false, loading: false, failed: false });
     await expect(pager.moreListResults()).resolves.toBe(false);
     expect(accepted).toEqual(["node-100:m100-t0199", "node-100:m100-t0000"]);
 
     pager.clearList();
     expect(pager.getListSnapshot()).toBeNull();
+
+    // Disconnect clears fleetListSupported until re-negotiated.
+    pager.disconnect();
+    expect(pager.fleetListSupported).toBe(false);
+  });
+
+  it("invalidates obsolete in-flight list reads across clearList() and reset()", async () => {
+    const resolvers: Array<{
+      resolve: (answer: ProjectPageAnswer) => void;
+      reject: (err: Error) => void;
+    }> = [];
+    const accepted: string[] = [];
+    const pager = new ProjectCardPager(
+      () =>
+        new Promise<ProjectPageAnswer>((resolve, reject) => {
+          resolvers.push({ resolve, reject });
+        }),
+      (cards) => {
+        for (const c of cards) accepted.push(c.id);
+      },
+    );
+    pager.replace([{ projectId: "p", before: "x", totalCount: 10, remaining: 5 }]);
+    pager.setFleetListSupport(true);
+
+    // Scenario A: start A, clearList(), restart identical A -> must issue 2nd read and ignore A #1.
+    const first = pager.list({ nodeId: "node-100" });
+    expect(resolvers).toHaveLength(1);
+    pager.clearList();
+    const second = pager.list({ nodeId: "node-100" });
+    expect(resolvers).toHaveLength(2);
+    resolvers[0]!.resolve({
+      cards: [{ id: "stale-card" } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 1, remaining: 0 }],
+    });
+    await expect(first).resolves.toBe(false);
+    expect(accepted).toEqual([]);
+
+    resolvers[1]!.resolve({
+      cards: [{ id: "fresh-card" } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, nodeId: "node-100", before: "cur-2", totalCount: 10, remaining: 5 }],
+    });
+    await expect(second).resolves.toBe(true);
+    expect(accepted).toEqual(["fresh-card"]);
+
+    // Scenario B: start A, reset(), replace(), setFleetListSupport(true), restart identical A,
+    // resolve new read successfully, then reject old read -> fresh window stays intact!
+    const oldRun = pager.list({ nodeId: "node-100" });
+    expect(resolvers).toHaveLength(3);
+    pager.reset();
+    expect(pager.fleetListSupported).toBe(false);
+    pager.replace([{ projectId: "p", before: "x", totalCount: 10, remaining: 5 }]);
+    pager.setFleetListSupport(true);
+    const newRun = pager.list({ nodeId: "node-100" });
+    expect(resolvers).toHaveLength(4);
+    resolvers[3]!.resolve({
+      cards: [{ id: "newest-card" } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, nodeId: "node-100", before: "cur-3", totalCount: 25, remaining: 15, omittedCount: 4 }],
+    });
+    await expect(newRun).resolves.toBe(true);
+    resolvers[2]!.reject(new Error("old transport closed"));
+    await expect(oldRun).resolves.toBe(false);
+    expect(pager.getListSnapshot()).toMatchObject({
+      totalCount: 25,
+      remaining: 15,
+      omittedCount: 4,
+      partial: true,
+      loading: false,
+      failed: false,
+      request: { kind: "list", nodeId: "node-100", before: "cur-3" },
+    });
+  });
+
+  it("rejects malformed list responses before accepting cards and preserves prior valid window", async () => {
+    const answers: ProjectPageAnswer[] = [];
+    const accepted: string[] = [];
+    const pager = new ProjectCardPager(async () => answers.shift()!, (cards) => {
+      for (const c of cards) accepted.push(c.id);
+    });
+    pager.replace([{ projectId: "p", before: "x", totalCount: 10, remaining: 5 }]);
+    pager.setFleetListSupport(true);
+
+    // 1. remaining > 0 with null before cursor must fail without accepting cards.
+    answers.push({
+      cards: [{ id: "bad-1" } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 10, remaining: 1 }],
+    });
+    await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(false);
+    expect(accepted).toEqual([]);
+    expect(pager.getListSnapshot()?.failed).toBe(true);
+
+    // 2. Empty pages array or wrong nodeId must fail.
+    answers.push({ cards: [{ id: "bad-2" } as ProjectPageAnswer["cards"][number]], pages: [] });
+    await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(false);
+    answers.push({
+      cards: [{ id: "bad-3" } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, nodeId: "node-999", before: null, totalCount: 1, remaining: 0 }],
+    });
+    await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(false);
+    expect(accepted).toEqual([]);
+
+    // 3. Valid first page, then malformed non-advancing cursor on page 2 preserves page 1 window.
+    answers.push({
+      cards: [{ id: "good-1" } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, nodeId: "node-100", before: "cur-1", totalCount: 10, remaining: 5 }],
+    });
+    await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(true);
+    expect(accepted).toEqual(["good-1"]);
+
+    answers.push({
+      cards: [{ id: "bad-loop" } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, nodeId: "node-100", before: "cur-1", totalCount: 10, remaining: 5 }],
+    });
+    await expect(pager.moreListResults()).resolves.toBe(false);
+    expect(accepted).toEqual(["good-1"]);
+    expect(pager.getListSnapshot()).toMatchObject({
+      totalCount: 10,
+      remaining: 5,
+      failed: true,
+      loading: false,
+      request: { kind: "list", nodeId: "node-100", before: "cur-1" },
+    });
   });
 });

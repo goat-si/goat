@@ -1195,3 +1195,170 @@ it("deduplicates Hub-projected remote pending_request against matching remote ca
     h.registry.dispose();
   }
 });
+
+it("machine-qualifies parentRef on Hub-relayed items while keeping raw parentRef on direct connections", () => {
+  const h = harness();
+  h.registry.set(h.shells, []);
+  h.registry.set(h.presentations(b), null);
+  const stopSummary = h.registry.mount(h.inbox.summaryAtom);
+  const stopItems = h.registry.mount(h.inbox.itemsAtom);
+  try {
+    const remoteChildRef = ref(a, "goat2-remote:node-095:child-1");
+    h.set(remoteChildRef, [request("req-child", "2026-12-18T00:01:00.000Z")]);
+    h.set(ref(a, "local-child"), [request("req-local", "2026-12-18T00:02:00.000Z")]);
+    h.registry.set(h.feeds(a), {
+      items: [
+        {
+          id: "pending:child-1:remote-node-095-approval",
+          source: "pending_request",
+          from: {
+            environmentId: a,
+            host: "node-095",
+            threadId: ThreadId.make("child-1"),
+            threadTitle: "Remote Child",
+            parentThreadId: ThreadId.make("p"),
+            parentThreadTitle: "Remote Parent",
+          },
+          title: "Approve remote child",
+          context: "",
+          options: [],
+          recommended: null,
+          requiredProfile: "person",
+          expiresAt: null,
+          status: "open",
+          answer: null,
+          answeredBy: null,
+          createdAt: "2026-12-18T00:01:00.000Z",
+          updatedAt: "2026-12-18T00:01:00.000Z",
+          humanRequired: true,
+          routedTo: "person",
+        },
+        {
+          id: "pending:local-child:req-local",
+          source: "pending_request",
+          from: {
+            environmentId: a,
+            threadId: ThreadId.make("local-child"),
+            threadTitle: "Local Child",
+            parentThreadId: ThreadId.make("p"),
+            parentThreadTitle: "Local Parent",
+          },
+          title: "Approve local child",
+          context: "",
+          options: [],
+          recommended: null,
+          requiredProfile: "person",
+          expiresAt: null,
+          status: "open",
+          answer: null,
+          answeredBy: null,
+          createdAt: "2026-12-18T00:02:00.000Z",
+          updatedAt: "2026-12-18T00:02:00.000Z",
+          humanRequired: true,
+          routedTo: "person",
+          pending: {
+            threadId: ThreadId.make("local-child"),
+            requestId: RuntimeRequestId.make("req-local"),
+            questions: [],
+            approval: { kind: "command", prompt: "echo ok" },
+          },
+        },
+      ],
+    });
+    const snapshot = h.registry.get(h.inbox.itemsAtom);
+    const remoteItem = snapshot.items.find((entry) => entry.ref.threadId === remoteChildRef.threadId);
+    const localItem = snapshot.items.find((entry) => entry.ref.threadId === ThreadId.make("local-child"));
+    expect(remoteItem?.routing.parentRef).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("goat2-remote:node-095:p"),
+    });
+    expect(localItem?.routing.parentRef).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("p"),
+    });
+  } finally {
+    stopItems();
+    stopSummary();
+    h.registry.dispose();
+  }
+});
+
+it("deduplicates one remote owner across two relaying Hubs and across direct-loading plus Hub hint", () => {
+  // Case 1: Two connected Hubs (a and b) both relay the same owner node-095 / thread thr-95 / req-95.
+  const h1 = harness();
+  h1.registry.set(h1.shells, []);
+  const stopSummary1 = h1.registry.mount(h1.inbox.summaryAtom);
+  const stopItems1 = h1.registry.mount(h1.inbox.itemsAtom);
+  try {
+    const makeRelayed = (env: EnvironmentId): DurableDecision => ({
+      id: "pending:thr-95:remote-node-095-approval",
+      source: "pending_request",
+      from: {
+        environmentId: env,
+        host: "node-095",
+        threadId: ThreadId.make("thr-95"),
+        threadTitle: "Machine 95 thread",
+      },
+      title: "Approve deploy",
+      context: "",
+      options: [],
+      recommended: null,
+      requiredProfile: "person",
+      expiresAt: null,
+      status: "open",
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-18T00:01:00.000Z",
+      updatedAt: "2026-12-18T00:01:00.000Z",
+      humanRequired: true,
+      routedTo: "person",
+    });
+    h1.set(ref(a, "goat2-remote:node-095:thr-95"), [request("req-95", "2026-12-18T00:01:00.000Z")]);
+    h1.set(ref(b, "goat2-remote:node-095:thr-95"), [request("req-95", "2026-12-18T00:01:00.000Z")]);
+    h1.registry.set(h1.feeds(a), { items: [makeRelayed(a)] });
+    h1.registry.set(h1.feeds(b), { items: [makeRelayed(b)] });
+
+    const summary1 = h1.registry.get(h1.inbox.summaryAtom);
+    expect(summary1.count).toBe(1);
+    expect(summary1.total).toBe(1);
+    expect(summary1.refs).toHaveLength(1);
+    expect(h1.registry.get(h1.inbox.itemsAtom).items).toHaveLength(1);
+  } finally {
+    stopItems1();
+    stopSummary1();
+    h1.registry.dispose();
+  }
+
+  // Case 2: Direct owner (env b, whose nodeId is b) is connected with feed still loading (null)
+  // and shell flagged, while Hub a also has a remoteHint + forwarded item for owner b / thr-direct.
+  const h2 = harness();
+  const directRef = ref(b, "thr-direct");
+  const relayedRef = ref(a, `goat2-remote:${b}:thr-direct`);
+  h2.registry.set(h2.shells, [
+    shell(directRef),
+    shell(relayedRef, {
+      pendingRuntimeRequest: null,
+      remoteMachine: { nodeId: b, name: "Machine B" },
+      remoteNeedsYou: true,
+      remoteOpenAsks: 1,
+    }),
+  ]);
+  h2.set(directRef, [request("req-direct", "2026-12-18T00:01:00.000Z")]);
+  h2.set(relayedRef, [request("req-direct", "2026-12-18T00:01:00.000Z")]);
+  // Hub a loaded feed, direct owner b still loading (feed = null).
+  h2.registry.set(h2.feeds(a), { items: [] });
+  h2.registry.set(h2.feeds(b), null);
+  const stopSummary2 = h2.registry.mount(h2.inbox.summaryAtom);
+  const stopItems2 = h2.registry.mount(h2.inbox.itemsAtom);
+  try {
+    const summary2 = h2.registry.get(h2.inbox.summaryAtom);
+    expect(summary2.count).toBe(1);
+    expect(summary2.total).toBe(1);
+    expect(summary2.refs).toEqual([directRef]);
+    expect(h2.registry.get(h2.inbox.itemsAtom).items).toHaveLength(1);
+  } finally {
+    stopItems2();
+    stopSummary2();
+    h2.registry.dispose();
+  }
+});

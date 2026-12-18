@@ -532,6 +532,9 @@ export abstract class HostClientFrames extends HostClientConnection {
         if (!this.pageAnswers.length) this.projectPages.reset();
       }
       for (const reply of this.pageAnswers.splice(0)) this.projectPages.replace(reply.pages, reply.nodeId);
+      if (this.projectPages.supported) {
+        this.projectPages.setFleetListSupport(this.hostFlags.fleetThreadPages);
+      }
     }
     if (this.applyFullSync(frame)) return;
     if (frame.type === "thread_caught_up" && this.retryUnderNewReplayRule(frame)) return;

@@ -21,6 +21,8 @@ export interface FleetThreadListWindow {
   readonly request: Extract<ProjectCardRequest, { kind: "list" }>;
   readonly totalCount: number;
   readonly remaining: number;
+  readonly omittedCount: number;
+  readonly partial: boolean;
   readonly loading: boolean;
   readonly failed: boolean;
 }
@@ -45,6 +47,12 @@ type SearchWindow = {
   readonly failed: boolean;
 };
 type Flight = { result: Promise<boolean>; changed: Set<string> };
+type ListFlight = {
+  readonly generation: number;
+  readonly key: string;
+  readonly changed: Set<string>;
+  result: Promise<boolean>;
+};
 
 const sameScope = (a: ProjectCardPage, b: ProjectCardPage) =>
   a.nodeId === b.nodeId && a.projectId === b.projectId && a.parentThreadId === b.parentThreadId;
@@ -64,9 +72,11 @@ export class ProjectCardPager {
   private readonly listeners = new Set<() => void>();
   private readonly flights = new Map<string, Flight>();
   private ready = false;
+  private fleetListReady = false;
   private searchKey = "";
   private searchWindow: SearchWindow | null = null;
-  private listKey = "";
+  private listGeneration = 0;
+  private listFlight: ListFlight | null = null;
   private listWindow: FleetThreadListWindow | null = null;
 
   private readonly load: Read;
@@ -104,6 +114,15 @@ export class ProjectCardPager {
 
   get supported() { return this.ready; }
 
+  get fleetListSupported() { return this.ready && this.fleetListReady; }
+
+  setFleetListSupport(supported: boolean) {
+    this.fleetListReady = supported;
+    if (!supported && (this.listFlight !== null || this.listWindow !== null)) {
+      this.clearList();
+    }
+  }
+
   get partial() { return this.all.some(page => page.remaining > 0); }
 
   private publish(pages: readonly ProjectPageState[]) {
@@ -121,18 +140,23 @@ export class ProjectCardPager {
     this.flights.clear();
     this.searchKey = "";
     this.setSearch(null);
-    this.listKey = "";
+    this.listGeneration += 1;
+    this.listFlight = null;
     this.setList(null);
     return this.all.map(page => page.loading ? { ...page, loading: false } : page);
   }
 
   disconnect() {
     this.ready = false;
+    this.fleetListReady = false;
     this.publish(this.idle());
   }
 
   reset(nodeId?: string) {
-    if (nodeId === undefined) this.ready = false;
+    if (nodeId === undefined) {
+      this.ready = false;
+      this.fleetListReady = false;
+    }
     this.publish(this.idle().filter(page => nodeId !== undefined && page.nodeId !== nodeId));
   }
 
@@ -145,9 +169,10 @@ export class ProjectCardPager {
   // A live removal, same-sequence read refresh, or promotion wins over an
   // overlapping index read. Keep this set only for the lifetime of that read.
   changed(id: string, nodeId?: string) {
-    if (!this.flights.size) return;
+    if (!this.flights.size && this.listFlight === null) return;
     const key = identity(id, nodeId);
     for (const flight of this.flights.values()) flight.changed.add(key);
+    this.listFlight?.changed.add(key);
   }
 
   private read(request: ProjectCardRequest, page?: ProjectPageState, sort?: string): Promise<boolean> {
@@ -165,7 +190,6 @@ export class ProjectCardPager {
         const answer = await this.load(request);
         if (this.flights.get(key) !== flight) return false;
         if (request.kind === "search" && key !== this.searchKey) return false;
-        if (request.kind === "list" && key !== this.listKey) return false;
         const next = page && answer.pages.find(entry => sameScope(entry, page));
         if (page && (!next || (next.remaining > 0 && (!next.before ||
           (page.sort === sort && next.before === page.before))))) throw new Error("Missing project page cursor");
@@ -176,21 +200,6 @@ export class ProjectCardPager {
           this.setSearch(tail?.before && tail.remaining > 0 ? {
             request: { ...request, before: tail.before }, remaining: tail.remaining, loading: false, failed: false,
           } : null);
-        }
-        if (request.kind === "list" && key === this.listKey) {
-          const tail = answer.pages[0];
-          if (tail) {
-            const { before: _prev, ...base } = request;
-            this.setList({
-              request: tail.before && tail.remaining > 0 ? { ...base, before: tail.before } : base,
-              totalCount: tail.totalCount,
-              remaining: tail.remaining,
-              loading: false,
-              failed: false,
-            });
-          } else {
-            this.setList(null);
-          }
         }
         if (next && this.flights.get(key) === flight) {
           update({ ...next, loading: false, failed: false, sort: sort ?? "updated_at" });
@@ -262,8 +271,105 @@ export class ProjectCardPager {
     return ok;
   }
 
+  private validateListPage(
+    answer: ProjectPageAnswer,
+    request: Extract<ProjectCardRequest, { kind: "list" }>,
+  ): { readonly page: ProjectCardPage; readonly omittedCount: number } {
+    if (answer.pages.length !== 1) {
+      throw new Error("Expected exactly one fleet list page");
+    }
+    const tail = answer.pages[0];
+    if (!tail || tail.projectId !== null || tail.parentThreadId !== undefined) {
+      throw new Error("Invalid fleet list page scope");
+    }
+    if ((tail.nodeId ?? undefined) !== request.nodeId) {
+      throw new Error("Mismatched fleet list page machine");
+    }
+    if (
+      !Number.isInteger(tail.totalCount) ||
+      !Number.isInteger(tail.remaining) ||
+      tail.totalCount < 0 ||
+      tail.remaining < 0 ||
+      tail.remaining > tail.totalCount
+    ) {
+      throw new Error("Invalid fleet list page counts");
+    }
+    const omittedCount = tail.omittedCount ?? 0;
+    if (!Number.isInteger(omittedCount) || omittedCount < 0) {
+      throw new Error("Invalid fleet list omitted count");
+    }
+    if (tail.remaining > 0) {
+      if (typeof tail.before !== "string" || tail.before.length === 0 || tail.before === request.before) {
+        throw new Error("Missing or non-advancing fleet list cursor");
+      }
+    } else if (tail.before !== null) {
+      throw new Error("Unexpected fleet list cursor at end of window");
+    }
+    return { page: tail, omittedCount };
+  }
+
+  private runListFlight(
+    request: Extract<ProjectCardRequest, { kind: "list" }>,
+    loadingWindow: FleetThreadListWindow,
+    failureWindow: FleetThreadListWindow,
+  ): Promise<boolean> {
+    if (!this.fleetListSupported) {
+      return Promise.resolve(false);
+    }
+    const key = JSON.stringify(request);
+    if (this.listFlight && this.listFlight.key === key) {
+      return this.listFlight.result;
+    }
+    const generation = ++this.listGeneration;
+    const flight: ListFlight = {
+      generation,
+      key,
+      changed: new Set(),
+      result: Promise.resolve(false),
+    };
+    this.listFlight = flight;
+    this.setList(loadingWindow);
+    flight.result = (async () => {
+      try {
+        const answer = await this.load(request);
+        if (this.listGeneration !== generation || this.listFlight !== flight) {
+          return false;
+        }
+        const { page: tail, omittedCount } = this.validateListPage(answer, request);
+        const cards = answer.cards.filter(
+          (card) => !flight.changed.has(identity(card.id, card.machine?.nodeId)),
+        );
+        this.accept(cards, request);
+        if (this.listGeneration !== generation || this.listFlight !== flight) {
+          return false;
+        }
+        const { before: _prev, ...base } = request;
+        this.setList({
+          request: tail.before && tail.remaining > 0 ? { ...base, before: tail.before } : base,
+          totalCount: tail.totalCount,
+          remaining: tail.remaining,
+          omittedCount,
+          partial: omittedCount > 0,
+          loading: false,
+          failed: false,
+        });
+        return true;
+      } catch {
+        if (this.listGeneration === generation && this.listFlight === flight) {
+          this.setList(failureWindow);
+        }
+        return false;
+      } finally {
+        if (this.listFlight === flight) {
+          this.listFlight = null;
+        }
+      }
+    })();
+    return flight.result;
+  }
+
   /** Cursor-paged listing across all machines (or one machine / status / title filter) beyond the initial cap. */
-  async list(options: FleetThreadListQuery = {}): Promise<boolean> {
+  list(options: FleetThreadListQuery = {}): Promise<boolean> {
     const trimmed = options.query?.trim();
     const request: Extract<ProjectCardRequest, { kind: "list" }> = {
       kind: "list",
@@ -274,37 +380,44 @@ export class ProjectCardPager {
       ...(options.sort !== undefined ? { sort: options.sort } : {}),
       ...(options.limit !== undefined ? { limit: options.limit } : {}),
     };
-    const key = JSON.stringify(request);
-    this.listKey = key;
-    if (!this.ready) {
-      this.setList(null);
-      return false;
+    if (!this.fleetListSupported) {
+      this.clearList();
+      return Promise.resolve(false);
     }
-    this.setList({ request, totalCount: 0, remaining: 0, loading: true, failed: false });
-    const ok = await this.read(request);
-    if (!ok && key === this.listKey) {
-      this.setList({ request, totalCount: 0, remaining: 0, loading: false, failed: true });
-    }
-    return ok;
+    const baseWindow: FleetThreadListWindow = {
+      request,
+      totalCount: 0,
+      remaining: 0,
+      omittedCount: 0,
+      partial: false,
+      loading: true,
+      failed: false,
+    };
+    return this.runListFlight(request, baseWindow, { ...baseWindow, loading: false, failed: true });
   }
 
   /** Fetches the next page of the current `list()` query using its opaque keyset cursor. */
-  async moreListResults(): Promise<boolean> {
+  moreListResults(): Promise<boolean> {
     const current = this.listWindow;
-    if (!current || current.loading || !this.ready || current.remaining <= 0 || !current.request.before) {
-      return false;
+    if (
+      !current ||
+      current.loading ||
+      !this.fleetListSupported ||
+      current.remaining <= 0 ||
+      !current.request.before
+    ) {
+      return Promise.resolve(false);
     }
-    const { request } = current;
-    const key = JSON.stringify(request);
-    this.listKey = key;
-    this.setList({ ...current, loading: true, failed: false });
-    const ok = await this.read(request);
-    if (!ok && key === this.listKey) this.setList({ ...current, loading: false, failed: true });
-    return ok;
+    return this.runListFlight(
+      current.request,
+      { ...current, loading: true, failed: false },
+      { ...current, loading: false, failed: true },
+    );
   }
 
   clearList(): void {
-    this.listKey = "";
+    this.listGeneration += 1;
+    this.listFlight = null;
     this.setList(null);
   }
 

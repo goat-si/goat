@@ -58,9 +58,9 @@ async fn hundred_machines_20k_threads_inbox_completeness_bounded_boot_and_paged_
     let (_dir, host, url) = push_host().await;
     host.serves_inbox
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = host
-        .inbox
-        .send_replace(Ok(Arc::new(Vec::<goat2_contracts::DecisionItem>::new().into())));
+    let _ = host.inbox.send_replace(Ok(Arc::new(
+        Vec::<goat2_contracts::DecisionItem>::new().into(),
+    )));
 
     let hub = RemoteCards::new(NonZeroUsize::new(1_500).unwrap());
     *host.remote.lock().unwrap() = Some(hub.clone());
@@ -114,18 +114,19 @@ async fn hundred_machines_20k_threads_inbox_completeness_bounded_boot_and_paged_
     assert!(got_nodes.contains("node-095"));
     assert!(got_nodes.contains("node-100"));
 
-    // Quiet churn across all 100 machines emits 0 redundant inbox frames.
+    // Quiet churn across all 100 machines emits 0 redundant inbox frames on the live WS.
     for (idx, feed) in feeds.iter_mut().enumerate() {
         let m = idx + 1;
         let mut quiet = fleet_card(m, 199, 201, false);
         quiet.title = format!("Machine {m:03} thread 0199 updated");
         feed.apply(|p| (p.changed(quiet), ()));
     }
-    write(
-        &mut ws,
-        json!({"type":"unsubscribe","subId":"inbox-100"}),
-    )
-    .await;
+    let unexpected = tokio::time::timeout(Duration::from_millis(80), ws.next()).await;
+    assert!(
+        unexpected.is_err(),
+        "quiet card churn must emit 0 inbox frames, got: {unexpected:?}"
+    );
+    write(&mut ws, json!({"type":"unsubscribe","subId":"inbox-100"})).await;
 
     // 2. Bounded initial shell push: keeps initial cards tiny (10 per project per machine + 50
     //    needs_you + 1 local fixture = 1,051 cards instead of 20,001!).
@@ -259,8 +260,33 @@ async fn hundred_machines_20k_threads_inbox_completeness_bounded_boot_and_paged_
         .collect();
     assert_eq!(search_q_ids, ["m100-t0000"]);
 
-    // 6. Negative contract checks: bad status, bad limit, remote nodeId without includeRemote,
-    //    unknown nodeId, and mismatched cursor scope all fail with `bad_frame`.
+    // Grab one valid fleet list cursor (includeRemote: true) and one valid search cursor to test
+    // strict scope/query cursor binding.
+    write(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"list-cursor-seed","includeRemote":true,"projectPage":{"kind":"list","limit":25}}),
+    )
+    .await;
+    let list_seed = until_type(&mut ws, "card_page").await;
+    let list_cursor = list_seed.last().unwrap().0["pages"][0]["before"]
+        .as_str()
+        .expect("list seed cursor")
+        .to_owned();
+
+    write(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"search-cursor-seed","includeRemote":true,"projectPage":{"kind":"search","query":"Machine"}}),
+    )
+    .await;
+    let search_seed = until_type(&mut ws, "card_page").await;
+    let search_cursor = search_seed.last().unwrap().0["pages"][0]["before"]
+        .as_str()
+        .expect("search seed cursor")
+        .to_owned();
+
+    // 6. Negative contract checks: bad status, bad limit (0, 101, null), remote nodeId without
+    //    includeRemote, unknown nodeId, and mismatched list/search cursor scopes all fail with
+    //    `bad_frame`.
     for (sub, frame) in [
         (
             "bad-status",
@@ -275,6 +301,10 @@ async fn hundred_machines_20k_threads_inbox_completeness_bounded_boot_and_paged_
             json!({"type":"subscribe_cards","subId":"bad-limit-big","includeRemote":true,"projectPage":{"kind":"list","limit":101}}),
         ),
         (
+            "bad-limit-null",
+            json!({"type":"subscribe_cards","subId":"bad-limit-null","includeRemote":true,"projectPage":{"kind":"list","limit":null}}),
+        ),
+        (
             "bad-remote-flag",
             json!({"type":"subscribe_cards","subId":"bad-remote-flag","projectPage":{"kind":"list","nodeId":"node-100"}}),
         ),
@@ -282,12 +312,78 @@ async fn hundred_machines_20k_threads_inbox_completeness_bounded_boot_and_paged_
             "bad-unknown-node",
             json!({"type":"subscribe_cards","subId":"bad-unknown-node","includeRemote":true,"projectPage":{"kind":"list","nodeId":"node-999"}}),
         ),
+        (
+            "bad-list-cursor-remote-mismatch",
+            json!({"type":"subscribe_cards","subId":"bad-list-cursor-remote-mismatch","includeRemote":false,"projectPage":{"kind":"list","before":list_cursor}}),
+        ),
+        (
+            "bad-list-cursor-status-mismatch",
+            json!({"type":"subscribe_cards","subId":"bad-list-cursor-status-mismatch","includeRemote":true,"projectPage":{"kind":"list","status":"needs_you","before":list_cursor}}),
+        ),
+        (
+            "bad-list-cursor-sort-mismatch",
+            json!({"type":"subscribe_cards","subId":"bad-list-cursor-sort-mismatch","includeRemote":true,"projectPage":{"kind":"list","sort":"created_at","before":list_cursor}}),
+        ),
+        (
+            "bad-list-cursor-node-mismatch",
+            json!({"type":"subscribe_cards","subId":"bad-list-cursor-node-mismatch","includeRemote":true,"projectPage":{"kind":"list","nodeId":"node-100","before":list_cursor}}),
+        ),
+        (
+            "bad-search-cursor-query-mismatch",
+            json!({"type":"subscribe_cards","subId":"bad-search-cursor-query-mismatch","includeRemote":true,"projectPage":{"kind":"search","query":"Different","before":search_cursor}}),
+        ),
+        (
+            "bad-search-cursor-remote-mismatch",
+            json!({"type":"subscribe_cards","subId":"bad-search-cursor-remote-mismatch","includeRemote":false,"projectPage":{"kind":"search","query":"Machine","before":search_cursor}}),
+        ),
     ] {
         write(&mut ws, frame).await;
         let err = read(&mut ws).await;
         assert_eq!(err["type"], "error", "expected error for {sub}: {err}");
-        assert_eq!(err["code"], "bad_frame", "expected bad_frame for {sub}: {err}");
+        assert_eq!(
+            err["code"], "bad_frame",
+            "expected bad_frame for {sub}: {err}"
+        );
     }
+}
+
+#[tokio::test]
+async fn fleet_list_and_search_report_omitted_count_when_remote_projection_exceeds_cap() {
+    let (_dir, host, url) = push_host().await;
+    // Cap 5 on one peer with 8 quiet cards -> 3 cards omitted from Hub mirror.
+    let hub = goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::new(5).unwrap());
+    let mut feed = hub.attach(fleet_machine(1)).unwrap();
+    feed.apply(|p| {
+        p.reset(Epoch::new("ep-cap"));
+        for t in 0..8usize {
+            p.changed(fleet_card(1, t, (t + 1) as u64, false));
+        }
+        (p.caught_up(Epoch::new("ep-cap"), 8), ())
+    });
+    *host.remote.lock().unwrap() = Some(hub);
+
+    let mut ws = connect(&url).await;
+    write(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"list-omitted","includeRemote":true,"projectPage":{"kind":"list","nodeId":"node-001","limit":10}}),
+    )
+    .await;
+    let list_frames = until_type(&mut ws, "card_page").await;
+    let list_page = &list_frames.last().unwrap().0["pages"][0];
+    assert_eq!(list_page["totalCount"], 5);
+    assert_eq!(list_page["remaining"], 0);
+    assert_eq!(list_page["omittedCount"], 3);
+
+    write(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"search-omitted","includeRemote":true,"projectPage":{"kind":"search","query":"Machine 001"}}),
+    )
+    .await;
+    let search_frames = until_type(&mut ws, "card_page").await;
+    let search_page = &search_frames.last().unwrap().0["pages"][0];
+    assert_eq!(search_page["omittedCount"], 3);
+    assert_eq!(search_page["remaining"], 0);
+    assert!(search_page["before"].is_null());
 }
 
 #[tokio::test]
@@ -295,7 +391,11 @@ async fn host_status_and_phone_hello_advertise_fleet_thread_pages() {
     let (_dir, host, url) = push_host().await;
     *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
     let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_host_status","subId":"hs"})).await;
+    write(
+        &mut ws,
+        json!({"type":"subscribe_host_status","subId":"hs"}),
+    )
+    .await;
     let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(status["type"], "host_status");
     assert_eq!(status["fleetThreadPages"], true);

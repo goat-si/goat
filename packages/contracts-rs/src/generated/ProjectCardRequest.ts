@@ -53,7 +53,7 @@ query?: string,
  */
 sort?: string,
 /**
- * Page size (default [FLEET_LIST_PAGE_STEP], clamped to `1..=FLEET_LIST_PAGE_MAX`).
+ * Page size (default [FLEET_LIST_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).
  */
 limit?: number,
 /**

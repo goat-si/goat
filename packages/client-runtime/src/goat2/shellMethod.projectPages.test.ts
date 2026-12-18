@@ -3,6 +3,7 @@ import { ORCHESTRATION_V2_WS_METHODS, ProjectId, type OrchestrationV2ShellStream
 import type { ClientFrame, ThreadCard } from "@goat2/contracts-rs";
 import { Deferred, Effect, Fiber, Queue, Stream } from "effect";
 import { projectCardPagerFor } from "@goat2/client-runtime/goat2/projectPages";
+import { GOAT2_FLEET_THREAD_PAGES_CAPABILITY } from "@goat2/client";
 import { ensureGoat2BotsSnapshot } from "./botMethods.ts";
 import { getGoat2RecordedCard } from "./threadRegistry.ts";
 import { createGoat2ShellCursorStore, registerGoat2Methods, subscribeGoat2Shell, type SubscribeGoat2ShellOptions } from "./shellMethod.ts";
@@ -36,9 +37,20 @@ const open = (host: Host, options: SubscribeGoat2ShellOptions = {}) => Effect.ge
   return { wire, queue, fiber, snapshot: first.snapshot };
 });
 
-const pagedHost = () => Effect.gen(function* () {
+const pagedHost = (capabilities: readonly string[] = []) => Effect.gen(function* () {
   const requests = yield* Queue.unbounded<Extract<ClientFrame, { type: "subscribe_cards" }>>();
   const host = makeHostDouble({
+    ...(capabilities.length > 0
+      ? {
+          hello: {
+            type: "phone_hello",
+            hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [...capabilities], hostVersion: "test" },
+            environmentId: "machine",
+            label: "Machine",
+            phoneId: "abcdefghijklmnopqrstuvwxyz",
+          },
+        }
+      : {}),
     subscriptions: peers,
     onSend(frame, { push }) {
       if (frame.type !== "subscribe_cards") return;
@@ -349,11 +361,22 @@ describe("GOAT 2 mobile project pages", () => {
       expect(pager.getSnapshot()).toBe(before);
     }));
 
-  it.effect("pages threads on machine #100 via fleet list reads and folds them into the shell", () =>
+  it.effect("declines fleet list reads without sending frames when host does not advertise fleet_thread_pages/1", () =>
     Effect.gen(function* () {
       const { host, requests, pager } = yield* pagedHost();
+      yield* open(host);
+      yield* Queue.take(requests);
+      expect(pager.fleetListSupported).toBe(false);
+      expect(yield* Effect.promise(() => pager.list({ nodeId: "node-100", limit: 50 }))).toBe(false);
+      expect(yield* Queue.size(requests)).toBe(0);
+    }));
+
+  it.effect("pages threads on machine #100 via fleet list reads when host advertises fleet_thread_pages/1", () =>
+    Effect.gen(function* () {
+      const { host, requests, pager } = yield* pagedHost([GOAT2_FLEET_THREAD_PAGES_CAPABILITY]);
       const { wire, queue } = yield* open(host);
       yield* Queue.take(requests);
+      expect(pager.fleetListSupported).toBe(true);
       const node100 = { nodeId: "node-100", name: "Machine 100" };
       const pending = pager.list({ nodeId: "node-100", limit: 50 });
       const read = yield* Queue.take(requests);

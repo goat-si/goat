@@ -173,19 +173,43 @@ pub(super) fn search(
     if query.is_empty() {
         return Err("empty project search");
     }
-    let anchor: Option<FleetKey> = match before {
-        Some(token) => {
-            let raw = URL_SAFE_NO_PAD
-                .decode(token)
-                .map_err(|_| "invalid title cursor")?;
-            Some(serde_json::from_slice(&raw).map_err(|_| "invalid title cursor")?)
-        }
-        None => None,
-    };
-    let selected: HashSet<(Option<&str>, &str)> = scopes
+    let mut canonical_scopes: Vec<(Option<&str>, &str)> = scopes
         .iter()
         .map(|scope| (scope.node_id.as_deref(), scope.project_id.as_str()))
         .collect();
+    canonical_scopes.sort_unstable();
+    canonical_scopes.dedup();
+    type SearchCursorPayload = (
+        String,
+        u8,
+        String,
+        Vec<(Option<String>, String)>,
+        bool,
+        FleetKey,
+    );
+    let anchor: Option<FleetKey> = match before {
+        Some(token) => {
+            let invalid = "invalid title cursor";
+            let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid)?;
+            let (kind, ver, q, cur_scopes, cur_remote, key): SearchCursorPayload =
+                serde_json::from_slice(&raw).map_err(|_| invalid)?;
+            let cur_scope_refs: Vec<(Option<&str>, &str)> = cur_scopes
+                .iter()
+                .map(|(n, p)| (n.as_deref(), p.as_str()))
+                .collect();
+            if kind != "search"
+                || ver != 1
+                || q != query
+                || cur_scope_refs != canonical_scopes
+                || cur_remote != include_remote
+            {
+                return Err(invalid);
+            }
+            Some(key)
+        }
+        None => None,
+    };
+    let selected: HashSet<(Option<&str>, &str)> = canonical_scopes.iter().copied().collect();
     let matches = |card: &ThreadCard| {
         (selected.is_empty()
             || card.project_id.as_ref().is_some_and(|id| {
@@ -208,7 +232,9 @@ pub(super) fn search(
             top.offer(key, anchor.as_ref(), || FleetCard::Owned(Box::new(card)));
         }
     }
+    let mut omitted_count = 0u32;
     if include_remote && let Some(hub) = host.remote_cards() {
+        omitted_count = hub.omitted_count(None);
         hub.visit_cards(None, |_, card| {
             if matches(card) {
                 let key = fleet_key(Order::Updated, card);
@@ -218,17 +244,31 @@ pub(super) fn search(
     }
     let (shown, total_count, remaining) = top.finish();
     let mut pages = Vec::new();
-    if remaining > 0
-        && let Some(last) = shown.last()
-    {
-        let raw = serde_json::to_vec(&last.key).map_err(|_| "invalid title anchor")?;
+    if remaining > 0 || omitted_count > 0 {
+        let next_before = if remaining > 0
+            && let Some(last) = shown.last()
+        {
+            let raw = serde_json::to_vec(&(
+                "search",
+                1u8,
+                &query,
+                &canonical_scopes,
+                include_remote,
+                &last.key,
+            ))
+            .map_err(|_| "invalid title anchor")?;
+            Some(URL_SAFE_NO_PAD.encode(raw))
+        } else {
+            None
+        };
         pages.push(ProjectCardPage {
             project_id: None,
             parent_thread_id: None,
             node_id: None,
-            before: Some(URL_SAFE_NO_PAD.encode(raw)),
+            before: next_before,
             remaining,
             total_count,
+            omitted_count,
         });
     }
     send_terminal_cards(
@@ -270,6 +310,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
         .map(|q| q.trim().to_lowercase())
         .filter(|q| !q.is_empty());
     let local_only = node_id.is_none() && local_only;
+    let effective_include_remote = include_remote && !local_only;
     let page_limit = limit
         .map(|l| l as usize)
         .unwrap_or(FLEET_LIST_PAGE_STEP)
@@ -278,7 +319,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
         Some(token) => {
             let invalid = "invalid list cursor";
             let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid)?;
-            let (kind, s, n, lo, st, q, key): (
+            let (kind, s, n, eff_remote, st, q, key): (
                 String,
                 Order,
                 Option<String>,
@@ -290,7 +331,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
             if kind != "list"
                 || s != order
                 || n != node_id
-                || lo != local_only
+                || eff_remote != effective_include_remote
                 || st != list_status
                 || q != query_lc
             {
@@ -300,7 +341,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
         }
         None => None,
     };
-    let hub = (include_remote && !local_only)
+    let hub = effective_include_remote
         .then(|| host.remote_cards())
         .flatten();
     if let Some(node) = node_id.as_deref()
@@ -328,7 +369,9 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
             }
         }
     }
+    let mut omitted_count = 0u32;
     if let Some(hub) = hub {
+        omitted_count = hub.omitted_count(node_id.as_deref());
         hub.visit_cards(node_id.as_deref(), |_, card| {
             if matches(card) {
                 let key = fleet_key(order, card);
@@ -344,7 +387,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
                     "list",
                     order,
                     &node_id,
-                    local_only,
+                    effective_include_remote,
                     list_status,
                     &query_lc,
                     &last.key,
@@ -359,6 +402,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
         before: next_before,
         total_count,
         remaining,
+        omitted_count,
     }];
     send_terminal_cards(
         host,

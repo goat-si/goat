@@ -215,7 +215,7 @@ pub(super) fn inbox_frame(
 /// each queued frame shares it ([Outgoing::Inbox]): many subscriptions to a large inbox hold one
 /// copy of it, not one each.
 /// Projects open requests (`card.needs_you`) from reachable remote peers in `hub` into
-/// wire-clamped `DecisionItem`s with authoritative `machine` attribution (`B-F08`), using the
+/// wire-clamped `DecisionItem`s with authoritative `machine` attribution, using the
 /// hub's O(M + K) `inbox_snapshot()` index without cloning quiet cards across 100 peers.
 pub(super) fn remote_inbox_items_from_cards(
     hub: &RemoteCards,
@@ -250,8 +250,7 @@ pub(super) fn remote_inbox_items_from_cards(
             let parent = card
                 .parent
                 .as_ref()
-                .and_then(|parent| machine_inbox.parents.get(&parent.thread_id))
-                .map(Arc::as_ref);
+                .and_then(|parent| machine_inbox.parents.get(&parent.thread_id));
             let at = card
                 .needs_you_at
                 .clone()

@@ -25,6 +25,7 @@ export abstract class HostClientConnection extends HostClientForge {
 
   protected applyCardsCapabilities() {
     if (this.snapshot.connection !== "open") return;
+    this.projectPages.setFleetListSupport(this.hostFlags.fleetThreadPages);
     if (this.hostFlags.push && !this.pushEnabled) {
       this.pushEnabled = true;
       // Desktop already batches renders per animation frame; 100 ms is the minimum host window.

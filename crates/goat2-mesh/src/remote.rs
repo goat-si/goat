@@ -32,8 +32,8 @@ use goat2_contracts::{
 };
 use tokio::sync::{broadcast, watch};
 
-pub use crate::cards::MAX_HOT_CARDS;
 use crate::cards::{CardChange, MachineCards, MirrorChange};
+pub use crate::cards::{InboxParentMeta, MAX_HOT_CARDS};
 
 /// Enqueues owned source-frame changes; implementations must not perform disk I/O here.
 pub trait CardMirror: Send + Sync {
@@ -180,13 +180,14 @@ impl LeftHistory {
     }
 }
 
-/// One reachable machine's open `needs_you` cards and their immediate parent cards (if held),
-/// collected in O(K) by [`RemoteCards::inbox_snapshot`] without cloning quiet threads.
+/// One reachable machine's open `needs_you` cards and their immediate parent metadata (title/bot,
+/// preserved even if the quiet parent card was evicted under cap pressure), collected in O(K) by
+/// [`RemoteCards::inbox_snapshot`] without cloning quiet threads.
 #[derive(Debug, Clone)]
 pub struct RemoteInboxMachine {
     pub machine: Arc<MachineRef>,
     pub cards: Vec<Arc<ThreadCard>>,
-    pub parents: HashMap<ThreadId, Arc<ThreadCard>>,
+    pub parents: HashMap<ThreadId, InboxParentMeta>,
 }
 
 pub struct RemoteCards {
@@ -300,9 +301,9 @@ impl RemoteCards {
             for card in &cards {
                 if let Some(parent) = card.parent.as_ref()
                     && !parents.contains_key(&parent.thread_id)
-                    && let Some(parent_card) = entry.cards.card(&parent.thread_id)
+                    && let Some(meta) = entry.cards.inbox_parent_meta(&parent.thread_id)
                 {
-                    parents.insert(parent.thread_id.clone(), parent_card);
+                    parents.insert(parent.thread_id.clone(), meta);
                 }
             }
             out.push(RemoteInboxMachine {
@@ -312,6 +313,21 @@ impl RemoteCards {
             });
         }
         out
+    }
+
+    /// Total cards omitted from held projections across one machine (`Some(node_id)`) or all
+    /// held machines (`None`), so fleet listing/search can report partial coverage explicitly.
+    pub fn omitted_count(&self, node_id: Option<&str>) -> u32 {
+        let machines = self.lock();
+        let total: u64 = if let Some(node) = node_id {
+            machines.get(node).map_or(0, |entry| entry.cards.omitted())
+        } else {
+            machines
+                .values()
+                .map(|entry| entry.cards.omitted())
+                .fold(0u64, u64::saturating_add)
+        };
+        u32::try_from(total).unwrap_or(u32::MAX)
     }
 
     /// Whether `node_id` is currently held by this hub (attached or detached).

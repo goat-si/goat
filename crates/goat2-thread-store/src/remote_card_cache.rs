@@ -511,13 +511,34 @@ impl RemoteCardCache {
         Ok(())
     }
 
-    /// Trims oldest idle/failed cards by updated time, preserving pinned and active cards.
-    /// The machine may remain above budget if all remaining cards are protected.
+    /// Maximum non-pinned protected cards retained above `max_cards` per machine before oldest
+    /// protected entries (active first, then inbox) are evicted to bound worst-case disk/memory use.
+    pub const MAX_PROTECTED_OVERFLOW: usize = 2_048;
+
+    /// Trims oldest quiet idle/failed cards by updated time down to `max_cards`, preserving pinned,
+    /// inbox (`needsYou`/`openAsks`/`openResends`), and active (`running`/`queued`/`activeRunId`)
+    /// cards up to `max_cards + MAX_PROTECTED_OVERFLOW`.
     pub fn evict_lru_cards(&mut self, node_id: &str, max_cards: usize) -> Result<usize> {
+        self.evict_lru_cards_with_protected_cap(
+            node_id,
+            max_cards,
+            max_cards.saturating_add(Self::MAX_PROTECTED_OVERFLOW),
+        )
+    }
+
+    /// Like [`Self::evict_lru_cards`], with an explicit upper ceiling `max_protected` for non-pinned
+    /// protected cards (evicts quiet cards down to `max_cards`, then non-inbox active cards, then
+    /// oldest inbox cards only if non-pinned rows still exceed `max_protected`).
+    pub fn evict_lru_cards_with_protected_cap(
+        &mut self,
+        node_id: &str,
+        max_cards: usize,
+        max_protected: usize,
+    ) -> Result<usize> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let evicted = evict_cards(&tx, node_id, max_cards)?;
+        let evicted = evict_cards(&tx, node_id, max_cards, max_protected)?;
         tx.commit()?;
         Ok(evicted)
     }
@@ -531,23 +552,59 @@ fn finish_peer(conn: &Connection, node_id: &str, name: &str, max_cards: usize) -
     {
         return Err(CacheError::UnknownMachine);
     }
-    evict_cards(conn, node_id, max_cards)?;
+    evict_cards(
+        conn,
+        node_id,
+        max_cards,
+        max_cards.saturating_add(RemoteCardCache::MAX_PROTECTED_OVERFLOW),
+    )?;
     Ok(())
 }
 
-fn evict_cards(conn: &Connection, node_id: &str, max_cards: usize) -> Result<usize> {
-    let max_cards = i64::try_from(max_cards)?;
-    let evicted = conn.execute(
+fn evict_cards(
+    conn: &Connection,
+    node_id: &str,
+    max_cards: usize,
+    max_protected: usize,
+) -> Result<usize> {
+    let max_cards_i64 = i64::try_from(max_cards)?;
+    let max_protected_i64 = i64::try_from(max_protected.max(max_cards))?;
+    let mut evicted = conn.execute(
         "DELETE FROM remote_cards WHERE node_id = ?1 AND thread_id IN (
             SELECT thread_id FROM remote_cards
             WHERE node_id = ?1 AND pinned = 0 AND status IN ('idle', 'failed')
               AND json_extract(card_json, '$.needsYou') IS NULL
               AND coalesce(json_extract(card_json, '$.openAsks'), 0) = 0
               AND coalesce(json_extract(card_json, '$.openResends'), 0) = 0
+              AND json_extract(card_json, '$.activeRunId') IS NULL
             ORDER BY updated_at_ms ASC, thread_id DESC
             LIMIT (SELECT max(0, count(*) - ?2) FROM remote_cards WHERE node_id = ?1)
          )",
-        params![node_id, max_cards],
+        params![node_id, max_cards_i64],
+    )?;
+    // Hard ceiling on non-pinned protected rows: evict non-inbox active cards first, then
+    // oldest inbox cards only if still above `max_protected`.
+    evicted += conn.execute(
+        "DELETE FROM remote_cards WHERE node_id = ?1 AND thread_id IN (
+            SELECT thread_id FROM remote_cards
+            WHERE node_id = ?1 AND pinned = 0
+            ORDER BY
+              CASE
+                WHEN status = 'needs_you'
+                  OR json_extract(card_json, '$.needsYou') IS NOT NULL
+                  OR coalesce(json_extract(card_json, '$.openAsks'), 0) > 0
+                  OR coalesce(json_extract(card_json, '$.openResends'), 0) > 0
+                THEN 2
+                WHEN status IN ('running', 'queued')
+                  OR json_extract(card_json, '$.activeRunId') IS NOT NULL
+                THEN 1
+                ELSE 0
+              END ASC,
+              updated_at_ms ASC,
+              thread_id DESC
+            LIMIT (SELECT max(0, count(*) - ?2) FROM remote_cards WHERE node_id = ?1 AND pinned = 0)
+         )",
+        params![node_id, max_protected_i64],
     )?;
     bump_revision(conn, node_id, evicted != 0)?;
     Ok(evicted)

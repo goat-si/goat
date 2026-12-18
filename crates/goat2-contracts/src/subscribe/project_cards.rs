@@ -207,14 +207,14 @@ pub enum ProjectCardRequest {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 256))]
         sort: Option<String>,
-        /// Page size (default [FLEET_LIST_PAGE_STEP], clamped to `1..=FLEET_LIST_PAGE_MAX`).
+        /// Page size (default [FLEET_LIST_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
             deserialize_with = "read_list_limit"
         )]
         #[ts(optional)]
-        #[schemars(range(min = 1, max = 100))]
+        #[schemars(with = "u32", range(min = 1, max = 100))]
         limit: Option<u32>,
         /// Opaque keyset cursor from the previous `card_page`.
         #[serde(
@@ -264,6 +264,17 @@ pub struct ProjectCardPage {
     #[ts(optional)]
     #[schemars(with = "String", length(min = 1, max = 256))]
     pub parent_thread_id: Option<String>,
+    /// Cards omitted from held remote projections in scope when a peer exceeded
+    /// `REMOTE_CARDS_CAP`; non-zero signals partial fleet coverage (deeper history lives on the
+    /// owning machine). Omitted when zero.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32")]
+    pub omitted_count: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 fn valid_field(value: &str, max: usize) -> bool {

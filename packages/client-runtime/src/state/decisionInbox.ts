@@ -200,14 +200,24 @@ function handoffRouting(environmentId: EnvironmentId, entry: DecisionHandoff): D
   };
 }
 
-function routingOf(environmentId: EnvironmentId, item: DurableDecision): DecisionRouting {
-  const parentThreadId = item.from.parentThreadId;
+function routingOf(
+  environmentId: EnvironmentId,
+  item: DurableDecision,
+  relayHost?: string,
+): DecisionRouting {
+  const rawParentThreadId = item.from.parentThreadId;
+  const parentThreadId =
+    rawParentThreadId === undefined
+      ? undefined
+      : relayHost !== undefined
+        ? ThreadId.make(encodeRemoteMachineThreadId(relayHost, rawParentThreadId))
+        : ThreadId.make(rawParentThreadId);
   return {
     routedTo: item.routedTo ?? "person",
     ...(item.from.threadTitle === undefined ? {} : { threadTitle: item.from.threadTitle }),
     ...(parentThreadId === undefined
       ? {}
-      : { parentRef: { environmentId, threadId: ThreadId.make(parentThreadId) } }),
+      : { parentRef: { environmentId, threadId: parentThreadId } }),
     ...(item.from.parentThreadTitle === undefined
       ? {}
       : { parentTitle: item.from.parentThreadTitle }),
@@ -249,6 +259,40 @@ const forwardedPendingThreadId = (
   }
   return undefined;
 };
+
+function environmentOwnerId(
+  catalog: EnvironmentCatalogState,
+  environmentId: EnvironmentId,
+): string {
+  const entry = catalog.entries.get(environmentId);
+  if (entry !== undefined) {
+    if (entry.target._tag === "Goat2PenConnectionTarget") {
+      return entry.target.nodeId;
+    }
+    if (
+      entry.profile._tag === "Some" &&
+      entry.profile.value._tag === "HubProxyConnectionProfile"
+    ) {
+      return entry.profile.value.nodeId;
+    }
+  }
+  return environmentId;
+}
+
+function canonicalThreadKey(
+  catalog: EnvironmentCatalogState,
+  ref: ScopedThreadRef,
+): string {
+  const decoded = decodeRemoteMachineThreadId(ref.threadId);
+  if (decoded !== null) {
+    return JSON.stringify([decoded.nodeId, decoded.threadId]);
+  }
+  return JSON.stringify([environmentOwnerId(catalog, ref.environmentId), ref.threadId]);
+}
+
+function canonicalOwnerThreadKey(ownerId: string, rawThreadId: string): string {
+  return JSON.stringify([ownerId, rawThreadId]);
+}
 
 function resolveConnectedRemoteEnvironment(
   catalog: EnvironmentCatalogState,
@@ -456,9 +500,24 @@ export function createDecisionInboxAtoms(input: {
   let previousSummary: Summary = { count: 0, total: 0, refs: [] };
   const summaryAtom = Atom.make((get) => {
     const catalog = get(input.catalogValueAtom);
-    const connected = get(connectedAtom);
+    const connected = [...get(connectedAtom)].sort(compareStrings);
     const isConnected = get(connectedSetAtom);
     const unique = new Map<string, ScopedThreadRef>();
+    const setUniqueRef = (ref: ScopedThreadRef) => {
+      const key = canonicalThreadKey(catalog, ref);
+      const existing = unique.get(key);
+      if (existing === undefined) {
+        unique.set(key, ref);
+        return;
+      }
+      // Prefer a direct owner ref over a Hub-relayed ref for the same canonical owner/thread.
+      if (
+        decodeRemoteMachineThreadId(existing.threadId) !== null &&
+        decodeRemoteMachineThreadId(ref.threadId) === null
+      ) {
+        unique.set(key, ref);
+      }
+    };
     const flagged = new Map<EnvironmentId, ScopedThreadRef[]>();
     // Threads flagged only for an approval; a known approval handoff may already count them.
     const approvalOnly = new Set<string>();
@@ -474,13 +533,14 @@ export function createDecisionInboxAtoms(input: {
       )
         continue;
       const ref = { environmentId: thread.environmentId, threadId: thread.id };
-      if (!unique.has(threadKey(ref))) {
+      const canonKey = canonicalThreadKey(catalog, ref);
+      if (!unique.has(canonKey)) {
         const refs = flagged.get(thread.environmentId);
         if (refs === undefined) flagged.set(thread.environmentId, [ref]);
         else refs.push(ref);
       }
       if (!thread.hasPendingUserInput) approvalOnly.add(threadKey(ref));
-      unique.set(threadKey(ref), ref);
+      setUniqueRef(ref);
     }
     const known = get(knownHandoffsAtom);
     const feedsByEnvironment = new Map<EnvironmentId, DecisionFeed | null>();
@@ -490,14 +550,22 @@ export function createDecisionInboxAtoms(input: {
       feedsByEnvironment.set(environmentId, feed);
       if (feed !== null) hasLoadedFeed.add(environmentId);
     }
+    // Choose one deterministic relay Hub per remote owner when multiple Hubs relay the same peer.
+    const chosenRelayByHost = new Map<string, EnvironmentId>();
     const forwardedCounts = new Map<string, number>();
-    for (const [environmentId, feed] of feedsByEnvironment) {
+    for (const environmentId of connected) {
+      const feed = feedsByEnvironment.get(environmentId) ?? null;
       if (feed === null) continue;
       for (const item of listedFeedItems(feed)) {
         const host = forwardedRemoteHost(item, environmentId);
+        if (!host) continue;
+        if (!chosenRelayByHost.has(host)) {
+          chosenRelayByHost.set(host, environmentId);
+        }
+        if (chosenRelayByHost.get(host) !== environmentId) continue;
         const pendingThreadId = forwardedPendingThreadId(item, environmentId);
-        if (!host || !pendingThreadId) continue;
-        const key = threadKey({ environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(host, pendingThreadId)) });
+        if (!pendingThreadId) continue;
+        const key = canonicalOwnerThreadKey(host, pendingThreadId);
         forwardedCounts.set(key, (forwardedCounts.get(key) ?? 0) + 1);
       }
     }
@@ -510,10 +578,16 @@ export function createDecisionInboxAtoms(input: {
       if (machine === undefined) continue;
       const remoteEnv = resolveConnectedRemoteEnvironment(catalog, connected, machine.nodeId);
       if (remoteEnv !== undefined && hasLoadedFeed.has(remoteEnv)) continue;
-      const ref = { environmentId: thread.environmentId, threadId: thread.id };
-      if (unique.has(threadKey(ref))) continue;
-      unique.set(threadKey(ref), ref);
-      const forwarded = forwardedCounts.get(threadKey(ref)) ?? 0;
+      const decoded = decodeRemoteMachineThreadId(thread.id);
+      const rawThreadId = decoded?.threadId ?? thread.id;
+      const canonKey = canonicalOwnerThreadKey(machine.nodeId, rawThreadId);
+      if (unique.has(canonKey)) continue;
+      const ref =
+        remoteEnv !== undefined
+          ? { environmentId: remoteEnv, threadId: ThreadId.make(rawThreadId) }
+          : { environmentId: thread.environmentId, threadId: thread.id };
+      setUniqueRef(ref);
+      const forwarded = forwardedCounts.get(canonKey) ?? 0;
       const remaining = Math.max((thread.source.remoteOpenAsks ?? 1) - forwarded, 0);
       count += remaining;
       total += remaining;
@@ -543,6 +617,9 @@ export function createDecisionInboxAtoms(input: {
         if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
           continue;
         }
+        if (remoteHost !== undefined && chosenRelayByHost.get(remoteHost) !== environmentId) {
+          continue;
+        }
         const threadId =
           projectedRequest(item, environmentId)?.threadId ??
           forwardedPendingThreadId(item, environmentId);
@@ -556,14 +633,14 @@ export function createDecisionInboxAtoms(input: {
         }
         if (threadId !== undefined) {
           if (remoteHost === undefined) {
-            const ref = { environmentId, threadId };
-            unique.set(threadKey(ref), ref);
+            setUniqueRef({ environmentId, threadId });
           } else if (remoteEnvId !== undefined) {
-            const ref = { environmentId: remoteEnvId, threadId };
-            unique.set(threadKey(ref), ref);
+            setUniqueRef({ environmentId: remoteEnvId, threadId });
           } else {
-            const ref = { environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(remoteHost, threadId)) };
-            unique.set(threadKey(ref), ref);
+            setUniqueRef({
+              environmentId,
+              threadId: ThreadId.make(encodeRemoteMachineThreadId(remoteHost, threadId)),
+            });
           }
         }
       }
@@ -573,9 +650,9 @@ export function createDecisionInboxAtoms(input: {
       count += entry.open;
       total += entry.open;
     }
-    const refs = [...unique.entries()]
-      .sort(([left], [right]) => compareStrings(left, right))
-      .map(([, ref]) => ref);
+    const refs = [...unique.values()].sort((left, right) =>
+      compareStrings(threadKey(left), threadKey(right)),
+    );
     if (
       previousSummary.count === count &&
       previousSummary.total === total &&
@@ -594,7 +671,9 @@ export function createDecisionInboxAtoms(input: {
     const feedEnvironments: EnvironmentId[] = [];
     const catalogEnvironments: EnvironmentId[] = [];
     const catalog = get(input.catalogValueAtom);
-    const connected = get(connectedAtom).filter((id) => !bot || id === bot.environmentId);
+    const connected = [...get(connectedAtom)]
+      .filter((id) => !bot || id === bot.environmentId)
+      .sort(compareStrings);
     for (const [id, entry] of catalog.entries) {
       if (entry.enabled) catalogEnvironments.push(id);
     }
@@ -605,9 +684,21 @@ export function createDecisionInboxAtoms(input: {
       feedsByEnvironment.set(environmentId, feed);
       if (feed !== null) hasLoadedFeed.add(environmentId);
     }
+    const chosenRelayByHost = new Map<string, EnvironmentId>();
+    for (const environmentId of connected) {
+      const feed = feedsByEnvironment.get(environmentId) ?? null;
+      if (feed === null) continue;
+      for (const item of listedFeedItems(feed)) {
+        const host = forwardedRemoteHost(item, environmentId);
+        if (host && !chosenRelayByHost.has(host)) {
+          chosenRelayByHost.set(host, environmentId);
+        }
+      }
+    }
     const remoteOpenedAt = new Map<string, string>();
     const pendingRouting = new Map<string, DecisionRouting>();
     const pendingThreadRouting = new Map<string, DecisionRouting>();
+    const seenCanonicalDecisions = new Set<string>();
     for (const environmentId of connected) {
       const feed = feedsByEnvironment.get(environmentId) ?? null;
       if (feed === null) continue;
@@ -619,6 +710,9 @@ export function createDecisionInboxAtoms(input: {
             ? undefined
             : resolveConnectedRemoteEnvironment(catalog, connected, remoteHost);
         if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
+          continue;
+        }
+        if (remoteHost !== undefined && chosenRelayByHost.get(remoteHost) !== environmentId) {
           continue;
         }
         const pending = projectedRequest(item, environmentId);
@@ -637,7 +731,10 @@ export function createDecisionInboxAtoms(input: {
             const key = threadKey(scopedRef);
             const earlier = remoteOpenedAt.get(key);
             if (!earlier || item.createdAt < earlier) remoteOpenedAt.set(key, item.createdAt);
-            pendingRouting.set(pendingKey(environmentId, scopedRef.threadId, pending.requestId), routingOf(environmentId, item));
+            pendingRouting.set(
+              pendingKey(environmentId, scopedRef.threadId, pending.requestId),
+              routingOf(environmentId, item, remoteHost),
+            );
             continue;
           }
           if (remoteEnvId !== undefined) {
@@ -667,17 +764,35 @@ export function createDecisionInboxAtoms(input: {
             const earlier = remoteOpenedAt.get(key);
             if (!earlier || item.createdAt < earlier) remoteOpenedAt.set(key, item.createdAt);
           }
-          pendingThreadRouting.set(key, routingOf(scopedRef.environmentId, item));
+          pendingThreadRouting.set(
+            key,
+            routingOf(
+              scopedRef.environmentId,
+              item,
+              remoteEnvId === undefined ? remoteHost : undefined,
+            ),
+          );
           continue;
         }
         const threadId = item.from.threadId ?? item.pending?.threadId;
         if (threadId === undefined || (bot && (threadId !== bot.threadId || remoteHost !== undefined))) continue;
+        const ownerId = remoteHost ?? environmentOwnerId(catalog, environmentId);
+        const canonicalDecisionKey = JSON.stringify(["decision", ownerId, item.id]);
+        if (seenCanonicalDecisions.has(canonicalDecisionKey)) continue;
+        seenCanonicalDecisions.add(canonicalDecisionKey);
         items.push({
           id: decisionKey(environmentId, item.id, item.from.host),
-          ref: { environmentId, threadId },
+          ref:
+            remoteHost !== undefined && remoteEnvId === undefined
+              ? { environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(remoteHost, threadId)) }
+              : { environmentId: remoteEnvId ?? environmentId, threadId },
           kind: "decision",
           createdAt: item.createdAt,
-          routing: routingOf(environmentId, item),
+          routing: routingOf(
+            remoteEnvId ?? environmentId,
+            item,
+            remoteHost !== undefined && remoteEnvId === undefined ? remoteHost : undefined,
+          ),
           decision: item,
         });
       }
@@ -708,6 +823,7 @@ export function createDecisionInboxAtoms(input: {
       }).sort((a, b) => compareStrings(a.at, b.at) || compareStrings(a.key, b.key));
       for (const entry of byAge.slice(REMOTE_WATCH_LIMIT)) overflow.set(entry.key, entry.ref);
     }
+    const seenCanonicalRequests = new Set<string>();
     for (const ref of refs) {
       if (overflow.size && overflow.has(threadKey(ref))) continue;
       const pending = get(input.details.pendingRequestsAtom(ref));
@@ -724,7 +840,11 @@ export function createDecisionInboxAtoms(input: {
       if (pending === null) continue;
       if (status === "live" && error === null) authoritativeRefs.push(ref);
       const threadRouting = pendingThreadRouting.get(threadKey(ref));
+      const refCanonKey = canonicalThreadKey(catalog, ref);
       for (const request of pending.approvals) {
+        const canonReqKey = JSON.stringify(["approval", refCanonKey, request.requestId]);
+        if (seenCanonicalRequests.has(canonReqKey)) continue;
+        seenCanonicalRequests.add(canonReqKey);
         const id = pendingKey(ref.environmentId, ref.threadId, request.requestId);
         items.push({
           id,
@@ -736,6 +856,9 @@ export function createDecisionInboxAtoms(input: {
         });
       }
       for (const request of pending.userInputs) {
+        const canonReqKey = JSON.stringify(["user_input", refCanonKey, request.requestId]);
+        if (seenCanonicalRequests.has(canonReqKey)) continue;
+        seenCanonicalRequests.add(canonReqKey);
         const id = pendingKey(ref.environmentId, ref.threadId, request.requestId);
         items.push({
           id,
@@ -747,6 +870,9 @@ export function createDecisionInboxAtoms(input: {
         });
       }
       for (const secret of pending.secrets ?? []) {
+        const canonReqKey = JSON.stringify(["secret", refCanonKey, String(secret.id)]);
+        if (seenCanonicalRequests.has(canonReqKey)) continue;
+        seenCanonicalRequests.add(canonReqKey);
         const id = pendingKey(ref.environmentId, ref.threadId, String(secret.id));
         items.push({
           id,
