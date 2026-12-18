@@ -563,10 +563,9 @@ impl Host {
 /// A fence map this size or more is swept when it doubles ([Host::fence_lock]).
 const FENCE_SWEEP_MIN: usize = 64;
 
-/// The host's tracked task handles ([Host::track]), aborted on shutdown. A finished task's handle
-/// is dropped once the kept list has doubled since the last sweep, so a long-running host keeps
-/// about as many handles as it has live tasks. Every task keeps its tracking number (its index
-/// among all tasks ever tracked), which the test helpers address.
+/// The host's tracked task handles ([Host::track]), aborted on shutdown. Finished handles are
+/// dropped whenever `kept` doubles past `SWEEP_MIN`, bounding memory to live tasks while keeping
+/// monotonic tracking numbers for test helpers.
 #[derive(Default)]
 pub(crate) struct TrackedTasks {
     /// (tracking number, handle), oldest first.
@@ -601,7 +600,7 @@ impl TrackedTasks {
     }
 
     /// Kept handles of the tasks tracked from number `from` on (a dropped one had finished).
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", unix)))]
     fn since(&self, from: usize) -> impl Iterator<Item = &tokio::task::AbortHandle> {
         self.kept
             .iter()

@@ -1,10 +1,11 @@
 //! C4 security, symlink-ancestor, staging-isolation, FIFO, and root-replacement tests for OPT-15.
 
+#![cfg(unix)]
+
 use super::spill_path::STAGING_DIR_NAME;
 use super::spill_tests::has_staged_files;
 use super::*;
 
-#[cfg(unix)]
 #[test]
 fn path_traversal_reserved_spill_names_and_symlink_escapes_are_rejected() {
     let root = tempfile::tempdir().unwrap();
@@ -60,7 +61,6 @@ fn path_traversal_reserved_spill_names_and_symlink_escapes_are_rejected() {
         );
     }
 
-    #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
         symlink(outside.path(), root.path().join("linkdir")).unwrap();
@@ -97,7 +97,6 @@ fn path_traversal_reserved_spill_names_and_symlink_escapes_are_rejected() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn root_pinning_rejects_symlink_leaf_trailing_slash_dot_and_symlink_ancestors() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -161,7 +160,6 @@ fn root_pinning_rejects_symlink_leaf_trailing_slash_dot_and_symlink_ancestors() 
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn staged_file_mutation_and_inode_replacement_are_rejected_before_publish() {
     let dir = tempfile::tempdir().unwrap();
@@ -215,7 +213,6 @@ fn staged_file_mutation_and_inode_replacement_are_rejected_before_publish() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn concurrent_root_replacement_fails_closed_on_receipt_and_confines_cancel_drop_and_read() {
     use std::os::unix::fs::symlink;
@@ -323,7 +320,6 @@ fn concurrent_root_replacement_fails_closed_on_receipt_and_confines_cancel_drop_
     assert_eq!(read_back, payload);
 }
 
-#[cfg(unix)]
 #[test]
 fn post_rename_failure_restores_previous_cache_entry_atomically() {
     use std::os::unix::fs::{MetadataExt, symlink};
@@ -409,7 +405,6 @@ fn post_rename_failure_restores_previous_cache_entry_atomically() {
     assert!(!has_staged_files(&root2));
 }
 
-#[cfg(unix)]
 #[test]
 fn fifo_special_files_are_rejected_without_blocking() {
     let dir = tempfile::tempdir().unwrap();
@@ -444,7 +439,6 @@ fn fifo_special_files_are_rejected_without_blocking() {
     assert!(matches!(src_err, MediaSpillError::InvalidPath { .. }));
 }
 
-#[cfg(unix)]
 #[test]
 fn traversal_only_0111_ancestor_permits_pinned_spill_and_source_reads() {
     use std::os::unix::fs::PermissionsExt;
