@@ -105,4 +105,79 @@ describe("keychain read cache", () => {
     await expect(cached.setItem("k", "unpersisted")).rejects.toThrow("write denied");
     expect(await cached.getItem("k")).toBe("v2");
   });
+
+  it("limits non-allowlisted credential keys to in-flight coalescing without retaining raw secrets", async () => {
+    const backing = new Map<string, string>([
+      ["goat.preferences.fallback", "prefs-json"],
+      ["goat.cred.env-1", "secret-token-1"],
+    ]);
+    const getItem = vi.fn(async (key: string) => {
+      await Promise.resolve();
+      return backing.get(key) ?? null;
+    });
+    const cached = createKeychainReadCache(
+      {
+        getItem,
+        setItem: async (key, value) => {
+          backing.set(key, value);
+        },
+        removeItem: async (key) => {
+          backing.delete(key);
+        },
+      },
+      { shouldCacheValue: (key) => key === "goat.preferences.fallback" },
+    );
+
+    // Concurrent reads of a credential key coalesce to 1 IPC call.
+    const [c1, c2] = await Promise.all([
+      cached.getItem("goat.cred.env-1"),
+      cached.getItem("goat.cred.env-1"),
+    ]);
+    expect([c1, c2]).toEqual(["secret-token-1", "secret-token-1"]);
+    expect(getItem).toHaveBeenCalledTimes(1);
+
+    // A later read after settlement must hit Keychain again (never retaining credentials across re-lock).
+    backing.set("goat.cred.env-1", "secret-token-2");
+    expect(await cached.getItem("goat.cred.env-1")).toBe("secret-token-2");
+    expect(getItem).toHaveBeenCalledTimes(2);
+
+    // Meanwhile, allowlisted non-credential keys remain cached in memory.
+    expect(await cached.getItem("goat.preferences.fallback")).toBe("prefs-json");
+    expect(await cached.getItem("goat.preferences.fallback")).toBe("prefs-json");
+    expect(getItem).toHaveBeenCalledTimes(3);
+  });
+
+  it("prevents a standalone read started during an in-flight setItem from poisoning later reads", async () => {
+    const backing = new Map<string, string>([["k", "v1"]]);
+    const writeGate = Promise.withResolvers<void>();
+    const readDuringWrite = Promise.withResolvers<string | null>();
+    let readCount = 0;
+
+    const cached = createKeychainReadCache({
+      getItem: async (key) => {
+        readCount += 1;
+        if (readCount === 1) return readDuringWrite.promise;
+        return backing.get(key) ?? null;
+      },
+      setItem: async (key, value) => {
+        await writeGate.promise;
+        backing.set(key, value);
+      },
+      removeItem: async (key) => {
+        backing.delete(key);
+      },
+    });
+
+    const writing = cached.setItem("k", "v2");
+    const racingRead = cached.getItem("k");
+    writeGate.resolve();
+    await writing;
+
+    // Now the stale read from before the write committed resolves with "v1".
+    readDuringWrite.resolve("v1");
+    await racingRead;
+
+    // Subsequent reads MUST see "v2", never the stale "v1".
+    expect(await cached.getItem("k")).toBe("v2");
+  });
 });

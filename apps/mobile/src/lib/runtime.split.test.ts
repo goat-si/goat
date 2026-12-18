@@ -170,5 +170,16 @@ describe("split mobile Runtime layers", () => {
     expect(spies.dpopBuilds).toBe(1);
     expect(spies.relayBuilds).toBe(1);
     expect(spies.tracingBuilds).toBe(1);
+
+    // 4. Disposing runtime tears down all tiers so bootLayer/secureLayer reject instead of returning disposed services.
+    await Runtime.runtime.dispose();
+    const afterDisposeBoot = await Effect.runPromiseExit(
+      MobileDatabase.MobileDatabase.pipe(Effect.provide(Runtime.bootLayer)),
+    );
+    const afterDisposeSecure = await Effect.runPromiseExit(
+      MobileStorage.MobileStorage.pipe(Effect.provide(Runtime.secureLayer)),
+    );
+    expect(afterDisposeBoot._tag).toBe("Failure");
+    expect(afterDisposeSecure._tag).toBe("Failure");
   });
 });

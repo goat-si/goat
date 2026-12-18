@@ -33,7 +33,7 @@ export const secureRuntime: ManagedRuntime.ManagedRuntime<
 export const secureLayer: Layer.Layer<
   Layer.Success<typeof layerSecureRuntime>,
   Layer.Error<typeof layerSecureRuntime>
-> = Layer.effectContext(secureRuntime.contextEffect);
+> = Layer.effectContext(Effect.suspend(() => secureRuntime.contextEffect));
 
 // Tier 2: Boot-critical preferences + database (reuses Tier 1 secureLayer).
 // Never constructs DPoP, ManagedRelay, Tracing, HTTP/WebSocket clients, or heavy cache stores.
@@ -47,7 +47,7 @@ export const bootRuntime: ManagedRuntime.ManagedRuntime<
 export const bootLayer: Layer.Layer<
   Layer.Success<typeof layerBootRuntime>,
   Layer.Error<typeof layerBootRuntime>
-> = Layer.effectContext(bootRuntime.contextEffect);
+> = Layer.effectContext(Effect.suspend(() => bootRuntime.contextEffect));
 
 // Tier 3: Full runtime (reuses the single shared bootLayer/secureLayer and lazily constructs
 // heavy cache stores, HTTP/WebSocket clients, Tracing, DPoP, and ManagedRelay on first use).
@@ -79,10 +79,10 @@ const layerRuntime: Layer.Layer<
 
 const fullRuntime = ManagedRuntime.make(layerRuntime);
 
-// Disposing the full runtime also tears down the shared boot and secure tiers in reverse order.
+// Disposing the full runtime also tears down the shared boot and secure tiers in reverse order,
+// even if an upper-tier finalizer fails or defects.
 const chainedDisposeEffect = fullRuntime.disposeEffect.pipe(
-  Effect.andThen(bootRuntime.disposeEffect),
-  Effect.andThen(secureRuntime.disposeEffect),
+  Effect.ensuring(bootRuntime.disposeEffect.pipe(Effect.ensuring(secureRuntime.disposeEffect))),
 );
 Object.defineProperties(fullRuntime, {
   disposeEffect: { value: chainedDisposeEffect, configurable: true },
@@ -97,7 +97,7 @@ export const runtime: ManagedRuntime.ManagedRuntime<
 export const layer: Layer.Layer<
   Layer.Success<RuntimeLayerSource>,
   Layer.Error<RuntimeLayerSource>
-> = Layer.effectContext(runtime.contextEffect);
+> = Layer.effectContext(Effect.suspend(() => runtime.contextEffect));
 
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () =>
   runtime.dispose(),

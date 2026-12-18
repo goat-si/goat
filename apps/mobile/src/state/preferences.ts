@@ -26,9 +26,13 @@ export function createMobilePreferencesState(
     .atom(
       MobilePreferences.MobilePreferencesStore.pipe(
         Effect.flatMap((store) => store.load),
+        Effect.map((preferences) => ({ preferences, confirmed: true })),
         Effect.catch((error) =>
           Effect.logWarning("Could not load mobile preferences.", error).pipe(
-            Effect.as<MobilePreferences.Preferences>({}),
+            Effect.as<{
+              readonly preferences: MobilePreferences.Preferences;
+              readonly confirmed: boolean;
+            }>({ preferences: {}, confirmed: false }),
           ),
         ),
       ),
@@ -43,18 +47,28 @@ export function createMobilePreferencesState(
     Atom.keepAlive,
     Atom.withLabel("mobile:preferences:confirmed"),
   );
+  const hasConfirmedSaveAtom = Atom.make(false).pipe(
+    Atom.keepAlive,
+    Atom.withLabel("mobile:preferences:confirmed-save"),
+  );
   let nextPatchVersion = 0;
 
   const preferencesAtom = Atom.make((get) => {
     const stored = get(storedPreferencesAtom);
     const confirmed = get(confirmedPreferencesAtom);
     const optimistic = get(optimisticPatchAtom);
-    return AsyncResult.map(stored, (preferences) => ({
+    return AsyncResult.map(stored, ({ preferences }) => ({
       ...preferences,
       ...confirmed,
       ...optimistic.values,
     }));
   }).pipe(Atom.keepAlive, Atom.withLabel("mobile:preferences"));
+
+  const preferencesConfirmedAtom = Atom.make((get) => {
+    if (get(hasConfirmedSaveAtom)) return true;
+    const stored = get(storedPreferencesAtom);
+    return AsyncResult.isSuccess(stored) && stored.value.confirmed;
+  }).pipe(Atom.keepAlive, Atom.withLabel("mobile:preferences:load-confirmed"));
 
   const updatePreferencesAtom = runtime
     .fn(
@@ -83,6 +97,7 @@ export function createMobilePreferencesState(
           Effect.tap((saved) =>
             Effect.sync(() => {
               get.set(confirmedPreferencesAtom, saved);
+              get.set(hasConfirmedSaveAtom, true);
               const optimistic = get(optimisticPatchAtom);
               const values = { ...optimistic.values } as Record<string, unknown>;
               const currentVersions = { ...optimistic.versions } as Record<string, unknown>;
@@ -126,7 +141,7 @@ export function createMobilePreferencesState(
     )
     .pipe(Atom.keepAlive, Atom.withLabel("mobile:preferences:update"));
 
-  return { preferencesAtom, updatePreferencesAtom } as const;
+  return { preferencesAtom, preferencesConfirmedAtom, updatePreferencesAtom } as const;
 }
 
 const mobilePreferencesRuntime = Atom.runtime(
@@ -135,4 +150,5 @@ const mobilePreferencesRuntime = Atom.runtime(
 export const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRuntime);
 
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
+export const mobilePreferencesConfirmedAtom = mobilePreferencesState.preferencesConfirmedAtom;
 export const updateMobilePreferencesAtom = mobilePreferencesState.updatePreferencesAtom;

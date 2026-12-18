@@ -62,9 +62,25 @@ export function isAppSecureStorage(service: MobileSecureStorage["Service"]): boo
   return appSecureStorages.has(service);
 }
 
+/**
+ * Fail-closed allowlist of non-credential keys that may be retained in memory across reads.
+ * All credential/secret/token keys (sharded credentials, DPoP tokens, phone identity, home token,
+ * saved connections) coalesce concurrent in-flight reads only and are never retained across re-lock.
+ */
+const CACHEABLE_NON_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  "goat.preferences",
+  "goat.preferences.fallback",
+  "goat.agent-awareness.device-id",
+  "goat.analytics.device-id",
+  "goat.agent-awareness.registration",
+  "goat.recent-thread-shortcuts",
+]);
+
 const makeCached = Effect.acquireRelease(
   Effect.sync(() => {
-    const cachedStore = createKeychainReadCache(secureStore);
+    const cachedStore = createKeychainReadCache(secureStore, {
+      shouldCacheValue: (key) => CACHEABLE_NON_CREDENTIAL_KEYS.has(key),
+    });
     const unsubscribe = subscribeSecureStoreChange((key) => {
       if (key === null) cachedStore.clear();
       else cachedStore.invalidate(key);

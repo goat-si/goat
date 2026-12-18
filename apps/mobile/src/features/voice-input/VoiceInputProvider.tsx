@@ -94,8 +94,13 @@ const VoiceInputContext = createContext<ReturnType<typeof useVoiceInputRuntime>[
 );
 
 export function VoiceInputProvider({ children }: { readonly children: ReactNode }) {
-  const { value, availabilityRequested, onAvailabilityChange, onGrantInvalidated } =
-    useVoiceInputRuntime();
+  const {
+    value,
+    availabilityRequested,
+    resetAvailabilityRequest,
+    onAvailabilityChange,
+    onGrantInvalidated,
+  } = useVoiceInputRuntime();
   const [Observer, setObserver] = useState<VoiceAvailabilityObserverComponent | null>(
     () => loadedVoiceAvailabilityObserver ?? null,
   );
@@ -104,14 +109,19 @@ export function VoiceInputProvider({ children }: { readonly children: ReactNode 
   useEffect(() => {
     if (!availabilityRequested || Observer !== null) return;
     let active = true;
-    void loadVoiceAvailabilityObserverModule().then((mod) => {
-      loadedVoiceAvailabilityObserver = mod.VoiceAvailabilityObserver;
-      if (active) setObserver(() => mod.VoiceAvailabilityObserver);
-    });
+    void loadVoiceAvailabilityObserverModule().then(
+      (mod) => {
+        loadedVoiceAvailabilityObserver = mod.VoiceAvailabilityObserver;
+        if (active) setObserver(() => mod.VoiceAvailabilityObserver);
+      },
+      () => {
+        if (active) resetAvailabilityRequest();
+      },
+    );
     return () => {
       active = false;
     };
-  }, [availabilityRequested, Observer]);
+  }, [availabilityRequested, Observer, resetAvailabilityRequest]);
 
   return (
     <VoiceInputContext value={value}>
@@ -139,6 +149,9 @@ function useVoiceInputRuntime() {
   const [availability, setAvailability] = useState<VoiceAvailabilitySnapshot>(INITIAL_AVAILABILITY);
   const requestAvailability = useCallback(() => {
     setAvailabilityRequested(true);
+  }, []);
+  const resetAvailabilityRequest = useCallback(() => {
+    setAvailabilityRequested(false);
   }, []);
   const [{ state, ownerKey, label }, setState] = useState({
     state: INITIAL_STATE,
@@ -265,6 +278,7 @@ function useVoiceInputRuntime() {
 
   return {
     availabilityRequested,
+    resetAvailabilityRequest,
     onAvailabilityChange: setAvailability,
     onGrantInvalidated,
     value: {

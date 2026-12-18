@@ -139,11 +139,15 @@ function parseEnvelope(raw: string | null): BootPreferencesMirror | null {
 }
 
 let cachedMirror: BootPreferencesMirror | null | undefined = undefined;
-let lastSerialized: string | null = null;
+let lastPersistedSerialized: string | null = null;
+let storeEpoch = 0;
+let defaultWriteChain: Promise<void> = Promise.resolve();
 
 registerHotShellStoreResetHook(() => {
+  storeEpoch += 1;
   cachedMirror = undefined;
-  lastSerialized = null;
+  lastPersistedSerialized = null;
+  defaultWriteChain = Promise.resolve();
 });
 
 /**
@@ -160,7 +164,7 @@ export function readBootPreferencesMirrorSync(
     const parsed = parseEnvelope(raw);
     if (kv === defaultHotShellKvStore) {
       cachedMirror = parsed;
-      lastSerialized = raw;
+      lastPersistedSerialized = raw;
     }
     return parsed;
   } catch {
@@ -168,28 +172,46 @@ export function readBootPreferencesMirrorSync(
   }
 }
 
-async function persistMirrorAsync(
-  next: BootPreferencesMirror,
-  kv: HotShellKvStore = defaultHotShellKvStore,
+async function flushMirror(
+  serialized: string,
+  kv: HotShellKvStore,
+  isDefault: boolean,
+  writeEpoch: number,
 ): Promise<void> {
-  const serialized = JSON.stringify({
-    schemaVersion: BOOT_PREFERENCES_SCHEMA_VERSION,
-    preferences: next,
-  });
-  if (kv === defaultHotShellKvStore) {
-    cachedMirror = next;
-    if (serialized === lastSerialized) return;
-    lastSerialized = serialized;
-  }
+  if (isDefault && writeEpoch !== storeEpoch) return;
+  if (isDefault && serialized === lastPersistedSerialized) return;
   try {
     if (kv.flushBatchAsync !== undefined) {
       await kv.flushBatchAsync([[BOOT_PREFERENCES_CACHE_KEY, serialized]]);
     } else {
       kv.setStringSync(BOOT_PREFERENCES_CACHE_KEY, serialized);
     }
+    if (isDefault && writeEpoch === storeEpoch) {
+      lastPersistedSerialized = serialized;
+    }
   } catch {
-    // Best-effort Frame-0 mirror; MobilePreferencesStore remains authoritative.
+    // Best-effort Frame-0 mirror; MobilePreferencesStore remains authoritative and later writes retry.
   }
+}
+
+function enqueueDefaultPersist(
+  computeNext: () => BootPreferencesMirror,
+  kv: HotShellKvStore,
+): Promise<void> {
+  const isDefault = kv === defaultHotShellKvStore;
+  const next = computeNext();
+  const serialized = JSON.stringify({
+    schemaVersion: BOOT_PREFERENCES_SCHEMA_VERSION,
+    preferences: next,
+  });
+  if (!isDefault) {
+    return flushMirror(serialized, kv, false, storeEpoch);
+  }
+  const writeEpoch = storeEpoch;
+  cachedMirror = next;
+  const run = () => flushMirror(serialized, kv, true, writeEpoch);
+  defaultWriteChain = defaultWriteChain.then(run, run);
+  return defaultWriteChain;
 }
 
 /** Replaces the synchronous boot mirror with the boot-critical subset of `preferences`. */
@@ -197,7 +219,7 @@ export async function writeBootPreferencesMirrorAsync(
   preferences: Partial<Preferences>,
   kv: HotShellKvStore = defaultHotShellKvStore,
 ): Promise<void> {
-  await persistMirrorAsync(extractBootPreferencesMirror(preferences), kv);
+  await enqueueDefaultPersist(() => extractBootPreferencesMirror(preferences), kv);
 }
 
 /** Merges a partial preference update into the synchronous boot mirror if it touches boot keys. */
@@ -206,7 +228,8 @@ export async function writeBootPreferencesMirrorPatchAsync(
   kv: HotShellKvStore = defaultHotShellKvStore,
 ): Promise<void> {
   if (!hasBootPreferencePatch(patch)) return;
-  const current = readBootPreferencesMirrorSync(kv) ?? {};
-  const merged = extractBootPreferencesMirror({ ...current, ...patch });
-  await persistMirrorAsync(merged, kv);
+  await enqueueDefaultPersist(() => {
+    const current = readBootPreferencesMirrorSync(kv) ?? {};
+    return extractBootPreferencesMirror({ ...current, ...patch });
+  }, kv);
 }

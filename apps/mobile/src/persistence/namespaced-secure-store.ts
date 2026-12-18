@@ -87,16 +87,25 @@ function changed(key: string) {
 export const nativeSecretStore: SecretStore = {
   getItemAsync: (...args) => SecureStore.getItemAsync(...args),
   async setItemAsync(...args) {
-    await SecureStore.setItemAsync(...args);
-    changed(args[0]);
+    try {
+      await SecureStore.setItemAsync(...args);
+    } finally {
+      changed(args[0]);
+    }
   },
   async deleteItemAsync(...args) {
-    await SecureStore.deleteItemAsync(...args);
-    changed(args[0]);
+    try {
+      await SecureStore.deleteItemAsync(...args);
+    } finally {
+      changed(args[0]);
+    }
   },
   setItem(...args) {
-    SecureStore.setItem(...args);
-    changed(args[0]);
+    try {
+      SecureStore.setItem(...args);
+    } finally {
+      changed(args[0]);
+    }
   },
 };
 

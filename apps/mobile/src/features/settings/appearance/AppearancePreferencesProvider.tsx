@@ -13,7 +13,7 @@ import {
 import { AppState, Appearance, Platform, useColorScheme } from "react-native";
 
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { ScopedTheme, ScopedVariables, Uniwind } from "uniwind";
 
@@ -22,7 +22,7 @@ import {
   resolveAppearancePreferences,
   type ResolvedAppearance,
 } from "../../../lib/appearancePreferences";
-import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
+import * as PreferencesState from "../../../state/preferences";
 import {
   readCachedHostAppearanceSync,
   readCachedSyncHostThemeSync,
@@ -109,15 +109,27 @@ const NO_HOST_ACTION = async () => false;
 
 const AppearancePreferencesContext = createContext<AppearancePreferencesContextValue | null>(null);
 
+const FALLBACK_CONFIRMED_ATOM = Atom.make<boolean | null>(null);
+
 export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const savePreferences = useAtomSet(updateMobilePreferencesAtom);
+  const preferencesResult = useAtomValue(PreferencesState.mobilePreferencesAtom);
+  const confirmedAtom = Object.hasOwn(PreferencesState, "mobilePreferencesConfirmedAtom")
+    ? PreferencesState.mobilePreferencesConfirmedAtom
+    : FALLBACK_CONFIRMED_ATOM;
+  const confirmedFlag = useAtomValue(confirmedAtom);
+  const savePreferences = useAtomSet(PreferencesState.updateMobilePreferencesAtom);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
   const [bootMirror, setBootMirror] = useState(readBootPreferencesMirrorSync);
   const storedPreferences = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value
     : null;
-  const effectivePreferences = storedPreferences ?? bootMirror;
+  const preferencesConfirmed =
+    confirmedFlag === null ? storedPreferences !== null : confirmedFlag;
+  // Never replace a good Frame-0 mirror with fallback {} from a failed load.
+  const effectivePreferences =
+    preferencesConfirmed && storedPreferences !== null
+      ? storedPreferences
+      : (bootMirror ?? storedPreferences);
   const preferences = useMemo(
     () => resolveAppearancePreferences(effectivePreferences),
     [effectivePreferences],
@@ -157,16 +169,16 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     () => resolveMobileLayoutTokens(effectiveHostSettings?.layout),
     [effectiveHostSettings],
   );
-  // oxlint-disable-next-line goat/react-effect-budget -- Keep the Frame-0 appearance and syncHostTheme mirrors aligned with stored preferences.
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep the Frame-0 appearance and syncHostTheme mirrors aligned with confirmed stored preferences.
   useEffect(() => {
-    if (storedPreferences === null) return;
+    if (storedPreferences === null || !preferencesConfirmed) return;
     setBootMirror(extractBootPreferencesMirror(storedPreferences));
     void writeBootPreferencesMirrorAsync(storedPreferences);
     if (storedPreferences.syncHostTheme !== undefined) {
       setCachedSyncHostTheme(storedPreferences.syncHostTheme);
       void writeCachedSyncHostThemeAsync(storedPreferences.syncHostTheme);
     }
-  }, [storedPreferences]);
+  }, [preferencesConfirmed, storedPreferences]);
   useEffect(() => {
     if (!isSystemColorsAvailable) return;
     const refresh = () => {
