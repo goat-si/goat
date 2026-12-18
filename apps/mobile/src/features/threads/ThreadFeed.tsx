@@ -766,6 +766,8 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
             style={settling ? { flex: 1, opacity: 0 } : { flex: 1 }}
             // RN 0.81+ drops inset-area touches (facebook/react-native#54123), making blank post-send space unscrollable.
             applyWorkaroundForContentInsetHitTestBug
+            // A tap near the transparent header lands on the status bar; scrolling to the oldest row loses the reader's place.
+            scrollsToTop={false}
             {...(Platform.OS === "ios" ? { ScrollViewComponent: ThreadFeedScrollView } : {})}
             {...(pullRefresh
               ? {
