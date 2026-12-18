@@ -91,7 +91,11 @@ export function useLanguagePreference(): string {
   if (AsyncResult.isSuccess(preferences) && confirmed) {
     return preferences.value.language ?? DEFAULT_LOCALE;
   }
-  return readBootPreferencesMirrorSync()?.language ?? DEFAULT_LOCALE;
+  return (
+    readBootPreferencesMirrorSync()?.language ??
+    (AsyncResult.isSuccess(preferences) ? preferences.value.language : undefined) ??
+    DEFAULT_LOCALE
+  );
 }
 
 /** Translates the app into the saved language; "system" follows the device. Mounted once in AppProviders. */

@@ -72,7 +72,6 @@ const CACHEABLE_NON_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
   "goat.preferences.fallback",
   "goat.agent-awareness.device-id",
   "goat.analytics.device-id",
-  "goat.agent-awareness.registration",
   "goat.recent-thread-shortcuts",
 ]);
 

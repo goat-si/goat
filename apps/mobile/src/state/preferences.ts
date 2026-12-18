@@ -25,8 +25,16 @@ export function createMobilePreferencesState(
   const storedPreferencesAtom = runtime
     .atom(
       MobilePreferences.MobilePreferencesStore.pipe(
-        Effect.flatMap((store) => store.load),
-        Effect.map((preferences) => ({ preferences, confirmed: true })),
+        Effect.flatMap((store) =>
+          store.loadWithStatus !== undefined
+            ? store.loadWithStatus.pipe(
+                Effect.map(({ preferences, authoritative }) => ({
+                  preferences,
+                  confirmed: authoritative,
+                })),
+              )
+            : store.load.pipe(Effect.map((preferences) => ({ preferences, confirmed: true }))),
+        ),
         Effect.catch((error) =>
           Effect.logWarning("Could not load mobile preferences.", error).pipe(
             Effect.as<{
