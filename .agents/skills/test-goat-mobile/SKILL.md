@@ -21,6 +21,12 @@ changed**, populated: the thread, the GOAT Bot chat, the Settings page or the sh
 show the changed UI does not count, whatever else is on it. The splash-to-live-UI check in `AGENTS.md` section 8 still
 applies; this rule adds what the screenshot must show.
 
+- **Untouched resting `y = 0` & fallback checks (`MNB-10`):** Whenever verifying a screen with a native header, capture
+  the initial **untouched resting `y = 0`** frame (do **not** manually pull down or scroll before shooting) so
+  ownerless or double-reserved top insets (`F1`/`F2`, `IMG_3434`) cannot be masked. When a PR touches layout chrome,
+  tabs, rails, or insets, also verify the applicable non-glass (pre-iOS 26), narrow-width (`<318pt`), or Android
+  foldable/cutout fallback paths per [mobile-native-boundary.md](../goat2/references/mobile-native-boundary.md).
+
 ## Iterate fast, then capture evidence once
 
 Climb only as far as the change needs. Tiers 1 to 3 are for iterating; only tier 4 produces PR evidence. The general

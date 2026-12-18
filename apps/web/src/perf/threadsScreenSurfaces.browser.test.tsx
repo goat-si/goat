@@ -196,7 +196,7 @@ it('draws a receding working row as v1 does and brings it to full ink on hover',
   expect(rows.length).toBeGreaterThan(0)
   const row = rows[0]!
   for (const a of document.getAnimations()) { a.pause(); a.currentTime = 0 }
-  // The spinners turn in 100 ms steps from a timer (sidebarSpinner.ts): hold them at one angle for both captures.
+  // The spinners turn in 80 ms steps from a timer (sidebarSpinner.ts): hold them at one angle for both captures.
   const holdSpinners = document.createElement('style')
   holdSpinners.textContent = 'svg[data-sidebar-spinner] { rotate: 0deg !important; }'
   document.head.append(holdSpinners)
@@ -242,8 +242,8 @@ it('draws a receding working row as v1 does and brings it to full ink on hover',
 
 const sidebarSpinners = () => [...document.querySelectorAll<SVGSVGElement>('[data-testid="sidebar-row-card"] svg[data-sidebar-spinner]')]
 
-// PERF-P0-04 + INV-08: one timer turns every visible spinner through its inline rotate in discrete 1 Hz steps
-// (1000 ms, 45 deg per step) in one shared phase, without a compositor animation.
+// PERF-P0-04 + INV-08: one shared timer turns every visible spinner through its inline rotate in discrete 80 ms steps
+// (12 x 30 deg = 960 ms full rotation, 12.5 Hz) in one shared phase, without a compositor animation.
 it('turns the working rows spinners in shared steps without a compositor animation', async () => {
   const spinners = sidebarSpinners()
   expect(spinners.length).toBeGreaterThan(1)
@@ -252,10 +252,10 @@ it('turns the working rows spinners in shared steps without a compositor animati
   await vi.waitFor(() => expect(angles()[0]).toMatch(/deg$/))
   const first = angles()
   expect(new Set(first).size).toBe(1)
-  await vi.waitFor(() => expect(angles()[0]).not.toBe(first[0]), { timeout: 2500, interval: 25 })
+  await vi.waitFor(() => expect(angles()[0]).not.toBe(first[0]), { timeout: 1000, interval: 20 })
   expect(new Set(angles()).size).toBe(1)
   const step = Number.parseFloat(angles()[0]!)
-  expect(step % 45).toBe(0)
+  expect(step % 30).toBe(0)
   // A spinner that leaves the screen stops turning: while the first spinner (kept on screen) steps on twice, the
   // others, hidden, keep the angle they had.
   const [control, ...rest] = spinners
@@ -266,10 +266,10 @@ it('turns the working rows spinners in shared steps without a compositor animati
     expect(hidden.length).toBeGreaterThan(0)
     await frames(3)
     const heldAt = control!.style.rotate
-    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(heldAt), { timeout: 2500, interval: 25 })
+    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(heldAt), { timeout: 1000, interval: 20 })
     const held = hidden.map((svg) => svg.style.rotate)
     const next = control!.style.rotate
-    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(next), { timeout: 2500, interval: 25 })
+    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(next), { timeout: 1000, interval: 20 })
     expect(hidden.map((svg) => svg.style.rotate)).toEqual(held)
   } finally {
     for (const row of rows) row.style.removeProperty('display')

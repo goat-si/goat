@@ -176,8 +176,12 @@ pub(crate) fn member_or_revoked(view: &View, key: &str) -> bool {
     view.member_by_noise(key).is_some() || view.revoked.values().any(|m| m.noise_pub == key)
 }
 
-/// `admitClient` with no live registration of any service (`clients.go:159-178`).
+/// `admitClient` with no live registration of any service (`clients.go:159-178`). As in Go, a payload carrying both an
+/// `assertion` and a `tempWebGrant` is refused plainly before anything else, never explained.
 fn no_registration(view: &View, offer: &Offer<'_>) -> Decision {
+    if offer.payload.client_credential().is_err() {
+        return Decision::Refuse { code: 0 };
+    }
     let name = offer.payload.name.as_deref().unwrap_or_default();
     if offer.payload.stream != "service"
         || !valid_service_name(name)
@@ -192,4 +196,54 @@ fn no_registration(view: &View, offer: &Offer<'_>) -> Decision {
         };
     }
     Decision::Refuse { code: 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use goat2_pen_net::conn::pipe;
+    use goat2_pen_proto::login::{Assertion, AssertionBody, TempWebGrantV1};
+    use goat2_pen_proto::responder::route::Route;
+
+    use super::*;
+
+    fn decide(payload: &SessionPayload) -> Decision {
+        let (conn, _peer) = pipe();
+        let offer = Offer {
+            kind: goat2_pen_proto::noise::KIND_SESSION,
+            remote: &[9; 32],
+            payload,
+            route: &Route::Client,
+            conn: &conn,
+            canonical: true,
+        };
+        default_decision(DeskPath::Client, &View::default(), &offer)
+    }
+
+    fn assertion() -> Assertion {
+        Assertion {
+            body: b"{}".to_vec(),
+            sig: [7; 64],
+            claims: AssertionBody::default(),
+        }
+    }
+
+    /// `clients.go:160-163`: both credentials are refused plainly (4401) ahead of the explained `unregistered`.
+    #[test]
+    fn both_credentials_are_refused_before_the_unregistered_answer() {
+        let mut p = SessionPayload::service(CLIENTS_SERVICE, true);
+        assert!(
+            matches!(decide(&p), Decision::Explain { reason } if reason == REFUSED_UNREGISTERED)
+        );
+        p.assertion = Some(assertion());
+        assert!(
+            matches!(decide(&p), Decision::Explain { reason } if reason == REFUSED_UNREGISTERED)
+        );
+        p.assertion = None;
+        p.temp_web_grant = Some(TempWebGrantV1::default());
+        assert!(
+            matches!(decide(&p), Decision::Explain { reason } if reason == REFUSED_UNREGISTERED)
+        );
+        p.assertion = Some(assertion());
+        assert!(matches!(decide(&p), Decision::Refuse { code: 0 }));
+    }
 }

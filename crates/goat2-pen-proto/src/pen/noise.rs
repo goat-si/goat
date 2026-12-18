@@ -6,6 +6,7 @@ use crate::pen::identity::{
     IdentityError, PenIdentity, decode_b64url, encode_b64url, fill_random, valid_x25519_public,
     x25519_dh, x25519_public_from_private,
 };
+use crate::pen::login::{Assertion, TempWebGrantV1};
 use crate::pen::wire::{ChannelTag, close_code};
 use blake2::Blake2s256;
 use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit, Nonce};
@@ -90,7 +91,11 @@ impl NoiseError {
 
 /// Handshake message 1 payload (`pen/internal/session/session.go:53-74`).
 /// Field order matches Go struct serialization exactly.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `assertion` and `tempWebGrant` are a non-member client's credentials (`session.go:62-67`), decoded as Go decodes
+/// them: an assertion it cannot read, or a grant with a member of the wrong type, fails the payload; `null` is absent.
+/// Both may decode together; admission never accepts that ([`SessionPayload::client_credential`]).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionPayload {
     pub v: i32,
     pub stream: String,
@@ -102,13 +107,75 @@ pub struct SessionPayload {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<i32>,
+    /// A login service assertion binding the initiator's Noise key to the account this node is bound to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<Assertion>,
+    /// A phone-signed temporary web session grant.
+    #[serde(
+        default,
+        rename = "tempWebGrant",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub temp_web_grant: Option<TempWebGrantV1>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pq: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rekey: Option<u64>,
 }
 
+impl std::fmt::Debug for SessionPayload {
+    /// Every member, with the credentials shown only as present: an assertion names the account's email.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct Redacted;
+        impl std::fmt::Debug for Redacted {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("<redacted>")
+            }
+        }
+        f.debug_struct("SessionPayload")
+            .field("v", &self.v)
+            .field("stream", &self.stream)
+            .field("port", &self.port)
+            .field("invite", &self.invite)
+            .field("name", &self.name)
+            .field("refusal", &self.refusal)
+            .field("assertion", &self.assertion.as_ref().map(|_| Redacted))
+            .field(
+                "temp_web_grant",
+                &self.temp_web_grant.as_ref().map(|_| Redacted),
+            )
+            .field("pq", &self.pq)
+            .field("rekey", &self.rekey)
+            .finish()
+    }
+}
+
+/// The one client credential a payload carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClientCredential<'a> {
+    Assertion(&'a Assertion),
+    TempWebGrant(&'a TempWebGrantV1),
+}
+
+/// A payload carrying both an `assertion` and a `tempWebGrant`, which Go never admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("noise: payload carries both assertion and tempWebGrant")]
+pub struct ConflictingCredentials;
+
 impl SessionPayload {
+    /// The client credential, if any. Both at once is Go's first refusal of a non-member client, before any other
+    /// check (`pen/internal/daemon/clients.go:160-163`, plain 4401).
+    pub fn client_credential(
+        &self,
+    ) -> Result<Option<ClientCredential<'_>>, ConflictingCredentials> {
+        match (&self.assertion, &self.temp_web_grant) {
+            (Some(_), Some(_)) => Err(ConflictingCredentials),
+            (Some(a), None) => Ok(Some(ClientCredential::Assertion(a))),
+            (None, Some(g)) => Ok(Some(ClientCredential::TempWebGrant(g))),
+            (None, None) => Ok(None),
+        }
+    }
+
     pub fn service(name: impl Into<String>, ask_refusal: bool) -> Self {
         Self {
             v: 1,
@@ -117,6 +184,8 @@ impl SessionPayload {
             invite: None,
             name: Some(name.into()),
             refusal: ask_refusal.then_some(1),
+            assertion: None,
+            temp_web_grant: None,
             pq: None,
             rekey: None,
         }
@@ -130,6 +199,8 @@ impl SessionPayload {
             invite: Some(invite.into()),
             name: Some(name.into()),
             refusal: None,
+            assertion: None,
+            temp_web_grant: None,
             pq: None,
             rekey: None,
         }
@@ -143,6 +214,8 @@ impl SessionPayload {
             invite: None,
             name: None,
             refusal: None,
+            assertion: None,
+            temp_web_grant: None,
             pq: None,
             rekey: None,
         }
@@ -156,6 +229,8 @@ impl SessionPayload {
             invite: Some(invite.into()),
             name: Some(name.into()),
             refusal: None,
+            assertion: None,
+            temp_web_grant: None,
             pq: None,
             rekey: None,
         }
