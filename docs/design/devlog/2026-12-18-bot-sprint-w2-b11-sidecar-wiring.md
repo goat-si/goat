@@ -104,6 +104,10 @@ Other event types reach an injectable app event sink, which B-05 can wire from a
 | 1 | `8a76809240` | FAIL (6 P0, 8 P1) | `019e456e0d` |
 | 2 | `019e456e0d` | FAIL (5 P0, 7 P1) | `3cb5ec494b` |
 | 3 | `3cb5ec494b` | FAIL (3 P0, 6 P1) | `1d4cfa7d1b` |
+| 4 | `1d4cfa7d1b` | FAIL (2 P0, 2 P1) | `7919de0271` |
+| 5 | `7919de0271` | FAIL (0 P0, 1 P1) | `5d956b8092` |
+| 6 | `5d956b8092` | FAIL (0 P0, 1 P1, 3 P2) | `2038b296e5` |
+| 7 | `ROUND7_HEAD` | ROUND7_VERDICT | |
 
 Decisions taken in response (each has a regression test in
 `crates/goat2-host-channels/src/sidecar_bridge/tests.rs`):
@@ -130,6 +134,27 @@ Decisions taken in response (each has a regression test in
   base URL. The token is redacted from inbound data (raw and after JSON decoding), SSE ids, event
   types and ack bodies at the transport boundary. A token-bearing upsert is refused before a
   Pen 2 relay and again at peer admission.
+- **Credential rollback (rounds 4 and 5).** The bound token is checked before any endpoint
+  state is retired. A save that rotates the token first reads the stored token, and a read
+  failure fails the save before the slot is stopped. A failed token write is reported and
+  leaves the previous token in place without a restoring write (the secret store keeps the old
+  value on a failed write). If the manifest cannot be saved after a successful token write, the
+  previous token is put back, and the previous generation restarts only when that succeeded.
+  Otherwise the slot stays stopped and the error says why. Tests use an injectable secret
+  store that fails on demand.
+- **Credential revision (round 6).** The stored token and the manifest carry the same
+  non-secret `credentialRevision` (32 hex characters, new on every token change). A token is
+  used only with a manifest naming its revision. A failed rollback therefore stays stopped
+  through a manual reconnect and a host restart, until the owner saves the slot again with a
+  token.
+- **Fix-forward (round 6 P2s).** The Connectors Hub shows sidecar status only on this host's
+  cards (a remote machine's card has no local slot to read). The Open DM warning and the
+  summary badge appear only while no sender is listed, since a listed sender set still
+  restricts senders. The blocked-replay regression waits on admission and registration
+  signals instead of fixed sleeps.
+- **Launch status.** A slot whose stream is being launched shows as starting, and a launch
+  failure shows as failed with its error. Settings reloads after a save and while a slot
+  settles.
 - **Endpoint epochs.** The first start records the slot's endpoint. A start on another endpoint
   drops the old inbound ledger, cursor and conversation routes and fails held replies, in one
   transaction; a failure keeps the slot stopped. Thread ids hash slot, endpoint, bot and
