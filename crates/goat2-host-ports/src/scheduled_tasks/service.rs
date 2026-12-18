@@ -385,13 +385,16 @@ impl ScheduledTaskService {
             check(&existing, &mut req)?;
             // Read after the check: it may adjust the request.
             let routing_change = req.webhook_routing.clone();
+            let routing_patch = req.webhook_routing_patch.clone();
             let existing_routing = store.webhook_routing(&existing.id)?;
             let updated = updated_task_record(existing, req, now_ms)?;
-            let routing = match routing_change {
-                Some(change) => change,
+            let routing = match (routing_change, routing_patch) {
+                (Some(change), _) => change,
+                // Applied to the routing as stored now, under the same lock as the write.
+                (None, Some(patch)) => patch.apply(existing_routing),
                 // A schedule that stops being a webhook drops its routing.
-                None if !updated.schedule.is_webhook() => None,
-                None => existing_routing,
+                (None, None) if !updated.schedule.is_webhook() => None,
+                (None, None) => existing_routing,
             };
             // Re-validated on every write: unbinding a `post` task is refused.
             let routing = check_routing(&updated, routing)?;

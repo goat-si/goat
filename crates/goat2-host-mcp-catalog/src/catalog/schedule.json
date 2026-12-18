@@ -944,6 +944,12 @@
           },
           "additionalProperties": false
         },
+        "signatureHeader": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Signature header scrubbed from the sample like a live delivery; default: the saved task's signature.header."
+        },
         "evaluateSemanticFilter": {
           "type": "boolean",
           "description": "Call the classifier when configured (default true); false skips the model call."

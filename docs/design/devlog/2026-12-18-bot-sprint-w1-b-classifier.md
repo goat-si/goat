@@ -105,6 +105,12 @@ A webhook-triggered scheduled task can:
   unreadable routing read as the default during the drift check). Both fixed in the final commit (`WebhookFiring`
   context; unreadable routing refuses).
 
+- PR #6401 verifier (BOT-VERIFIER-ASTRA) on `83f6b0680a`: two ratchet overruns (`scheduled_tasks/mod.rs` over 1,000
+  lines; one new production `.expect()`), header/query values not passed through the secret ruleset, the
+  dry run not scrubbing the saved signature header, and routing merged from a copy read before the locked update.
+  Fixed in a follow-up commit on top of `83f6b0680a` with red-to-green tests (the two redaction tests fail with
+  the fixes disabled and pass with them).
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use goat2_host_gateway::gateway::store::PendingWebhook;
+use goat2_host_gateway::gateway::webhooks::scrub_webhook_headers;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -30,14 +31,16 @@ pub struct WebhookSample {
     pub query: String,
 }
 
-/// The [PendingWebhook] the gateway would hand the runner for `sample`. Header names are
-/// lower-cased like the gateway's; a JSON body without a content type gets `application/json`.
-pub fn sample_delivery(task_id: &str, sample: &WebhookSample) -> PendingWebhook {
-    let mut headers: BTreeMap<String, String> = sample
-        .headers
-        .iter()
-        .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
-        .collect();
+/// The [PendingWebhook] the gateway would hand the runner for `sample`: headers pass the gateway's own
+/// [scrub_webhook_headers] (lower-cased names, credential-named headers and the task's configured
+/// `signature_header` redacted, internal relay headers dropped), and a JSON body without a content type
+/// gets `application/json`.
+pub fn sample_delivery(
+    task_id: &str,
+    sample: &WebhookSample,
+    signature_header: Option<&str>,
+) -> PendingWebhook {
+    let mut headers = scrub_webhook_headers(&sample.headers, signature_header);
     let body = match &sample.body {
         Value::String(raw) => raw.clone().into_bytes(),
         Value::Null => Vec::new(),
@@ -252,6 +255,7 @@ mod tests {
                     .collect(),
                 query: String::new(),
             },
+            None,
         )
     }
 
@@ -290,6 +294,7 @@ mod tests {
                 .collect(),
                 query: "x=1".into(),
             },
+            None,
         );
         assert_eq!(raw.body, b"a=1&b=2");
         assert_eq!(raw.query, "x=1");
@@ -418,5 +423,71 @@ mod tests {
                 thread_id: "thr-1".into()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn dry_run_scrubs_the_saved_and_inline_signature_header_like_the_gateway() {
+        use crate::api::SurfaceResult;
+        use crate::core::mcp_ops::run_schedule_test_filter;
+        use crate::mcp::schedule::ScheduleTestFilterArgs;
+        use crate::scheduled_tasks::{
+            CreateTaskRequest, ScheduledTaskService, StoredSchedule, StoredWebhookSignature,
+        };
+        let svc = ScheduledTaskService::in_memory(None).unwrap();
+        let id = svc
+            .create_task(CreateTaskRequest {
+                project_id: "p".into(),
+                title: "signed".into(),
+                prompt: "sig={{headers.x-integrity}} event={{headers.x-event}}".into(),
+                schedule: StoredSchedule::Webhook {
+                    signature: Some(StoredWebhookSignature {
+                        header: "X-Integrity".into(),
+                        prefix: None,
+                        encoding: None,
+                        required: None,
+                        secret_set: false,
+                        secret_ref: None,
+                    }),
+                    max_delivery_age_minutes: None,
+                    dedupe: None,
+                    filters: None,
+                    allow_checks_without_pull_request: None,
+                },
+                ..Default::default()
+            })
+            .unwrap()
+            .scheduled_task_id;
+        let text_of = |result: SurfaceResult| match result {
+            SurfaceResult::Ok { value, .. } => value["rendered"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            other => panic!("dry run failed: {other:?}"),
+        };
+
+        // The saved task's signature header is scrubbed, as the live gateway does.
+        let saved: ScheduleTestFilterArgs = serde_json::from_value(json!({
+            "scheduledTaskId": id,
+            "deliveryMode": "post",
+            "sample": {"headers": {
+                "X-Integrity": "sha256=raw-sig-value",
+                "X-Event": "push",
+                "X-Goat-Internal-Relay": "drop-me"
+            }}
+        }))
+        .unwrap();
+        let text = text_of(run_schedule_test_filter(&svc, "p", "thr-caller", saved, None).await);
+        assert_eq!(text, "sig=[redacted] event=push");
+
+        // An inline signature header is scrubbed too, with no saved task.
+        let inline: ScheduleTestFilterArgs = serde_json::from_value(json!({
+            "prompt": "{{headers.x-custom-sig}}|{{headers.x-goat-internal-relay}}",
+            "deliveryMode": "post",
+            "signatureHeader": "X-Custom-Sig",
+            "sample": {"headers": {"X-Custom-Sig": "abc123", "X-Goat-Internal-Relay": "drop-me"}}
+        }))
+        .unwrap();
+        let text = text_of(run_schedule_test_filter(&svc, "p", "thr-caller", inline, None).await);
+        assert_eq!(text, "[redacted]|");
     }
 }

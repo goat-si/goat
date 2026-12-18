@@ -257,6 +257,22 @@ impl ScheduleTriggerInput {
         self.semantic_filter.is_some() || self.delivery_mode.is_some()
     }
 
+    /// A webhook trigger that only changes the routing: on `schedule.update` it leaves the stored
+    /// trigger (signature, age, dedupe, filters) as it is instead of replacing it, so an omitted
+    /// `signature` is never read as "clear the signature".
+    pub fn is_routing_only(&self) -> bool {
+        self.kind == ScheduleTriggerKind::Webhook
+            && self.has_routing_fields()
+            && self.every_ms.is_none()
+            && self.time_of_day.is_none()
+            && self.weekdays.is_none()
+            && self.signature.is_none()
+            && self.max_delivery_age_minutes.is_none()
+            && self.dedupe.is_none()
+            && self.filters.is_none()
+            && self.allow_checks_without_pull_request.is_none()
+    }
+
     fn sets_webhook_options(&self) -> bool {
         self.signature.as_ref().is_some_and(Option::is_some)
             || self
@@ -481,6 +497,10 @@ pub struct ScheduleTestFilterArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_mode: Option<WebhookDeliveryModeInput>,
     pub sample: WebhookSampleInput,
+    /// The signature header the gateway scrubs from the sample, as for a live delivery; default:
+    /// the saved task's `signature.header`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_header: Option<String>,
     /// Call the semantic classifier (one model call). Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluate_semantic_filter: Option<bool>,
@@ -534,6 +554,9 @@ pub fn validate_test_filter(args: &ScheduleTestFilterArgs) -> Result<(), String>
     }
     if let Some(filter) = args.semantic_filter.as_ref() {
         validate_semantic_filter("semanticFilter", filter)?;
+    }
+    if let Some(header) = args.signature_header.as_deref() {
+        validate_nonblank_bounded("signatureHeader", header, MAX_ID_UTF16)?;
     }
     let body_bytes = match &args.sample.body {
         Value::String(raw) => raw.len(),

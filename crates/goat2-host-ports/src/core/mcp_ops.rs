@@ -247,25 +247,26 @@ pub fn convert_webhook_filter(
     }
 }
 
-/// The webhook routing (B-06) a trigger asks for: `None` keeps the task's routing (no routing
-/// field given, or not a webhook trigger, whose routing the service drops). Otherwise each given
-/// field replaces (`null` clears) the one in `existing` and omitted fields keep theirs.
-pub fn convert_webhook_routing(
+/// The field-level routing change (B-06) a trigger asks for, applied by the service to the routing
+/// as stored inside its locked update: `None` when the trigger names no routing field or is not a
+/// webhook trigger (whose routing the service drops). Each given field is set, `null` clears it,
+/// an omitted field keeps the stored one. A create applies it to no routing.
+pub fn webhook_routing_patch(
     trigger: &crate::mcp::schedule::ScheduleTriggerInput,
-    existing: Option<&crate::scheduled_tasks::StoredWebhookRouting>,
-) -> Option<Option<crate::scheduled_tasks::StoredWebhookRouting>> {
+) -> Option<crate::scheduled_tasks::WebhookRoutingPatch> {
     use crate::mcp::schedule::ScheduleTriggerKind;
     if trigger.kind != ScheduleTriggerKind::Webhook || !trigger.has_routing_fields() {
         return None;
     }
-    let mut routing = existing.cloned().unwrap_or_default();
-    if let Some(filter) = &trigger.semantic_filter {
-        routing.semantic_filter = filter.as_ref().map(|f| f.to_stored());
-    }
-    if let Some(mode) = trigger.delivery_mode {
-        routing.delivery_mode = mode.map(|m| m.to_stored()).unwrap_or_default();
-    }
-    Some((!routing.is_default()).then_some(routing))
+    Some(crate::scheduled_tasks::WebhookRoutingPatch {
+        semantic_filter: trigger
+            .semantic_filter
+            .as_ref()
+            .map(|filter| filter.as_ref().map(|f| f.to_stored())),
+        delivery_mode: trigger
+            .delivery_mode
+            .map(|mode| mode.map(|m| m.to_stored())),
+    })
 }
 
 /// `schedule.test_filter` (B-06): dry-runs a webhook task's admission on a sample without
@@ -290,12 +291,13 @@ pub async fn run_schedule_test_filter(
     if let Err(msg) = crate::mcp::schedule::validate_test_filter(&args) {
         return invalid(msg);
     }
-    let (mut filters, mut routing, mut prompt, mut bound, task_id) =
+    let (mut filters, mut routing, mut prompt, mut bound, task_id, saved_signature_header) =
         match args.scheduled_task_id.as_deref() {
             None => (
                 Vec::new(),
                 StoredWebhookRouting::default(),
                 String::new(),
+                None,
                 None,
                 None,
             ),
@@ -319,7 +321,10 @@ pub async fn run_schedule_test_filter(
                         false,
                     );
                 }
-                let StoredSchedule::Webhook { filters, .. } = &task.schedule else {
+                let StoredSchedule::Webhook {
+                    filters, signature, ..
+                } = &task.schedule
+                else {
                     return invalid(format!("scheduled task '{id}' is not a webhook task"));
                 };
                 let routing = match service.webhook_routing(id) {
@@ -332,6 +337,7 @@ pub async fn run_schedule_test_filter(
                     task.prompt.clone(),
                     task.bound_thread_id.clone(),
                     Some(task.id.clone()),
+                    signature.as_ref().map(|s| s.header.clone()),
                 )
             }
         };
@@ -360,7 +366,13 @@ pub async fn run_schedule_test_filter(
         headers: args.sample.headers.clone().unwrap_or_default(),
         query: args.sample.query.clone().unwrap_or_default(),
     };
-    let delivery = sample_delivery(task_id.as_deref().unwrap_or("dry-run"), &sample);
+    // Scrub like the live gateway: the inline signature header, else the saved task's.
+    let signature_header = args.signature_header.clone().or(saved_signature_header);
+    let delivery = sample_delivery(
+        task_id.as_deref().unwrap_or("dry-run"),
+        &sample,
+        signature_header.as_deref(),
+    );
     let report = dry_run(
         DryRunInput {
             filters: &filters,

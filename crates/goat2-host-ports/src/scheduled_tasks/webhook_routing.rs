@@ -101,9 +101,67 @@ impl StoredWebhookRouting {
     }
 }
 
+/// A field-level change to a task's routing, applied to the stored routing inside the locked
+/// update (B-06): `None` keeps a field, `Some(None)` clears it, `Some(Some(v))` sets it. A concurrent edit
+/// of another field is never lost to an earlier copy of the whole routing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WebhookRoutingPatch {
+    pub semantic_filter: Option<Option<StoredSemanticFilter>>,
+    pub delivery_mode: Option<Option<StoredWebhookDeliveryMode>>,
+}
+
+impl WebhookRoutingPatch {
+    /// The routing after this patch; `None` when nothing is left configured.
+    pub fn apply(&self, existing: Option<StoredWebhookRouting>) -> Option<StoredWebhookRouting> {
+        let mut routing = existing.unwrap_or_default();
+        if let Some(filter) = &self.semantic_filter {
+            routing.semantic_filter = filter.clone();
+        }
+        if let Some(mode) = self.delivery_mode {
+            routing.delivery_mode = mode.unwrap_or_default();
+        }
+        (!routing.is_default()).then_some(routing)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_patch_changes_only_the_fields_it_names() {
+        let stored = StoredWebhookRouting {
+            semantic_filter: Some(StoredSemanticFilter {
+                instruction: "failed deploy".into(),
+                min_confidence: 0.6,
+            }),
+            delivery_mode: StoredWebhookDeliveryMode::Post,
+        };
+        let mode_only = WebhookRoutingPatch {
+            delivery_mode: Some(Some(StoredWebhookDeliveryMode::Run)),
+            ..Default::default()
+        };
+        let after = mode_only.apply(Some(stored.clone())).unwrap();
+        assert_eq!(after.semantic_filter, stored.semantic_filter);
+        assert_eq!(after.delivery_mode, StoredWebhookDeliveryMode::Run);
+        let clear_filter = WebhookRoutingPatch {
+            semantic_filter: Some(None),
+            ..Default::default()
+        };
+        let after = clear_filter.apply(Some(stored.clone())).unwrap();
+        assert_eq!(after.semantic_filter, None);
+        assert_eq!(after.delivery_mode, StoredWebhookDeliveryMode::Post);
+        let clear_all = WebhookRoutingPatch {
+            semantic_filter: Some(None),
+            delivery_mode: Some(None),
+        };
+        assert_eq!(clear_all.apply(Some(stored.clone())), None);
+        assert_eq!(
+            WebhookRoutingPatch::default().apply(Some(stored.clone())),
+            Some(stored)
+        );
+        assert_eq!(WebhookRoutingPatch::default().apply(None), None);
+    }
 
     fn semantic(instruction: &str, min_confidence: f64) -> StoredWebhookRouting {
         StoredWebhookRouting {
@@ -331,5 +389,102 @@ mod tests {
                 StoredWebhookDeliveryMode::Post
             );
         }
+    }
+
+    #[test]
+    fn routing_only_triggers_and_patches_from_mcp_input() {
+        use crate::core::mcp_ops::webhook_routing_patch;
+        use crate::mcp::schedule::ScheduleTriggerInput;
+        let trigger = |value: serde_json::Value| -> ScheduleTriggerInput {
+            serde_json::from_value(value).unwrap()
+        };
+        let mode_only = trigger(serde_json::json!({"type": "webhook", "deliveryMode": "post"}));
+        assert!(mode_only.is_routing_only());
+        assert_eq!(
+            webhook_routing_patch(&mode_only),
+            Some(WebhookRoutingPatch {
+                semantic_filter: None,
+                delivery_mode: Some(Some(StoredWebhookDeliveryMode::Post)),
+            })
+        );
+        let cleared = trigger(serde_json::json!({"type": "webhook", "semanticFilter": null}));
+        assert!(cleared.is_routing_only());
+        assert_eq!(
+            webhook_routing_patch(&cleared).unwrap().semantic_filter,
+            Some(None)
+        );
+        // Any trigger option, a null signature included, makes it a full trigger replacement.
+        for full in [
+            serde_json::json!({"type": "webhook", "deliveryMode": "post", "signature": null}),
+            serde_json::json!({"type": "webhook", "deliveryMode": "post", "filters": []}),
+            serde_json::json!({"type": "webhook"}),
+        ] {
+            assert!(!trigger(full.clone()).is_routing_only(), "{full}");
+        }
+        let interval = trigger(serde_json::json!({"type": "interval", "everyMs": 60000}));
+        assert!(!interval.is_routing_only());
+        assert_eq!(webhook_routing_patch(&interval), None);
+    }
+
+    #[test]
+    fn a_routing_patch_is_applied_to_the_routing_as_stored() {
+        use crate::scheduled_tasks::{
+            CreateTaskRequest, ScheduledTaskService, StoredSchedule, UpdateTaskRequest,
+        };
+        let svc = ScheduledTaskService::in_memory(None).unwrap();
+        let id = svc
+            .create_task(CreateTaskRequest {
+                project_id: "p".into(),
+                title: "hook".into(),
+                prompt: "x".into(),
+                bound_thread_id: Some("thr-1".into()),
+                schedule: StoredSchedule::Webhook {
+                    signature: None,
+                    max_delivery_age_minutes: None,
+                    dedupe: None,
+                    filters: None,
+                    allow_checks_without_pull_request: None,
+                },
+                webhook_routing: Some(StoredWebhookRouting {
+                    semantic_filter: Some(StoredSemanticFilter {
+                        instruction: "failed deploy".into(),
+                        min_confidence: 0.6,
+                    }),
+                    delivery_mode: StoredWebhookDeliveryMode::Run,
+                }),
+                ..Default::default()
+            })
+            .unwrap()
+            .scheduled_task_id;
+        // Another writer changed the filter after this caller read the task: the patch only
+        // touches the delivery mode, so that edit survives.
+        svc.update_task(UpdateTaskRequest {
+            id: id.clone(),
+            webhook_routing: Some(Some(StoredWebhookRouting {
+                semantic_filter: Some(StoredSemanticFilter {
+                    instruction: "failed prod deploy".into(),
+                    min_confidence: 0.8,
+                }),
+                delivery_mode: StoredWebhookDeliveryMode::Run,
+            })),
+            ..Default::default()
+        })
+        .unwrap();
+        let view = svc
+            .update_task(UpdateTaskRequest {
+                id: id.clone(),
+                webhook_routing_patch: Some(WebhookRoutingPatch {
+                    delivery_mode: Some(Some(StoredWebhookDeliveryMode::Post)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let routing = view.webhook_routing.unwrap();
+        assert_eq!(routing.delivery_mode, StoredWebhookDeliveryMode::Post);
+        assert_eq!(
+            routing.semantic_filter.unwrap().instruction,
+            "failed prod deploy"
+        );
     }
 }

@@ -418,6 +418,7 @@ fn registry_schema_fields_match_structs() {
                             "headers": {"x-github-event": "check_run"},
                             "query": "repo=goat"
                         },
+                        "signatureHeader": "x-integrity",
                         "evaluateSemanticFilter": false
                     }),
                 );

@@ -51,6 +51,11 @@ fn is_credential_path(tail: &str) -> bool {
         || tail.split('.').any(credential)
         || decoded.split('.').any(credential)
 }
+/// Header and query values pass the shared secret ruleset too (B-06): a secret-shaped value under
+/// an innocuous name (`X-Note`, `?ref=`) must not reach a prompt, the classifier or a post.
+fn redact_value(value: &str) -> String {
+    goat2_secret_redaction::redact_text(value)
+}
 fn safe_headers(req: &PendingWebhook) -> Map<String, Value> {
     req.headers
         .iter()
@@ -60,14 +65,14 @@ fn safe_headers(req: &PendingWebhook) -> Map<String, Value> {
                 Value::String(if credential(k) {
                     REDACTED_WEBHOOK_CREDENTIAL.into()
                 } else {
-                    v.clone()
+                    redact_value(v)
                 }),
             )
         })
         .collect()
 }
 fn safe_query(req: &PendingWebhook) -> String {
-    scrub_webhook_query(&req.query)
+    redact_value(&scrub_webhook_query(&req.query))
 }
 fn resolve_body(req: &PendingWebhook, tail: &str) -> Option<Value> {
     if tail.is_empty() {
@@ -105,13 +110,13 @@ fn resolve_header(req: &PendingWebhook, tail: &str) -> Option<Value> {
                 .find(|(k, _)| k.eq_ignore_ascii_case(tail))
                 .map(|(_, v)| v)
         })
-        .map(|v| Value::String(v.clone()))
+        .map(|v| Value::String(redact_value(v)))
 }
 fn resolve_query(req: &PendingWebhook, tail: &str) -> Option<Value> {
     if tail.is_empty() {
         return Some(Value::Object(
             url::form_urlencoded::parse(safe_query(req).as_bytes())
-                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                .map(|(k, v)| (k.into_owned(), Value::String(redact_value(&v))))
                 .collect(),
         ));
     }
@@ -124,7 +129,7 @@ fn resolve_query(req: &PendingWebhook, tail: &str) -> Option<Value> {
             if credential(&k) {
                 Value::String(REDACTED_WEBHOOK_CREDENTIAL.into())
             } else {
-                Value::String(v.into_owned())
+                Value::String(redact_value(&v))
             }
         })
 }
@@ -143,7 +148,7 @@ fn resolve(req: &PendingWebhook, expression: &str) -> Option<Value> {
             let query = safe_query(req);
             Some(Value::String(format!(
                 "POST {}{}{}\n{}\n\n{}",
-                req.path,
+                redact_value(&req.path),
                 if query.is_empty() { "" } else { "?" },
                 query,
                 headers,
@@ -156,7 +161,7 @@ fn resolve(req: &PendingWebhook, expression: &str) -> Option<Value> {
                 "headers" => resolve_header(req, sub_tail),
                 "query" => resolve_query(req, sub_tail),
                 "body" => resolve_body(req, sub_tail),
-                "path" if sub_tail.is_empty() => Some(Value::String(req.path.clone())),
+                "path" if sub_tail.is_empty() => Some(Value::String(redact_value(&req.path))),
                 _ => None,
             }
         }
@@ -282,7 +287,9 @@ fn interpolate(
         }
     };
     for caps in re.captures_iter(template) {
-        let whole = caps.get(0).expect("whole match");
+        let Some(whole) = caps.get(0) else {
+            continue;
+        };
         out.push_str(&template[last..whole.start()]);
         last = whole.end();
         if full(&mut out) {
@@ -710,6 +717,39 @@ mod tests {
         let form_opaque_body = String::from_utf8(with_redacted_body(&form_opaque).body).unwrap();
         assert!(!form_opaque_body.contains("opaque-6"));
         assert!(form_opaque_body.contains("author=ann"));
+    }
+
+    #[test]
+    fn secret_shaped_header_and_query_values_are_redacted_under_innocuous_names() {
+        // Assembled at runtime so no secret-shaped literal sits in the source.
+        let github_like = ["gh", "p_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123"].concat();
+        let openai_like = ["sk", "-proj-", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd"].concat();
+        let mut req = request();
+        req.headers
+            .insert("x-note".into(), format!("see {github_like}"));
+        req.query = format!("ref={openai_like}&kind=test");
+        for template in [
+            "{{headers.x-note}}",
+            "{{headers.X-Note}}",
+            "{{headers}}",
+            "{{request.headers.x-note}}",
+            "{{query.ref}}",
+            "{{query}}",
+            "{{request.query.ref}}",
+            "{{request}}",
+        ] {
+            let (framed, _) = render(template, &req, "v");
+            let (post, _) = render_post(template, &req);
+            for text in [&framed, &post] {
+                assert!(!text.contains(&github_like), "{template}: {text}");
+                assert!(!text.contains(&openai_like), "{template}: {text}");
+            }
+        }
+        // Plain values still read normally.
+        assert_eq!(
+            render_post("{{query.kind}} {{headers.x-event}}", &req).0,
+            "test opened"
+        );
     }
 
     #[test]

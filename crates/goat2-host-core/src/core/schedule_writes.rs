@@ -7,9 +7,10 @@ use serde_json::json;
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::core::Host;
 use crate::core::peer_exec::err;
+use goat2_host_ports::core::mcp_ops::webhook_routing_patch;
 use goat2_host_ports::core::mcp_ops::{
-    convert_notification_policy, convert_schedule_trigger, convert_webhook_routing,
-    normalize_runtime_mode, runtime_mode_rank, schedule_error_to_surface,
+    convert_notification_policy, convert_schedule_trigger, normalize_runtime_mode,
+    runtime_mode_rank, schedule_error_to_surface,
 };
 pub use goat2_host_ports::core::mcp_ops::{schedule_create_refusal, schedule_update_refusal};
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
@@ -234,7 +235,7 @@ impl Host {
             .unwrap_or_else(|| derive_schedule_title(&args.prompt));
         let (schedule, webhook_secret, webhook_signature_secret_ref) =
             convert_schedule_trigger(&args.schedule);
-        let webhook_routing = convert_webhook_routing(&args.schedule, None).flatten();
+        let webhook_routing = webhook_routing_patch(&args.schedule).and_then(|p| p.apply(None));
         let policy = args
             .notification_policy
             .map(convert_notification_policy)
@@ -370,16 +371,9 @@ impl Host {
             None
         };
 
-        // B-06 routing fields merge into the stored routing (omitted fields keep theirs).
-        let webhook_routing = match &args.schedule {
-            Some(trigger) if trigger.has_routing_fields() => {
-                match (self.inner.bot.scheduled_tasks()).webhook_routing(&existing.id) {
-                    Ok(current) => convert_webhook_routing(trigger, current.as_ref()),
-                    Err(e) => return schedule_error_to_surface(e),
-                }
-            }
-            _ => None,
-        };
+        // B-06 routing fields are a field-level patch the service applies to the routing as stored,
+        // inside its locked update (omitted fields keep theirs; no earlier copy is written back).
+        let webhook_routing_patch = args.schedule.as_ref().and_then(webhook_routing_patch);
         let (
             schedule,
             preserve_webhook_filters,
@@ -388,6 +382,8 @@ impl Host {
             webhook_signature_secret_ref,
         ) = match &args.schedule {
             None => (None, false, false, None, None),
+            // Only routing fields: the stored trigger (signature included) stays as it is.
+            Some(trigger) if trigger.is_routing_only() => (None, false, false, None, None),
             Some(trigger) => {
                 let (sched, secret, secret_ref) = convert_schedule_trigger(trigger);
                 let is_wh = matches!(
@@ -433,7 +429,7 @@ impl Host {
             creator_runtime_mode: updated_creator_runtime_mode,
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
-            webhook_routing,
+            webhook_routing_patch,
             ..Default::default()
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())
