@@ -47,6 +47,11 @@ pub struct SidecarSlotManifest {
     pub outbound_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutdown_path: Option<String>,
+    /// Non-secret revision of the bearer token these settings were saved with (32 lowercase hex
+    /// characters, new on every token change). The stored token carries the same value and is used
+    /// only with a manifest naming it, so settings never run with a token saved for other ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_revision: Option<String>,
 }
 
 impl SidecarSlotManifest {
@@ -95,6 +100,7 @@ impl SidecarSlotManifest {
             health_path: keep(&input.health_path, existing.map(|e| &e.health_path)),
             outbound_path: keep(&input.outbound_path, existing.map(|e| &e.outbound_path)),
             shutdown_path: keep(&input.shutdown_path, existing.map(|e| &e.shutdown_path)),
+            credential_revision: existing.and_then(|e| e.credential_revision.clone()),
         };
         manifest.validate()?;
         Ok(manifest)
@@ -131,6 +137,11 @@ impl SidecarSlotManifest {
             if let Some(p) = path {
                 validate_request_path(field, p).map_err(|e| e.to_string())?;
             }
+        }
+        if let Some(revision) = &self.credential_revision
+            && !is_credential_revision(revision)
+        {
+            return Err("credentialRevision must be 32 lowercase hex characters".into());
         }
         if self.allowed_sender_ids.len() > MAX_ALLOWED_SENDERS {
             return Err(format!(
@@ -176,6 +187,18 @@ fn is_sender_id(id: &str) -> bool {
 }
 
 /// `^[a-z0-9][a-z0-9_-]{0,63}$`: safe as a file name and a secret name on every OS.
+/// A fresh credential revision: 32 lowercase hex characters.
+pub fn new_credential_revision() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+fn is_credential_revision(revision: &str) -> bool {
+    revision.len() == 32
+        && revision
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 pub fn validate_slot_id(slot_id: &str) -> Result<(), String> {
     let bytes = slot_id.as_bytes();
     let ok = !bytes.is_empty()

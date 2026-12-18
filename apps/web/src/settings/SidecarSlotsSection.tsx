@@ -321,7 +321,8 @@ export function SidecarSlotsSection({
               <Toggle on={draft.openDm} disabled={busy} label={t("settings.channels.sidecars.openDm")} onChange={(on) => setDraft((current) => ({ ...current, openDm: on }))} />
             </span>
           </div>
-          {draft.openDm ? <p data-sidecar-open-dm-warning role="alert" style={{ ...text(12, "var(--signal-danger)", 600), margin: 0 }}>{t("settings.channels.sidecars.openDmWarning")}</p> : null}
+          {draft.openDm && parseSenders(draft.senders).length === 0 ? <p data-sidecar-open-dm-warning role="alert" style={{ ...text(12, "var(--signal-danger)", 600), margin: 0 }}>{t("settings.channels.sidecars.openDmWarning")}</p> : null}
+          {draft.openDm && parseSenders(draft.senders).length > 0 ? <p data-sidecar-open-dm-limited style={{ ...text(12, "var(--fg-secondary)"), margin: 0 }}>{t("settings.channels.sidecars.openDmLimited")}</p> : null}
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", gap: 12 }}>
             <span style={text(13, "var(--fg-primary)", 500)}>{t("settings.channels.sidecars.allowAttachments")}</span>
             <span data-sidecar-field="allow-attachments">

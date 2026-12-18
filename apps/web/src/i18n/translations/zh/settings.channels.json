@@ -183,6 +183,7 @@
   "settings.channels.sidecars.failedCredentials": "凭据被拒绝",
   "settings.channels.sidecars.lastError": "最近的错误",
   "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDmLimited": "列出发送者时 Open DM 不起作用。只接受列出的发送者。",
   "settings.channels.sidecars.openDmOff": "关闭",
   "settings.channels.sidecars.openDmOn": "Open DM 已开启",
   "settings.channels.sidecars.openDmWarning": "Open DM 已开启。此槽位接受所有发送者。",

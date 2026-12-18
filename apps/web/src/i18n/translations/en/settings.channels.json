@@ -183,6 +183,7 @@
   "settings.channels.sidecars.failedCredentials": "Credentials rejected",
   "settings.channels.sidecars.lastError": "Last error",
   "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDmLimited": "Open DM has no effect while senders are listed. Only the listed senders are accepted.",
   "settings.channels.sidecars.openDmOff": "Off",
   "settings.channels.sidecars.openDmOn": "Open DM on",
   "settings.channels.sidecars.openDmWarning": "Open DM is on. This slot accepts every sender.",

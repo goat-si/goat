@@ -132,6 +132,9 @@ fn dir_lock(data_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
 struct BoundToken {
     base_url: String,
     token: String,
+    /// The manifest's [SidecarSlotManifest::credential_revision] this token was saved with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
 }
 
 pub struct SidecarBridge {
@@ -429,7 +432,8 @@ impl SidecarBridge {
         })
     }
 
-    /// The slot's token, only when it was entered for the manifest's current base URL.
+    /// The slot's token, only when it was entered for the manifest's current base URL and saved
+    /// with the manifest's credential revision.
     fn load_token(&self, m: &SidecarSlotManifest) -> Result<Option<SidecarSecret>, String> {
         let Some(bytes) = self
             .secrets
@@ -441,7 +445,7 @@ impl SidecarBridge {
         let Ok(bound) = serde_json::from_slice::<BoundToken>(&bytes) else {
             return Ok(None);
         };
-        if bound.base_url != m.base_url {
+        if bound.base_url != m.base_url || bound.revision != m.credential_revision {
             return Ok(None);
         }
         SidecarSecret::new(bound.token)
@@ -700,7 +704,7 @@ impl SidecarBridge {
                 "At most {MAX_SIDECAR_SLOTS} sidecar slots"
             )));
         }
-        let merged = SidecarSlotManifest::merged(&input, existing.as_ref())
+        let mut merged = SidecarSlotManifest::merged(&input, existing.as_ref())
             .map_err(UnifiedChannelError::InvalidRequest)?;
         let new_token = match input.bearer_token.as_ref() {
             Some(t) => Some(
@@ -737,9 +741,12 @@ impl SidecarBridge {
         };
         self.stop_slot(&slot_id, false).await;
         if let Some(token) = &new_token {
+            // A new token takes a new revision, so the previous settings never accept it.
+            merged.credential_revision = Some(manifest::new_credential_revision());
             let written = serde_json::to_vec(&BoundToken {
                 base_url: merged.base_url.clone(),
                 token: token.expose().to_owned(),
+                revision: merged.credential_revision.clone(),
             })
             .map_err(|e| e.to_string())
             .and_then(|bytes| {

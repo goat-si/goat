@@ -889,6 +889,17 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector("[data-sidecar-details]")?.textContent).toContain("http://127.0.0.1:8787");
   });
 
+  it("flags Open DM on the summary line only while no sender is listed", async () => {
+    setWebLocaleForTest("en");
+    const listed = failedSlot();
+    const slot: SidecarSlotView = { ...listed, settings: { ...listed.settings, allowedSenderIds: ["alice"] } };
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [slot] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    const line = host.querySelector("[data-sidecar-summary-line]");
+    expect(line?.textContent).toContain("Local bot");
+    expect(line?.querySelector('[data-sidecar-security="open-dm"]')).toBeNull();
+  });
+
   it("sends the bearer token on upsert, shows the open-DM warning, and never renders the token back", async () => {
     setWebLocaleForTest("en");
     const token = "sidecar-secret-token";
@@ -902,6 +913,13 @@ describe("ChannelsSettingsMain", () => {
     setInputValue(field("bearer-token") as HTMLInputElement, token);
     await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-field="open-dm"] button')?.click());
     expect(host.querySelector("[data-sidecar-open-dm-warning]")?.textContent).toContain("accepts every sender");
+    // With senders listed, Open DM admits only them: no "every sender" warning.
+    await act(async () => setInputValue(field("allowed-senders") as HTMLInputElement, "alice, bob"));
+    expect(host.querySelector("[data-sidecar-open-dm-warning]")).toBeNull();
+    expect(host.querySelector("[data-sidecar-open-dm-limited]")?.textContent).toContain("Only the listed senders");
+    await act(async () => setInputValue(field("allowed-senders") as HTMLInputElement, " , "));
+    expect(host.querySelector("[data-sidecar-open-dm-warning]")?.textContent).toContain("accepts every sender");
+    expect(host.querySelector("[data-sidecar-open-dm-limited]")).toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>('[data-sidecar-action="save"]')?.click());
     expect(botChannelPort.upsertSidecarSlot).toHaveBeenCalledWith(expect.objectContaining({
       slotId: "desk", bearerToken: token, openDm: true, allowAttachments: false, baseUrl: "http://127.0.0.1:8787",

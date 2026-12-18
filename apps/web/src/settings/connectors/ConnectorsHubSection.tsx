@@ -251,7 +251,7 @@ function InstalledConnectorCard({
             }
           />
         </div>
-        {connector.spec.tierKind === "sidecar" ? <ConnectorSidecarStatus slotId={connector.spec.slot_id} /> : null}
+        {connector.spec.tierKind === "sidecar" && remoteMachineId === null ? <ConnectorSidecarStatus slotId={connector.spec.slot_id} /> : null}
         {connector.healthDetail ? (
           <p className="line-clamp-2 pl-10.5 text-xs leading-relaxed text-muted-foreground">
             {connector.healthDetail}

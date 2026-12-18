@@ -44,6 +44,8 @@ struct FakeSink {
     replies: Mutex<HashMap<String, Vec<ChannelReplyItem>>>,
     /// Held by a test to keep deliveries waiting (the slot's queue then fills).
     hold: tokio::sync::Mutex<()>,
+    /// Deliveries that reached the sink (counted before waiting on [FakeSink::hold]).
+    entered: AtomicUsize,
     fail_reads: AtomicBool,
     /// When set, each delivery records how many SSE connects the mock had seen by then.
     connect_probe: Mutex<Option<Arc<Mock>>>,
@@ -59,6 +61,7 @@ impl FakeSink {
 #[async_trait]
 impl UnifiedChannelInboundSink for FakeSink {
     async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
+        self.entered.fetch_add(1, Ordering::SeqCst);
         let _held = self.hold.lock().await;
         if self.fail_deliver.load(Ordering::SeqCst) {
             return Err("bot busy".into());
@@ -144,6 +147,7 @@ fn manifest(slot_id: &str, base_url: &str) -> SidecarSlotManifest {
         health_path: None,
         outbound_path: None,
         shutdown_path: None,
+        credential_revision: None,
     }
 }
 
@@ -181,6 +185,7 @@ fn bound_token(base_url: &str, token: &str) -> Vec<u8> {
     serde_json::to_vec(&BoundToken {
         base_url: base_url.into(),
         token: token.into(),
+        revision: None,
     })
     .unwrap()
 }
@@ -2210,7 +2215,10 @@ async fn a_replay_blocked_across_an_endpoint_change_never_reaches_the_new_endpoi
     let held = sink.hold.lock().await;
     bridge.start(sink.clone());
     // The launch is replaying old-1 and waits inside the host admission.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_until("the replay reaches the host admission", || {
+        sink.entered.load(Ordering::SeqCst) == 1
+    })
+    .await;
     let input = SidecarSlotInput {
         slot_id: "relay".into(),
         display_name: "Relay".into(),
@@ -2237,7 +2245,17 @@ async fn a_replay_blocked_across_an_endpoint_change_never_reaches_the_new_endpoi
         slot.summary.is_some(),
         "a started slot reports its state at once"
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The save awaited the old launch's cancellation; the new generation registers only after
+    // its own replay, so by then every admission it could make has been made.
+    wait_until("the new generation registers", || {
+        bridge.registry.get("relay").is_some()
+    })
+    .await;
+    assert_eq!(
+        sink.entered.load(Ordering::SeqCst),
+        1,
+        "only the cancelled replay ever reached the host admission"
+    );
     assert!(
         sink.delivered().is_empty(),
         "the old endpoint's event never reaches the new one"
@@ -2595,7 +2613,81 @@ async fn a_token_that_cannot_be_put_back_leaves_the_slot_stopped() {
             stored_token(&secrets, &m).as_deref(),
             Some("sc_tok_rotated_not_restorable")
         );
+        // The stop holds: a manual reconnect finds no token saved for these settings.
+        assert!(matches!(
+            bridge.reconnect_slot("relay").await,
+            Err(UnifiedChannelError::NotAvailable(_))
+        ));
+        assert!(!slot_launched(&bridge, "relay"));
+        unlock_manifest_dir(dir.path());
+        bridge.shutdown().await;
+        // So does a host restart (a new bridge on the same data dir, with the real store).
+        let reopened = SidecarBridge::open_with(dir.path(), Some(tune)).unwrap();
+        let on_disk = reopened.manifests.load("relay").unwrap().unwrap();
+        assert_eq!(
+            on_disk, m,
+            "the previous settings are still the published ones"
+        );
+        assert!(reopened.load_token(&on_disk).unwrap().is_none());
+        assert!(reopened.start_slot(&on_disk).await.is_err());
+        assert!(!slot_launched(&reopened, "relay"));
+        // A corrective save with the token starts the slot again.
+        let BotChannelResult::SidecarSlot { .. } = reopened
+            .upsert_slot(rotate_input(&m, "Relay 3", "sc_tok_entered_again"))
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(slot_launched(&reopened, "relay"));
+        reopened.shutdown().await;
+        return;
     }
     unlock_manifest_dir(dir.path());
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_token_is_used_only_with_the_settings_revision_it_was_saved_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest("relay", EP);
+    let secrets = FlakySecrets::open(dir.path());
+    let bridge = bridge_over(dir.path(), &m, &secrets);
+    bridge
+        .upsert_slot(rotate_input(&m, "Relay 2", "sc_tok_with_a_revision"))
+        .await
+        .unwrap();
+    let saved = bridge.manifests.load("relay").unwrap().unwrap();
+    let revision = saved
+        .credential_revision
+        .clone()
+        .expect("a token save sets a revision");
+    assert_eq!(revision.len(), 32);
+    assert!(
+        !serde_json::to_string(&saved)
+            .unwrap()
+            .contains("sc_tok_with_a_revision")
+    );
+    assert_eq!(
+        bridge
+            .load_token(&saved)
+            .unwrap()
+            .map(|t| t.expose().to_owned())
+            .as_deref(),
+        Some("sc_tok_with_a_revision")
+    );
+    // Same URL, other revision (or none): refused.
+    let earlier = SidecarSlotManifest {
+        credential_revision: None,
+        ..saved.clone()
+    };
+    assert!(bridge.load_token(&earlier).unwrap().is_none());
+    // A save that keeps the token keeps the revision.
+    let mut keep = rotate_input(&saved, "Relay 3", "unused");
+    keep.bearer_token = None;
+    bridge.upsert_slot(keep).await.unwrap();
+    let kept = bridge.manifests.load("relay").unwrap().unwrap();
+    assert_eq!(kept.credential_revision.as_deref(), Some(revision.as_str()));
+    assert!(bridge.load_token(&kept).unwrap().is_some());
     bridge.shutdown().await;
 }

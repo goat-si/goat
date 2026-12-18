@@ -183,6 +183,7 @@
   "settings.channels.sidecars.failedCredentials": "Identifiants refusés",
   "settings.channels.sidecars.lastError": "Dernière erreur",
   "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDmLimited": "Open DM n’a aucun effet tant que des expéditeurs sont listés. Seuls les expéditeurs listés sont acceptés.",
   "settings.channels.sidecars.openDmOff": "Désactivé",
   "settings.channels.sidecars.openDmOn": "Open DM activé",
   "settings.channels.sidecars.openDmWarning": "Open DM est activé. Ce slot accepte chaque expéditeur.",

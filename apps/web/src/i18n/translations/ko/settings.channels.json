@@ -183,6 +183,7 @@
   "settings.channels.sidecars.failedCredentials": "자격 증명이 거부됨",
   "settings.channels.sidecars.lastError": "마지막 오류",
   "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDmLimited": "발신자가 등록되어 있으면 Open DM은 적용되지 않습니다. 등록된 발신자만 받습니다.",
   "settings.channels.sidecars.openDmOff": "꺼짐",
   "settings.channels.sidecars.openDmOn": "Open DM 켜짐",
   "settings.channels.sidecars.openDmWarning": "Open DM이 켜져 있습니다. 이 슬롯은 모든 발신자를 받습니다.",

@@ -183,6 +183,7 @@
   "settings.channels.sidecars.failedCredentials": "Credenciais recusadas",
   "settings.channels.sidecars.lastError": "Último erro",
   "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDmLimited": "Open DM não tem efeito enquanto houver remetentes listados. Só os remetentes listados são aceitos.",
   "settings.channels.sidecars.openDmOff": "Desligado",
   "settings.channels.sidecars.openDmOn": "Open DM ligado",
   "settings.channels.sidecars.openDmWarning": "Open DM está ligado. Este slot aceita todos os remetentes.",

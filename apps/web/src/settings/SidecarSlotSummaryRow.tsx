@@ -88,6 +88,8 @@ export function SidecarSlotSummaryRow({ slot }: { readonly slot: SidecarSlotView
   const receipt = slot.lastReceipt?.state;
   const settings = slot.settings;
   const rejected = credentialsRejected(slot);
+  // Open DM admits every sender only while no sender is listed (the host's sender policy).
+  const openToEveryone = settings.openDm && settings.allowedSenderIds.length === 0;
   const senders =
     settings.allowedSenderIds.length > 0
       ? settings.allowedSenderIds.join(", ")
@@ -106,7 +108,7 @@ export function SidecarSlotSummaryRow({ slot }: { readonly slot: SidecarSlotView
         <span data-sidecar-receipt={receipt ?? "none"} style={{ ...text(12, "var(--fg-secondary)"), flexShrink: 0, whiteSpace: "nowrap" }}>
           {receipt ? t(RECEIPT_KEY[receipt]) : t("settings.channels.sidecars.receipt.none")}
         </span>
-        {settings.openDm ? (
+        {openToEveryone ? (
           <span data-sidecar-security="open-dm" style={{ ...text(12, "var(--signal-danger)", 600), flexShrink: 0, whiteSpace: "nowrap" }}>{t("settings.channels.sidecars.openDmOn")}</span>
         ) : null}
         {settings.hasBearerToken ? null : (
