@@ -498,7 +498,7 @@ impl Runner {
                     let view = updated_task
                         .map(|t| t.to_view())
                         .unwrap_or_else(|| task.to_view());
-                    Ok(RunNowOutcome {
+                    let outcome = RunNowOutcome {
                         scheduled_task_id: task.id,
                         firing_id,
                         thread_id: task.bound_thread_id.unwrap_or_default(),
@@ -506,7 +506,9 @@ impl Runner {
                         run_id: None,
                         dispatch_status: "accepted".to_owned(),
                         task: view,
-                    })
+                    };
+                    note_routine_fired(host, &outcome, &task.title, webhook_id, automatic);
+                    Ok(outcome)
                 }
                 crate::team_routines::TeamRoutineRunStatus::Failed => {
                     let err_msg = record
@@ -810,7 +812,7 @@ impl Runner {
             .card(&target_tid)
             .map(|card| format!("[{}](goat-thread://v1/{})", card.title, card.id));
 
-        Ok(RunNowOutcome {
+        let outcome = RunNowOutcome {
             scheduled_task_id: task.id,
             firing_id,
             thread_id: target_tid.as_str().to_owned(),
@@ -818,8 +820,37 @@ impl Runner {
             run_id: run_id_str,
             dispatch_status: "accepted".to_owned(),
             task: view,
-        })
+        };
+        note_routine_fired(host, &outcome, &task.title, webhook_id, automatic);
+        Ok(outcome)
     }
+}
+
+/// Outbound webhooks (B-07): a firing that reached its thread or ran its team routine.
+fn note_routine_fired(
+    host: &Host,
+    outcome: &RunNowOutcome,
+    title: &str,
+    webhook_id: Option<&str>,
+    automatic: bool,
+) {
+    let trigger = if webhook_id.is_some() {
+        "webhook"
+    } else if automatic {
+        "schedule"
+    } else {
+        "manual"
+    };
+    host.outbound_webhooks()
+        .routine_fired(crate::gateway::outbound_webhooks::RoutineFiring {
+            task_id: &outcome.scheduled_task_id,
+            task_name: title,
+            firing_id: &outcome.firing_id,
+            thread_id: &outcome.thread_id,
+            run_id: outcome.run_id.as_deref(),
+            dispatch_status: &outcome.dispatch_status,
+            trigger,
+        });
 }
 
 pub(crate) fn resolve_gate_context(

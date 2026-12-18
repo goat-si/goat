@@ -1530,6 +1530,49 @@ fn physical_ios_withheld_pixels_are_not_control_disabled() {
     assert!(curtain.message.contains("observe"), "{}", curtain.message);
 }
 
+/// #6351: Developer Mode off maps to structured `developer_mode_disabled` with clear Settings
+/// remediation, and physical iOS recovery hints stay device-neutral (never calling an iPad an
+/// "iPhone").
+#[test]
+fn physical_ios_developer_mode_disabled_maps_with_remediation_and_device_neutral_hints() {
+    use crate::physical_ios::PhysicalIosError;
+    let err = DeviceService::map_physical_ios_error(
+        "open",
+        "local",
+        "00008140-IPAD166000000001",
+        PhysicalIosError::DeveloperModeDisabled,
+    );
+    assert_eq!(err.reason, "developer_mode_disabled");
+    assert!(!err.retryable);
+    assert!(
+        err.message
+            .contains("Settings -> Privacy & Security -> Developer Mode"),
+        "expected remediation steps, got: {}",
+        err.message
+    );
+    assert!(
+        !err.message.contains("iPhone"),
+        "iPad error message must not hardcode iPhone: {}",
+        err.message
+    );
+
+    for code in [
+        "sensor_conflict_9022",
+        "device_locked",
+        "lock_state_unknown",
+        "device_busy",
+        "privacy_curtain_active",
+        "developer_mode_disabled",
+        "control_disabled",
+    ] {
+        let hint = super::agent::physical_ios_recovery_hint(code).expect("recovery hint");
+        assert!(
+            !hint.contains("iPhone"),
+            "hint for {code} must be device-neutral (works for iPad too): {hint}"
+        );
+    }
+}
+
 /// Review P1: while a close is shutting a device down, a new open of that device is refused
 /// (retryable) instead of registering a session on a device about to stop.
 #[tokio::test]

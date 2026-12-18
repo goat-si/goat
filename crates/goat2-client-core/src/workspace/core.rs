@@ -260,6 +260,10 @@ impl WorkspaceCore {
         Ok(false)
     }
 
+    pub fn get_thread(&self, key: &ThreadSessionKey) -> Option<&ThreadSummary> {
+        self.projection.get_thread(key)
+    }
+
     pub fn upsert_thread(&mut self, mut thread: ThreadSummary) -> Result<bool, WorkspaceError> {
         self.reconcile_incoming_thread(&mut thread);
         let changed = self.projection.upsert_thread(thread.clone())?;

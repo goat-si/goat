@@ -1,13 +1,13 @@
 // Domain re-arming, OOPIF child session attachment, isolated-world evaluation,
-// orphan attachment reconciliation, and bounded screenshot capture helpers for DebuggerManager.
+// onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
 import { ISOLATED_WORLD_NAME, type HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
-import { BridgeOperationError, isRecord, toErrorMessage } from "./protocol.ts";
+import { BridgeOperationError, PROTOCOL_VERSION, isRecord, type DetachReason } from "./protocol.ts";
 import type { UrlGuard } from "./urlGuard.ts";
+import { classifyWithheldTabUrl } from "./extensionOriginBarrier.ts";
 import {
   CAPTURE_SCREENSHOT_TIMEOUT_MS,
-  CDP_PROTOCOL_VERSION,
   MAX_IFRAMES_PER_TAB,
   MAX_OOPIF_DEPTH,
   REATTACH_BACKOFF_MS,
@@ -18,10 +18,8 @@ import {
   type AttachedTabRuntime,
   type DebuggerChromeApi,
   type DebuggerManagerCallbacks,
-  type OrphanCandidate,
   type TabDebuggerState,
 } from "./debuggerPolicy.ts";
-import { PROTOCOL_VERSION, type DetachReason } from "./protocol.ts";
 
 export interface SessionHelperContext {
   readonly api: DebuggerChromeApi;
@@ -35,6 +33,12 @@ export interface SessionHelperContext {
     { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
   >;
   readonly getTabState: (tabId: number) => TabDebuggerState;
+  readonly isUserCanceled: (tabId: number) => boolean;
+  readonly recordUserCancel: (tabId: number) => void;
+  readonly markTabWithheld: (tabId: number, withheldUrl?: string) => void;
+  readonly enterWithheldFromEvent?: (tabId: number, withheldUrl?: string) => void;
+  readonly revokeVaultForTab?: (tabId: number) => void;
+  readonly revokeVaultForTabExceptUrl?: (tabId: number, url: string | undefined) => void;
   readonly tabEpoch: (tabId: number) => number;
   readonly bumpTabEpoch: (tabId: number) => number;
   readonly bumpSurfaceGeneration: (tabId: number, options?: { readonly markMustLookAgain?: boolean }) => void;
@@ -104,23 +108,6 @@ export async function releaseAttachmentHelper(api: DebuggerChromeApi, tabId: num
   }
 }
 
-export async function attachOrReleaseStaleHelper(
-  ctx: SessionHelperContext,
-  tabId: number,
-): Promise<void> {
-  try {
-    await ctx.api.attach({ tabId }, CDP_PROTOCOL_VERSION);
-  } catch (err) {
-    if (!/Another debugger is already attached/iu.test(toErrorMessage(err)) || ctx.attachedTabs.has(tabId)) {
-      throw err;
-    }
-    if (!(await releaseAttachmentHelper(ctx.api, tabId))) {
-      throw err;
-    }
-    await ctx.api.attach({ tabId }, CDP_PROTOCOL_VERSION);
-  }
-}
-
 export async function armFlatAutoAttachHelper(
   api: DebuggerChromeApi,
   target: ChromeDebuggee,
@@ -147,8 +134,6 @@ export async function rearmAttachedDomainsAndOverlayHelper(
   ctx: SessionHelperContext,
   tabId: number,
 ): Promise<void> {
-  // Enable Page domain & zero-buffer Network domain (for DNS-rebinding remoteIPAddress checks,
-  // never passing enableDurableMessages and never forwarding unsubscribed Network.* events).
   await ctx.api.sendCommand({ tabId }, "Page.enable").catch(() => {});
   await ctx.api
     .sendCommand({ tabId }, "Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
@@ -160,10 +145,7 @@ export async function rearmAttachedDomainsAndOverlayHelper(
     .sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true })
     .catch(() => {});
 
-  // Chrome 125+ flat OOPIF auto-attach with unfiltered fallback for derivative browsers
   await armFlatAutoAttachHelper(ctx.api, { tabId });
-
-  // Mount isolated-world control bar & trusted input watcher
   await ctx.humanYield.mountOverlayAndWatch(tabId);
 }
 
@@ -193,13 +175,11 @@ export function handleChildTargetAttachedHelper(
       .catch(() => {});
   };
 
-  // Unfiltered Target.setAutoAttach fallback may attach workers/other targets -> detach immediately.
   if (targetType !== "iframe") {
     detachUnwantedChild();
     return;
   }
 
-  // Fail-closed URL check for child OOPIF targets (blocks chrome-extension://, blocked hosts, SSRF).
   if (targetUrl.length > 0) {
     const urlDecision = ctx.urlGuard.checkUrl(targetUrl, { allowAboutBlank: true });
     if (!urlDecision.allowed) {
@@ -218,8 +198,6 @@ export function handleChildTargetAttachedHelper(
 
   runtime.childSessions.set(childSessionId, { targetId, depth: nextDepth });
   const childTarget: ChromeDebuggee = { tabId: runtime.tabId, sessionId: childSessionId };
-  // Arm zero-buffer Network + Page domains on child OOPIF sessions so cross-origin iframes
-  // cannot bypass DNS-rebinding or blocked-host navigation defense.
   void ctx.api.sendCommand(childTarget, "Page.enable").catch(() => {});
   void ctx.api
     .sendCommand(childTarget, "Network.enable", {
@@ -297,110 +275,6 @@ export async function executeCaptureScreenshotHelper(
   }
 }
 
-export async function reconcileOrphanAttachmentsHelper(
-  ctx: SessionHelperContext,
-  trackedTabIds: ReadonlySet<number>,
-  isHostConnected: () => boolean,
-  graceMs: number,
-): Promise<{ readonly adopted: readonly number[]; readonly detached: readonly number[] }> {
-  const extId = ctx.api.getExtensionId();
-  const targets = await ctx.api.getTargets().catch(() => []);
-  const orphans: OrphanCandidate[] = [];
-  for (const t of targets) {
-    if (!t.attached || t.tabId === undefined) continue;
-    if (t.extensionId !== undefined && t.extensionId !== extId) continue;
-    if (ctx.attachedTabs.has(t.tabId)) continue;
-    orphans.push({ tabId: t.tabId, epoch: ctx.tabEpoch(t.tabId) });
-  }
-  if (orphans.length === 0) {
-    return { adopted: [], detached: [] };
-  }
-
-  const orphanUnchanged = (orphan: OrphanCandidate): boolean =>
-    ctx.tabEpoch(orphan.tabId) === orphan.epoch && !ctx.attachedTabs.has(orphan.tabId);
-
-  const registerAdoptedRuntime = async (tabId: number): Promise<boolean> => {
-    if (ctx.attachedTabs.has(tabId)) return false;
-    const runtime: AttachedTabRuntime = {
-      tabId,
-      childSessions: new Map(),
-      isolatedWorlds: new Map(),
-      pendingDialogs: [],
-      idleTimer: null,
-      pinned: false,
-      mainFrameId: null,
-      hostEnabledNetwork: false,
-    };
-    const epoch = ctx.bumpTabEpoch(tabId);
-    ctx.attachedTabs.set(tabId, runtime);
-    ctx.setTabState(tabId, "attached");
-    ctx.resetIdleTimer(runtime);
-    await rearmAttachedDomainsAndOverlayHelper(ctx, tabId);
-    return ctx.tabEpoch(tabId) === epoch && ctx.attachedTabs.get(tabId) === runtime;
-  };
-
-  const adopted: number[] = [];
-  const detached: number[] = [];
-  const candidatesToAdopt: OrphanCandidate[] = [];
-
-  for (const orphan of orphans) {
-    if (trackedTabIds.has(orphan.tabId)) {
-      candidatesToAdopt.push(orphan);
-    } else if (
-      await ctx.enqueueTabOp(orphan.tabId, async () => {
-        if (!orphanUnchanged(orphan)) return false;
-        return releaseAttachmentHelper(ctx.api, orphan.tabId);
-      })
-    ) {
-      detached.push(orphan.tabId);
-    }
-  }
-
-  if (candidatesToAdopt.length === 0) {
-    return { adopted, detached };
-  }
-
-  if (!isHostConnected() && graceMs > 0) {
-    const stepMs = Math.min(250, graceMs);
-    const started = ctx.clock.monoNow();
-    while (!isHostConnected() && ctx.clock.monoNow() - started < graceMs) {
-      await ctx.sleepMs(stepMs);
-    }
-  }
-
-  for (const orphan of candidatesToAdopt) {
-    const outcome = await ctx.enqueueTabOp(orphan.tabId, async (): Promise<"adopted" | "detached" | "left"> => {
-      if (!orphanUnchanged(orphan)) return "left";
-      const mayAdopt = (): boolean => ctx.getTabState(orphan.tabId) === "detached_idle";
-      if (isHostConnected() && mayAdopt()) {
-        let probed = false;
-        try {
-          await ctx.api.sendCommand({ tabId: orphan.tabId }, "Target.getTargetInfo");
-          probed = true;
-        } catch {
-          // Probe failed; release below.
-        }
-        if (!orphanUnchanged(orphan)) return "left";
-        if (probed && mayAdopt()) {
-          return (await registerAdoptedRuntime(orphan.tabId)) ? "adopted" : "left";
-        }
-      }
-      if (!(await releaseAttachmentHelper(ctx.api, orphan.tabId))) return "left";
-      return "detached";
-    });
-    if (outcome === "adopted") {
-      adopted.push(orphan.tabId);
-    } else if (outcome === "detached") {
-      detached.push(orphan.tabId);
-    }
-  }
-
-  if (adopted.length > 0) {
-    ctx.notifyAttachedChanged();
-  }
-  return { adopted, detached };
-}
-
 export async function handleDebuggerDetachHelper(
   ctx: SessionHelperContext,
   source: ChromeDebuggee,
@@ -413,6 +287,7 @@ export async function handleDebuggerDetachHelper(
   ctx.notifyAttachedChanged();
 
   if (reason === "canceled_by_user") {
+    ctx.recordUserCancel(tabId);
     ctx.setTabState(tabId, "user_in_control");
     await ctx.humanYield.triggerYield(tabId, "canceled_by_user", { alreadyDetached: true });
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason });
@@ -420,6 +295,7 @@ export async function handleDebuggerDetachHelper(
   }
 
   if (reason === "replaced_with_devtools") {
+    ctx.revokeVaultForTab?.(tabId);
     ctx.setTabState(tabId, "devtools_open");
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason });
     return;
@@ -427,9 +303,24 @@ export async function handleDebuggerDetachHelper(
 
   const aliveTab = await ctx.api.getTab(tabId).catch(() => null);
   if (!aliveTab) {
+    ctx.revokeVaultForTab?.(tabId);
     ctx.setTabState(tabId, "closed");
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
     ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
+    return;
+  }
+
+  // If a driven tab navigated onto an embedded PDF viewer or browser internal page,
+  // retain ownership fail-closed in `withheld` state without attempting reattach.
+  const aliveUrl = aliveTab.pendingUrl ?? aliveTab.url;
+  if (
+    ctx.api.isDrivenTab?.(tabId) === true &&
+    (classifyWithheldTabUrl(aliveTab.pendingUrl).withheld ||
+      classifyWithheldTabUrl(aliveTab.url).withheld)
+  ) {
+    ctx.markTabWithheld(tabId, aliveUrl);
+    ctx.revokeVaultForTab?.(tabId);
+    ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
     return;
   }
 
@@ -449,7 +340,7 @@ export async function handleDebuggerDetachHelper(
         break;
       }
       await ctx.sleepMs(delayMs);
-      if (ctx.humanYield.isPaused(tabId)) {
+      if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
         ctx.setTabState(tabId, "user_in_control");
         return;
       }
@@ -468,21 +359,47 @@ export async function handleDebuggerDetachHelper(
       }
       try {
         await ctx.attachAndRearmDomains(tabId);
+        if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
+          ctx.setTabState(tabId, "user_in_control");
+          return;
+        }
         ctx.bumpSurfaceGeneration(tabId);
         reattached = true;
         return;
       } catch (err) {
+        if (
+          (err instanceof BridgeOperationError && err.code === "user_in_control") ||
+          ctx.isUserCanceled(tabId) ||
+          ctx.humanYield.isPaused(tabId)
+        ) {
+          ctx.setTabState(tabId, "user_in_control");
+          return;
+        }
         if (isFatalAttachRefusal(err)) {
           break;
         }
       }
     }
 
+    if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
+      ctx.setTabState(tabId, "user_in_control");
+      return;
+    }
+
     const finalTab = tabStillAlive ? await ctx.api.getTab(tabId).catch(() => null) : null;
     if (!finalTab) {
+      ctx.revokeVaultForTab?.(tabId);
       ctx.setTabState(tabId, "closed");
       ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
       ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
+    } else if (
+      ctx.api.isDrivenTab?.(tabId) === true &&
+      (classifyWithheldTabUrl(finalTab.pendingUrl).withheld ||
+        classifyWithheldTabUrl(finalTab.url).withheld)
+    ) {
+      ctx.markTabWithheld(tabId, finalTab.pendingUrl ?? finalTab.url);
+      ctx.revokeVaultForTab?.(tabId);
+      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
     } else {
       ctx.setTabState(tabId, "detached_idle");
       ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
@@ -512,10 +429,37 @@ export function handleDebuggerEventHelper(
     if (ctx.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true) {
       return;
     }
+    if (
+      method === "Network.responseReceived" &&
+      safeParams["type"] === "Document" &&
+      source.sessionId === undefined &&
+      ctx.api.isDrivenTab?.(tabId) === true
+    ) {
+      const resp = isRecord(safeParams["response"]) ? safeParams["response"] : undefined;
+      const mimeType = typeof resp?.["mimeType"] === "string" ? resp["mimeType"] : undefined;
+      const respUrl = typeof resp?.["url"] === "string" ? resp["url"] : undefined;
+      if (classifyWithheldTabUrl(undefined, mimeType).withheld) {
+        ctx.enterWithheldFromEvent?.(tabId, respUrl);
+        return;
+      }
+    }
     if (method.startsWith("Network.") && !runtime.hostEnabledNetwork) {
       return;
     }
-    if (method === "Target.attachedToTarget") {
+    if (method === "Page.downloadWillBegin") {
+      const guid = typeof safeParams["guid"] === "string" ? safeParams["guid"] : undefined;
+      const url = typeof safeParams["url"] === "string" ? safeParams["url"] : undefined;
+      const suggestedFilename =
+        typeof safeParams["suggestedFilename"] === "string"
+          ? safeParams["suggestedFilename"]
+          : undefined;
+      ctx.callbacks.onDownloadWillBegin?.({
+        tabId,
+        ...(guid !== undefined ? { guid } : {}),
+        ...(url !== undefined ? { url } : {}),
+        ...(suggestedFilename !== undefined ? { suggestedFilename } : {}),
+      });
+    } else if (method === "Target.attachedToTarget") {
       handleChildTargetAttachedHelper(ctx, runtime, source.sessionId, safeParams);
     } else if (method === "Target.detachedFromTarget") {
       const detachedSid = safeParams["sessionId"];
@@ -535,6 +479,8 @@ export function handleDebuggerEventHelper(
       if (mainFrameId !== undefined) {
         runtime.mainFrameId = mainFrameId;
         runtime.isolatedWorlds.clear();
+        const frameUrl = typeof frame?.["url"] === "string" ? frame["url"] : undefined;
+        ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore });
         ctx.humanYield.resetOverlayForNavigation(tabId);
         void ctx.humanYield.mountOverlayAndWatch(tabId);

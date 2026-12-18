@@ -56,6 +56,7 @@ struct NativeState {
     viewports: HashMap<String, CachedViewport>,
     last_snapshots: HashMap<String, SnapshotId>,
     keep_awake: HashSet<String>,
+    developer_mode_disabled: HashSet<String>,
     fingerprints: HashMap<String, super::native_backend_uds::ScreenFingerprint>,
     #[cfg(test)]
     test_observe_capture: Option<TestCaptureHook>,
@@ -530,6 +531,39 @@ impl NativeRustIosBackend {
         let receipt = self.adapter.act(target, command).await;
         map_receipt_error(&receipt)
     }
+
+    fn record_developer_mode(&self, udid: &str, enabled: bool) {
+        let key = udid.to_ascii_uppercase();
+        let mut st = self.lock_state();
+        if enabled {
+            st.developer_mode_disabled.remove(&key);
+        } else {
+            st.developer_mode_disabled.insert(key);
+        }
+    }
+
+    fn is_developer_mode_disabled(&self, udid: &str) -> bool {
+        self.lock_state()
+            .developer_mode_disabled
+            .contains(&udid.to_ascii_uppercase())
+    }
+}
+
+fn developer_mode_from_status(val: &Value, dev_id: &str) -> Option<bool> {
+    if let Some(flag) = goat2_phone::parse_developer_mode_value(val) {
+        return Some(flag);
+    }
+    val.get("devices")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|row| {
+            row.get("deviceId")
+                .or_else(|| row.get("device_id"))
+                .or_else(|| row.get("udid"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(dev_id))
+        })
+        .and_then(goat2_phone::parse_developer_mode_value)
 }
 
 #[async_trait]
@@ -564,14 +598,118 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 .collect::<Vec<_>>()
         };
         self.cache_descriptors(&raw);
-        Ok(raw.into_iter().map(descriptor_to_info).collect())
+        let mut present_keys = HashSet::with_capacity(raw.len());
+        let mut infos = Vec::with_capacity(raw.len());
+        for desc in raw {
+            let raw_id = desc.device_id.clone();
+            let mut info = descriptor_to_info(desc);
+            let canonical = info.udid.to_ascii_uppercase();
+            present_keys.insert(canonical);
+            match self.adapter.cached_developer_mode(&raw_id) {
+                Some(flag) => {
+                    self.record_developer_mode(&info.udid, flag);
+                    info.developer_mode = Some(flag);
+                }
+                None if self.is_developer_mode_disabled(&info.udid) => {
+                    info.developer_mode = Some(false);
+                }
+                None => {}
+            }
+            infos.push(info);
+        }
+        self.lock_state()
+            .developer_mode_disabled
+            .retain(|k| present_keys.contains(k));
+        Ok(infos)
+    }
+
+    async fn check_open_readiness(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        self.ready().await?;
+        let dev_id = self.resolve_device_id(udid).await;
+        if !self.uds {
+            if self.is_developer_mode_disabled(udid) {
+                return Err(PhysicalIosError::DeveloperModeDisabled);
+            }
+            if let Some(flag) = self.adapter.cached_developer_mode(&dev_id) {
+                self.record_developer_mode(udid, flag);
+                if !flag {
+                    return Err(PhysicalIosError::DeveloperModeDisabled);
+                }
+            }
+            return Ok(());
+        }
+        // Always probe the live daemon so a device whose person just enabled Developer Mode
+        // recovers immediately instead of staying locked out behind a stale cached flag (#6351).
+        let probe = self
+            .uds_call_optional(
+                "lock_state",
+                json!({ "deviceId": dev_id }),
+                super::native_backend_uds::LOCK_STATE_TIMEOUT,
+            )
+            .await;
+        match probe {
+            Err(PhysicalIosError::DeveloperModeDisabled) => {
+                self.record_developer_mode(udid, false);
+                return Err(PhysicalIosError::DeveloperModeDisabled);
+            }
+            Ok(Some(val)) => {
+                if goat2_phone::parse_developer_mode_value(&val) == Some(false) {
+                    self.record_developer_mode(udid, false);
+                    return Err(PhysicalIosError::DeveloperModeDisabled);
+                }
+                self.record_developer_mode(udid, true);
+            }
+            Ok(None) => match self
+                .uds_call_optional(
+                    "status",
+                    json!({ "deviceId": dev_id }),
+                    super::native_backend_uds::LOCK_STATE_TIMEOUT,
+                )
+                .await
+            {
+                Err(PhysicalIosError::DeveloperModeDisabled) => {
+                    self.record_developer_mode(udid, false);
+                    return Err(PhysicalIosError::DeveloperModeDisabled);
+                }
+                Ok(Some(val)) => {
+                    if developer_mode_from_status(&val, &dev_id) == Some(false) {
+                        self.record_developer_mode(udid, false);
+                        return Err(PhysicalIosError::DeveloperModeDisabled);
+                    }
+                    self.record_developer_mode(udid, true);
+                }
+                Ok(None) | Err(_) => {
+                    if self.is_developer_mode_disabled(udid)
+                        || self.adapter.cached_developer_mode(&dev_id) == Some(false)
+                    {
+                        self.record_developer_mode(udid, false);
+                        return Err(PhysicalIosError::DeveloperModeDisabled);
+                    }
+                }
+            },
+            Err(_) => {
+                if self.is_developer_mode_disabled(udid)
+                    || self.adapter.cached_developer_mode(&dev_id) == Some(false)
+                {
+                    self.record_developer_mode(udid, false);
+                    return Err(PhysicalIosError::DeveloperModeDisabled);
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn foreground_state(&self, udid: &str) -> Result<ForegroundState, PhysicalIosError> {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
-        map_receipt_error(&receipt)?;
+        if let Err(err) = map_receipt_error(&receipt) {
+            if matches!(err, PhysicalIosError::DeveloperModeDisabled) {
+                self.record_developer_mode(udid, false);
+            }
+            return Err(err);
+        }
+        self.record_developer_mode(udid, true);
         if let Some(snap) = receipt.snapshot_id.clone() {
             self.lock_state()
                 .last_snapshots
@@ -691,7 +829,13 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
-        map_observe_receipt_error(&receipt)?;
+        if let Err(err) = map_observe_receipt_error(&receipt) {
+            if matches!(err, PhysicalIosError::DeveloperModeDisabled) {
+                self.record_developer_mode(udid, false);
+            }
+            return Err(err);
+        }
+        self.record_developer_mode(udid, true);
         let (prev_obs, observation_id) = {
             let mut st = self.lock_state();
             let prev = st

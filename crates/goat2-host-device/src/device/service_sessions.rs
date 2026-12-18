@@ -417,10 +417,19 @@ impl DeviceService {
         let host = Self::ensure_local_host_id(input.host_id.as_deref())?;
         operations::validate_udid(&input.device_id)?;
         if input.platform == DevicePlatform::Ios
-            && let Some((_phys, device)) = self
+            && let Some((phys, device)) = self
                 .lookup_physical_ios_device("open", host, &input.device_id)
                 .await?
         {
+            if let Err(err) = phys.check_open_readiness(&device.id).await {
+                if matches!(
+                    err,
+                    crate::physical_ios::PhysicalIosError::DeveloperModeDisabled
+                ) {
+                    self.update_physical_ios_policy(&device.id, None, Some(false));
+                }
+                return Err(Self::map_physical_ios_error("open", host, &device.id, err));
+            }
             let session = DeviceSession {
                 thread_id: input.thread_id,
                 host_id: host.to_owned(),

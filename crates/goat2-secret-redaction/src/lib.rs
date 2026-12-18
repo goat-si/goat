@@ -11,6 +11,8 @@
 use serde::Deserialize;
 
 mod cards;
+mod markers;
+mod render;
 mod rules;
 mod spans;
 
@@ -243,5 +245,7 @@ pub fn replacement() -> &'static str {
     &RULES.replacement
 }
 
+#[cfg(test)]
+mod span_tests;
 #[cfg(test)]
 mod tests;

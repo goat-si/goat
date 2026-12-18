@@ -3330,6 +3330,156 @@ async fn supervisor_early_exit_is_a_marked_launch_failure() {
     daemon.shutdown().await;
 }
 
+/// #5820: when an already-installed or overridden sidecar binary fails at dynamic-loader time
+/// before emitting its readiness line (e.g. GLIBC_2.39 missing on Ubuntu 22.04), the supervisor
+/// classifies it as `HostAbi` (`glibc_2_39_required`) rather than generic `exited_before_ready_127`.
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_early_exit_with_glibc_loader_stderr_classifies_as_host_abi() {
+    use goat2_phone::{SidecarDaemonProvider, SidecarFailure, SidecarFailureKind};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("fake-glibc-fail");
+    let script = concat!(
+        "#!/usr/bin/env python3\n",
+        "import sys\n",
+        "sys.stderr.write(\"/tmp/agent-iphone: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by /tmp/agent-iphone)\\n\")\n",
+        "sys.stderr.write(\"/tmp/agent-iphone: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.39' not found (required by /tmp/agent-iphone)\\n\")\n",
+        "sys.stderr.flush()\n",
+        "sys.exit(127)\n",
+    );
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let daemon = test_daemon(&exe, dir.path());
+    let err = daemon
+        .ensure_socket()
+        .await
+        .expect_err("loader-incompatible sidecar must not start");
+    let failure = SidecarFailure::from_phone_error(&err).expect("marked host ABI failure");
+    assert_eq!(failure.kind, SidecarFailureKind::HostAbi);
+    assert_eq!(failure.detail(), "glibc_2_39_required");
+    daemon.shutdown().await;
+}
+
+/// #5820: `build_serve_args` forwards `--adb-addr` whenever a loopback ADB server address is
+/// resolved, and omits it when using the default port.
+#[test]
+fn build_serve_args_forwards_adb_addr_when_present() {
+    use super::native_daemon::build_serve_args;
+
+    let sock = Path::new("/tmp/g2p-test/d.sock");
+    let tok = Path::new("/tmp/g2p-test/ws.token");
+    let dex = Path::new("/tmp/g2p-test/classes.dex");
+
+    let without = build_serve_args(sock, tok, Some(dex), None);
+    assert!(!without.iter().any(|a| a == "--adb-addr"));
+
+    let with_addr = build_serve_args(sock, tok, Some(dex), Some("127.0.0.1:5039"));
+    let pos = with_addr
+        .iter()
+        .position(|a| a == "--adb-addr")
+        .expect("--adb-addr flag");
+    assert_eq!(
+        with_addr.get(pos + 1).map(|s| s.as_os_str()),
+        Some("127.0.0.1:5039".as_ref())
+    );
+}
+
+/// #6351: `NativeRustIosBackend::check_open_readiness` surfaces `DeveloperModeDisabled` when
+/// the daemon reports CoreDeviceError 12040 / Developer Mode off, caches the disabled state so
+/// `list_devices` disables automatic USB control, and still permits locked devices to open.
+#[tokio::test]
+async fn native_backend_check_open_readiness_refuses_developer_mode_disabled_and_allows_locked() {
+    let fake = FakeDaemon::start().await;
+    let backend = Arc::new(fake.backend());
+    let svc = PhysicalIosService::new(backend.clone());
+    svc.set_usb_control_default(Arc::new(|_| true));
+
+    // Seed auto-USB control before Developer Mode is discovered off.
+    let initial = svc.list_devices().await.unwrap();
+    assert!(
+        initial
+            .iter()
+            .find(|d| d.udid.eq_ignore_ascii_case(NATIVE_UDID))
+            .expect("listed device")
+            .allow_control
+    );
+
+    // Locked device MUST still pass pre-open readiness so the agent can call waitAuth.
+    *fake.state.lock_state.lock().unwrap() = "locked";
+    svc.check_open_readiness(NATIVE_UDID)
+        .await
+        .expect("locked iOS device must remain openable");
+
+    // Developer Mode off on lock_state probe refuses open with structured developer_mode_disabled
+    // and revokes the standing auto-USB control policy immediately.
+    fake.state.method_errors.lock().unwrap().insert(
+        "lock_state".into(),
+        (
+            "transport_error",
+            "Developer mode is not enabled on device (kAMDMobileImageMounterDiskImageRestricted, CoreDeviceError 12040)".into(),
+        ),
+    );
+    let err = svc
+        .check_open_readiness(NATIVE_UDID)
+        .await
+        .expect_err("Developer Mode off must refuse device.open");
+    assert_eq!(err, PhysicalIosError::DeveloperModeDisabled);
+    assert_eq!(err.code(), "developer_mode_disabled");
+    assert!(!err.retryable());
+    assert!(
+        !svc.device_policy(NATIVE_UDID).allow_control,
+        "auto_usb policy must be revoked immediately when Developer Mode is off"
+    );
+
+    // Subsequent list_devices reflects developer_mode: Some(false) and keeps auto USB control off.
+    let listed = svc.list_devices().await.unwrap();
+    let ipad = listed
+        .iter()
+        .find(|d| d.udid.eq_ignore_ascii_case(NATIVE_UDID))
+        .expect("listed device");
+    assert_eq!(ipad.developer_mode, Some(false));
+    assert!(
+        !ipad.allow_control,
+        "USB auto-control must not be granted while Developer Mode is off"
+    );
+
+    // Recovery after the person enables Developer Mode: live probe clears stale lockout and
+    // list_devices restores automatic USB control.
+    fake.state
+        .method_errors
+        .lock()
+        .unwrap()
+        .remove("lock_state");
+    *fake.state.lock_state.lock().unwrap() = "unlocked";
+    svc.check_open_readiness(NATIVE_UDID)
+        .await
+        .expect("enabling Developer Mode must immediately clear stale disabled state");
+    let recovered = svc.list_devices().await.unwrap();
+    let recovered_dev = recovered
+        .iter()
+        .find(|d| d.udid.eq_ignore_ascii_case(NATIVE_UDID))
+        .expect("recovered device");
+    assert_ne!(recovered_dev.developer_mode, Some(false));
+    assert!(recovered_dev.allow_control);
+
+    // Observe refusal with transport_error + CoreDeviceError 12040 also maps to DeveloperModeDisabled.
+    fake.state.method_errors.lock().unwrap().insert(
+        "observe".into(),
+        (
+            "transport_error",
+            "Developer mode is not enabled on device (CoreDeviceError 12040)".into(),
+        ),
+    );
+    let obs_err = backend
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .expect_err("observe must map Developer Mode off");
+    assert_eq!(obs_err, PhysicalIosError::DeveloperModeDisabled);
+}
+
 #[tokio::test]
 async fn native_stream_checks_device_video_support_from_daemon_discovery() {
     let fake = FakeDaemon::start().await;

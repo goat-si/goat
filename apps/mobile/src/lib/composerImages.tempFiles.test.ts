@@ -81,6 +81,20 @@ vi.mock("expo-file-system", () => {
     get creationTime(): number | null {
       return fs.files.get(this.uri)?.createdAt ?? null;
     }
+    open() {
+      const entry = fs.files.get(this.uri);
+      if (!entry) throw new Error("missing file");
+      const data = Buffer.from(entry.base64, "base64");
+      let offset = 0;
+      return {
+        readBytes: async (length: number) => {
+          const slice = data.subarray(offset, offset + length);
+          offset += slice.byteLength;
+          return new Uint8Array(slice);
+        },
+        close: () => undefined,
+      };
+    }
     async base64(): Promise<string> {
       const entry = fs.files.get(this.uri);
       if (!entry) throw new Error("missing file");
@@ -90,6 +104,10 @@ vi.mock("expo-file-system", () => {
       const entry = fs.files.get(this.uri);
       if (!entry) throw new Error("missing file");
       fs.files.set(destination.uri, { ...entry, modifiedAt: null });
+    }
+    write(content: string, options?: { encoding?: string }): void {
+      const base64 = options?.encoding === "base64" ? content : Buffer.from(content, "utf8").toString("base64");
+      fs.files.set(this.uri, { base64, modifiedAt: null });
     }
     create(): void {
       fs.files.set(this.uri, { base64: "", modifiedAt: null });
@@ -139,6 +157,7 @@ import {
   isComposerTempCacheFileUri,
   pasteComposerClipboard,
   pickComposerFiles,
+  pickComposerDraftImages,
   pickComposerImages,
   pickComposerMedia,
   sweepStaleComposerTempFiles,
@@ -178,7 +197,7 @@ beforeEach(() => {
 });
 
 describe("library picks delete their temp files", () => {
-  it("deletes the picker copies and every render once a photo is attached, previewing from its bytes", async () => {
+  it("deletes the picker copies and every render once a photo is attached, persisting owned files", async () => {
     const png = put("file:///cache/ImagePicker/a.png");
     const heic = put("file:///cache/ImagePicker/b.heic", "aGVpYw==");
     pickedAssets([
@@ -191,10 +210,17 @@ describe("library picks delete their temp files", () => {
     expect(result.error).toBeNull();
     expect(result.attachments).toHaveLength(2);
     for (const attachment of result.attachments) {
-      expect(attachment.type === "image" && attachment.previewUri.startsWith("data:")).toBe(true);
+      expect(attachment.type).toBe("image");
+      expect(attachment.fileUri).toMatch(/^file:\/\/\/documents\/t3-composer-attachments\//);
+      if (attachment.type === "image") {
+        expect(attachment.dataUrl).toBeUndefined();
+        expect(attachment.previewUri).toBe(attachment.fileUri);
+      }
     }
     expect(fs.renders).toBe(1);
-    expect([...fs.files.keys()]).toEqual([]);
+    expect(fs.files.has(png)).toBe(false);
+    expect(fs.files.has(heic)).toBe(false);
+    expect([...fs.files.keys()]).toEqual(result.attachments.map((attachment) => attachment.fileUri));
   });
 
   it("deletes the picker copy of a picked video once its documents copy exists", async () => {
@@ -247,6 +273,23 @@ describe("library picks delete their temp files", () => {
     expect(fs.files.has(png)).toBe(true);
   });
 
+  it("copies a draft's picked photo out of the cache so the stale sweep cannot remove its only copy", async () => {
+    const png = put("file:///cache/ImagePicker/review.png", PNG_BASE64);
+    pickedAssets([{ uri: png, type: "image", mimeType: "image/png", fileName: "review.png" }]);
+
+    const { images, error } = await pickComposerDraftImages({ existingCount: 0 });
+
+    expect(error).toBeNull();
+    expect(images).toHaveLength(1);
+    const fileUri = images[0]?.fileUri;
+    expect(fileUri).toMatch(/^file:\/\/\/documents\/t3-composer-attachments\//);
+    expect(images[0]?.previewUri).toBe(fileUri);
+    // The picker's cache copy is gone; a sweep two days later leaves the draft's file alone.
+    expect(fs.files.has(png)).toBe(false);
+    await sweepStaleComposerTempFiles({ now: Date.now() + 2 * COMPOSER_TEMP_FILE_MAX_AGE_MS });
+    expect(fileUri !== undefined && fs.files.has(fileUri)).toBe(true);
+  });
+
   it("deletes the document picker's cache copy and a scaled render of a picked document image", async () => {
     const copy = put("file:///cache/DocumentPicker/0A1B/report.txt", "cmVwb3J0");
     const screenshot = put("file:///cache/DocumentPicker/0A1C/screenshot.png", pngHeaderBase64(4000, 3000));
@@ -263,15 +306,20 @@ describe("library picks delete their temp files", () => {
     expect(result.error).toBeNull();
     expect(result.files[0]?.fileUri).toMatch(/^file:\/\/\/documents\//);
     const image = result.files[1];
-    expect(image?.type === "image" && image.previewUri.startsWith("data:")).toBe(true);
+    expect(image?.type).toBe("image");
+    expect(image?.fileUri).toMatch(/^file:\/\/\/documents\/t3-composer-attachments\//);
+    if (image?.type === "image") {
+      expect(image.dataUrl).toBeUndefined();
+      expect(image.previewUri).toBe(image.fileUri);
+    }
     expect(fs.renders).toBe(1);
     expect(fs.files.has(copy)).toBe(false);
     expect(fs.files.has(screenshot)).toBe(false);
-    // Only the text document's own copy in the documents folder is left.
-    expect([...fs.files.keys()]).toEqual([result.files[0]!.fileUri]);
+    // Only the owned copies in the documents folder are left; picker and manipulator temp files are deleted.
+    expect([...fs.files.keys()]).toEqual([result.files[0]!.fileUri, image!.fileUri]);
   });
 
-  it("deletes the render of a pasted screenshot it scaled, since the draft keeps its bytes", async () => {
+  it("deletes the render of a pasted screenshot it scaled, keeping only the owned documents file", async () => {
     clipboard.getImageAsync.mockResolvedValueOnce({
       data: `data:image/png;base64,${pngHeaderBase64(4000, 3000)}`,
     });
@@ -279,9 +327,12 @@ describe("library picks delete their temp files", () => {
     const result = await pasteComposerClipboard({ existingCount: 0 });
 
     expect(result.images).toHaveLength(1);
-    expect(result.images[0]?.previewUri.startsWith("data:")).toBe(true);
+    const [image] = result.images;
+    expect(image?.dataUrl).toBeUndefined();
+    expect(image?.fileUri).toMatch(/^file:\/\/\/documents\/t3-composer-attachments\//);
+    expect(image?.previewUri).toBe(image?.fileUri);
     expect(fs.renders).toBeGreaterThan(0);
-    expect([...fs.files.keys()]).toEqual([]);
+    expect([...fs.files.keys()]).toEqual([image!.fileUri]);
   });
 });
 

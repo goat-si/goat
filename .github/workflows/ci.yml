@@ -17,6 +17,8 @@
 # * Contributor fork PRs and Dependabot PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
 #   refreshes the hosted `shared-key: fast-check` cache on manual lane=warm-hosted-cache (run it on goat2 after
 #   Rust manifests/lockfile change) so fork PRs restore warm dependencies instead of compiling 48 crates cold.
+#   The same lane runs `warm-windows-xbuild-cache` (goat2 only): it saves the dependency cache that nightly Windows
+#   release cross-builds (goat2-windows-release.yml host_xbuild) restore; stable releases restore nothing.
 # * PRs batch-squash into goat2; the full suite (Rust lint and 7 test shards, Cross-platform: Windows cross-lint,
 #   Windows unit tests, Windows Pen tests and macOS lint & tests; Pen, Web & Desktop, Web browser, Mobile) runs only on manual
 #   workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
@@ -39,7 +41,7 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, mobile, pen, fast, rust-crates, or warm-hosted-cache"
+        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, mobile, pen, fast, rust-crates, or warm-hosted-cache (hosted PR cache and, on goat2, the Windows release cross-build cache)"
         type: choice
         default: full
         options: [full, rust, windows, macos, web, mobile, pen, fast, rust-crates, warm-hosted-cache]
@@ -1491,6 +1493,195 @@ jobs:
 
       - name: Warm hosted workspace dependency cache
         run: cargo check --workspace --all-targets --locked
+
+  # Warms the dependency cache of the Windows release cross-builds (goat2-windows-release.yml host_xbuild, nightly) and
+  # their MSVC CRT and Windows SDK download, on manual lane=warm-hosted-cache on goat2 only (dispatch it after the Rust
+  # manifests, lockfile or toolchain change). A release runs on its tag and never saves a cache; a tag run restores only
+  # caches saved on the default branch (goat2), so without this job every hosted cross-build compiles all dependencies.
+  # The steps up to the cache are host_xbuild's own (same text, same order, same env, nightly LTO), so the rust-cache key
+  # matches; scripts/release/signpath-workflows.test.ts checks that. Part all builds the dependencies of both release
+  # parts (host and aux resolve the same features). Stable releases restore nothing (SignPath: the signed build starts cold).
+  warm-windows-xbuild-cache:
+    name: Warm Windows release cross-build cache ${{ matrix.key }}
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.lane == 'warm-hosted-cache' && github.ref == 'refs/heads/goat2' }}
+    runs-on: ubuntu-24.04
+    # A cold four-core ARM64 build of all four binaries took 101 min with thin LTO (release run 50357651304).
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: win-x64
+            part: all
+            platform: windows
+            rust_target: x86_64-pc-windows-msvc
+            xwin_args: ""
+          - key: win-arm64
+            part: all
+            platform: windows
+            rust_target: aarch64-pc-windows-msvc
+            xwin_args: ""
+            c_driver: clang
+    env:
+      SHA: ${{ github.sha }}
+      TAG: goat2-warm-xbuild-cache
+      CHANNEL: nightly
+      PLATFORM: ${{ matrix.platform }}
+      MATRIX_KEY: ${{ matrix.key }}
+      RUST_TARGET: ${{ matrix.rust_target }}
+      XWIN_ARGS: ${{ matrix.xwin_args }}
+      XBUILD_C_DRIVER: ${{ matrix.c_driver }}
+      XBUILD_PART: ${{ matrix.part }}
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout goat2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+
+      - name: Keep build paths out of Rust binaries
+        run: bash scripts/release/rust-path-remap.sh
+
+      - name: Install pinned cargo-xwin and the LLVM tools path
+        if: matrix.platform == 'windows'
+        run: |
+          set -euo pipefail
+          llvm_bin=""
+          # cargo-xwin links with rust-lld (lld-link flavor) from the Rust toolchain when no lld-link is on PATH.
+          for d in /usr/lib/llvm-*/bin; do [ -x "$d/llvm-ar" ] && [ -x "$d/llvm-readobj" ] && llvm_bin="$d"; done
+          [ -n "$llvm_bin" ] || { echo "::error::no /usr/lib/llvm-*/bin with llvm-ar and llvm-readobj on this runner"; exit 1; }
+          echo "$llvm_bin" >> "$GITHUB_PATH"
+          tools_dir="$RUNNER_TEMP/xbuild-tools"
+          rm -rf "$tools_dir"
+          mkdir -p "$tools_dir/bin"
+          archive="$tools_dir/cargo-xwin.tar.gz"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 \
+            https://github.com/rust-cross/cargo-xwin/releases/download/v0.24.2/cargo-xwin-v0.24.2.x86_64-unknown-linux-musl.tar.gz \
+            -o "$archive"
+          echo "b17075336a26dbbb11e6ad02c91b198da175f2fab7e252ca60cce532ab61337d  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$tools_dir/bin" cargo-xwin
+          chmod 0755 "$tools_dir/bin/cargo-xwin"
+          # rust-lld has no libxml2, so for goat2-host's /MANIFEST:EMBED + /MANIFESTINPUT (crates/goat2-host/build.rs)
+          # it merges manifests through an external mt.exe found on PATH; llvm-mt is LLVM's drop-in for it.
+          if [ -x "$llvm_bin/llvm-mt" ]; then
+            ln -s "$llvm_bin/llvm-mt" "$tools_dir/bin/mt.exe"
+          else
+            echo "::warning::no llvm-mt in $llvm_bin: a manifest-embedding link step will fail"
+          fi
+          echo "$tools_dir/bin" >> "$GITHUB_PATH"
+          echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
+          "$tools_dir/bin/cargo-xwin" --version
+
+      - name: Windows target flags (static CRT, clang-cl prefix maps)
+        if: matrix.platform == 'windows'
+        run: |
+          set -euo pipefail
+          cl_flags=""
+          for map in "$HOME=~" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$GITHUB_WORKSPACE=/goat2-build" "$RUNNER_TEMP=/runner-temp"; do
+            cl_flags="$cl_flags /clang:-ffile-prefix-map=$map"
+          done
+          {
+            echo "RUSTFLAGS=$RUSTFLAGS -C target-feature=+crt-static"
+            echo "CL_FLAGS=${cl_flags# }"
+          } >> "$GITHUB_ENV"
+
+      - name: Compile aarch64 Windows C with the clang driver
+        if: matrix.c_driver == 'clang'
+        run: |
+          set -euo pipefail
+          real_clang="$(command -v clang)" || { echo "::error::no clang on PATH"; exit 1; }
+          shim="$RUNNER_TEMP/clang-shim"
+          rm -rf "$shim"
+          mkdir -p "$shim"
+          cat > "$shim/clang" <<EOF
+          #!/bin/sh
+          case "\${0##*/}" in
+            clang-cl) exec "$real_clang" --driver-mode=cl "\$@" ;;
+          esac
+          imsvc=
+          for a do
+            shift
+            if [ -n "\$imsvc" ]; then set -- "\$@" -idirafter "\$a"; imsvc=; continue; fi
+            case "\$a" in
+              /imsvc) imsvc=1 ;;
+              /clang:*) set -- "\$@" "\${a#/clang:}" ;;
+              *) set -- "\$@" "\$a" ;;
+            esac
+          done
+          exec "$real_clang" "\$@"
+          EOF
+          chmod 0755 "$shim/clang"
+          echo "$shim" >> "$GITHUB_PATH"
+          echo "RUSTFLAGS=$RUSTFLAGS -C link-arg=-defaultlib:oldnames" >> "$GITHUB_ENV"
+          echo "clang shim over $real_clang"
+
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - name: Choose the release LTO for this channel
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "nightly" ]; then
+            echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
+            echo "nightly: CARGO_PROFILE_RELEASE_LTO=false (per-crate thin-local LTO)"
+          else
+            echo "${CHANNEL:-unknown channel}: Cargo.toml [profile.release] lto = \"thin\""
+          fi
+
+      # Saved only here, on goat2; goat2-windows-release.yml restores both on nightly with save-if false. The CRT/SDK
+      # cache is XWIN_CACHE_DIR/xwin only (no clang-cl symlink) under a key no other job writes.
+      - name: Warm the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: goat2-release-xbuild-v2-${{ matrix.key }}-nightly
+          add-job-id-key: false
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
+
+      - name: Warm the MSVC CRT and Windows SDK
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/xwin-cache/xwin
+          key: goat2-release-xwin-v0.24.2-${{ matrix.rust_target }}
+
+      - name: Build Rust host binaries
+        run: |
+          set -euo pipefail
+          # XBUILD_PART all builds every host binary in one job. A split target builds them in two parallel jobs, host
+          # (goat2-host) and aux (goat2, goat2-acp-mcp-bridge, goat2-screen-cell), with the same features.
+          case "${XBUILD_PART:-}" in
+            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell) ;;
+            host) packages=(-p goat2-host --bin goat2-host --features goat2-host/semantic-onnx-dynamic) ;;
+            aux)
+              packages=(-p goat2-host --bin goat2 --features goat2-host/semantic-onnx-dynamic
+                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
+            *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
+          esac
+          # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
+          if [ "$PLATFORM" = "linux" ]; then
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
+              --target "${RUST_TARGET}.2.28" "${packages[@]}"
+          else
+            read -r -a xwin_args <<< "${XWIN_ARGS:-}"
+            # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
+            cc_env=()
+            [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
+            env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
+              --timings --target "$RUST_TARGET" "${packages[@]}"
+          fi
 
   # Maintainer-controlled small opt-in PR slices (labels: ci:rust-test, ci:rust-full, ci:web, ci:mobile, ci:pen, ci:full).
   # Distinct job names from REQUIRED_CI_JOBS so PR runs never satisfy release gates and lane=full skips them cleanly.

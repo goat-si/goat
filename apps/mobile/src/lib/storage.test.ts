@@ -1,4 +1,4 @@
-import { secureStore } from "../persistence/namespaced-secure-store";
+import { invalidateSecureStoreReadCache, secureStore } from "../persistence/namespaced-secure-store";
 import { EnvironmentId } from "@goat2/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -124,6 +124,7 @@ describe("legacy mobile theme preferences", () => {
   // goat-rename: legacy-begin
   it("loads old palette ids from persisted preferences", async () => {
     mocks.clear();
+    invalidateSecureStoreReadCache();
     mocks.setPreferencesJson(
       JSON.stringify({
         themeId: "t3-code",
@@ -144,6 +145,7 @@ describe("legacy mobile theme preferences", () => {
 describe("mobile connection storage", () => {
   beforeEach(() => {
     mocks.clear();
+    invalidateSecureStoreReadCache();
     vi.clearAllMocks();
   });
 

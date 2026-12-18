@@ -36,6 +36,7 @@ pub mod indexes;
 pub mod links;
 pub mod notifications;
 pub mod outbox_delivery;
+pub mod pipeline;
 pub mod preferences;
 pub mod projection;
 pub mod rpc;

@@ -422,9 +422,9 @@ export async function buildIncomingShareDraft(input: {
         base64: sharedBase64,
       });
       renderedUri = fitted?.uri;
-      const base64 = fitted?.base64 ?? sharedBase64;
+      const base64 = fitted ? await input.fileReader.readBase64(fitted.uri) : sharedBase64;
       const sizeBytes = fitted
-        ? estimateBase64ByteSize(base64)
+        ? fitted.sizeBytes
         : (resolved?.contentSize ?? estimateBase64ByteSize(base64));
       if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
         warnings.push(

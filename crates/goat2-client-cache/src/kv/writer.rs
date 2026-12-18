@@ -2,10 +2,10 @@
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,8 @@ use crate::{CacheConfig, CheckpointResult};
 
 /// Commits between bounded PASSIVE checkpoints outside transactions and outside the epoch gate.
 const CHECKPOINT_EVERY: u32 = 128;
+/// Re-interrupt cadence if a close checkpoint or statement outlives the quiesce deadline.
+const CLOSE_REINTERRUPT_EVERY: Duration = Duration::from_millis(2);
 
 pub(crate) type WriteOp =
     Box<dyn FnOnce(&Connection) -> Result<Box<dyn Any + Send>, CacheError> + Send>;
@@ -183,14 +185,30 @@ impl SiblingWriterHandle {
         Arc::clone(&self.cancel)
     }
 
-    pub(crate) fn close(mut self, checkpoint: bool) -> Option<CheckpointResult> {
+    /// Bounded close matching `conversations.sqlite` (`writer.rs:108`): runs `TRUNCATE` checkpoint
+    /// only while time remains before `deadline`; once `deadline` elapses, cancels and interrupts
+    /// the writer connection until it closes so iOS suspension never blocks unboundedly (`0xdead10cc`).
+    pub(crate) fn close(mut self, checkpoint: bool, deadline: Instant) -> Option<CheckpointResult> {
         let (reply, result) = mpsc::sync_channel(1);
         let ckpt = if self
             .sender
             .send(WriterCommand::Close { checkpoint, reply })
             .is_ok()
         {
-            result.recv().ok().flatten()
+            loop {
+                let now = Instant::now();
+                let wait = if now >= deadline {
+                    self.cancel.cancel_and_interrupt();
+                    CLOSE_REINTERRUPT_EVERY
+                } else {
+                    deadline - now
+                };
+                match result.recv_timeout(wait) {
+                    Ok(checkpoint) => break checkpoint,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break None,
+                }
+            }
         } else {
             None
         };
@@ -207,6 +225,8 @@ fn run_writer(
     shared: &Shared,
     cancel: &SiblingWriterCancel,
 ) {
+    let wal = wal_path(&shared.path);
+    let limit = u64::try_from(shared.config.journal_size_limit_bytes).ok();
     let mut since_checkpoint = 0u32;
     for cmd in receiver {
         match cmd {
@@ -229,7 +249,13 @@ fn run_writer(
                 if committed {
                     since_checkpoint += 1;
                 }
-                if since_checkpoint >= CHECKPOINT_EVERY && !cancel.is_cancelled() {
+                if !committed || cancel.is_cancelled() {
+                    continue;
+                }
+                if limit.is_some_and(|cap| wal_bytes(&wal) > cap) {
+                    since_checkpoint = 0;
+                    let _ = truncate_checkpoint(&conn, shared);
+                } else if since_checkpoint >= CHECKPOINT_EVERY {
                     since_checkpoint = 0;
                     let _ = passive_checkpoint(&conn);
                 }
@@ -238,15 +264,17 @@ fn run_writer(
                 let res = if cancel.is_cancelled() {
                     Err(CacheError::Interrupted)
                 } else {
+                    let _ = truncate_checkpoint(&conn, shared);
                     conn.conn()
                         .execute_batch("PRAGMA shrink_memory;")
                         .map_err(CacheError::from)
                 };
+                since_checkpoint = 0;
                 let _ = reply.send(res);
             }
             WriterCommand::Close { checkpoint, reply } => {
                 let ckpt = (checkpoint && !cancel.is_cancelled())
-                    .then(|| passive_checkpoint(&conn))
+                    .then(|| truncate_checkpoint(&conn, shared))
                     .flatten();
                 drop(conn);
                 let _ = reply.send(ckpt);
@@ -362,16 +390,39 @@ fn execute_write(
 }
 
 fn passive_checkpoint(conn: &CountedSiblingConn) -> Option<CheckpointResult> {
+    run_checkpoint(conn, "PRAGMA wal_checkpoint(PASSIVE)")
+}
+
+/// `wal_checkpoint(TRUNCATE)` with zero busy timeout so a reader never stalls close/trim.
+fn truncate_checkpoint(conn: &CountedSiblingConn, shared: &Shared) -> Option<CheckpointResult> {
+    let c = conn.conn();
+    c.busy_timeout(Duration::ZERO).ok()?;
+    let result = run_checkpoint(conn, "PRAGMA wal_checkpoint(TRUNCATE)");
+    let _ = c.busy_timeout(shared.config.busy_timeout);
+    result
+}
+
+fn run_checkpoint(conn: &CountedSiblingConn, sql: &str) -> Option<CheckpointResult> {
     conn.conn()
-        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-            let _busy: i64 = row.get(0)?;
+        .query_row(sql, [], |row| {
+            let busy: i64 = row.get(0)?;
             let log_frames: i64 = row.get(1)?;
             let checkpointed_frames: i64 = row.get(2)?;
             Ok(CheckpointResult {
-                complete: log_frames >= 0 && log_frames == checkpointed_frames,
+                complete: busy == 0 && log_frames >= 0 && log_frames == checkpointed_frames,
                 log_frames,
                 checkpointed_frames,
             })
         })
         .ok()
+}
+
+fn wal_path(db: &Path) -> PathBuf {
+    let mut name = db.as_os_str().to_os_string();
+    name.push("-wal");
+    PathBuf::from(name)
+}
+
+fn wal_bytes(wal: &Path) -> u64 {
+    std::fs::metadata(wal).map_or(0, |m| m.len())
 }

@@ -7,10 +7,8 @@ use goat2_client_core::domains::notes::{
     NoteRecord, NotesChange, NotesChangeBatch, NotesStore,
 };
 
-use super::wake::{
-    FfiParityDomain, FfiParityRpcRequest, FfiParityStoreError, ParityChangeListener,
-    ParityStoreCell,
-};
+use super::wake::{FfiParityDomain, FfiParityStoreError, ParityChangeListener, ParityStoreCell};
+use crate::rpc_ffi::FfiRpcRequestSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum FfiNoteConflictResolution {
@@ -188,7 +186,7 @@ impl From<FfiNoteFilter> for NoteFilter {
 pub struct FfiNoteConflictOutcome {
     pub note_id: String,
     pub resolution: FfiNoteConflictResolution,
-    pub request: Option<FfiParityRpcRequest>,
+    pub request: Option<FfiRpcRequestSpec>,
     pub copy_title: Option<String>,
 }
 
@@ -363,7 +361,7 @@ impl NotesStoreHandle {
         title: String,
         body: String,
         tags: Vec<String>,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .read(|store| store.build_create_request(kind.into(), &title, &body, &tags))?
             .map(Into::into)
@@ -377,7 +375,7 @@ impl NotesStoreHandle {
         title: String,
         body: String,
         tags: Vec<String>,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .read(|store| {
                 store.build_save_request(&note_id, expected_version, &title, &body, &tags)
@@ -389,7 +387,7 @@ impl NotesStoreHandle {
     pub fn build_save_draft_request(
         &self,
         note_id: String,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .read(|store| store.build_save_draft_request(&note_id))?
             .map(Into::into)

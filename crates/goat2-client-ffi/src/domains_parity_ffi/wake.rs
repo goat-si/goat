@@ -10,12 +10,11 @@
 //!   lock-free compare-and-recheck loop so concurrent `subscribe` never loses a pending wake.
 //! - A poisoned `state` or `listener` lock fails closed with [`FfiParityStoreError::Poisoned`].
 
-use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use goat2_client_core::contracts::{DEFAULT_DRAIN_BATCH_BYTES, RpcRequestSpec};
+use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::domains::git_write::GitWriteDomainError;
 use goat2_client_core::domains::live_view::LiveViewDomainError;
 use goat2_client_core::domains::media_studio::MediaStudioDomainError;
@@ -78,42 +77,9 @@ pub trait ParityChangeListener: Send + Sync {
     ) -> Result<(), FfiParityListenerError>;
 }
 
-/// Typed host JSON-RPC request descriptor returned by parity domain store builders.
-///
-/// Custom [`fmt::Debug`] redacts `params_json` to its byte length so sensitive parameters
-/// (e.g. live-view keystrokes, typed text, note/memory contents) never leak into logs.
-#[derive(Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiParityRpcRequest {
-    pub environment_id: String,
-    pub method: String,
-    pub params_json: String,
-    pub timeout_ms: Option<u64>,
-}
-
-impl fmt::Debug for FfiParityRpcRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FfiParityRpcRequest")
-            .field("environment_id", &self.environment_id)
-            .field("method", &self.method)
-            .field(
-                "params_json",
-                &format!("<{} bytes>", self.params_json.len()),
-            )
-            .field("timeout_ms", &self.timeout_ms)
-            .finish()
-    }
-}
-
-impl From<RpcRequestSpec> for FfiParityRpcRequest {
-    fn from(spec: RpcRequestSpec) -> Self {
-        Self {
-            environment_id: spec.environment_id,
-            method: spec.method,
-            params_json: spec.params_json,
-            timeout_ms: spec.timeout_ms,
-        }
-    }
-}
+/// Canonical host JSON-RPC request descriptor shared across `HostRpcClientHandle`, parity
+/// domain stores, and `NativeClientHandle` (consolidated in `M1-INT`).
+pub type FfiParityRpcRequest = crate::rpc_ffi::FfiRpcRequestSpec;
 
 /// Unified typed error surface for `M1-H2` parity domain UniFFI handles.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]

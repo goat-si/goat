@@ -53,29 +53,9 @@ pub enum FfiSupervisorLifecyclePhase {
     Foregrounding,
 }
 
-/// Mirror of `goat2_client_core::contracts::ClientSurface` scoped to the supervisor FFI seam.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiSupervisorSurface {
-    Workspace,
-    Thread {
-        environment_id: String,
-        thread_id: String,
-    },
-    Bot {
-        environment_id: String,
-        bot_id: String,
-    },
-    Terminal {
-        environment_id: String,
-        thread_id: String,
-        session_id: String,
-    },
-    Review {
-        environment_id: String,
-        thread_id: String,
-    },
-    Background,
-}
+/// Canonical client surface enum shared across `SupervisorHandle`, `ThreadSessionHandle`, and
+/// `NativeClientHandle` (consolidated in `M1-INT` to eliminate duplicate UniFFI surface enums).
+pub type FfiSupervisorSurface = crate::thread_session_ffi::FfiClientSurface;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiSupervisorHostRole {

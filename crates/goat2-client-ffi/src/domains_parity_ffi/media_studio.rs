@@ -10,10 +10,8 @@ pub use super::media_studio_types::{
     FfiMediaPreviewCacheEntry, FfiMediaPreviewCacheStats, FfiMediaStudioChange,
     FfiMediaStudioChangeBatch,
 };
-use super::wake::{
-    FfiParityDomain, FfiParityRpcRequest, FfiParityStoreError, ParityChangeListener,
-    ParityStoreCell,
-};
+use super::wake::{FfiParityDomain, FfiParityStoreError, ParityChangeListener, ParityStoreCell};
+use crate::rpc_ffi::FfiRpcRequestSpec;
 
 /// Thread-safe UniFFI facade over [`MediaStudioStore`] with lock-safe wake signaling.
 #[derive(uniffi::Object)]
@@ -164,7 +162,7 @@ impl MediaStudioStoreHandle {
         &self,
         asset_id: String,
         destination: String,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(
                 |store| store.build_export_request(&asset_id, &destination),

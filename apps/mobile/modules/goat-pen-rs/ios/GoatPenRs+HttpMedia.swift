@@ -5,7 +5,9 @@ import GoatNativeControls
 
 extension GoatPenRsServiceGroup {
   /// HTTP tunnels and media transfers over Pen (L2-B-wire): the Rust HTTP pool, owner generations and media proxy.
-  static let httpMedia = GoatPenRsServiceGroup(id: "httpMedia", jsName: "HttpMedia", rustVersion: 1, events: [])
+  static let httpMedia = GoatPenRsServiceGroup(id: "httpMedia", jsName: "HttpMedia", rustVersion: 1, events: [
+    "onPenHttpUploadProgress",
+  ])
 }
 
 /// The process's one Rust HTTP service (like Go's process-wide tunnel pool): created by the first request JS sends to
@@ -44,6 +46,23 @@ final class GoatPenRsHttpMediaCompletion: PenHttpCompletion, @unchecked Sendable
   func onFailure(failure: PenHttpFailure) { promise.reject(failure.code, failure.message) }
 }
 
+/// Forwards throttled upload progress callbacks from Rust to the module's JS event stream.
+final class GoatPenRsHttpUploadProgress: PenHttpUploadProgress, @unchecked Sendable {
+  private let requestId: String
+  private let emit: (String, [String: Any]) -> Void
+  init(requestId: String, emit: @escaping (String, [String: Any]) -> Void) {
+    self.requestId = requestId
+    self.emit = emit
+  }
+  func onProgress(bytesSent: UInt64, totalBytes: UInt64) {
+    emit("onPenHttpUploadProgress", [
+      "requestId": requestId,
+      "bytesSent": Double(bytesSent),
+      "totalBytes": Double(totalBytes),
+    ])
+  }
+}
+
 extension GoatPenRsModule {
   private var httpMediaChannel: PenChannel {
     Bundle.main.bundleIdentifier?.hasPrefix("si.goat.goat2.mobile.dev") == true ? .dev : .release
@@ -68,6 +87,27 @@ extension GoatPenRsModule {
       }
       StaticAsyncFunction("upload") { (requestJson: String, promise: Promise) in
         host.ensure(channel: channel).upload(requestJson: requestJson, completion: GoatPenRsHttpMediaCompletion(promise))
+      }
+      StaticAsyncFunction("uploadWithProgress") { (requestJson: String, requestId: String, promise: Promise) in
+        let progress = GoatPenRsHttpUploadProgress(requestId: requestId) { [weak self] name, body in
+          self?.sendEvent(name, body)
+        }
+        host.ensure(channel: channel).uploadWithProgress(
+          requestJson: requestJson,
+          progress: progress,
+          completion: GoatPenRsHttpMediaCompletion(promise)
+        )
+      }
+      StaticAsyncFunction("uploadBytes") { (requestJson: String, body: Data, requestId: String, promise: Promise) in
+        let progress: PenHttpUploadProgress? = requestId.isEmpty ? nil : GoatPenRsHttpUploadProgress(requestId: requestId) { [weak self] name, payload in
+          self?.sendEvent(name, payload)
+        }
+        host.ensure(channel: channel).uploadBytes(
+          requestJson: requestJson,
+          body: body,
+          progress: progress,
+          completion: GoatPenRsHttpMediaCompletion(promise)
+        )
       }
       StaticAsyncFunction("registerMediaProxyRoute") { (requestJson: String, promise: Promise) in
         host.ensure(channel: channel)

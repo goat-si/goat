@@ -425,7 +425,7 @@ impl MediaSpillSink {
         }))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn staged_path_for_test(&self) -> Option<PathBuf> {
         let guard = self.inner.lock().ok()?;
         match &guard.storage {
@@ -434,7 +434,7 @@ impl MediaSpillSink {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn finalize_with_post_rename_hook(
         &self,
         hook: &mut dyn FnMut() -> Result<(), MediaSpillError>,

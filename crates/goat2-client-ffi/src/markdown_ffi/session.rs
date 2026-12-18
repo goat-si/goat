@@ -189,6 +189,36 @@ impl StreamingMarkdownSession {
             Err(_) => Err(FfiMarkdownError::Internal),
         }
     }
+    /// Crate-internal atomic append + optional finish under a single session lock (`M1-INT`),
+    /// eliminating concurrent `revision()` -> `append_delta()` TOCTOU races.
+    pub(crate) fn append_and_maybe_finish(
+        &self,
+        chunk: &str,
+        is_final: bool,
+    ) -> Result<(), FfiMarkdownError> {
+        self.with_guard(|s| {
+            if !chunk.is_empty() {
+                let new_total = (s.stream.source().len() as u64)
+                    .checked_add(chunk.len() as u64)
+                    .ok_or(FfiMarkdownError::InputTooLarge {
+                        bytes: u64::MAX,
+                        max: s.max_bytes,
+                    })?;
+                s.check_size(new_total)?;
+                let next_rev = s.next_revision()?;
+                let batch = s.stream.append(chunk);
+                s.revision = next_rev;
+                let _ = s.apply_batch_single_pass(&batch);
+            }
+            if is_final && !s.stream.is_finished() {
+                let next_rev = s.next_revision()?;
+                let batch = s.stream.finish();
+                s.revision = next_rev;
+                let _ = s.apply_batch_single_pass(&batch);
+            }
+            Ok(())
+        })
+    }
 }
 
 #[uniffi::export]

@@ -63,6 +63,9 @@ pub(crate) fn uds_error(err: Option<UdsError>) -> PhysicalIosError {
     let Some(err) = err else {
         return PhysicalIosError::UpstreamError("agent-iphone returned an empty error".into());
     };
+    if goat2_phone::is_developer_mode_disabled_error(&err.code, &err.message) {
+        return PhysicalIosError::DeveloperModeDisabled;
+    }
     match err.code.as_str() {
         "device_not_found" => PhysicalIosError::NotFound,
         "invalid_argument" => PhysicalIosError::InvalidInput(err.message),

@@ -258,9 +258,15 @@ impl DiffReadStore {
 
     fn push_change(&mut self, change: DiffChange) {
         self.revision = self.revision.saturating_add(1);
+        while self.pending.len() >= MAX_PENDING_DIFF_CHANGES {
+            let _ = self.pending.pop_front();
+        }
         self.pending.push_back(QueuedDiffChange {
             revision: self.revision,
             change,
         });
     }
 }
+
+/// Hard upper bound on queued diff changes held in memory before oldest changes are evicted.
+pub const MAX_PENDING_DIFF_CHANGES: usize = 2_048;

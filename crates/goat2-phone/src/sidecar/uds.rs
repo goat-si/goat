@@ -330,6 +330,12 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         return map_uds_error(None);
     };
     let code = err.code.trim().to_ascii_lowercase();
+    if crate::ios_diagnostics::is_developer_mode_disabled_error(&code, &err.message) {
+        return PhoneError::PolicyDenied {
+            code: crate::ios_diagnostics::DEVELOPER_MODE_DISABLED_CODE.to_owned(),
+            reason: crate::ios_diagnostics::DEVELOPER_MODE_REMEDIATION.to_owned(),
+        };
+    }
     match code.as_str() {
         "accessibility_busy"
         | "dex_not_bundled"
@@ -455,8 +461,12 @@ pub(super) fn phone_err_to_lock_denied(
 pub(super) async fn wait_for_sidecar_ready(
     child: &mut tokio::process::Child,
     socket_path: &Path,
+    stderr_drain: &mut Option<tokio::task::JoinHandle<()>>,
+    stderr_ring: &super::StderrRingBuffer,
 ) -> Result<(), PhoneError> {
-    use crate::sidecar_failure::{SidecarFailure, SidecarFailureKind::Launch};
+    use crate::sidecar_failure::{
+        SidecarFailure, SidecarFailureKind::Launch, classify_exit_before_ready,
+    };
     use tokio::io::{AsyncBufReadExt, BufReader};
     let Some(stdout) = child.stdout.take() else {
         return Err(PhoneError::Transport(
@@ -469,17 +479,30 @@ pub(super) async fn wait_for_sidecar_ready(
     // pre-dispatch sidecar marker (#5820).
     match tokio::time::timeout(super::SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => {
-            // stdout closed: give the exiting child a moment to be reaped so the exit code is
-            // reported reliably.
+            // stdout closed: reap the exiting child and drain its stderr briefly so loader ABI
+            // diagnostics (e.g. missing GLIBC_2.39) are preserved as `HostAbi`.
             let waited = tokio::time::timeout(std::time::Duration::from_millis(500), child.wait());
-            let detail = match waited.await {
-                Ok(Ok(status)) => match status.code() {
-                    Some(code) => format!("exited_before_ready_{}", code.unsigned_abs()),
-                    None => "killed_before_ready".to_owned(),
-                },
-                _ => "exited_before_ready".to_owned(),
+            let exit_status = waited.await.ok().and_then(Result::ok);
+            if let Some(drain) = stderr_drain.as_mut()
+                && tokio::time::timeout(std::time::Duration::from_millis(100), drain)
+                    .await
+                    .is_ok()
+            {
+                *stderr_drain = None;
+            }
+            let tail = stderr_ring.snapshot();
+            let failure = match exit_status {
+                Some(status) => classify_exit_before_ready(&tail, status.code()),
+                None => {
+                    let classified = crate::sidecar_failure::classify_exit(&tail, None);
+                    if classified.kind == crate::sidecar_failure::SidecarFailureKind::HostAbi {
+                        classified
+                    } else {
+                        SidecarFailure::new(Launch, "exited_before_ready")
+                    }
+                }
             };
-            Err(SidecarFailure::new(Launch, &detail).into_phone_error())
+            Err(failure.into_phone_error())
         }
         Ok(Ok(_)) => {
             #[cfg(windows)]
@@ -599,5 +622,41 @@ mod tests {
             matches!(unknown_observe, PhoneError::Transport(_)),
             "unknown UDS error codes must remain Transport even on observe, got {unknown_observe:?}"
         );
+    }
+
+    #[test]
+    fn observe_developer_mode_disabled_maps_to_actionable_policy_denied_while_writes_fail_closed() {
+        for (code, msg) in [
+            ("developer_mode_disabled", "Developer Mode is off"),
+            ("ios.devmode.disabled", "Developer Mode is disabled"),
+            (
+                "transport_error",
+                "Developer mode is not enabled on device (kAMDMobileImageMounterDiskImageRestricted, CoreDeviceError 12040)",
+            ),
+            (
+                "mount_failed",
+                "CoreDeviceError 12040: disk image restricted",
+            ),
+        ] {
+            let read_err = map_observe_uds_error(Some(UdsError {
+                code: code.to_owned(),
+                message: msg.to_owned(),
+            }));
+            assert!(
+                matches!(
+                    &read_err,
+                    PhoneError::PolicyDenied { code, .. } if code == "developer_mode_disabled"
+                ),
+                "expected developer_mode_disabled on observe for ({code}, {msg}), got {read_err:?}"
+            );
+            let write_err = map_uds_error(Some(UdsError {
+                code: code.to_owned(),
+                message: msg.to_owned(),
+            }));
+            assert!(
+                matches!(write_err, PhoneError::Transport(_)),
+                "mutating RPC must stay Transport for ({code}, {msg}), got {write_err:?}"
+            );
+        }
     }
 }

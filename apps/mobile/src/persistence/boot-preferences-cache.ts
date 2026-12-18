@@ -6,7 +6,6 @@ import {
   registerHotShellStoreResetHook,
   type HotShellKvStore,
 } from "./hot-shell-store";
-import type { Preferences } from "./mobile-preferences";
 
 export const BOOT_PREFERENCES_CACHE_KEY = "goat.boot-preferences.v1";
 const BOOT_PREFERENCES_SCHEMA_VERSION = 1 as const;
@@ -108,12 +107,12 @@ function sanitizeBootMirror(raw: Record<string, unknown>): BootPreferencesMirror
 }
 
 export function extractBootPreferencesMirror(
-  preferences: Partial<Preferences>,
+  preferences: BootPreferencesMirror,
 ): BootPreferencesMirror {
   return sanitizeBootMirror(preferences as Record<string, unknown>);
 }
 
-export function hasBootPreferencePatch(patch: Partial<Preferences>): boolean {
+export function hasBootPreferencePatch(patch: BootPreferencesMirror): boolean {
   for (const key of BOOT_PREFERENCE_KEYS) {
     if (key in patch) return true;
   }
@@ -216,7 +215,7 @@ function enqueueDefaultPersist(
 
 /** Replaces the synchronous boot mirror with the boot-critical subset of `preferences`. */
 export async function writeBootPreferencesMirrorAsync(
-  preferences: Partial<Preferences>,
+  preferences: BootPreferencesMirror,
   kv: HotShellKvStore = defaultHotShellKvStore,
 ): Promise<void> {
   await enqueueDefaultPersist(() => extractBootPreferencesMirror(preferences), kv);
@@ -224,7 +223,7 @@ export async function writeBootPreferencesMirrorAsync(
 
 /** Merges a partial preference update into the synchronous boot mirror if it touches boot keys. */
 export async function writeBootPreferencesMirrorPatchAsync(
-  patch: Partial<Preferences>,
+  patch: BootPreferencesMirror,
   kv: HotShellKvStore = defaultHotShellKvStore,
 ): Promise<void> {
   if (!hasBootPreferencePatch(patch)) return;

@@ -71,9 +71,9 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
-    pub(crate) fn close(mut self, checkpoint: bool) -> Option<CheckpointResult> {
+    pub(crate) fn close(mut self, checkpoint: bool, deadline: Instant) -> Option<CheckpointResult> {
         self.idle_readers.clear();
-        self.writer.close(checkpoint)
+        self.writer.close(checkpoint, deadline)
     }
 }
 
@@ -517,7 +517,7 @@ impl Drop for SiblingDbEngine {
             st.inner.take()
         };
         if let Some(inner) = inner {
-            inner.close(false);
+            inner.close(false, Instant::now());
         }
     }
 }

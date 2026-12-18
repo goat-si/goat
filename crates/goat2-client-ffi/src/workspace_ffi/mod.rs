@@ -114,6 +114,40 @@ impl WorkspaceHandle {
         }
         Ok(())
     }
+
+    /// Crate-internal streaming activity upsert that preserves existing user/host metadata
+    /// (`project_id`, `pinned`, `folder_key`, `archived`, `machine_id`, `created_at_ms`, etc.)
+    /// when updating a thread already tracked in `WorkspaceCore`.
+    pub(crate) fn upsert_thread_preserving_metadata(
+        &self,
+        incoming: FfiThreadSummary,
+        explicit_title: bool,
+    ) -> Result<bool, FfiWorkspaceError> {
+        let incoming_core: goat2_client_core::workspace::ThreadSummary = incoming.into();
+        self.mutate(|core| {
+            let key = incoming_core.key();
+            let merged = if let Some(existing) = core.get_thread(&key) {
+                let mut updated = existing.clone();
+                if explicit_title && !incoming_core.title.is_empty() {
+                    updated.title = incoming_core.title;
+                }
+                updated.status = incoming_core.status;
+                updated.unread = incoming_core.unread;
+                updated.has_pending_approvals = incoming_core.has_pending_approvals;
+                updated.pending_approval_count = incoming_core.pending_approval_count;
+                updated.updated_at_ms = updated.updated_at_ms.max(incoming_core.updated_at_ms);
+                updated.last_prompt_at_ms =
+                    match (updated.last_prompt_at_ms, incoming_core.last_prompt_at_ms) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                updated
+            } else {
+                incoming_core
+            };
+            core.upsert_thread(merged).map_err(Into::into)
+        })
+    }
 }
 
 #[uniffi::export]

@@ -17,6 +17,7 @@ import { goFreeLanCandidates } from "./penShell";
 import { retireRustPenTunnels } from "./penRustPaths";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import { loadCrypto, loadFileSystem } from "../native/lazyNativeModules";
+import { estimateBase64ByteSize } from "../lib/base64";
 import { registerMemoryTrimHook } from "../lib/memoryWarningHooks";
 import {
   beginPenServiceOperation,
@@ -37,6 +38,9 @@ export const MAX_PEN_HTTP_VIDEO_CONCURRENCY = 1;
 const DEFAULT_PEN_HTTP_TIMEOUT_MS = 60_000;
 /** Progress-based idle timeout for streaming media transfers (resets on every incoming chunk). */
 export const DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS = 30_000;
+/** Bodies above this spill to a cache temp file instead of inline JSON / base64 across FFI. */
+const PEN_UPLOAD_INLINE_MAX_BYTES = 64 * 1024;
+const PEN_HTTP_UPLOAD_SPILL_PREFIX = "pen-http-req-";
 const MAX_PEN_RESUME_ATTEMPTS = 2;
 const PEN_MEDIA_CACHE_DIRECTORY = "goat-pen-media-cache";
 const PEN_VIDEO_CACHE_SUBDIRECTORY = "videos";
@@ -1032,14 +1036,27 @@ export async function uploadPenFile(input: {
   readonly signal?: AbortSignal;
   readonly priority?: PenHttpPriority;
   readonly lane?: PenHttpLane;
+  readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
-  const fence = ownerFence(input.target);
+  return uploadPenFileFenced(input, ownerFence(input.target), testCacheResetEpoch);
+}
+
+type UploadPenFileInput = Parameters<typeof uploadPenFile>[0];
+
+// The fence is taken by the public entry point before any await, so a body spilled to disk first still
+// goes out only under the owner generation the caller saw.
+function uploadPenFileFenced(
+  input: UploadPenFileInput,
+  fence: PenOwnerFence,
+  cacheEpoch: number = testCacheResetEpoch,
+): Promise<PenModule.UploadResult> {
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
     { signal: input.signal, priority: input.priority ?? "high", lane: input.lane ?? "default" },
     async () => {
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       const { value } = await runPenHttpRequest(
         {
@@ -1048,25 +1065,91 @@ export async function uploadPenFile(input: {
           signal: input.signal,
           fence,
           kind: "upload",
+          cacheEpoch,
         },
         ({ backend, node, owner }) =>
-          backend.upload({
-            ...node,
-            ...owner,
-            method: input.method ?? "POST",
-            path,
-            sourcePath: input.sourcePath,
-            ...(headers !== undefined ? { headers } : {}),
-          }),
+          backend.upload(
+            {
+              ...node,
+              ...owner,
+              method: input.method ?? "POST",
+              path,
+              sourcePath: input.sourcePath,
+              ...(headers !== undefined ? { headers } : {}),
+            },
+            input.onProgress
+              ? ({ bytesSent, totalBytes }) => input.onProgress?.({ bytesSent, totalBytes })
+              : undefined,
+          ),
       );
       return value;
     },
   );
 }
 
+/**
+ * Whether a text body fits inline in the request JSON. The JSON string escapes control characters
+ * (up to 6 bytes for one code unit), so the escaped UTF-8 size is what counts against the inline cap.
+ */
+function textBodyFitsInline(text: string): boolean {
+  // Upper bound: one UTF-16 code unit becomes at most 6 bytes once escaped and UTF-8 encoded.
+  if (text.length * 6 <= PEN_UPLOAD_INLINE_MAX_BYTES) return true;
+  // Lower bound: the escaped UTF-8 form is never shorter than the code unit count.
+  if (text.length > PEN_UPLOAD_INLINE_MAX_BYTES) return false;
+  return new TextEncoder().encode(JSON.stringify(text)).byteLength <= PEN_UPLOAD_INLINE_MAX_BYTES;
+}
+
+async function uploadSpilledPenBody(
+  input: {
+    readonly target: Goat2PenConnectionTarget;
+    readonly path: string;
+    readonly method?: PenModule.HttpUploadMethod;
+    readonly headers?: Record<string, string>;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+    readonly priority?: PenHttpPriority;
+    readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
+  },
+  fence: PenOwnerFence,
+  cacheEpoch: number,
+  write: (file: InstanceType<typeof import("expo-file-system").File>) => Promise<void> | void,
+): Promise<PenModule.UploadResult> {
+  throwIfAborted(input.signal);
+  assertTestCacheEpochCurrent(cacheEpoch);
+  const { File, Paths } = await loadExpoFileSystem();
+  throwIfAborted(input.signal);
+  assertTestCacheEpochCurrent(cacheEpoch);
+  assertOwnerCurrent(fence);
+  const spillFile = new File(Paths.cache, `${PEN_HTTP_UPLOAD_SPILL_PREFIX}${nextRequestId()}`);
+  try {
+    await write(spillFile);
+    throwIfAborted(input.signal);
+    assertTestCacheEpochCurrent(cacheEpoch);
+    assertOwnerCurrent(fence);
+    return await uploadPenFileFenced(
+      {
+        target: input.target,
+        path: input.path,
+        sourcePath: spillFile.uri,
+        method: input.method,
+        headers: input.headers,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+        priority: input.priority,
+        onProgress: input.onProgress,
+      },
+      fence,
+      cacheEpoch,
+    );
+  } finally {
+    deleteFileBestEffort(spillFile);
+  }
+}
+
 export async function uploadPenBody(input: {
   readonly target: Goat2PenConnectionTarget;
   readonly path: string;
+  readonly bodyBytes?: Uint8Array;
   readonly bodyText?: string;
   readonly bodyBase64?: string;
   readonly method?: PenModule.HttpUploadMethod;
@@ -1074,14 +1157,37 @@ export async function uploadPenBody(input: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly priority?: PenHttpPriority;
+  readonly onProgress?: (progress: { readonly bytesSent: number; readonly totalBytes: number }) => void;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
+  const cacheEpoch = testCacheResetEpoch;
+  // Taken before any await: neither the spill write nor the concurrency slot may move the request
+  // onto a newer owner generation.
   const fence = ownerFence(input.target);
+  // fetch() semantics: the body is captured when the request starts, so later caller writes to the
+  // same buffer cannot change what is sent.
+  const bodyBytes = input.bodyBytes?.slice();
+  if (bodyBytes !== undefined && bodyBytes.byteLength > PEN_UPLOAD_INLINE_MAX_BYTES) {
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(bodyBytes));
+  }
+  if (input.bodyText !== undefined && !textBodyFitsInline(input.bodyText)) {
+    const text = input.bodyText;
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(text));
+  }
+  if (
+    input.bodyBase64 !== undefined &&
+    estimateBase64ByteSize(input.bodyBase64) > PEN_UPLOAD_INLINE_MAX_BYTES
+  ) {
+    const base64 = input.bodyBase64;
+    return uploadSpilledPenBody(input, fence, cacheEpoch, (file) => file.write(base64, { encoding: "base64" }));
+  }
+
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
     { signal: input.signal, priority: input.priority ?? "high", lane: "default" },
     async () => {
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       const { value } = await runPenHttpRequest(
         {
@@ -1090,17 +1196,42 @@ export async function uploadPenBody(input: {
           signal: input.signal,
           fence,
           kind: "upload",
+          cacheEpoch,
         },
-        ({ backend, node, owner }) =>
-          backend.upload({
-            ...node,
-            ...owner,
-            method: input.method ?? "POST",
-            path,
-            ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
-            ...(input.bodyBase64 !== undefined ? { bodyBase64: input.bodyBase64 } : {}),
-            ...(headers !== undefined ? { headers } : {}),
-          }),
+        ({ backend, node, owner }) => {
+          const onProgress = input.onProgress
+            ? ({ bytesSent, totalBytes }: PenModule.UploadProgressEvent) =>
+                input.onProgress?.({ bytesSent, totalBytes })
+            : undefined;
+          if (bodyBytes !== undefined && typeof backend.uploadBytes === "function") {
+            return backend.uploadBytes(
+              {
+                ...node,
+                ...owner,
+                method: input.method ?? "POST",
+                path,
+                ...(headers !== undefined ? { headers } : {}),
+              },
+              bodyBytes,
+              onProgress,
+            );
+          }
+          const bodyBase64 =
+            input.bodyBase64 ??
+            (bodyBytes !== undefined ? uint8ArrayToBase64(bodyBytes) : undefined);
+          return backend.upload(
+            {
+              ...node,
+              ...owner,
+              method: input.method ?? "POST",
+              path,
+              ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
+              ...(bodyBase64 !== undefined ? { bodyBase64 } : {}),
+              ...(headers !== undefined ? { headers } : {}),
+            },
+            onProgress,
+          );
+        },
       );
       return value;
     },
@@ -1594,19 +1725,23 @@ function forgetUnlistedMediaFiles(pool: MediaCachePool, listedUris: ReadonlySet<
   }
 }
 
-/** Deletes tunnelled response bodies an earlier process left in the cache root when it was killed. */
+/** Deletes tunnelled response and upload spill files an earlier process left in the cache root when killed. */
 function sweepOrphanResponseFiles(
   cacheDirectory: InstanceType<typeof import("expo-file-system").Directory>,
   FileCtor: typeof import("expo-file-system").File,
 ): number {
   if (typeof cacheDirectory.list !== "function") return 0;
-  const ownPrefix = `pen-http-resp-${requestPrefix}-`;
+  const ownRespPrefix = `pen-http-resp-${requestPrefix}-`;
+  const ownReqPrefix = `${PEN_HTTP_UPLOAD_SPILL_PREFIX}${requestPrefix}-`;
   let deleted = 0;
   try {
     for (const entry of cacheDirectory.list()) {
       if (!(entry instanceof FileCtor)) continue;
       const name = cacheFileName(entry);
-      if (name.startsWith("pen-http-resp-") && !name.startsWith(ownPrefix)) {
+      const orphanResp = name.startsWith("pen-http-resp-") && !name.startsWith(ownRespPrefix);
+      const orphanReq =
+        name.startsWith(PEN_HTTP_UPLOAD_SPILL_PREFIX) && !name.startsWith(ownReqPrefix);
+      if (orphanResp || orphanReq) {
         if (deleteFileBestEffort(entry)) deleted += 1;
       }
     }
@@ -2181,18 +2316,16 @@ export async function penAwareFetch(
 
   if (method === "POST" || method === "PUT" || method === "PATCH") {
     let bodyText: string | undefined;
-    let bodyBase64: string | undefined;
+    let bodyBytes: Uint8Array | undefined;
     const rawBody = init?.body;
     if (typeof rawBody === "string") {
       bodyText = rawBody;
     } else if (rawBody instanceof Uint8Array) {
-      bodyBase64 = uint8ArrayToBase64(rawBody);
+      bodyBytes = rawBody;
     } else if (rawBody instanceof ArrayBuffer) {
-      bodyBase64 = uint8ArrayToBase64(new Uint8Array(rawBody));
+      bodyBytes = new Uint8Array(rawBody);
     } else if (rawBody !== undefined && rawBody !== null && ArrayBuffer.isView(rawBody)) {
-      bodyBase64 = uint8ArrayToBase64(
-        new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength),
-      );
+      bodyBytes = new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
     } else if (rawBody !== undefined && rawBody !== null) {
       throw new TypeError("Unsupported request body type.");
     }
@@ -2202,7 +2335,7 @@ export async function penAwareFetch(
       method,
       headers,
       bodyText,
-      bodyBase64,
+      bodyBytes,
       timeoutMs: options?.timeoutMs,
       signal,
     });
