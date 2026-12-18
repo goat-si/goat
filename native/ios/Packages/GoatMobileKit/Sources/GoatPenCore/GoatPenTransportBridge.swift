@@ -160,6 +160,15 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     existingManager()?.forgetRelayWinners()
   }
 
+  /// The sockets and thread on screen: everything else is batched on the longer offscreen window.
+  public func setActiveScope(socketIds: [String], threadId: String?) {
+    pipeline.setActiveScope(socketIds: socketIds, threadId: threadId)
+  }
+
+  public func clearActiveScope() {
+    pipeline.clearActiveScope()
+  }
+
   public func forgetNodeRelayWinner(nodeId: String) {
     existingManager()?.forgetNodeRelayWinner(nodeId: nodeId)
   }

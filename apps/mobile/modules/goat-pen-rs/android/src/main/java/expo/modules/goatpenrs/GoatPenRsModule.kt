@@ -351,6 +351,20 @@ class GoatPenRsModule : Module() {
       existingTransport()?.socketPath(socketId) ?: "unknown"
     }
 
+    // What the person is looking at (penTransportBridge.ts): other threads and background sockets wait
+    // the offscreen window. No transport yet means no queued frames, so there is nothing to scope.
+    Function("penSetActiveScope") { socketIds: List<String>, threadId: String? ->
+      val transport = existingTransport() ?: return@Function false
+      transport.setActiveScope(socketIds, threadId)
+      true
+    }
+
+    Function("penClearActiveScope") {
+      val transport = existingTransport() ?: return@Function false
+      transport.clearActiveScope()
+      true
+    }
+
     Function("penForgetRelayWinners") {
       existingTransport()?.forgetRelayWinners()
       penForgetPaths()

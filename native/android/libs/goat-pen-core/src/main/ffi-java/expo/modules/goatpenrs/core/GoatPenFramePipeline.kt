@@ -11,8 +11,10 @@ import java.util.concurrent.TimeUnit
  * 1. Suppresses unchanged `fleet_delta` heartbeat chatter and filters partial multi-machine deltas
  *    in Rust ([FleetProjectorHandle], scoped per `(socketId, generation)`).
  * 2. Coalesces inbound JS-bound text frames in Rust ([FrameBatcherHandle], idle-first 0 ms fast path,
- *    8 ms / 64 frames / 256 KiB burst window, immediate FIFO barrier flush) and emits batched
- *    `"onPenSocketMessages"` events.
+ *    48 ms / 64 frames / 256 KiB burst window, immediate FIFO barrier flush, adjacent same-item
+ *    `text_append` / `terminal_output` folded into one frame) and emits batched
+ *    `"onPenSocketMessages"` events. With an active scope ([setActiveScope]), other threads and
+ *    background sockets wait 250 ms and keep only their latest status snapshots.
  *
  * iOS twin: `ios/GoatPenFramePipeline.swift`.
  */
@@ -88,6 +90,39 @@ class GoatPenFramePipeline(
     }
   }
 
+  /**
+   * Marks what the person is looking at: frames of [threadId], and frames without a thread on
+   * [socketIds], keep the active window. Queued frames that come into view are emitted at once.
+   */
+  fun setActiveScope(socketIds: List<String>, threadId: String?) {
+    synchronized(lock) {
+      if (destroyed) return
+      val now = nowMs()
+      val shown = batcher.setActiveScope(socketIds, threadId, now)
+      syncTimerLocked(now)
+      for (batch in shown) {
+        if (batch.frames.isNotEmpty()) {
+          emitBatch(batch.socketId, batch.generation, batch.frames)
+        }
+      }
+    }
+  }
+
+  /** Nothing is focused: every socket returns to the active window. */
+  fun clearActiveScope() {
+    synchronized(lock) {
+      if (destroyed) return
+      val now = nowMs()
+      val due = batcher.clearActiveScope(now)
+      syncTimerLocked(now)
+      for (batch in due) {
+        if (batch.frames.isNotEmpty()) {
+          emitBatch(batch.socketId, batch.generation, batch.frames)
+        }
+      }
+    }
+  }
+
   fun flushAllNow() {
     synchronized(lock) {
       cancelTimerLocked()
@@ -109,6 +144,9 @@ class GoatPenFramePipeline(
         "barrierFlushes" to 0.0,
         "sizeFlushes" to 0.0,
         "windowFlushes" to 0.0,
+        "mergedFrames" to 0.0,
+        "supersededFrames" to 0.0,
+        "scopeFlushes" to 0.0,
         "fleetFramesSuppressed" to fleetFramesSuppressed.toDouble(),
       )
     }
@@ -119,6 +157,9 @@ class GoatPenFramePipeline(
       "barrierFlushes" to s.barrierFlushes.toDouble(),
       "sizeFlushes" to s.sizeFlushes.toDouble(),
       "windowFlushes" to s.windowFlushes.toDouble(),
+      "mergedFrames" to s.mergedFrames.toDouble(),
+      "supersededFrames" to s.supersededFrames.toDouble(),
+      "scopeFlushes" to s.scopeFlushes.toDouble(),
       "fleetFramesSuppressed" to fleetFramesSuppressed.toDouble(),
     )
   }

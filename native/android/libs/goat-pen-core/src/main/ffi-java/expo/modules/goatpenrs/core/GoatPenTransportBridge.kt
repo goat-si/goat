@@ -118,6 +118,15 @@ class GoatPenTransportBridge(
     existingManager()?.forgetRelayWinners()
   }
 
+  /** The sockets and thread on screen: everything else is batched on the longer offscreen window. */
+  fun setActiveScope(socketIds: List<String>, threadId: String?) {
+    pipeline.setActiveScope(socketIds, threadId)
+  }
+
+  fun clearActiveScope() {
+    pipeline.clearActiveScope()
+  }
+
   fun forgetNodeRelayWinner(nodeId: String) {
     existingManager()?.forgetNodeRelayWinner(nodeId)
   }

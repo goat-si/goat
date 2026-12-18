@@ -13,8 +13,10 @@ import GoatPlatformCore
 /// 1. Suppresses unchanged `fleet_delta` heartbeat chatter and filters partial multi-machine deltas
 ///    in Rust (`FleetProjectorHandle`, scoped per `(socketId, generation)`).
 /// 2. Coalesces inbound JS-bound text frames in Rust (`FrameBatcherHandle`, idle-first 0 ms fast path,
-///    8 ms / 64 frames / 256 KiB burst window, immediate FIFO barrier flush) and emits batched
-///    `"onPenSocketMessages"` events.
+///    48 ms / 64 frames / 256 KiB burst window, immediate FIFO barrier flush, adjacent same-item
+///    `text_append` / `terminal_output` folded into one frame) and emits batched
+///    `"onPenSocketMessages"` events. With an active scope (`setActiveScope`), other threads and
+///    background sockets wait 250 ms and keep only their latest status snapshots.
 /// 3. Participates in `NativeSuspension` so entering background immediately flushes pending batches
 ///    and cancels any pending timer before iOS suspends the process.
 ///
@@ -117,6 +119,41 @@ public final class GoatPenFramePipeline: SuspensionParticipant, @unchecked Senda
     }
   }
 
+  /// Marks what the person is looking at: frames of `threadId`, and frames without a thread on
+  /// `socketIds`, keep the active window. Queued frames that come into view are emitted at once.
+  public func setActiveScope(socketIds: [String], threadId: String?) {
+    queue.sync {
+      guard !destroyed else { return }
+      let now = nowMs()
+      let shown = batcher.setActiveScope(socketIds: socketIds, threadId: threadId, nowMs: now)
+      for batch in shown where !batch.frames.isEmpty {
+        emitBatch(batch.socketId, batch.generation, batch.frames)
+      }
+      if inBackground {
+        flushAllOnQueue()
+      } else {
+        syncTimerOnQueue(now: now)
+      }
+    }
+  }
+
+  /// Nothing is focused: every socket returns to the active window.
+  public func clearActiveScope() {
+    queue.sync {
+      guard !destroyed else { return }
+      let now = nowMs()
+      let due = batcher.clearActiveScope(nowMs: now)
+      for batch in due where !batch.frames.isEmpty {
+        emitBatch(batch.socketId, batch.generation, batch.frames)
+      }
+      if inBackground {
+        flushAllOnQueue()
+      } else {
+        syncTimerOnQueue(now: now)
+      }
+    }
+  }
+
   /// Immediately drains every pending batch and cancels the flush timer (used on background quiesce and tests).
   public func flushAllNow() {
     queue.sync {
@@ -133,6 +170,9 @@ public final class GoatPenFramePipeline: SuspensionParticipant, @unchecked Senda
         "barrierFlushes": Double(s.barrierFlushes),
         "sizeFlushes": Double(s.sizeFlushes),
         "windowFlushes": Double(s.windowFlushes),
+        "mergedFrames": Double(s.mergedFrames),
+        "supersededFrames": Double(s.supersededFrames),
+        "scopeFlushes": Double(s.scopeFlushes),
         "fleetFramesSuppressed": Double(fleetFramesSuppressed),
       ]
     }
