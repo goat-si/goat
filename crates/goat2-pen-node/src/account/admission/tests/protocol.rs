@@ -11,7 +11,6 @@ use goat2_pen_proto::mesh::lines::Msg;
 use goat2_pen_proto::mesh::record::VIA_GOOGLE;
 use goat2_pen_proto::strictjson::Value;
 use goat2_pen_proto::wire::ChannelTag;
-use goat2_pen_store::pending::PENDING_FILE;
 use tokio::time::Instant;
 
 use super::super::desk::Slots;
@@ -141,6 +140,8 @@ async fn a_locked_mesh_queues_the_request_with_a_qr_challenge() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+
+        use goat2_pen_store::pending::PENDING_FILE;
         let mode = std::fs::metadata(fx.home.path(PENDING_FILE))
             .unwrap()
             .permissions()
