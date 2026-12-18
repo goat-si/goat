@@ -20071,6 +20071,23 @@
             "null"
           ]
         },
+        "gateScript": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 120000,
+          "minimum": 100,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "notificationPolicy": {
           "anyOf": [
             {
@@ -20148,6 +20165,21 @@
         "freshSession": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "gateScript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -20271,6 +20303,100 @@
         "reqId",
         "clientRequestId",
         "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List active durable `bot.wait_until` waits and pending wakes on this host.",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_bot_waits",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Cancel an active durable `bot.wait_until` wait by waitId.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "cancel_bot_wait",
+          "type": "string"
+        },
+        "waitId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "waitId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List declarative multi-bot team routines stored under `<dataDir>/team-routines/`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_team_routines",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },

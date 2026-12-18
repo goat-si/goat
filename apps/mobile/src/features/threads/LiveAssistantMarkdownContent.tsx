@@ -9,6 +9,10 @@ import { memo, useMemo } from "react";
 import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import { Platform, View } from "react-native";
 
+import {
+  isSuppressedMobileAssistantMessage,
+  sanitizeMobileAssistantText,
+} from "../../lib/mobileInternalTurnNotice";
 import { markdownReferenceDefinitions } from "../../lib/markdownDocument";
 import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
 import type {
@@ -70,7 +74,11 @@ export const LiveAssistantMarkdownContent = memo(function LiveAssistantMarkdownC
     props.streaming ? props.detailRef : null,
     props.projectedItem,
   );
-  const renderedText = renderAssistantCitationsAsText(liveText ?? props.fallbackText);
+  const rawText = liveText ?? props.fallbackText;
+  const effectiveText = isSuppressedMobileAssistantMessage(rawText, props.streaming === true)
+    ? ""
+    : sanitizeMobileAssistantText(rawText);
+  const renderedText = renderAssistantCitationsAsText(effectiveText);
   const chunks = useMemo(
     () =>
       props.streaming === true && STREAMING_MARKDOWN_CHUNKS_ENABLED

@@ -327,6 +327,8 @@ pub(super) type CreateScheduledTaskFields = (
     Option<bool>,
     Option<String>,
     Option<bool>,
+    Option<String>,
+    Option<u32>,
 );
 closed_frame!(
     closed_create_scheduled_task,
@@ -342,6 +344,8 @@ closed_frame!(
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] enabled: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] bound_thread_id: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] fresh_session: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_script: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_timeout_ms: Option<u32>,
     },
     |r: Raw| (
         r.req_id,
@@ -354,6 +358,8 @@ closed_frame!(
         r.enabled,
         r.bound_thread_id,
         r.fresh_session,
+        r.gate_script,
+        r.gate_timeout_ms,
     )
 );
 pub(super) type UpdateScheduledTaskFields = (
@@ -367,6 +373,8 @@ pub(super) type UpdateScheduledTaskFields = (
     Option<bool>,
     Option<Option<String>>,
     Option<bool>,
+    Option<Option<String>>,
+    Option<Option<u32>>,
 );
 closed_frame!(
     closed_update_scheduled_task,
@@ -382,6 +390,8 @@ closed_frame!(
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] enabled: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] bound_thread_id: Option<Option<String>>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] fresh_session: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] gate_script: Option<Option<String>>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] gate_timeout_ms: Option<Option<u32>>,
     },
     |r: Raw| (
         r.req_id,
@@ -394,6 +404,8 @@ closed_frame!(
         r.enabled,
         r.bound_thread_id,
         r.fresh_session,
+        r.gate_script,
+        r.gate_timeout_ms,
     )
 );
 closed_frame!(closed_delete_scheduled_task, (String, String, String), {
@@ -406,6 +418,20 @@ closed_frame!(closed_run_scheduled_task, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     scheduled_task_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
+closed_frame!(closed_list_bot_waits, (String, String, Option<crate::BotId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] bot_id: Option<crate::BotId>
+}, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));
+closed_frame!(closed_cancel_bot_wait, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    wait_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.wait_id));
+closed_frame!(closed_list_team_routines, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String
+}, |r: Raw| (r.req_id, r.client_request_id));
 
 pub(super) type SshHostPrepareFields = (
     String,

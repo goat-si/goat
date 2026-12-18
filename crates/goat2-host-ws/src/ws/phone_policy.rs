@@ -383,6 +383,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             enabled,
             bound_thread_id,
             fresh_session,
+            gate_script,
+            gate_timeout_ms,
         } => {
             if enabled.is_some()
                 && title.is_none()
@@ -391,6 +393,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && notification_policy.is_none()
                 && bound_thread_id.is_none()
                 && fresh_session.is_none()
+                && gate_script.is_none()
+                && gate_timeout_ms.is_none()
             {
                 PhoneFramePolicy::Scope("orchestration:operate")
             } else {
@@ -789,9 +793,12 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RevertCheckpoint { .. }
         | ClientFrame::CheckpointRestore { .. }
         | ClientFrame::CheckpointRedo { .. }
-        // - Verdict 49: scheduled task creation and permanent deletion stay desktop-only
+        // - Verdict 49: scheduled task creation, permanent deletion, bot waits, and team routine catalog stay desktop-only
         | ClientFrame::CreateScheduledTask { .. }
         | ClientFrame::DeleteScheduledTask { .. }
+        | ClientFrame::ListBotWaits { .. }
+        | ClientFrame::CancelBotWait { .. }
+        | ClientFrame::ListTeamRoutines { .. }
         // - Permanent bot deletion stays local-UI-only (reversible archive_bot / restore_bot allowed)
         | ClientFrame::DeleteBot { .. }
         // - SSH host bootstrap, fleet updates, project clones, OpenCodex sync, manual PR links

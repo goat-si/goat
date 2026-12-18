@@ -25,6 +25,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { useDeadlinePassed, useNowAfter } from "../../lib/clock";
+import { filterMobileBotTurnItems } from "../../lib/mobileInternalTurnNotice";
 import { useThreadShell } from "../../state/entities";
 import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
@@ -59,7 +60,7 @@ export function useMobileGoatBotFace(
   });
   // The bot's own reply turns carry no chip, so reading comes from the unanswered message.
   const replyingSince = goatBotReplyingSince({
-    visibleTurnItems: items,
+    visibleTurnItems: filterMobileBotTurnItems(items),
     readers: goatBotItemReaders,
   });
   const readingUntil =
