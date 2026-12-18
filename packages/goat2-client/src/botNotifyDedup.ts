@@ -151,6 +151,17 @@ function isSilentMarkerText(trimmed: string): boolean {
   return trimmed === SILENT_PREFIX || /^\[SILENT\]\s/u.test(trimmed);
 }
 
+/**
+ * A silent marker alone, without a reason: what a quoted or punctuated marker must be ("[SILENT]", NO_REPLY.), so a list
+ * item "* [SILENT] Build failed." stays an answer. Host twin: `is_exact_silent_marker`.
+ */
+function isExactSilentMarker(text: string): boolean {
+  return (
+    text === SILENT_PREFIX ||
+    (text.length <= SILENT_EXACT_MAX_LENGTH && isAscii(text) && SILENT_EXACT.has(text.toLowerCase()))
+  );
+}
+
 /** {@link isBotNoReplyPlaceholder} without the leaked-echo rule. Host twin: `is_whole_placeholder`. */
 function isWholeNoReplyPlaceholder(text: string): boolean {
   const rawTrimmed = text.trim();
@@ -159,7 +170,7 @@ function isWholeNoReplyPlaceholder(text: string): boolean {
   if (trimmed.length === 0) return false;
   if (isSilentMarkerText(trimmed)) return true;
   const unquoted = unquoteMarker(trimmed);
-  if (unquoted.length > 0 && unquoted.length !== trimmed.length && isSilentMarkerText(unquoted)) return true;
+  if (unquoted.length !== trimmed.length && isExactSilentMarker(unquoted)) return true;
   if (exceedsNoReplyCoreBudget(trimmed)) return false;
   return NO_REPLY_PHRASES.has(noReplyCore(stripNoReplyWrapping(trimmed)));
 }
@@ -223,7 +234,7 @@ function mayStartEchoLine(partial: string, afterRole: boolean): boolean {
   if (utf8ByteLength(partial, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
   const body = partial.trim();
   if (body.length === 0) return true;
-  const role = body.endsWith(":") ? body.slice(0, -1) : body;
+  const role = (body.endsWith(":") ? body.slice(0, -1) : body).trimEnd();
   if (!afterRole && TURN_ECHO_ROLES.some((word) => asciiPrefixOfLower(role, word))) return true;
   if (body.startsWith("<")) {
     let name = body.slice(1);
@@ -246,13 +257,13 @@ function classifyTurnEcho(rest: string): TurnEcho {
   let afterRole = false;
   let pos = 0;
   while (pos < rest.length) {
-    const nl = rest.indexOf("\n", pos);
+    // Only a line's start decides (a role line is short, a tag or a wake opens its line): a long streamed line is
+    // neither searched nor copied whole on every delta. A line longer than the head reads as unfinished.
+    const head = rest.slice(pos, pos + CLASSIFY_LINE_HEAD);
+    const nl = head.indexOf("\n");
     const complete = nl >= 0;
-    // Only a line's start decides (a role line is short, a tag or a wake opens its line): a long streamed line is not
-    // copied whole on every delta.
-    const lineEnd = complete ? nl + 1 : rest.length;
-    const raw = rest.slice(pos, Math.min(lineEnd, pos + CLASSIFY_LINE_HEAD));
-    pos = complete ? nl + 1 : rest.length;
+    const raw = complete ? head.slice(0, nl + 1) : head;
+    pos = complete ? pos + nl + 1 : rest.length;
     const line = raw.trim();
     if (line.length === 0) {
       if (complete) continue;
@@ -269,12 +280,44 @@ function classifyTurnEcho(rest: string): TurnEcho {
   return "possible";
 }
 
-/** The first non-empty line of `text` (trimmed) and everything after it, when a line break follows that line. */
-function firstLineAndRest(text: string): readonly [string, string] | null {
+/** The longest first unit (UTF-16 units) a placeholder may be before a leaked turn echo. */
+const FIRST_UNIT_MAX_UTF16 = 256;
+
+/**
+ * The opening placeholder of a bot reply and everything after it: its first non-empty line, or a whole fenced block that
+ * opens it (through its first closing fence line), when a line break follows. Null when that unit is longer than
+ * {@link FIRST_UNIT_MAX_UTF16} or nothing follows it. Reads at most that much of `text`. Host twin: `first_unit_and_rest`.
+ */
+function firstUnitAndRest(text: string): readonly [string, string] | null {
   const body = text.trimStart();
-  const nl = body.indexOf("\n");
-  if (nl < 0) return null;
-  return [body.slice(0, nl).trim(), body.slice(nl + 1)];
+  const head = body.slice(0, FIRST_UNIT_MAX_UTF16 + 1);
+  let unitEnd: number;
+  const ch = head.charAt(0);
+  let open = 0;
+  if (ch === "\u0060" || ch === "~") {
+    while (open < head.length && head.charAt(open) === ch) open += 1;
+  }
+  if (open >= 3) {
+    let pos = head.indexOf("\n") + 1;
+    if (pos === 0) return null;
+    for (;;) {
+      const lineEnd = head.indexOf("\n", pos);
+      if (lineEnd < 0) return null;
+      const line = head.slice(pos, lineEnd).trim();
+      let close = 0;
+      while (close < line.length && line.charAt(close) === ch) close += 1;
+      if (close >= open && close === line.length) {
+        unitEnd = lineEnd;
+        break;
+      }
+      pos = lineEnd + 1;
+    }
+  } else {
+    unitEnd = head.indexOf("\n");
+    if (unitEnd < 0) return null;
+  }
+  if (unitEnd > FIRST_UNIT_MAX_UTF16) return null;
+  return [body.slice(0, unitEnd).trim(), body.slice(unitEnd + 1)];
 }
 
 /**
@@ -288,13 +331,13 @@ function firstLineAndRest(text: string): readonly [string, string] | null {
  */
 export function isBotNoReplyPlaceholder(text: string): boolean {
   if (isWholeNoReplyPlaceholder(text)) return true;
-  const split = firstLineAndRest(text);
+  const split = firstUnitAndRest(text);
   return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1]) === "confirmed";
 }
 
 /** A streamed reply that starts with a complete placeholder line may still become a leaked turn echo (bounded). */
 function couldBeMarkerThenEchoPrefix(text: string): boolean {
-  const split = firstLineAndRest(text);
+  const split = firstUnitAndRest(text);
   if (split === null || !isWholeNoReplyPlaceholder(split[0])) return false;
   const echo = classifyTurnEcho(split[1]);
   if (echo === "confirmed") return true;
@@ -315,7 +358,8 @@ function couldBeQuotedMarkerPrefix(text: string): boolean {
     end -= 1;
   }
   const inner = body.slice(start, end);
-  return inner.length === 0 || couldBeSilentPrefix(inner);
+  // Only an exact marker may be quoted: [SILENT] with a reason after it is not held.
+  return inner.length === 0 || (couldBeSilentPrefix(inner) && !(inner.startsWith(SILENT_PREFIX) && inner.length > SILENT_PREFIX.length));
 }
 
 function couldBeSilentPrefix(text: string): boolean {

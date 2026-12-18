@@ -5,9 +5,9 @@
 //! A launched worker that ends a completed run while work it handed on is still in flight gets
 //! no completion wake for that run: `completion_gate` (goat2-host-core) holds it until the
 //! worker goes idle and then sends only the newest run's. The evidence is always the run's own:
-//! children in flight at its `run.finished` line (its log), the worker's own `progress` /
-//! `needs_input` report of that run, or, for a run whose end is judged as it happens (the
-//! worker's newest run end, idle now), what is in flight now. A later run of the worker
+//! the gate's judgment of its `run.finished` line (`completion_gate::run_end_held`), the
+//! worker's own `progress` / `needs_input` report of that run, or, for a run end judged as it
+//! happens without a log line, what is in flight now. A later run of the worker
 //! supersedes such a run ([crate::bot::work_ledger::WorkLedger::waiting]).
 //!
 //! [WorkEntry::waiting_until_ms]: crate::bot::work_ledger::WorkEntry::waiting_until_ms
@@ -26,48 +26,17 @@ pub(super) struct ReportSeen {
     pub(super) waiting_report_at_ms: Option<i64>,
 }
 
-/// Whether `worker` has work it handed on in flight now, the things that hold its completion
-/// wake back (`completion_gate::thread_busy` in goat2-host-core): a child it started that has
-/// not reported, an active goal, or a thread it launched that is still at work.
+/// Whether `worker` has work in flight now, the things that hold its completion wake back
+/// (`completion_gate::thread_busy`, goat2-host-core): a child it started that has not reported, a
+/// launch or dispatch of its own owing a result (also on another machine), an active goal, or
+/// input it is going on with.
 pub(super) fn hands_on_work(host: &Host, worker: &ThreadId) -> bool {
-    if host
-        .store()
-        .fold(worker)
-        .is_some_and(|f| !f.running_child_ids.is_empty())
-    {
-        return true;
-    }
-    if host.store().card(worker).is_some_and(|c| {
-        c.goal
-            .as_ref()
-            .is_some_and(|g| g.status == goat2_contracts::ProviderGoalStatus::Active)
-    }) {
-        return true;
-    }
-    let at_work = |card: &ThreadCard| {
-        card.active_run_id.is_some()
-            || host
-                .runtime_of(&card.id)
-                .is_some_and(|rt| rt.active_run.is_some())
-            || matches!(
-                card.status,
-                goat2_contracts::ThreadStatus::Queued
-                    | goat2_contracts::ThreadStatus::Running
-                    | goat2_contracts::ThreadStatus::NeedsYou
-            )
-    };
-    host.store().cards().iter().any(|card| {
-        card.parent.is_none()
-            && &card.id != worker
-            && card.launched_by.is_some()
-            && super::super::routing::parent_thread_id(host, card).as_ref() == Some(worker)
-            && at_work(card)
-    })
+    goat2_host_core::mcp::remote_dispatch::completion_gate::thread_busy(host, worker)
 }
 
 /// Until when a run of `thread` that ended unreported is no silent death: None for an
 /// ordinary run end, and for any run that did not complete (a failed or stopped run wakes its
-/// launcher at once). `handed_on`: children were in flight at its end (from the log). `now`:
+/// launcher at once). `handed_on`: the gate held its end back (`run_end_held`). `now`:
 /// its end is judged as it happens, so what is in flight now counts. In flight: the silent-death
 /// grace from `now_ms` (moved on by [extend_waiting] while it lasts); a `progress` /
 /// `needs_input` report at `report_at`: the stall window from it.

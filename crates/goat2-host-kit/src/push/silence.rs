@@ -66,6 +66,47 @@ fn first_line_and_rest(text: &str) -> Option<(&str, &str)> {
     Some((first.trim(), rest))
 }
 
+/// The longest first unit (in UTF-16 units, as `@goat2/client` counts) a placeholder may be
+/// before a leaked turn echo.
+const FIRST_UNIT_MAX_UTF16: usize = 256;
+
+/// The opening placeholder of a bot reply and everything after it: its first non-empty line, or a
+/// whole fenced block that opens it (through its first closing fence line), when a line break
+/// follows. None when that unit is longer than [FIRST_UNIT_MAX_UTF16] or nothing follows it.
+/// Client twin: `@goat2/client` `firstUnitAndRest`.
+fn first_unit_and_rest(text: &str) -> Option<(&str, &str)> {
+    let body = text.trim_start();
+    let head_end = body
+        .char_indices()
+        .scan(0usize, |units, (i, c)| {
+            *units += c.len_utf16();
+            Some((i + c.len_utf8(), *units))
+        })
+        .take_while(|(_, units)| *units <= FIRST_UNIT_MAX_UTF16 + 1)
+        .last()
+        .map_or(0, |(end, _)| end);
+    let head = &body[..head_end];
+    let unit_end = match fence_of(head) {
+        Some((ch, open)) => {
+            let mut pos = head.find('\n')? + 1;
+            loop {
+                let line_end = pos + head[pos..].find('\n')?;
+                let line = head[pos..line_end].trim();
+                let close = line.chars().take_while(|c| *c == ch).count();
+                if close >= open && close == line.chars().count() {
+                    break line_end;
+                }
+                pos = line_end + 1;
+            }
+        }
+        None => head.find('\n')?,
+    };
+    if body[..unit_end].encode_utf16().count() > FIRST_UNIT_MAX_UTF16 {
+        return None;
+    }
+    Some((body[..unit_end].trim(), &body[unit_end + 1..]))
+}
+
 /// Role lines a model writes when it goes on with the transcript after its own turn (Gemini-style
 /// `user` / `model`, chat-style `assistant` / `system`), alone on a line, an optional colon after.
 const TURN_ECHO_ROLES: [&str; 6] = ["user", "assistant", "system", "model", "human", "developer"];
@@ -149,7 +190,7 @@ fn may_start_echo_line(partial: &str, after_role: bool) -> bool {
     if p.is_empty() {
         return true;
     }
-    let role = p.strip_suffix(':').unwrap_or(p);
+    let role = p.strip_suffix(':').unwrap_or(p).trim_end();
     (!after_role && TURN_ECHO_ROLES.iter().any(|r| prefix_of(r, role)))
         || p.strip_prefix('<').is_some_and(|rest| {
             let name = rest.strip_prefix('/').unwrap_or(rest);
@@ -363,8 +404,17 @@ fn unquote_marker(text: &str) -> &str {
 /// `packages/goat2-client/src/botNotifyDedup.parity.json`.
 pub fn is_no_reply_placeholder(text: &str) -> bool {
     is_whole_placeholder(text)
-        || first_line_and_rest(text)
+        || first_unit_and_rest(text)
             .is_some_and(|(first, rest)| is_whole_placeholder(first) && starts_with_turn_echo(rest))
+}
+
+/// A silent marker alone, without a reason: what a quoted or punctuated marker must be
+/// (`"[SILENT]"`, `NO_REPLY.`), so a list item `* [SILENT] Build failed.` stays an answer.
+fn is_exact_silent_marker(text: &str) -> bool {
+    text == SILENT_PREFIX
+        || EXACT_SILENT_MARKERS
+            .iter()
+            .any(|marker| text.eq_ignore_ascii_case(marker))
 }
 
 /// [is_no_reply_placeholder] without the leaked-echo rule.
@@ -381,7 +431,7 @@ fn is_whole_placeholder(text: &str) -> bool {
         return true;
     }
     let unquoted = unquote_marker(inner);
-    if !unquoted.is_empty() && unquoted.len() != inner.len() && is_silent_marker_text(unquoted) {
+    if unquoted.len() != inner.len() && is_exact_silent_marker(unquoted) {
         return true;
     }
     let core = normalize_no_reply_core(
@@ -589,13 +639,18 @@ fn could_be_quoted_marker_prefix(text: &str) -> bool {
         .trim_end_matches(|c: char| {
             c.is_whitespace() || MARKER_QUOTES.contains(&c) || MARKER_CLOSING.contains(&c)
         });
-    inner.is_empty() || could_be_silent_prefix(inner)
+    // Only an exact marker may be quoted: `[SILENT]` with a reason after it is not held.
+    inner.is_empty()
+        || (could_be_silent_prefix(inner)
+            && !inner
+                .strip_prefix(SILENT_PREFIX)
+                .is_some_and(|rest| !rest.is_empty()))
 }
 
 /// What follows a complete marker line at the start of a streamed reply ([classify_turn_echo]);
 /// None when the reply does not start with one.
 fn marker_then_echo(buf: &str) -> Option<TurnEcho> {
-    let (first, rest) = first_line_and_rest(buf)?;
+    let (first, rest) = first_unit_and_rest(buf)?;
     is_whole_placeholder(first).then(|| classify_turn_echo(rest))
 }
 
@@ -611,7 +666,7 @@ fn is_confirmed_marker_then_echo(buf: &str) -> bool {
 fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
     match marker_then_echo(buf) {
         Some(TurnEcho::Confirmed) => true,
-        Some(TurnEcho::Possible) => first_line_and_rest(buf)
+        Some(TurnEcho::Possible) => first_unit_and_rest(buf)
             .is_some_and(|(_, rest)| rest.len() <= 2 * BOT_NO_REPLY_HOLD_MAX_BYTES),
         _ => false,
     }

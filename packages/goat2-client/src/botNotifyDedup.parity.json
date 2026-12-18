@@ -240,6 +240,26 @@
     [
       "NO_REPLY\nuser\nHello",
       false
+    ],
+    [
+      "* [SILENT] Build failed.\n* Fix the missing import.",
+      false
+    ],
+    [
+      "**[SILENT] quiet**",
+      false
+    ],
+    [
+      "NO_REPLY\nuser :\n<USER_REQUEST>",
+      true
+    ],
+    [
+      "```\nNO_REPLY\n```\nuser\n<USER_REQUEST>\nhi",
+      true
+    ],
+    [
+      "```\nNO_REPLY\n```\nHere is the answer.",
+      false
     ]
   ],
   "holdPrefix": [
@@ -630,6 +650,30 @@
     [
       "No response.\nUser:\nPlease",
       false
+    ],
+    [
+      "NO_REPLY\nuser :",
+      true
+    ],
+    [
+      "NO_REPLY\nuser :\n<USER_RE",
+      true
+    ],
+    [
+      "```\nNO_REPLY\n```\nus",
+      true
+    ],
+    [
+      "```\nNO_REPLY\n```\nHere",
+      false
+    ],
+    [
+      "* [SILENT] Build",
+      false
+    ],
+    [
+      "\"[SILENT]",
+      true
     ]
   ]
 }

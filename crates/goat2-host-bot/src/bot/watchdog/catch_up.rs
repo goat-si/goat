@@ -16,32 +16,11 @@ pub struct RunEnd {
     pub usage_limited: bool,
     /// The run completed (not failed, stopped or interrupted).
     pub completed: bool,
-    /// Children the worker started were in flight at this run's end (its log: started before
-    /// the `run.finished` line and not reported before it), so it ended to wait for them.
+    /// The run completed with work it handed on still in flight (its children, a launch or
+    /// dispatch owing a result, an active goal, or input it went straight on with): the
+    /// completion gate holds such a run end back (`completion_gate::run_end_held`, goat2-host-core),
+    /// so its result comes from a later run.
     pub handed_on: bool,
-}
-
-/// Whether a child of the worker was in flight at log position `end_seq`: `events` are the
-/// worker's `child.started` (true) and `child.reported` (false) lines read, by seq; `running` the
-/// children unreported now. A child with no line before `end_seq` was in flight then when its
-/// first line after it is a report, or, with none, when it is unreported now.
-fn children_in_flight_at(
-    events: &[(u64, ThreadId, bool)],
-    running: &[ThreadId],
-    end_seq: u64,
-) -> bool {
-    let ids: std::collections::HashSet<&ThreadId> =
-        events.iter().map(|e| &e.1).chain(running.iter()).collect();
-    ids.into_iter().any(|child| {
-        let mine = || events.iter().filter(move |e| &e.1 == child);
-        match mine().filter(|e| e.0 < end_seq).last() {
-            Some(&(_, _, started)) => started,
-            None => match mine().find(|e| e.0 > end_seq) {
-                Some(&(_, _, started)) => !started,
-                None => running.contains(child),
-            },
-        }
-    })
 }
 
 /// Every run of `thread` that finished at or after `since_ms`, oldest first, each with its
@@ -62,9 +41,8 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
     };
     let mut before = last + 1;
     let mut ends: Vec<RunEnd> = Vec::new();
-    // The `run.finished` seq of each end in `ends`, and the worker's child lines read.
+    // The `run.finished` seq of each end in `ends`.
     let mut end_seqs: Vec<u64> = Vec::new();
-    let mut child_lines: Vec<(u64, ThreadId, bool)> = Vec::new();
     let mut starts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut usage_limited_runs: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -97,12 +75,6 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
                     }
                     _ => past_window = true,
                 },
-                LogEvent::ChildStarted(c) => {
-                    child_lines.push((line.seq, c.child_thread_id.clone(), true));
-                }
-                LogEvent::ChildReported(c) => {
-                    child_lines.push((line.seq, c.child_thread_id.clone(), false));
-                }
                 LogEvent::RunStarted(s) => {
                     if let Some(at) = at {
                         starts.insert(s.run_id.to_string(), at);
@@ -128,21 +100,11 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
             break;
         }
     }
-    if !child_lines.is_empty()
-        || host
-            .store()
-            .fold(thread)
-            .is_some_and(|f| !f.running_child_ids.is_empty())
-    {
-        child_lines.sort_by_key(|e| e.0);
-        let running = host
-            .store()
-            .fold(thread)
-            .map(|f| f.running_child_ids)
-            .unwrap_or_default();
-        for (end, seq) in ends.iter_mut().zip(&end_seqs) {
-            end.handed_on = children_in_flight_at(&child_lines, &running, *seq);
-        }
+    for (end, seq) in ends.iter_mut().zip(&end_seqs) {
+        end.handed_on = end.completed
+            && goat2_host_core::mcp::remote_dispatch::completion_gate::run_end_held(
+                host, thread, *seq,
+            );
     }
     ends.reverse();
     for end in &mut ends {
@@ -250,7 +212,7 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 &card.id,
                 e.completed,
                 e.handed_on,
-                latest && idle,
+                false,
                 seen.waiting_report_at_ms,
                 now_ms,
             );

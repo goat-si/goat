@@ -81,7 +81,7 @@ fn may_become_role(partial: &str) -> bool {
         // Indentation before a role line.
         return true;
     }
-    let p = p.strip_suffix(':').unwrap_or(p);
+    let p = p.strip_suffix(':').unwrap_or(p).trim_end();
     prefix_of_any(p, &ROLES)
 }
 

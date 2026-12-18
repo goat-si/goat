@@ -59,12 +59,27 @@ pub(super) fn is_waiting_report(
     run: Option<&work_ledger::RunWatch>,
     at_ms: Option<i64>,
 ) -> bool {
-    !a.client_request_id.starts_with("local-complete:")
-        && run.is_none_or(|r| {
+    if a.client_request_id.starts_with("local-complete:") {
+        return false;
+    }
+    // A local report names the run that wrote it (`local-report:<corr>:run:<runId>:key:..` /
+    // `..:seq:..`, origin_report.rs); an older one without it is tied to `run` by time.
+    let named_run = a
+        .client_request_id
+        .strip_prefix("local-report:")
+        .and_then(|rest| rest.split_once(":run:"))
+        .and_then(|(_, tail)| tail.split_once(':'))
+        .map(|(run_id, _)| run_id);
+    let of_run = match (named_run, run) {
+        (Some(named), Some(r)) => named == r.run_id,
+        (Some(_), None) => true,
+        (None, _) => run.is_none_or(|r| {
             r.start_exact
                 && r.until_ms
                     .is_none_or(|until| at_ms.is_some_and(|at| at < until))
-        })
+        }),
+    };
+    of_run
         && a.text.lines().any(|line| {
             line.starts_with("Report")
                 && (line.contains("]: progress") || line.contains("]: needs_input"))

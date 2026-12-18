@@ -530,17 +530,9 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         if seen.reported {
             continue;
         }
-        // A progress / needs_input report of this very run, found late.
-        let mut changed = seen.waiting_report_at_ms.is_some_and(|at| {
-            work_ledger::with(host, |l| {
-                let until = at + l.config.stall_ms;
-                l.mark_waiting(seq, until)
-            })
-        });
-        if marked {
-            changed |= extend_waiting(host, seq, &thread, now_ms);
-        }
-        if changed {
+        // Only a run that ended to wait (judged at its end) keeps waiting; nothing found later
+        // marks a run (a later report may be another run's, and the run may have failed).
+        if marked && extend_waiting(host, seq, &thread, now_ms) {
             host.bot_services()
                 .work
                 .lock()

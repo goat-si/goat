@@ -316,10 +316,15 @@ async fn busy_in_log(host: &Host, thread_id: &ThreadId, seq: u64) -> Option<bool
         .await
         .ok()
         .and_then(Result::ok)?;
+    Some(busy_in_lines(&lines, seq))
+}
+
+/// [busy_in_log] on lines already read (the whole log).
+fn busy_in_lines(lines: &[goat2_contracts::LogLine], seq: u64) -> bool {
     let mut children: HashSet<ThreadId> = HashSet::new();
     let mut goal_active = false;
     let mut accepted: HashSet<goat2_contracts::InputId> = HashSet::new();
-    for line in &lines {
+    for line in lines {
         if line.seq < seq {
             match &line.event {
                 LogEvent::ChildStarted(started) => {
@@ -342,10 +347,31 @@ async fn busy_in_log(host: &Host, thread_id: &ThreadId, seq: u64) -> Option<bool
             && let LogEvent::RunStarted(next) = &line.event
         {
             let went_on = next.input_ids.iter().any(|id| accepted.contains(id));
-            return Some(went_on || !children.is_empty() || goal_active);
+            return went_on || !children.is_empty() || goal_active;
         }
     }
-    Some(!children.is_empty() || goal_active)
+    !children.is_empty() || goal_active
+}
+
+/// Whether the completed run end at log position `seq` of `thread_id` is (or was) one the gate
+/// holds back: the thread had work in flight then ([busy_in_log], or a launch or dispatch of its
+/// own still owing a result at that point), or, when that run end is the end of the log, has now
+/// ([thread_busy]). Such a run end never gets a completion wake of its own: the bot watchdog uses
+/// this so it does not report it as a silent death (bug report 2026-12-18). Reads the log
+/// synchronously; a log that cannot be read says nothing was in flight.
+pub fn run_end_held(host: &Host, thread_id: &ThreadId, seq: u64) -> bool {
+    if host.inner.store.last_seq(thread_id).unwrap_or(0) <= seq {
+        return thread_busy(host, thread_id);
+    }
+    let Ok(lines) = host.inner.store.read_after(thread_id, 0) else {
+        return false;
+    };
+    busy_in_lines(&lines, seq)
+        || host
+            .inner
+            .mesh
+            .remote_dispatch()
+            .awaits_results(host, thread_id, Some(seq))
 }
 
 /// Decides `finished` (at log position `seq`) for the watcher of `thread_id` and keeps the held

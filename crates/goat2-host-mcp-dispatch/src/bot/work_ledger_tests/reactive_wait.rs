@@ -329,3 +329,74 @@ async fn a_failed_run_is_still_a_silent_death_when_a_later_run_hands_work_on() {
     );
     host.shutdown().await;
 }
+
+/// C-gate review round 2 P1: a worker that waits on a thread it launched (or work it dispatched
+/// to another machine, with no card here) registers no child: the completion gate's awaited
+/// results hold its run end back. Its result came from run 2 before the supervisor looked once:
+/// no silent death for run 1.
+#[tokio::test]
+async fn a_worker_waiting_on_a_launch_or_dispatch_it_awaits_is_no_silent_death() {
+    use crate::api::OriginReportStatus::Completed;
+    use goat2_contracts::RunOutcome;
+    for remote in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let now = watchdog::now_ms();
+        watchdog::reconcile(&host, now);
+        let (bot_thread, w) = launched(&host, "Fan out");
+        run_started(&host, &w.id, "run-1");
+        let local = (!remote).then(|| launched(&host, "Launched part").1.id);
+        host.mesh_state().remote_dispatch().await_result(
+            &host,
+            "corr-awaited",
+            &w.id,
+            local.as_ref(),
+        );
+        run_finished(&host, &w.id, "run-1", RunOutcome::Completed);
+        tick_ms().await;
+        run_started(&host, &w.id, "run-2");
+        tick_ms().await;
+        child_report(&host, &bot_thread, &w.id, Completed, None).await;
+        run_finished(&host, &w.id, "run-2", RunOutcome::Completed);
+        watchdog::reconcile(&host, now + 1);
+        let mut alerts = Vec::new();
+        for at in [3, 10, HOUR / MIN] {
+            alerts.extend(watchdog::tick(&host, now + at * MIN));
+        }
+        let dead: Vec<_> = alerts
+            .iter()
+            .filter(
+                |a| matches!(a, WatchdogAlert::SilentDeath { thread_id, .. } if thread_id == &w.id),
+            )
+            .collect();
+        assert!(dead.is_empty(), "remote {remote}: {alerts:?}");
+        host.shutdown().await;
+    }
+}
+
+/// C-gate review round 2 P1: a report found later never marks a run (it may be another run's,
+/// and the run may have failed). Run 1 failed unreported; run 2 sent progress before the
+/// supervisor saw it run: run 1 is still a silent death.
+#[tokio::test]
+async fn a_later_progress_report_never_hides_a_failed_run() {
+    use crate::api::OriginReportStatus::Progress;
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let (bot_thread, w) = launched(&host, "Flaky again");
+    run_started(&host, &w.id, "run-1");
+    run_finished(&host, &w.id, "run-1", RunOutcome::Failed);
+    watchdog::reconcile(&host, now + 1);
+    tick_ms().await;
+    run_started(&host, &w.id, "run-2");
+    tick_ms().await;
+    child_report(&host, &bot_thread, &w.id, Progress, None).await;
+    let alerts = watchdog::tick(&host, now + 3 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &w.id),
+        "{alerts:?}"
+    );
+    host.shutdown().await;
+}
