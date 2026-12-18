@@ -15,7 +15,7 @@
 ## Baseline & Audit Evidence
 
 - Base: `origin/goat2` `534cb24f` (observed with `git log` on 2026-12-18).
-- Paths differ from the lane brief (observed with `find`): the physical iOS backend lives in
+- Paths differ from the original plan (observed with `find`): the physical iOS backend lives in
   `crates/goat2-host-device/src/physical_ios/` (not `goat2-phone`), and the Antigravity reader is
   `crates/goat2-host-engines/src/providers/usage_ledger/antigravity_proto.rs` (not under `scanner/`).
 - #6351 (issue comments, reported 2026-12-18): observe fails in the bundled sidecar with `transport_error`; GOAT maps it to
@@ -92,7 +92,7 @@
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/opt-14-scanners-cua-ios6351` | OPT-14 | the four items above | see PR (2026-12-18) |
+| this pull request's branch | host performance work | the four items above | `a27d773b` code head (2026-12-18) |
 
 ## Verification Proofs
 
