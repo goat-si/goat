@@ -30,9 +30,16 @@ for the current head, on every base branch. Pull requests opened before the rule
   the APK. `.gitignore` is exempt because it only changes what git tracks.
 - The rule tests moved to `triage-rules.yml`, which runs them on the pull request's own files.
 
+## Delivery
+- Pull request #6523 against `goat2`. `NATIVE_EVIDENCE_FROM_PR = 6523`, so the native backlog through #6513 and the
+  trunk pull requests #6517 (iOS) and #6522 (Android) stay below the cutoff.
+
 ## Verification
 Recorded in the pull request description with exact commands and counts.
+NOT RUN: a live `pull_request_target` run, which only happens after the file is on `goat2`.
 
 ## Review
 - Round 1 (design, grok-4.7 high): FAIL with two P1 findings (shared concurrency group, cutoff fail-open). Both were fixed
   before the build.
+- Round 2 (diff at 8c27d63947e): PASS. No `run:` step interpolates event fields, and the trust-boundary test rejects a
+  `run:` step, a pull request head ref and a return to the shared concurrency group.

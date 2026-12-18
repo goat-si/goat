@@ -11,7 +11,7 @@ const WAIVER_LABEL = "ui-screenshot-waived";
 const LEGACY_BASE = "goat2";
 // Native iOS and Android pull requests numbered below this were opened before the native rule and are never failed
 // by it, also after a retarget to goat2. It is the number of the pull request that added the rule.
-const NATIVE_EVIDENCE_FROM_PR = null;
+const NATIVE_EVIDENCE_FROM_PR = 6523;
 const NATIVE_ROOTS = ["apps/mobile-ios/", "apps/mobile-android/"];
 
 // Tests, fixtures, docs and Go sources (a module's go/ bridge) never change what the app renders or boots.
