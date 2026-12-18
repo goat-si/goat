@@ -94,8 +94,8 @@ is touched. Every file stays under 800 lines.
 
 ## Active Branches/SHAs
 
-- Base `f1705a93bb`; lane commits `7fa043384c` (lane), `8f492e2945` (live tests, clippy fixes), plus the review
-  fix-forward commits listed under Review.
+- Base `f1705a93bb`; lane commits `7fa043384c` (lane), `8f492e2945` (live tests, clippy fixes), `70e264654d` (devlog),
+  `6350db8d45` (review round 1 fixes).
 
 ## Verification Proofs
 
@@ -132,7 +132,7 @@ Live tests against a daemon in this process with `SessionsLane` and `ClientsLane
 
 Gates on the final tree (macOS arm64, 2026-12-18):
 
-- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0, 35 test binaries, 238 passed, 0 failed, 0 ignored.
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0, 35 test binaries, 242 passed, 0 failed, 0 ignored.
 - `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings` -> exit 0.
 - `cargo fmt --all -- --check` -> exit 0.
 - `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `python3 scripts/check-layers.py
@@ -149,7 +149,40 @@ state files through a Go daemon, and the simulator pairing (C-1).
 
 ## Review
 
-Pending (`gpt-6.3-astra`, high, default tier).
+### Round 1 (Codex `gpt-6.3-astra`, high, default tier, on `70e264654d`): BLOCK, 5 P1, all accepted
+
+1. P1, a session published before its registration checks never signalled `closed` when they failed, so a hook that
+   selected it waited forever. Fixed: the session's end (`Finish`) is armed before the publication and runs on every
+   path (`clients/serve.rs`). Regression `a_hook_waiting_on_a_session_whose_registration_fails_returns` (pauses the
+   burn inside the registration, starts `registration_ended`, then fails the burn); with the fix removed it fails at
+   "the hook returned" (30 s timeout).
+2. P1, pairing spent the invite before tracking the handshake and burned by the reusable invite id. Fixed: the
+   handshake is tracked before the spend, `spend_pairing` returns the invite instance's handle, `burn_pairing` burns only
+   that instance, and every pairing port reads the time under the registration's lock (`now: &dyn Fn() -> i64`, Go
+   `clients.go:265-284,323`). Regression `a_pairing_never_burns_a_later_invite_with_the_same_id`.
+3. P1, admission combined a vouch snapshot with a later listing read. Fixed: `Registrations::holder(name, key)` returns
+   the listing with the generations in one read (`Goat2Reg::listed`, Go `clients.go:168-180`).
+4. P1, account and temporary web tickets admitted before an account reset could register after it. Fixed: an account
+   reset generation (`Clients::account_epoch`) is raised first by `account_reset`, carried by every account and temporary
+   web ticket and session, and checked by registration and commit; the reset also drains every account handshake
+   (Go's deletion drain, `account.go:2383-2418`). No deterministic regression (it needs a pause between the
+   confirmation and the publication, which no port call offers); covered by the reasoning above and the existing
+   `account_reset` test.
+5. P1, the account phone assertion went through a `serde_json::Value`, which folds a repeated `body` or `sig` that Go's
+   strict reader refuses. Fixed: the assertion is decoded from its own bytes in the request (`raw_member`, Go's
+   `json.RawMessage`, `phone_account_admit.go:215,288`). Regression in `an_account_phone_is_queued_with_its_handshake_code_and_answered`
+   (a repeated `sig` closes 4401 and queues nothing); with the fix removed it fails at that assertion.
+6. P2s, fixed forward: the link's close is sent before anything is released or any waiter wakes (`Finish::done`); the roam
+   settle check, victim choice and claim are one step under the slots' lock (`PhoneSlots::roam_step`); the temporary web
+   file save leaves the worker thread on a multi-thread runtime (`block_in_place`); the revocation stream applies a last
+   line without its LF; the lineage tombstone queue is compacted (`the_order_queue_stays_bounded`); the room state file
+   is read into and written from wiped buffers.
+7. Following Go's `setClients` (`clientops.go:449-452`), a list change now closes or waits for every non-pairing handshake
+   whose key the new list does not name, account and temporary web handshakes included.
+
+Gates after round 1 (on `6350db8d45`): `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` exit 0, 35 binaries, 242
+passed, 0 failed, 0 ignored; clippy `-D warnings` exit 0; `cargo fmt --all -- --check` exit 0; check-layers ok (both
+modes); `pnpm check:ratchets` exit 0 (133 / 134); discipline 0 findings; `git diff --check` clean.
 
 ## Open Gaps
 
