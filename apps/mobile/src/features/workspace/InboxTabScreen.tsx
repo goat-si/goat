@@ -1374,7 +1374,10 @@ function FocusedInboxContent(props: {
                                 {item.kind === "approval" ? (
                                   <View className="gap-3">
                                     {item.request.detail || item.request.reason ? (
-                                      <View className="gap-1.5 rounded-2xl border border-border bg-screen px-3 py-2.5">
+                                      <View
+                                        testID={`inbox-approval-detail-${item.id}`}
+                                        className="gap-1.5 rounded-xl bg-screen px-3 py-2.5"
+                                      >
                                         {item.request.detail ? (
                                           <Text
                                             selectable

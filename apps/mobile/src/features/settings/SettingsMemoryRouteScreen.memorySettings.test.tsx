@@ -127,6 +127,9 @@ it("wires memory, retention, L1 approval and automatic Dreaming to the host sett
   expect(update).toHaveBeenLastCalledWith({ memoryEnabled: false });
   await act(async () => { control(view.container, L1)!.click(); });
   expect(update).toHaveBeenLastCalledWith({ memoryDreamRequireL1Approval: false });
+  // Retention is a menu row (PHIL-05): its choices appear only after the row opens the menu.
+  expect(anyButton(view.container, "30 days")).toBeUndefined();
+  await view.click("Keep daily notes, 90 days");
   await view.click("30 days");
   expect(update).toHaveBeenLastCalledWith({ memoryEpisodicRetention: "30d" });
   expect(update).toHaveBeenCalledTimes(4);

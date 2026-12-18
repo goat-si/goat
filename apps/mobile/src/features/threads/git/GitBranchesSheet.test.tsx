@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
   checkoutDisabled: undefined as boolean | undefined,
   canManageBranchRefs: true,
   canCreateWorktree: true,
+  stackOptions: [] as Array<Record<string, unknown>>,
+  screenContentFit: [] as Array<boolean | undefined>,
 }));
 
 vi.mock("@react-navigation/native", () => ({
@@ -43,9 +45,17 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("../../../components/ui/AndroidScreenHeader", () => ({ AndroidSheetHeader: () => null }));
 vi.mock("../../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("../../../components/ui/ScreenContent", () => ({
-  ScreenContent: ({ children }: { children: ReactNode }) => children,
+  ScreenContent: ({ children, fitToContents }: { children: ReactNode; fitToContents?: boolean }) => {
+    state.screenContentFit.push(fitToContents);
+    return children;
+  },
 }));
-vi.mock("../../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
+vi.mock("../../../native/StackHeader", () => ({
+  NativeStackScreenOptions: (props: { options: Record<string, unknown> }) => {
+    state.stackOptions.push(props.options);
+    return null;
+  },
+}));
 vi.mock("../../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => children,
   AppTextInput: (props: InputProps) => {
@@ -120,6 +130,8 @@ function setup(branch: string | null = null) {
   state.checkoutDisabled = undefined;
   state.canManageBranchRefs = true;
   state.canCreateWorktree = true;
+  state.stackOptions = [];
+  state.screenContentFit = [];
   const root = createRoot(document.createElement("div"));
   const render = () =>
     act(() => {
@@ -143,6 +155,14 @@ function setup(branch: string | null = null) {
     },
   };
 }
+
+it("keeps the Android sheet at its fixed stack detent and scrolls branches inside it (PHIL-04)", () => {
+  using _screen = setup();
+  // The route's formSheetDetents stay in charge: no per-screen fitToContents override that grows with the list.
+  expect(state.stackOptions.some((options) => options.sheetAllowedDetents === "fitToContents")).toBe(false);
+  expect(state.screenContentFit.length).toBeGreaterThan(0);
+  expect(state.screenContentFit.every((fit) => fit !== true)).toBe(true);
+});
 
 it.each([null, "stale-branch"])(
   "uses the loaded checkout branch when thread metadata is %s",

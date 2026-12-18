@@ -443,6 +443,8 @@ vi.mock("../components/ui/ListRowLayout", () => ({
   ),
 }));
 vi.mock("../components/ui/Menu", () => ({ Menu: MockMenu }));
+// Native SF Symbols / Tabler glyphs draw nothing in jsdom.
+vi.mock("../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../components/ui/AndroidAnchoredMenu", () => ({ AndroidAnchoredMenu: MockMenu }));
 vi.mock("../features/settings/components/SettingsRow", () => ({
   SettingsRow: (props: {

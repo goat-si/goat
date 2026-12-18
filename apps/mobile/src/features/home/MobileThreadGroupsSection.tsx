@@ -141,7 +141,7 @@ export function MobileThreadGroupsSection({
                 className={
                   showBoard
                     ? "min-h-11 items-center justify-center rounded-full bg-foreground px-3 py-1.5"
-                    : "min-h-11 items-center justify-center rounded-full border border-border bg-grouped-card px-3 py-1.5"
+                    : "min-h-11 items-center justify-center rounded-full px-3 py-1.5 active:bg-row-hover"
                 }
               >
                 <Text
@@ -172,7 +172,7 @@ export function MobileThreadGroupsSection({
                         <View
                           key={member.threadId}
                           testID={"mobile-thread-group-member-" + member.threadId}
-                          className="flex-row items-center justify-between gap-2 rounded-xl bg-grouped-card px-3 py-2"
+                          className="flex-row items-center justify-between gap-2"
                         >
                           <Pressable
                             accessibilityRole="button"
@@ -198,7 +198,7 @@ export function MobileThreadGroupsSection({
                                   group.ownerMachine,
                                 )
                               }
-                              className="min-h-11 items-center justify-center rounded-full border border-border bg-card px-3 py-1.5"
+                              className="min-h-11 items-center justify-center rounded-full px-3 py-1.5 active:bg-row-hover"
                             >
                               <Text className="text-xs font-medium text-danger-foreground">
                                 {stoppingId === member.threadId ? gt("Stopping…") : gt("Force stop")}
