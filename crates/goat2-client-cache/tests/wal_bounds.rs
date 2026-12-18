@@ -198,7 +198,9 @@ fn a_pinned_reader_never_stalls_writes_and_the_wal_shrinks_once_it_lets_go() {
     // The file is cut inside the checkpoint, before the writer counts the truncation: wait for the count too.
     let deadline = Instant::now() + Duration::from_secs(10);
     while cache.stats().wal_truncations == 0 {
-        assert!(Instant::now() < deadline, "no truncation counted");
+        if Instant::now() >= deadline {
+            panic!("no truncation counted within 10 s");
+        }
         std::thread::yield_now();
     }
 }
