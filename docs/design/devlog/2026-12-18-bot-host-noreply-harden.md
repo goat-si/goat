@@ -46,12 +46,19 @@ traced the watchdog path and named the existing tests whose per-run semantics mu
   echo off a real answer at delivery only (`guards::answer_text`, `silent_recap`): the client runs
   its check on every streamed delta, so it must stay bounded.
 - Watchdog: `WorkEntry.waiting_until_ms` (serde default, skipped when None: old ledgers read
-  unchanged). Evidence is always the run's own: completed outcome plus children in flight at its
-  `run.finished` line (worker log), its own `progress` / `needs_input` report (stall window from
-  it), or current state only for the newest run end of an idle worker. A tick only extends an
-  existing mark. A marked run is superseded once the worker runs again (continuation, a later run
-  start in a catch-up, or a later run entry by start time). Unmarked runs keep their own watch
-  (the per-run tests named by the Kimi slice still pass).
+  unchanged). Evidence is always the run's own and only for a completed run: the completion
+  gate's judgment of its `run.finished` line (new `completion_gate::run_end_held` in
+  goat2-host-core: children in flight, an active goal, input it went straight on with, or a launch
+  or dispatch of its own still owing a result, also on another machine), or its own
+  `progress` / `needs_input` report (tied by the run id in its `local-report:<corr>:run:<run>:`
+  key, by time for older keys; the stall window from it). A tick only extends an existing mark
+  while `completion_gate::thread_busy`; nothing found later marks a run. A marked run is
+  superseded once the worker runs again (continuation, a later run start in a catch-up, or a
+  later run entry by start time). Unmarked runs keep their own watch (the per-run tests named by
+  the Kimi slice still pass, and a failed run stays a silent death).
+- C-gate (Astra 6.3, high, default tier): round 1 0 P0 / 3 P1, round 2 0 P0 / 2 P1; each finding
+  fixed with a test (`work_ledger_tests/reactive_wait.rs`, the shared vectors, the engine and
+  host-kit edge cases).
 - Scope: the fleet hub expanded the lane to `packages/goat2-client/src/botNotifyDedup.ts` and its
   tests after PR #6341 landed. `apps/web` and `apps/mobile` untouched.
 
@@ -74,9 +81,8 @@ Green (fresh, on the branch): recorded in the PR description and the bundle repo
 
 ## Open Gaps
 
-- Older runs of a worker that waited on a *launched* thread (not a registered child) or on a goal
-  are judged by current state only when they are the newest run end; a gap catch-up of several
-  such runs falls back to the per-run watch.
+- A run end judged without a `run.finished` line (a synthetic idle card, as some tests drive it)
+  uses current state (`thread_busy`) only.
 - `crates/goat2-thread-store/src/find.rs` `is_bot_no_reply_placeholder` (Cmd+F projection mirror of
   `apps/web` `projectThread.ts`) still matches only exact `NO_REPLY` / `No response.`; owned with
   the web projection.
