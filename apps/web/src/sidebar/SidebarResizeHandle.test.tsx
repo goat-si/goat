@@ -61,8 +61,16 @@ describe("SidebarResizeHandle curved 14px docked-well highlight & ref stability"
       handle.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     });
     expect(well.getAttribute("data-edge-hover")).toBe("true");
+    act(() => {
+      handle.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    });
+    expect(well.getAttribute("data-edge-hover")).toBeNull();
 
     // Unmounting the handle while hovered clears all edge attributes on the docked well.
+    act(() => {
+      handle.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(well.getAttribute("data-edge-hover")).toBe("true");
     renderWithSidebar(false);
     expect(well.getAttribute("data-edge-hover")).toBeNull();
     expect(well.getAttribute("data-edge-focus")).toBeNull();
@@ -74,9 +82,10 @@ describe("SidebarResizeHandle curved 14px docked-well highlight & ref stability"
     expect(appCss).toContain('[data-main-well=""][data-edge-dragging="true"]::before');
     expect(appCss).toContain('[data-main-well=""][data-edge-focus="true"]::before');
     expect(appCss).toContain('[data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""]');
-    expect(appCss).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)[\s\S]*\[data-main-well=""\]\[data-edge-hover="true"\]::before/,
+    const reducedMotionBlock = appCss.match(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{([^}]*\[data-main-well=""\]\[data-edge-hover="true"\]::before[^}]*transition:\s*none;[^}]*)\}/,
     );
+    expect(reducedMotionBlock).not.toBeNull();
   });
 
   it("keeps ref identity stable across re-renders during keyboard resize and active pointer drags", () => {
