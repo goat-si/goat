@@ -479,7 +479,6 @@ export function V1ThreadComposer(props: {
           position: "relative",
           width: "100%",
           zIndex: 30,
-          ["--chat-content-max-width" as string]: "40.75rem",
         }
       : {
           backgroundColor: "transparent",
