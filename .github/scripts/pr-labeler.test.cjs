@@ -189,4 +189,3 @@ test("runPrLabeler makes no write when nothing changes", async () => {
   await runPrLabeler({ github, core, context });
   assert.deepEqual([calls.added, calls.removed, calls.created], [[], [], []]);
 });
-

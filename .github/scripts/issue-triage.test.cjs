@@ -55,6 +55,10 @@ test("memory leaks are bugs without the GOAT memory area", () => {
 test("priority hints come from a declared severity or strong title evidence", () => {
   assert.equal(detectIssuePriority({ title: "[E2E-Android] Download page is wrong", body: "## Severity and case\nP2 · AND-01", type: "bug" }), "priority: P2");
   assert.equal(detectIssuePriority({ title: "x", body: "**Priority:** P3", type: "enhancement" }), "priority: P3");
+  // E2E reports put a blank line between the heading and the value (#5820, #5638, #5584).
+  assert.equal(detectIssuePriority({ title: "x", body: "## Severity and case\r\n\r\nP1 · R3-LNX-05b", type: "bug" }), "priority: P1");
+  assert.equal(detectIssuePriority({ title: "x", body: "## 1. Severity and case\n\n  P2 · AND-02", type: "bug" }), "priority: P2");
+  assert.equal(detectIssuePriority({ title: "x", body: "Severity\n\n\n\n\nP1", type: "bug" }), null);
   // A reporter cannot declare P0 alone; P0 needs security or data-loss evidence in the title.
   assert.equal(detectIssuePriority({ title: "Composer is slow", body: "Severity: P0", type: "bug" }), "priority: P1");
   assert.equal(detectIssuePriority({ title: "Host prints the provider API token into the log", body: "", type: "bug" }), "priority: P0");
@@ -151,4 +155,3 @@ test("runIssueTriage skips pull requests and closed issues", async () => {
   await runIssueTriage({ github: closed.github, core: closed.core, context: context({ number: 9 }) });
   assert.deepEqual(closed.calls.added, []);
 });
-

@@ -73,4 +73,3 @@ test("labelsOf accepts label objects and strings", () => {
   assert.deepEqual(t.labelsOf([{ name: "bug" }, "area:web", null, { name: "" }]), ["bug", "area:web"]);
   assert.deepEqual(t.labelsOf(undefined), []);
 });
-
