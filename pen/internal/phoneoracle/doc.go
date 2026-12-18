@@ -6,11 +6,9 @@
 // primitives (dial.go), and the reference responder the Rust interop tests talk to (responder.go;
 // pen/internal/interoptest is its command).
 //
-// The gomobile bindings in pen/mobile delegate these pieces here, so one Go copy exists while both live. This
-// package never imports pen/mobile (pen/mobile imports it, so the reverse is an import cycle), and the
-// conformance vectors, the daemon's phone tests and the interop responder depend on it instead of the bindings, so
-// all of them keep compiling and running once pen/mobile and apps/mobile/modules/goat-pen/go are deleted. Error
-// texts keep the "mobile:" prefix the bindings have always returned to the app.
+// The Go phone bindings that delegated these pieces here were deleted in mobile Pen L3-B; the conformance vectors,
+// the daemon's phone tests and the interop responder depend on this package alone. Error texts keep the "mobile:"
+// prefix the bindings returned to the app.
 package phoneoracle
 
 import "runtime"

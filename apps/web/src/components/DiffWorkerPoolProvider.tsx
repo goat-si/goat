@@ -3,7 +3,6 @@ import { WorkerPoolManager } from "@pierre/diffs/worker";
 import DiffsWorker from "@pierre/diffs/worker/worker.js?worker";
 import * as Schema from "effect/Schema";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { subscribeClientSettings } from "../hooks/useSettings";
 import { getRenderedAppearance, subscribeRenderedAppearance } from "../hooks/useTheme";
 import { resolveDiffThemeName } from "../lib/diffRendering";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim";
@@ -22,10 +21,17 @@ export class DiffWorkerError extends Schema.TaggedError<DiffWorkerError>()("Diff
 const DIFF_WORKER_IDLE_TTL_MS = 30_000;
 /** An idle reclaim pass ends a pool no view used for this long (a view that comes back soon keeps its workers). */
 const DIFF_WORKER_RECLAIM_MIN_IDLE_MS = 10_000;
-function resolveDiffWorkerPoolSize() {
+const DIFF_WORKER_MAX_POOL_SIZE = 3;
+const DIFF_WORKER_AST_LRU_CACHE_SIZE = 120;
+
+export function resolveDiffWorkerPoolSize(hardwareConcurrency?: number): number {
   const cores =
-    typeof navigator === "undefined" ? 4 : Math.max(1, navigator.hardwareConcurrency || 4);
-  return Math.max(2, Math.min(6, Math.floor(cores / 2)));
+    hardwareConcurrency !== undefined
+      ? Math.max(1, hardwareConcurrency)
+      : typeof navigator === "undefined"
+        ? 4
+        : Math.max(1, navigator.hardwareConcurrency || 4);
+  return Math.max(2, Math.min(DIFF_WORKER_MAX_POOL_SIZE, Math.floor(cores / 2)));
 }
 let sharedWorkerPool:
   | {
@@ -37,6 +43,7 @@ let sharedWorkerPool:
       idleSince: number;
     }
   | undefined;
+let poolCreatedThisTick = false;
 
 function applyDiffWorkerTheme(pool: WorkerPoolManager) {
   const themeName = resolveDiffThemeName(getRenderedAppearance());
@@ -67,7 +74,7 @@ function createDiffWorkerPool(poolSize: number) {
         }
       },
       poolSize,
-      totalASTLRUCacheSize: 240,
+      totalASTLRUCacheSize: DIFF_WORKER_AST_LRU_CACHE_SIZE,
     },
     {
       theme: themeName,
@@ -78,12 +85,7 @@ function createDiffWorkerPool(poolSize: number) {
   );
   return {
     pool,
-    unsubscribeTheme: (() => {
-      const apply = () => applyDiffWorkerTheme(pool);
-      // The New design picks the light syntax palette, so a settings change can switch it too.
-      const unsubscribes = [subscribeRenderedAppearance(apply), subscribeClientSettings(apply)];
-      return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
-    })(),
+    unsubscribeTheme: subscribeRenderedAppearance(() => applyDiffWorkerTheme(pool)),
     consumers: 0,
     idleTimer: undefined,
     idleSince: 0,
@@ -91,11 +93,18 @@ function createDiffWorkerPool(poolSize: number) {
 }
 
 function acquireDiffWorkerPool(poolSize: number) {
+  const created = sharedWorkerPool === undefined;
   const entry = (sharedWorkerPool ??= createDiffWorkerPool(poolSize));
+  if (created) {
+    poolCreatedThisTick = true;
+    queueMicrotask(() => {
+      poolCreatedThisTick = false;
+    });
+  }
   clearTimeout(entry.idleTimer);
   entry.idleTimer = undefined;
   entry.consumers += 1;
-  return entry;
+  return { entry, created };
 }
 
 function terminateDiffWorkerPool(entry: NonNullable<typeof sharedWorkerPool>) {
@@ -151,8 +160,10 @@ function DiffWorkerReady({ children }: { children?: ReactNode }) {
 // the shared pool on every render.
 function subscribeSharedWorkerPool(onStoreChange: () => void) {
   if (typeof window === "undefined") return () => {};
-  const entry = acquireDiffWorkerPool(resolveDiffWorkerPoolSize());
-  onStoreChange();
+  const { entry, created } = acquireDiffWorkerPool(resolveDiffWorkerPoolSize());
+  // Only notify when the pool was newly created during this commit (including sibling mounts that
+  // rendered while sharedWorkerPool was still undefined); subsequent mounts already received entry.pool.
+  if (created || poolCreatedThisTick) onStoreChange();
   return () => {
     entry.consumers -= 1;
     if (entry.consumers !== 0) return;

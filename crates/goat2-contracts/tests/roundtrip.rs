@@ -450,6 +450,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "board_subscription" => roundtrip::<BoardSubscription>(value),
         "board_thread_board" => roundtrip::<BoardThreadBoard>(value),
         "board_thread_boards" => roundtrip::<BoardThreadBoards>(value),
+        "bot_waits_snapshot" => roundtrip::<BotWaitsSnapshot>(value),
+        "bot_wait_cancel_result" => roundtrip::<BotWaitCancelResult>(value),
+        "team_routines_list_result" => roundtrip::<TeamRoutinesListResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -867,6 +870,9 @@ fn schema(root: &str) -> Value {
         "board_subscription" => s!(BoardSubscription),
         "board_thread_board" => s!(BoardThreadBoard),
         "board_thread_boards" => s!(BoardThreadBoards),
+        "bot_waits_snapshot" => s!(BotWaitsSnapshot),
+        "bot_wait_cancel_result" => s!(BotWaitCancelResult),
+        "team_routines_list_result" => s!(TeamRoutinesListResult),
         _ => panic!("unknown root {root}"),
     }
 }

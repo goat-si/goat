@@ -70,7 +70,7 @@ describe("native suspension lifecycle hooks", () => {
     );
     // The hooks only record the state; participants run on NativeSuspension's own thread, each call guarded so a
     // participant that throws never stops it.
-    const suspension = read(kotlin + "NativeSuspension.kt");
+    const suspension = read("../../../../native/android/libs/goat-platform-core/src/main/java/si/goat/mobile/platform/NativeSuspension.kt");
     expect(block(suspension, "private fun dispatch(")).toContain(
       "executor.execute { current.forEach { participant -> guarded(what) { call(participant) } } }",
     );

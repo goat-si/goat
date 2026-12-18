@@ -56,7 +56,7 @@ function makeFakeBridge() {
     subscribeAccountRoom,
     updateAccountRoomNetworkState: vi.fn(async () => undefined),
     stopAccountRoom,
-    // Same shape as @goat/mobile-pen-native: (roomId, listener), events only for that room.
+    // The Pen services shape: (roomId, listener), events only for that room.
     onAccountRoomPresence: (roomId, cb) => {
       if (roomId === "room_1") presenceCb = cb;
       return { remove: () => { presenceCb = null; } };

@@ -1,0 +1,169 @@
+{
+  "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "BotPendingWakeItem": {
+      "description": "One triggered wait wake awaiting delivery to its bot or worker thread.",
+      "properties": {
+        "attempts": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "firedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "waitId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "waitId",
+        "botId",
+        "threadId",
+        "kind",
+        "reason",
+        "target",
+        "attempts"
+      ],
+      "type": "object"
+    },
+    "BotWaitItem": {
+      "description": "One active `bot.wait_until` watch stored by the host.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "firedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firedReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextPollAt": {
+          "type": "string"
+        },
+        "sawText": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "waitId": {
+          "type": "string"
+        },
+        "workerThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "waitId",
+        "botId",
+        "threadId",
+        "kind",
+        "target",
+        "state",
+        "createdAt",
+        "expiresAt",
+        "nextPollAt"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `list_bot_waits`.",
+  "properties": {
+    "pendingWakes": {
+      "items": {
+        "$ref": "#/$defs/BotPendingWakeItem"
+      },
+      "type": "array"
+    },
+    "waits": {
+      "items": {
+        "$ref": "#/$defs/BotWaitItem"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "waits",
+    "pendingWakes"
+  ],
+  "title": "BotWaitsSnapshot",
+  "type": "object"
+}

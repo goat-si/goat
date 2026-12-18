@@ -85,7 +85,7 @@ impl std::fmt::Debug for PenPairingResponse {
     }
 }
 
-/// A phone identity derived from its noise key (`pen/mobile` `phoneFromNoiseKey`). `noise_key_b64` is set only
+/// A phone identity derived from its noise key (`pen/internal/phoneoracle/identity.go` `IdentityFromNoiseKey`). `noise_key_b64` is set only
 /// for a newly made identity.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenPhoneIdentity {

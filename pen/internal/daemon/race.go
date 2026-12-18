@@ -10,7 +10,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/session"
 )
 
-// The race lives in internal/pathrace (shared with pen/mobile); these keep the daemon's names.
+// The race lives in internal/pathrace (shared with internal/phoneoracle); these keep the daemon's names.
 
 // OpenSession reaches nodeID for a kind 0x01 session by racing the handshake on every relay (pathrace.Open).
 func OpenSession(ctx context.Context, relays []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, error) {

@@ -53,6 +53,7 @@ export const IPC_CHANNELS = Object.freeze({
   THREAD_POPOUT_LIST: "goat2:thread-popout-list",
   THREAD_POPOUT_OPEN: "goat2:thread-popout-open",
   TRACKPAD_SCROLL_END: "goat2:trackpad-scroll-end",
+  WINDOW_FULLSCREEN: "goat2:window-fullscreen",
   TRAY_MENU: "goat2:tray-menu",
   UI_STRINGS: "goat2:ui-strings",
   TRAY_ACTION: "goat2:tray-action",

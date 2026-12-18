@@ -173,7 +173,7 @@ interface BackgroundChild {
 }
 
 /** A child holds its parent while it has a live run (GOAT 2 threadComposerBanners isActiveBackgroundChildCard). */
-function isActiveBackgroundChild(child: Goat2SidebarCard): boolean {
+export function isActiveBackgroundChild(child: Goat2SidebarCard): boolean {
   if (child.archivedAt !== null || (child.fenced !== undefined && child.fenced !== null)) return false;
   return (
     (child.activeRunId !== undefined && child.activeRunId !== null) ||

@@ -4396,6 +4396,33 @@
       ],
       "type": "string"
     },
+    "ModelFavoriteChange": {
+      "description": "One star (`favorite: true`) or unstar (`false`) in `update_settings.setModelFavorites` (v1\n`setModelFavorites`, packages/shared/src/serverSettings.ts:416-431): a star adds the model at the\nend unless it is already listed, an unstar removes it.",
+      "properties": {
+        "favorite": {
+          "description": "Whether the model is starred after this change.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "See [ModelFavorite::model].",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "provider": {
+          "description": "See [ModelFavorite::provider].",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "favorite"
+      ],
+      "type": "object"
+    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -5307,6 +5334,10 @@
               "const": "initial",
               "type": "string"
             },
+            "launchChildren": {
+              "description": "Also page quiet launched threads: each launcher keeps its newest\n[LAUNCH_PAGE_INITIAL], and a `card_page` with `parentThreadId` counts the rest\n([LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
+              "type": "boolean"
+            },
             "sort": {
               "description": "Defaults to updated_at. Also supports created_at and settled.",
               "maxLength": 256,
@@ -5426,6 +5457,98 @@
           "required": [
             "kind",
             "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Up to [LAUNCH_PAGE_STEP] more quiet threads launched by one thread on one machine\n([LAUNCH_PAGES_CAPABILITY]), newest update first.",
+          "properties": {
+            "before": {
+              "description": "Opaque page cursor from the launcher's last `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "children",
+              "type": "string"
+            },
+            "nodeId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "parentThreadId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "parentThreadId",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cursor-paged listing of all threads across this host and (when `includeRemote` is true)\nall linked remote machines, or scoped to one machine (`nodeId`), with optional status,\ntitle query, sort, and page size ([FLEET_THREAD_PAGES_CAPABILITY]).",
+          "properties": {
+            "before": {
+              "description": "Opaque keyset cursor from the previous `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Page size (default [FLEET_LIST_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "localOnly": {
+              "description": "Restrict to this host's local threads only (ignored when `nodeId` is set). Omitted when false.",
+              "type": "boolean"
+            },
+            "nodeId": {
+              "description": "Restrict to one remote machine (requires `includeRemote: true`). Omit for all machines.",
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "query": {
+              "description": "Optional case-insensitive title substring filter.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "sort": {
+              "description": "Defaults to `updated_at`. Also supports `created_at` and `settled`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "status": {
+              "description": "Optional status filter: `all` (default), `needs_you`, `active`, or `quiet`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         }
@@ -8762,7 +8885,8 @@
           "additionalProperties": false,
           "properties": {
             "baseRef": {
-              "$ref": "#/$defs/GitRefName"
+              "$ref": "#/$defs/GitRefName",
+              "description": "Absent: start from the repository's current `HEAD`."
             },
             "branch": {
               "$ref": "#/$defs/GitRefName"
@@ -8781,8 +8905,7 @@
             }
           },
           "required": [
-            "type",
-            "baseRef"
+            "type"
           ],
           "type": "object"
         },
@@ -10893,6 +11016,14 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "setModelFavorites": {
+          "description": "Stars and unstars models in [crate::HostSettings::model_favorites] (goat-si/goat#6330;\nv1 `setModelFavorites`), applied in order: at most [crate::MAX_MODEL_FAVORITES] changes,\neach naming a valid provider instance id and model id. Absent leaves the list; null is\ninvalid. A person's setting; a paired phone may send it alone with `settings:write`.",
+          "items": {
+            "$ref": "#/$defs/ModelFavoriteChange"
+          },
+          "maxItems": 256,
+          "type": "array"
         },
         "showAgentCursor": {
           "description": "Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.",
@@ -20071,6 +20202,23 @@
             "null"
           ]
         },
+        "gateScript": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 120000,
+          "minimum": 100,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "notificationPolicy": {
           "anyOf": [
             {
@@ -20148,6 +20296,21 @@
         "freshSession": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "gateScript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -20271,6 +20434,100 @@
         "reqId",
         "clientRequestId",
         "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List active durable `bot.wait_until` waits and pending wakes on this host.",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_bot_waits",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Cancel an active durable `bot.wait_until` wait by waitId.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "cancel_bot_wait",
+          "type": "string"
+        },
+        "waitId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "waitId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List declarative multi-bot team routines stored under `<dataDir>/team-routines/`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_team_routines",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },

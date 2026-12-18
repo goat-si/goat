@@ -19,6 +19,25 @@ type TypeLayouts = Readonly<Record<string, TypeLayout>>;
 
 const textDecoder = new TextDecoder();
 
+async function instantiateWasm(
+  response: Response,
+  imports: WebAssembly.Imports,
+): Promise<WebAssembly.WebAssemblyInstantiatedSource> {
+  const rawContentType = response.headers?.get("content-type")?.trim().toLowerCase() ?? "";
+  if (
+    typeof WebAssembly.instantiateStreaming === "function" &&
+    rawContentType === "application/wasm"
+  ) {
+    const fallback = response.clone();
+    try {
+      return await WebAssembly.instantiateStreaming(response, imports);
+    } catch {
+      return WebAssembly.instantiate(await fallback.arrayBuffer(), imports);
+    }
+  }
+  return WebAssembly.instantiate(await response.arrayBuffer(), imports);
+}
+
 export class GhosttyRuntime {
   readonly memory: WebAssembly.Memory;
   readonly layouts: TypeLayouts;
@@ -46,14 +65,25 @@ export class GhosttyRuntime {
   }
 
   static async load(): Promise<GhosttyRuntime> {
-    const response = await fetch(ghosttyWasmUrl);
+    const [response, writePtyResponse] = await Promise.all([
+      fetch(ghosttyWasmUrl),
+      fetch(ghosttyWritePtyWasmUrl),
+    ]);
     if (!response.ok) {
       throw new Error(`Unable to load libghostty-vt (${response.status})`);
     }
+    let runtime: GhosttyRuntime | undefined;
     let instance: WebAssembly.Instance | undefined;
     const imports = {
       env: {
         log: (pointer: number, length: number) => {
+          if (runtime) {
+            const message = textDecoder.decode(
+              runtime.memoryBytes().subarray(pointer, pointer + length),
+            );
+            console.debug("[libghostty-vt]", message);
+            return;
+          }
           if (!instance) return;
           const memory = instance.exports.memory;
           if (!(memory instanceof WebAssembly.Memory)) return;
@@ -62,10 +92,10 @@ export class GhosttyRuntime {
         },
       },
     };
-    const result = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+    const result = await instantiateWasm(response, imports);
     instance = result.instance;
-    const runtime = new GhosttyRuntime(result.instance);
-    await runtime.installWritePtyTrampoline();
+    runtime = new GhosttyRuntime(result.instance);
+    await runtime.installWritePtyTrampoline(writePtyResponse);
     return runtime;
   }
 
@@ -88,9 +118,14 @@ export class GhosttyRuntime {
   }
 
   alloc(size: number): number {
+    const pointer = this.allocUninitialized(size);
+    this.memoryBytes().fill(0, pointer, pointer + size);
+    return pointer;
+  }
+
+  allocUninitialized(size: number): number {
     const pointer = this.call("ghostty_wasm_alloc_u8_array", size);
     if (pointer === 0) throw new Error(`libghostty-vt failed to allocate ${size} bytes`);
-    new Uint8Array(this.memory.buffer, pointer, size).fill(0);
     return pointer;
   }
 
@@ -102,7 +137,7 @@ export class GhosttyRuntime {
     const pointer = this.call("ghostty_wasm_alloc_opaque");
     if (pointer === 0) throw new Error("libghostty-vt failed to allocate an opaque pointer");
     // Zero before *_new so partial-initialization cleanup cannot free a garbage pointer.
-    new DataView(this.memory.buffer).setUint32(pointer, 0, true);
+    this.memoryDataView().setUint32(pointer, 0, true);
     return pointer;
   }
 
@@ -136,7 +171,7 @@ export class GhosttyRuntime {
   }
 
   bytes(pointer: number, size: number): Uint8Array {
-    return new Uint8Array(this.memoryDataView().buffer, pointer, size);
+    return this.memoryBytes().subarray(pointer, pointer + size);
   }
 
   memoryDataView(): DataView {
@@ -208,17 +243,17 @@ export class GhosttyRuntime {
     }
   }
 
-  private async installWritePtyTrampoline(): Promise<void> {
-    const response = await fetch(ghosttyWritePtyWasmUrl);
+  private async installWritePtyTrampoline(prefetched?: Response): Promise<void> {
+    const response = prefetched ?? (await fetch(ghosttyWritePtyWasmUrl));
     if (!response.ok) {
       throw new Error(`Unable to load the libghostty-vt PTY trampoline (${response.status})`);
     }
-    const result = await WebAssembly.instantiate(await response.arrayBuffer(), {
+    const result = await instantiateWasm(response, {
       env: {
         t3_write_pty: (_terminal: number, userdata: number, pointer: number, length: number) => {
           const writer = this.ptyWriters.get(userdata);
           if (!writer || length === 0) return;
-          writer(textDecoder.decode(new Uint8Array(this.memory.buffer, pointer, length)));
+          writer(textDecoder.decode(this.memoryBytes().subarray(pointer, pointer + length)));
         },
       },
     });

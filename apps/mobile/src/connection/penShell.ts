@@ -19,13 +19,11 @@ interface PenShellNative {
   lanDiscoveryStatus(nodeId: string): Promise<Record<string, unknown>>;
   networkPathSummary(): Promise<string | null>;
   localTailnet(): Promise<boolean>;
-  goNativeEntries?(): string[];
   /** The identity-bound addresses and relays a node told this phone earlier (the Rust hint store, read only); absent before L3-A. */
   cachedNodeHints?(nodeId: string, noisePub: string): Promise<{ direct?: unknown; relays?: unknown }>;
 }
 
-// The shell's own event names: iOS sendEvent reaches every module that declares a name, and GoatPen keeps declaring
-// its legacy onNetworkPathChanged / onLanCandidateResolved / onBackgroundQuiesce for older JS.
+// The shell's own event names (iOS sendEvent reaches every module that declares a name).
 export const PEN_SHELL_EVENTS = {
   networkPath: "onPenShellNetworkPath",
   lanCandidate: "onPenShellLanCandidate",
@@ -45,11 +43,6 @@ export interface PenShell {
   addLanCandidateListener(listener: (event: LanCandidateEvent) => void): Subscription;
   /** Android's background marks (elapsedMs at the 10 s and 30 s deadlines); nothing on iOS. */
   addBackgroundQuiesceListener(listener: (event: BackgroundQuiesceEvent) => void): Subscription;
-  /**
-   * The Go entries the native side made in this process (startup preload, hint-owner install, dials; goat-native-controls
-   * PenGoUse), which should stay empty since L3-A; null when the native record cannot be read: unknown, never "none".
-   */
-  goNativeEntries(): string[] | null;
 }
 
 const SHELL_FUNCTIONS = [
@@ -95,14 +88,6 @@ function shellOf(native: PenShellNative): PenShell {
       const elapsedMs = (event as Partial<BackgroundQuiesceEvent> | null)?.elapsedMs;
       if (typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0) listener({ elapsedMs });
     }),
-    goNativeEntries: () => {
-      try {
-        const entries = native.goNativeEntries?.();
-        return Array.isArray(entries) && entries.every((entry) => typeof entry === "string") ? [...entries] : null;
-      } catch {
-        return null;
-      }
-    },
   };
 }
 

@@ -139,6 +139,7 @@
   "mediaGen.studio.ratio": "Ratio",
   "mediaGen.studio.reference": "Reference",
   "mediaGen.studio.removeReference": "Remove",
+  "mediaGen.studio.setByModel": "Set by the model",
   "mediaGen.studio.source": "Source",
   "mediaGen.studio.upload": "Upload",
   "mediaGen.studio.uploadFailed": "Upload failed"

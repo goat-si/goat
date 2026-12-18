@@ -286,3 +286,81 @@ pub fn standing_in_scoped(
         None => Standing::Ask(request_id(thread, run, grant)),
     }
 }
+
+/// Whether a person declined, in `run`, an engine approval request a gate would ask for: `base`
+/// or a retry (`<base>_<n>`), a card with the fixed per-tool `summary` (so a new payload or
+/// `clientRequestId` does not get around it), or a code-cell request for a tool path `cell_path`
+/// accepts (cell requests record the tool path, not the scope). A full-access shortcut checks
+/// this so a Decline given before the thread was raised to full-access stands for the run.
+pub fn declined_in_run<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+    base: &RequestId,
+    summary: Option<&str>,
+    cell_path: impl Fn(&str) -> bool,
+) -> bool {
+    declined_matching(events, run, |opened| {
+        attempt_of(base, &opened.request_id).is_some()
+            || summary.is_some_and(|s| opened.summary == s)
+            || opened
+                .code_cell_approval
+                .as_ref()
+                .is_some_and(|cell| cell_path(&cell.blocked_path))
+    })
+}
+
+/// Whether a person declined any engine approval request in `run` (a cheap pre-check before a
+/// full-log title match in [declined_in_run]).
+pub fn run_declined_any_approval<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+) -> bool {
+    declined_matching(events, run, |_| true)
+}
+
+fn declined_matching<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+    matches: impl Fn(&goat2_contracts::RequestOpened) -> bool,
+) -> bool {
+    let mut asked = HashSet::new();
+    for event in events {
+        match event {
+            LogEvent::RequestOpened(opened)
+                if opened.origin == Some(RequestOrigin::Engine)
+                    && opened.kind == RequestKind::Approval
+                    && opened.run_id.as_ref() == Some(run)
+                    && matches(opened) =>
+            {
+                asked.insert(opened.request_id.clone());
+            }
+            LogEvent::RequestResolved(resolved)
+                if resolved.outcome == RequestOutcome::Decline
+                    && asked.contains(&resolved.request_id) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The tool paths a terminal grant guards (code-cell approvals name the blocked path).
+pub fn grant_guards_path(grant: Grant, path: &str) -> bool {
+    let read = matches!(path, "terminal.list" | "terminal.read");
+    match grant {
+        Grant::TerminalRead => read,
+        Grant::TerminalOperate => path.starts_with("terminal.") && !read,
+    }
+}
+
+/// The thread left full-access (or entered Plan mode) while a full-access shortcut was checked.
+pub fn mode_changed() -> crate::api::SurfaceResult {
+    crate::api::SurfaceResult::err(
+        crate::api::ErrorCode::Unavailable,
+        "runtime_mode_changed",
+        "The thread's runtime mode changed while this call was checked; nothing ran. Call again.",
+        true,
+    )
+}

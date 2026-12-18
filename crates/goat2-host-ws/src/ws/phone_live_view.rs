@@ -149,6 +149,8 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         "host_memory".to_owned(),
         // Memory and Dreaming settings a paired phone may change (phone_policy.rs, #5921).
         PHONE_CAP_MEMORY_SETTINGS.to_owned(),
+        // Model picker stars a paired phone may save (update_settings.setModelFavorites, #6330).
+        PHONE_CAP_MODEL_FAVORITES.to_owned(),
         "usage_ledger".to_owned(),
         // Bot chat tabs (#4246): bot_chat_tab and BotProfile.chatTabs (host_status.botChatTabs).
         "bot_chat_tabs".to_owned(),
@@ -183,6 +185,11 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
 /// paired phone holding `settings:write`. An older host refuses them, so the phone shows them read-only.
 pub const PHONE_CAP_MEMORY_SETTINGS: &str = "host_memory_settings";
 
+/// The phone capability of a host that keeps model picker stars (`HostSettings.modelFavorites`) and
+/// takes `update_settings.setModelFavorites` from a paired phone holding `settings:write` (#6330). The
+/// settings feed leaves an empty list out, so this is how a phone tells such a host from an older one.
+pub const PHONE_CAP_MODEL_FAVORITES: &str = "model_favorites";
+
 /// The phone capability of a host that relays a paired owner phone's model change of a
 /// Pool-mapped bot to the Hub (`update_bot` with `machine` and `expectedPoolOwner`,
 /// phone_roster.rs). An older host refuses it, so the phone keeps the Hub bot's model read-only.
@@ -205,6 +212,12 @@ pub(super) fn phone_hello_for_live_view(
     live_view: MobileLiveView,
 ) -> MeshHello {
     let mut hello = phone_mesh_hello_for_mode(services, live_view);
+    hello
+        .capabilities
+        .push(goat2_contracts::LAUNCH_PAGES_CAPABILITY.to_owned());
+    hello
+        .capabilities
+        .push(goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY.to_owned());
     if push {
         hello
             .capabilities

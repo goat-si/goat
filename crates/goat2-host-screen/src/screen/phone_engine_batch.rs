@@ -277,6 +277,25 @@ fn refusal_receipt(step_index: usize, method: &'static str, err: &PhoneError) ->
 }
 
 impl Goat2PhoneEngine {
+    /// A batch press step goes to the adapter as a batch step, so a Home step never takes the
+    /// single-action hung-app escape (#6367).
+    async fn handle_batch_press(
+        &self,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_privacy_curtain(&binding.device_id)?;
+        let button = parse_nonempty_str(args, "button", "key")?;
+        let receipt = self
+            .adapter
+            .act_batch_step(
+                Self::command_target(binding),
+                PhoneCommand::Button { button },
+            )
+            .await;
+        map_receipt(receipt, true)
+    }
+
     pub(super) async fn handle_batch(
         &self,
         ctx: &PhoneCallCtx,
@@ -347,12 +366,46 @@ impl Goat2PhoneEngine {
                 .as_ref()
                 .and_then(|hook| hook.on_step_start(idx, method, step.args_value()));
             let step_result = match step {
-                PhoneBatchStep::Tap { args, .. } => self.handle_tap(binding, args).await,
-                PhoneBatchStep::Type { args } => self.handle_type(binding, args).await,
-                PhoneBatchStep::Swipe { args } => self.handle_swipe(binding, args).await,
-                PhoneBatchStep::Press { args } => self.handle_press(binding, args).await,
-                PhoneBatchStep::PressKey { args } => self.handle_press_key(binding, args).await,
-                PhoneBatchStep::OpenApp { args, .. } => self.handle_open_app(binding, args).await,
+                PhoneBatchStep::Tap { args, .. } => {
+                    self.with_input_budget(ctx, &binding.device_id, self.handle_tap(binding, args))
+                        .await
+                }
+                PhoneBatchStep::Type { args } => {
+                    self.with_input_budget(ctx, &binding.device_id, self.handle_type(binding, args))
+                        .await
+                }
+                PhoneBatchStep::Swipe { args } => {
+                    self.with_input_budget(
+                        ctx,
+                        &binding.device_id,
+                        self.handle_swipe(binding, args),
+                    )
+                    .await
+                }
+                PhoneBatchStep::Press { args } => {
+                    self.with_input_budget(
+                        ctx,
+                        &binding.device_id,
+                        self.handle_batch_press(binding, args),
+                    )
+                    .await
+                }
+                PhoneBatchStep::PressKey { args } => {
+                    self.with_input_budget(
+                        ctx,
+                        &binding.device_id,
+                        self.handle_press_key(binding, args),
+                    )
+                    .await
+                }
+                PhoneBatchStep::OpenApp { args, .. } => {
+                    self.with_input_budget(
+                        ctx,
+                        &binding.device_id,
+                        self.handle_open_app(binding, args),
+                    )
+                    .await
+                }
                 PhoneBatchStep::WaitFor { args } => {
                     self.handle_wait_text(ctx, binding, args, true).await
                 }
@@ -561,6 +614,9 @@ impl Goat2PhoneEngine {
         if tokio::time::Instant::now() >= ctx.deadline {
             return Err(refusal("deadline_exceeded"));
         }
+        if step.is_mutating() {
+            self.require_input_budget(ctx, &binding.device_id)?;
+        }
         if self.is_emergency_stopped() || self.is_device_stopped(&binding.device_id) {
             return Err(PhoneError::new(
                 "emergency_stopped",
@@ -646,6 +702,7 @@ impl Goat2PhoneEngine {
                 .with_raw_code(token.clone())
                 .with_detail(token));
             }
+            self.require_input_budget(ctx, &binding.device_id)?;
         }
         Ok(())
     }

@@ -223,7 +223,7 @@ export function WorkspaceMuseDock(props: {
             <GestureDetector gesture={pillTouch}>
               <View
                 className="flex-row items-center"
-                accessibilityRole={Platform.OS === "ios" ? "tabbar" : "tablist"}
+                accessibilityRole="tablist"
                 onLayout={(event) => {
                   const { width, height } = event.nativeEvent.layout;
                   lastRow = { width, height };
@@ -250,7 +250,7 @@ export function WorkspaceMuseDock(props: {
                     <Pressable
                       key={tab}
                       testID={`muse-tab-${tab}`}
-                      accessibilityRole={Platform.OS === "ios" ? "button" : "tab"}
+                      accessibilityRole="tab"
                       accessibilityLabel={
                         showAttentionDot
                           ? gt("{label}, {count} waiting", {

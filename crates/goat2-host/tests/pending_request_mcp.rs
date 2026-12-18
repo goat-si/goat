@@ -89,7 +89,8 @@ async fn rig() -> Rig {
         "clientRequestId": "worker-1",
         "title": "worker",
         "task": "pick a database",
-        "runtimeMode": "full-access",
+        // Auto: a full-access worker's terminal grants run without a person's approval card.
+        "runtimeMode": "auto",
         "cwd": cwd,
     }))
     .unwrap();

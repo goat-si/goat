@@ -685,6 +685,150 @@ describe("assistantMessageTextAtom", () => {
     expect(inheritedText()).toBe("Parent");
     expect(localText()).toBe("Local reply");
   });
+
+  it("performs O(1) slot reads per streaming token for non-tail mounted assistant and reasoning rows in a long conversation", () => {
+    const { counter, CountedRows } = countSlotReads();
+    const { streaming, rows } = longConversation(200);
+    const reasoningEarly: OrchestrationV2TurnItem = {
+      ...assistant,
+      id: TurnItemId.make("reasoning-early"),
+      type: "reasoning",
+      ordinal: 5,
+      text: "Early thought",
+      streaming: true,
+    };
+    const withReasoning: Array<OrchestrationV2TurnItem> = rows.slice();
+    withReasoning[5] = reasoningEarly;
+    const initial = withRows(withReasoning);
+    let projection: OrchestrationV2ThreadProjection = {
+      ...initial,
+      visibleTurnItems: CountedRows.from(initial.visibleTurnItems),
+    };
+    const stateAtom = Atom.make(
+      AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) }),
+    );
+    const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+    const registry = AtomRegistry.make();
+    const earlyAssistant0 = details.assistantMessageTextAtom(ref, v2ThreadId, withReasoning[0]!.id);
+    const earlyAssistant20 = details.assistantMessageTextAtom(ref, v2ThreadId, withReasoning[20]!.id);
+    const earlyReasoning5 = details.reasoningTextAtom(ref, v2ThreadId, reasoningEarly.id);
+    const tailAssistant = details.assistantMessageTextAtom(ref, v2ThreadId, streaming.id);
+    registry.mount(earlyAssistant0);
+    registry.mount(earlyAssistant20);
+    registry.mount(earlyReasoning5);
+    registry.mount(tailAssistant);
+
+    // Prime initial reads
+    expect(registry.get(earlyAssistant0)).toBe("Done");
+    expect(registry.get(earlyAssistant20)).toBe("Done");
+    expect(registry.get(earlyReasoning5)).toBe("Early thought");
+    expect(registry.get(tailAssistant)).toBe("Hel");
+
+    // Stream 10 tokens to the tail item while early rows at index 0, 5, 20 stay mounted
+    const readsPerTailToken: number[] = [];
+    for (let token = 1; token <= 10; token += 1) {
+      projection = replaceItem(projection, {
+        ...streaming,
+        text: `Hel${"l".repeat(token)}`,
+        updatedAt: later,
+      });
+      counter.reads = 0;
+      registry.set(
+        stateAtom,
+        AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) }),
+      );
+      expect(registry.get(earlyAssistant0)).toBe("Done");
+      expect(registry.get(earlyAssistant20)).toBe("Done");
+      expect(registry.get(earlyReasoning5)).toBe("Early thought");
+      expect(registry.get(tailAssistant)).toBe(`Hel${"l".repeat(token)}`);
+      readsPerTailToken.push(counter.reads);
+    }
+
+    // Stream 10 tokens directly to the early reasoning row at index 5 of 200
+    const readsPerEarlyToken: number[] = [];
+    for (let token = 1; token <= 10; token += 1) {
+      projection = replaceItem(projection, {
+        ...reasoningEarly,
+        text: `Early thought ${token}`,
+        updatedAt: later,
+      });
+      counter.reads = 0;
+      registry.set(
+        stateAtom,
+        AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) }),
+      );
+      expect(registry.get(earlyReasoning5)).toBe(`Early thought ${token}`);
+      expect(registry.get(earlyAssistant0)).toBe("Done");
+      readsPerEarlyToken.push(counter.reads);
+    }
+
+    // All 4 mounted atoms combined must read O(1) slots per token (not 200+ linear scans!)
+    expect(Math.max(...readsPerTailToken)).toBeLessThanOrEqual(16);
+    expect(Math.max(...readsPerEarlyToken)).toBeLessThanOrEqual(16);
+    registry.dispose();
+  });
+
+  it("matches findLast on unhinted same-length array updates with duplicate composite keys", () => {
+    const a1: OrchestrationV2TurnItem = { ...assistant, id: TurnItemId.make("dup"), ordinal: 1, text: "A1" };
+    const b: OrchestrationV2TurnItem = { ...assistant, id: TurnItemId.make("mid"), ordinal: 2, text: "B" };
+    const c: OrchestrationV2TurnItem = { ...assistant, id: TurnItemId.make("tail"), ordinal: 3, text: "C" };
+    const a2: OrchestrationV2TurnItem = { ...assistant, id: TurnItemId.make("dup"), ordinal: 2, text: "A2" };
+
+    using thread = setup(withRows([a1, b, c]));
+    const dupText = thread.text(a1.id);
+    expect(dupText()).toBe("A1");
+
+    // Unhinted same-length replacement introducing a later duplicate at index 1
+    thread.push(withRows([a1, a2, c]));
+    expect(dupText()).toBe("A2");
+  });
+
+  it("isolates lookup state across independent registries sharing the same detail atom family", () => {
+    const stateAtom = Atom.make(
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some<OrchestrationV2ThreadProjection>(withRows([])),
+      }),
+    );
+    const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+    const regX = AtomRegistry.make();
+    const regY = AtomRegistry.make();
+
+    const row1X: OrchestrationV2TurnItem = { ...assistant, id: TurnItemId.make("r1"), ordinal: 1, text: "X1" };
+    const row2X: OrchestrationV2TurnItem = { ...assistant, id: TurnItemId.make("r2"), ordinal: 2, text: "X2" };
+    const row1Y: OrchestrationV2TurnItem = { ...assistant, id: TurnItemId.make("r1"), ordinal: 1, text: "Y1" };
+    const row2Y: OrchestrationV2TurnItem = { ...assistant, id: TurnItemId.make("r2"), ordinal: 2, text: "Y2" };
+
+    regX.set(
+      stateAtom,
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some(withRows([row1X, row2X])),
+      }),
+    );
+    regY.set(
+      stateAtom,
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some(withRows([row1Y, row2Y])),
+      }),
+    );
+
+    const atom1 = details.assistantMessageTextAtom(ref, v2ThreadId, row1X.id);
+    const atom2 = details.assistantMessageTextAtom(ref, v2ThreadId, row2X.id);
+    regX.mount(atom1);
+    regY.mount(atom1);
+    expect(regX.get(atom1)).toBe("X1");
+    expect(regY.get(atom1)).toBe("Y1");
+
+    regX.mount(atom2);
+    expect(regX.get(atom2)).toBe("X2");
+    regY.mount(atom2);
+    expect(regY.get(atom2)).toBe("Y2");
+
+    regX.dispose();
+    regY.dispose();
+  });
 });
 
 it("only compares replaced entries in a streamed reducer delta", () => {

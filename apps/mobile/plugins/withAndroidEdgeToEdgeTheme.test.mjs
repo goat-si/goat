@@ -97,8 +97,8 @@ describe("Android edge-to-edge theme and manifest parity", () => {
     expect(out.manifest).not.toMatch(
       /android:name="android\.permission\.RECORD_AUDIO"[^>]*tools:node="remove"/,
     );
-    // The app's own withGoatPenRs ran, through the linked decision above.
-    expect(out.manifest).toMatch(/android:name="si\.goat\.pen\.rs_linked" android:value="true"/);
+    // No startup hook reads a goat-pen-rs link flag since the Go module was deleted (mobile Pen L3-B).
+    expect(out.manifest).not.toContain("si.goat.pen.rs_linked");
   });
 
   it("configures AppTheme windowBackground and disables forced system bar contrast scrims", async () => {

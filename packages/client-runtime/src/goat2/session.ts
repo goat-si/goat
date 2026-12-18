@@ -24,6 +24,7 @@ import {
   GitPreparePullRequestThreadInput,
   GlobalSkillsRpcError,
   MESSAGE_NAMED_BUILTIN_SKILLS,
+  ModelFavorite,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ServerConfig,
   ServerProviderSkill,
@@ -93,7 +94,12 @@ import { registerGoat2RemoteLiveAccessMethods } from "./remoteLiveAccessMethods.
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2SlackChannelMethods } from "./slackChannelMethods.ts";
 import { registerGoat2UnifiedBotChannelMethods } from "./unifiedBotChannelMethods.ts";
-import { executionSettingsFromFrame, registerGoat2NotificationsMethods } from "./notificationsMethods.ts";
+import {
+  executionSettingsFromFrame,
+  GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES,
+  registerGoat2NotificationsMethods,
+  updateGoat2ModelFavorites,
+} from "./notificationsMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
@@ -157,8 +163,8 @@ const isOverCapSocketFailure = (
   return false;
 };
 
-// Pen's 4401 (the native bridge's ERR_PEN_REFUSED at dial, apps/mobile/modules/goat-pen) has two causes the phone cannot
-// tell apart: the machine no longer lists this phone (removed or replaced there: pair again), or GOAT on it has no Pen
+// Pen's 4401 (the native bridge's ERR_PEN_REFUSED at dial, apps/mobile/modules/goat-pen-rs) has two causes the phone
+// cannot tell apart: the machine no longer lists this phone (removed or replaced there: pair again), or GOAT on it has no Pen
 // registration right now (quit, crashed, updating or restarting its Pen run; Pen closes and refuses listed phones with
 // 4401 until GOAT registers again, pen/internal/daemon/clients_test.go). GOAT 1 #3584: say both, keep rechecking slowly
 // (the second cause ends on its own), and never park the phone in a state only re-pairing would leave.
@@ -186,9 +192,9 @@ const isRefusedSocketFailure = (
 // GOAT 1 #3472/#3473 (P1-01.5): a Pen node of contract v1.8 tells a phone that asks that GOAT there no longer lists it
 // (its registration's applied list does not name the phone). The native bridge keeps ERR_PEN_REFUSED as the code, so a
 // JS bundle older than the bridge reads it as any 4401, and names ERR_PEN_UNLISTED right after it
-// (apps/mobile/modules/goat-pen/go/refused.go). Only that answer is definite: the phone treats it as GOAT 1's refusal
-// (useKeptPerComputer hides what it kept from the machine until it connects again). A plain 4401 stays the recheck
-// above, and a node older than v1.8 never sends the marker.
+// (apps/mobile/src/connection/penTransportBridge.ts buildRustPenOpenError). Only that answer is definite: the phone
+// treats it as GOAT 1's refusal (useKeptPerComputer hides what it kept from the machine until it connects again). A
+// plain 4401 stays the recheck above, and a node older than v1.8 never sends the marker.
 const PEN_UNLISTED_PREFIX = `${PEN_REFUSED_ERROR_CODE}: ERR_PEN_UNLISTED:`;
 
 const isUnlistedSocketFailure = (socket: Goat2PenSocketLike): boolean => {
@@ -200,8 +206,8 @@ const isUnlistedSocketFailure = (socket: Goat2PenSocketLike): boolean => {
 
 // Pen contract v1.15: a node with no goat2 registration right now (GOAT there quit, crashed, is updating or restarting)
 // says so to a phone that asks; the native bridge names ERR_PEN_UNREGISTERED after ERR_PEN_REFUSED
-// (apps/mobile/modules/goat-pen/go/refused.go). That answer is passing by definition: the phone shows GOAT restarting
-// and rechecks soon, and never offers to pair again.
+// (apps/mobile/src/connection/penTransportBridge.ts buildRustPenOpenError). That answer is passing by definition: the
+// phone shows GOAT restarting and rechecks soon, and never offers to pair again.
 const PEN_UNREGISTERED_PREFIX = `${PEN_REFUSED_ERROR_CODE}: ERR_PEN_UNREGISTERED:`;
 const PEN_UNREGISTERED_RECHECK_MS = 5_000;
 
@@ -515,6 +521,7 @@ export function searchGoat2Memory(
 }
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+const decodeModelFavorite = Schema.decodeUnknownOption(ModelFavorite);
 const decodeCuaHostStatus = Schema.decodeUnknownSync(CuaHostStatus);
 const decodeComputerUseApp = Schema.decodeUnknownSync(ComputerUseApp);
 const decodeServerProviderSkill = Schema.decodeUnknownSync(ServerProviderSkill);
@@ -777,6 +784,7 @@ function rescanGoat2GlobalSkills(
 
 interface Goat2ServerSettingsInput {
   readonly defaultExecutionMachine?: string;
+  readonly favorites?: ReadonlyArray<typeof ModelFavorite.Encoded>;
   readonly enableCua: boolean;
   readonly cuaStrictInputGuards: boolean;
   readonly finalConfirm: boolean;
@@ -789,10 +797,22 @@ interface Goat2ServerSettingsInput {
 // Every person switch the host reports is projected; a missing key would decode to the v1
 // default instead (cuaStrictInputGuards: false), so mobile showed the opposite of the host.
 // Absent keys take the GOAT 2 host defaults (crates/goat2-contracts/src/settings.rs).
-function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSettingsInput {
+function toV1ServerSettingsInput(
+  hostSettings: HostSettings,
+  keepsFavorites: boolean,
+): Goat2ServerSettingsInput {
   return {
     ...(hostSettings.defaultExecutionMachine !== undefined
       ? { defaultExecutionMachine: hostSettings.defaultExecutionMachine }
+      : {}),
+    // #6330: a host that keeps stars says so in phone_hello and leaves an empty list out of the feed; on an
+    // older host v1 reads null (not kept). An entry v1 would refuse is left out so it cannot fail the decode.
+    ...(keepsFavorites
+      ? {
+          favorites: (hostSettings.modelFavorites ?? []).filter((favorite) =>
+            Option.isSome(decodeModelFavorite(favorite)),
+          ),
+        }
       : {}),
     enableCua: hostSettings.computerUseEnabled ?? true,
     cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? true,
@@ -835,6 +855,14 @@ export const registerGoat2ComputerUseMethods = () => ({
 
 export const registerGoat2SkillsMethods = () => ({
   [GLOBAL_SKILLS_WS_METHODS.globalRescan]: (wire: Wire) => rescanGoat2GlobalSkills(wire),
+});
+
+/** #6330: the one host setting a phone saves through server.updateSettings is its model picker stars. */
+export const registerGoat2ModelFavoritesMethods = () => ({
+  [WS_METHODS.serverUpdateSettings]: (wire: Wire, input: unknown) =>
+    updateGoat2ModelFavorites(wire, input, (settings, keepsFavorites) =>
+      decodeServerSettings(toV1ServerSettingsInput(settings, keepsFavorites)),
+    ),
 });
 
 /** Commands used by the mobile artifact library; missing payloads are protocol errors. */
@@ -934,6 +962,7 @@ export const goat2Methods: Record<
   registerGoat2DeviceMethods(),
   registerGoat2LiveViewMethods(),
   registerGoat2SkillsMethods(),
+  registerGoat2ModelFavoritesMethods(),
   registerGoat2MemoryLibraryMethods(),
   registerGoat2ArtifactMethods(),
   registerGoat2UsageMethods(),
@@ -1236,7 +1265,10 @@ export const makeGoat2RpcSession = (
               if (frame.type !== "settings") return Effect.void;
               const canWrite = hello.scopes === undefined || hello.scopes.includes("settings:write");
               fleet?.updateExecutionSettings(executionSettingsFromFrame(frame, canWrite));
-              const settingsInput = toV1ServerSettingsInput(frame.settings);
+              const settingsInput = toV1ServerSettingsInput(
+                frame.settings,
+                hello.hello.capabilities.includes(GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES),
+              );
               const settings = decodeServerSettings(settingsInput);
               const event: ServerConfigStreamSettingsUpdatedEvent = {
                 version: 1,

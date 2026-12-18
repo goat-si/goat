@@ -1,0 +1,88 @@
+name: GOAT2Native
+options:
+  bundleIdPrefix: si.goat.goat2
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+configs:
+  Debug: debug
+  Release: release
+
+configFiles:
+  Debug: Configs/Base.xcconfig
+  Release: Configs/Base.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: U9ATA49N28
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+packages:
+  GoatMobileiOS:
+    path: .
+
+targets:
+  GOAT2Native:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    configFiles:
+      Debug: Configs/Preview.xcconfig
+      Release: Configs/Preview.xcconfig
+    sources:
+      - path: Sources/AppEntry
+    dependencies:
+      - package: GoatMobileiOS
+        product: GoatMobileiOSCore
+    settings:
+      base:
+        INFOPLIST_FILE: SupportingFiles/Info.plist
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/GOAT2Native.entitlements
+    scheme:
+      testTargets:
+        - GoatMobileiOSTests
+      gatherCoverageData: false
+
+  GOAT2NativeDev:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    configFiles:
+      Debug: Configs/Dev.xcconfig
+      Release: Configs/Dev.xcconfig
+    sources:
+      - path: Sources/AppEntry
+    dependencies:
+      - package: GoatMobileiOS
+        product: GoatMobileiOSCore
+    settings:
+      base:
+        INFOPLIST_FILE: SupportingFiles/Info.plist
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/GOAT2NativeDev.entitlements
+    scheme:
+      testTargets:
+        - GoatMobileiOSTests
+      gatherCoverageData: false
+
+  GoatMobileiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tests/GoatMobileiOSTests
+    dependencies:
+      - package: GoatMobileiOS
+        product: GoatMobileiOSCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: si.goat.goat2.native.tests

@@ -40,9 +40,10 @@ fn idle_is_immediate_and_a_thousand_frames_keep_fifo() {
             config.max_frames,
             config.max_bytes,
             config.window_ms,
-            config.idle_fast_path
+            config.idle_fast_path,
+            config.offscreen_window_ms
         ),
-        (64, 256 * 1024, 8, true)
+        (64, 256 * 1024, 48, true, 250)
     );
     let b = FrameBatcherHandle::new(config);
     let frames: Vec<_> = (0..1000)
@@ -54,7 +55,9 @@ fn idle_is_immediate_and_a_thousand_frames_keep_fifo() {
     for (i, text) in frames.iter().enumerate().skip(1) {
         batches.extend(b.push_frame("a".into(), 1, text.clone(), i as u64 / 100));
     }
-    batches.extend(b.flush_due(17));
+    // The last queue starts at 9 ms (frame 961) and is due one 48 ms window later.
+    assert!(b.flush_due(56).is_empty());
+    batches.extend(b.flush_due(57));
     assert_eq!(batches.len(), 17);
     assert_eq!(b.stats().batches_out, 17);
     assert_eq!(b.stats().frames_in, 1000);
@@ -67,11 +70,11 @@ fn idle_is_immediate_and_a_thousand_frames_keep_fifo() {
             .collect::<Vec<_>>(),
         frames
     );
-    assert!(b.push_frame("a".into(), 1, TEXT.into(), 18).is_empty());
-    assert_eq!(b.next_deadline_ms(), Some(26));
-    assert!(b.flush_due(25).is_empty());
-    assert_eq!(b.flush_due(26)[0].frames, [TEXT]);
-    assert_eq!(b.push_frame("a".into(), 1, TEXT.into(), 34).len(), 1);
+    assert!(b.push_frame("a".into(), 1, TEXT.into(), 58).is_empty());
+    assert_eq!(b.next_deadline_ms(), Some(106));
+    assert!(b.flush_due(105).is_empty());
+    assert_eq!(b.flush_due(106)[0].frames, [TEXT]);
+    assert_eq!(b.push_frame("a".into(), 1, TEXT.into(), 154).len(), 1);
 }
 
 #[test]
@@ -115,11 +118,11 @@ fn socket_lifetimes_and_deadlines_are_independent() {
                 .is_empty()
         );
     }
-    assert_eq!(b.next_deadline_ms(), Some(9));
-    let due = b.flush_due(9);
+    assert_eq!(b.next_deadline_ms(), Some(49));
+    let due = b.flush_due(49);
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].generation, 2);
-    assert_eq!(b.next_deadline_ms(), Some(10));
+    assert_eq!(b.next_deadline_ms(), Some(50));
     assert_eq!(b.flush_socket("b".into(), 1).unwrap().frames, [TEXT]);
     assert!(b.push_frame("b".into(), 1, TEXT.into(), 10).is_empty());
     assert_eq!(b.finish_socket("b".into(), 1).unwrap().frames, [TEXT]);
@@ -396,4 +399,49 @@ fn fleet_projector_fails_open_above_max_tracked_machines() {
     let out = h.apply_frame_json(summary);
     assert!(!out.handled && !out.suppressed && out.filtered_json.is_none());
     assert_eq!(h.stats().machines_tracked, 0);
+}
+
+#[test]
+fn ffi_scope_throttles_background_sockets_and_flushes_the_focused_one() {
+    let b = FrameBatcherHandle::new(default_frame_batcher_config());
+    let append = |thread: &str, offset: u64, text: &str| {
+        json!({"type": "text_append", "subId": "s", "threadId": thread, "itemId": "i", "offset": offset, "text": text})
+            .to_string()
+    };
+    assert!(
+        b.set_active_scope(vec!["fg".into()], Some("t1".into()), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        b.push_frame("bg".into(), 1, append("t2", 0, "a"), 0).len(),
+        1
+    );
+    assert!(
+        b.push_frame("bg".into(), 1, append("t2", 1, "b"), 1)
+            .is_empty()
+    );
+    assert!(
+        b.push_frame("bg".into(), 1, append("t2", 2, "c"), 2)
+            .is_empty()
+    );
+    assert_eq!(b.next_deadline_ms(), Some(251));
+    let shown = b.set_active_scope(vec!["bg".into()], Some("t2".into()), 3);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].frames, [append("t2", 1, "bc")]);
+    assert_eq!(b.next_deadline_ms(), None);
+    assert!(
+        b.push_frame("bg".into(), 1, append("t2", 3, "d"), 4)
+            .is_empty()
+    );
+    assert_eq!(b.next_deadline_ms(), Some(52));
+    assert!(b.clear_active_scope(5).is_empty());
+    let stats = b.stats();
+    assert_eq!(
+        (
+            stats.merged_frames,
+            stats.superseded_frames,
+            stats.scope_flushes
+        ),
+        (1, 0, 1)
+    );
 }

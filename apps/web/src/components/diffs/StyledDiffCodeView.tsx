@@ -8,7 +8,7 @@ import {
 } from "@pierre/diffs/react";
 /* oxlint-enable eslint/no-restricted-imports */
 import { useGT } from "gt-react";
-import type { Ref } from "react";
+import { useRef, type Ref } from "react";
 
 import { DIFF_SURFACE_THEME_UNSAFE_CSS } from "~/lib/diffRendering";
 import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
@@ -193,17 +193,17 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
 }
 
 /* Expanding a file mounts its body all at once; easing it in matches the 200ms the app's
-   collapsibles take. Appearance only: the viewer owns geometry, so height cannot animate.
-   Departing content cuts, the same one-way rule the pull request chrome fold follows. */
+   collapsibles take. Gated via CSS custom properties so initial mount and virtualized scroll
+   remounts never flash or promote opacity compositor layers; only explicit header expands fade in. */
 [data-diff],
 [data-file] {
-  transition: opacity 200ms ease-out;
+  transition: var(--goat-diff-expand-transition, none);
 }
 
 @starting-style {
   [data-diff],
   [data-file] {
-    opacity: 0;
+    opacity: var(--goat-diff-expand-start-opacity, 1);
   }
 }
 
@@ -229,14 +229,76 @@ type StyledDiffCodeViewProps<LAnnotation> = (
   readonly unsafeCSSExtra?: string;
 };
 
+const EXPAND_FADE_WINDOW_MS = 220;
+
+function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+  if (typeof ref === "function") {
+    ref(value);
+  } else if (ref && "current" in ref) {
+    (ref as { current: T | null }).current = value;
+  }
+}
+
 export function StyledDiffCodeView<LAnnotation = undefined>({
   options,
   viewerRef,
+  containerRef,
   className,
   unsafeCSSExtra,
   ...props
 }: StyledDiffCodeViewProps<LAnnotation>) {
   const gt = useGT();
+  const cleanupExpandGateRef = useRef<(() => void) | null>(null);
+  const attachContainerRef = (node: HTMLDivElement | null) => {
+    cleanupExpandGateRef.current?.();
+    cleanupExpandGateRef.current = null;
+    if (node !== null) {
+      let clearTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearExpandFade = () => {
+        if (clearTimer !== null) {
+          clearTimeout(clearTimer);
+          clearTimer = null;
+        }
+        node.style.removeProperty("--goat-diff-expand-transition");
+        node.style.removeProperty("--goat-diff-expand-start-opacity");
+      };
+      const onClickCapture = (event: MouseEvent) => {
+        if (document.documentElement.getAttribute("data-reduced-motion") === "true") return;
+        for (const target of event.composedPath()) {
+          if (!(target instanceof HTMLElement)) continue;
+          if (target.hasAttribute("data-expand-button")) {
+            if (clearTimer !== null) clearTimeout(clearTimer);
+            node.style.setProperty("--goat-diff-expand-transition", "opacity 200ms ease-out");
+            node.style.setProperty("--goat-diff-expand-start-opacity", "0");
+            clearTimer = setTimeout(clearExpandFade, EXPAND_FADE_WINDOW_MS);
+            return;
+          }
+          if (
+            target instanceof HTMLButtonElement ||
+            target instanceof HTMLAnchorElement ||
+            target.hasAttribute("data-viewed-toggle")
+          ) {
+            return;
+          }
+          if (target.hasAttribute("data-diffs-header")) {
+            if (clearTimer !== null) clearTimeout(clearTimer);
+            node.style.setProperty("--goat-diff-expand-transition", "opacity 200ms ease-out");
+            node.style.setProperty("--goat-diff-expand-start-opacity", "0");
+            clearTimer = setTimeout(clearExpandFade, EXPAND_FADE_WINDOW_MS);
+            return;
+          }
+        }
+      };
+      node.addEventListener("click", onClickCapture, true);
+      node.addEventListener("scroll", clearExpandFade, { passive: true });
+      cleanupExpandGateRef.current = () => {
+        node.removeEventListener("click", onClickCapture, true);
+        node.removeEventListener("scroll", clearExpandFade);
+        clearExpandFade();
+      };
+    }
+    assignRef(containerRef, node);
+  };
   // The change bars are colour alone; this names each changed line for screen readers.
   const lineKindCss = `[data-indicators="bars"] [data-line][data-line-type="change-deletion"]::before {
   content: "" / ${JSON.stringify(gt("Removed", { $context: "diff line, read by screen readers" }))};
@@ -248,6 +310,7 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
     <DiffWorkerPoolProvider>
       <CodeView<LAnnotation>
         {...props}
+        containerRef={attachContainerRef}
         {...(viewerRef ? { ref: viewerRef } : {})}
         className={
           className

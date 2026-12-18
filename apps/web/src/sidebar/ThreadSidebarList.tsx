@@ -1,6 +1,7 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 import { cardProjectLabel } from "@goat2/contracts-rs";
+import { projectOf, pruneProjectCache } from "./sidebarProjectCache.ts";
 import { useProjectLaunchFold } from "./useProjectLaunchFold.ts";
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
 import { useSidebarRowActions } from "./useSidebarRowActions.ts";
@@ -18,10 +19,9 @@ import { usePinnedRowsDnd } from "./usePinnedRowsDnd.ts";
 import { DndContext, type DragEndEvent, type DragStartEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
-import * as Schema from "effect/Schema";
-import { OrchestrationProjectShell, type ScopedThreadRef } from "@goat2/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat2/client-runtime/state/launch-fold";
 import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client-runtime/state/thread-list-priority";
 import { SidebarSearchResultRow, SortableThreadRow, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
@@ -33,7 +33,7 @@ import { snoozeWakeLabel, type SnoozePreset } from "@goat2/client/snooze-presets
 import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "@goat2/client-runtime/state/thread-search";
 import { foldSearchQuery, rankMessageMatches } from "@goat2/shared/paletteSearch";
 import { useSettledPaging } from "./useSettledPaging.tsx";
-import { FillWindow, pageScope, useProjectBudgets, useSidebarPages } from "./sidebarPaging.tsx";
+import { FillWindow, pageScope, useProjectBudgets, useSidebarLaunchPages, useSidebarPages } from "./sidebarPaging.tsx";
 import { SidebarSectionHeader } from "../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../components/sidebar/SidebarPriorityHeader.tsx";
 import { searchSidebarThreads, type SidebarSection } from "../components/Sidebar.logic.ts";
@@ -51,7 +51,7 @@ import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, ro
 import { createSidebarListMotion } from "../components/Sidebar.motion.ts";
 import { SidebarPointerSensor } from "../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { cardEnvironmentId, cardShell, effectiveWokeAt, projectFolderOf, resolveCardWokeAt, type Goat2EnvironmentThreadShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardEnvironmentId, cardShell, effectiveWokeAt, resolveCardWokeAt, type Goat2EnvironmentThreadShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { uiStateActions, useUiStateStore } from "../uiStateStore.ts";
 import { useLaunchControls } from "./Goat2SidebarLaunchGroup.tsx";
 import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResult } from "./sidebarPartitionCache.ts";
@@ -72,7 +72,7 @@ import { useStatusFleet } from "./sidebarLiveHeads.ts";
 import { resolveSidebarGroupMode, useSidebarArchivedOnly, useSidebarExtraGroupMode } from "./sidebarOrganizeState.ts";
 import { SidebarRowItem } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../components/sidebar/SidebarThreadUndoNotice.tsx";
-import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
+import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, virtualItemsAreEqual, windowRows, type Goat2SidebarProvider, type SidebarVirtualModel } from "./ThreadSidebarVirtualList.tsx";
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import "./sidebar.css";
@@ -152,21 +152,6 @@ const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null
 const ACK_WOKE = (threadRef: ScopedThreadRef, visitedAt: string) => {
   uiStateActions.markThreadVisited(scopedThreadKey(threadRef), visitedAt);
 };
-const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
-const projectCache = new Map<string, EnvironmentProject>();
-function projectOf(card: Goat2SidebarCard, title: string): EnvironmentProject {
-  const envId = cardEnvironmentId(card);
-  const folder = projectFolderOf(card) || "goat2";
-  const cacheKey = envId + "\n" + folder + "\n" + title + "\n" + card.engine.cwd;
-  const hit = projectCache.get(cacheKey);
-  if (hit) return hit;
-  const project = {
-    ...decodeProject({ id: folder, title, workspaceRoot: card.engine.cwd || "/", defaultModelSelection: null, scripts: [], createdAt: card.updatedAt, updatedAt: card.updatedAt }),
-    environmentId: envId,
-  };
-  projectCache.set(cacheKey, project);
-  return project;
-}
 
 let sidebarCommits = 0;
 // A module counter bumped in a module function: React Compiler cannot compile an update of a global.
@@ -193,7 +178,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // thread), so the gate can time cards on screen (host/perfHook.ts; nothing runs without the measuring page's hook).
   useLayoutEffect(() => {
     goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: nextSidebarCommit() });
-  }, [cards]);
+    pruneProjectCache(cards, tl("sidebar.projects.noProject"), (card) => card.engine.cwd);
+  }, [cards, tl]);
   const routeOwnerId = openedChild?.ownerId ?? activeThreadId;
   const activeCard = routeOwnerId ? cards[routeOwnerId] : undefined;
   const activeKey = activeCard ? scopedThreadKey(scopeThreadRef(cardEnvironmentId(activeCard), activeCard.id as never)) : null;
@@ -208,6 +194,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const threadParent = useThreadParent(hostClient, cards, cardByKey, localNodeId, props.onError, props.onOpenThread);
   const pager = hostClient?.projectPages;
   const pages = useSidebarPages(pager);
+  const launchPages = useSidebarLaunchPages(pager);
   const budgets = useProjectBudgets();
   const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
   const threadGroups = useKeptThreadGroups(hostClient); // P15-6 (#5498): projects view sections, "Move to section"
@@ -237,7 +224,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const remoteRef = card.machine ? remoteCardGroupOf(card, projectGroups)?.memberProjectRefs[0] : undefined;
     const projectDisplayName = cardProjectLabel(card);
     return rowProjectOf(projectLookup, remoteRef?.environmentId ?? thread.environmentId, remoteRef ? remoteRef.projectId : card.machine ? null : card.projectId ?? null, {
-      project: projectOf(card, projectDisplayName || tl("sidebar.projects.noProject")),
+      project: projectOf(card, projectDisplayName || tl("sidebar.projects.noProject"), card.engine.cwd),
       projectDisplayName,
     });
   };
@@ -258,10 +245,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([...scopedKeys].sort());
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
-  const threadSearch = usePagedThreadSearch(
-    memberPages.some((page) => page.remaining > 0) ? pager : undefined, search.query, scopedProjectIds, memberPages,
-    shellsData.shells, scopedKeys,
-  );
+  const launchHeld = launchPages.some((page) => page.remaining > 0);
+  const threadSearch = usePagedThreadSearch(memberPages.some((page) => page.remaining > 0) || launchHeld ? pager : undefined,
+    search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
   // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
   // chooses afterwards is never widened again by the same route; a route whose card has not arrived yet keeps it pending.
@@ -388,7 +374,15 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // every row drops its sort transform.
   const [pinContextDrag, setPinContextDrag] = useState(false);
   const settledOrder = props.foldOpen ? shelf.listed : shelf.rendered;
-  const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey);
+  const launchPage = (key: string) => {
+    const card = cardByKey.get(key);
+    return card ? launchPages.find((page) => page.parentThreadId === card.id && page.nodeId === card.machine?.nodeId) : undefined;
+  };
+  const remaining = (key: string) => launchPage(key)?.remaining ?? 0;
+  const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey, (key) => {
+    const card = cardByKey.get(key);
+    if (card && remaining(key) > 0) void pager?.nextChildren(card.id, card.machine?.nodeId);
+  });
   const shownChildrenOf = groups.shownChildren;
   // PERF-P0-05: the launched threads folded out of sight keep the cards the list has through their routine frames.
   usePublishFoldedOutOfSight({ roots: fold.roots, childrenByParentKey: fold.childrenByParentKey, isExpanded: groups.isExpanded, shownChildrenOf, keyOf, machineOf: (key) => cardByKey.get(key)?.machine, searching: isSearching });
@@ -404,11 +398,18 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         snoozedOpen: props.snoozedOpen,
         settledRows: shelf.rendered, settledControls: shelf.controls, settledOrder,
         settledCount: shelf.count, foldOpen: props.foldOpen, keyOf, openKey: openKeyOf,
-        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf },
+        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining },
         isUnread: (key) => cardByKey.get(key)?.unread === true,
       })
     : null;
-  const virtualModel = candidate && candidate.orderedThreadIds.length >= SIDEBAR_VIRTUALIZE_THRESHOLD ? candidate : null;
+  const previousVirtualModel = useRef<SidebarVirtualModel | null>(null);
+  const virtualModel = useRenderPhase(() => {
+    const next = candidate && candidate.orderedThreadIds.length >= SIDEBAR_VIRTUALIZE_THRESHOLD ? candidate : null;
+    const previous = previousVirtualModel.current;
+    if (next && previous && next.items.length === previous.items.length && next.items.every((item, index) => { const old = previous.items[index]; return old !== undefined && virtualItemsAreEqual(old, item); }) && next.orderedThreadIds.every((id, index) => id === previous.orderedThreadIds[index])) return previous;
+    previousVirtualModel.current = next;
+    return next;
+  });
   const virtualized = virtualModel !== null;
   const priorityWindow = windowRows(priorityRows, priorityCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   const pinnedWindow = windowRows(pinnedRows, pinnedCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
@@ -555,7 +556,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const handleCancelRename = () => setRenaming(null);
   const providerEntries = providerEntriesOf(props.providers);
 
-  const { control, more } = useLaunchControls(launchSummaryByParentKey, groups);
+  const { control, more } = useLaunchControls(launchSummaryByParentKey, groups, remaining);
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim", depth = 0): ReactNode => {
     const rowVariant = resolveSidebarRowVariant(section, parentVariant, rowLayout);
     const key = keyOf(thread);

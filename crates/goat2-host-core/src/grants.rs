@@ -1,17 +1,20 @@
-//! A person's grants for an agent's tools (owner decision 2026-12-01: terminal.* mirrors GOAT 1
-//! and computer use). v1 gated every terminal tool behind an explicit terminal:read or
-//! terminal:operate grant a person approved (apps/server/src/mcp/AgentWorkspaceTerminalAccess.ts:
-//! 64-76,113-150 @ 916b5ccc1b2); GOAT 2 asks for it on the needs-you card, like the computer use
-//! desk (cua/desk.rs):
+//! A person's grants for an agent's tools (`terminal.*`).
 //!
-//! - The request is a RequestKind::Approval opened by the host (origin engine), so only a person
-//!   can answer it (bot::decisions::human_required). Full-access mode never stands in for it.
+//! - Outside `RuntimeMode::FullAccess`, `terminal:read` asks on the needs-you card
+//!   (`RequestKind::Approval`, `RequestOrigin::Engine`) so only a person can answer it
+//!   (`bot::decisions::human_required`), and `terminal:operate` is refused (`capability_denied`).
+//! - Inside `RuntimeMode::FullAccess`, a run the person stands behind ([full_access_person_run]:
+//!   not Plan mode, inputs traced to a person as for full-access computer use) runs `terminal.*`
+//!   without an approval card, while still enforcing live-run fencing, non-archived thread
+//!   checks, signed handle and opener ownership isolation, and any explicit `Decline` already
+//!   recorded in the current run ([declined_in_run]). Other full-access runs (scheduled,
+//!   unattended wakes, untrusted bots, unverified agent dispatches) ask as before.
 //! - Approve (Accept) allows this run only. Always allow (AcceptForSession) allows every later
 //!   run of this thread until revoked, but only a person-started run may give or use it: in a run
 //!   no person started (a bot's, a child's, a scheduled one), it counts for that run only.
 //! - Decline refuses for this run; cancel, withdrawal and the run's end decide nothing, and the
 //!   run's end closes an open request (core/actor.rs finish_run).
-//! - terminal:operate also needs full-access mode (v1 :127-136) and covers terminal:read.
+//! - terminal:operate requires full-access mode (v1 :127-136) and covers terminal:read.
 //!
 //! GOAT 2 has no per-project Agent tools setting (v1 agentTerminalAccess) and no thread
 //! interaction mode yet, so neither is checked; revocation comes with its contract slice.
@@ -30,9 +33,22 @@ use crate::core::Host;
 
 use goat2_host_ports::grants::person_runs;
 pub use goat2_host_ports::grants::{
-    CodeCellGrantScope, DEFAULT_GRANT_WAIT, Grant, Standing, code_cell_request_id,
-    is_grant_request, request_id, standing_in, standing_in_scoped,
+    CodeCellGrantScope, DEFAULT_GRANT_WAIT, Grant, Standing, code_cell_request_id, declined_in_run,
+    grant_guards_path, is_grant_request, mode_changed, request_id, run_declined_any_approval,
+    standing_in, standing_in_scoped,
 };
+
+/// [crate::cua::desk_log::full_access_person_run_with_views] for this host (reading the store):
+/// may the caller's run skip a card that full-access lifts (owner 2026-12-18).
+pub async fn full_access_person_run(host: &Host, caller: &Caller) -> bool {
+    let (thread, run) = (&caller.thread_id, &caller.run_id);
+    crate::cua::desk_log::full_access_person_run_with_views(host, None, thread, run).await
+}
+
+/// The thread is in full-access and not in Plan mode right now.
+pub fn full_access_mode_now(host: &Host, thread: &ThreadId) -> bool {
+    crate::cua::desk_log::full_access_mode_now(host, thread)
+}
 
 impl Host {
     /// Ok when a person granted the grant to the caller's run, or Always allow holds. When no
@@ -78,7 +94,37 @@ impl Host {
         // two calls of one run serialize per thread, and finish_run / end_unstarted_run cannot
         // end the run between the check and the append (which would orphan an open request).
         let fenced = self.fence_lock(&caller.thread_id).lock_owned().await;
-        self.check_grant_preconditions(caller, grant)?;
+        let runtime_mode = self.check_grant_preconditions(caller, grant)?;
+        if runtime_mode == RuntimeMode::FullAccess && full_access_person_run(self, caller).await {
+            // A full-access run the person stands behind runs terminal.* without an approval
+            // card, unless the person declined this grant earlier in the run (for example
+            // before raising the thread to full-access).
+            let host = self.clone();
+            let thread = caller.thread_id.clone();
+            let run = caller.run_id.clone();
+            let is_declined = tokio::task::spawn_blocking(move || {
+                let _fenced = fenced;
+                let base = request_id(&thread, &run, grant);
+                host.inner
+                    .gate_logs
+                    .with_events(host.inner.store.as_ref(), &thread, |events| {
+                        declined_in_run(events.iter().copied(), &run, &base, None, |path| {
+                            grant_guards_path(grant, path)
+                        })
+                    })
+                    .map_err(|_| ())
+            })
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+            if is_declined {
+                return Err(declined(grant));
+            }
+            if !full_access_mode_now(self, &caller.thread_id) {
+                return Err(mode_changed());
+            }
+            return Ok(());
+        }
         let host = self.clone();
         let thread = caller.thread_id.clone();
         let run = caller.run_id.clone();
@@ -186,7 +232,7 @@ impl Host {
         &self,
         caller: &Caller,
         grant: Grant,
-    ) -> Result<(), SurfaceResult> {
+    ) -> Result<RuntimeMode, SurfaceResult> {
         if !self.caller_live(caller) {
             return Err(no_active_run());
         }
@@ -208,7 +254,7 @@ impl Host {
                 "Terminal operations require full access mode.".to_owned(),
             ));
         }
-        Ok(())
+        Ok(card.engine.runtime_mode)
     }
 
     /// The standing from the thread's log; when nothing is open or decided, opens the request
@@ -448,6 +494,116 @@ mod tests {
     }
     fn rid(id: &str) -> RunId {
         RunId::new(id.to_owned())
+    }
+
+    #[test]
+    fn declined_in_run_matches_scope_attempts_and_code_cell_paths_of_that_run_only() {
+        let t = ThreadId::new("thr_a".to_owned());
+        let r1 = rid("r1");
+        let base = request_id(&t, &r1, Grant::TerminalRead);
+        let read_path = |p: &str| grant_guards_path(Grant::TerminalRead, p);
+        let declined = |log: &[LogEvent], run: &RunId| {
+            declined_in_run(
+                log.iter(),
+                run,
+                &request_id(&t, run, Grant::TerminalRead),
+                None,
+                read_path,
+            )
+        };
+
+        // Nothing asked, or asked and approved: no Decline.
+        let mut log = vec![opened(&base, "r1", RequestOrigin::Engine)];
+        assert!(!declined(&log, &r1));
+        log.push(resolved(&base, RequestOutcome::Accept));
+        assert!(!declined(&log, &r1));
+
+        // A retry attempt of the same scope declined in r1 counts for r1 only.
+        let retry = attempt_id(&base, 2);
+        log.extend([
+            opened(&retry, "r1", RequestOrigin::Engine),
+            resolved(&retry, RequestOutcome::Decline),
+        ]);
+        assert!(declined(&log, &r1));
+        assert!(!declined(&log, &rid("r2")));
+
+        // A code-cell request (its own id) declined for a guarded path counts; one for another
+        // tool, an agent-opened request, or a dismissal does not.
+        let cell = |id: &str, path: &str, run: &str, origin: RequestOrigin| {
+            let LogEvent::RequestOpened(mut o) =
+                opened(&RequestId::new(id.to_owned()), run, origin)
+            else {
+                unreachable!()
+            };
+            o.code_cell_approval = Some(Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "cellId": "cell_1",
+                    "lineageId": "lin_1",
+                    "blockedStep": 1,
+                    "blockedPath": path,
+                }))
+                .unwrap(),
+            ));
+            LogEvent::RequestOpened(o)
+        };
+        let r3 = rid("r3");
+        let other_tool = vec![
+            cell("grant_c1", "terminal.write", "r3", RequestOrigin::Engine),
+            resolved(
+                &RequestId::new("grant_c1".to_owned()),
+                RequestOutcome::Decline,
+            ),
+            cell("grant_c2", "terminal.read", "r3", RequestOrigin::Agent),
+            resolved(
+                &RequestId::new("grant_c2".to_owned()),
+                RequestOutcome::Decline,
+            ),
+            cell("grant_c3", "terminal.list", "r3", RequestOrigin::Engine),
+            resolved(
+                &RequestId::new("grant_c3".to_owned()),
+                RequestOutcome::Cancel,
+            ),
+        ];
+        assert!(!declined(&other_tool, &r3));
+        let in_cell = vec![
+            cell("grant_c4", "terminal.list", "r3", RequestOrigin::Engine),
+            resolved(
+                &RequestId::new("grant_c4".to_owned()),
+                RequestOutcome::Decline,
+            ),
+        ];
+        assert!(declined(&in_cell, &r3));
+
+        // A Decline of the same tool's card (same fixed summary, other id: the agent changed the
+        // payload or clientRequestId) counts when the gate passes its summary.
+        let r4 = rid("r4");
+        let other_id = RequestId::new("grant_other".to_owned());
+        let by_summary = [
+            opened(&other_id, "r4", RequestOrigin::Engine),
+            resolved(&other_id, RequestOutcome::Decline),
+        ];
+        let base4 = request_id(&t, &r4, Grant::TerminalRead);
+        assert!(declined_in_run(
+            by_summary.iter(),
+            &r4,
+            &base4,
+            Some("s"),
+            read_path
+        ));
+        assert!(!declined_in_run(
+            by_summary.iter(),
+            &r4,
+            &base4,
+            Some("other"),
+            read_path
+        ));
+        assert!(!declined_in_run(
+            by_summary.iter(),
+            &r4,
+            &base4,
+            None,
+            read_path
+        ));
     }
 
     #[test]

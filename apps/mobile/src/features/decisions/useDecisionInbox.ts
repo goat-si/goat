@@ -24,6 +24,7 @@ import {
 } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useAtomValueHeldWhileHidden } from "../../state/use-visible-atom-value";
 import { constrainApprovalWithFeed } from "./approvalFeedConstraints";
 import { decisionResponseErrorMessage, formatDecisionCommandFailure } from "./inboxBadge";
 import {
@@ -116,7 +117,8 @@ export function useDecisionInbox(
 ) {
   const registry = useContext(RegistryContext);
   const { itemsAtom } = session;
-  const state = useAtomValue(itemsAtom);
+  // A retained Inbox tab keeps its decision session while hidden but renders none of its updates.
+  const state = useAtomValueHeldWhileHidden(itemsAtom);
   const {
     selected,
     setSelected,
@@ -163,7 +165,7 @@ export function useDecisionInbox(
           : state.isLoading && selected === null
             ? null
             : (queue[0] ?? null)));
-  const currentDecisionFeed = useAtomValue(
+  const currentDecisionFeed = useAtomValueHeldWhileHidden(
     rawCurrent?.kind === "approval" && typeof serverEnvironment.decisionFeed === "function"
       ? serverEnvironment.decisionFeed(rawCurrent.ref.environmentId)
       : NO_DECISION_FEED_ATOM,

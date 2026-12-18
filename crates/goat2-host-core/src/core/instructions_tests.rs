@@ -4,9 +4,12 @@ use super::catalog_index::groups::MCP_CATALOG_GROUPS;
 use super::framing::*;
 use super::*;
 use crate::skills::builtin::code_mode_skill_pointer;
-use goat2_contracts::{Actor, CreationSource, InputSource, QueuedInput, ThreadId};
+use goat2_contracts::{
+    Actor, CreationSource, InputSource, ProviderOptionSelection, ProviderOptionSelectionValue,
+    QueuedInput, ThreadId,
+};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // Test views over the production composition (Wave M1 moved them here: only these tests call them).
 

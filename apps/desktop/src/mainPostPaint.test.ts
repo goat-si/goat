@@ -76,4 +76,18 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     const quit = body('app.on("will-quit", (event) => {', "\n});");
     assert.match(quit.slice(0, 300), /afterFirstPaint\.cancel\(\);/u);
   });
+
+  it("starts host discovery early, builds the menu after createWindow, and defers snapshot shortcut behind first paint", () => {
+    const handler = ready();
+    const hostDiscovery = handler.indexOf("beginDesktopHostStart(");
+    const ua = handler.indexOf("lazy.applyGlobalBrowserUserAgent(");
+    const create = handler.indexOf("if (liveAppWindows().length === 0) createWindow();");
+    const menu = handler.indexOf("refreshApplicationMenu();");
+    const shortcut = handler.indexOf("macSnapShotIpc.syncShortcut()");
+    assert.ok(hostDiscovery > 0 && ua > 0 && hostDiscovery < ua, "beginDesktopHostStart kicks off before UA/protocol setup");
+    assert.ok(menu > create, "application menu builds after createWindow starts loading the renderer");
+    const gate = handler.lastIndexOf("afterFirstPaint.run(", shortcut);
+    assert.ok(gate > 0 && !handler.slice(gate, shortcut).includes("});\n"), "snapshot shortcut sync waits for afterFirstPaint");
+    assert.match(main, /threadPopoutWindow:\s*\{[\s\S]*idleReclaim/u, "thread popouts receive idle memory reclaim");
+  });
 });

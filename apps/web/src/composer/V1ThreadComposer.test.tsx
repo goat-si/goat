@@ -717,6 +717,12 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(warnChip?.getAttribute("title")).toBeNull();
     expect(warnChip?.getAttribute("aria-label")).toContain("80% used");
     expect(host.querySelector("[data-provider-quota-ring]")).toBeNull();
+    // Quiet inline text inside the composer: no boxed border or tinted pill at rest, the dot carries the level.
+    const warnClasses = warnChip?.className.split(/\s+/) ?? [];
+    expect(warnClasses).not.toContain("border");
+    expect(warnClasses).not.toContain("rounded-full");
+    expect(warnClasses.some((name) => name.startsWith("bg-") || name.startsWith("border-"))).toBe(false);
+    expect(warnChip?.querySelector("[data-composer-usage-dot]")?.className).toContain("bg-(--signal-warning)");
 
     act(() => warnChip!.click());
     expect(onSwitchModel).toHaveBeenCalledTimes(1);

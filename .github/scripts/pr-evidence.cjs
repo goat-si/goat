@@ -8,7 +8,7 @@ const COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 const OVERRIDE = /\b(?:no|not|doesn'?t|does not|never|without)\b[^.!?\n]{0,40}?\b(?:gui|ui)\b/i;
 const WAIVER_LABEL = "ui-screenshot-waived";
 
-// Tests, fixtures, docs and the gomobile Go bridge never change what the app renders or boots.
+// Tests, fixtures, docs and Go sources (a module's go/ bridge) never change what the app renders or boots.
 function isProductionUiPath(path) {
   return UI_ROOTS.some(root => path.startsWith(root)) &&
     !/(?:^|\/)(?:e2e|__snapshots__|snapshots|__tests__)\//.test(path) &&
@@ -19,7 +19,7 @@ function uiPathsChanged(paths) {
   return paths.some(path => path.startsWith("apps/mobile/") ? isMobileProductionPath(path) : isProductionUiPath(path));
 }
 // Narrow mobile exemptions: only the root e2e/ and snapshots/ folders, Jest folders, tests, Markdown
-// and the gomobile bridge (modules/*/go). Everything else under apps/mobile can ship in the app.
+// and a module's Go bridge (modules/*/go). Everything else under apps/mobile can ship in the app.
 function isMobileProductionPath(path) {
   return path.startsWith("apps/mobile/") &&
     !/^apps\/mobile\/(?:e2e|snapshots)\//.test(path) &&

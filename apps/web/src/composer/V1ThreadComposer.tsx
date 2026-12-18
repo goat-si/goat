@@ -649,19 +649,22 @@ export function V1ThreadComposer(props: {
                               aria-label={usageThreshold.detail}
                               onClick={handleUsageChipClick}
                               className={cn(
-                                "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-xs font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                                // Quiet inline text inside the composer (FE-PILL-NEST-01): no border or fill at rest, the
+                                // signal dot carries the level, a tonal fill on hover only.
+                                "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium leading-none transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-(--surface-row-hover) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                                 usageThreshold.level === "exhausted"
-                                  ? "border-destructive/35 bg-destructive/10 text-destructive hover:bg-destructive/15"
-                                  : "border-warning/35 bg-warning/10 text-warning-foreground hover:bg-warning/15",
+                                  ? "text-(--fg-primary)"
+                                  : "text-(--fg-muted) hover:text-(--fg-primary)",
                               )}
                             >
                               <span
                                 aria-hidden="true"
+                                data-composer-usage-dot=""
                                 className={cn(
                                   "size-1.5 shrink-0 rounded-full",
                                   usageThreshold.level === "exhausted"
-                                    ? "bg-destructive"
-                                    : "bg-warning-foreground",
+                                    ? "bg-(--signal-danger)"
+                                    : "bg-(--signal-warning)",
                                 )}
                               />
                               <span>{usageThreshold.label}</span>

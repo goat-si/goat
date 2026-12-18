@@ -44,18 +44,28 @@ function TaskSegments({
 }) {
   if (steps.length <= 1 || steps.length > MAX_TASK_SEGMENTS) return null;
 
+  // PHIL-03: one recessed monochrome track. Finished steps fill it in primary ink and the running step in faint ink;
+  // pending steps leave the track showing. No green and no hairline bars.
   return (
-    <span aria-hidden className={cn("flex w-10 shrink-0 items-center gap-0.5", className)}>
+    <span
+      aria-hidden
+      data-composer-task-track=""
+      className={cn(
+        "flex h-1.5 w-10 shrink-0 items-stretch gap-px overflow-hidden rounded-full bg-(--surface-bevel-outer)",
+        className,
+      )}
+    >
       {keyedTaskSteps(steps).map(({ key, step }) => (
         <span
           key={key}
+          data-composer-task-segment={step.status}
           className={cn(
-            "h-[3px] min-w-0 flex-1 rounded-full",
+            "min-w-0 flex-1",
             step.status === "completed"
-              ? "bg-success"
+              ? "bg-(--fg-primary)"
               : step.status === "inProgress"
-                ? "bg-primary"
-                : "bg-muted-foreground/25",
+                ? "bg-(--fg-faint)"
+                : undefined,
           )}
         />
       ))}
@@ -88,7 +98,6 @@ function TaskSummary({
       </ComposerBanner.Content>
       <ComposerBanner.Actions>
         <ComposerBanner.Count
-          className={progress.completedSteps >= progress.totalSteps ? "text-success" : undefined}
           data-composer-task-progress="true"
         >
           {progress.completedSteps}/{progress.totalSteps}
@@ -172,7 +181,7 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
                   className={cn(
                     "h-4",
                     step.status === "completed"
-                      ? "text-success"
+                      ? "text-muted-foreground"
                       : step.status === "inProgress"
                         ? "text-primary"
                         : "text-muted-foreground/40 dark:text-muted-foreground/60",

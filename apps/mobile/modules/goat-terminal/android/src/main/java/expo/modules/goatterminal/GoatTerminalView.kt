@@ -1,596 +1,89 @@
 package expo.modules.goatterminal
 
-import android.content.ComponentCallbacks2
+import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.Configuration
-import android.graphics.Color
-import android.graphics.Typeface
-import android.text.InputType
-import android.view.Choreographer
-import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
-import android.widget.FrameLayout
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
-import kotlin.math.max
+import si.goat.mobile.terminal.GoatTerminalCoreView
 
+/** Thin ExpoView host delegating libghostty-vt terminal rendering and input to :goat-terminal-core. */
+@SuppressLint("ViewConstructor")
 class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
-  private companion object {
-    /** Replay history kept under memory pressure (TerminalOutputBuffer keeps up to 512 KiB otherwise). */
-    const val TRIMMED_REPLAY_BYTES = 64 * 1024
-  }
+  override val shouldUseAndroidLayout = true
 
-  private val container = FrameLayout(context)
-  private val terminalCanvas = TerminalCanvasView(context)
-
-  // Newer Android can request autofill even with importantForAutofill=no.
-  // Reporting no autofill type keeps terminal input out of credential autofill.
-  // Explicit types: the field and its watcher refer to each other, which Kotlin cannot infer.
-  private val inputView: EditText = object : EditText(context) {
-    override fun getAutofillType(): Int = View.AUTOFILL_TYPE_NONE
-
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
-      super.onCreateInputConnection(outAttrs)?.let { textInput.wrap(it) }
-  }
   private val onInput by EventDispatcher()
   private val onResize by EventDispatcher()
   private val onCapture by EventDispatcher()
-  var captureRequest: Double = 0.0
-    set(value) {
-      if (field == value || value <= 0) return
-      field = value
-      val frame = if (terminalHandle !=
-        0L
-      ) {
-        TerminalFrame.decode(GhosttyBridge.nativeSnapshot(terminalHandle))
-      } else {
-        null
-      }
-      val text = frame?.let { snapshot ->
-        (0 until snapshot.rows).joinToString("\n") { row ->
-          (0 until snapshot.cols).joinToString("") { col ->
-            snapshot.cellText(row * snapshot.cols + col)
-          }.trimEnd()
-        }
-      } ?: ""
-      onCapture(mapOf("text" to text))
-    }
-  private var terminalHandle = 0L
-  private var fedBuffer = ""
-  private var streamedOutput: TerminalOutputBuffer? = null
-  private var cols = 0
-  private var rows = 0
-  private var measuredCols = 0
-  private var measuredRows = 0
-  private val textInput: TerminalTextInputWatcher =
-    TerminalTextInputWatcher(inputView, { readOnly }) { data -> onInput(mapOf("data" to data)) }
-  private var isCleanedUp = false
-  private var backgroundColorValue = Color.parseColor("#24292E")
-  private var foregroundColorValue = Color.parseColor("#D1D5DA")
-  private var mutedForegroundColorValue = Color.parseColor("#959DA5")
-  private var cursorColorValue = Color.parseColor("#009FFF")
-  private var paletteColors = IntArray(0)
 
-  // Output renders at most once per display frame and never while the view is hidden (TerminalRenderScheduler).
-  private val frameCallback: Choreographer.FrameCallback = Choreographer.FrameCallback {
-    if (renderScheduler.onFrame()) drawSnapshot()
+  private val coreView = GoatTerminalCoreView(context, bridgeProvider = { GhosttyTerminalNativeBridge }).apply {
+    onInput = { payload -> this@GoatTerminalView.onInput(payload) }
+    onResize = { payload -> this@GoatTerminalView.onResize(payload) }
+    onCapture = { payload -> this@GoatTerminalView.onCapture(payload) }
   }
-  private val renderScheduler: TerminalRenderScheduler = TerminalRenderScheduler(
-    requestFrame = { Choreographer.getInstance().postFrameCallback(frameCallback) },
-    cancelFrame = { Choreographer.getInstance().removeFrameCallback(frameCallback) },
-  )
-  private var attached = false
-  private var shownToUser = false
-  private val memoryCallbacks = object : ComponentCallbacks2 {
-    override fun onTrimMemory(level: Int) = trimMemory(level)
-    override fun onConfigurationChanged(newConfig: Configuration) {}
-    @Deprecated("Deprecated in Java")
-    override fun onLowMemory() = trimMemory(TerminalTrimLevel.COMPLETE)
-  }
-
-  var terminalKey: String = ""
-    set(value) {
-      if (field == value) return
-      field = value
-      contentDescription = "goat-terminal-$value"
-      recreateTerminal()
-    }
-
-  var initialBuffer: String = ""
-    set(value) {
-      if (field == value) return
-      field = value
-      hasPendingBuffer = true
-    }
-  private var hasPendingBuffer = false
-
-  var sharedGrid: List<Int> = emptyList()
-    set(value) {
-      if (field == value) return
-      field = value
-      applyGrid()
-    }
-
-  var fontSize: Float = 10f
-    set(value) {
-      if (field == value) return
-      field = value
-      terminalCanvas.fontSizeSp = value
-      inputView.textSize = max(value, 13f)
-      emitResize()
-    }
-
-  var appearanceScheme: String = "dark"
-
-  var themeConfig: String = ""
-    set(value) {
-      if (field == value) return
-      field = value
-      parseThemeConfig(value)
-      applyTheme()
-    }
-
-  var focusRequest: Double = 0.0
-    set(value) {
-      val previous = field
-      field = value
-      if (value != previous && value > 0) {
-        requestKeyboardFocus()
-      }
-    }
-
-  var readOnly: Boolean = false
-    set(value) {
-      if (field == value) return
-      field = value
-      inputView.isEnabled = !value
-      if (value) {
-        flushComposition()
-        inputView.clearFocus()
-        hideKeyboard()
-      }
-    }
-
-  private var autoFocusInitialized = false
-  var autoFocus: Boolean = true
-    set(value) {
-      if (autoFocusInitialized && field == value) return
-      autoFocusInitialized = true
-      field = value
-      if (value) {
-        requestKeyboardFocus()
-      } else {
-        inputView.clearFocus()
-        hideKeyboard()
-      }
-    }
-
-  var backgroundColorHex: String = "#24292E"
-    set(value) {
-      if (field == value) return
-      field = value
-      backgroundColorValue = parseColor(value, backgroundColorValue)
-      applyTheme()
-    }
-
-  var foregroundColorHex: String = "#D1D5DA"
-    set(value) {
-      if (field == value) return
-      field = value
-      foregroundColorValue = parseColor(value, foregroundColorValue)
-      applyTheme()
-    }
-
-  var mutedForegroundColorHex: String = "#959DA5"
-    set(value) {
-      if (field == value) return
-      field = value
-      mutedForegroundColorValue = parseColor(value, mutedForegroundColorValue)
-    }
 
   init {
-    terminalCanvas.fontSizeSp = fontSize
-    terminalCanvas.onRequestKeyboard = { requestKeyboardFocus() }
-    terminalCanvas.onScrollRows = { delta ->
-      if (terminalHandle != 0L) {
-        GhosttyBridge.nativeScroll(terminalHandle, delta)
-        renderSnapshot()
-      }
-    }
-    terminalCanvas.onCellMetricsChanged = { emitResize() }
-    terminalCanvas.selectionDelegate = object : TerminalSelectionDelegate {
-      override fun selectWordAt(col: Int, row: Int): Boolean {
-        if (terminalHandle == 0L) return false
-        val selected = GhosttyBridge.nativeSelectWordAt(terminalHandle, col, row)
-        if (selected) renderSnapshot()
-        return selected
-      }
-
-      override fun extendSelection(anchorCol: Int, anchorRow: Int, col: Int, row: Int) {
-        if (terminalHandle == 0L) return
-        GhosttyBridge.nativeExtendSelection(terminalHandle, anchorCol, anchorRow, col, row)
-        renderSnapshot()
-      }
-
-      override fun selectAll(): Boolean {
-        if (terminalHandle == 0L) return false
-        val selected = GhosttyBridge.nativeSelectAll(terminalHandle)
-        if (selected) renderSnapshot()
-        return selected
-      }
-
-      override fun clearSelection() {
-        if (terminalHandle == 0L) return
-        GhosttyBridge.nativeClearSelection(terminalHandle)
-        renderSnapshot()
-      }
-
-      override fun selectionText(): String? =
-        if (terminalHandle == 0L) {
-          null
-        } else {
-          GhosttyBridge.nativeGetSelectionText(terminalHandle)?.let { String(it, Charsets.UTF_8) }
-        }
-    }
-
-    configureInputView()
-    container.addView(
-      terminalCanvas,
-      FrameLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT,
-        ViewGroup.LayoutParams.MATCH_PARENT,
-      ),
-    )
-    container.addView(inputView, FrameLayout.LayoutParams(1, 1))
     addView(
-      container,
+      coreView,
       LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
     )
-    applyTheme()
   }
 
-  override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
-    super.onSizeChanged(width, height, oldWidth, oldHeight)
-    if (width != oldWidth || height != oldHeight) emitResize()
-  }
+  var terminalKey: String
+    get() = coreView.terminalKey
+    set(value) { coreView.terminalKey = value }
 
-  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-    super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-    val childWidthSpec = MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY)
-    val childHeightSpec = MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY)
-    container.measure(childWidthSpec, childHeightSpec)
-  }
+  var initialBuffer: String
+    get() = coreView.initialBuffer
+    set(value) { coreView.initialBuffer = value }
 
-  override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-    container.layout(0, 0, right - left, bottom - top)
-    if (changed) emitResize()
-  }
+  var fontSize: Float
+    get() = coreView.fontSize
+    set(value) { coreView.fontSize = value }
 
-  override fun onAttachedToWindow() {
-    super.onAttachedToWindow()
-    attached = true
-    // Seeded here too: onVisibilityAggregated only reports changes from now on.
-    shownToUser = isShown && windowVisibility == View.VISIBLE
-    context.applicationContext.registerComponentCallbacks(memoryCallbacks)
-    updateRenderingVisibility()
-  }
+  var focusRequest: Double
+    get() = coreView.focusRequest
+    set(value) { coreView.focusRequest = value }
 
-  override fun onDetachedFromWindow() {
-    attached = false
-    updateRenderingVisibility()
-    context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
-    super.onDetachedFromWindow()
-  }
+  var readOnly: Boolean
+    get() = coreView.readOnly
+    set(value) { coreView.readOnly = value }
 
-  // Covers this view, its ancestors (a hidden tab) and the window (the activity stopped, the app in the background).
-  override fun onVisibilityAggregated(isVisible: Boolean) {
-    super.onVisibilityAggregated(isVisible)
-    shownToUser = isVisible
-    updateRenderingVisibility()
-  }
+  var autoFocus: Boolean
+    get() = coreView.autoFocus
+    set(value) { coreView.autoFocus = value }
 
-  private fun updateRenderingVisibility() {
-    val visible = attached && shownToUser && !isCleanedUp
-    renderScheduler.setVisible(visible)
-    terminalCanvas.setRenderingActive(visible)
-    // A grid dropped by a memory trim is rebuilt before the first draw, so the view never shows empty.
-    if (visible && !terminalCanvas.hasFrame()) renderSnapshot()
-  }
+  var appearanceScheme: String
+    get() = coreView.appearanceScheme
+    set(value) { coreView.appearanceScheme = value }
 
-  private fun trimMemory(level: Int) {
-    val action = terminalTrimAction(level)
-    if (action == TerminalTrimAction.NONE) return
-    if (!renderScheduler.visible && !terminalCanvas.hasActiveSelection() && terminalCanvas.hasFrame()) {
-      terminalCanvas.dropFrame()
-      renderScheduler.invalidate()
-    }
-    if (action == TerminalTrimAction.RETAINED_OUTPUT) streamedOutput?.trimTo(TRIMMED_REPLAY_BYTES)
-  }
+  var themeConfig: String
+    get() = coreView.themeConfig
+    set(value) { coreView.themeConfig = value }
 
-  fun flushComposition(): String {
-    inputView.clearComposingText()
-    textInput.reset()
-    return ""
-  }
+  var backgroundColorHex: String
+    get() = coreView.backgroundColorHex
+    set(value) { coreView.backgroundColorHex = value }
 
-  fun cleanup() {
-    if (isCleanedUp) return
-    isCleanedUp = true
-    updateRenderingVisibility()
-    context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
-    inputView.setOnEditorActionListener(null)
-    terminalCanvas.onScrollRows = null
-    terminalCanvas.onRequestKeyboard = null
-    terminalCanvas.onCellMetricsChanged = null
-    terminalCanvas.selectionDelegate = null
-    destroyTerminal()
-  }
+  var foregroundColorHex: String
+    get() = coreView.foregroundColorHex
+    set(value) { coreView.foregroundColorHex = value }
 
-  private fun configureInputView() {
-    inputView.setSingleLine(true)
-    inputView.setTextColor(Color.TRANSPARENT)
-    inputView.setHintTextColor(Color.TRANSPARENT)
-    inputView.setBackgroundColor(Color.TRANSPARENT)
-    inputView.typeface = Typeface.MONOSPACE
-    inputView.textSize = max(fontSize, 13f)
-    inputView.alpha = 0.01f
-    inputView.isFocusableInTouchMode = true
-    inputView.imeOptions = EditorInfo.IME_ACTION_SEND or
-      EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-      EditorInfo.IME_FLAG_NO_FULLSCREEN or
-      EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-    // A password variation makes Korean, Japanese and Chinese keyboards switch to Latin only;
-    // their composition is mirrored by TerminalTextInputWatcher instead.
-    inputView.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-    inputView.setPadding(0, 0, 0, 0)
-    inputView.setOnEditorActionListener(
-      TerminalEnterListener({ readOnly }) {
-        // Enter must send CR: raw-mode TUIs treat LF as Ctrl+J (insert newline).
-        onInput(mapOf("data" to "\r"))
-        textInput.reset()
-      },
-    )
-    inputView.setOnKeyListener(
-      createTerminalHardwareKeyListener({ readOnly }) { sequence ->
-        // A hardware key moves the shell's cursor or line, past the keyboard's context.
-        textInput.reset()
-        onInput(mapOf("data" to sequence))
-      },
-    )
-    inputView.addTextChangedListener(textInput)
-  }
+  var mutedForegroundColorHex: String
+    get() = coreView.mutedForegroundColorHex
+    set(value) { coreView.mutedForegroundColorHex = value }
 
-  @Suppress("ComplexCondition")
-  private fun emitResize() {
-    if (
-      width <= 0 ||
-      height <= 0 ||
-      terminalCanvas.width <= 0 ||
-      terminalCanvas.height <= 0 ||
-      isCleanedUp
-    ) {
-      return
-    }
-    val nextCols = (terminalCanvas.usableWidth() / terminalCanvas.cellWidthPx)
-      .toInt()
-      .coerceIn(2, 400)
-    val nextRows = (terminalCanvas.usableHeight() / terminalCanvas.cellHeightPx)
-      .toInt()
-      .coerceIn(2, 200)
-    if (nextCols != measuredCols || nextRows != measuredRows) {
-      measuredCols = nextCols
-      measuredRows = nextRows
-      onResize(mapOf("cols" to measuredCols, "rows" to measuredRows))
-    }
-    applyGrid()
-  }
+  var captureRequest: Double
+    get() = coreView.captureRequest
+    set(value) { coreView.captureRequest = value }
 
-  private fun applyGrid() {
-    if (measuredCols <= 0 || measuredRows <= 0 || isCleanedUp) return
-    val shared = sharedGrid.takeIf { it.size == 2 && it[0] > 0 && it[1] > 0 }
-    val nextCols = shared?.get(0)?.coerceAtMost(measuredCols) ?: measuredCols
-    val nextRows = shared?.get(1)?.coerceAtMost(measuredRows) ?: measuredRows
-    if (nextCols == cols && nextRows == rows && terminalHandle != 0L) return
-    cols = nextCols
-    rows = nextRows
-    val created = terminalHandle == 0L
-    val response = if (created) {
-      createTerminal()
-      ByteArray(0)
-    } else {
-      GhosttyBridge.nativeResize(
-        terminalHandle,
-        cols,
-        rows,
-        terminalCanvas.cellWidthPx.toInt(),
-        terminalCanvas.cellHeightPx.toInt(),
-      )
-    }
-    emitResponse(response)
-    if (!hasPendingBuffer) feedPendingBuffer()
-    // Coalesce sharedGrid resize redraws onto the next display frame to avoid layout thrash.
-    if (created) renderSnapshot() else renderScheduler.invalidate()
-  }
+  var sharedGrid: List<Int>
+    get() = coreView.sharedGrid
+    set(value) { coreView.sharedGrid = value }
 
-  @Suppress("ComplexCondition")
-  private fun createTerminal() {
-    if (terminalHandle != 0L || cols <= 0 || rows <= 0 || isCleanedUp) return
-    terminalHandle = GhosttyBridge.nativeCreate(
-      cols,
-      rows,
-      terminalCanvas.cellWidthPx.toInt(),
-      terminalCanvas.cellHeightPx.toInt(),
-      foregroundColorValue,
-      backgroundColorValue,
-      cursorColorValue,
-      paletteColors,
-    )
-    fedBuffer = ""
-    // A replay repeats old device queries (DA, DSR, OSC colors); answering them would type the
-    // replies into the live shell, so a fresh terminal replays without replies, as on the web.
-    streamedOutput?.let { output -> feedOutput(output.data, replay = true) }
-  }
-
-  private fun recreateTerminal() {
-    if (terminalHandle == 0L) return
-    textInput.reset()
-    destroyTerminal()
-    createTerminal()
-    if (!hasPendingBuffer) feedPendingBuffer()
-    renderSnapshot()
-  }
-
-  private fun destroyTerminal() {
-    if (terminalHandle == 0L) return
-    GhosttyBridge.nativeDestroy(terminalHandle)
-    terminalHandle = 0L
-    fedBuffer = ""
-    terminalCanvas.resetSelectionState()
-  }
-
-  fun applyPendingBuffer() {
-    if (!hasPendingBuffer) return
-    hasPendingBuffer = false
-    feedPendingBuffer()
-  }
-
-  private fun feedPendingBuffer() {
-    if (streamedOutput != null || terminalHandle == 0L || initialBuffer == fedBuffer) return
-    if (!initialBuffer.startsWith(fedBuffer)) {
-      recreateTerminal()
-      if (terminalHandle == 0L) return
-    }
-    val suffix = initialBuffer.substring(fedBuffer.length)
-    if (suffix.isNotEmpty()) {
-      val response = GhosttyBridge.nativeFeed(terminalHandle, suffix.toByteArray(Charsets.UTF_8))
-      // The first feed of a fresh terminal is a replay; only continuations answer queries.
-      if (fedBuffer.isNotEmpty()) emitResponse(response)
-      // New output invalidates an active selection (matches the web drawer);
-      // otherwise the copy toolbar drifts out of sync with the grid.
-      if (terminalCanvas.hasActiveSelection()) {
-        GhosttyBridge.nativeClearSelection(terminalHandle)
-        terminalCanvas.resetSelectionState()
-      }
-    }
-    fedBuffer = initialBuffer
-    renderSnapshot()
-  }
-
-  fun writeOutput(data: String, reset: Boolean) {
-    if (isCleanedUp) return
-    val output = streamedOutput ?: TerminalOutputBuffer()
-    val bytes = data.toByteArray(Charsets.UTF_8)
-    output.write(bytes, reset)
-    streamedOutput = output
-    if (reset) {
-      recreateTerminal()
-    } else if (terminalHandle != 0L) {
-      // Fed at once (replies to device queries keep their timing); drawn once per frame.
-      feedOutput(bytes)
-      renderScheduler.invalidate()
-    }
-  }
-
-  private fun feedOutput(data: ByteArray, replay: Boolean = false) {
-    if (terminalHandle == 0L || data.isEmpty()) return
-    val response = GhosttyBridge.nativeFeed(terminalHandle, data)
-    if (!replay) emitResponse(response)
-    if (terminalCanvas.hasActiveSelection()) {
-      GhosttyBridge.nativeClearSelection(terminalHandle)
-      terminalCanvas.resetSelectionState()
-    }
-  }
-
-  // Renders now when visible (gestures and selection read the new grid at once), else when the view shows again.
-  private fun renderSnapshot() {
-    if (renderScheduler.visible) {
-      drawSnapshot()
-      renderScheduler.rendered()
-    } else {
-      renderScheduler.invalidate()
-    }
-  }
-
-  private fun drawSnapshot() {
-    if (terminalHandle == 0L) return
-    TerminalFrame.decode(
-      GhosttyBridge.nativeSnapshot(terminalHandle)
-    )?.let(terminalCanvas::setFrame)
-  }
-
-  private fun emitResponse(response: ByteArray) {
-    if (!readOnly && response.isNotEmpty()) {
-      onInput(mapOf("data" to String(response, Charsets.UTF_8)))
-    }
-  }
-
-  private fun requestKeyboardFocus() {
-    if (readOnly) return
-    inputView.requestFocus()
-    val inputMethodManager = context.getSystemService(
-      Context.INPUT_METHOD_SERVICE
-    ) as? InputMethodManager
-    inputMethodManager?.showSoftInput(inputView, InputMethodManager.SHOW_IMPLICIT)
-  }
-
-  private fun hideKeyboard() {
-    val inputMethodManager = context.getSystemService(
-      Context.INPUT_METHOD_SERVICE
-    ) as? InputMethodManager
-    inputMethodManager?.hideSoftInputFromWindow(windowToken, 0)
-  }
-
-  private fun applyTheme() {
-    setBackgroundColor(backgroundColorValue)
-    container.setBackgroundColor(backgroundColorValue)
-    terminalCanvas.setBackgroundColor(backgroundColorValue)
-    if (terminalHandle != 0L) {
-      GhosttyBridge.nativeSetTheme(
-        terminalHandle,
-        foregroundColorValue,
-        backgroundColorValue,
-        cursorColorValue,
-        paletteColors,
-      )
-      renderSnapshot()
-    }
-  }
-
-  @Suppress("LoopWithTooManyJumpStatements")
-  private fun parseThemeConfig(config: String) {
-    val palette = sortedMapOf<Int, Int>()
-    for (line in config.lineSequence()) {
-      val parts = line.split('=', limit = 2)
-      if (parts.size != 2) continue
-      val key = parts[0].trim()
-      val value = parts[1].trim()
-      when (key) {
-        "cursor-color" -> cursorColorValue = parseColor(value, cursorColorValue)
-        "palette" -> {
-          val paletteParts = value.split('=', limit = 2)
-          val index = paletteParts.firstOrNull()?.trim()?.toIntOrNull() ?: continue
-          val color = paletteParts.getOrNull(1)?.trim() ?: continue
-          if (index in 0..255) palette[index] = parseColor(color, foregroundColorValue)
-        }
-      }
-    }
-    if (palette.isNotEmpty()) {
-      val lastIndex = palette.lastKey()
-      paletteColors = IntArray(lastIndex + 1) { index ->
-        palette[index] ?: foregroundColorValue
-      }
-    }
-  }
-
-  private fun parseColor(value: String, fallback: Int): Int =
-    try {
-      Color.parseColor(value)
-    } catch (_: IllegalArgumentException) {
-      fallback
-    }
+  fun writeOutput(data: String, reset: Boolean) = coreView.writeOutput(data, reset)
+  fun flushComposition() = coreView.flushComposition()
+  fun applyPendingBuffer() = coreView.applyPendingBuffer()
+  fun cleanup() = coreView.cleanup()
 }

@@ -1,14 +1,12 @@
 // P15 thread popout windows: one thread in its own window, beside the main window. This module is the pure registry
 // main uses for them (no Electron import; window/threadPopouts.ts builds the real BrowserWindow). It keeps:
 // - at most MAX_THREAD_POPOUTS windows; asking for a thread that already has one focuses that window instead,
-// - the main window unthrottled while any popout is open ("thread-popouts", holdBackgroundThrottlingOff): the main page
-//   keeps the host stream, OS notifications and the dock-back target live while the person works in a popout,
-// - each popout registered with the shared SecretCaptureGuard, so a secret revealed in a popout protects that popout,
+// - each popout attached to idle memory reclaim and registered with SecretCaptureGuard (without holding a hidden main
+//   window unthrottled: popouts own their own host WS and outbox adoption runs over IPC),
 // - the cards key the web client uses for a thread (threadOpenKey), so a notification click finds a popped-out thread.
-import {
-  holdBackgroundThrottlingOff,
-  type BackgroundThrottleReason,
-  type BackgroundThrottlingWebContentsLike,
+import type {
+  BackgroundThrottleReason,
+  BackgroundThrottlingWebContentsLike,
 } from "./backgroundThrottling.ts";
 
 export const MAX_THREAD_POPOUTS = 8;
@@ -370,11 +368,13 @@ export interface ThreadPopoutWindowLike {
 export interface ThreadPopoutManagerDeps<W extends ThreadPopoutWindowLike> {
   /** Builds the popout's window and starts loading its page; index is the number of popouts already open. */
   readonly createWindow: (request: ThreadPopoutRequest, index: number) => W;
-  /** The main window's web contents, held unthrottled while any popout is open. */
+  /** The main window's web contents (retained for caller compatibility). */
   readonly mainContents: () => BackgroundThrottlingWebContentsLike | undefined;
   /** The app's SecretCaptureGuard: each popout gets its own holds and cleanup. */
   readonly secretCapture: { register(win: W): void };
-  /** Test seam; production uses holdBackgroundThrottlingOff. */
+  /** Attaches idle memory reclaim so popouts reclaim memory when hidden or under memory pressure. */
+  readonly idleReclaim?: { attach(win: W): void };
+  /** Retained for caller compatibility; popouts no longer disable main-window background throttling. */
   readonly holdThrottling?: (contents: BackgroundThrottlingWebContentsLike, reason: BackgroundThrottleReason, held: boolean) => void;
   /** A popout closed: the main page takes over the messages its outbox still held (apps/web threadPopoutOutbox.ts). */
   readonly onClosed?: (ref: ThreadPopoutRef) => void;
@@ -406,49 +406,15 @@ export interface ThreadPopoutManager<W extends ThreadPopoutWindowLike> {
 export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
   deps: ThreadPopoutManagerDeps<W>,
 ): ThreadPopoutManager<W> {
-  const hold = deps.holdThrottling ?? holdBackgroundThrottlingOff;
   const entries = new Map<string, { readonly ref: ThreadPopoutRef; readonly win: W }>();
   const keyOfWindow = new Map<W, string>();
-  let heldMain: BackgroundThrottlingWebContentsLike | undefined;
 
-  // A release drops the reason before it sets the flag, so a retry sets it again (as the capture controller retries).
-  const release = (contents: BackgroundThrottlingWebContentsLike): void => {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        hold(contents, "thread-popouts", false);
-        return;
-      } catch (error) {
-        if (attempt >= 2) {
-          deps.log?.("thread popouts: main window throttling restore failed: " + String(error));
-          return;
-        }
-      }
-    }
-  };
-  // The "thread-popouts" hold is on the current main window while any popout is open: it is released from a main
-  // window that closed or was replaced and taken on the new one.
-  const syncMainHold = (): void => {
-    const contents = entries.size > 0 ? deps.mainContents() : undefined;
-    if (heldMain !== undefined && heldMain !== contents) {
-      const previous = heldMain;
-      heldMain = undefined;
-      release(previous);
-    }
-    if (contents === undefined || heldMain !== undefined) return;
-    try {
-      hold(contents, "thread-popouts", true);
-      heldMain = contents;
-    } catch (error) {
-      deps.log?.("thread popouts: main window stays throttled, unthrottle failed: " + String(error));
-    }
-  };
   const forget = (win: W): void => {
     const key = keyOfWindow.get(win);
     if (key === undefined) return;
     keyOfWindow.delete(win);
     const entry = entries.get(key);
     if (entry?.win === win) entries.delete(key);
-    syncMainHold();
     // Only full thread popouts own a thread message outbox to hand back to the main window.
     if (entry?.win === win && entry.ref.surface === undefined) deps.onClosed?.(entry.ref);
   };
@@ -483,8 +449,8 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
       entries.set(key, { ref: storedRef, win });
       keyOfWindow.set(win, key);
       deps.secretCapture.register(win);
+      deps.idleReclaim?.attach(win);
       win.once("closed", () => forget(win));
-      syncMainHold();
       return { ok: true, focused: false };
     },
     close(ref) {
@@ -514,6 +480,6 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
         else entry.win.close();
       }
     },
-    mainWindowChanged: syncMainHold,
+    mainWindowChanged: () => undefined,
   };
 }

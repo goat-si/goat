@@ -188,6 +188,10 @@ export function isTaskScopedChannelInput(input: unknown): boolean {
 }
 
 export function isGoat2PhoneLocalOnlyRpcMethod(method: string, input?: unknown): boolean {
+  // Model picker stars are the one host setting a phone saves through server.updateSettings (#6330).
+  if (method === WS_METHODS.serverUpdateSettings && goat2ModelFavoriteChanges(input) !== null) {
+    return false;
+  }
   if (GOAT2_PHONE_LOCAL_ONLY_RPC_METHODS.has(method)) {
     return true;
   }
@@ -207,4 +211,49 @@ export function isGoat2PhoneLocalOnlyRpcMethod(method: string, input?: unknown):
     return GOAT2_PHONE_LOCAL_ONLY_ORCHESTRATION_COMMAND_TYPES.has(input.type);
   }
   return false;
+}
+
+export interface Goat2ModelFavoriteChange {
+  readonly provider: string;
+  readonly model: string;
+  readonly favorite: boolean;
+}
+
+/**
+ * The stars and unstars of a v1 `server.updateSettings` input that changes nothing but model favorites,
+ * or null for any other input (goat-si/goat#6330). A GOAT 2 host takes them as
+ * `update_settings.setModelFavorites`, a phone-safe field under `settings:write`
+ * (`crates/goat2-host-ws/src/ws/phone_policy.rs`). `migrateModelPreferences.favorites` may come with
+ * them: the host's list is the record, so there is nothing to migrate and it is left out.
+ */
+export function goat2ModelFavoriteChanges(input: unknown): ReadonlyArray<Goat2ModelFavoriteChange> | null {
+  if (typeof input !== "object" || input === null) return null;
+  const { patch, ...rest } = input as { readonly patch?: unknown };
+  if (Object.values(rest).some((value) => value !== undefined)) return null;
+  if (typeof patch !== "object" || patch === null) return null;
+  let changes: ReadonlyArray<Goat2ModelFavoriteChange> = [];
+  let favoritesOnly = false;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (key === "migrateModelPreferences") {
+      if (typeof value !== "object" || value === null) return null;
+      const migrate = value as Record<string, unknown>;
+      if (Object.entries(migrate).some(([field, entry]) => field !== "favorites" && entry !== undefined))
+        return null;
+      favoritesOnly = true;
+      continue;
+    }
+    if (key !== "setModelFavorites" || !Array.isArray(value)) return null;
+    const parsed: Goat2ModelFavoriteChange[] = [];
+    for (const entry of value as ReadonlyArray<unknown>) {
+      if (typeof entry !== "object" || entry === null) return null;
+      const { provider, model, favorite } = entry as Record<string, unknown>;
+      if (typeof provider !== "string" || typeof model !== "string" || typeof favorite !== "boolean")
+        return null;
+      parsed.push({ provider, model, favorite });
+    }
+    changes = parsed;
+    favoritesOnly = true;
+  }
+  return favoritesOnly ? changes : null;
 }

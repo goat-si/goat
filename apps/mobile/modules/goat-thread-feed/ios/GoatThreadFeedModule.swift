@@ -5,6 +5,12 @@ public class GoatThreadFeedModule: Module {
     Name("GoatThreadFeed")
     Constants(["historyRevision": 1, "visibleRangeRevision": 1, "structuredBatch": true])
 
+    OnCreate {
+      #if !GOAT_FEED_TEST && canImport(ReactNativeEnrichedMarkdown)
+      FeedMathRasterizerRegistry.shared.register(FeedRaTeXMathRasterizer.shared)
+      #endif
+    }
+
     Function("isBackendAvailable") { () -> Bool in
       FeedReducerRegistry.shared.isAvailable
     }

@@ -8,6 +8,12 @@ android {
   namespace 'expo.modules.goatbotroster'
   compileSdk rootProject.ext.compileSdkVersion
 
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-bot-roster-core/src/main/java']
+    }
+  }
+
   testOptions {
     unitTests.includeAndroidResources = true
   }
@@ -23,7 +29,6 @@ dependencies {
   compileOnly 'com.facebook.react:react-android'
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.robolectric:robolectric:4.16.1'
-  // The test mounts the view under a React Native context, as the app does.
   testImplementation 'com.facebook.react:react-android'
 }
 

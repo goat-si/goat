@@ -18,6 +18,7 @@ import {
 } from "./worktree-setup-card";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
+import { noteCacheWriteScrollActivity } from "@goat2/client-runtime/platform";
 import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 import type { MessageId } from "@goat2/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@goat2/client/chat-list";
@@ -766,6 +767,8 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
             style={settling ? { flex: 1, opacity: 0 } : { flex: 1 }}
             // RN 0.81+ drops inset-area touches (facebook/react-native#54123), making blank post-send space unscrollable.
             applyWorkaroundForContentInsetHitTestBug
+            // A tap near the transparent header lands on the status bar; scrolling to the oldest row loses the reader's place.
+            scrollsToTop={false}
             {...(Platform.OS === "ios" ? { ScrollViewComponent: ThreadFeedScrollView } : {})}
             {...(pullRefresh
               ? {
@@ -891,6 +894,7 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
               reportLanding(loadedListKeyRef.current === listMountKey);
             }}
             onScroll={(event) => {
+              noteCacheWriteScrollActivity();
               nativeScrollRef.current = {
                 key: listMountKey,
                 offset: event.nativeEvent.contentOffset.y,

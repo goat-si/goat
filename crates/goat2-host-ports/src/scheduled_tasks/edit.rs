@@ -417,3 +417,309 @@ pub fn updated_task_record(
 
     Ok(updated)
 }
+
+/// Maps a [ScheduleError] to the WebSocket [crate::api::CommandError] envelope.
+pub fn schedule_command_error(error: ScheduleError) -> crate::api::CommandError {
+    use crate::api::{Reason, command_error};
+    match error {
+        ScheduleError::NotFound(msg) => command_error(Reason::ScheduledTaskNotFound, msg),
+        ScheduleError::InvalidRequest(msg) => command_error(Reason::InvalidRequest, msg),
+        ScheduleError::PermissionDenied(msg) => command_error(Reason::NotAllowed, msg),
+        ScheduleError::Conflict(msg) => command_error(Reason::ScheduledTaskBusy, msg),
+        ScheduleError::Internal(msg) => command_error(Reason::Internal, msg),
+    }
+}
+
+/// Validates wire [goat2_contracts::ScheduledTaskSchedule] fields before storage conversion.
+pub fn validate_ws_schedule(
+    schedule: &goat2_contracts::ScheduledTaskSchedule,
+) -> Result<(), String> {
+    use crate::mcp::schedule::{MIN_INTERVAL_MS, validate_time_of_day};
+    use goat2_contracts::ScheduledTaskSchedule;
+    match schedule {
+        ScheduledTaskSchedule::Interval { every_ms } => {
+            if *every_ms < MIN_INTERVAL_MS {
+                return Err(format!(
+                    "schedule.everyMs must be at least {MIN_INTERVAL_MS} (1 minute)"
+                ));
+            }
+            Ok(())
+        }
+        ScheduledTaskSchedule::FixedTime {
+            time_of_day,
+            weekdays,
+        } => {
+            validate_time_of_day(time_of_day)?;
+            if let Some(days) = weekdays {
+                if days.is_empty() || days.len() > 7 {
+                    return Err("schedule.weekdays must contain between 1 and 7 days".into());
+                }
+                let mut seen = [false; 7];
+                for &d in days {
+                    if d > 6 {
+                        return Err("schedule.weekdays entries must be integers in 0..=6".into());
+                    }
+                    if seen[d as usize] {
+                        return Err("schedule.weekdays must not contain duplicate days".into());
+                    }
+                    seen[d as usize] = true;
+                }
+            }
+            Ok(())
+        }
+        ScheduledTaskSchedule::Webhook { .. } => Ok(()),
+    }
+}
+
+/// Returns `true` if `prompt` selects a declarative team routine (inline JSON/TOML or `team-routine:<id>`).
+pub fn is_team_routine_prompt(prompt: &str) -> bool {
+    let trimmed = prompt.trim();
+    trimmed.starts_with("goat-team-routine/v1\n") || trimmed.starts_with("team-routine:")
+}
+
+/// Strips desktop-only `gate_script`, `gate_timeout_ms`, and inline team-routine bodies (which
+/// may contain routine- or step-level gate commands) from any scheduled task views in a
+/// [goat2_contracts::CommandValue] before sending to a phone or temporary-web socket.
+pub fn strip_nonlocal_scheduled_task_fields(value: &mut goat2_contracts::CommandValue) {
+    fn strip_task(task: &mut goat2_contracts::ScheduledTaskView) {
+        task.gate_script = None;
+        task.gate_timeout_ms = None;
+        if task.prompt.trim_start().starts_with("goat-team-routine/v1") {
+            task.prompt = "[team routine definition available on desktop]".to_owned();
+        }
+    }
+    if let Some(tasks) = value.scheduled_tasks.as_mut() {
+        for task in tasks {
+            strip_task(task);
+        }
+    }
+    if let Some(task) = value.scheduled_task.as_deref_mut() {
+        strip_task(task);
+    }
+    if let Some(run) = value.scheduled_task_run.as_deref_mut() {
+        strip_task(&mut run.task);
+    }
+}
+
+/// Resolves creator runtime mode on local WS `create_scheduled_task`, enforcing FullAccess for
+/// `gateScript` and persisting FullAccess creator authority for unbound local-UI team routines
+/// (never elevating above a bound thread's runtime mode).
+pub fn resolve_ws_create_authority(
+    bound_mode: Option<goat2_contracts::RuntimeMode>,
+    has_gate_script: bool,
+    is_team_routine: bool,
+) -> Result<Option<goat2_contracts::RuntimeMode>, ScheduleError> {
+    if has_gate_script {
+        return match bound_mode {
+            Some(goat2_contracts::RuntimeMode::FullAccess) | None => {
+                Ok(Some(goat2_contracts::RuntimeMode::FullAccess))
+            }
+            Some(_) => Err(ScheduleError::PermissionDenied(
+                "gateScript requires full-access runtime mode".to_owned(),
+            )),
+        };
+    }
+    if is_team_routine && bound_mode.is_none() {
+        return Ok(Some(goat2_contracts::RuntimeMode::FullAccess));
+    }
+    Ok(bound_mode)
+}
+
+/// Validates merged task authority and project binding under the scheduled-task store lock on WS
+/// `update_scheduled_task`, covering explicit gate edits as well as rebinding or unbinding while
+/// retaining an existing `gateScript`.
+pub fn prepare_ws_update_authority(
+    existing: &TaskRecord,
+    req: &mut UpdateTaskRequest,
+    lookup_thread: impl Fn(&str) -> Option<(String, goat2_contracts::RuntimeMode)>,
+) -> Result<(), ScheduleError> {
+    let effective_bound = match &req.bound_thread_id {
+        None => existing.bound_thread_id.clone(),
+        Some(None) => None,
+        Some(Some(tid)) => {
+            let trimmed = tid.trim();
+            if trimmed.is_empty() {
+                return Err(ScheduleError::InvalidRequest(
+                    "boundThreadId must be non-empty when provided".to_owned(),
+                ));
+            }
+            let Some((bound_project, _)) = lookup_thread(trimmed) else {
+                return Err(ScheduleError::NotFound(format!(
+                    "bound thread '{trimmed}' not found"
+                )));
+            };
+            if existing.project_id != bound_project {
+                return Err(ScheduleError::InvalidRequest(
+                    "boundThreadId belongs to a different project than the scheduled task"
+                        .to_owned(),
+                ));
+            }
+            Some(trimmed.to_owned())
+        }
+    };
+
+    let effective_gate_script = match &req.gate_script {
+        None => existing.gate_script.is_some(),
+        Some(None) => false,
+        Some(Some(_)) => true,
+    };
+
+    if effective_gate_script {
+        if let Some(tid) = effective_bound.as_deref() {
+            let bound_mode = lookup_thread(tid).map(|(_, mode)| mode);
+            if !matches!(bound_mode, Some(goat2_contracts::RuntimeMode::FullAccess)) {
+                return Err(ScheduleError::PermissionDenied(
+                    "gateScript requires full-access runtime mode".to_owned(),
+                ));
+            }
+        } else {
+            match existing.creator_runtime_mode {
+                Some(goat2_contracts::RuntimeMode::FullAccess) => {}
+                Some(_) => {
+                    return Err(ScheduleError::PermissionDenied(
+                        "gateScript requires full-access runtime mode".to_owned(),
+                    ));
+                }
+                None => {
+                    if let Some(prev_tid) = existing.bound_thread_id.as_deref() {
+                        let prev_mode = lookup_thread(prev_tid).map(|(_, mode)| mode);
+                        if !matches!(prev_mode, Some(goat2_contracts::RuntimeMode::FullAccess)) {
+                            return Err(ScheduleError::PermissionDenied(
+                                "gateScript requires full-access runtime mode".to_owned(),
+                            ));
+                        }
+                        req.creator_runtime_mode = Some(goat2_contracts::RuntimeMode::FullAccess);
+                    } else if matches!(req.gate_script, Some(Some(_))) {
+                        req.creator_runtime_mode = Some(goat2_contracts::RuntimeMode::FullAccess);
+                    } else {
+                        return Err(ScheduleError::PermissionDenied(
+                            "gateScript requires full-access runtime mode".to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let effective_prompt = req.prompt.as_deref().unwrap_or(existing.prompt.as_str());
+    if req.prompt.is_some()
+        && is_team_routine_prompt(effective_prompt)
+        && effective_bound.is_none()
+        && existing.creator_runtime_mode.is_none()
+        && req.creator_runtime_mode.is_none()
+    {
+        req.creator_runtime_mode = Some(goat2_contracts::RuntimeMode::FullAccess);
+    }
+
+    Ok(())
+}
+
+/// Validates pure WS `create_scheduled_task` inputs and converts the schedule to [StoredSchedule].
+#[allow(clippy::result_large_err)] // reason: wire command error envelope
+pub fn validate_ws_create_fields(
+    fresh_session: Option<bool>,
+    prompt: &str,
+    title: Option<&str>,
+    project_id: Option<&str>,
+    bound_thread_id: Option<&str>,
+    schedule: goat2_contracts::ScheduledTaskSchedule,
+) -> Result<(StoredSchedule, Option<String>, Option<String>), crate::api::CommandError> {
+    use crate::api::{Reason, command_error};
+    use crate::mcp::schedule::{
+        MAX_ID_UTF16, validate_nonblank_bounded, validate_prompt, validate_title,
+    };
+    if fresh_session == Some(true) {
+        return Err(command_error(
+            Reason::NotAvailable,
+            crate::unshipped::Unshipped::FreshSessionWsCreate.message(),
+        ));
+    }
+    if let Err(msg) = validate_prompt(prompt) {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    if let Some(t) = title
+        && let Err(msg) = validate_title(t)
+    {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    if let Some(pid) = project_id
+        && let Err(msg) = validate_nonblank_bounded("projectId", pid, MAX_ID_UTF16)
+    {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    if let Some(tid) = bound_thread_id
+        && let Err(msg) = validate_nonblank_bounded("boundThreadId", tid, MAX_ID_UTF16)
+    {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    if let Err(msg) = validate_ws_schedule(&schedule) {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    let stored_schedule: StoredSchedule = schedule.into();
+    if stored_schedule.is_webhook() {
+        return Err(command_error(
+            Reason::NotAvailable,
+            crate::unshipped::Unshipped::WebhookSchedule.message(),
+        ));
+    }
+    let explicit_project_id = project_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let resolved_bound = bound_thread_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok((stored_schedule, explicit_project_id, resolved_bound))
+}
+
+/// Validates pure WS `update_scheduled_task` inputs and converts an optional schedule.
+#[allow(clippy::result_large_err)] // reason: wire command error envelope
+pub fn validate_ws_update_fields(
+    scheduled_task_id: &str,
+    fresh_session: Option<bool>,
+    prompt: Option<&str>,
+    title: Option<&str>,
+    schedule: Option<goat2_contracts::ScheduledTaskSchedule>,
+) -> Result<Option<StoredSchedule>, crate::api::CommandError> {
+    use crate::api::{Reason, command_error};
+    use crate::mcp::schedule::{
+        MAX_ID_UTF16, validate_nonblank_bounded, validate_prompt, validate_title,
+    };
+    if let Err(msg) = validate_nonblank_bounded("scheduledTaskId", scheduled_task_id, MAX_ID_UTF16)
+    {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    if fresh_session == Some(true) {
+        return Err(command_error(
+            Reason::NotAvailable,
+            crate::unshipped::Unshipped::FreshSessionWsUpdate.message(),
+        ));
+    }
+    if let Some(p) = prompt
+        && let Err(msg) = validate_prompt(p)
+    {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    if let Some(t) = title
+        && let Err(msg) = validate_title(t)
+    {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    if let Some(sched) = schedule.as_ref()
+        && let Err(msg) = validate_ws_schedule(sched)
+    {
+        return Err(command_error(Reason::InvalidRequest, msg));
+    }
+    let stored_schedule = schedule.map(StoredSchedule::from);
+    if stored_schedule
+        .as_ref()
+        .is_some_and(StoredSchedule::is_webhook)
+    {
+        return Err(command_error(
+            Reason::NotAvailable,
+            crate::unshipped::Unshipped::WebhookSchedule.message(),
+        ));
+    }
+    Ok(stored_schedule)
+}

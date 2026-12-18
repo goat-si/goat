@@ -1006,7 +1006,7 @@ fn declared_tool_schemas_have_only_nonempty_string_enums() {
 #[test]
 fn listed_contract_schemas_accept_what_the_full_schemas_accept() {
     let long = "x".repeat(81);
-    let cases = [
+    let shared_cases = [
         (json!({"code": "return 1"}), true),
         (
             json!({"code": "return 1", "reset": true, "title": "Read the page"}),
@@ -1021,21 +1021,34 @@ fn listed_contract_schemas_accept_what_the_full_schemas_accept() {
         (json!({"code": "x", "extra": 1}), false),
         (json!({"code": "x", "reset": null}), false),
         (json!({"code": "x", "limits": {"cellWallMs": 0}}), false),
-        (json!({"code": "x", "limits": {"cellWallMs": 30001}}), false),
         (json!({"code": "x", "limits": {"cellWallMs": 1.5}}), false),
         (json!({"code": "x", "limits": {"unknown": 1}}), false),
         (json!({"code": "x", "title": "two\nlines"}), false),
         (json!({"code": "x", "title": "   "}), false),
         (json!({"code": "x", "title": long}), false),
     ];
-    for (path, full) in [
+    let screen_wall_cases = [
+        (json!({"code": "x", "limits": {"cellWallMs": 30001}}), true),
+        (json!({"code": "x", "limits": {"cellWallMs": 120000}}), true),
+        (
+            json!({"code": "x", "limits": {"cellWallMs": 120001}}),
+            false,
+        ),
+    ];
+    let code_wall_cases = [
+        (json!({"code": "x", "limits": {"cellWallMs": 30000}}), true),
+        (json!({"code": "x", "limits": {"cellWallMs": 30001}}), false),
+    ];
+    for (path, full, extra_cases) in [
         (
             "screen.run",
             goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>(),
+            screen_wall_cases.as_slice(),
         ),
         (
             "code.run",
             goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>(),
+            code_wall_cases.as_slice(),
         ),
     ] {
         let listed = &registry().iter().find(|e| e["path"] == path).unwrap()["inputSchema"];
@@ -1052,7 +1065,7 @@ fn listed_contract_schemas_accept_what_the_full_schemas_accept() {
         );
         let full_validator = jsonschema::validator_for(&full).unwrap();
         let listed_validator = jsonschema::validator_for(listed).unwrap();
-        for (args, valid) in &cases {
+        for (args, valid) in shared_cases.iter().chain(extra_cases.iter()) {
             assert_eq!(
                 full_validator.is_valid(args),
                 *valid,

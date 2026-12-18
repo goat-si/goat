@@ -72,7 +72,10 @@ If an element-resolution failure happens after the input already started, the br
 
 - **Uncatchable `taint_abort`**: when a `screen.phone()` mutation returns `Unverifiable` or `Effect::Unknown` (`unknown_outcome`), the host immediately aborts the cell with `abortReason: "taint_abort"` (`poisoned: true`), piercing guest `try / catch`. Subsequent mutations fail with `tainted_session` until a fresh `await phone.observe()` clears taint.
 - **Engine refusal codes (`nothingSent: true`)**:
-  - `privacy_curtain_active`: privacy curtain is active; wait for it to clear.
+  - `privacy_curtain_active`: privacy curtain is active. The message names why: GOAT's emergency stop, a protected step such as a secret fill, the phone paused in GOAT (the person resumes it in Devices), or the phone itself reporting a person or a protected step. `await phone.observe()` reports the same curtain as `privacyCurtainActive` (with `privacyCurtainTrigger` when GOAT raised it); continue once it is `false`.
+  - `app_unresponsive`: the foreground app did not answer accessibility queries in time (it may be hung), so input was not sent. Report an app hang, or leave the app with `await phone.press("home")`: a single Home press still goes ahead on an unlocked phone whose last observation showed no excluded app.
+  - `stale_observation`: the screen changed since the last observation, so the phone refused the input. Observe and act on the fresh snapshot right away; on a screen that keeps updating, target an element that stays put.
+  - `deadline_exceeded`: too little time was left in the cell to wait or to see an input's outcome (a physical phone needs about 10 s per input), so nothing was sent. Continue in a new cell; a screen cell may ask for up to 120 s with `limits.cellWallMs` (default 30 s).
   - `stale_control_epoch`: control lease epoch expired or was preempted; re-claim via `await phone.claimControl()` (0 args).
   - `control_locked` (also `missing_control_epoch`): phone is read-only; call `await phone.claimControl()` (0 args) before mutating.
   - `control_paused` (also `device_paused`): paused after human takeover or emergency stop; wait for resume and re-claim control.
@@ -84,7 +87,7 @@ If an element-resolution failure happens after the input already started, the br
   - `incoming_call_active`: incoming call overlay detected; wait until the call ends.
   - `no_secure_target_detected`: no secure field or keypad detected for `phone.fillSecret(...)`; observe a secure target first.
   - `secure_target_required` / `target_not_secure_field` / `keypad_target_required`: `phone.fillSecret(handle, mode, target)` needs the secure field (text) or the keypad (keypad) as its target; nothing was sent and the session is not tainted. Observe and pass `obs.ref(n)` of the right element.
-  - `device_not_found`: device disconnected or missing; check `device.list` and rebind `screen.phone()`.
+  - `device_not_found`: device disconnected or missing; check `device.list` and rebind `screen.phone()`. Binding a phone that was unplugged releases this thread's control of it; call `device.close({ deviceId, shutdown: false })` to drop it from the open devices.
   - `invalid_argument`: malformed phone argument or arg-order error (remember `phone.type(target, text)` is target-first!).
   - `policy_denied` (fallback `phone_refused`): denied by device policy guard (plus host-policy `computer_use_emergency_stopped`, `device_support_disabled`, `device_agent_access_disabled`, `device_control_unapproved`, `control_disabled`, `phone_access_policy_unconfigured`).
 

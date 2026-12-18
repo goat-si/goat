@@ -206,14 +206,9 @@ async fn a_person_approves_a_terminal_read_for_the_run() {
 #[tokio::test]
 async fn the_runs_end_closes_an_unanswered_grant_request() {
     let (host, codex, _dir) = host().await;
-    let (id, me) = person_run(&host, &codex, "t2", RuntimeMode::FullAccess).await;
+    let (id, me) = person_run(&host, &codex, "t2", RuntimeMode::Auto).await;
     let request = match host
-        .require_grant_with_timeout(
-            &me,
-            Grant::TerminalOperate,
-            "terminal.write",
-            Duration::ZERO,
-        )
+        .require_grant_with_timeout(&me, Grant::TerminalRead, "terminal.read", Duration::ZERO)
         .await
     {
         Err(SurfaceResult::NeedsHuman { handoff, .. }) => handoff.handoff_id,
@@ -301,27 +296,37 @@ async fn wait_for_next_run(
 }
 
 #[tokio::test]
-async fn full_access_never_bypasses_dock_approval_and_carries_live_dock_item() {
+async fn full_access_runs_terminal_grants_directly_and_auto_carries_live_dock_item() {
     let (host, codex, _dir) = host().await;
-    let (id, me) = person_run(&host, &codex, "t-full", RuntimeMode::FullAccess).await;
+    let (full_id, full) = person_run(&host, &codex, "t-full", RuntimeMode::FullAccess).await;
 
-    // Even in full-access mode, both terminal:read and terminal:operate require a person's dock approval.
+    // In full-access mode, terminal:read and terminal:operate run directly with no dock card.
+    for (grant, path) in [
+        (Grant::TerminalRead, "terminal.read"),
+        (Grant::TerminalOperate, "terminal.write"),
+    ] {
+        assert!(
+            host.require_grant_with_timeout(&full, grant, path, Duration::ZERO)
+                .await
+                .is_ok(),
+            "{path} must run directly in full-access mode"
+        );
+    }
+    assert!(open_requests(&host, &full_id).is_empty());
+
+    // Outside full-access, terminal:read still asks a person on the dock.
+    let (id, me) = person_run(&host, &codex, "t-auto", RuntimeMode::Auto).await;
     let req_id = match host
-        .require_grant_with_timeout(
-            &me,
-            Grant::TerminalOperate,
-            "terminal.write",
-            Duration::ZERO,
-        )
+        .require_grant_with_timeout(&me, Grant::TerminalRead, "terminal.read", Duration::ZERO)
         .await
     {
         Err(SurfaceResult::NeedsHuman { handoff, next, .. }) => {
             assert_eq!(handoff.kind, "approval");
-            assert_eq!(handoff.target_path, "terminal.write");
-            assert_eq!(next.unwrap().path, "terminal.write");
+            assert_eq!(handoff.target_path, "terminal.read");
+            assert_eq!(next.unwrap().path, "terminal.read");
             handoff.handoff_id
         }
-        other => panic!("expected NeedsHuman in full-access mode, got {other:?}"),
+        other => panic!("expected NeedsHuman in auto mode, got {other:?}"),
     };
 
     // Inspect the opened RequestOpened: must have item_id = None, origin = Engine, and a live
@@ -389,17 +394,12 @@ async fn full_access_never_bypasses_dock_approval_and_carries_live_dock_item() {
 }
 
 #[tokio::test]
-async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
+async fn always_allow_persists_for_person_runs_across_mode_changes() {
     let (host, codex, _dir) = host().await;
-    let (id, r1) = person_run(&host, &codex, "t-always", RuntimeMode::FullAccess).await;
+    let (id, r1) = person_run(&host, &codex, "t-always", RuntimeMode::Auto).await;
 
     let req_id = match host
-        .require_grant_with_timeout(
-            &r1,
-            Grant::TerminalOperate,
-            "terminal.write",
-            Duration::ZERO,
-        )
+        .require_grant_with_timeout(&r1, Grant::TerminalRead, "terminal.read", Duration::ZERO)
         .await
     {
         Err(SurfaceResult::NeedsHuman { handoff, .. }) => handoff.handoff_id,
@@ -419,19 +419,27 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
     .await
     .unwrap();
     assert!(
-        host.require_grant(&r1, Grant::TerminalOperate, "terminal.write")
-            .await
-            .is_ok()
-    );
-    assert!(
         host.require_grant(&r1, Grant::TerminalRead, "terminal.read")
             .await
             .is_ok()
     );
 
-    // Finish r1 and start person-started r2: Always allow still holds with no new prompt.
+    // Finish r1, raise the thread to full-access and start person-started r2: terminal:operate
+    // runs directly and Always allow still holds with no new prompt.
     codex.finish_turn(&id, "done 1");
     wait_for_idle(&host, &id).await;
+    host.command(ClientFrame::ChangeThread {
+        machine: None,
+        interaction_mode: None,
+        req_id: "r".into(),
+        client_request_id: "mode-full".into(),
+        thread_id: id.clone(),
+        model_selection: None,
+        runtime_mode: Some(RuntimeMode::FullAccess),
+        follow_up_mode: None,
+    })
+    .await
+    .unwrap();
     host.command(ClientFrame::SendInput {
         machine: None,
         context_records: None,
@@ -522,7 +530,7 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
         "clientRequestId": "child-1",
         "title": "worker",
         "task": "check terminals",
-        "runtimeMode": "full-access",
+        "runtimeMode": "auto",
         "cwd": "/tmp",
     }))
     .unwrap();
@@ -775,11 +783,11 @@ async fn blocking_require_grant_wakes_on_approve_cancel_and_run_end() {
 
     // 2. Dismissing (Cancel) while waiting returns capability_denied (nothing ran), and a later
     //    call opens attempt _1; ending the run while waiting wakes with no_active_run and closes it.
-    let (id2, me2) = person_run(&host, &codex, "t-wait-end", RuntimeMode::FullAccess).await;
+    let (id2, me2) = person_run(&host, &codex, "t-wait-end", RuntimeMode::Auto).await;
     let h3 = host.clone();
     let m3 = me2.clone();
     let w3 = tokio::spawn(async move {
-        h3.require_grant(&m3, Grant::TerminalOperate, "terminal.write")
+        h3.require_grant(&m3, Grant::TerminalRead, "terminal.read")
             .await
     });
     let req2 = wait_for_open_request(&host, &id2).await;
@@ -808,7 +816,7 @@ async fn blocking_require_grant_wakes_on_approve_cancel_and_run_end() {
     let h4 = host.clone();
     let m4 = me2.clone();
     let w4 = tokio::spawn(async move {
-        h4.require_grant(&m4, Grant::TerminalOperate, "terminal.write")
+        h4.require_grant(&m4, Grant::TerminalRead, "terminal.read")
             .await
     });
     let req2_retry = wait_for_open_request(&host, &id2).await;
@@ -862,16 +870,18 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
     codex.hold_interrupts(false);
     codex.release_interrupts(&id1);
 
-    // 2. Downgrading runtime mode (FullAccess -> Auto) alone wakes a blocked TerminalOperate
-    //    waiter immediately with capability_denied (no ResolveRequest needed).
+    // 2. In full-access, TerminalOperate never blocks: it runs directly with no card. Downgrading
+    //    runtime mode (FullAccess -> Auto) refuses the next TerminalOperate call immediately with
+    //    capability_denied (no ResolveRequest needed).
     let (id2, me2) = person_run(&host, &codex, "t-wake-mode", RuntimeMode::FullAccess).await;
-    let h2 = host.clone();
-    let m2 = me2.clone();
-    let w2 = tokio::spawn(async move {
-        h2.require_grant(&m2, Grant::TerminalOperate, "terminal.write")
-            .await
-    });
-    let _req2 = wait_for_open_request(&host, &id2).await;
+    let full = tokio::time::timeout(
+        Duration::from_secs(5),
+        host.require_grant(&me2, Grant::TerminalOperate, "terminal.write"),
+    )
+    .await
+    .expect("full-access TerminalOperate must not block");
+    assert!(full.is_ok(), "{full:?}");
+    assert!(open_requests(&host, &id2).is_empty());
     host.command(ClientFrame::ChangeThread {
         machine: None,
         interaction_mode: None,
@@ -884,10 +894,25 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
     })
     .await
     .unwrap();
-    let res2 = tokio::time::timeout(Duration::from_secs(5), w2)
-        .await
-        .expect("ChangeThread downgrade must wake blocked require_grant immediately")
-        .unwrap();
+    let start = Instant::now();
+    while host
+        .store()
+        .card(&id2)
+        .is_none_or(|card| card.engine.runtime_mode != RuntimeMode::Auto)
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "runtime mode never changed"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll until the card shows the new runtime mode
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let res2 = tokio::time::timeout(
+        Duration::from_secs(5),
+        host.require_grant(&me2, Grant::TerminalOperate, "terminal.write"),
+    )
+    .await
+    .expect("TerminalOperate after a downgrade must answer immediately");
     match res2 {
         Err(SurfaceResult::Error { error }) => {
             assert_eq!(error.code, ErrorCode::PermissionDenied);

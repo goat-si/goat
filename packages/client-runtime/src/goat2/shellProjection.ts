@@ -27,6 +27,9 @@ import {
 const date = (value: string | null | undefined) => value == null ? null : DateTime.makeUnsafe(value);
 const decodeThreadLauncher = Schema.decodeUnknownOption(OrchestrationV2ThreadLauncher);
 const decodeProviderGoal = Schema.decodeUnknownOption(OrchestrationV2ProviderGoal);
+const decodeThreadShell = Schema.decodeUnknownSync(OrchestrationV2ThreadShell);
+const decodeShellStreamItem = Schema.decodeUnknownSync(OrchestrationV2ShellStreamItem);
+const decodeProjectShell = Schema.decodeUnknownSync(OrchestrationProjectShell);
 
 export function extractCardGoal(
   card: ThreadCard | null | undefined,
@@ -286,6 +289,17 @@ function childTasksFor(
   return tasks;
 }
 
+function indexOpenInboxByThreadId(inbox: readonly DecisionItem[]): Map<string, DecisionItem> {
+  const byThreadId = new Map<string, DecisionItem>();
+  for (const entry of inbox) {
+    if (entry.machine || entry.status !== "open") continue;
+    const threadId = entry.dock?.threadId;
+    if (!threadId || !entry.dock?.requestId) continue;
+    if (!byThreadId.has(threadId)) byThreadId.set(threadId, entry);
+  }
+  return byThreadId;
+}
+
 function shell(
   card: ThreadCard,
   byId: ReadonlyMap<string, ThreadCard>,
@@ -294,6 +308,7 @@ function shell(
   localNodeId?: string,
   realProjects: Iterable<PlaceableProject> = [],
   environmentId?: string,
+  inboxByThreadId?: ReadonlyMap<string, DecisionItem>,
 ) {
   // M-B map B: a fence stops even a same-sequence live card; future statuses are idle.
   const timing = card as ThreadCard & { createdAt?: string | null; latestUserMessageAt?: string | null };
@@ -305,7 +320,11 @@ function shell(
       : ({ idle: "idle", queued: "queued", running: "running", needs_you: "waiting", failed: "failed" } as Record<string, string>)[card.status] ?? "idle";
   const rawNeedsKind = card.fenced || failedStart ? undefined : card.needsYou?.kind;
   const kind = requestKind(rawNeedsKind);
-  const item = kind && inbox.find((entry) => !entry.machine && entry.status === "open" && entry.dock?.threadId === card.id && entry.dock.requestId);
+  const item = kind
+    ? inboxByThreadId !== undefined
+      ? inboxByThreadId.get(card.id)
+      : inbox.find((entry) => !entry.machine && entry.status === "open" && entry.dock?.threadId === card.id && entry.dock.requestId)
+    : undefined;
   const parent = parentId(card);
   // M-B map G: traverse available ancestors; an absent ancestor is the best known root.
   let root = card.id;
@@ -353,7 +372,7 @@ function shell(
     rawNeedsKind === "handoff"
       ? { kind: "approval" as const, title: card.needsYou?.summary?.trim() || "Handoff" }
       : undefined;
-  return Schema.decodeUnknownSync(OrchestrationV2ThreadShell)({
+  return decodeThreadShell({
     id: card.id, projectId: placedProjectIdOf(card, realProjects), title: card.title,
     providerInstanceId: card.engine.providerInstanceId,
     modelSelection: { ...card.engine.modelSelection, options: card.engine.modelSelection.options ?? undefined },
@@ -406,38 +425,116 @@ function shell(
   });
 }
 
+function lineageTouchesAny(
+  card: ThreadCard,
+  byCandidateId: ReadonlyMap<string, ThreadCard>,
+  skippedIds: ReadonlySet<string>,
+): boolean {
+  let next = parentId(card);
+  if (!next) return false;
+  const seen = new Set<string>([card.id]);
+  while (next && !seen.has(next)) {
+    if (skippedIds.has(next)) return true;
+    seen.add(next);
+    const parentCard = byCandidateId.get(next);
+    next = parentCard ? parentId(parentCard) : null;
+  }
+  return false;
+}
+
 // M-B map B/G: synthetic folder IDs cannot be used as real project command targets.
 export function projectShellSnapshot(cards: readonly ThreadCard[], projects: readonly Project[], environmentId: string, inbox: readonly DecisionItem[] = [], localNodeId?: string): OrchestrationV2ShellSnapshot {
-  const candidates = cards.filter((card) => !card.machine);
-  const byCandidateId = new Map(candidates.map((card) => [card.id, card]));
-  const candidateChildren = indexActiveBackgroundChildren(cards, localNodeId, undefined, environmentId);
-  const local = candidates.filter((card) => {
-    try { shell(card, byCandidateId, inbox, candidateChildren, localNodeId, [], environmentId); return true; }
-    catch { reportSkipped(card); return false; }
-  });
   const real = realProjectShells(projects);
-  const folders = new Map<string, ThreadCard[]>();
-  for (const card of local) {
-    const id = folderProjectIdOf(card, real);
-    if (id === null) continue;
-    const group = folders.get(id) ?? [];
-    group.push(card);
-    folders.set(id, group);
+  const candidates: ThreadCard[] = [];
+  const remoteCards: ThreadCard[] = [];
+  const byCandidateId = new Map<string, ThreadCard>();
+  for (const card of cards) {
+    if (card.machine) {
+      remoteCards.push(card);
+    } else {
+      candidates.push(card);
+      byCandidateId.set(card.id, card);
+    }
   }
-  const synthetic = [...folders.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).flatMap(([id, group]) => {
-    const shell = folderProjectShell(id, group);
-    return shell ? [shell] : [];
-  });
-  const byId = new Map(local.map((card) => [card.id, card]));
-  const localChildren = indexActiveBackgroundChildren(
-    [...local, ...cards.filter((card) => Boolean(card.machine))],
+  const candidateChildren = indexActiveBackgroundChildren(
+    remoteCards.length > 0 ? [...candidates, ...remoteCards] : candidates,
     localNodeId,
     undefined,
     environmentId,
   );
-  const threads = local.map((card) => shell(card, byId, inbox, localChildren, localNodeId, real, environmentId));
+  const inboxByThreadId = inbox.length > 0 ? indexOpenInboxByThreadId(inbox) : undefined;
+  const local: ThreadCard[] = [];
+  const projectedThreads: OrchestrationV2ThreadShell[] = [];
+  const skippedIds = new Set<string>();
+  const skippedActiveChildParentKeys = new Set<string>();
+  let skippedHadActiveChild = false;
+  for (const card of candidates) {
+    try {
+      const projected = shell(card, byCandidateId, inbox, candidateChildren, localNodeId, real, environmentId, inboxByThreadId);
+      local.push(card);
+      projectedThreads.push(projected);
+    } catch {
+      reportSkipped(card);
+      skippedIds.add(card.id);
+      if (isActiveChildBackgroundCard(card)) {
+        skippedHadActiveChild = true;
+        if (card.parent?.threadId) skippedActiveChildParentKeys.add(card.parent.threadId);
+        if (isRemoteDelegatedChildCard(card) && card.launchedBy?.threadId) {
+          skippedActiveChildParentKeys.add(card.launchedBy.threadId);
+        }
+      }
+    }
+  }
+  const folders = new Map<string, ThreadCard[]>();
+  for (const card of local) {
+    const id = folderProjectIdOf(card, real);
+    if (id === null) continue;
+    const group = folders.get(id);
+    if (group !== undefined) group.push(card);
+    else folders.set(id, [card]);
+  }
+  const synthetic = [...folders.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).flatMap(([id, group]) => {
+    const folder = folderProjectShell(id, group);
+    return folder ? [folder] : [];
+  });
+  if (skippedIds.size > 0) {
+    const byId = new Map<string, ThreadCard>();
+    for (const card of local) byId.set(card.id, card);
+    const localChildren = skippedHadActiveChild
+      ? indexActiveBackgroundChildren(
+          remoteCards.length > 0 ? [...local, ...remoteCards] : local,
+          localNodeId,
+          undefined,
+          environmentId,
+        )
+      : candidateChildren;
+    for (let i = 0; i < local.length; i += 1) {
+      const card = local[i]!;
+      const affected =
+        skippedActiveChildParentKeys.has(card.id) ||
+        lineageTouchesAny(card, byCandidateId, skippedIds);
+      if (affected) {
+        projectedThreads[i] = shell(card, byId, inbox, localChildren, localNodeId, real, environmentId, inboxByThreadId);
+      }
+    }
+  }
+  const threads: OrchestrationV2ThreadShell[] = [];
+  const archivedThreads: OrchestrationV2ThreadShell[] = [];
+  let snapshotSequence = 0;
+  for (let i = 0; i < local.length; i += 1) {
+    const seq = local[i]!.cardSeq;
+    if (seq > snapshotSequence) snapshotSequence = seq;
+    const thread = projectedThreads[i]!;
+    if (thread.archivedAt === null) threads.push(thread);
+    else archivedThreads.push(thread);
+  }
   return { // v1 origin/dev apps/server/src/orchestration-v2/ProjectionStore.ts:926.
-  schemaVersion: 2, snapshotSequence: local.reduce((n, card) => Math.max(n, card.cardSeq), 0), projects: [...real, ...synthetic], threads: threads.filter((thread) => thread.archivedAt === null), archivedThreads: threads.filter((thread) => thread.archivedAt !== null) };
+    schemaVersion: 2,
+    snapshotSequence,
+    projects: [...real, ...synthetic],
+    threads,
+    archivedThreads,
+  };
 }
 
 // M-B map B: same-sequence refreshes still yield updates; remote cards never move the local cursor.
@@ -452,7 +549,7 @@ export function applyCardChanged(card: ThreadCard, cards: readonly ThreadCard[] 
 }
 export function applyCardRemoved(card: ThreadCard, sequence: number = card.cardSeq): OrchestrationV2ShellStreamItem | null {
   if (card.machine) return null;
-  return Schema.decodeUnknownSync(OrchestrationV2ShellStreamItem)({ kind: "thread.removed", sequence, location: card.archivedAt ? "archive" : "active", threadId: card.id });
+  return decodeShellStreamItem({ kind: "thread.removed", sequence, location: card.archivedAt ? "archive" : "active", threadId: card.id });
 }
 
 // Incremental helpers for the live shell stream (shellMethod.ts): one card, one folder, the real projects.
@@ -489,9 +586,24 @@ export function folderProjectShell(id: string, members: Iterable<ThreadCard>): O
           placement.exact ? root : undefined,
         )
       : null;
-  const times = group.map((card) => card.updatedAt).sort((a, b) => Date.parse(a) - Date.parse(b));
+  let minAt = group[0]!.updatedAt;
+  let maxAt = minAt;
+  let minMs = Date.parse(minAt);
+  let maxMs = minMs;
+  for (let i = 1; i < group.length; i += 1) {
+    const at = group[i]!.updatedAt;
+    const ms = Date.parse(at);
+    if (Number.isNaN(minMs) || (!Number.isNaN(ms) && ms < minMs)) {
+      minAt = at;
+      minMs = ms;
+    }
+    if (Number.isNaN(maxMs) || (!Number.isNaN(ms) && ms > maxMs)) {
+      maxAt = at;
+      maxMs = ms;
+    }
+  }
   try {
-    return Schema.decodeUnknownSync(OrchestrationProjectShell)({ id, title, workspaceRoot: root, ...(repositoryIdentity ? { repositoryIdentity } : {}), scripts: [], defaultModelSelection: null, createdAt: times[0], updatedAt: times[times.length - 1] });
+    return decodeProjectShell({ id, title, workspaceRoot: root, ...(repositoryIdentity ? { repositoryIdentity } : {}), scripts: [], defaultModelSelection: null, createdAt: minAt, updatedAt: maxAt });
   } catch {
     if (!skippedProjectIds.has(id)) { skippedProjectIds.add(id); console.warn("GOAT 2 shell skipped invalid folder project " + id); }
     return null;
@@ -499,7 +611,7 @@ export function folderProjectShell(id: string, members: Iterable<ThreadCard>): O
 }
 export function realProjectShells(projects: readonly Project[]): OrchestrationProjectShell[] {
   return projects.filter((project) => !project.deletedAt).flatMap((project) => {
-    try { return [Schema.decodeUnknownSync(OrchestrationProjectShell)({ ...project, defaultModelSelection: project.defaultModelSelection ? { ...project.defaultModelSelection, options: project.defaultModelSelection.options ?? undefined } : null })]; }
+    try { return [decodeProjectShell({ ...project, defaultModelSelection: project.defaultModelSelection ? { ...project.defaultModelSelection, options: project.defaultModelSelection.options ?? undefined } : null })]; }
     catch { if (!skippedProjectIds.has(project.id)) { skippedProjectIds.add(project.id); console.warn("GOAT 2 shell skipped invalid project " + project.id); } return []; }
   });
 }

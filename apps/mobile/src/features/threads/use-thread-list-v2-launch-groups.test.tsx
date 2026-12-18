@@ -107,6 +107,17 @@ async function mountTwoLists(registry: AtomRegistry.AtomRegistry, home: string, 
 }
 
 describe("mobile launch group expansion", () => {
+  it("adds 25 rows at a time and clears the window when collapsed", async () => {
+    const registry = await loadedRegistry();
+    await using list = await mountList(registry, null);
+    await act(async () => list.current().showAll("env:launcher"));
+    expect(list.current().state.limits?.get("env:launcher")).toBe(50);
+    await act(async () => list.current().showAll("env:launcher"));
+    expect(list.current().state.limits?.get("env:launcher")).toBe(75);
+    await act(async () => list.current().toggle("env:launcher", true, false));
+    expect(list.current().state.limits?.has("env:launcher")).toBe(false);
+  });
+
   it("forgets a collapse made for a selected thread once another is selected", async () => {
     const registry = await loadedRegistry();
     await using list = await mountList(registry, "env:a");

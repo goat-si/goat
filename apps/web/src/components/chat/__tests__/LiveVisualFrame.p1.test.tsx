@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat2/client/viz-chart-runtime";
 import { __resetWidgetViewportLruForTests } from "../../../timeline/widgetViewportLru.ts";
 import { V1I18n } from "../../../i18n.tsx";
+import { readLocalApi } from "~/localApi";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -70,15 +71,22 @@ function installDomShims() {
 }
 
 let restoreDomShims: (() => void) | null = null;
+let confirmSpy: ReturnType<typeof vi.spyOn> | null = null;
 
 beforeEach(() => {
   openLinkSpy.mockClear();
   restoreDomShims = installDomShims();
+  const localApi = readLocalApi();
+  if (localApi) {
+    confirmSpy = vi.spyOn(localApi.dialogs, "confirm").mockResolvedValue(true);
+  }
 });
 
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  confirmSpy?.mockRestore();
+  confirmSpy = null;
   restoreDomShims?.();
   restoreDomShims = null;
   document.body.innerHTML = "";
@@ -180,7 +188,7 @@ describe("LiveVisualFrame P1-1 (fullscreen Chart.js/GoatViz runtime + handlers) 
     expect(openLinkSpy).not.toHaveBeenCalled();
     expect(onFollowUp).not.toHaveBeenCalled();
 
-    // With dialogIframe focused (user-active), open-link and follow-up MUST work.
+    // With dialogIframe focused (user-active), open-link requires explicit confirmation and follow-up works.
     dialogIframe!.tabIndex = 0;
     dialogIframe!.focus();
     expect(document.activeElement).toBe(dialogIframe);
@@ -196,7 +204,10 @@ describe("LiveVisualFrame P1-1 (fullscreen Chart.js/GoatViz runtime + handlers) 
           data: { type: "goat/follow-up", prompt: "Drill into Q1", title: "Sales Chart" },
         }),
       );
+      await Promise.resolve();
     });
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(confirmSpy?.mock.calls[0]?.[0]).toContain("https://example.com/docs");
     expect(openLinkSpy).toHaveBeenCalledTimes(1);
     expect(openLinkSpy.mock.calls[0]?.[0]).toBe("https://example.com/docs");
     expect(onFollowUp).toHaveBeenCalledTimes(1);

@@ -1,6 +1,6 @@
 // Settings › Voice: live host speech capability & installed model status + local dictation preferences.
 import type { LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type CSSProperties } from "react";
 import "../i18n/groups/settings.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
@@ -223,6 +223,24 @@ function formatByteSize(bytes: number, locale: WebLocale): string {
   if (bytes < 1024 * 1024 * 1024) return `${fixed(bytes / (1024 * 1024), 1)} MB`;
   return `${fixed(bytes / (1024 * 1024 * 1024), 2)} GB`;
 }
+
+// Installed models sit inside the "Local speech models" card, so they share one recessed tray with hairline row
+// dividers (DESIGN.md NO 6: never a bordered box per row inside a card).
+const MODELS_TRAY_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  borderRadius: 8,
+  backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle))",
+  overflow: "hidden",
+};
+
+const MODELS_TRAY_DIVIDER = "var(--hairline-width, 1px) solid var(--border-subtle, var(--goat2-border))";
+
+const MODELS_TRAY_EMPTY_STYLE: CSSProperties = {
+  ...MODELS_TRAY_STYLE,
+  gap: 4,
+  padding: "10px 12px",
+};
 
 function defaultPushToTalkShortcut(): string {
   if (typeof navigator !== "undefined" && /mac/i.test(navigator.platform ?? "")) {
@@ -485,13 +503,13 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
           )}
 
           {installedModels.length === 0 ? (
-            <div data-voice-models-empty="" style={SUBTLE_BOX_STYLE}>
+            <div data-voice-models-empty="" style={MODELS_TRAY_EMPTY_STYLE}>
               <div style={text(13, INK, 500)}>{webT("settings.voice.modelsEmptyTitle")}</div>
               <div style={text(12, MUTED)}>{webT("settings.voice.modelsEmptyDetail")}</div>
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {installedModels.map((model) => (
+            <div data-voice-models-list="" style={MODELS_TRAY_STYLE}>
+              {installedModels.map((model, index) => (
                 <div
                   key={model.filename}
                   data-voice-model-row={model.filename}
@@ -500,10 +518,8 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                     alignItems: "center",
                     justifyContent: "space-between",
                     gap: 12,
-                    padding: "8px 12px",
-                    borderRadius: 8,
-                    border: `1px solid ${LINE}`,
-                    backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                    padding: "9px 12px",
+                    borderTop: index === 0 ? "none" : MODELS_TRAY_DIVIDER,
                   }}
                 >
                   <span style={{ ...text(13, INK, 500), ...MONO_TEXT }}>{model.filename}</span>

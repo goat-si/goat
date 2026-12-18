@@ -72,5 +72,7 @@ describe("desktop boot without blocking stalls or reloads (P4-A)", () => {
     const info = body("ipcMain.on(IPC_CHANNELS.HOST_INFO", "\n});");
     assert.match(info, /const endpoint = hostEndpointOf\(supervisor\.state\);/u);
     assert.match(info, /wsUrl: null, token: null, build: null/u);
+    // The window's full screen goes with the answer so the first paint after a reload in full screen is right.
+    assert.match(info, /windowFullscreen: BrowserWindow\.fromWebContents\(event\.sender\)\?\.isFullScreen\(\) === true/u);
   });
 });

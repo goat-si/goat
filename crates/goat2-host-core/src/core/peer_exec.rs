@@ -1041,7 +1041,19 @@ impl Host {
             return error;
         }
         let mut decision = Decision::default();
-        let written = self.append_decided(id, |card| decision.events(&action, card, ceiling));
+        // Decided under the thread's write lock: a fenced call changes nothing after its deadline.
+        let passed = goat2_host_ports::brain_deadline::call_brain_deadline_passed;
+        let mut fenced = false;
+        let written = self.append_decided(id, |card| {
+            fenced = passed();
+            match fenced {
+                true => Vec::new(),
+                false => decision.events(&action, card, ceiling),
+            }
+        });
+        if fenced {
+            return crate::bot::pool_brain::deadline_refusal();
+        }
         if let Some(error) = decision.refusal {
             return error;
         }
@@ -1061,8 +1073,10 @@ impl Host {
                 .into_iter()
                 .filter(|side| side.side_chat_of.as_ref() == Some(id))
             {
-                let appended =
-                    self.append_decided(&side.id, |card| cascade.side_change(card, ceiling));
+                let appended = self.append_decided(&side.id, |card| match passed() {
+                    true => Vec::new(),
+                    false => cascade.side_change(card, ceiling),
+                });
                 if cascade.archive && matches!(appended, Ok(Some(_))) {
                     closed.push(side.id);
                 }

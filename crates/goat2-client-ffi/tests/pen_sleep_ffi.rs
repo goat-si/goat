@@ -1,6 +1,6 @@
 //! L2-C-wire: the sleep ingress FFI (src/pen_sleep_ffi.rs) end to end in process. Handle lifecycle and owners, Go
 //! interop through the exports, N1 undo calls, and the relay pull, ACK and post against a loopback fake relay that
-//! rebuilds Go's canonical messages (pen/mobile/sleep_ingress.go SleepIngress{Pull,Ack,Post}Message) and verifies every
+//! rebuilds Go's canonical messages (SleepIngress{Pull,Ack,Post}Message of the deleted Go phone client) and verifies every
 //! signature under the phone signer of the Go conformance vector
 //! pen/conformance-vectors/05-identity-login.json phoneFromNoiseKey.
 //!

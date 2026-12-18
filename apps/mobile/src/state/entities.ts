@@ -30,7 +30,7 @@ import { threadChipTargets } from "../lib/enrichedLinkPresentation";
 import { boundedAtomFamily } from "../lib/boundedAtomFamily";
 import { resolveMobileThreadLink } from "../lib/mobileThreadLinks";
 import { resolveProjectChipIcon } from "../lib/projectIcon";
-import { projectGlyphImageAtom, projectGlyphKey } from "../native/ProjectChipIconImages";
+import { projectGlyphImageAtom, projectGlyphKey } from "../native/projectChipIconStore";
 import { useAppChipIcons } from "./appChipIcons";
 import { projectFaviconUrlAtom } from "./assets";
 import { environmentProjects } from "./projects";

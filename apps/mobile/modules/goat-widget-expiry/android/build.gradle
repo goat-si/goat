@@ -11,6 +11,11 @@ android {
     minSdkVersion rootProject.ext.minSdkVersion
     targetSdkVersion rootProject.ext.targetSdkVersion
   }
+  sourceSets {
+    main {
+      java.srcDirs += ['../../../../../native/android/libs/goat-widget-expiry-core/src/main/java']
+    }
+  }
   testOptions {
     unitTests.includeAndroidResources = true
   }

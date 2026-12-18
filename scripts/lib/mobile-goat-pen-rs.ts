@@ -16,6 +16,7 @@ export const GOAT_PEN_RS_BUILD = NodePath.join(REPO_ROOT, "apps/mobile/modules/g
 interface GoatPenRsLinkState {
   readonly linkMode: (env: NodeJS.ProcessEnv) => GoatPenRsMode;
   readonly artifactState: (platform: "ios") => { readonly ready: boolean; readonly problems: ReadonlyArray<string> };
+  readonly sourceFingerprint: (repoRoot?: string) => string;
 }
 export const goatPenRsLinkState = NodeModule.createRequire(import.meta.url)(
   "../../apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs",

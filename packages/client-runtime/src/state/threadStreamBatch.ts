@@ -1,6 +1,7 @@
 import type {
   OrchestrationV2ResolvedThreadStreamItem,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
 } from "@goat2/contracts";
 import { boundedSnapshotProjection } from "@goat2/shared/orchestrationV2BoundedSnapshot";
 import * as Option from "effect/Option";
@@ -93,6 +94,156 @@ export function splitColdSnapshotCatchUp(
   return undefined;
 }
 
+function isCoalescableTurnItemPayload(payload: OrchestrationV2TurnItem): boolean {
+  return (
+    payload.type === "assistant_message" ||
+    payload.type === "reasoning" ||
+    payload.type === "proposed_plan" ||
+    payload.type === "command_execution" ||
+    payload.type === "file_change"
+  );
+}
+
+function isCoalescablePreparedDelta(
+  entry: PreparedThreadStreamItem,
+): entry is Extract<PreparedThreadStreamItem, { readonly kind: "event" }> {
+  if (entry.kind !== "event") return false;
+  const event = entry.item.event;
+  if (event.type === "message.updated") return true;
+  if (event.type === "turn-item.updated") {
+    return isCoalescableTurnItemPayload(event.payload);
+  }
+  return false;
+}
+
+function canSupersedeTurnItem(
+  earlier: OrchestrationV2TurnItem,
+  later: OrchestrationV2TurnItem,
+): boolean {
+  if (
+    earlier.type !== later.type ||
+    earlier.ordinal !== later.ordinal ||
+    earlier.runId !== later.runId
+  ) {
+    return false;
+  }
+  if (
+    (earlier.nativeItemRef?.driver ?? null) !== (later.nativeItemRef?.driver ?? null) ||
+    (earlier.nativeItemRef?.nativeId ?? null) !== (later.nativeItemRef?.nativeId ?? null)
+  ) {
+    return false;
+  }
+  // applyOrchestrationV2ProjectionEvent always preserves the first seen deferredWork metadata on
+  // an item across subsequent updates, so never drop an earlier event that carries deferredWork.
+  if (earlier.deferredWork !== undefined) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Coalesces redundant streaming deltas within each contiguous single-message / single-turn-item
+ * segment (broken by snapshots, `synchronized`, unknown events, non-delta lifecycle events, or a
+ * second distinct message ID or turn-item ID).
+ *
+ * Bounding each segment to at most one message ID and at most one turn-item ID guarantees:
+ * - first-insert ordering across distinct messages or turn items is never reordered;
+ * - partial-timeline watermarks cannot be advanced by another item before a new item's first insert;
+ * - the trailing event's `sequence` and `occurredAt` are preserved;
+ * - any `message.updated` needed to restore a kept `textOmitted: true` `turn-item.updated` is kept.
+ */
+function coalescePreparedStreamItems(
+  items: ReadonlyArray<PreparedThreadStreamItem>,
+): ReadonlyArray<PreparedThreadStreamItem> {
+  if (items.length <= 1) return items;
+
+  let keep: Uint8Array | undefined;
+  let droppedAny = false;
+  let index = 0;
+
+  while (index < items.length) {
+    const first = items[index]!;
+    if (!isCoalescablePreparedDelta(first)) {
+      index += 1;
+      continue;
+    }
+
+    const runStart = index;
+    let activeMessageKey: string | null = null;
+    let activeTurnItemKey: string | null = null;
+    if (first.item.event.type === "message.updated") {
+      activeMessageKey = `${first.item.event.threadId}\u0000${first.item.event.payload.id}`;
+    } else if (first.item.event.type === "turn-item.updated") {
+      activeTurnItemKey = `${first.item.event.threadId}\u0000${first.item.event.payload.id}`;
+    }
+    index += 1;
+
+    while (index < items.length) {
+      const candidate = items[index]!;
+      if (!isCoalescablePreparedDelta(candidate)) break;
+      const event = candidate.item.event;
+      if (event.type === "message.updated") {
+        const key = `${event.threadId}\u0000${event.payload.id}`;
+        if (activeMessageKey === null) {
+          activeMessageKey = key;
+        } else if (activeMessageKey !== key) {
+          break;
+        }
+      } else if (event.type === "turn-item.updated") {
+        const key = `${event.threadId}\u0000${event.payload.id}`;
+        if (activeTurnItemKey === null) {
+          activeTurnItemKey = key;
+        } else if (activeTurnItemKey !== key) {
+          break;
+        }
+      }
+      index += 1;
+    }
+
+    const runEnd = index;
+    if (runEnd - runStart <= 1) continue;
+
+    let keptTurnItem: OrchestrationV2TurnItem | undefined;
+    let seenMessage = false;
+    let pinnedMessageKey: string | null = null;
+
+    for (let cursor = runEnd - 1; cursor >= runStart; cursor -= 1) {
+      const entry = items[cursor] as Extract<PreparedThreadStreamItem, { readonly kind: "event" }>;
+      const event = entry.item.event;
+      if (event.type === "turn-item.updated") {
+        const payload = event.payload;
+        if (keptTurnItem !== undefined && canSupersedeTurnItem(payload, keptTurnItem)) {
+          keep ??= new Uint8Array(items.length).fill(1);
+          keep[cursor] = 0;
+          droppedAny = true;
+          continue;
+        }
+        keptTurnItem = payload;
+        if (payload.type === "assistant_message" && payload.textOmitted === true) {
+          pinnedMessageKey = `${event.threadId}\u0000${payload.messageId}`;
+        }
+      } else if (event.type === "message.updated") {
+        const messageKey = `${event.threadId}\u0000${event.payload.id}`;
+        if (seenMessage && pinnedMessageKey !== messageKey) {
+          keep ??= new Uint8Array(items.length).fill(1);
+          keep[cursor] = 0;
+          droppedAny = true;
+          continue;
+        }
+        seenMessage = true;
+        if (pinnedMessageKey === messageKey) pinnedMessageKey = null;
+      }
+    }
+  }
+
+  if (!droppedAny || keep === undefined) return items;
+  const coalesced: PreparedThreadStreamItem[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (keep[i] === 1) coalesced.push(items[i]!);
+  }
+  return coalesced;
+}
+
 export function prepareThreadStreamBatch(
   items: ReadonlyArray<OrchestrationV2ResolvedThreadStreamItem>,
   appliedSequence: number,
@@ -143,7 +294,13 @@ export function prepareThreadStreamBatch(
       prepared.push({ kind: "unknown-event", eventType: item.eventType, sequence });
     }
   }
-  return { items: prepared, sequence, sequenceChanged, sawSynchronized, sawSnapshot };
+  return {
+    items: coalescePreparedStreamItems(prepared),
+    sequence,
+    sequenceChanged,
+    sawSynchronized,
+    sawSnapshot,
+  };
 }
 
 /**

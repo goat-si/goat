@@ -507,7 +507,7 @@ impl Host {
             kill_engine_group(group);
         }
         self.engine_groups_changed();
-        let tasks: Vec<_> = self.inner.tasks.lock().expect("tasks").drain(..).collect();
+        let tasks = self.inner.tasks.lock().expect("tasks").drain();
         for task in &tasks {
             task.abort();
         }
@@ -547,7 +547,13 @@ impl Host {
         self.shutdown_bot_channels().await;
         crate::channels::slack_runtime::shutdown(self).await;
         let store = self.inner.store.clone();
-        let _ = tokio::task::spawn_blocking(move || store.flush()).await;
+        // The store's own workers (thread compaction) stop first, so none of them keeps the store
+        // (and its lock) past this host; a running compaction finishes, queued ones are dropped.
+        let _ = tokio::task::spawn_blocking(move || {
+            store.stop_background_work();
+            store.flush()
+        })
+        .await;
         self.inner.card_forward.stop();
         let release = Instant::now() + Duration::from_secs(2);
         while std::sync::Arc::strong_count(&self.inner) > 1 && Instant::now() < release {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { highlightCode } from "../../lib/highlights";
+import { runMemoryWarningEvictions } from "../../lib/memoryWarningHooks";
 
 import type { NativeReviewDiffRow } from "./nativeReviewDiffSurface";
 import type { NativeReviewDiffFile } from "./nativeReviewDiffTypes";
@@ -681,6 +682,35 @@ it("reuses full native records across viewport and theme changes and evicts old 
   await highlightNativeReviewDiffVisibleRows({ ...input, files });
   expect(tokenization.calls).toHaveLength(9);
   expect(tokenization.calls.at(-1)).toBe(sources[0]!.newContents);
+});
+
+it("evicts tokenCache entries when a memory warning fires", async () => {
+  const source = { oldContents: "", newContents: "const evictMe = 42;" };
+  const rows = [
+    makeLine({
+      id: "evict-line",
+      content: "const evictMe = 42;",
+      change: "add",
+      oldLineNumber: null,
+      newLineNumber: 1,
+    }),
+  ];
+  const files = [{ ...TYPESCRIPT_FILE, loadContents: async () => source }];
+  const input = {
+    rows,
+    files,
+    scheme: "dark" as const,
+    firstRowIndex: 0,
+    lastRowIndex: 0,
+    overscanRows: 0,
+  };
+  await highlightNativeReviewDiffVisibleRows(input);
+  await highlightNativeReviewDiffVisibleRows(input);
+  expect(tokenization.calls).toEqual([source.newContents]);
+
+  runMemoryWarningEvictions();
+  await highlightNativeReviewDiffVisibleRows(input);
+  expect(tokenization.calls).toEqual([source.newContents, source.newContents]);
 });
 
 it("reuses segment records across themes and replaces records when the language changes", async () => {

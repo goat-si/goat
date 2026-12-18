@@ -57,6 +57,10 @@ export interface RoutineEntry {
    * A bot owns a routine when this is its sessionThreadId (GOAT 1 botRoutines.ts: task.threadId === botThreadId).
    */
   readonly boundThreadId: string | null;
+  /** Optional 0-token shell pre-check command run before waking the agent. */
+  readonly gateScript?: string | null;
+  /** Optional timeout (ms, 100..=120_000) for the pre-check command. */
+  readonly gateTimeoutMs?: number | null;
 }
 
 export interface CreateRoutineInput {
@@ -68,6 +72,10 @@ export interface CreateRoutineInput {
   readonly projectTitle?: string | null;
   /** The bot chat (sessionThreadId) runs post into; null or omitted starts a new thread per run. */
   readonly boundThreadId?: string | null;
+  /** Optional 0-token shell pre-check command. */
+  readonly gateScript?: string | null;
+  /** Optional timeout (ms, 100..=120_000) for the pre-check command. */
+  readonly gateTimeoutMs?: number | null;
 }
 
 /** A partial update; an omitted field keeps its stored value. */
@@ -75,6 +83,10 @@ export interface UpdateRoutineInput {
   /** A thread id binds the routine to that chat; null unbinds it (update_scheduled_task present_nullable). */
   readonly boundThreadId?: string | null;
   readonly notificationPolicy?: RoutineNotificationPolicy;
+  /** Present-nullable pre-check command: string sets/replaces, null clears, omitted preserves. */
+  readonly gateScript?: string | null;
+  /** Present-nullable pre-check timeout (ms): number sets/replaces, null resets to default, omitted preserves. */
+  readonly gateTimeoutMs?: number | null;
 }
 
 /** A bot a routine can belong to: its runs post into the bot's own chat. */

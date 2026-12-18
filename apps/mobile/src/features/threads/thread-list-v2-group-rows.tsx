@@ -7,6 +7,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { useSafeGT } from "../../i18n/safeGT";
 import { threadListV2ShowMoreAccessibilityLabel } from "./threadListV2";
+import { THREAD_LIST_V2_LAUNCH_PAGE } from "./threadListV2LaunchFold";
+import { ThreadListRowVisibility } from "./thread-list-row-visibility";
 import type { usePagedThreadList } from "./usePagedThreadList";
 
 /** How far each launch level indents its rows. */
@@ -25,10 +27,13 @@ function mutedText(pane: "screen" | "sidebar" | undefined) {
 /** A thread folded under its launcher, one indent deeper per level. */
 export function ThreadListV2Nested(props: {
   readonly depth: number;
+  readonly rowKey?: string;
   readonly children: ReactNode;
 }) {
   return props.depth > 0 ? (
-    <View style={{ paddingLeft: props.depth * LAUNCH_GROUP_INDENT }}>{props.children}</View>
+    <ThreadListRowVisibility rowKey={props.rowKey}>
+      <View style={{ paddingLeft: props.depth * LAUNCH_GROUP_INDENT }}>{props.children}</View>
+    </ThreadListRowVisibility>
   ) : (
     props.children
   );
@@ -91,10 +96,12 @@ export const ThreadListV2LaunchMoreRow = memo(function ThreadListV2LaunchMoreRow
   readonly pane?: "screen" | "sidebar";
   readonly onShowAll: (parentKey: string) => void;
 }) {
+  // One press adds the next page only (THREAD_LIST_V2_LAUNCH_PAGE), never every hidden thread.
+  const next = Math.min(THREAD_LIST_V2_LAUNCH_PAGE, props.hidden);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Show ${props.hidden} more launched threads`}
+      accessibilityLabel={`Show ${next} more of ${props.hidden} launched threads`}
       onPress={() => props.onShowAll(props.parentKey)}
       className="min-h-[30px] flex-row items-center"
       style={({ pressed }) => ({
@@ -102,7 +109,7 @@ export const ThreadListV2LaunchMoreRow = memo(function ThreadListV2LaunchMoreRow
         paddingLeft: (props.depth + 1) * LAUNCH_GROUP_INDENT + 18,
       })}
     >
-      <Text className={cn("text-xs", mutedText(props.pane))}>+{props.hidden} more</Text>
+      <Text className={cn("text-xs", mutedText(props.pane))}>+{next} more</Text>
     </Pressable>
   );
 });

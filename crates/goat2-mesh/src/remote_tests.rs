@@ -606,3 +606,87 @@ fn events_go_out_in_change_order_across_a_detach_and_reattach() {
     assert_eq!(seqs, sorted, "published in change order");
     assert_eq!(seqs.len(), 2);
 }
+
+#[test]
+fn hundred_machines_20k_threads_inbox_fan_in_is_complete_and_silent_on_quiet_churn() {
+    let hub = RemoteCards::new(NonZeroUsize::new(1_500).unwrap());
+    let mut feeds = Vec::with_capacity(100);
+    for m in 1..=100usize {
+        let node = format!("node-{m:03}");
+        let mut feed = hub.attach(machine(&node)).unwrap();
+        feed.apply(|p| {
+            let mut out = Vec::new();
+            for t in 0..200usize {
+                let mut c = card(&format!("m{m:03}-t{t:04}"), (t + 1) as u64);
+                c.updated_at = format!(
+                    "2026-12-18T{:02}:{:02}:{:02}Z",
+                    (t / 60) % 24,
+                    t % 60,
+                    m % 60
+                );
+                // 50 concurrent needs_you items spread across machines #2, #4, ..., #100
+                // (plus swap #96 -> #95 so machine #95 and #100 are explicitly covered).
+                if t == 199 && (m % 2 == 0 || m == 95) && m != 96 {
+                    c.status = goat2_contracts::ThreadStatus::NeedsYou;
+                    c.needs_you = Some(goat2_contracts::NeedsYou {
+                        kind: goat2_contracts::RequestKind::Approval,
+                        summary: format!("Approve on {node}"),
+                    });
+                    c.needs_you_at = Some(c.updated_at.clone());
+                    c.open_asks = 1;
+                }
+                out.extend(p.changed(c));
+            }
+            out.extend(p.caught_up(Epoch::new(format!("ep-{m}")), 200));
+            (out, ())
+        });
+        feeds.push(feed);
+    }
+
+    let mut inbox_rx = hub.watch_inbox();
+    let _ = *inbox_rx.borrow_and_update();
+
+    let snap = hub.inbox_snapshot();
+    assert_eq!(snap.len(), 50, "all 50 machines with needs_you appear");
+    let nodes: Vec<&str> = snap.iter().map(|m| m.machine.node_id.as_str()).collect();
+    assert!(nodes.contains(&"node-095"), "machine #95 must be present");
+    assert!(nodes.contains(&"node-100"), "machine #100 must be present");
+
+    // Quiet card churn across all 100 machines must NOT wake `watch_inbox`.
+    for (idx, feed) in feeds.iter_mut().enumerate() {
+        let m = idx + 1;
+        let quiet = card(&format!("m{m:03}-quiet-live"), 201);
+        feed.apply(|p| (p.changed(quiet), ()));
+    }
+    assert!(
+        !inbox_rx.has_changed().unwrap(),
+        "quiet churn across 100 machines must not wake watch_inbox"
+    );
+
+    // Adding a new needs_you on machine #1 immediately wakes `watch_inbox`.
+    let mut urgent = card("m001-urgent", 202);
+    urgent.status = goat2_contracts::ThreadStatus::NeedsYou;
+    urgent.needs_you = Some(goat2_contracts::NeedsYou {
+        kind: goat2_contracts::RequestKind::Decision,
+        summary: "Urgent decision on node-001".into(),
+    });
+    feeds[0].apply(|p| (p.changed(urgent), ()));
+    assert!(
+        inbox_rx.has_changed().unwrap(),
+        "new needs_you must wake watch_inbox"
+    );
+    assert_eq!(hub.inbox_snapshot().len(), 51);
+
+    // Scoped visit_cards on machine #100 touches ONLY machine #100's 201 cards.
+    let mut visited_m100 = 0usize;
+    hub.visit_cards(Some("node-100"), |m, _| {
+        assert_eq!(m.node_id, "node-100");
+        visited_m100 += 1;
+    });
+    assert_eq!(visited_m100, 201);
+
+    // Full visit_cards sees all 20,101 cards across 100 machines.
+    let mut total_visited = 0usize;
+    hub.visit_cards(None, |_, _| total_visited += 1);
+    assert_eq!(total_visited, 100 * 201 + 1);
+}

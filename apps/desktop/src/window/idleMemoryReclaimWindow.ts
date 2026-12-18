@@ -144,6 +144,11 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
     try {
       if (owned) debuggerApi.attach("1.3");
       await debuggerApi.sendCommand("HeapProfiler.collectGarbage");
+      try {
+        await debuggerApi.sendCommand("Memory.purgeMemory");
+      } catch {
+        // Best-effort Blink/PartitionAlloc cache purge; HeapProfiler.collectGarbage already ran.
+      }
       return true;
     } catch (error) {
       options.log("idle reclaim: full GC unavailable: " + String(error));
