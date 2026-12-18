@@ -196,12 +196,13 @@ enum RevKind {
     Node,
 }
 
-type RevKey = (RevKind, String);
+/// A revocation target. Keys and reasons are shared, immutable text, so a snapshot copies handles under the lock.
+type RevKey = (RevKind, Arc<str>);
 
 #[derive(Clone, Debug)]
 struct RevEntry {
     event_id: u64,
-    reason: String,
+    reason: Arc<str>,
     revoked_at: GoTime,
     expires_at: GoTime,
     seq: u64,
@@ -256,7 +257,7 @@ impl StoreInner {
             }
             e.event_id = ev.event_id;
             if !ev.reason.is_empty() {
-                e.reason.clone_from(&ev.reason);
+                e.reason = Arc::from(ev.reason.as_str());
             }
             e.seq = seq;
             self.order.insert((e.expires_at, seq, k));
@@ -267,7 +268,7 @@ impl StoreInner {
             k,
             RevEntry {
                 event_id: ev.event_id,
-                reason: ev.reason.clone(),
+                reason: Arc::from(ev.reason.as_str()),
                 revoked_at: ev.revoked_at,
                 expires_at: ev.expires_at,
                 seq,
@@ -290,13 +291,13 @@ pub struct RevocationStore {
 fn keys_of(ev: &RevocationEvent) -> Vec<RevKey> {
     let mut keys = Vec::with_capacity(3);
     if !ev.jti.is_empty() {
-        keys.push((RevKind::Jti, ev.jti.clone()));
+        keys.push((RevKind::Jti, Arc::from(ev.jti.as_str())));
     }
     if !ev.subject.is_empty() {
-        keys.push((RevKind::Sub, ev.subject.clone()));
+        keys.push((RevKind::Sub, Arc::from(ev.subject.as_str())));
     }
     if !ev.node_id.is_empty() {
-        keys.push((RevKind::Node, ev.node_id.clone()));
+        keys.push((RevKind::Node, Arc::from(ev.node_id.as_str())));
     }
     keys
 }
@@ -374,22 +375,34 @@ impl RevocationStore {
     /// event id and sorted, and the latest id. Where entries of one event carry different reasons Go picks one in map
     /// order; this picks the jti's, then the subject's, then the node's.
     pub fn snapshot_since(&self, after: u64, now: GoTime) -> (Vec<RevocationEvent>, u64) {
+        let (hits, latest) = self.matching_since(after, now);
+        (self.merge(hits), latest)
+    }
+
+    /// The store's part of a snapshot, under its lock: prune, then copy the handles of the entries above the cursor.
+    fn matching_since(&self, after: u64, now: GoTime) -> (Vec<(RevKey, RevEntry)>, u64) {
         let mut st = self.lock();
         st.prune(now);
         let latest = st.next_event_id;
         let after = if after > latest { 0 } else { after };
-        let mut keys: Vec<&RevKey> = st.entries.keys().collect();
-        keys.sort();
+        let hits = st
+            .entries
+            .iter()
+            .filter(|(_, e)| e.event_id > after)
+            .map(|(k, e)| (k.clone(), e.clone()))
+            .collect();
+        (hits, latest)
+    }
+
+    /// The rest of a snapshot, with no lock held: sort the matching entries and merge them by event id.
+    fn merge(&self, mut hits: Vec<(RevKey, RevEntry)>) -> Vec<RevocationEvent> {
+        hits.sort_by(|a, b| a.0.cmp(&b.0));
         let mut by_id: std::collections::BTreeMap<u64, RevocationEvent> = Default::default();
-        for k in keys {
-            let e = &st.entries[k];
-            if e.event_id <= after {
-                continue;
-            }
+        for (k, e) in hits {
             let ev = by_id.entry(e.event_id).or_insert_with(|| RevocationEvent {
                 epoch: self.epoch.clone(),
                 event_id: e.event_id,
-                reason: e.reason.clone(),
+                reason: e.reason.to_string(),
                 revoked_at: e.revoked_at,
                 expires_at: e.expires_at,
                 ..RevocationEvent::default()
@@ -401,19 +414,18 @@ impl RevocationStore {
                 ev.expires_at = e.expires_at;
             }
             if ev.reason.is_empty() {
-                ev.reason.clone_from(&e.reason);
+                ev.reason = e.reason.to_string();
             }
-            match k.0 {
-                RevKind::Jti => ev.jti.clone_from(&k.1),
-                RevKind::Sub => ev.subject.clone_from(&k.1),
-                RevKind::Node => ev.node_id.clone_from(&k.1),
-            }
+            let target = match k.0 {
+                RevKind::Jti => &mut ev.jti,
+                RevKind::Sub => &mut ev.subject,
+                RevKind::Node => &mut ev.node_id,
+            };
+            *target = k.1.to_string();
         }
-        (by_id.into_values().collect(), latest)
+        by_id.into_values().collect()
     }
 
-    /// `IsRevokedAt`: the jti, the subject (for tokens issued at or before its revocation, or with a zero `iat`),
-    /// or the node is revoked at `now`. Expired entries met are dropped.
     pub fn is_revoked_at(
         &self,
         jti: &str,
@@ -425,20 +437,20 @@ impl RevocationStore {
         let mut st = self.lock();
         if !jti.is_empty()
             && st
-                .lookup_live(&(RevKind::Jti, jti.to_owned()), now)
+                .lookup_live(&(RevKind::Jti, Arc::from(jti)), now)
                 .is_some()
         {
             return true;
         }
         if !sub.is_empty()
-            && let Some(e) = st.lookup_live(&(RevKind::Sub, sub.to_owned()), now)
+            && let Some(e) = st.lookup_live(&(RevKind::Sub, Arc::from(sub)), now)
             && (iat.is_zero() || !iat.after(e.revoked_at))
         {
             return true;
         }
         !node_id.is_empty()
             && st
-                .lookup_live(&(RevKind::Node, node_id.to_owned()), now)
+                .lookup_live(&(RevKind::Node, Arc::from(node_id)), now)
                 .is_some()
     }
 
@@ -598,8 +610,11 @@ impl Revocations {
         } else {
             after_id
         };
-        let (snapshot, latest) = self.store.snapshot_since(after, now);
+        // Registration and the store's part of the snapshot happen under the subscribers' lock, so no event falls
+        // between them; sorting and merging wait until it is released.
+        let (hits, latest) = self.store.matching_since(after, now);
         drop(hub);
+        let snapshot = self.store.merge(hits);
         Ok(Resume {
             sub,
             snapshot,

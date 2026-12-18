@@ -234,8 +234,15 @@ impl StreamLoop {
                 Some(lines) => lines,
                 None => {
                     // A subscriber that lost events catches up from a full snapshot (Go's resync case).
+                    // The full snapshot is built on a blocking thread, off the runtime's workers.
                     let now = GoTime::from_system(self.clock.now());
-                    let (snap, latest) = self.rev.store().snapshot_since(0, now);
+                    let rev = Arc::clone(&self.rev);
+                    let Ok((snap, latest)) =
+                        tokio::task::spawn_blocking(move || rev.store().snapshot_since(0, now))
+                            .await
+                    else {
+                        return;
+                    };
                     let resync = control_line("resync", &self.epoch, latest, self.sse);
                     if !self.send(&mut stop, resync).await
                         || !self.send_events(&mut stop, &snap).await
