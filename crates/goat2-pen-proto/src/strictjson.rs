@@ -306,4 +306,24 @@ mod tests {
         assert_eq!(std_b64_decode("AQID-g=="), None);
         assert_eq!(std_b64_decode(""), Some(vec![]));
     }
+
+    #[test]
+    fn duplicate_string_members_with_mixed_lengths_follow_go_linearly() {
+        let big = "X".repeat(8192);
+        let mut parts = vec![format!(r#""s":"{big}""#)];
+        for i in 0..500 {
+            parts.push(format!(r#""s":"v{i}""#));
+        }
+        parts.push(r#""s":null"#.into());
+        let raw = format!("{{{}}}", parts.join(","));
+        let v = parse(raw.as_bytes()).expect("parse");
+        let f = Fields::of(&v, &["s"]).expect("fields");
+        assert_eq!(f.string_zeroizing("s").expect("decode").as_str(), "v499");
+
+        // A later non-string duplicate still triggers the Go type error.
+        let bad = format!(r#"{{"s":"{big}","s":"short","s":123}}"#);
+        let bv = parse(bad.as_bytes()).expect("parse bad");
+        let bf = Fields::of(&bv, &["s"]).expect("fields bad");
+        assert!(bf.string_zeroizing("s").is_err());
+    }
 }

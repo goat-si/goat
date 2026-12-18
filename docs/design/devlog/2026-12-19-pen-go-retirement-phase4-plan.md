@@ -22,7 +22,7 @@ Measured on `origin/goat2` (`f6d8e54323`):
 | `crates/goat2-pen-node` | 3 | 177 (53,970) | 56 (20,274) | 233 (74,244) | Merged P2-A..P2-I (`#6342` P2-G, `#6396`); `#6406` (`feat/p2-2b-wire-g2b`, `5a23bdf0d0`) wires accounts, clients, dashboard & Gate G2b |
 | `crates/goat2-pen-relay` | 3 | 20 (2,299) | 3 (1,817) | 23 (4,116) | P3-0 + P3-B v2 tunnel (`#6365`) merged; open PRs: `#6399` (P3-A core/room/transport/budget), `#6385` (P3-C policy/accounting), `#6398` (P3-D serve/extensions) |
 | `crates/goat2-pen-cli` | 4 | 37 (8,153) | 17 (6,178) | 54 (14,331) | Merged P1-C..P2-I verbs; OS service lifecycle (`up`/`down`/`login`), `relay serve` (`#6398`), `relay check` (P3-E) remaining |
-| `crates/goat2-mobile-transport` | 2 | 34 (21,276) | 22 (13,654) | 56 (34,930) | Merged; Go Pen deleted from phone in L3-B (`#6334`, `ab47b192da`) |
+| `crates/goat2-mobile-transport` | 0 | 34 (21,276) | 22 (13,654) | 56 (34,930) | Merged; Go Pen deleted from phone in L3-B (`#6334`, `ab47b192da`) |
 | **Total Rust Pen** | — | **370 (117,003)** | **120 (53,477)** | **490 (170,480)** | — |
 
 ## Complete Go `pen/` Package Inventory vs Rust Replacements
@@ -41,7 +41,7 @@ Every `.go` package under `pen/` on `origin/goat2` (`f6d8e54323`):
 | `pen/internal/session` | 4 (890) | 10 (2,176) | `pen/internal/session/session.go` | `goat2-pen-proto/src/pen/noise.rs` (`SessionPayload` at `:99`), `goat2-pen-proto/src/pq.rs` | Replaced (X-1/X-2); delete in 4c |
 | `pen/internal/stream` | 1 (284) | 2 (386) | `pen/internal/stream/stream.go:1` | `goat2-pen-proto/src/pen/stream.rs`, `goat2-pen-net/src/splice.rs` | Replaced; delete in 4c |
 | `pen/internal/relay` | 5 (2,830) | 15 (3,079) | `pen/internal/relay/{conn,uplink,socket,tunnel,direct}.go` | `goat2-pen-net/src/{conn,direct,socket,tunnels,uplink,ws}.rs` | Replaced; delete in 4c |
-| `pen/internal/pathrace` | 1 (577) | 9 (1,035) | `pen/internal/pathrace/pathrace.go:1` | `goat2-pen-net/src/pathrace.rs` | Replaced; decouple `seam_contracts.rs:10` before 4c |
+| `pen/internal/pathrace` | 1 (577) | 9 (1,035) | `pen/internal/pathrace/pathrace.go:1` | `goat2-pen-net/src/pathrace/mod.rs` | Replaced; decouple `seam_contracts.rs:10` before 4c |
 | `pen/internal/traffic` | 2 (230) | 3 (241) | `pen/internal/traffic/meter.go:1` | `goat2-pen-net/src/traffic.rs` | Replaced; delete in 4c |
 | `pen/internal/directaddrs` | 1 (131) | 1 (86) | `pen/internal/directaddrs/directaddrs.go:1` | `goat2-pen-discovery/src/directaddrs.rs` + `src/directaddrs/` | Replaced; delete in 4c |
 | `pen/internal/magicdns` | 3 (634) | 2 (788) | `pen/internal/magicdns/dial.go:1` | `goat2-pen-discovery/src/magicdns.rs` + `src/magicdns/` | Replaced; delete in 4c |
@@ -95,11 +95,11 @@ Deleting `pen/` without relocating these files breaks `cargo build`, `cargo test
 
 Verified inventory of direct Go-command Rust test files: **29 files** on `origin/goat2` (`28` `Command::new("go")` + `crates/goat2-pen-cli/tests/oracle.rs:40,58-75` calling `scrubbed("go")` and `pen/scripts/devsrc.sh`), growing to **32 files** on `#6406` (adding `crates/goat2-pen-cli/tests/g2_support/account.rs:34`, `g2_support/phone.rs:305`, `crates/goat2-pen-node/tests/p2h3_grants.rs:82`), plus indirect Go oracle helpers:
 
-- **Go login issuer (`pen/internal/logintest/cmd/logintest`)**: spawned by `crates/goat2-pen-node/tests/p2g_*.rs`, `crates/goat2-pen-cli/src/verbs/login_tests.rs:51`, `crates/goat2-pen-cli/tests/p2g_login_diff.rs:38`, `crates/goat2-mobile-transport/tests/svc_l2a_support/mod.rs:99`, `crates/goat2-client-ffi/tests/pen_go_support/mod.rs:44`, `crates/goat2-host/tests/seam_contracts.rs:85`, and `#6406`'s `g2_support/account.rs:34`.
+- **Go login issuer (`pen/internal/logintest/cmd/logintest`)**: spawned by `crates/goat2-pen-node/tests/p2g_*.rs`, `crates/goat2-pen-cli/src/verbs/login_tests.rs:51`, `crates/goat2-pen-cli/tests/p2g_login_diff.rs:38`, `crates/goat2-mobile-transport/tests/svc_l2a_support/mod.rs:99`, `crates/goat2-host/tests/seam_contracts.rs:85`, and `#6406`'s `g2_support/account.rs:34`.
   - **Pre-deletion requirement**: Port a lightweight Rust test-only mock login/entitlement HTTP server (implementing `start`, `wait`, `register`, `entitlement`, `refresh`, `vouch`, `forget`, `delete`, JWKS, **and** the issuer-to-relay room isolation contract tested at `seam_contracts.rs:81-105`).
-- **Go relay (`pen/internal/relaytest/cmd/relaytest` and `pen/.`)**: spawned by `crates/goat2-pen-net/tests/common/mod.rs`, `crates/goat2-pen-node/tests/p2{b,c,d,f,g,h,i}_*`, `crates/goat2-pen-cli/tests/{t3_control,g2_support}`, `crates/goat2-pen-relay/tests/p3b_go_parity.rs:46`, `crates/goat2-mobile-transport/tests/{pen_rust_to_go_interop,svc_l2b_relay_interop}.rs`, `crates/goat2-client-ffi/tests/pen_transport_ffi.rs:45`, and `#6406`'s `p2h3_grants.rs:82`.
+- **Go relay & main binary (`pen/internal/relaytest/cmd/relaytest` and `pen/.`)**: spawned by `crates/goat2-pen-net/tests/common/mod.rs`, `crates/goat2-pen-node/tests/p2{b,c,d,f,g,h,i}_*`, `crates/goat2-pen-cli/tests/{t3_control,g2_support}`, `crates/goat2-pen-relay/tests/p3b_go_parity.rs:46`, `crates/goat2-mobile-transport/tests/{pen_rust_to_go_interop,svc_l2b_relay_interop}.rs`, `crates/goat2-client-ffi/tests/{pen_go_support/mod.rs:39-49,pen_transport_ffi.rs:45}` (builds the main Go `goat2-pen` binary).
   - **Pre-deletion requirement**: Once `goat2-pen-relay` (P3-A..D) is merged and Gate G3 passes, switch non-parity tests to in-process `goat2-pen-relay` and retire Go-vs-Rust parity suites in Phase 4c after freezing wire transcripts.
-- **Go phone oracle (`pen/internal/phoneoracle`), admission oracles & state/initiator helpers (`pen/conformance-vectors/host`)**: spawned by `crates/goat2-pen-node/tests/p2h_support.rs:683,777-792` (phone-oracle overlay), `#6406`'s `g2_support/phone.rs:305`, `crates/goat2-pen-node/src/account/admission/tests/{go_interop.rs:212,go_oracle.rs:188-209,cross_joiner.rs:57-76}`, `crates/goat2-pen-node/src/account/codes/tests/harness.rs:352`, `crates/goat2-pen-store/tests/state_go_interop.rs:59-75`, `crates/goat2-pen-proto/tests/proto_go_initiator.rs:46`, `crates/goat2-pen-discovery/tests/discovery_live.rs:36`, `crates/goat2-pen-cli/tests/oracle.rs:40,58-75`.
+- **Go phone oracle (`pen/internal/phoneoracle`), session/admission oracles & state/initiator helpers (`pen/conformance-vectors/host`)**: spawned by `crates/goat2-pen-node/tests/p2h_support.rs:683,777-792` (phone-oracle overlay), `#6406`'s `g2_support/phone.rs:305` and `crates/goat2-pen-node/tests/p2h3_grants.rs:64-91` (Go session oracle), `crates/goat2-pen-node/src/account/admission/tests/{go_interop.rs:212,go_oracle.rs:188-209,cross_joiner.rs:57-76}`, `crates/goat2-pen-node/src/account/codes/tests/harness.rs:352`, `crates/goat2-pen-store/tests/state_go_interop.rs:59-75`, `crates/goat2-pen-proto/tests/proto_go_initiator.rs:46`, `crates/goat2-pen-discovery/tests/discovery_live.rs:36`, `crates/goat2-pen-cli/tests/oracle.rs:40,58-75`.
   - **Pre-deletion requirement**: Replace `phoneoracle` with `goat2-mobile-transport` directly; freeze state fixtures into `testdata/state/*`; regenerate the Go-spawn inventory on the deletion candidate and verify **full workspace tests pass with no `go` binary installed on `PATH`**.
 
 ### 4. Desktop, Host, and Standalone Binary Cutover (All Build Callers & Version Stamping)
@@ -123,17 +123,20 @@ Every Go CI and release-authorization touchpoint to migrate before Phase 4c dele
 | `.github/workflows/goat2-release.yml`, `scripts/goat2-release.ts`, `scripts/release/promotion-verify.ts` | `L314-319`; `L19-22`; `L32-35` | Release authorization & promotion gates require the `Pen (Go)` CI check | **Migrate required check to equivalent Rust Pen CI job BEFORE deleting `pen` job**; verify release authorization passes on the 4c candidate |
 | `.github/workflows/ci.yml` (`pen` job) | `L562-610` | `setup-go` + `gofmt` + `go test -count=1 ./...` on `pen/` | Delete job in **4c** after release/promotion gates migrate |
 | `.github/workflows/ci.yml` (`pr-pen` job) | `L1761-1803` | Opt-in PR `gofmt` + `go test -count=1 ./...` | Delete job in **4c** |
-| `.github/workflows/ci.yml` (`hygiene` job) | `L962-988` | `setup-go` + `go test -count=1 ./internal/ident/` | Delete Go step in **4c** (Rust `goat2-contracts` golden fixtures remain at `L1379`) |
+| `.github/workflows/ci.yml` (`hygiene` job) & `scripts/surface-parity.json` | `ci.yml:908-923,962-988`; `surface-parity.json:806-820,853-949`; `surface-parity.ts:699-705,730-735` | `setup-go` + `go test -count=1 ./internal/ident/` and golden-fixture consumer manifest (`checkGolden` fails with 11 missing-consumer findings if Go sources are deleted without updating the manifest) | **Migrate golden-fixture manifest to Rust consumers, remove/relocate Go-only fixture copy, and pass `surface-parity` / Repo Hygiene gate** before deleting Go in **4c** |
 | `.github/workflows/ci.yml` (`rust-tests`, `windows-pen-tests`, `pr-rust-test`, `rust-crates`) | `L202-204`, `L425-427`, `L1554-1556`, `L1853-1855` | `actions/setup-go` for Rust tests spawning Go oracles/issuers | Remove `setup-go` steps in **4c** once zero Rust tests invoke `go` |
 | `.github/workflows/goat2-release.yml` & `goat2-windows-release.yml` | `L600-611`, `L1043-1130`; `L491-565` | `setup-go` + `scripts/release/build-pen.sh` | Dual-ship in **4a/4b**; remove `setup-go` & `goat2-pen-go` in **4c** |
 | `scripts/ci-select-rust-crates.py` & `.test.py` | `L68-133`; `L239-332` | Maps changed `pen/**/*.go` files to affected Rust crates | Simplify to Rust-only crate graph + frozen `pen/protocol/` vectors in **4c** |
 
 ### 6. Coordination Note for Open PR `#6406` (`P2-2b-wire`)
 
-This PR implements `Drop` + `ZeroizeOnDrop` directly on `Invite` and `Pending` in `goat2-pen-store` and adapts all consumers on `origin/goat2`. When `#6406` (`origin/feat/p2-2b-wire-g2b`) rebases onto `goat2`, three sites in `#6406`'s new code need the same mechanical adaptation (replacing `..Invite::default()` / field moves out of `Drop` types):
-- `crates/goat2-pen-node/src/account/codes/port.rs` (new unit-test `Invite` literal)
+This PR implements `Drop` + `ZeroizeOnDrop` directly on `Invite` and `Pending` in `goat2-pen-store` and adapts all consumers on `origin/goat2`. Per `AGENTS.md:252`, integrate `goat2` into `#6406` via **`git merge origin/goat2`** (never rebase a shared/open PR branch), resolving the four sites in `#6406`'s diff that construct or partially move out of `Invite` / `Pending`:
+- `crates/goat2-pen-node/src/membership/book.rs:255-263` (overlapping `Invite` construction: preserve both the `Zeroizing` secret buffer + `Invite::default()` field assignment from `goat2` and `#6406`'s deletion/epoch checks)
+- `crates/goat2-pen-node/src/account/codes/port.rs` (new unit-test `Invite` literal: assign fields on `Invite::default()` instead of `..Invite::default()`)
 - `crates/goat2-pen-node/src/membership/invite.rs:64` (`inv.id.clone()` instead of moving `inv.id`)
-- `crates/goat2-pen-node/src/account/node.rs` (`dashboard_pending` mapping: clone `p.id`/`p.name`/`p.node_id` instead of partial moves out of `Pending`).
+- `crates/goat2-pen-node/src/account/node.rs:173-176` (`dashboard_pending` mapping: clone `p.id`, `p.name`, `p.node_id`, and `p.email` instead of partial moves out of `Pending`).
+
+Require full combined-branch compilation (`cargo check --locked -p goat2-pen-node -p goat2-pen-cli --all-targets`) and tests after merging `goat2` into `#6406`. Note also that store-side `Pending` zeroization covers store-owned copies; extending redacted `Debug` and zeroization to admission transport message types (`QueuedQr`, `Msg`, `AccountOutcome`) is tracked as a dedicated follow-up.
 
 ## Canary Relay Burn-in & Rehearsed Cutover Plan (Preserving Live `clisu-oracle`)
 
@@ -212,7 +215,7 @@ Therefore, live cutover requires a **staging-rehearsed blue/green transition** (
 **Deletion Criteria (every item required before opening the deletion PR):**
 1. **Two consecutive releases** shipped on the Rust default with zero `GOAT_PEN_IMPL=go` rollback usage and explicit owner sign-off.
 2. Live relay fleet (`clisu-oracle` and all release/dev relays) running `goat2-pen-relay` for >= 2 releases with zero rollback.
-3. Release authorization & promotion gates migrated off `Pen (Go)` (`.github/workflows/goat2-release.yml:314-319`, `scripts/goat2-release.ts:19-22`, `scripts/release/promotion-verify.ts:32-35`) to the equivalent Rust Pen CI gate, and release authorization verified on the deletion candidate.
+3. Release authorization, promotion, and golden-fixture surface-parity gates migrated off Go (`.github/workflows/goat2-release.yml:314-319`, `scripts/goat2-release.ts:19-22`, `scripts/release/promotion-verify.ts:32-35`, `scripts/surface-parity.json:806-820,853-949`, `scripts/lib/surface-parity.ts:699-705,730-735`, `.github/workflows/ci.yml:908-923`), with release authorization and Repo Hygiene / `surface-parity` passing on the deletion candidate.
 4. All compile-time `include_str!` assets and mobile build/test inputs relocated out of `pen/internal/` (`dashboard/*` -> `crates/goat2-pen-node/src/dashboard/assets/`; `relays/{release,dev}.txt` -> `crates/goat2-pen-proto/src/pen/relays/`; mobile `link-state.cjs:42-43`, `link-state.test.ts:108-109`, `androidNetworkSecurity.test.mjs:70`, `pen-go-free.test.ts:56` updated), and clean mobile builds + mobile tests passing on the deletion candidate.
 5. All direct and indirect Go-spawning Rust tests migrated (re-verified dynamically against the deletion candidate: 29 direct files on `origin/goat2`, 32 on `#6406`), including a Rust mock login issuer and an equivalent Rust **issuer-to-relay room isolation** test replacing `seam_contracts.rs:81-105`.
 6. **Go-free test proof**: full workspace Rust test suite passes in an environment with **no `go` binary installed on `PATH`**.
@@ -230,7 +233,8 @@ Therefore, live cutover requires a **staging-rehearsed blue/green transition** (
 ## Open Gaps
 
 1. **P3-A (`#6399`), P3-C (`#6385`), P3-D (`#6398`) merge & P3-E implementation** (including authenticated synthetic probe for entitlement-enforcing relays): required to unblock Gate G3 and Stage 0 canary provisioning.
-2. **`#6406` (`P2-2b-wire`) merge** (plus mechanical rebase for `Invite: Drop` / `Pending: Drop` at the 3 sites listed above): wires accounts, clients, and dashboard in `goat2-pen-node`/`goat2-pen-cli` and lifts D7a.
-3. **Rust test-only mock login issuer + issuer-room isolation test**: needed before `pen/internal/logintest` and `setup-go` in Rust CI jobs can be removed in Phase 4c.
-4. **Rust OS service lifecycle (`up`/`down`/`login`, Phase 4a)** and **Settings > System > Machines Labs toggle** (pending `DESIGN.md` pass).
-5. **Coordinator item C-1**: Rust mode in `scripts/mobile-paired-e2e.ts`.
+2. **`#6406` (`P2-2b-wire`) merge** (merge `origin/goat2` into `#6406` per `AGENTS.md:252`, adapting the 4 `Invite`/`Pending` sites listed in §6 and verifying combined-branch build/tests): wires accounts, clients, and dashboard in `goat2-pen-node`/`goat2-pen-cli` and lifts D7a.
+3. **Admission transport message zeroize/redaction follow-up**: extend `ZeroizeOnDrop` + redacted `Debug` to `QueuedQr`, `Msg`, and `AccountOutcome` (`goat2-pen-node/src/account/admission/{qr,protocol,join}.rs`, `goat2-pen-proto/src/mesh/lines.rs`).
+4. **Rust test-only mock login issuer + issuer-room isolation test**: needed before `pen/internal/logintest` and `setup-go` in Rust CI jobs can be removed in Phase 4c.
+5. **Rust OS service lifecycle (`up`/`down`/`login`, Phase 4a)** and **Settings > System > Machines Labs toggle** (pending `DESIGN.md` pass).
+6. **Coordinator item C-1**: Rust mode in `scripts/mobile-paired-e2e.ts`.

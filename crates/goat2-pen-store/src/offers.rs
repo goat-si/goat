@@ -80,14 +80,25 @@ impl std::fmt::Debug for InviteFile {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static WIPE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn wipe_secret_buf(secret: &mut Vec<u8>) {
+    secret.zeroize();
+    #[cfg(test)]
+    WIPE_COUNT.with(|c| c.set(c.get() + 1));
+}
+
 impl Zeroize for InviteFile {
     fn zeroize(&mut self) {
         if let Some(secret) = &mut self.secret {
-            secret.zeroize();
+            wipe_secret_buf(secret);
         }
         self.secret = None;
         if let Some(bound_secret) = &mut self.bound_secret {
-            bound_secret.zeroize();
+            wipe_secret_buf(bound_secret);
         }
         self.bound_secret = None;
     }
@@ -219,7 +230,7 @@ impl Invite {
     /// Zeroizes the invite's secret bytes in place and clears `self.secret`.
     pub fn zeroize_secret(&mut self) {
         if let Some(secret) = &mut self.secret {
-            secret.zeroize();
+            wipe_secret_buf(secret);
         }
         self.secret = None;
     }
@@ -400,17 +411,75 @@ pub fn decode_offers(b: &[u8]) -> Result<Offers> {
 mod tests {
     use super::*;
 
+    fn take_wipe_count() -> usize {
+        WIPE_COUNT.with(|c| c.replace(0))
+    }
+
     #[test]
-    fn invite_zeroize_overwrites_backing_bytes_in_place() {
-        let mut raw = vec![0xA5u8; 32];
-        let len = raw.len();
-        raw.zeroize();
-        assert!(raw.is_empty());
-        assert!(raw.capacity() >= len);
-        // SAFETY: `Vec<u8>::zeroize` writes `0u8` via volatile writes to `0..len` before clearing len
-        // while keeping the heap allocation alive.
-        for slot in &raw.spare_capacity_mut()[..len] {
+    fn invite_wipe_helper_overwrites_backing_bytes_and_runs_on_settle_and_drop() {
+        let _ = take_wipe_count();
+        let mut inv = Invite::default();
+        inv.id = "backing".into();
+        inv.secret = Some(vec![0xA5u8; 32]);
+        let buf = inv.secret.as_mut().expect("secret present");
+        let len = buf.len();
+        wipe_secret_buf(buf);
+        assert_eq!(take_wipe_count(), 1);
+        assert!(buf.is_empty());
+        assert!(buf.capacity() >= len);
+        // SAFETY: `wipe_secret_buf` calls `Vec<u8>::zeroize`, which writes `0u8` via volatile writes
+        // to `0..len` before clearing len while retaining the live heap allocation.
+        for slot in &buf.spare_capacity_mut()[..len] {
             assert_eq!(unsafe { slot.assume_init_read() }, 0u8);
         }
+        inv.secret = None;
+        drop(inv);
+
+        // Standalone Invite drop invokes the production wipe helper.
+        let _ = take_wipe_count();
+        let mut standalone = Invite::default();
+        standalone.id = "solo".into();
+        standalone.secret = Some(vec![0x3Cu8; 32]);
+        drop(standalone);
+        assert_eq!(take_wipe_count(), 1, "Drop for Invite must wipe its secret");
+
+        // Offers::settle invokes the production wipe helper for both expired ordinary and bound entries,
+        // and Offers::drop wipes the remaining live entry.
+        let _ = take_wipe_count();
+        let mut exp_plain = Invite::default();
+        exp_plain.id = "ep".into();
+        exp_plain.secret = Some(vec![0x11; 32]);
+        exp_plain.expires_at = 100;
+        let mut exp_bound = Invite::default();
+        exp_bound.id = "eb".into();
+        exp_bound.secret = Some(vec![0x22; 32]);
+        exp_bound.expires_at = 100;
+        exp_bound.subject = Some(Subject {
+            sign_pub: "s".into(),
+            noise_pub: "n".into(),
+            name: "p".into(),
+        });
+        exp_bound.mint_id = "m".into();
+        let mut live = Invite::default();
+        live.id = "live".into();
+        live.secret = Some(vec![0x33; 32]);
+        live.expires_at = 500;
+        let mut offers = Offers {
+            by_id: vec![exp_plain, exp_bound, live],
+            fences: Vec::new(),
+            rewrite: false,
+        };
+        offers.settle(200);
+        assert_eq!(
+            take_wipe_count(),
+            2,
+            "settle must wipe both expired ordinary and bound secrets"
+        );
+        drop(offers);
+        assert_eq!(
+            take_wipe_count(),
+            1,
+            "dropping Offers must wipe remaining live secret"
+        );
     }
 }

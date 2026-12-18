@@ -73,11 +73,10 @@ pub fn replace(old: &Path, new: &Path) -> io::Result<()> {
 }
 
 /// `readFile`: reads without the state lock; on Windows retries a transient refusal (never a missing file).
+///
+/// Reads internally through [`read_file_zeroizing`] so partial buffers on I/O errors are wiped before freeing.
 pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
-    retry_transient(
-        || fs::read(path),
-        |e| e.kind() != io::ErrorKind::NotFound && transient(e),
-    )
+    read_file_zeroizing(path).map(|mut b| std::mem::take(&mut *b))
 }
 
 /// Like [`read_file`], reading directly into [`Zeroizing`] storage from the first byte so partial reads on I/O error
@@ -159,9 +158,16 @@ impl Home {
         self.write_atomic(name, &b, perm)
     }
 
-    /// `ReadBytes`: `None` when the file does not exist.
+    /// `ReadBytes`: `None` when the file does not exist. Partial buffers on I/O errors are wiped before freeing.
     pub fn read_bytes(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        match read_file(&self.path(name)) {
+        Ok(self
+            .read_bytes_zeroizing(name)?
+            .map(|mut b| std::mem::take(&mut *b)))
+    }
+
+    /// Like [`Home::read_bytes`], returning [`Zeroizing`] storage directly for credential files.
+    pub fn read_bytes_zeroizing(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        match read_file_zeroizing(&self.path(name)) {
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),

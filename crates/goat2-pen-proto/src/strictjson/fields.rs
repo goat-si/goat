@@ -1,6 +1,6 @@
 //! Typed decoding in Go's order, and `encoding/json`'s `[]byte` base64.
 
-use zeroize::{Zeroize as _, Zeroizing};
+use zeroize::Zeroizing;
 
 use super::*;
 
@@ -49,21 +49,18 @@ impl<'a> Fields<'a> {
         self.get(name).to_vec()
     }
 
-    /// A `string` field, wiping previous values on duplicate fields or later type errors.
+    /// A `string` field, validated in order without quadratic full-capacity wipes on duplicate members,
+    /// cloned once into [`Zeroizing`] storage.
     pub fn string_zeroizing(&self, name: &str) -> Result<Zeroizing<String>, Error> {
-        let mut out = Zeroizing::new(String::new());
+        let mut last: Option<&str> = None;
         for v in self.get(name) {
             match v {
                 Value::Null => {}
-                Value::String(s) => {
-                    out.zeroize();
-                    out.reserve_exact(s.len());
-                    out.push_str(s);
-                }
+                Value::String(s) => last = Some(s.as_str()),
                 _ => return err(format!("cannot unmarshal into string field {name}")),
             }
         }
-        Ok(out)
+        Ok(Zeroizing::new(last.unwrap_or_default().to_owned()))
     }
 
     /// A `string` field.
