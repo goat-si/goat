@@ -3,7 +3,7 @@
 use super::{StoredWebhookFilter, StoredWebhookFilterOp};
 use goat2_host_gateway::gateway::store::PendingWebhook;
 use goat2_host_gateway::gateway::webhooks::{
-    REDACTED_WEBHOOK_CREDENTIAL, is_webhook_credential_name, scrub_webhook_query,
+    REDACTED_WEBHOOK_CREDENTIAL, is_webhook_credential_name,
 };
 use serde_json::{Map, Value};
 
@@ -71,8 +71,24 @@ fn safe_headers(req: &PendingWebhook) -> Map<String, Value> {
         })
         .collect()
 }
+/// The query string with every pair form-decoded first: a credential-named parameter (decoded
+/// name, as the gateway's `scrub_webhook_query` checks) becomes `[redacted]`, every other decoded
+/// value passes the secret ruleset, then the pairs are encoded again. Redacting the encoded string
+/// would miss a secret with one percent-encoded character.
 fn safe_query(req: &PendingWebhook) -> String {
-    redact_value(&scrub_webhook_query(&req.query))
+    let encode =
+        |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
+    url::form_urlencoded::parse(req.query.as_bytes())
+        .map(|(name, value)| {
+            let value = if is_credential_path(&name) {
+                REDACTED_WEBHOOK_CREDENTIAL.to_owned()
+            } else {
+                encode(&redact_value(&value))
+            };
+            format!("{}={value}", encode(&name))
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 fn resolve_body(req: &PendingWebhook, tail: &str) -> Option<Value> {
     if tail.is_empty() {
@@ -717,6 +733,42 @@ mod tests {
         let form_opaque_body = String::from_utf8(with_redacted_body(&form_opaque).body).unwrap();
         assert!(!form_opaque_body.contains("opaque-6"));
         assert!(form_opaque_body.contains("author=ann"));
+    }
+
+    #[test]
+    fn url_encoded_secrets_in_the_query_string_are_redacted_after_decoding() {
+        use crate::scheduled_tasks::StoredSemanticFilter;
+        use crate::scheduled_tasks::semantic_filter::classification_request;
+        // Assembled at runtime so no secret-shaped literal sits in the source.
+        let github_like = ["gh", "p_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123"].concat();
+        let encoded = github_like.replace('_', "%5F");
+        let mut req = request();
+        req.query = format!("ref={encoded}&kind=test");
+        let leaked = |text: &str| {
+            let decoded: String = url::form_urlencoded::parse(text.as_bytes())
+                .map(|(k, v)| format!("{k}={v}&"))
+                .collect();
+            text.contains(&github_like) || text.contains(&encoded) || decoded.contains(&github_like)
+        };
+        for template in [
+            "{{request}}",
+            "{{query}}",
+            "{{query.ref}}",
+            "{{request.query.ref}}",
+        ] {
+            let (framed, _) = render(template, &req, "q");
+            let (post, _) = render_post(template, &req);
+            assert!(!leaked(&framed), "run {template}: {framed}");
+            assert!(!leaked(&post), "post {template}: {post}");
+        }
+        let filter = StoredSemanticFilter {
+            instruction: "a deploy".into(),
+            min_confidence: 0.5,
+        };
+        let event = classification_request(&filter, &req, "c").event;
+        assert!(!leaked(&event), "classifier event: {event}");
+        // Plain parameters still read normally in the request line.
+        assert!(render_post("{{request}}", &req).0.contains("kind=test"));
     }
 
     #[test]
