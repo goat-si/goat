@@ -1,21 +1,18 @@
-use crate::cards::{collect_card_spans_in_slice, collect_exposed_card_at_start};
+use crate::cards::collect_card_spans_in_slice;
+use crate::markers::{FormatId, MarkerFormats};
+use crate::render::render_closing_exposed;
 use crate::rules::{
     CompiledRule, RULES, TextRule, decode_json_ascii, decode_percent_ascii,
     is_authorization_header, split_auth_scheme, trim_ascii_spaces,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MarkerFormat {
-    pub(crate) prefix: Vec<u8>,
-    pub(crate) suffix: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One candidate replacement: 24 bytes, no heap (its decoration lives in [MarkerFormats]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RedactSpan {
     pub(crate) start: usize,
     pub(crate) end: usize,
-    pub(crate) priority: usize,
-    pub(crate) format: Option<MarkerFormat>,
+    pub(crate) priority: u32,
+    pub(crate) format: Option<FormatId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +67,8 @@ pub(crate) fn non_pem_segments(text_len: usize, pem_blocks: &[ByteRange]) -> Vec
 
 /// Sorts candidate spans by `(start ASC, priority ASC, end DESC)` and union-merges overlapping
 /// spans in a single linear pass. Adjacent non-overlapping spans (`next.start == last.end`) remain
-/// separate so back-to-back secrets emit distinct markers.
+/// separate so back-to-back secrets emit distinct markers. Merges in place (no second list) and
+/// releases the unused capacity, so a text with many secrets holds one span list at a time.
 pub(crate) fn merge_spans(mut spans: Vec<RedactSpan>) -> Vec<RedactSpan> {
     if spans.len() <= 1 {
         return spans;
@@ -81,35 +79,34 @@ pub(crate) fn merge_spans(mut spans: Vec<RedactSpan>) -> Vec<RedactSpan> {
             .then_with(|| a.priority.cmp(&b.priority))
             .then_with(|| b.end.cmp(&a.end))
     });
-    let mut merged: Vec<RedactSpan> = Vec::with_capacity(spans.len());
-    for span in spans {
-        if let Some(last) = merged.last_mut() {
-            if last.start < last.end && span.start < last.end {
-                if span.end > last.end {
-                    last.end = span.end;
-                }
-                if last.format.is_none() && span.start == last.start {
-                    last.format = span.format;
-                }
-                continue;
-            }
-            if last.start == last.end && span.start == last.start {
+    // `dedup_by` hands each span with the last kept one; returning true folds it into that one.
+    spans.dedup_by(|span, last| {
+        if last.start < last.end && span.start < last.end {
+            if span.end > last.end {
                 last.end = span.end;
-                if last.format.is_none() {
-                    last.format = span.format;
-                }
-                continue;
             }
+            if last.format.is_none() && span.start == last.start {
+                last.format = span.format;
+            }
+            return true;
         }
-        merged.push(span);
-    }
-    merged
+        if last.start == last.end && span.start == last.start {
+            last.end = span.end;
+            if last.format.is_none() {
+                last.format = span.format;
+            }
+            return true;
+        }
+        false
+    });
+    spans.shrink_to_fit();
+    spans
 }
 
-#[derive(Clone, Copy)]
-struct ScanOptions<'a> {
-    replacement: &'a [u8],
+pub(crate) struct ScanOptions<'a> {
+    pub(crate) replacement: &'a [u8],
     preserve_auth_scheme: bool,
+    pub(crate) formats: MarkerFormats,
 }
 
 fn build_credential_span(
@@ -117,8 +114,8 @@ fn build_credential_span(
     base_offset: usize,
     compiled: &CompiledRule,
     caps: &regex::bytes::Captures<'_>,
-    priority: usize,
-    opts: ScanOptions<'_>,
+    priority: u32,
+    opts: &mut ScanOptions<'_>,
 ) -> Option<RedactSpan> {
     let (id, keep, redact_group, separator, wrap, auth_header) = match &compiled.rule {
         TextRule::Regex {
@@ -206,7 +203,7 @@ fn build_credential_span(
         return None;
     }
 
-    let mut prefix = separator.to_vec();
+    let mut scheme_kept = None;
     if auth_header
         && caps
             .get(2)
@@ -221,19 +218,10 @@ fn build_credential_span(
             if rest.is_empty() {
                 return None;
             }
-            prefix.extend_from_slice(scheme);
-            prefix.push(b' ');
+            scheme_kept = Some(scheme);
         }
     }
-    prefix.extend_from_slice(wrap);
-    let format = if prefix.is_empty() && wrap.is_empty() {
-        None
-    } else {
-        Some(MarkerFormat {
-            prefix,
-            suffix: wrap.to_vec(),
-        })
-    };
+    let format = opts.formats.intern(separator, scheme_kept, wrap);
     Some(RedactSpan {
         start: base_offset + start,
         end: base_offset + end,
@@ -246,8 +234,8 @@ fn collect_credential_spans_in_slice(
     slice: &[u8],
     base_offset: usize,
     compiled: &CompiledRule,
-    priority: usize,
-    opts: ScanOptions<'_>,
+    priority: u32,
+    opts: &mut ScanOptions<'_>,
     pem_blocks: &[ByteRange],
     out: &mut Vec<RedactSpan>,
 ) {
@@ -298,12 +286,12 @@ fn collect_credential_spans_in_slice(
     }
 }
 
-fn collect_boundary_start_span(
+pub(crate) fn collect_boundary_start_span(
     tail: &[u8],
     base_offset: usize,
     compiled: &CompiledRule,
-    priority: usize,
-    opts: ScanOptions<'_>,
+    priority: u32,
+    opts: &mut ScanOptions<'_>,
     out: &mut Vec<RedactSpan>,
 ) {
     let Some(anchored) = compiled.anchored_regex.as_ref() else {
@@ -315,62 +303,6 @@ fn collect_boundary_start_span(
     if let Some(span) = build_credential_span(tail, base_offset, compiled, &caps, priority, opts) {
         out.push(span);
     }
-}
-
-pub(crate) fn write_marker(out: &mut Vec<u8>, replacement: &[u8], format: Option<&MarkerFormat>) {
-    if let Some(format) = format {
-        out.extend_from_slice(&format.prefix);
-    }
-    out.extend_from_slice(replacement);
-    if let Some(format) = format {
-        out.extend_from_slice(&format.suffix);
-    }
-}
-
-fn render_spans(
-    snapshot: &[u8],
-    spans: &[RedactSpan],
-    prior_protected: &[ByteRange],
-    replacement: &[u8],
-) -> (Vec<u8>, Vec<ByteRange>, Vec<ByteRange>) {
-    let mut out = Vec::with_capacity(snapshot.len());
-    let mut new_markers = Vec::with_capacity(spans.len());
-    let mut all_protected = Vec::with_capacity(prior_protected.len() + spans.len());
-    let mut emitted = 0;
-    let mut prot_idx = 0;
-    for span in spans {
-        while let Some(&prot) = prior_protected.get(prot_idx)
-            && prot.end <= span.start
-        {
-            let start = out.len() + (prot.start - emitted);
-            let end = out.len() + (prot.end - emitted);
-            all_protected.push(ByteRange { start, end });
-            prot_idx += 1;
-        }
-        out.extend_from_slice(&snapshot[emitted..span.start]);
-        let marker_start = out.len();
-        write_marker(&mut out, replacement, span.format.as_ref());
-        let range = ByteRange {
-            start: marker_start,
-            end: out.len(),
-        };
-        new_markers.push(range);
-        all_protected.push(range);
-        emitted = span.end;
-    }
-    while let Some(&prot) = prior_protected.get(prot_idx) {
-        let start = out.len() + (prot.start - emitted);
-        let end = out.len() + (prot.end - emitted);
-        all_protected.push(ByteRange { start, end });
-        prot_idx += 1;
-    }
-    out.extend_from_slice(&snapshot[emitted..]);
-    (out, new_markers, all_protected)
-}
-
-fn next_protected_start_after(protected: &[ByteRange], offset: usize, text_len: usize) -> usize {
-    let idx = protected.partition_point(|range| range.start < offset);
-    protected.get(idx).map_or(text_len, |range| range.start)
 }
 
 /// Single-snapshot redaction engine:
@@ -386,14 +318,35 @@ pub(crate) fn redact_snapshot(
     replacement: &[u8],
     preserve_auth_scheme: bool,
 ) -> Vec<u8> {
+    let formats = MarkerFormats::default();
+    redact_snapshot_with(
+        snapshot,
+        first,
+        base,
+        replacement,
+        preserve_auth_scheme,
+        formats,
+    )
+}
+
+/// [redact_snapshot] with a given (empty) format table; tests pass a small one.
+pub(crate) fn redact_snapshot_with(
+    snapshot: &[u8],
+    first: &[CompiledRule],
+    base: &[CompiledRule],
+    replacement: &[u8],
+    preserve_auth_scheme: bool,
+    formats: MarkerFormats,
+) -> Vec<u8> {
     if snapshot.is_empty() {
         return Vec::new();
     }
-    let opts = ScanOptions {
+    let mut opts = ScanOptions {
         replacement,
         preserve_auth_scheme,
+        formats,
     };
-    let all_rules: Vec<(usize, &CompiledRule)> = first.iter().chain(base).enumerate().collect();
+    let all_rules: Vec<(u32, &CompiledRule)> = (0u32..).zip(first.iter().chain(base)).collect();
 
     // 1. Collect PEM spans first and merge them into sorted disjoint boundaries.
     let mut pem_candidates = Vec::new();
@@ -404,7 +357,7 @@ pub(crate) fn redact_snapshot(
                 0,
                 compiled,
                 priority,
-                opts,
+                &mut opts,
                 &[],
                 &mut pem_candidates,
             );
@@ -445,7 +398,7 @@ pub(crate) fn redact_snapshot(
                 0,
                 compiled,
                 priority,
-                opts,
+                &mut opts,
                 &pem_blocks,
                 &mut candidates,
             );
@@ -457,7 +410,7 @@ pub(crate) fn redact_snapshot(
                             seg.start,
                             compiled,
                             priority,
-                            opts,
+                            &mut opts,
                             &mut candidates,
                         );
                     }
@@ -470,7 +423,7 @@ pub(crate) fn redact_snapshot(
                     seg.start,
                     compiled,
                     priority,
-                    opts,
+                    &mut opts,
                     &[],
                     &mut candidates,
                 );
@@ -478,59 +431,13 @@ pub(crate) fn redact_snapshot(
         }
     }
 
-    // 3. Union-merge overlapping spans and render once.
+    // 3. Union-merge overlapping spans, render once, then close exposed boundaries.
     let merged = merge_spans(candidates);
+    if opts.formats.exhausted() {
+        return replacement.to_vec();
+    }
     if merged.is_empty() {
         return snapshot.to_vec();
     }
-    let (mut out, mut new_markers, mut protected) =
-        render_spans(snapshot, &merged, &[], replacement);
-
-    // 4. A credential replacement can expose an immediately adjacent boundary (e.g. an AWS key
-    // glued to a card number or prefix-bounded token). Check only the bounded gap right after
-    // each newly rendered marker using anchored O(1) rules; preserve all prior-round protected
-    // markers so rendered replacements are never re-scanned across rounds.
-    const MAX_EXPOSED_ROUNDS: usize = 4;
-    for _ in 0..MAX_EXPOSED_ROUNDS {
-        let mut exposed = Vec::new();
-        for marker in &new_markers {
-            let gap_start = marker.end;
-            let gap_end = next_protected_start_after(&protected, gap_start, out.len());
-            if gap_start >= gap_end {
-                continue;
-            }
-            let first_byte = out[gap_start];
-            if !(first_byte.is_ascii_alphanumeric() || matches!(first_byte, b'-' | b'_')) {
-                continue;
-            }
-            let gap = &out[gap_start..gap_end];
-            for &(priority, compiled) in &all_rules {
-                if !compiled.rule.can_match_exposed_boundary() {
-                    continue;
-                }
-                if matches!(compiled.rule, TextRule::Luhn { .. }) {
-                    collect_exposed_card_at_start(gap, gap_start, compiled, priority, &mut exposed);
-                } else {
-                    collect_boundary_start_span(
-                        gap,
-                        gap_start,
-                        compiled,
-                        priority,
-                        opts,
-                        &mut exposed,
-                    );
-                }
-            }
-        }
-        let merged_exposed = merge_spans(exposed);
-        if merged_exposed.is_empty() {
-            break;
-        }
-        let (next_out, next_new_markers, next_protected) =
-            render_spans(&out, &merged_exposed, &protected, replacement);
-        out = next_out;
-        new_markers = next_new_markers;
-        protected = next_protected;
-    }
-    out
+    render_closing_exposed(snapshot, merged, &all_rules, &mut opts)
 }
