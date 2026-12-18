@@ -96,6 +96,11 @@ export interface ProjectedThread {
    * item, because the engine item and the host request can use different ids.
    */
   readonly openRequestIds: ReadonlySet<string>;
+  /**
+   * Requests a person answered in the scanned log (`request.resolved` outcome `answered`), keyed like `openRequestIds`.
+   * A question here keeps the message before it out of the work fold (#6296).
+   */
+  readonly answeredRequestIds: ReadonlySet<string>;
   /** Active-branch topology & sibling switcher metadata (EMPTY_BRANCH_PROJECTION on linear threads). */
   readonly branches: ThreadBranchProjection;
 }
@@ -488,6 +493,13 @@ export function projectGoat2Lines(
   const noteClosed = (requestId: string) => {
     openByRequestId.delete(requestId);
   };
+  // A host request item carries no answer, so the answer is known from its request.resolved line alone.
+  const answeredRequestIds = new Set<string>();
+  const noteAnswered = (requestId: string) => {
+    answeredRequestIds.add(requestId);
+    const open = openByRequestId.get(requestId);
+    if (open !== undefined && open.itemId !== null) answeredRequestIds.add(`${open.runId ?? ""}/${open.itemId}`);
+  };
   const ask = (r: RequestOpened, at: string) => {
     if (isComputerUseTimelineRequest(r)) return;
     if (asks.has(r.requestId)) return;
@@ -842,6 +854,7 @@ export function projectGoat2Lines(
         ask(line, line.at);
         break;
       case "request.resolved": {
+        if (line.outcome === "answered") noteAnswered(line.requestId);
         noteClosed(line.requestId);
         const cuaEntry = cuaHistory.onResolved(line, activeRunId);
         if (cuaEntry) {
@@ -888,7 +901,7 @@ export function projectGoat2Lines(
     openRequestIds.add(requestId);
     if (open.itemId !== null) openRequestIds.add(`${open.runId ?? ""}/${open.itemId}`);
   }
-  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, openRequestIds, branches, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
+  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, openRequestIds, answeredRequestIds, branches, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */

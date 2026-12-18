@@ -749,6 +749,47 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
     : null;
 }
 
+function feedEntryAsksQuestion(entry: ThreadFeedEntry, answeredOnly: boolean): boolean {
+  return (
+    entry.type === "activity-group" &&
+    entry.activities.some(
+      (activity) =>
+        activity.projectedItem.item.type === "user_input_request" &&
+        (!answeredOnly || activity.workEntry.questionAnswer !== undefined),
+    )
+  );
+}
+
+/**
+ * An answered question keeps the assistant message just before it readable beside its answer card, which never folds
+ * (#6296; the web's questionContextEntryIds). A tool between them still folds. The walk stops at an earlier question
+ * and at the steer that starts the question's segment. Dismissed, cancelled and expired questions have no answer.
+ */
+function answeredQuestionContextIds(
+  entries: ReadonlyArray<ThreadFeedEntry>,
+  steerSegments: ReadonlyArray<{ readonly startIndex: number }>,
+): ReadonlySet<string> {
+  const kept = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    if (!feedEntryAsksQuestion(entry, true)) continue;
+    const segmentStart =
+      steerSegments.findLast((segment) => segment.startIndex <= index)?.startIndex ?? 0;
+    for (let previous = index - 1; previous >= segmentStart; previous -= 1) {
+      const candidate = entries[previous];
+      if (candidate === undefined || feedEntryAsksQuestion(candidate, false)) break;
+      if (
+        candidate.type === "message" &&
+        candidate.message.role === "assistant" &&
+        !candidate.message.streaming
+      ) {
+        kept.add(candidate.id);
+        break;
+      }
+    }
+  }
+  return kept;
+}
+
 function deriveThreadFeedRunFolds(
   feed: ReadonlyArray<ThreadFeedEntry>,
   latestRun: ThreadFeedLatestRun | null,
@@ -847,6 +888,7 @@ function deriveThreadFeedRunFolds(
       continue;
     }
     const terminalAssistantId = terminalAssistantMessageIdByRun.get(runId);
+    const questionContextIds = answeredQuestionContextIds(group.entries, group.steerSegments);
     // Folded dividers lose their place in the turn, so only the latest stays visible.
     const visibleCompactionId = group.entries.findLast(
       (entry) => entry.type === "activity-group" && isContextCompactionActivityGroup(entry),
@@ -857,6 +899,7 @@ function deriveThreadFeedRunFolds(
           (entry) =>
             entry.id !== terminalAssistantId &&
             !(entry.type === "message" && retainedIds.has(entry.message.id)) &&
+            !questionContextIds.has(entry.id) &&
             entry.type !== "html-render" &&
             entry.type !== "sent-message" &&
             entry.type !== "mcp-app" &&
