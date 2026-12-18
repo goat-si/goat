@@ -22,6 +22,7 @@ mod frontier_tests;
 mod guards;
 #[cfg(all(test, unix))]
 mod home_escape_tests;
+mod input_budget;
 #[cfg(all(test, unix))]
 mod open_app_tests;
 pub mod pin;
@@ -67,6 +68,7 @@ pub use guards::{
     WaitAuthChallenge, WaitAuthController, WaitAuthIssue, WaitAuthRejection, WaitAuthResumed,
     detect_sensitive_surface_leak,
 };
+pub use input_budget::{InputBudget, scope_input_budget};
 pub use pin::{
     ANDROID_DEX, ArchiveDescriptor, DARWIN_ARM64, LINUX_ARM64, LINUX_X86_64,
     RELEASE_DOWNLOAD_BASE_URL, RELEASE_TAG, RELEASES_REPO, SIDECAR_VERSION, WINDOWS_ARM64,

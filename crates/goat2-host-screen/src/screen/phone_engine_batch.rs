@@ -366,12 +366,46 @@ impl Goat2PhoneEngine {
                 .as_ref()
                 .and_then(|hook| hook.on_step_start(idx, method, step.args_value()));
             let step_result = match step {
-                PhoneBatchStep::Tap { args, .. } => self.handle_tap(binding, args).await,
-                PhoneBatchStep::Type { args } => self.handle_type(binding, args).await,
-                PhoneBatchStep::Swipe { args } => self.handle_swipe(binding, args).await,
-                PhoneBatchStep::Press { args } => self.handle_batch_press(binding, args).await,
-                PhoneBatchStep::PressKey { args } => self.handle_press_key(binding, args).await,
-                PhoneBatchStep::OpenApp { args, .. } => self.handle_open_app(binding, args).await,
+                PhoneBatchStep::Tap { args, .. } => {
+                    self.with_input_budget(ctx, &binding.device_id, self.handle_tap(binding, args))
+                        .await
+                }
+                PhoneBatchStep::Type { args } => {
+                    self.with_input_budget(ctx, &binding.device_id, self.handle_type(binding, args))
+                        .await
+                }
+                PhoneBatchStep::Swipe { args } => {
+                    self.with_input_budget(
+                        ctx,
+                        &binding.device_id,
+                        self.handle_swipe(binding, args),
+                    )
+                    .await
+                }
+                PhoneBatchStep::Press { args } => {
+                    self.with_input_budget(
+                        ctx,
+                        &binding.device_id,
+                        self.handle_batch_press(binding, args),
+                    )
+                    .await
+                }
+                PhoneBatchStep::PressKey { args } => {
+                    self.with_input_budget(
+                        ctx,
+                        &binding.device_id,
+                        self.handle_press_key(binding, args),
+                    )
+                    .await
+                }
+                PhoneBatchStep::OpenApp { args, .. } => {
+                    self.with_input_budget(
+                        ctx,
+                        &binding.device_id,
+                        self.handle_open_app(binding, args),
+                    )
+                    .await
+                }
                 PhoneBatchStep::WaitFor { args } => {
                     self.handle_wait_text(ctx, binding, args, true).await
                 }
@@ -668,6 +702,7 @@ impl Goat2PhoneEngine {
                 .with_raw_code(token.clone())
                 .with_detail(token));
             }
+            self.require_input_budget(ctx, &binding.device_id)?;
         }
         Ok(())
     }
