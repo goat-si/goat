@@ -1,25 +1,67 @@
-//! Pure invite-book transitions for the P2-G integration.
+//! The bound-invite transitions of the invite book as pure functions over `goat2_pen_store::offers::Offers`: each one
+//! runs inside [`super::port::BoundBook::transact`], which holds the book's lock, reads the clock under it, and commits
+//! (or saves) what the transition returns before anything is answered or signalled.
 //!
-//! The caller must hold the membership book lock while reading the clock, applying a transition,
-//! persisting the resulting book, and publishing signals. For status, take the mesh store lock
-//! before the book lock (`pen/internal/mesh/invitestatus.go:31-34`). Do not hold either across await.
+//! Ports `pen/internal/mesh/bound.go:79-128` (`CreateBound`, `CreateBoundNotify`), `invites.go:147` (`expired`),
+//! `:362-454` (`terminal`, `Cancel`, `findLocked`, `boundLocked`, `Ack`), `:456-495` (`CancelAllLive`),
+//! `:211-245` (`WaitExpiry` for a bound invite's wait) and the book half of `invitestatus.go:28-44` (`StatusOf`).
+//!
+//! Owner: lane P2-G (account), part `codes`.
 
 use goat2_pen_proto::mesh::bound::{Subject, valid_mint_id};
-use goat2_pen_store::offers::{INVITE_ABSENT, INVITE_CANCELLED, INVITE_EXPIRED, Invite, Offers};
+use goat2_pen_store::offers::{
+    INVITE_ABSENT, INVITE_BURNED, INVITE_CANCELLED, INVITE_EXPIRED, Invite, Offers,
+};
 
-const MAX_BOUND: usize = 256;
-const MAX_BOUND_AND_FENCES: usize = 512;
+use super::port::{Change, EndHook, Txn};
 
-/// One atomic transaction. The implementer must commit before publishing changes or signals,
-/// and discard all changes on error. A retired book must follow Go's `commitLocked` semantics.
-pub(crate) trait BoundBook {
-    fn transact<T>(
-        &self,
-        f: impl FnOnce(&mut Offers, bool, i64) -> Result<(T, bool), String>,
-    ) -> Result<T, String>;
+/// `maxBound`: a create is refused at this many bound entries (`invites.go:96-99`).
+pub(crate) const MAX_BOUND: usize = 256;
+/// `maxBoundAndFences`: a create or a fence is refused at this many bound entries and fences together.
+pub(crate) const MAX_BOUND_AND_FENCES: usize = 512;
+
+/// `errInviteRetired` (`invites.go:270`).
+pub(crate) const ERR_RETIRED: &str =
+    "this node's mesh changed while the invite was made; run goat2-pen invite again";
+/// `ErrMintUsed` (`bound.go:75`).
+pub(crate) const ERR_MINT_USED: &str = "this mintId already made an invite";
+/// `ErrMintCancelled` (`bound.go:76`).
+pub(crate) const ERR_MINT_CANCELLED: &str = "this mintId was cancelled before its invite was made";
+/// `CreateBoundNotify`'s refusal of a malformed mint id (`bound.go:92-94`).
+pub(crate) const ERR_MINT_INVALID: &str =
+    "mintId is not 1 to 64 letters, digits, '-', '_', '.' or ':'";
+/// `CreateBoundNotify`'s refusal of a passed expiry (`bound.go:106-108`).
+pub(crate) const ERR_EXPIRES_FIRST: &str = "the invite would expire before it is made";
+/// `CreateBoundNotify`'s cap (`bound.go:116-118`).
+pub(crate) const ERR_TOO_MANY: &str = "too many bound invites kept; acknowledge settled ones first";
+/// `Cancel`'s cap on fences (`invites.go:380-382`).
+pub(crate) const ERR_TOO_MANY_FENCES: &str =
+    "too many bound invites and cancels kept; acknowledge settled ones first";
+/// `Ack`'s refusal of a live invite (`invites.go:441-443`).
+pub(crate) const ERR_LIVE: &str = "the invite is live; cancel it first";
+/// `Ack`'s answer.
+pub(crate) const ACKED: &str = "acked";
+
+/// `expired` (`invites.go:147`): a live entry whose expiry has come.
+pub(crate) fn expired(x: &Invite, now: i64) -> bool {
+    x.state.is_empty() && x.expires_at <= now
 }
 
-fn find<'a>(offers: &'a Offers, id: &str, mint: &str) -> Option<&'a Invite> {
+/// `terminal` (`invites.go:362-364`): the entry a bound invite keeps once it ended; no secret, no expiry.
+pub(crate) fn terminal(x: &Invite, state: &str, at: i64, nonce: &str) -> Invite {
+    Invite {
+        id: x.id.clone(),
+        subject: x.subject.clone(),
+        mint_id: x.mint_id.clone(),
+        state: state.into(),
+        nonce: nonce.into(),
+        at,
+        ..Invite::default()
+    }
+}
+
+/// `findLocked` (`invites.go:403-419`): the entry named by `id`, or by `mint` among the entries and then the fences.
+pub(crate) fn find<'a>(offers: &'a Offers, id: &str, mint: &str) -> Option<&'a Invite> {
     if !id.is_empty() {
         return offers.by_id.iter().find(|x| x.id == id);
     }
@@ -33,188 +75,190 @@ fn find<'a>(offers: &'a Offers, id: &str, mint: &str) -> Option<&'a Invite> {
         .or_else(|| offers.fences.iter().find(|x| x.mint_id == mint))
 }
 
+/// `boundLocked` (`invites.go:421-429`).
 fn bound_count(offers: &Offers) -> usize {
     offers.by_id.iter().filter(|x| x.subject.is_some()).count()
 }
 
-fn terminal(x: &Invite, now: i64) -> Invite {
-    Invite {
-        id: x.id.clone(),
-        subject: x.subject.clone(),
-        mint_id: x.mint_id.clone(),
-        state: INVITE_CANCELLED.into(),
-        at: now,
-        ..Invite::default()
+fn upsert(list: &mut Vec<Invite>, x: Invite, same: impl Fn(&Invite) -> bool) {
+    match list.iter_mut().find(|e| same(e)) {
+        Some(slot) => *slot = x,
+        None => list.push(x),
     }
 }
 
-/// `CreateBoundNotify`, `pen/internal/mesh/bound.go:94-128`: caller generates the id and secret
-/// before the lock, attaches a signal under the lock and publishes neither until the commit succeeds.
-pub(crate) fn create_bound(
-    offers: &mut Offers,
-    retired: bool,
-    now: i64,
-    invite: Invite,
-    subject: Subject,
-) -> Result<(), String> {
-    subject.valid().map_err(|e| e.to_string())?;
-    if !invite.mint_id.is_empty() && !valid_mint_id(&invite.mint_id) {
-        return Err("mintId is not 1 to 64 letters, digits, '-', '_', '.' or ':'".into());
-    }
-    if retired {
-        return Err(
-            "this node's mesh changed while the invite was made; run goat2-pen invite again".into(),
-        );
-    }
-    if invite.expires_at <= now {
-        return Err("the invite would expire before it is made".into());
-    }
-    if !invite.mint_id.is_empty()
-        && let Some(old) = find(offers, "", &invite.mint_id)
-    {
-        return Err(if old.id.is_empty() {
-            "this mintId was cancelled before its invite was made"
-        } else {
-            "this mintId already made an invite"
-        }
-        .into());
-    }
-    let count = bound_count(offers);
-    if count >= MAX_BOUND || count + offers.fences.len() >= MAX_BOUND_AND_FENCES {
-        return Err("too many bound invites kept; acknowledge settled ones first".into());
-    }
-    let mut x = invite;
-    x.subject = Some(subject);
-    if let Some(old) = offers.by_id.iter_mut().find(|old| old.id == x.id) {
-        *old = x;
-    } else {
-        offers.by_id.push(x);
+/// The checks `CreateBoundNotify` makes before it takes the lock (`bound.go:89-94`).
+pub(crate) fn check_bound(sub: &Subject, mint: &str) -> Result<(), String> {
+    sub.valid().map_err(|e| e.0)?;
+    if !mint.is_empty() && !valid_mint_id(mint) {
+        return Err(ERR_MINT_INVALID.into());
     }
     Ok(())
 }
 
-/// `Cancel`, `pen/internal/mesh/invites.go:370-401`. The bool says a commit is required;
-/// the caller signals the removed/settled invite only after that commit succeeds.
-pub(crate) fn cancel(
-    offers: &mut Offers,
-    id: &str,
-    mint: &str,
-    now: i64,
-) -> Result<(String, bool), String> {
-    let Some(x) = find(offers, id, mint).cloned() else {
-        if mint.is_empty() {
-            return Ok((INVITE_ABSENT.into(), false));
+/// `CreateBoundNotify` under the lock (`bound.go:100-127`): `x` is the new invite (id, secret, expiry, subject and mint
+/// id made before the lock); `attach` is the maker's end hook, attached with the commit.
+pub(crate) fn create_bound(
+    t: &Txn<'_>,
+    x: &Invite,
+    attach: Option<EndHook>,
+) -> Result<Change, String> {
+    if t.retired {
+        return Err(ERR_RETIRED.into());
+    }
+    if x.expires_at <= t.now {
+        return Err(ERR_EXPIRES_FIRST.into());
+    }
+    if !x.mint_id.is_empty()
+        && let Some(prior) = find(t.offers, "", &x.mint_id)
+    {
+        return Err(if prior.id.is_empty() {
+            ERR_MINT_CANCELLED
+        } else {
+            ERR_MINT_USED
         }
-        if offers.fences.len() + bound_count(offers) >= MAX_BOUND_AND_FENCES {
-            return Err(
-                "too many bound invites and cancels kept; acknowledge settled ones first".into(),
-            );
-        }
-        offers.fences.push(Invite {
-            mint_id: mint.into(),
-            state: INVITE_CANCELLED.into(),
-            at: now,
-            ..Invite::default()
-        });
-        return Ok((INVITE_CANCELLED.into(), true));
-    };
-    if !x.state.is_empty() {
-        return Ok((x.state, false));
+        .into());
     }
-    if x.expires_at <= now {
-        return Ok((INVITE_EXPIRED.into(), true));
+    let n = bound_count(t.offers);
+    if n >= MAX_BOUND || n + t.offers.fences.len() >= MAX_BOUND_AND_FENCES {
+        return Err(ERR_TOO_MANY.into());
     }
-    if x.subject.is_none() {
-        offers.by_id.retain(|v| v.id != x.id);
-    } else if let Some(slot) = offers.by_id.iter_mut().find(|v| v.id == x.id) {
-        *slot = terminal(&x, now);
-    }
-    Ok((INVITE_CANCELLED.into(), true))
+    let mut next = t.offers.clone();
+    upsert(&mut next.by_id, x.clone(), |e| e.id == x.id);
+    Ok(Change::Commit {
+        next,
+        attach: attach.map(|h| (x.id.clone(), h)),
+        cancelled: Vec::new(),
+    })
 }
 
-/// `Ack`, `pen/internal/mesh/invites.go:433-455`; an expired invite can be acknowledged directly.
-pub(crate) fn ack(
-    offers: &mut Offers,
-    id: &str,
-    mint: &str,
-    now: i64,
-) -> Result<(String, bool), String> {
-    let Some(x) = find(offers, id, mint).cloned() else {
-        return Ok((INVITE_ABSENT.into(), false));
+/// `Cancel` (`invites.go:366-401`): the state the invite is in and the change to make. A mint id that names nothing
+/// yet is fenced; a live invite becomes a cancelled entry (bound) or is dropped (ordinary), and its maker's signals fire
+/// after the commit.
+pub(crate) fn cancel(t: &Txn<'_>, id: &str, mint: &str) -> Result<(String, Change), String> {
+    let Some(x) = find(t.offers, id, mint).cloned() else {
+        if mint.is_empty() {
+            return Ok((INVITE_ABSENT.into(), Change::Keep));
+        }
+        if t.offers.fences.len() + bound_count(t.offers) >= MAX_BOUND_AND_FENCES {
+            return Err(ERR_TOO_MANY_FENCES.into());
+        }
+        let mut next = t.offers.clone();
+        let fence = Invite {
+            mint_id: mint.into(),
+            state: INVITE_CANCELLED.into(),
+            at: t.now,
+            ..Invite::default()
+        };
+        upsert(&mut next.fences, fence, |e| e.mint_id == mint);
+        // Go looks up the zero invite's signals here: none.
+        return Ok((INVITE_CANCELLED.into(), commit(next, Vec::new())));
     };
-    if x.state.is_empty() && x.expires_at > now {
-        return Err("the invite is live; cancel it first".into());
+    if !x.state.is_empty() {
+        return Ok((x.state, Change::Keep));
     }
+    if expired(&x, t.now) {
+        return Ok((INVITE_EXPIRED.into(), Change::Save));
+    }
+    let mut next = t.offers.clone();
+    if x.subject.is_none() {
+        next.by_id.retain(|e| e.id != x.id);
+    } else if let Some(slot) = next.by_id.iter_mut().find(|e| e.id == x.id) {
+        *slot = terminal(&x, INVITE_CANCELLED, t.now, "");
+    }
+    Ok((INVITE_CANCELLED.into(), commit(next, vec![x.id])))
+}
+
+fn commit(next: Offers, cancelled: Vec<String>) -> Change {
+    Change::Commit {
+        next,
+        attach: None,
+        cancelled,
+    }
+}
+
+/// `Ack` (`invites.go:431-454`): forgets a terminal entry or fence; a live one is refused.
+pub(crate) fn ack(t: &Txn<'_>, id: &str, mint: &str) -> Result<(String, Change), String> {
+    let Some(x) = find(t.offers, id, mint).cloned() else {
+        return Ok((INVITE_ABSENT.into(), Change::Keep));
+    };
+    if x.state.is_empty() && !expired(&x, t.now) {
+        return Err(ERR_LIVE.into());
+    }
+    let mut next = t.offers.clone();
     if x.id.is_empty() {
-        offers.fences.retain(|v| v.mint_id != x.mint_id);
+        next.fences.retain(|e| e.mint_id != x.mint_id);
     } else {
-        offers.by_id.retain(|v| v.id != x.id);
+        next.by_id.retain(|e| e.id != x.id);
     }
-    Ok(("acked".into(), true))
+    Ok((ACKED.into(), commit(next, Vec::new())))
+}
+
+/// `CancelAllLive` (`invites.go:456-495`): every live invite cancelled (bound ones kept as cancelled entries), with
+/// the count; nothing is written when none was live.
+pub(crate) fn cancel_all_live(t: &Txn<'_>) -> (usize, Change) {
+    let mut next = t.offers.clone();
+    let mut cancelled = Vec::new();
+    for x in &t.offers.by_id {
+        if !x.state.is_empty() || expired(x, t.now) {
+            continue;
+        }
+        cancelled.push(x.id.clone());
+        if x.subject.is_none() {
+            next.by_id.retain(|e| e.id != x.id);
+        } else if let Some(slot) = next.by_id.iter_mut().find(|e| e.id == x.id) {
+            *slot = terminal(x, INVITE_CANCELLED, t.now, "");
+        }
+    }
+    if cancelled.is_empty() {
+        return (0, Change::Keep);
+    }
+    (cancelled.len(), commit(next, cancelled))
+}
+
+/// What the book holds for one reference, as `StatusOf` reads it under the book's lock (`invitestatus.go:31-41`): the
+/// entry after an expired bound invite is settled (an expired entry at its expiry), and whether the settling write
+/// must happen first.
+pub(crate) fn status_entry(t: &Txn<'_>, id: &str, mint: &str) -> (Option<Invite>, Change) {
+    let Some(x) = find(t.offers, id, mint).cloned() else {
+        return (None, Change::Keep);
+    };
+    if x.subject.is_some() && expired(&x, t.now) {
+        // commitLocked turns it into this entry; it stays findable by its id and mint id
+        let settled = terminal(&x, INVITE_EXPIRED, x.expires_at, "");
+        return (Some(settled), Change::Save);
+    }
+    (Some(x), Change::Keep)
+}
+
+/// A bound invite's wait when its timer fires (`WaitExpiry`, `invites.go:211-245`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WaitState {
+    /// Not expired by the node's clock yet: this many milliseconds are left.
+    Live(i64),
+    /// Burned, cancelled or expired (the store's state names).
+    Ended(String),
+}
+
+/// `WaitExpiry`: `ended` is what the maker's signals already say. An expiry is saved before it is answered.
+pub(crate) fn wait_expiry(t: &Txn<'_>, id: &str, ended: Option<&'static str>) -> (WaitState, Change) {
+    if let Some(s) = ended {
+        return (WaitState::Ended(s.into()), Change::Keep);
+    }
+    match t.offers.by_id.iter().find(|x| x.id == id) {
+        None => (WaitState::Ended(INVITE_EXPIRED.into()), Change::Save),
+        Some(x) if !x.state.is_empty() => (WaitState::Ended(x.state.clone()), Change::Keep),
+        Some(x) if !expired(x, t.now) => (WaitState::Live(x.expires_at - t.now), Change::Keep),
+        Some(_) => (WaitState::Ended(INVITE_EXPIRED.into()), Change::Save),
+    }
+}
+
+/// Whether `state` is a burned one (for a waiter).
+pub(crate) fn is_burned(state: &str) -> bool {
+    state == INVITE_BURNED
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "book_tests.rs"]
+mod tests;
 
-    #[test]
-    fn fence_refuses_mint_until_acknowledged() {
-        let mut offers = Offers::default();
-        assert_eq!(
-            cancel(&mut offers, "", "mint", 10).unwrap(),
-            ("cancelled".into(), true)
-        );
-        assert_eq!(
-            cancel(&mut offers, "", "mint", 11).unwrap(),
-            ("cancelled".into(), false)
-        );
-        assert_eq!(
-            ack(&mut offers, "", "mint", 12).unwrap(),
-            ("acked".into(), true)
-        );
-        assert_eq!(
-            ack(&mut offers, "", "mint", 13).unwrap(),
-            ("absent".into(), false)
-        );
-    }
-
-    #[test]
-    fn cancel_live_bound_and_ack_expired() {
-        let mut offers = Offers::default();
-        offers.by_id.push(Invite {
-            id: "a".into(),
-            mint_id: "m".into(),
-            subject: Some(Subject::default()),
-            secret: Some(vec![1]),
-            expires_at: 100,
-            ..Invite::default()
-        });
-        assert_eq!(
-            ack(&mut offers, "a", "", 99).unwrap_err(),
-            "the invite is live; cancel it first"
-        );
-        assert_eq!(
-            cancel(&mut offers, "a", "", 99).unwrap(),
-            ("cancelled".into(), true)
-        );
-        assert!(offers.by_id[0].secret.is_none());
-        assert_eq!(offers.by_id[0].at, 99);
-        assert_eq!(
-            ack(&mut offers, "", "m", 100).unwrap(),
-            ("acked".into(), true)
-        );
-        offers.by_id.push(Invite {
-            id: "b".into(),
-            expires_at: 100,
-            ..Invite::default()
-        });
-        assert_eq!(
-            cancel(&mut offers, "b", "", 100).unwrap(),
-            ("expired".into(), true)
-        );
-        assert_eq!(
-            ack(&mut offers, "b", "", 100).unwrap(),
-            ("acked".into(), true)
-        );
-    }
-}
