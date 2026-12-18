@@ -549,6 +549,14 @@ impl Direct {
         false
     }
 
+    /// The stop's sweep: every route `tailscale-serve.json` names goes while Tailscale holds exactly it (and is
+    /// forgotten either way); one Tailscale cannot be asked about stays named for the next start.
+    pub(crate) async fn drop_owned_routes(&self, core: &Core) {
+        for o in Self::serves_owned(core) {
+            self.drop_serve_owned(core, &o, None).await;
+        }
+    }
+
     /// The stop's side of an addition under way: waits until the call is over (its `--bg` returned, failed or was
     /// dropped), then removes the route when it is exactly GOAT's and forgets it (protect-existing).
     pub(crate) async fn finish_adding(&self, core: &Core, a: Adding) {
@@ -665,17 +673,9 @@ impl Direct {
                 None
             }
         };
-        if let Some(taken) = late {
-            // Removed here only while this call still owns the addition; a stop that took it over removes it.
-            if let Some(r) = taken {
-                let o = ServeOwner {
-                    port: r.port,
-                    target: r.target.clone(),
-                };
-                if self.give_up_adding(&o) {
-                    self.release_route(core, r).await;
-                }
-            }
+        if late.is_some() {
+            // The run ended before the route was installed: the stop owns every route this node named (a new
+            // addition and a reused one alike) and removes it, so nothing is removed here twice.
             return true;
         }
         changed || before != want

@@ -75,7 +75,10 @@ close of connections still in HTTP in `crates/goat2-pen-net/src/direct.rs`.
    waits until the call is over (returned, failed, or dropped with an aborted handler) and removes the route when it
    is exactly GOAT's, independently of the control handler and within the daemon's drain. The call keeps the
    reservation while it settles a failed `--bg` or removes the route after a failed read, so exactly one of the two
-   cleans up and a stop meanwhile finishes what the call could not. No CLI call starts once the run ended, and the
+   cleans up and a stop meanwhile finishes what the call could not. The stop owns every route this node named in
+   `tailscale-serve.json` (the one in force, one being added, one a call was about to reuse): after an addition under
+   way is over, it removes each while Tailscale holds exactly GOAT's forward, and a call whose run ended before it
+   installed a route removes nothing itself. No CLI call starts once the run ended, and the
    end wins over a call that is ready in the same poll (biased select). A route left by a drain that ran out is still named in
    `tailscale-serve.json`, which the next start removes (Go's `dropStaleServe`). Typed decoding of `serve status` refuses a member of
    the wrong type, as Go's does, so a malformed answer never reads as a free port.
@@ -132,7 +135,7 @@ On `goat/3c65411c`, base `ac4529f02a` (macOS arm64, Go 1.26.4 oracle built from 
 - `cargo test --locked -p goat2-pen-node -p goat2-pen-net`: exit 0. Node lib 27 (the lane's units: address rules,
   budget, status projection, typed serve status and malformed answers, listen errors, addrs file, the append check,
   advice; the board latch); `switch` 5, `lanes` 6, `failclosed` 7 unchanged; `p2f_direct` 2, `p2f_failclosed` 6,
-  `p2f_candidates` 1, `p2f_advice` 1, `p2f_races` 4, `p2f_addrs_go` 1. Net lib 33 (one new), its integration suites
+  `p2f_candidates` 1, `p2f_advice` 1, `p2f_races` 6, `p2f_addrs_go` 1. Net lib 33 (one new), its integration suites
   unchanged.
 - `p2f_direct`: lan / off / lan again / legacy `{"lan":true}` / unknown mode / tailnet with no Tailscale address,
   each answer compared to Go's JSON, each listener checked over TCP (`/v1/node` answers this node; refused after off);
@@ -155,7 +158,9 @@ On `goat/3c65411c`, base `ac4529f02a` (macOS arm64, Go 1.26.4 oracle built from 
   the round-2 head waited out its 10 s read); a post-add read that fails removes the route in the call; an mDNS start
   paused while reading the interfaces when the run ends sends no packet and opens no second listener; and (narrow
   check, red on `a8f6af9032`) a post-add read that fails, then a compensation read that hangs when the node fails
-  closed: the stop still removes the route and its record.
+  closed: the stop still removes the route and its record; and (second narrow check, red on `0131c7866f`) a forward
+  already in place when a tailnet start's first read is cut short by the fail-closed state: named by this node it goes
+  with exactly one `off` call, not named it stays with none.
 - `p2f_advice`: a link driver whose uplink goes up and back to connecting inside its start, before any task runs, on
   a node meant to be reached with a 10-minute window: the first advice is `off` at once.
 - `p2f_addrs_go`: Rust signs `127.0.0.1:p`; Go's offline `ls --json` (which verifies every record on load) lists it
@@ -175,7 +180,8 @@ On `goat/3c65411c`, base `ac4529f02a` (macOS arm64, Go 1.26.4 oracle built from 
   test assertions); all fixed here (Decisions 4, 7, 9, 11, 12; the slow-Tailscale test now expects the op's error).
   Narrow verification on `a8f6af9032`: P1-3, P2-4, P3-6 resolved; P1-1 (cleanup ownership through the compensation
   and a double removal at the install), P1-2 (unbiased selects) and P2-5 (one snapshot, held listeners) partly open;
-  fixed here. Its check of these fixes: see the PR.
+  fixed here. Second narrow check on `0131c7866f`: those three resolved, one new P1 (a reused named route not removed
+  when the run ended before its installation); fixed here (the stop's sweep). Its check: see the PR.
 
 NOT RUN: Windows build and tests locally (`ring` needs the MSVC headers for a cross check here); the Windows-only
 paths (`GetAdaptersAddresses`, `CREATE_NO_WINDOW`) are covered by `lane=windows` CI.

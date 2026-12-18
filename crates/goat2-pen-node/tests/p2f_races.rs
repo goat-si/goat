@@ -308,3 +308,113 @@ async fn an_mdns_start_that_reads_the_interfaces_when_the_run_ends_sends_nothing
     );
     assert!(lane.direct().direct_addr().is_none());
 }
+
+/// A Tailscale CLI whose serve config already holds GOAT's forward; the first status read waits on a gate.
+struct Preseeded {
+    config: Mutex<Value>,
+    reads: AtomicUsize,
+    offs: AtomicUsize,
+    bgs: AtomicUsize,
+    entered: Notify,
+}
+
+impl Preseeded {
+    async fn run(self: Arc<Self>, args: Vec<String>) -> Result<Vec<u8>, String> {
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        match a.as_slice() {
+            ["serve", "status", "--json"] => {
+                if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.entered.notify_one();
+                    // dropped when the run ends; never answers
+                    std::future::pending::<()>().await;
+                }
+                Ok(serde_json::to_vec(&*self.config.lock().unwrap()).unwrap())
+            }
+            ["serve", "--bg", ..] => {
+                self.bgs.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            }
+            ["serve", _, "off"] => {
+                self.offs.fetch_add(1, Ordering::SeqCst);
+                self.config.lock().unwrap()["TCP"] = json!({});
+                Ok(Vec::new())
+            }
+            _ => Err(format!("unexpected {a:?}")),
+        }
+    }
+}
+
+/// A tailnet start on Windows that would reuse GOAT's forward already in place; the node fails closed while the
+/// first status read is under way. Returns the number of `off` calls and whether the forward is still there.
+async fn reused_forward_at_fail_closed(named: bool) -> (usize, usize, bool) {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let target = format!("127.0.0.1:{port}");
+    let fake = Arc::new(Preseeded {
+        config: Mutex::new(json!({"TCP": {port.to_string(): {"TCPForward": target}}})),
+        reads: AtomicUsize::new(0),
+        offs: AtomicUsize::new(0),
+        bgs: AtomicUsize::new(0),
+        entered: Notify::new(),
+    });
+    let mut o = opts();
+    o.windows = true;
+    o.direct_lan = format!(":{port}");
+    o.interfaces = Some(Arc::new(|| {
+        vec![IfaceAddr::new(
+            "Tailscale",
+            1280,
+            "100.101.102.103".parse().unwrap(),
+        )]
+    }));
+    let f = Arc::clone(&fake);
+    o.tailscale = Some(Arc::new(move |args| Box::pin(Arc::clone(&f).run(args))));
+    let s = scratch(&[]);
+    if named {
+        // an earlier run of this node added it and named it
+        std::fs::write(
+            s.path(SERVE_OWNER_FILE),
+            format!("{{\"routes\":[{{\"port\":{port},\"target\":\"{target}\"}}]}}\n"),
+        )
+        .unwrap();
+    }
+    let lane = DiscoveryLane::new(o);
+    let mut so = s.options();
+    so.direct = DirectRequest::Tailnet;
+    let r = start(&s, so, &[&lane]).await;
+    tokio::time::timeout(WAIT, fake.entered.notified())
+        .await
+        .unwrap();
+    r.core
+        .enter_fail_closed("test: fail closed before the reused route is installed");
+    r.core.stop(StopReason::Signal);
+    // the run returns after the lane's drain, which runs the stop's sweep
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!s.path(SERVE_OWNER_FILE).exists(), "nothing stays named");
+    let left = !fake.config.lock().unwrap()["TCP"]
+        .as_object()
+        .unwrap()
+        .is_empty();
+    (
+        fake.offs.load(Ordering::SeqCst),
+        fake.bgs.load(Ordering::SeqCst),
+        left,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forward_this_node_named_goes_once_when_the_run_ends_before_it_is_reused() {
+    assert_eq!(reused_forward_at_fail_closed(true).await, (1, 0, false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forward_this_node_did_not_name_is_left_alone() {
+    assert_eq!(reused_forward_at_fail_closed(false).await, (0, 0, true));
+}

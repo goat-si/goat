@@ -561,11 +561,12 @@ impl Direct {
             l.life.cancel();
         }
         self.stop_mdns();
-        let route = route.filter(|r| r.owned);
-        if route.is_some() || adding.is_some() {
+        // The stop owns every route this node named in tailscale-serve.json: the one in force, one being added (after
+        // that call is over), and one a call was about to reuse when the run ended. Each goes only while Tailscale holds
+        // exactly GOAT's forward (protect-existing). Bounded by the daemon's drain; a route left over is still named and
+        // the next start removes it (`drop_stale_serve`, as Go's).
+        if route.is_some_and(|r| r.owned) || adding.is_some() || self.opts.windows {
             let (me, core) = (Arc::clone(self), Arc::clone(core));
-            // Bounded by the daemon's drain, so the removal ends before the run returns; a route left over is still
-            // named in tailscale-serve.json and the next start removes it (`drop_stale_serve`, as Go's).
             let bound = core
                 .settings()
                 .limits
@@ -577,9 +578,7 @@ impl Direct {
                     if let Some(a) = adding {
                         me.finish_adding(&core, a).await;
                     }
-                    if let Some(r) = route {
-                        me.release_route(&core, r).await;
-                    }
+                    me.drop_owned_routes(&core).await;
                 };
                 let _ = tokio::time::timeout(bound, work).await;
             }));
