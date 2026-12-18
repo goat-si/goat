@@ -98,9 +98,18 @@ async fn model_favorites_save_broadcast_and_refuse_bad_changes() {
             json!({"type": "update_settings", "reqId": format!("r-{step}"), "clientRequestId": format!("c-{step}"), "setModelFavorites": changes}),
         )
         .await;
-        let answer = until(ws, |f| f["reqId"] == format!("r-{step}")).await;
-        assert_eq!(answer["ok"], true, "{answer}");
-        until(ws, |f| f["type"] == "settings").await["settings"]["modelFavorites"].clone()
+        // The answer and the settings broadcast may arrive in either order.
+        let (mut answered, mut saved) = (false, None);
+        while !answered || saved.is_none() {
+            let frame = next_frame(ws).await;
+            if frame["reqId"] == format!("r-{step}") {
+                assert_eq!(frame["ok"], true, "{frame}");
+                answered = true;
+            } else if frame["type"] == "settings" {
+                saved = Some(frame["settings"]["modelFavorites"].clone());
+            }
+        }
+        saved.unwrap()
     };
 
     // Stars append in order, a repeat star keeps its place, an unstar removes.

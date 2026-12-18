@@ -18,9 +18,19 @@ const hostSettings = (extra: Record<string, unknown>) => ({
   ...extra,
 });
 
-async function updateSettingsOnHost(settings: Record<string, unknown>, input: unknown) {
+async function updateSettingsOnHost(
+  settings: Record<string, unknown>,
+  input: unknown,
+  saved: Record<string, unknown> = settings,
+) {
+  let updated = false;
   const host = makeHostDouble({
-    subscriptions: { subscribe_settings: [{ type: "settings", settings } as never] },
+    onSend: (frame) => {
+      if (frame.type === "update_settings") updated = true;
+    },
+    subscriptions: {
+      subscribe_settings: () => [{ type: "settings", settings: updated ? saved : settings } as never],
+    },
   });
   const handler = goat2Methods[WS_METHODS.serverUpdateSettings];
   if (handler === undefined) throw new Error("server.updateSettings is not served on a GOAT 2 host");
@@ -59,7 +69,7 @@ describe("model favorites on a paired phone (#6330)", () => {
     }
   });
 
-  it("sends the stars as one update_settings and answers the v1 settings with them applied", async () => {
+  it("sends the stars as one update_settings and answers the v1 settings the host saved", async () => {
     const { result, sent } = await updateSettingsOnHost(
       hostSettings({ modelFavorites: [{ provider: "codex", model: "gpt-6-luna" }] }),
       {
@@ -70,6 +80,13 @@ describe("model favorites on a paired phone (#6330)", () => {
           ],
         },
       },
+      // Read back after the change: it also holds a star another client saved meanwhile.
+      hostSettings({
+        modelFavorites: [
+          { provider: "claude", model: "opus" },
+          { provider: "grok", model: "grok-5" },
+        ],
+      }),
     );
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
@@ -82,7 +99,10 @@ describe("model favorites on a paired phone (#6330)", () => {
     expect(Object.keys(sent[0] ?? {}).sort()).toEqual(["clientRequestId", "reqId", "setModelFavorites", "type"]);
     expect(result._tag).toBe("Success");
     if (result._tag !== "Success") return;
-    expect((result.success as { favorites: unknown }).favorites).toEqual([{ provider: "claude", model: "opus" }]);
+    expect((result.success as { favorites: unknown }).favorites).toEqual([
+      { provider: "claude", model: "opus" },
+      { provider: "grok", model: "grok-5" },
+    ]);
   });
 
   it("tells the person to update an older computer and sends nothing it would refuse", async () => {

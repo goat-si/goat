@@ -67,7 +67,35 @@ Fail-first (production change reverted, tests kept), 2026-12-18:
   the star, no handler, `favorites` stayed null).
 - `vp test run src/state/session.test.ts` -> 1 failed (`permissionAtom` false for a star on a Pen socket).
 
-PROOFS_PLACEHOLDER
+Host fail-first (production change reverted, tests kept), 2026-12-18:
+- `cargo test -p goat2-host-ws --lib model_favorites` with `setModelFavorites` removed from the phone fields -> 1 failed
+  (policy `LocalUiOnly` where `settings:write` was expected).
+- `cargo test -p goat2-host --test model_favorites_ws` with the apply line removed -> 1 failed (no saved list was
+  broadcast; the test timed out waiting for the settings frame).
+
+After the fix, 2026-12-18 (observed now):
+- `cargo test -p goat2-contracts` -> all binaries ok (3 new `settings::tests::*model_favorite*` tests; roundtrip and
+  generated fixtures updated with `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`).
+- `cargo test -p goat2-host-ws -p goat2-host-ports --lib` -> 515 and 394 passed.
+- `cargo test -p goat2-host-mcp-dispatch --lib` -> 616 passed, 1 failed:
+  `mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops` failed under load and passed alone
+  (`--lib force_stop_answers_when_the_engine_never_stops` -> 1 passed). It does not touch settings.
+- `cargo test -p goat2-host-cli -p goat2-host-control-runtime` -> 123 and 13 passed.
+- `cargo test -p goat2-host` with `--test model_favorites_ws`, `provider_order_ws`, `mcp_control_extended`, `control_cli`,
+  `remote_settings`, `remote_settings_mcp`, `snooze_settings`, `forge_wiring`, `thread_title`, `session_instructions`,
+  `inbox_frames`, `code_mode` and `worktree_restore` -> all passed.
+- `cd packages/client-runtime && pnpm exec vp test run` -> 419 files, 5081 tests passed.
+- `apps/mobile` `vp test run src/features/threads/thread-settings-session.test.tsx` -> 12 passed.
+- `pnpm -r typecheck` (includes `@goat/mobile`) -> exit 0. `pnpm lint:oxlint` -> exit 0. `pnpm check:ratchets` -> exit 0.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings. `git diff --check` -> clean. `cargo fmt --all -- --check` -> clean.
+- Review: Codex `gpt-6.3-astra`, high effort, default tier, 1 round -> P0: 0, P1: 0. Its notes were fixed: the
+  settings answer is now read back from the host after the save, and the host test accepts the answer and the broadcast in either
+  order. Kept: a frame may still carry stars together with another phone setting (for example prompt suggestions). Both
+  need `settings:write` on this machine, and a refused star saves nothing.
+
+NOT RUN: `cargo test -p goat2-host --test part2_mcp_events_policy_sandbox` passed 3 of 4. `h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap` needs the `goat2-sandbox-exec` binary built first, and that binary has nothing to do with settings.
+NOT RUN: iOS Simulator or Android paired end-to-end with the star tap (the coordinator runs it for runtime changes).
+NOT RUN: the full `cargo test --workspace`.
 
 ## Open Gaps
 - Desktop web still keeps stars per device (localStorage), so stars made on the phone do not show on the desktop

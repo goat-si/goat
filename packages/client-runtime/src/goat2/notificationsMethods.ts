@@ -235,8 +235,8 @@ function readHostSettings(wire: Goat2Wire): Effect.Effect<HostSettings, Goat2Wir
 
 /**
  * `server.updateSettings` on a GOAT 2 host: stars and unstars models, refuses everything else. Answers the
- * settings the host had before the change projected by `project` (the session's v1 shape) with the change
- * applied, as v1 answered the updated settings; the feed brings the host's own copy right after.
+ * host's settings read back after the change, projected by `project` (the session's v1 shape), as v1 answered
+ * the updated settings (apps/server/src/ws.ts:2482-2488 @916b5ccc1b2).
  */
 export function updateGoat2ModelFavorites<A>(
   wire: Goat2Wire,
@@ -258,12 +258,7 @@ export function updateGoat2ModelFavorites<A>(
       type: "update_settings",
       setModelFavorites: changes.map(({ provider, model, favorite }) => ({ provider, model, favorite })),
     });
-    let favorites = [...current.modelFavorites];
-    for (const change of changes) {
-      const listed = favorites.some((f) => f.provider === change.provider && f.model === change.model);
-      if (change.favorite && !listed) favorites.push({ provider: change.provider, model: change.model });
-      if (!change.favorite) favorites = favorites.filter((f) => f.provider !== change.provider || f.model !== change.model);
-    }
-    return project({ ...current, modelFavorites: favorites });
+    // The host saves before it publishes, so this read already holds the change (and any other client's).
+    return project(yield* readHostSettings(wire));
   });
 }
