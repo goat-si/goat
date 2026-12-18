@@ -94,6 +94,32 @@ describe("desktop push and launch paging", () => {
     expect(sent.filter((f) => f.type === "set_push")).toHaveLength(2);
   });
 
+  it("ends the earlier cards subscription when it opts into launch paging", () => {
+    const { sent, deliver } = setup();
+    const statusId = sent.find((f) => f.type === "subscribe_host_status")!.subId;
+    const first = sent.filter((f) => f.type === "subscribe_cards")[0]!.subId;
+    deliver({ type: "host_status", subId: statusId, launchPages: true });
+    expect(sent).toContainEqual({ type: "unsubscribe", subId: first });
+    const paged = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(paged.subId).not.toBe(first);
+    expect(paged).toMatchObject({ after: null, projectPage: { kind: "initial", launchChildren: true } });
+  });
+
+  it("subscribes without launch paging when a host refuses it", () => {
+    const { sent, deliver, transition } = setup();
+    const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
+    deliver({ type: "host_status", subId: statusId(), launchPages: true });
+    transition("closed");
+    transition("open");
+    const remembered = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(remembered).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
+    deliver({ type: "error", subId: remembered.subId, code: "bad_frame", message: "unknown field launchChildren" });
+    expect(sent).toContainEqual({ type: "unsubscribe", subId: remembered.subId });
+    const retry = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(retry.subId).not.toBe(remembered.subId);
+    expect(retry.projectPage).toEqual({ kind: "initial" });
+  });
+
   it("applies batched cards and merges delta cursors", () => {
     const { client, deliver } = setup();
     const individual = setup();

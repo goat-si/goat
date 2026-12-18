@@ -18,6 +18,8 @@ export abstract class HostClientConnection extends HostClientForge {
   private knownLaunchPages = false;
   private subscribedLaunchPages = false;
   private pushEnabled = false;
+  /** The cards subscription sent with launchChildren, until it is answered or replaced. */
+  private launchSubId: string | null = null;
 
   protected applyCardsCapabilities() {
     if (this.snapshot.connection !== "open") return;
@@ -29,17 +31,31 @@ export abstract class HostClientConnection extends HostClientForge {
     if (!this.hostFlags.launchPages) return;
     this.knownLaunchPages = true;
     if (this.subscribedLaunchPages) return;
-    this.subscribePagedCards();
+    this.resubscribeCards(true);
   }
 
-  private subscribePagedCards() {
-    this.subscribedLaunchPages = true;
+  /** An older host refuses launchChildren (bad_frame on that subscription, after a downgrade behind a remembered
+   * flag): forget the flag and subscribe without it. Returns whether the frame was that refusal. */
+  protected refuseLaunchPages(frame: HostFrame): boolean {
+    if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined || frame.subId !== this.launchSubId) return false;
+    this.knownLaunchPages = false;
+    this.resubscribeCards(false);
+    return true;
+  }
+
+  /** Replaces the cards subscription with a full one (the paged answer decides which cards this client holds). */
+  private resubscribeCards(launchChildren: boolean) {
+    this.subscribedLaunchPages = launchChildren;
+    const previous = this.snapshot.state.cardsSubId;
+    if (previous) this.send({ type: "unsubscribe", subId: previous });
     const subId = `cards-${++this.subCounter}`;
     this.pageReads.cancel(false);
     this.pageAnswers.length = 0;
     this.setState({ ...this.snapshot.state, cardsSubId: subId, cardsCaughtUp: false });
     this.fullSync = startCardsSubscription(subId, true, this.snapshot.state.cardCursor).fullSync;
-    this.send({ type: "subscribe_cards", subId, after: null, includeRemote: true, projectPage: { kind: "initial", launchChildren: true } });
+    this.launchSubId = launchChildren ? subId : null;
+    this.send({ type: "subscribe_cards", subId, after: null, includeRemote: true,
+      projectPage: { kind: "initial", ...(launchChildren ? { launchChildren: true } : {}) } });
   }
   protected readonly pageReads = new ProjectReads(
     frame => this.send(frame), this.platform.timers, () => `project-page-${++this.subCounter}`,
@@ -151,6 +167,7 @@ export abstract class HostClientConnection extends HostClientForge {
     this.subscribedLaunchPages = this.knownLaunchPages;
     const { after, fullSync } = startCardsSubscription(cardsSubId, this.knownLaunchPages || this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;
+    this.launchSubId = after === null && this.knownLaunchPages ? cardsSubId : null;
     // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
     // (store.ts). A host without remote cards ignores it and serves local cards.
     this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true,
