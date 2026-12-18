@@ -78,6 +78,7 @@ async fn handle(req: Request<hyper::body::Incoming>) -> Result<Response<Full<Byt
             .unwrap(),
         "/big" => reply(StatusCode::OK, vec![b'x'; 2048]),
         "/slow" => {
+            // discipline-allow: test-fixed-sleep the fake server stalls past the client's request timeout
             tokio::time::sleep(Duration::from_secs(30)).await;
             reply(StatusCode::OK, Vec::new())
         }

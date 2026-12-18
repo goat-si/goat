@@ -315,7 +315,10 @@ where
 }
 
 /// The rest of `serveOn`, once the push service exists.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "serveOn's state, handed on once the push service exists"
+)]
 async fn run_relay<S, R>(
     mut opts: ServeOptions,
     ln: TcpListener,

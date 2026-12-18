@@ -465,6 +465,7 @@ async fn wait_until(what: &str, lines: &Arc<Mutex<Vec<String>>>, mut done: impl 
             "timed out waiting for {what}; log:\n{}",
             lines.lock().unwrap().join("\n")
         );
+        // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -694,6 +695,7 @@ async fn p3d_acme_leaves_a_fresh_cached_certificate_alone() {
             .any(|l| l.contains("renewal after"))
     })
     .await;
+    // discipline-allow: test-fixed-sleep a negative check: no request may reach the CA in this window
     tokio::time::sleep(Duration::from_millis(300)).await;
     run.abort();
     assert!(

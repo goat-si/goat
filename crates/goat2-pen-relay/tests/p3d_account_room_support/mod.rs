@@ -471,6 +471,7 @@ impl Relay {
                 "relay did not settle: sockets={sockets} queued={queued} rooms={}",
                 self.rooms.room_count()
             );
+            // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -483,6 +484,7 @@ impl Relay {
                 tokio::time::Instant::now() < deadline,
                 "timed out waiting for {what}"
             );
+            // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

@@ -237,8 +237,10 @@ fn set_private(f: &File) -> io::Result<()> {
 #[cfg(not(unix))]
 fn set_private(f: &File) -> io::Result<()> {
     let mut p = f.metadata()?.permissions();
-    #[allow(clippy::permissions_set_readonly_false)]
-    // reason: Go's Chmod(0600) on Windows, a per-user file
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "Go's Chmod(0600) on Windows only clears the read-only attribute of a per-user file"
+    )]
     p.set_readonly(false);
     f.set_permissions(p)
 }
