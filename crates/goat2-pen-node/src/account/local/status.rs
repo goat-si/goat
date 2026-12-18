@@ -159,27 +159,14 @@ impl Account {
         }
     }
 
-    /// `accountJoinStatus`: the joiner's current progress.
+    /// `accountJoinStatus`: the joiner's current progress (one store: the joiner's controller, under its lock).
     pub fn mesh_join_status(&self) -> Option<AccountMeshJoinStatus> {
-        self.update_mesh_join_status(|s| s.clone())
+        self.account_join_status()
     }
 
-    /// `setAccountJoinStatus`.
+    /// `setAccountJoinStatus` on the joiner's controller.
     pub fn set_mesh_join_status(&self, st: Option<AccountMeshJoinStatus>) {
-        self.update_mesh_join_status(|s| *s = st);
-    }
-
-    /// Reads and changes the join status in one hold of its lock (Go's `acctJoinMu`), for the joiner's generation
-    /// checks (`setAccountJoinStatusForGen`).
-    pub fn update_mesh_join_status<R>(
-        &self,
-        f: impl FnOnce(&mut Option<AccountMeshJoinStatus>) -> R,
-    ) -> R {
-        f(&mut self
-            .local
-            .mesh_join
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()))
+        self.set_account_join_status(st);
     }
 
     /// `AccountStatus`: the binding and the local account in one epoch (under `acct_save`). The account id comes from

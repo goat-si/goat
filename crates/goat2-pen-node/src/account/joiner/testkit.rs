@@ -22,13 +22,17 @@ use zeroize::Zeroizing;
 
 use super::Options;
 use super::dial::AccountDialer;
-use super::seams::{
-    AccountOutcome, AccountStatusView, DeleteIntent, EntitlementRefresh, LocalAccountState,
-    LoginErr, RegisterResult, Seams, Start, StateGuard, Token, VouchResult,
+use super::seams::{LoginErr, Seams, StateGuard};
+use crate::account::admission::AccountOutcome;
+use crate::account::client::{
+    Account as TokenAccount, EntitlementRefreshResult, RegisterResult, Sentinel, Start, Token,
+    VouchResult,
 };
+use crate::account::local::{DeleteIntent, LocalAccountState};
 use crate::account::{Account, AccountLane, AccountOptions};
 use crate::membership::{JoinError, MeshLink, SessionError};
 use crate::runtime::{Core, Daemon, Options as RtOptions};
+use goat2_pen_proto::control::answers::AccountStatus;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -100,44 +104,53 @@ impl Fake {
     }
 }
 
+/// An unsigned entitlement JWT whose claims allow relaying (the tests read claims, never signatures).
+pub(crate) fn relay_jwt() -> String {
+    use base64::Engine as _;
+    let claims = br#"{"exp":4102444800,"relayAllowed":true}"#;
+    format!(
+        "eyJhbGciOiJFZERTQSJ9.{}.sig",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims)
+    )
+}
+
 /// A token for `account` (no mesh offered unless set).
 pub(crate) fn token(account: &str) -> Token {
     Token {
-        account: super::seams::TokenAccount {
+        account: TokenAccount {
             account_id: account.into(),
             sub: format!("sub-{account}"),
             email: "person@example.com".into(),
             ..Default::default()
         },
-        entitlement: Zeroizing::new("onboarding.jwt.token".into()),
+        entitlement: "onboarding.jwt.token".into(),
         ..Token::default()
     }
 }
 
 impl Seams for Fake {
-    fn account_status(&self, _a: &Account) -> Result<AccountStatusView, String> {
+    fn account_status(&self, _a: &Account) -> AccountStatus {
         let l = lock(&self.local);
-        let id = l.as_ref().map(|l| l.account_id.clone()).unwrap_or_default();
-        Ok(AccountStatusView {
-            json: format!(r#"{{"bound":{},"accountId":"{id}"}}"#, l.is_some()).into_bytes(),
-            account_id: id,
+        AccountStatus {
+            bound: l.is_some(),
+            account_id: l.as_ref().map(|l| l.account_id.clone()).unwrap_or_default(),
             login_url: l.as_ref().map(|l| l.login_url.clone()).unwrap_or_default(),
-            early_access: None,
-        })
+            ..AccountStatus::default()
+        }
     }
-    fn resolve_login_url(&self, _a: &Account, over: &str, saved: &str) -> Result<String, String> {
-        Ok([over, saved, "https://login.test"]
+    fn resolve_login_url(&self, _a: &Account, over: &str, saved: &str) -> String {
+        [over, saved, "https://login.test"]
             .iter()
             .map(|s| s.trim().trim_end_matches('/'))
             .find(|s| !s.is_empty())
             .unwrap_or_default()
-            .to_owned())
+            .to_owned()
     }
     fn valid_push_gateway_url(&self, _a: &Account, raw: &str) -> Result<String, String> {
         Ok(raw.to_owned())
     }
-    fn node_name(&self, _a: &Account) -> Result<String, String> {
-        Ok("node-a".into())
+    fn node_name(&self, _a: &Account) -> String {
+        "node-a".into()
     }
     fn start_with_provider<'a>(
         &'a self,
@@ -153,7 +166,7 @@ impl Seams for Fake {
                 h();
             }
             Ok(Start {
-                device_code: format!(" {} ", lock(&self.start_code)),
+                device_code: format!(" {} ", lock(&self.start_code)).into(),
                 user_code: "USER-CODE".into(),
                 verification_uri: "https://login.test/device".into(),
                 provider: provider.into(),
@@ -188,7 +201,9 @@ impl Seams for Fake {
             if q.len() > 1 {
                 q.pop_front().unwrap()
             } else {
-                q.front().cloned().unwrap_or(Err(LoginErr::Expired))
+                q.front()
+                    .cloned()
+                    .unwrap_or(Err(LoginErr::sentinel(Sentinel::Expired)))
             }
         })
     }
@@ -202,7 +217,8 @@ impl Seams for Fake {
         Box::pin(async move {
             self.registers.fetch_add(1, Ordering::SeqCst);
             Ok(RegisterResult {
-                entitlement: Zeroizing::new(lock(&self.register_ent).clone()),
+                entitlement: lock(&self.register_ent).as_str().into(),
+                ..RegisterResult::default()
             })
         })
     }
@@ -211,8 +227,8 @@ impl Seams for Fake {
         _a: &'a Account,
         _u: &'a str,
         _id: &'a str,
-    ) -> BoxFuture<'a, Result<EntitlementRefresh, LoginErr>> {
-        Box::pin(async { Ok(EntitlementRefresh::default()) })
+    ) -> BoxFuture<'a, Result<EntitlementRefreshResult, LoginErr>> {
+        Box::pin(async { Ok(EntitlementRefreshResult::default()) })
     }
     fn delete_account<'a>(
         &'a self,
@@ -249,6 +265,7 @@ impl Seams for Fake {
                 .unwrap_or(Ok(VouchResult {
                     node_id: n,
                     mesh_id: mesh_id.into(),
+                    ..VouchResult::default()
                 }))
         })
     }
@@ -262,7 +279,7 @@ impl Seams for Fake {
             return Err(LoginErr::Forgotten);
         }
         if a.is_account_deleting() {
-            return Err(LoginErr::AccountDeleting);
+            return Err(LoginErr::account_deleting());
         }
         self.sets.fetch_add(1, Ordering::SeqCst);
         *lock(&self.local) = Some(st.clone());
@@ -290,32 +307,24 @@ impl Seams for Fake {
         *lock(&self.intent) = None;
         Ok(())
     }
-    fn entitlement_token(&self, _a: &Account) -> Result<Zeroizing<String>, String> {
+    fn entitlement_token(&self, _a: &Account) -> Zeroizing<String> {
         let l = lock(&self.local);
-        Ok(Zeroizing::new(
+        Zeroizing::new(
             l.as_ref()
                 .map(|l| String::from_utf8_lossy(&l.entitlement_raw).into_owned())
                 .unwrap_or_default(),
-        ))
+        )
     }
-    fn entitlement_allows_relay(&self, raw: &str) -> Result<bool, String> {
-        Ok(raw.starts_with("allowed"))
+    fn local_account(&self, _a: &Account) -> Option<LocalAccountState> {
+        lock(&self.local).clone()
     }
-    fn entitlement_refuses_relay(&self, raw: &str) -> Result<bool, String> {
-        Ok(!raw.starts_with("allowed"))
-    }
-    fn local_account(&self, _a: &Account) -> Result<Option<LocalAccountState>, String> {
-        Ok(lock(&self.local).clone())
-    }
-    fn clear_push_device_ids(&self, _a: &Account) -> Result<(), String> {
+    fn clear_push_device_ids(&self, _a: &Account) {
         if let Some(l) = lock(&self.local).as_mut() {
             l.push_device_ids.clear();
         }
-        Ok(())
     }
-    fn clear_local_account_locked(&self, _a: &Account) -> Result<(), String> {
+    fn clear_local_account_locked(&self, _a: &Account) {
         *lock(&self.local) = None;
-        Ok(())
     }
     fn persist_local_account_state_none(&self, _a: &Account) -> Result<(), String> {
         Ok(())
@@ -330,14 +339,14 @@ impl Seams for Fake {
         self.hold.store(on, Ordering::SeqCst);
         Ok(())
     }
-    fn signed_in(&self, _a: &Account) -> Result<bool, String> {
-        Ok(lock(&self.local).is_some())
+    fn signed_in(&self, _a: &Account) -> bool {
+        lock(&self.local).is_some()
     }
-    fn deletion_holds(&self, _a: &Account) -> Result<bool, String> {
-        Ok(self.hold.load(Ordering::SeqCst))
+    fn deletion_holds(&self, _a: &Account) -> bool {
+        self.hold.load(Ordering::SeqCst)
     }
-    fn is_signed_out_marker(&self, _a: &Account) -> Result<bool, String> {
-        Ok(false)
+    fn is_signed_out_marker(&self, _a: &Account) -> bool {
+        false
     }
     fn push_revoker_configured(&self, _a: &Account) -> bool {
         self.push_configured.load(Ordering::SeqCst)
@@ -352,9 +361,6 @@ impl Seams for Fake {
             lock(&self.pushed).extend(devices.iter().cloned());
             Ok(())
         })
-    }
-    fn forget_relay_reached_up(&self, _a: &Account) -> Result<(), String> {
-        Ok(())
     }
     fn mesh_account_join<'a>(
         &'a self,
@@ -413,14 +419,14 @@ impl Seams for Fake {
         lock(&self.forgets).extend(list);
         Ok(())
     }
-    fn close_all_account_sessions(&self, _a: &Account) -> Result<usize, String> {
-        Ok(0)
+    fn close_all_account_sessions(&self, _a: &Account) -> usize {
+        0
     }
     fn cancel_all_live_invites(&self, _a: &Account, _now: i64) -> Result<usize, String> {
         Ok(usize::from(self.any_live.swap(false, Ordering::SeqCst)))
     }
-    fn has_active_code_joins(&self, _a: &Account) -> Result<bool, String> {
-        Ok(false)
+    fn has_active_code_joins(&self, _a: &Account) -> bool {
+        false
     }
     fn invites_any_live(&self, _a: &Account, _now: i64) -> bool {
         self.any_live.load(Ordering::SeqCst)

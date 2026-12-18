@@ -25,6 +25,8 @@ use tokio::time::Instant;
 
 use super::login::AccountLoginResult;
 use super::seams::LoginErr;
+use crate::account::client::Sentinel;
+use goat2_pen_proto::control::Secret;
 
 /// `deviceLoginMemo`: how long a finished flight's outcome is kept (the service's device code lifetime).
 pub(crate) const DEVICE_LOGIN_MEMO_MS: i64 = 10 * 60 * 1000;
@@ -361,8 +363,8 @@ impl Flights {
         now_ms: i64,
     ) {
         // The codes of the call that led are not kept: each waiter gets its own back (completeDeviceOnce).
-        res.device_code.clear();
-        res.user_code.clear();
+        res.device_code = Secret::default();
+        res.user_code = Secret::default();
         res.verification_uri.clear();
         let _st = self.lock();
         let mut d = f.data();
@@ -427,7 +429,7 @@ pub(crate) fn keep_device_login_outcome(redeemed: bool, err: Option<&LoginErr>) 
     let Some(err) = err else {
         return true;
     };
-    redeemed || err.is(&LoginErr::Expired) || err.is(&LoginErr::Denied) || err.is_conflict()
+    redeemed || err.is(Sentinel::Expired) || err.is(Sentinel::Denied) || err.is_conflict()
 }
 
 /// What a redemption returns: the result, whether the code was redeemed, and the error.

@@ -20,12 +20,19 @@ use super::flights::Redeemed;
 use super::login::{AccountLoginResult, build_local_account_state, under};
 use super::meshsync::check_joined;
 use super::race::{JoinFail, Reach};
-use super::seams::{AccountOutcome, LocalAccountState, LoginErr, OfferedMember, Token};
+use super::seams::LoginErr;
 use super::status::{
-    AccountMeshJoinStatus, FLEET_RESET_HELP_URL, sanitize_account_join_error,
+    AccountMeshJoinStatus, FLEET_RESET_HELP_URL, count, join_status, sanitize_account_join_error,
     solo_mesh_blocker_message,
 };
 use crate::account::Account;
+use crate::account::admission::AccountOutcome;
+use crate::account::client::{ClientError, OfferedMember, Sentinel, Token};
+use crate::account::local::{LocalAccountState, entitlement_refuses_relay};
+
+/// The error of a join that would replace the mesh on a node without the membership lane (Go always has it).
+const MEMBERSHIP_ABSENT: &str =
+    "account join: this node has no membership lane to adopt the account's mesh";
 
 /// A copy of the token a join flow keeps; its secrets are zeroed when the flow ends (`cloneTokenSecrets`).
 pub(crate) struct TokenCopy(pub(crate) Token);
@@ -44,7 +51,11 @@ impl TokenCopy {
         self.0.mesh.as_ref().map_or("", |m| m.mesh_id.as_str())
     }
     pub(crate) fn members(&self) -> &[OfferedMember] {
-        self.0.mesh.as_ref().map_or(&[], |m| m.members.as_slice())
+        self.0
+            .mesh
+            .as_ref()
+            .and_then(|m| m.members.as_deref())
+            .unwrap_or(&[])
     }
     /// The assertion's expiry (s); none counts as expired.
     pub(crate) fn exp(&self) -> i64 {
@@ -101,7 +112,7 @@ impl Account {
             if let Ok(Some(i)) = self.joiner.seams.load_delete_intent(self)
                 && !i.remote_deleted
             {
-                return Err(LoginErr::AccountDeleting);
+                return Err(LoginErr::account_deleting());
             }
             Ok(())
         };
@@ -127,18 +138,14 @@ impl Account {
 
     /// `accountJoinRelayContext`: a token the relays allow, else the first one there is (the onboarding token).
     pub(crate) fn account_join_relay_entitlement(&self, fresh: &str) -> Option<String> {
-        let saved = self
-            .joiner
-            .seams
-            .entitlement_token(self)
-            .unwrap_or_default();
+        let saved = self.joiner.seams.entitlement_token(self);
         let mut fallback = None;
         for tok in [fresh, saved.as_str()] {
             let tok = tok.trim();
             if tok.is_empty() {
                 continue;
             }
-            if self.joiner.seams.entitlement_refuses_relay(tok) == Ok(false) {
+            if !entitlement_refuses_relay(tok) {
                 return Some(tok.to_owned());
             }
             if fallback.is_none() {
@@ -168,7 +175,7 @@ impl Account {
             Some(AccountMeshJoinStatus {
                 reason: sanitize_account_join_error(reason),
                 can_retry: true,
-                ..AccountMeshJoinStatus::new("refused", start, target, &self.fp())
+                ..join_status("refused", start, target, &self.fp())
             }),
         );
     }
@@ -179,7 +186,7 @@ impl Account {
             Some(AccountMeshJoinStatus {
                 blocker: blocker.into(),
                 reason: solo_mesh_blocker_message(blocker, target),
-                ..AccountMeshJoinStatus::new(
+                ..join_status(
                     "conflict_non_solo",
                     &self.core.view().mesh_id,
                     target,
@@ -227,7 +234,7 @@ impl Account {
             let st = AccountMeshJoinStatus {
                 blocker: blocker.into(),
                 reason: solo_mesh_blocker_message(blocker, &target),
-                ..AccountMeshJoinStatus::new("conflict_non_solo", &start_mesh, &target, &fp)
+                ..join_status("conflict_non_solo", &start_mesh, &target, &fp)
             };
             self.set_account_join_status(Some(st.clone()));
             return self.answer(res, Some(st));
@@ -246,7 +253,7 @@ impl Account {
             }
             self.claim_account_join(
                 worker.clone(),
-                AccountMeshJoinStatus::new("joining", &start_mesh, &target, &fp),
+                join_status("joining", &start_mesh, &target, &fp),
             )
         };
         let flow = Flow {
@@ -266,7 +273,7 @@ impl Account {
                 ),
                 can_retry: true,
                 requires_sign_in: true,
-                ..AccountMeshJoinStatus::new("waiting_for_online_member", &start_mesh, &target, &fp)
+                ..join_status("waiting_for_online_member", &start_mesh, &target, &fp)
             };
             self.set_account_join_status_for_gen(join_gen, Some(st.clone()));
             worker.cancel();
@@ -299,7 +306,7 @@ impl Account {
                     .await;
                 worker.cancel();
                 match r {
-                    Err(e @ (LoginErr::Forgotten | LoginErr::AccountDeleting)) => {
+                    Err(e) if e == LoginErr::Forgotten || e.is(Sentinel::AccountDeleting) => {
                         (res, true, Some(e))
                     }
                     // A blocker or a failed sync already set its status; nothing registers the solo mesh.
@@ -336,7 +343,7 @@ impl Account {
                     expires_at: deadline_ms,
                     reason: "This machine is already a member of your fleet; waiting to sync from an online machine.".into(),
                     can_retry: true,
-                    ..AccountMeshJoinStatus::new("waiting_for_online_member", &start_mesh, &target, &fp)
+                    ..join_status("waiting_for_online_member", &start_mesh, &target, &fp)
                 };
                 self.set_account_join_status_for_gen(join_gen, Some(st.clone()));
                 self.spawn_worker(worker, flow, move |a, w, f| {
@@ -352,12 +359,7 @@ impl Account {
                 let st = AccountMeshJoinStatus {
                     expires_at: exp_ms,
                     can_retry: true,
-                    ..AccountMeshJoinStatus::new(
-                        "waiting_for_online_member",
-                        &start_mesh,
-                        &target,
-                        &fp,
-                    )
+                    ..join_status("waiting_for_online_member", &start_mesh, &target, &fp)
                 };
                 self.set_account_join_status_for_gen(join_gen, Some(st.clone()));
                 self.spawn_worker(worker, flow, move |a, w, f| {
@@ -370,7 +372,7 @@ impl Account {
                 let st = AccountMeshJoinStatus {
                     reason: sanitize_account_join_error(&e.to_string()),
                     can_retry: true,
-                    ..AccountMeshJoinStatus::new("refused", &start_mesh, &target, &fp)
+                    ..join_status("refused", &start_mesh, &target, &fp)
                 };
                 self.set_account_join_status_for_gen(join_gen, Some(st.clone()));
                 worker.cancel();
@@ -406,10 +408,7 @@ impl Account {
                 none,
             );
         }
-        let name = match self.joiner.seams.node_name(self) {
-            Ok(n) => n,
-            Err(e) => return (Err(JoinFail::Other(e)), none),
-        };
+        let name = self.joiner.seams.node_name(self);
         let (out, by) = self
             .account_join(
                 &reach,
@@ -517,7 +516,7 @@ impl Account {
         }
         let s = s.into_inner().unwrap_or_else(|e| e.into_inner());
         let Some(m) = self.hooks.membership() else {
-            return Err(LoginErr::Other(super::seams::not_connected("membership")));
+            return Err(LoginErr::Other(MEMBERSHIP_ABSENT.into()));
         };
         // The outgoing join barrier, then T2 and T4 again under the admission lock right before the replacement.
         let end = m.begin_outgoing_join().await.map_err(LoginErr::Other)?;
@@ -534,7 +533,7 @@ impl Account {
             self.set_conflict(flow.join_gen, blocker, target);
             return Err(LoginErr::Other(format!("non-solo mesh: {blocker}")));
         }
-        let mut name = self.joiner.seams.node_name(self).unwrap_or_default();
+        let mut name = self.joiner.seams.node_name(self);
         let view = s.compute_view();
         if let Some(me) = view.members.get(&self.id.sign_pub_b64())
             && !me.name.is_empty()
@@ -594,7 +593,7 @@ impl Account {
                 flow.join_gen,
                 Some(AccountMeshJoinStatus {
                     reason: sanitize_account_join_error(&e.to_string()),
-                    ..AccountMeshJoinStatus::new("refused", joined, joined, &self.fp())
+                    ..join_status("refused", joined, joined, &self.fp())
                 }),
             );
             return Err(e);
@@ -614,7 +613,7 @@ impl Account {
             )
             .await
             {
-                Err(e) if e.is(&LoginErr::AssertionUsed) => {
+                Err(e) if e.is(Sentinel::AssertionUsed) => {
                     if let Some(ent) = self
                         .refreshed(ctx, &flow.login_url, &local.account_id)
                         .await
@@ -622,8 +621,8 @@ impl Account {
                         local.entitlement_raw = ent;
                     }
                 }
-                Err(LoginErr::Http { status, ref body })
-                    if status == 410 || body.to_lowercase().contains("expired") =>
+                Err(LoginErr::Client(ClientError::Http(ref h)))
+                    if h.status == 410 || h.body.to_lowercase().contains("expired") =>
                 {
                     pending = true;
                 }
@@ -663,9 +662,9 @@ impl Account {
         self.set_account_join_status_for_gen(
             flow.join_gen,
             Some(AccountMeshJoinStatus {
-                member_count,
+                member_count: count(member_count),
                 registration_pending: pending,
-                ..AccountMeshJoinStatus::new("joined", joined, joined, &self.fp())
+                ..join_status("joined", joined, joined, &self.fp())
             }),
         );
         Ok(())

@@ -1,196 +1,48 @@
-//! Every call this part makes into another part of the account lane, or into a lane whose API is not on this part's
-//! base, goes through one method of [`Seams`]. Each method is named after the Go function it stands for, with the Go
-//! signature in its doc comment. The default bodies are the production seams: they call what the other lanes already
-//! expose here, and otherwise answer [`not_connected`] (the P2-G integrator connects them after merging the parts).
-//! Tests replace them with doubles ([`super::Options::seams`]).
+//! Every call this part makes into another part of the account lane, or into a lane beside it, goes through one method
+//! of [`Seams`]. Each method is named after the Go function it stands for, with the Go signature in its doc comment.
+//! The default bodies are the production calls: part `local` (account state, entitlement, deletion hold, delete intent,
+//! markers, push revocation, status) and its login service client, part `admission` (the kind 0x04 joiner side,
+//! binding, pending and forget books, the account desk), part `codes` (live invites, code joins) and the lanes beside
+//! this one. Unit tests replace some of them with doubles ([`super::Options::seams`]); production uses [`Lanes`], which
+//! overrides nothing.
 //!
-//! The data types below mirror, privately and only as far as this part reads them, types the `local` and `admission`
-//! parts own (`login/client.go`, `account.go`, `mesh/account.go`); the integrator replaces them with those parts' own
-//! types. Nothing here encodes them on the wire.
+//! Ports to other lanes (integrator hand-offs, listed in the P2-G devlog): [`Seams::replace_mesh`] and
+//! [`Seams::cancel_all_live_invites`] go through part `codes`' membership port (P2-B's `MembershipPort` /
+//! `BoundBook`); [`Seams::revoke_all_service_clients_with_ids`] and [`Seams::clear_service_invites`] need P2-E's
+//! services to expose them. Each answers as Go does with that lane's state empty when the lane is absent.
 //!
 //! Owner: lane P2-G (account), part `joiner`.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
+use goat2_pen_proto::control::answers::AccountStatus;
 use goat2_pen_proto::login::Assertion;
-use goat2_pen_proto::mesh::record::{Account as MeshAccount, LoginKey, Record};
+use goat2_pen_proto::mesh::record::Account as MeshAccount;
 use goat2_pen_store::forgets::PendingForget;
 use goat2_pen_store::mesh_file::MeshFile;
 use zeroize::Zeroizing;
 
 use crate::account::Account;
+use crate::account::admission::AccountOutcome;
+use crate::account::client::{
+    Client, ClientError, Ctx, CtxError, EntitlementRefreshResult, RegisterResult, Sentinel, Start,
+    Token, VouchResult,
+};
+use crate::account::local::{
+    DeleteIntent, LocalAccountState, SetStateError, push_revoke_context, resolve_login_url,
+    valid_push_gateway_url,
+};
 use crate::membership::{JoinError, MeshLink, SessionError};
 
-/// The answer of a seam whose part is not on this base yet.
-pub(crate) fn not_connected(part: &str) -> String {
-    format!("account part {part} is not connected yet")
-}
-
-/// `login.Start` (login/client.go:63-71).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Start {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    pub verification_uri_complete: String,
-    pub provider: String,
-    pub interval: i64,
-    pub expires_in: i64,
-}
-
-/// `login.AccountIdentity` (login/client.go:74-81).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AccountIdentity {
-    pub provider: String,
-    pub provider_sub: String,
-    pub email: String,
-    pub display_name: String,
-    pub verified: bool,
-    pub linked_at: i64,
-}
-
-/// `login.Account` (login/client.go:84-100).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TokenAccount {
-    pub account_id: String,
-    pub sub: String,
-    pub email: String,
-    pub provider: String,
-    pub display_name: String,
-    pub identities: Vec<AccountIdentity>,
-}
-
-impl TokenAccount {
-    /// `CanonicalAccountID`: the account id, else the subject (legacy answers).
-    pub fn canonical_account_id(&self) -> String {
-        if self.account_id.is_empty() {
-            self.sub.clone()
-        } else {
-            self.account_id.clone()
-        }
-    }
-}
-
-/// `login.OfferedMember` (login/client.go:102-108).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OfferedMember {
-    pub node_id: String,
-    pub sign_pub: String,
-    pub noise_pub: String,
-    pub name: String,
-}
-
-/// `login.OfferedMesh` (login/client.go:110-113).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OfferedMesh {
-    pub mesh_id: String,
-    pub members: Vec<OfferedMember>,
-}
-
-/// `login.Token` (login/client.go:116-122). The entitlement is a secret: it is zeroed when dropped.
-#[derive(Debug, Clone, Default)]
-pub struct Token {
-    pub assertion: Option<Assertion>,
-    pub account: TokenAccount,
-    pub login_key: LoginKey,
-    pub mesh: Option<OfferedMesh>,
-    pub entitlement: Zeroizing<String>,
-}
-
-/// `login.RegisterResult` (login/client.go:559-566), the member this part reads.
-#[derive(Debug, Clone, Default)]
-pub struct RegisterResult {
-    pub entitlement: Zeroizing<String>,
-}
-
-/// `login.EntitlementRefreshResult` (login/client.go:598-613), the member this part reads.
-#[derive(Debug, Clone, Default)]
-pub struct EntitlementRefresh {
-    pub entitlement: Zeroizing<String>,
-}
-
-/// `login.VouchResult` (login/vouch.go:17-26), the members this part reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct VouchResult {
-    pub node_id: String,
-    pub mesh_id: String,
-}
-
-/// `LocalAccountState` (account.go:738-746), as this part reads and builds it.
-#[derive(Debug, Clone, Default)]
-pub struct LocalAccountState {
-    pub account_id: String,
-    pub login_url: String,
-    pub provider: String,
-    pub identities: Vec<AccountIdentity>,
-    pub push_device_ids: Vec<String>,
-    pub entitlement_raw: Zeroizing<Vec<u8>>,
-    pub mesh_vouched: bool,
-}
-
-/// `deleteIntent` (account.go:729-734, delete_intent.json).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeleteIntent {
-    pub account_id: String,
-    pub login_url: String,
-    pub started_at_ms: i64,
-    pub remote_deleted: bool,
-}
-
-/// `mesh.AccountOutcome` (mesh/account.go:328-339).
-#[derive(Debug, Clone, Default)]
-pub struct AccountOutcome {
-    pub mesh_id: String,
-    pub records: Vec<Record>,
-    pub queued_id: String,
-    pub queued_by: String,
-    pub qr_request_id: String,
-    pub qr_challenge: String,
-    pub qr_expires_at: i64,
-    pub qr_approver_node_id: String,
-    pub qr_verify_code: String,
-}
-
-/// `AccountStatus` (account.go:1205-1221) as the answers embed it: its Go encoding (an object) and the members this
-/// part reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AccountStatusView {
-    /// json.Marshal of the whole status.
-    pub json: Vec<u8>,
-    /// json.Marshal of its `earlyAccess`, when set.
-    pub early_access: Option<Vec<u8>>,
-    pub login_url: String,
-    pub account_id: String,
-}
-
-/// The errors of the login service client (login/client.go:124-247, login/vouch.go:28-48) and of the flows here, each
-/// printing Go's text.
+/// The errors of the flows here: the login service client's (each with Go's text), the flights' own, and any other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginErr {
-    /// `ErrExpired`.
-    Expired,
-    /// `ErrDenied`.
-    Denied,
-    /// `ErrAssertionUsed`.
-    AssertionUsed,
-    /// `ErrAccountDeleting`.
-    AccountDeleting,
-    /// `ErrAccountNotFound`.
-    AccountNotFound,
-    /// `*ConflictError` (HTTP 409), wrapping its sentinel.
-    Conflict {
-        code: String,
-        message: String,
-        sentinel: Option<Box<LoginErr>>,
-    },
-    /// `*HTTPError`.
-    Http { status: u16, body: String },
-    /// `*DeviceLimitError`.
-    DeviceLimit { limit: i64, active_hosts: i64 },
-    /// `*VouchError`.
-    Vouch { code: String, status: u16 },
+    /// A login service client error (its sentinels, `*ConflictError`, `*HTTPError`, `*DeviceLimitError`,
+    /// `*VouchError`, transport errors).
+    Client(ClientError),
     /// `errLoginFlightForgotten` (login_flight.go:48).
     Forgotten,
     /// `context.Canceled`.
@@ -202,65 +54,42 @@ pub enum LoginErr {
 }
 
 impl LoginErr {
-    /// errors.Is(err, target) for the sentinels, through a conflict's wrapped sentinel.
-    pub fn is(&self, target: &LoginErr) -> bool {
-        if self == target {
-            return true;
-        }
+    /// The client's sentinel `s` as an error.
+    pub fn sentinel(s: Sentinel) -> Self {
+        LoginErr::Client(ClientError::Sentinel(s))
+    }
+
+    /// `login.ErrAccountDeleting`.
+    pub fn account_deleting() -> Self {
+        Self::sentinel(Sentinel::AccountDeleting)
+    }
+
+    /// `errors.Is(err, s)` for a client sentinel, through a conflict's wrapped sentinel.
+    pub fn is(&self, s: Sentinel) -> bool {
+        matches!(self, LoginErr::Client(c) if c.is(s))
+    }
+
+    /// `errors.As(err, &*ConflictError)`.
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, LoginErr::Client(ClientError::Conflict(_)))
+    }
+
+    /// A context error (Canceled or DeadlineExceeded), also inside a transport error (Go's `*url.Error` unwraps to it).
+    pub fn is_context(&self) -> bool {
         match self {
-            LoginErr::Conflict {
-                sentinel: Some(s), ..
-            } => s.is(target),
+            LoginErr::Canceled | LoginErr::DeadlineExceeded => true,
+            LoginErr::Client(ClientError::Transport { err, .. }) => {
+                err == "context canceled" || err == "context deadline exceeded"
+            }
             _ => false,
         }
-    }
-
-    /// errors.As(err, &*ConflictError).
-    pub fn is_conflict(&self) -> bool {
-        matches!(self, LoginErr::Conflict { .. })
-    }
-
-    /// A context error (Canceled or DeadlineExceeded).
-    pub fn is_context(&self) -> bool {
-        matches!(self, LoginErr::Canceled | LoginErr::DeadlineExceeded)
     }
 }
 
 impl fmt::Display for LoginErr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LoginErr::Expired => f.write_str("the sign-in code expired; run goat2-pen login again"),
-            LoginErr::Denied => f.write_str("the sign-in was denied"),
-            LoginErr::AssertionUsed => {
-                f.write_str("this sign-in was already used to register; run goat2-pen login again")
-            }
-            LoginErr::AccountDeleting => f.write_str("this account is currently being deleted"),
-            LoginErr::AccountNotFound => f.write_str("account not found"),
-            LoginErr::Conflict {
-                code,
-                message,
-                sentinel,
-            } => {
-                if !message.is_empty() {
-                    f.write_str(message)
-                } else if let Some(s) = sentinel {
-                    s.fmt(f)
-                } else if !code.is_empty() {
-                    write!(f, "login conflict ({code})")
-                } else {
-                    f.write_str("login conflict (409)")
-                }
-            }
-            LoginErr::Http { status, body } => {
-                write!(f, "login service answered {status}: {}", body.trim())
-            }
-            LoginErr::DeviceLimit {
-                limit,
-                active_hosts,
-            } => write!(f, "login: device limit reached ({active_hosts}/{limit})"),
-            LoginErr::Vouch { code, status } => {
-                write!(f, "login: vouch denied ({status}: {code})")
-            }
+            LoginErr::Client(e) => e.fmt(f),
             LoginErr::Forgotten => f.write_str(super::flights::FORGOTTEN),
             LoginErr::Canceled => f.write_str("context canceled"),
             LoginErr::DeadlineExceeded => f.write_str("context deadline exceeded"),
@@ -275,39 +104,106 @@ impl From<String> for LoginErr {
     }
 }
 
+impl From<ClientError> for LoginErr {
+    fn from(e: ClientError) -> Self {
+        match e {
+            ClientError::Ctx(CtxError::Canceled) => LoginErr::Canceled,
+            ClientError::Ctx(CtxError::DeadlineExceeded) => LoginErr::DeadlineExceeded,
+            e => LoginErr::Client(e),
+        }
+    }
+}
+
+impl From<SetStateError> for LoginErr {
+    fn from(e: SetStateError) -> Self {
+        match e {
+            SetStateError::FlightForgotten => LoginErr::Forgotten,
+            SetStateError::AccountDeleting => LoginErr::account_deleting(),
+            SetStateError::Guard(s) => LoginErr::Other(s),
+        }
+    }
+}
+
 /// A guard `setLocalAccountStateGuarded` runs under `acctSave` before it writes.
 pub type StateGuard<'a> = &'a (dyn Fn() -> Result<(), LoginErr> + Send + Sync);
 
 /// What `revokeAllServiceClientsWithIDs` answers: the clients revoked, the sessions closed and the client ids.
 pub type Revoked = (usize, usize, Vec<String>);
 
-fn session_not_connected(part: &str) -> JoinError {
-    JoinError::Session(SessionError::other(not_connected(part)))
+/// `d.now()` as a wall clock time.
+fn now(acct: &Account) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(acct.core.now_ms()).unwrap_or(0))
+}
+
+/// `login.New(loginURL)`.
+fn client(login_url: &str) -> Client {
+    Client::new(login_url)
+}
+
+/// Keeps the first `LoginErr` a callback returned, so it comes back as it was through a `String` error path.
+#[derive(Default)]
+struct Kept(Mutex<Option<LoginErr>>);
+
+impl Kept {
+    fn keep(&self, e: LoginErr) -> String {
+        let text = e.to_string();
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert(e);
+        text
+    }
+
+    fn take(&self) -> Option<LoginErr> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+}
+
+/// `setLocalAccountState(Guarded)(ctx, st, guard)` on part `local`: `cancelled` is `ctx.Err() != nil`; a guard's
+/// error comes back as the guard returned it.
+pub(crate) fn set_local_state(
+    acct: &Account,
+    cancelled: bool,
+    st: &LocalAccountState,
+    guard: Option<StateGuard<'_>>,
+) -> Result<(), LoginErr> {
+    let (ctx, cancel) = Ctx::background().with_cancel();
+    if cancelled {
+        cancel.cancel();
+    }
+    let kept = Kept::default();
+    let res = match guard {
+        Some(g) => {
+            let f = || g().map_err(|e| kept.keep(e));
+            acct.set_local_account_state_guarded(Some(&ctx), Some(st.clone()), Some(&f))
+        }
+        None => acct.set_local_account_state(Some(&ctx), Some(st.clone())),
+    };
+    res.map_err(|e| kept.take().unwrap_or_else(|| e.into()))
 }
 
 /// What this part needs from the parts and lanes beside it. See the module docs.
-#[allow(unused_variables)]
 pub trait Seams: Send + Sync {
     // ---- part local (account.go, entitlement_refresh.go, login/client.go) ----
 
     /// `func (d *Daemon) AccountStatus() AccountStatus` (account.go).
-    fn account_status(&self, acct: &Account) -> Result<AccountStatusView, String> {
-        Err(not_connected("local"))
+    fn account_status(&self, acct: &Account) -> AccountStatus {
+        acct.account_status()
     }
 
     /// `func resolveLoginURL(override, saved string) string` (account.go:1447-1459).
-    fn resolve_login_url(&self, acct: &Account, over: &str, saved: &str) -> Result<String, String> {
-        Err(not_connected("local"))
+    fn resolve_login_url(&self, acct: &Account, over: &str, saved: &str) -> String {
+        resolve_login_url(acct.core.channel(), over, saved)
     }
 
     /// `func validPushGatewayURL(raw string) (string, error)`; `Err` carries Go's error text.
-    fn valid_push_gateway_url(&self, acct: &Account, raw: &str) -> Result<String, String> {
-        Err(not_connected("local"))
+    fn valid_push_gateway_url(&self, _acct: &Account, raw: &str) -> Result<String, String> {
+        valid_push_gateway_url(raw)
     }
 
     /// `func (d *Daemon) nodeName() string`.
-    fn node_name(&self, acct: &Account) -> Result<String, String> {
-        Err(not_connected("local"))
+    fn node_name(&self, acct: &Account) -> String {
+        acct.node_name()
     }
 
     /// `func (c *Client) StartWithProvider(ctx, id, name, provider string) (Start, error)`.
@@ -318,7 +214,12 @@ pub trait Seams: Send + Sync {
         name: &'a str,
         provider: &'a str,
     ) -> BoxFuture<'a, Result<Start, LoginErr>> {
-        Box::pin(async { Err(LoginErr::Other(not_connected("local"))) })
+        Box::pin(async move {
+            client(login_url)
+                .start_with_provider(&Ctx::background(), Some(&acct.id), name, provider)
+                .await
+                .map_err(LoginErr::from)
+        })
     }
 
     /// `func (c *Client) Wait(ctx, id, s Start) (*Token, error)` with `ctx`'s deadline `deadline`: no poll leaves after
@@ -330,10 +231,17 @@ pub trait Seams: Send + Sync {
         st: &'a Start,
         deadline: tokio::time::Instant,
     ) -> BoxFuture<'a, Result<Token, LoginErr>> {
-        Box::pin(async { Err(LoginErr::Other(not_connected("local"))) })
+        Box::pin(async move {
+            let ctx = Ctx::background().with_deadline(deadline);
+            client(login_url)
+                .wait(&ctx, &acct.id, st)
+                .await
+                .map_err(LoginErr::from)
+        })
     }
 
-    /// `func (c *Client) RegisterWithResult(ctx, id, a *Assertion, meshID string) (*RegisterResult, error)`.
+    /// `func (c *Client) RegisterWithResult(ctx, id, a *Assertion, meshID string) (*RegisterResult, error)`. A token
+    /// without an assertion never reaches here (`Wait` verifies it); Go would dereference nil, this answers an error.
     fn register_with_result<'a>(
         &'a self,
         acct: &'a Account,
@@ -341,7 +249,14 @@ pub trait Seams: Send + Sync {
         assertion: Option<&'a Assertion>,
         mesh_id: &'a str,
     ) -> BoxFuture<'a, Result<RegisterResult, LoginErr>> {
-        Box::pin(async { Err(LoginErr::Other(not_connected("local"))) })
+        Box::pin(async move {
+            let a = assertion
+                .ok_or_else(|| LoginErr::Other("login: the sign-in carries no assertion".into()))?;
+            client(login_url)
+                .register_with_result(&Ctx::background(), &acct.id, a, mesh_id)
+                .await
+                .map_err(LoginErr::from)
+        })
     }
 
     /// `func (c *Client) RefreshEntitlement(ctx, id, accountID string, now time.Time) (*EntitlementRefreshResult, error)`.
@@ -350,8 +265,13 @@ pub trait Seams: Send + Sync {
         acct: &'a Account,
         login_url: &'a str,
         account_id: &'a str,
-    ) -> BoxFuture<'a, Result<EntitlementRefresh, LoginErr>> {
-        Box::pin(async { Err(LoginErr::Other(not_connected("local"))) })
+    ) -> BoxFuture<'a, Result<EntitlementRefreshResult, LoginErr>> {
+        Box::pin(async move {
+            client(login_url)
+                .refresh_entitlement(&Ctx::background(), Some(&acct.id), account_id, now(acct))
+                .await
+                .map_err(LoginErr::from)
+        })
     }
 
     /// `func (c *Client) DeleteAccount(ctx, id, accountID string, now time.Time) (DeleteAccountResponse, error)`.
@@ -361,12 +281,18 @@ pub trait Seams: Send + Sync {
         login_url: &'a str,
         account_id: &'a str,
     ) -> BoxFuture<'a, Result<(), LoginErr>> {
-        Box::pin(async { Err(LoginErr::Other(not_connected("local"))) })
+        Box::pin(async move {
+            client(login_url)
+                .delete_account(&Ctx::background(), Some(&acct.id), account_id, now(acct))
+                .await
+                .map(|_| ())
+                .map_err(LoginErr::from)
+        })
     }
 
     /// `func (c *Client) Vouch(ctx, id, accountID, meshID string, memberSignPub, memberNoisePub []byte, name string,
     /// now time.Time) (*VouchResult, error)`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: Go's signature, one argument per request member
     fn vouch<'a>(
         &'a self,
         acct: &'a Account,
@@ -377,7 +303,21 @@ pub trait Seams: Send + Sync {
         noise_pub: [u8; 32],
         name: &'a str,
     ) -> BoxFuture<'a, Result<VouchResult, LoginErr>> {
-        Box::pin(async { Err(LoginErr::Other(not_connected("local"))) })
+        Box::pin(async move {
+            client(login_url)
+                .vouch(
+                    &Ctx::background(),
+                    Some(&acct.id),
+                    account_id,
+                    mesh_id,
+                    &sign_pub,
+                    &noise_pub,
+                    name,
+                    now(acct),
+                )
+                .await
+                .map_err(LoginErr::from)
+        })
     }
 
     /// `func (d *Daemon) setLocalAccountState(ctx, st *LocalAccountState) error`; `cancelled` is `ctx.Err() != nil`.
@@ -387,7 +327,7 @@ pub trait Seams: Send + Sync {
         cancelled: bool,
         st: &LocalAccountState,
     ) -> Result<(), LoginErr> {
-        Err(LoginErr::Other(not_connected("local")))
+        set_local_state(acct, cancelled, st, None)
     }
 
     /// `func (d *Daemon) setLocalAccountStateGuarded(ctx, st *LocalAccountState, guard func() error) error`.
@@ -398,107 +338,114 @@ pub trait Seams: Send + Sync {
         st: &LocalAccountState,
         guard: StateGuard<'_>,
     ) -> Result<(), LoginErr> {
-        Err(LoginErr::Other(not_connected("local")))
+        set_local_state(acct, cancelled, st, Some(guard))
     }
 
     /// `func (d *Daemon) loadDeleteIntent() (*deleteIntent, bool, error)`.
     fn load_delete_intent(&self, acct: &Account) -> Result<Option<DeleteIntent>, String> {
-        Err(not_connected("local"))
+        acct.load_delete_intent()
     }
 
     /// `func (d *Daemon) saveDeleteIntent(intent deleteIntent) error`.
     fn save_delete_intent(&self, acct: &Account, intent: &DeleteIntent) -> Result<(), String> {
-        Err(not_connected("local"))
+        acct.save_delete_intent(intent)
     }
 
     /// `func (d *Daemon) removeDeleteIntent() error`.
     fn remove_delete_intent(&self, acct: &Account) -> Result<(), String> {
-        Err(not_connected("local"))
+        acct.remove_delete_intent()
     }
 
     /// `func (d *Daemon) pokeEntitlementRefresh()`.
-    fn poke_entitlement_refresh(&self, acct: &Account) {}
+    fn poke_entitlement_refresh(&self, acct: &Account) {
+        acct.poke_entitlement_refresh();
+    }
 
     /// `func (d *Daemon) entitlementToken() string`.
-    fn entitlement_token(&self, acct: &Account) -> Result<Zeroizing<String>, String> {
-        Err(not_connected("local"))
-    }
-
-    /// `func entitlementAllowsRelay(rawJWT string) bool` (entitlement_refresh.go:62-65).
-    fn entitlement_allows_relay(&self, raw_jwt: &str) -> Result<bool, String> {
-        Err(not_connected("local"))
-    }
-
-    /// `func EntitlementRefusesRelay(rawJWT string) bool` (entitlement_refresh.go:121-124).
-    fn entitlement_refuses_relay(&self, raw_jwt: &str) -> Result<bool, String> {
-        Err(not_connected("local"))
+    fn entitlement_token(&self, acct: &Account) -> Zeroizing<String> {
+        Zeroizing::new(acct.entitlement_token())
     }
 
     /// `d.localAcct` read under `d.mu` (a copy; `None` when signed out).
-    fn local_account(&self, acct: &Account) -> Result<Option<LocalAccountState>, String> {
-        Err(not_connected("local"))
+    fn local_account(&self, acct: &Account) -> Option<LocalAccountState> {
+        acct.local.cell.with(|i| i.local_acct.clone())
     }
 
     /// `d.localAcct.PushDeviceIDs = nil` under `d.mu` (account.go:2200-2204).
-    fn clear_push_device_ids(&self, acct: &Account) -> Result<(), String> {
-        Err(not_connected("local"))
+    fn clear_push_device_ids(&self, acct: &Account) {
+        acct.local.cell.with(|i| {
+            if let Some(st) = i.local_acct.as_mut() {
+                st.push_device_ids.clear();
+            }
+        });
     }
 
     /// Step 5's hold of `d.mu` (account.go:2271-2279): `clearEntitlementCountsLocked`, the cached entitlement zeroed,
     /// the identities and push devices dropped and `d.localAcct = nil`. The caller holds `acctSave`.
-    fn clear_local_account_locked(&self, acct: &Account) -> Result<(), String> {
-        Err(not_connected("local"))
+    fn clear_local_account_locked(&self, acct: &Account) {
+        acct.local.cell.with(|i| {
+            i.clear_counts();
+            // The state's entitlement bytes are wiped when it drops.
+            i.local_acct = None;
+        });
     }
 
     /// `func (d *Daemon) persistLocalAccountState(nil) error` (the caller holds `acctSave`).
     fn persist_local_account_state_none(&self, acct: &Account) -> Result<(), String> {
-        Err(not_connected("local"))
+        acct.persist_local_account_state(None)
     }
 
     /// `func (d *Daemon) persistEntitlementToken(nil) error` (the caller holds `acctSave`).
     fn persist_entitlement_token_none(&self, acct: &Account) -> Result<(), String> {
-        Err(not_connected("local"))
+        acct.persist_entitlement_token(b"")
     }
 
     /// `func (d *Daemon) setDeletionHold(on bool) error` (the caller holds the link lifecycle lock, Go's `relaysMu`).
     fn set_deletion_hold(&self, acct: &Account, on: bool) -> Result<(), String> {
-        Err(not_connected("local"))
+        acct.set_deletion_hold(on)
     }
 
     /// `func (d *Daemon) signedIn() bool`.
-    fn signed_in(&self, acct: &Account) -> Result<bool, String> {
-        Err(not_connected("local"))
+    fn signed_in(&self, acct: &Account) -> bool {
+        acct.signed_in()
     }
 
     /// `func (d *Daemon) deletionHolds() bool`.
-    fn deletion_holds(&self, acct: &Account) -> Result<bool, String> {
-        Err(not_connected("local"))
+    fn deletion_holds(&self, acct: &Account) -> bool {
+        acct.deletion_holds()
     }
 
     /// `func (d *Daemon) isSignedOutMarker() bool`.
-    fn is_signed_out_marker(&self, acct: &Account) -> Result<bool, String> {
-        Err(not_connected("local"))
+    fn is_signed_out_marker(&self, acct: &Account) -> bool {
+        acct.is_signed_out_marker()
     }
 
     /// `d.opt.OnPushRevoke != nil`.
     fn push_revoker_configured(&self, acct: &Account) -> bool {
-        true
+        acct.opts.local.on_push_revoke.is_some()
     }
 
-    /// `d.opt.OnPushRevoke(ctx, accountID, deviceIDs) error`.
+    /// `d.opt.OnPushRevoke(ctx, accountID, deviceIDs) error`, bounded as the push revocations of a logout are (the
+    /// caller ends it with the deletion's context).
     fn on_push_revoke<'a>(
         &'a self,
         acct: &'a Account,
         account_id: &'a str,
         devices: &'a [String],
     ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Err(not_connected("local")) })
-    }
-
-    /// `d.relayReachedUp.Store(false); d.relayLastUp.Store(0)` of `beginAccountDeletion` (account.go:1021-1022;
-    /// lane P2-C's links keep those).
-    fn forget_relay_reached_up(&self, acct: &Account) -> Result<(), String> {
-        Err(not_connected("links (relayReachedUp)"))
+        Box::pin(async move {
+            match &acct.opts.local.on_push_revoke {
+                Some(r) => {
+                    r.call(
+                        push_revoke_context(&Ctx::background()),
+                        account_id.to_owned(),
+                        devices.to_vec(),
+                    )
+                    .await
+                }
+                None => Ok(()),
+            }
+        })
     }
 
     // ---- part admission (mesh/account.go, account.go, pending.go, forgets.go) ----
@@ -512,76 +459,117 @@ pub trait Seams: Send + Sync {
         assertion: &'a [u8],
         deadline: tokio::time::Instant,
     ) -> BoxFuture<'a, Result<AccountOutcome, JoinError>> {
-        Box::pin(async { Err(session_not_connected("admission")) })
+        Box::pin(async move {
+            let raw = goat2_pen_proto::strictjson::parse(assertion)
+                .map_err(|e| JoinError::Session(SessionError::other(e.to_string())))?;
+            crate::account::admission::account_join(
+                link.as_ref(),
+                &acct.id,
+                acct.core.channel(),
+                name,
+                &raw,
+                deadline,
+            )
+            .await
+        })
     }
 
     /// `func mesh.RefreshAccountQR(ctx, l Link) (AccountOutcome, error)`.
     fn refresh_account_qr<'a>(
         &'a self,
-        acct: &'a Account,
+        _acct: &'a Account,
         link: MeshLink,
         deadline: tokio::time::Instant,
     ) -> BoxFuture<'a, Result<AccountOutcome, JoinError>> {
-        Box::pin(async { Err(session_not_connected("admission")) })
+        Box::pin(async move {
+            crate::account::admission::refresh_account_qr(link.as_ref(), deadline).await
+        })
     }
 
     /// `func (d *Daemon) bindAccount(ctx, nil) ([]PushResult, error)` (the unbind of an account deletion).
     fn unbind_account<'a>(&'a self, acct: &'a Account) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Err(not_connected("admission")) })
+        Box::pin(async move {
+            let me = acct
+                .joiner
+                .me()
+                .ok_or_else(|| "account: the node stopped".to_owned())?;
+            me.bind_account(None).await.map(|_| ())
+        })
     }
 
-    /// `func (d *Daemon) bindAccountAndApply(ctx, a *mesh.Account, st *LocalAccountState) ([]PushResult, error)`.
+    /// `func (d *Daemon) bindAccountAndApply(ctx, a *mesh.Account, st *LocalAccountState) ([]PushResult, error)`: the
+    /// binding, with `setLocalAccountState(ctx, st)` in place of the binding's own sign-in; its error comes back as it
+    /// was.
     fn bind_account_and_apply<'a>(
         &'a self,
         acct: &'a Account,
         binding: &'a MeshAccount,
         st: &'a LocalAccountState,
     ) -> BoxFuture<'a, Result<(), LoginErr>> {
-        Box::pin(async { Err(LoginErr::Other(not_connected("admission"))) })
+        Box::pin(async move {
+            let me = acct
+                .joiner
+                .me()
+                .ok_or_else(|| LoginErr::Other("account: the node stopped".into()))?;
+            let kept = Kept::default();
+            let apply =
+                || async { set_local_state(acct, false, st, None).map_err(|e| kept.keep(e)) };
+            let res = me
+                .bind_account_and_apply(Some(binding.clone()), Some(apply))
+                .await;
+            res.map(|_| ())
+                .map_err(|e| kept.take().unwrap_or(LoginErr::Other(e)))
+        })
     }
 
     /// `func (b *pendingBook) clearAll() (int, error)`.
     fn pending_clear_all(&self, acct: &Account) -> Result<usize, String> {
-        Err(not_connected("admission"))
+        acct.pending_clear_all()
     }
 
     /// `func (b *forgetBook) clearAll() (int, error)`.
     fn forgets_clear_all(&self, acct: &Account) -> Result<usize, String> {
-        Err(not_connected("admission"))
+        acct.forgets_clear_all()
     }
 
     /// `func (b *forgetBook) add(list []PendingForget) error`.
     fn forgets_add(&self, acct: &Account, list: Vec<PendingForget>) -> Result<(), String> {
-        Err(not_connected("admission"))
+        acct.forgets_add(&list)
     }
 
     /// `func (d *Daemon) closeAllAccountSessions() int` (account.go:2351-2362: the account desk's slots, closed 4401).
-    fn close_all_account_sessions(&self, acct: &Account) -> Result<usize, String> {
-        Err(not_connected("admission"))
+    fn close_all_account_sessions(&self, acct: &Account) -> usize {
+        acct.close_all_account_sessions()
     }
 
     // ---- part codes (boundinvite.go, codejoin.go) ----
 
-    /// `func (b *inviteBook) CancelAllLive(now time.Time) (int, error)`.
+    /// `func (b *inviteBook) CancelAllLive(now time.Time) (int, error)` through part `codes`' membership port. A node
+    /// without the membership lane has no invite book: none is live (Go's answer with an empty book).
     fn cancel_all_live_invites(&self, acct: &Account, now_ms: i64) -> Result<usize, String> {
-        Err(not_connected("codes"))
+        if acct.hooks.membership().is_none() {
+            return Ok(0);
+        }
+        acct.cancel_all_live(now_ms)
     }
 
     /// `func (d *Daemon) hasActiveCodeJoins() bool` (account_join.go:206-211).
-    fn has_active_code_joins(&self, acct: &Account) -> Result<bool, String> {
-        Err(not_connected("codes"))
+    fn has_active_code_joins(&self, acct: &Account) -> bool {
+        acct.has_active_code_joins()
     }
 
     // ---- lanes beside this one ----
 
-    /// `func (d *Daemon) replaceMesh(s *mesh.Store, relays []string, name string) error` (ops.go; lane P2-B's
-    /// `Membership::replace`, private to it on this base).
+    /// `func (d *Daemon) replaceMesh(s *mesh.Store, relays []string, name string) error` (ops.go): P2-B's
+    /// `Membership::replace` through part `codes`' membership port (the integrator implements it on P2-B's type).
     fn replace_mesh(&self, acct: &Account, store: MeshFile, name: &str) -> Result<(), String> {
-        Err(not_connected("membership (replaceMesh)"))
+        crate::account::codes::replace_mesh(acct, store, name)
     }
 
     /// `func (d *Daemon) revokeAllServiceClientsWithIDs() (clientsRevoked, sessionsClosed int, clientIDs []string)`
-    /// (account.go:2383-2420; lane P2-E's registrations). Without the services lane, Go's answer with none.
+    /// (account.go:2383-2420; lane P2-E's registrations). Without the services lane, Go's answer with none; with it,
+    /// an error until P2-E exposes the revocation (integrator hand-off), so a deletion never reports clients revoked
+    /// that were not.
     fn revoke_all_service_clients_with_ids<'a>(
         &'a self,
         acct: &'a Account,
@@ -590,16 +578,17 @@ pub trait Seams: Send + Sync {
             if acct.hooks.services().is_none() {
                 return Ok((0, 0, Vec::new()));
             }
-            Err(not_connected("services (revokeAllServiceClientsWithIDs)"))
+            Err(services_port_missing("revokeAllServiceClientsWithIDs"))
         })
     }
 
-    /// `func (d *Daemon) clearServiceInvites() int` (account.go:2364-2376). Without the services lane, none.
+    /// `func (d *Daemon) clearServiceInvites() int` (account.go:2364-2376). Without the services lane, none; with it,
+    /// an error until P2-E exposes it (integrator hand-off).
     fn clear_service_invites(&self, acct: &Account) -> Result<usize, String> {
         if acct.hooks.services().is_none() {
             return Ok(0);
         }
-        Err(not_connected("services (clearServiceInvites)"))
+        Err(services_port_missing("clearServiceInvites"))
     }
 
     /// `d.svc.hasSoloBlocker(now)` (reach.go): lane P2-E's.
@@ -624,6 +613,11 @@ pub trait Seams: Send + Sync {
             }
         })
     }
+}
+
+/// The error of a services call P2-E does not expose yet.
+fn services_port_missing(what: &str) -> String {
+    format!("account: the services lane does not expose {what} yet")
 }
 
 /// The production seams (see the module docs).

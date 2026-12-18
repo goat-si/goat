@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 use super::seams::LoginErr;
 use crate::account::Account;
+use crate::account::client::ClientError;
 use crate::runtime::StopSignal;
 
 /// `meshVouchFileName`.
@@ -209,8 +210,7 @@ impl Account {
         if account.is_empty() || v.account.is_none() {
             return None;
         }
-        let voucher =
-            matches!(self.joiner.seams.local_account(self), Ok(Some(l)) if !l.mesh_vouched);
+        let voucher = matches!(self.joiner.seams.local_account(self), Some(l) if !l.mesh_vouched);
         if !voucher {
             return None;
         }
@@ -273,9 +273,9 @@ impl Account {
     /// or deletion runs).
     fn vouch_current(&self, account: &str, login_url: &str, token: &[u8]) -> bool {
         let seams = &self.joiner.seams;
-        let current = matches!(seams.local_account(self), Ok(Some(l))
+        let current = matches!(seams.local_account(self), Some(l)
             if l.account_id == account && l.login_url == login_url && l.entitlement_raw[..] == *token);
-        current && !seams.is_signed_out_marker(self).unwrap_or(true) && !self.is_account_deleting()
+        current && !seams.is_signed_out_marker(self) && !self.is_account_deleting()
     }
 
     /// `vouchMembers`: one pass. See the module docs for the locks.
@@ -283,8 +283,8 @@ impl Account {
         let _run = self.joiner.vouch_run.lock().await;
         let seams = &self.joiner.seams;
         let blocked = self.is_account_deleting()
-            || seams.deletion_holds(self).unwrap_or(true)
-            || seams.is_signed_out_marker(self).unwrap_or(true);
+            || seams.deletion_holds(self)
+            || seams.is_signed_out_marker(self);
         if blocked {
             return pass(INTERVAL, false);
         }
@@ -293,7 +293,7 @@ impl Account {
             return pass(INTERVAL, false);
         };
         let (account, issuer, token) = match seams.local_account(self) {
-            Ok(Some(l)) if !l.mesh_vouched => (
+            Some(l) if !l.mesh_vouched => (
                 l.account_id.clone(),
                 l.login_url.clone(),
                 l.entitlement_raw.clone(),
@@ -464,19 +464,25 @@ impl Account {
                     return pass(next, true);
                 }
                 Ok(_) => "vouched",
-                Err(LoginErr::DeviceLimit { .. }) => "limit",
-                Err(LoginErr::Vouch { code, .. }) if code == "member_forgotten" => "forgotten",
-                Err(LoginErr::Vouch { code, .. }) if code == "voucher_not_eligible" => {
+                Err(LoginErr::Client(ClientError::DeviceLimit(_))) => "limit",
+                Err(LoginErr::Client(ClientError::Vouch(v))) if v.code == "member_forgotten" => {
+                    "forgotten"
+                }
+                Err(LoginErr::Client(ClientError::Vouch(v)))
+                    if v.code == "voucher_not_eligible" =>
+                {
                     return Pass {
                         next: INTERVAL,
                         failed: false,
                         ineligible: key,
                     };
                 }
-                Err(LoginErr::Vouch { code, .. }) if code == "node_owned_by_other_account" => {
+                Err(LoginErr::Client(ClientError::Vouch(v)))
+                    if v.code == "node_owned_by_other_account" =>
+                {
                     "foreign"
                 }
-                Err(LoginErr::Vouch { status: 403, .. }) => "refused",
+                Err(LoginErr::Client(ClientError::Vouch(v))) if v.status == 403 => "refused",
                 Err(e) => {
                     self.core.log(&format!("vouch failed: {e}"));
                     return pass(next, true);

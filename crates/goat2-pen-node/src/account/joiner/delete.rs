@@ -10,8 +10,10 @@ use goat2_pen_store::account_state::LOGIN_FILE;
 use serde::Serialize;
 
 use super::login::under;
-use super::seams::{DeleteIntent, LoginErr};
+use super::seams::LoginErr;
 use crate::account::Account;
+use crate::account::client::Sentinel;
+use crate::account::local::DeleteIntent;
 
 /// `DeleteAccountConfirmPhrase`.
 pub const DELETE_ACCOUNT_CONFIRM_PHRASE: &str = "DELETE ACCOUNT";
@@ -108,7 +110,7 @@ impl Drop for Hold<'_> {
     fn drop(&mut self) {
         let a = self.0;
         let _links = a.core.links_lock();
-        if a.joiner.seams.signed_in(a).unwrap_or(false)
+        if a.joiner.seams.signed_in(a)
             && let Err(e) = a.joiner.seams.set_deletion_hold(a, false)
         {
             a.core.log(&e);
@@ -134,10 +136,7 @@ impl Account {
         let seams = &self.joiner.seams;
         if !opts.confirm || opts.confirm_phrase != DELETE_ACCOUNT_CONFIRM_PHRASE {
             let account_id = if opts.account_id.is_empty() {
-                seams
-                    .account_status(self)
-                    .map(|s| s.account_id)
-                    .unwrap_or_default()
+                seams.account_status(self).account_id
             } else {
                 opts.account_id.clone()
             };
@@ -152,7 +151,7 @@ impl Account {
             return (res, None);
         }
         if !self.begin_account_deletion() {
-            let e = LoginErr::AccountDeleting.to_string();
+            let e = LoginErr::account_deleting().to_string();
             let res = DeleteAccountResult {
                 error: e.clone(),
                 ..DeleteAccountResult::default()
@@ -191,10 +190,7 @@ impl Account {
         }
         let mut push_devices = opts.push_device_ids.clone();
         let mut has_remote_binding = v.account.is_some();
-        let (local, local_err) = match seams.local_account(self) {
-            Ok(l) => (l, None),
-            Err(e) => (None, Some(e)),
-        };
+        let local = seams.local_account(self);
         if let Some(st) = &local {
             if !st.entitlement_raw.is_empty() {
                 has_remote_binding = true;
@@ -262,7 +258,7 @@ impl Account {
                 .acct_save
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            self.shared.acct_gen.fetch_add(1, Ordering::SeqCst);
+            self.bump_acct_gen_locked();
             let fence_err = self.joiner.flights.forget().err();
             self.cancel_account_join_non_blocking(true);
             if let Some(c) = self.hooks.clients() {
@@ -270,7 +266,7 @@ impl Account {
             }
             (fence_err, self.revoke_temp_web())
         };
-        let (closed, closed_err) = split(seams.close_all_account_sessions(self));
+        let closed = seams.close_all_account_sessions(self);
         let (pending, pending_err) = split(seams.pending_clear_all(self));
         let (invites, invites_err) = split(seams.cancel_all_live_invites(self, self.now_ms()));
         let (svc_invites, svc_err) = split(seams.clear_service_invites(self));
@@ -281,9 +277,7 @@ impl Account {
             temp_web_freeze_err,
             pending_err,
             invites_err,
-            closed_err,
             svc_err,
-            local_err,
         ]);
         match freeze {
             Some(e) => {
@@ -327,7 +321,7 @@ impl Account {
             res.step(STEP_NAMES[1], "failed", e);
         } else {
             match under(ctx, seams.delete_account(self, &login_url, &account_id)).await {
-                Err(e) if has_intent && e.is(&LoginErr::AccountNotFound) => {
+                Err(e) if has_intent && e.is(Sentinel::AccountNotFound) => {
                     // A retry of a persisted intent: a 404 means an earlier attempt deleted it.
                     intent.remote_deleted = true;
                     let se = seams.save_delete_intent(self, &intent).err();
@@ -377,14 +371,15 @@ impl Account {
         let mut invoked = false;
         if !push_devices.is_empty() && configured {
             invoked = true;
-            push_err = seams
-                .on_push_revoke(self, &account_id, &push_devices)
-                .await
-                .err();
+            // Go passes the deletion's context: its cancel ends the revocation.
+            push_err = tokio::select! {
+                r = seams.on_push_revoke(self, &account_id, &push_devices) => r.err(),
+                () = ctx.cancelled() => Some(LoginErr::Canceled.to_string()),
+            };
         }
-        let clear_err = seams.clear_push_device_ids(self).err();
+        seams.clear_push_device_ids(self);
         let n = push_devices.len();
-        if let Some(e) = join_errs([svc_revoke_err, push_err, clear_err]) {
+        if let Some(e) = join_errs([svc_revoke_err, push_err]) {
             record(&Some(e.clone()), &mut first_err);
             res.step(STEP_NAMES[2], "failed", e);
         } else if !invoked && !configured {
@@ -438,21 +433,13 @@ impl Account {
         // Step 5: clear_local_state.
         let (forgets, forget_err) = split(seams.forgets_clear_all(self));
         let pending_err2 = seams.pending_clear_all(self).err();
-        let (
-            cleared_err,
-            acct_file_err,
-            fence_err2,
-            ent_file_err,
-            room_key_err,
-            temp_web_err,
-            login_file_err,
-        ) = {
+        let (acct_file_err, fence_err2, ent_file_err, room_key_err, temp_web_err, login_file_err) = {
             let _save = self
                 .shared
                 .acct_save
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let cleared_err = seams.clear_local_account_locked(self).err();
+            seams.clear_local_account_locked(self);
             self.clear_vouches_locked();
             let acct_file_err = seams.persist_local_account_state_none(self).err();
             let fence_err2 = self.joiner.flights.forget().err();
@@ -465,7 +452,6 @@ impl Account {
                 _ => None,
             };
             (
-                cleared_err,
                 acct_file_err,
                 fence_err2,
                 ent_file_err,
@@ -491,7 +477,6 @@ impl Account {
             temp_web_err,
             login_file_err,
             intent_rm_err,
-            cleared_err,
         ]);
         match cleared {
             Some(e) => {

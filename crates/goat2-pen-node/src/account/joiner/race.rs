@@ -20,8 +20,9 @@ use goat2_pen_proto::wire::close_code;
 use tokio::time::Instant;
 
 use super::meshsync::{check_joined, check_with, sync_initiate};
-use super::seams::{AccountOutcome, OfferedMember};
 use crate::account::Account;
+use crate::account::admission::AccountOutcome;
+use crate::account::client::OfferedMember;
 use crate::membership::{JoinError, MESH_SESSION_TIMEOUT, MeshLink, SessionError, join_error};
 use crate::services::opener::direct_urls;
 

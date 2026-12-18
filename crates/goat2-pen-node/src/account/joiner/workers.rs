@@ -10,9 +10,9 @@ use tokio::time::Instant;
 
 use super::join_flow::Flow;
 use super::race::JoinFail;
-use super::seams::OfferedMember;
-use super::status::AccountMeshJoinStatus;
+use super::status::{AccountMeshJoinStatus, join_status};
 use crate::account::Account;
+use crate::account::client::OfferedMember;
 
 /// The outcome of one retry of a worker.
 enum Step {
@@ -57,7 +57,7 @@ impl Account {
                 reason: reason.into(),
                 can_retry: true,
                 requires_sign_in: true,
-                ..AccountMeshJoinStatus::new(
+                ..join_status(
                     "expired",
                     &flow.start_mesh,
                     flow.tok.target(),
@@ -167,7 +167,7 @@ impl Account {
                         Some(AccountMeshJoinStatus {
                             reason: super::status::sanitize_account_join_error(&e.to_string()),
                             can_retry: true,
-                            ..AccountMeshJoinStatus::new("refused", &flow.start_mesh, &target, &fp)
+                            ..join_status("refused", &flow.start_mesh, &target, &fp)
                         }),
                     );
                     Step::Stop

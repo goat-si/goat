@@ -40,7 +40,12 @@ impl std::fmt::Debug for PushRevoker {
 }
 
 impl PushRevoker {
-    async fn call(&self, ctx: Ctx, account_id: String, ids: Vec<String>) -> Result<(), String> {
+    pub(crate) async fn call(
+        &self,
+        ctx: Ctx,
+        account_id: String,
+        ids: Vec<String>,
+    ) -> Result<(), String> {
         (self.0)(ctx, account_id, ids).await
     }
 }

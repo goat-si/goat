@@ -6,7 +6,6 @@
 
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_proto::control::go_quote;
-use goat2_pen_proto::control::goencode::marshal;
 use goat2_pen_proto::login::{PROVIDER_APPLE, PROVIDER_GOOGLE, valid_provider};
 use goat2_pen_proto::mesh::record::Account as MeshAccount;
 use tokio::time::Instant;
@@ -15,99 +14,22 @@ use zeroize::Zeroizing;
 use super::flights::{
     LOGIN_START_DEFAULT_LIFE_MS, LOGIN_START_GRACE_MS, Redeemed, device_login_key, login_start_key,
 };
-use super::seams::{AccountIdentity, AccountStatusView, LocalAccountState, LoginErr, Start, Token};
-use super::status::AccountMeshJoinStatus;
+use super::seams::LoginErr;
+use super::status::{AccountMeshJoinStatus, count, join_status};
 use crate::account::Account;
+use crate::account::client::{AccountIdentity, Sentinel, Start, Token};
+use crate::account::local::{LocalAccountState, entitlement_allows_relay};
+use goat2_pen_proto::control::answers::AccountStatus;
 
 /// `login.NoServiceYet` (login/login.go:26).
 pub const NO_SERVICE_YET: &str = "No login service URL is set; pass --login-url <https://...>";
 /// Apple's answer to a device flow (account.go:1734).
 pub const APPLE_NATIVE_MESSAGE: &str = "Apple Sign-In requires a native Apple identity token exchange via /v1/apple/signin rather than device flow.";
-/// Go's encoding of a zero `AccountStatus`.
-const ZERO_ACCOUNT_STATUS: &[u8] =
-    br#"{"bound":false,"signedIn":false,"acctGen":0,"deleting":false,"uplink":""}"#;
+pub use goat2_pen_proto::control::answers::AccountLoginResult;
 
-/// `AccountLoginResult` (account.go:1418-1432), the answer of `account.login` and `account.login.complete`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AccountLoginResult {
-    pub provider: String,
-    pub login_url: String,
-    pub verification_uri: String,
-    pub user_code: String,
-    pub device_code: String,
-    pub interval: i64,
-    pub expires_in: i64,
-    pub expires_at: i64,
-    pub native_required: bool,
-    pub message: String,
-    pub account: AccountStatusView,
-    pub early_access: Option<Vec<u8>>,
-    pub mesh_join: Option<AccountMeshJoinStatus>,
-}
-
-fn push_str(out: &mut Vec<u8>, key: &str, v: &str) {
-    out.extend_from_slice(format!(",\"{key}\":").as_bytes());
-    out.extend(marshal(&v).unwrap_or_default());
-}
-
-fn push_int(out: &mut Vec<u8>, key: &str, v: i64) {
-    out.extend_from_slice(format!(",\"{key}\":{v}").as_bytes());
-}
-
-impl AccountLoginResult {
-    /// json.Marshal of the result: Go's member order and omitempty, the account status as its own encoding.
-    pub fn go_json(&self) -> Vec<u8> {
-        let mut out = b"{\"provider\":".to_vec();
-        out.extend(marshal(&self.provider).unwrap_or_default());
-        push_str(&mut out, "loginUrl", &self.login_url);
-        if !self.verification_uri.is_empty() {
-            push_str(&mut out, "verificationUri", &self.verification_uri);
-        }
-        if !self.user_code.is_empty() {
-            push_str(&mut out, "userCode", &self.user_code);
-        }
-        if !self.device_code.is_empty() {
-            push_str(&mut out, "deviceCode", &self.device_code);
-        }
-        if self.interval != 0 {
-            push_int(&mut out, "interval", self.interval);
-        }
-        if self.expires_in != 0 {
-            push_int(&mut out, "expiresIn", self.expires_in);
-        }
-        if self.expires_at != 0 {
-            push_int(&mut out, "expiresAt", self.expires_at);
-        }
-        if self.native_required {
-            out.extend_from_slice(b",\"nativeRequired\":true");
-        }
-        if !self.message.is_empty() {
-            push_str(&mut out, "message", &self.message);
-        }
-        out.extend_from_slice(b",\"account\":");
-        if self.account.json.is_empty() {
-            out.extend_from_slice(ZERO_ACCOUNT_STATUS);
-        } else {
-            out.extend_from_slice(&self.account.json);
-        }
-        if let Some(e) = &self.early_access {
-            out.extend_from_slice(b",\"earlyAccess\":");
-            out.extend_from_slice(e);
-        }
-        if let Some(m) = &self.mesh_join {
-            out.extend_from_slice(b",\"meshJoin\":");
-            out.extend(marshal(m).unwrap_or_default());
-        }
-        out.push(b'}');
-        out
-    }
-
-    /// The answer line (json.Encoder's trailing LF).
-    pub fn go_line(&self) -> Vec<u8> {
-        let mut b = self.go_json();
-        b.push(b'\n');
-        b
-    }
+/// The answer line of `account.login` and `account.login.complete` (json.Encoder's encoding and trailing LF).
+pub(crate) fn login_line(r: &AccountLoginResult) -> Vec<u8> {
+    goat2_pen_proto::control::goencode::encoder_line(r)
 }
 
 /// Runs `fut` under `ctx`: a cancel ends it with Go's `context.Canceled`.
@@ -143,7 +65,7 @@ pub(crate) fn build_local_account_state(
 ) -> LocalAccountState {
     let ent = tok.entitlement.trim();
     LocalAccountState {
-        account_id: tok.account.canonical_account_id(),
+        account_id: tok.account.canonical_account_id().to_owned(),
         provider: prov.to_owned(),
         login_url: login_url.to_owned(),
         identities: token_identities(tok, prov),
@@ -164,11 +86,8 @@ impl Account {
     }
 
     /// `AccountStatus` for an answer.
-    pub(crate) fn status_view(&self) -> Result<AccountStatusView, LoginErr> {
-        self.joiner
-            .seams
-            .account_status(self)
-            .map_err(LoginErr::Other)
+    pub(crate) fn status_view(&self) -> Result<AccountStatus, LoginErr> {
+        Ok(self.joiner.seams.account_status(self))
     }
 
     /// Fills `res`'s account, early access and (when `join`) mesh join from the current status.
@@ -196,21 +115,21 @@ impl Account {
     /// The deletion half of the checks: a deletion running, or an unfinished remote deletion on disk.
     pub(crate) fn check_no_deletion(&self) -> Result<(), LoginErr> {
         if self.is_account_deleting() {
-            return Err(LoginErr::AccountDeleting);
+            return Err(LoginErr::account_deleting());
         }
         // Go ignores a load error here (account.go:1590).
         if let Ok(Some(intent)) = self.joiner.seams.load_delete_intent(self)
             && !intent.remote_deleted
         {
             // Never silently drop an unfinished remote account deletion on a fresh sign-in.
-            return Err(LoginErr::AccountDeleting);
+            return Err(LoginErr::account_deleting());
         }
         Ok(())
     }
 
     /// `resolveLoginURL` then `validPushGatewayURL`, with Go's errors.
     fn login_url_for(&self, over: &str, saved: &str) -> Result<String, LoginErr> {
-        let u = self.joiner.seams.resolve_login_url(self, over, saved)?;
+        let u = self.joiner.seams.resolve_login_url(self, over, saved);
         if u.is_empty() {
             return Err(LoginErr::Other(NO_SERVICE_YET.into()));
         }
@@ -229,7 +148,7 @@ impl Account {
         wait: bool,
     ) -> Result<AccountLoginResult, LoginErr> {
         if self.is_account_deleting() {
-            return Err(LoginErr::AccountDeleting);
+            return Err(LoginErr::account_deleting());
         }
         let mut provider = provider.trim().to_lowercase();
         if provider.is_empty() {
@@ -254,7 +173,7 @@ impl Account {
         }
         // Read before the service is asked: a sign-out while it answers ends this sign-in (#5558).
         let fence = self.joiner.flights.fence_now();
-        let name = self.joiner.seams.node_name(self)?;
+        let name = self.joiner.seams.node_name(self);
         let mut st = under(
             ctx,
             self.joiner
@@ -262,7 +181,7 @@ impl Account {
                 .start_with_provider(self, &login_url, &name, &provider),
         )
         .await?;
-        st.device_code = st.device_code.trim().to_owned();
+        st.device_code = st.device_code.trim().into();
         let mut life = st.expires_in.saturating_mul(1000);
         if life <= 0 {
             life = LOGIN_START_DEFAULT_LIFE_MS;
@@ -321,7 +240,7 @@ impl Account {
         has_host_phones: bool,
     ) -> Result<AccountLoginResult, LoginErr> {
         if self.is_account_deleting() {
-            return Err(LoginErr::AccountDeleting);
+            return Err(LoginErr::account_deleting());
         }
         let mut provider = provider.trim().to_lowercase();
         if provider.is_empty() {
@@ -343,7 +262,7 @@ impl Account {
         }
         let saved = self.status_view()?.login_url;
         let login_url = self.login_url_for(login_url, &saved)?;
-        st.device_code = st.device_code.trim().to_owned();
+        st.device_code = st.device_code.trim().into();
         if st.device_code.is_empty() {
             return Err(LoginErr::Other(
                 "deviceCode is required to complete device login".into(),
@@ -469,8 +388,8 @@ impl Account {
             .is_some_and(|m| !m.mesh_id.is_empty() && m.mesh_id == mesh_id);
         if !mesh_id.is_empty() {
             self.set_account_join_status(Some(AccountMeshJoinStatus {
-                member_count: self.core.view().members.len(),
-                ..AccountMeshJoinStatus::new(
+                member_count: count(self.core.view().members.len()),
+                ..join_status(
                     if joined { "joined" } else { "bound" },
                     &mesh_id,
                     "",
@@ -509,7 +428,7 @@ impl Account {
         )
         .await;
         match reg {
-            Err(e) if !e.is(&LoginErr::AssertionUsed) => return Err(e),
+            Err(e) if !e.is(Sentinel::AssertionUsed) => return Err(e),
             Err(_) => {
                 // The assertion already registered this node: fetch the relay-allowed token by refresh.
                 if let Some(ent) = self.refreshed(ctx, login_url, &local.account_id).await {
@@ -531,7 +450,7 @@ impl Account {
         self.claim_next_lineage(&tok.account.sub, mesh_id)?;
         let binding = MeshAccount {
             login_url: login_url.to_owned(),
-            login_key: tok.login_key.clone(),
+            login_key: tok.login_key.mesh_key(),
             sub: tok.account.sub.clone(),
             account_id: tok.account.account_id.clone(),
             provider: prov.to_owned(),
@@ -565,8 +484,7 @@ impl Account {
         !raw.is_empty()
             && std::str::from_utf8(raw)
                 .ok()
-                .and_then(|t| self.joiner.seams.entitlement_allows_relay(t).ok())
-                .unwrap_or(false)
+                .is_some_and(entitlement_allows_relay)
     }
 
     /// The owner lineage claim of a re-sign-up (account.go:1649-1660, account_join.go:877-896).
@@ -589,6 +507,11 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account::client::Account as TokenAccount;
+
+    /// Go's encoding of a zero `AccountStatus`.
+    const ZERO_ACCOUNT_STATUS: &str =
+        r#"{"bound":false,"signedIn":false,"acctGen":0,"deleting":false,"uplink":""}"#;
 
     #[test]
     fn result_encodes_as_go() {
@@ -601,17 +524,16 @@ mod tests {
             interval: 2,
             expires_in: 600,
             expires_at: 1_700_000_000_000,
-            account: AccountStatusView {
-                json: br#"{"bound":true}"#.to_vec(),
-                ..AccountStatusView::default()
+            account: AccountStatus {
+                bound: true,
+                ..AccountStatus::default()
             },
-            early_access: Some(br#"{"tier":"free"}"#.to_vec()),
-            mesh_join: Some(AccountMeshJoinStatus::new("bound", "m", "", "fp")),
+            mesh_join: Some(join_status("bound", "m", "", "fp")),
             ..AccountLoginResult::default()
         };
         assert_eq!(
-            String::from_utf8(r.go_json()).unwrap(),
-            r#"{"provider":"google","loginUrl":"https://login.example","verificationUri":"https://x/device?a=1\u0026b=\u003c2\u003e","userCode":"ABCD","deviceCode":"dc","interval":2,"expiresIn":600,"expiresAt":1700000000000,"account":{"bound":true},"earlyAccess":{"tier":"free"},"meshJoin":{"state":"bound","meshId":"m","fingerprint":"fp"}}"#
+            String::from_utf8(login_line(&r)).unwrap(),
+            "{\"provider\":\"google\",\"loginUrl\":\"https://login.example\",\"verificationUri\":\"https://x/device?a=1\\u0026b=\\u003c2\\u003e\",\"userCode\":\"ABCD\",\"deviceCode\":\"dc\",\"interval\":2,\"expiresIn\":600,\"expiresAt\":1700000000000,\"account\":{\"bound\":true,\"signedIn\":false,\"acctGen\":0,\"deleting\":false,\"uplink\":\"\"},\"meshJoin\":{\"state\":\"bound\",\"meshId\":\"m\",\"fingerprint\":\"fp\"}}\n"
         );
         let apple = AccountLoginResult {
             provider: "apple".into(),
@@ -620,10 +542,9 @@ mod tests {
             ..AccountLoginResult::default()
         };
         assert_eq!(
-            String::from_utf8(apple.go_line()).unwrap(),
+            String::from_utf8(login_line(&apple)).unwrap(),
             format!(
-                "{{\"provider\":\"apple\",\"loginUrl\":\"\",\"nativeRequired\":true,\"message\":\"{APPLE_NATIVE_MESSAGE}\",\"account\":{}}}\n",
-                String::from_utf8_lossy(ZERO_ACCOUNT_STATUS)
+                "{{\"provider\":\"apple\",\"loginUrl\":\"\",\"nativeRequired\":true,\"message\":\"{APPLE_NATIVE_MESSAGE}\",\"account\":{ZERO_ACCOUNT_STATUS}}}\n"
             )
         );
     }
@@ -631,13 +552,13 @@ mod tests {
     #[test]
     fn local_state_from_a_token() {
         let tok = Token {
-            account: super::super::seams::TokenAccount {
+            account: TokenAccount {
                 sub: "sub-1".into(),
                 email: "a@b".into(),
                 display_name: "A".into(),
                 ..Default::default()
             },
-            entitlement: Zeroizing::new("  jwt  ".into()),
+            entitlement: "  jwt  ".into(),
             ..Token::default()
         };
         let st = build_local_account_state(&tok, "github", "https://l");

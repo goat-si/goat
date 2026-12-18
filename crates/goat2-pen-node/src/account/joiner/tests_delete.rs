@@ -7,8 +7,11 @@ use goat2_pen_proto::control::Request;
 use zeroize::Zeroizing;
 
 use super::delete::{DELETE_ACCOUNT_CONFIRM_PHRASE, DeleteAccountOptions, DeleteAccountResult};
-use super::seams::{DeleteIntent, LocalAccountState, LoginErr};
+use super::seams::LoginErr;
+use super::testkit::relay_jwt;
 use super::testkit::{Fake, Node, lock, node};
+use crate::account::client::{ClientError, HTTPError, Sentinel};
+use crate::account::local::{DeleteIntent, LocalAccountState};
 
 const LOGIN: &str = "https://login.test";
 
@@ -24,7 +27,7 @@ fn signed_in(n: &Node) {
     *lock(&n.fake.local) = Some(LocalAccountState {
         account_id: "acct".into(),
         login_url: LOGIN.into(),
-        entitlement_raw: Zeroizing::new(b"allowed.jwt".to_vec()),
+        entitlement_raw: Zeroizing::new(relay_jwt().into_bytes()),
         push_device_ids: vec!["phone-1".into()],
         ..LocalAccountState::default()
     });
@@ -65,9 +68,7 @@ async fn the_cascade_runs_six_steps_after_an_explicit_confirmation() {
     );
 
     n.acct
-        .set_account_join_status(Some(super::status::AccountMeshJoinStatus::new(
-            "joining", "a", "b", "f",
-        )));
+        .set_account_join_status(Some(super::status::join_status("joining", "a", "b", "f")));
     let fence = n.acct.login_start_fence_now();
     let (r, e) = delete(&n, confirmed()).await;
     assert!(e.is_none(), "{r:?}");
@@ -122,10 +123,10 @@ async fn the_cascade_runs_six_steps_after_an_explicit_confirmation() {
 async fn a_failed_remote_deletion_preserves_everything_and_a_retry_completes() {
     let n = node(Fake::new(), None, |_| {});
     signed_in(&n);
-    *lock(&n.fake.delete_result) = Some(LoginErr::Http {
+    *lock(&n.fake.delete_result) = Some(LoginErr::Client(ClientError::Http(HTTPError {
         status: 500,
         body: "boom\n".into(),
-    });
+    })));
     let (r, e) = delete(&n, confirmed()).await;
     assert_eq!(e.as_deref(), Some("login service answered 500: boom"));
     assert_eq!(r.error, "login service answered 500: boom");
@@ -154,7 +155,7 @@ async fn a_failed_remote_deletion_preserves_everything_and_a_retry_completes() {
         "a deletion that kept the account lifts the hold again"
     );
 
-    *lock(&n.fake.delete_result) = Some(LoginErr::AccountNotFound);
+    *lock(&n.fake.delete_result) = Some(LoginErr::sentinel(Sentinel::AccountNotFound));
     let (r, e) = delete(&n, confirmed()).await;
     assert!(e.is_none(), "{r:?}");
     assert_eq!(
@@ -301,10 +302,10 @@ async fn the_delete_op_answers_the_full_result() {
         String::from_utf8(line).unwrap(),
         "{\"accountId\":\"acct\",\"completed\":false,\"deleted\":false,\"needsApproval\":true,\"status\":\"needs_approval\",\"message\":\"Account deletion is irreversible; confirm explicitly before deleting.\"}\n"
     );
-    *lock(&n.fake.delete_result) = Some(LoginErr::Http {
+    *lock(&n.fake.delete_result) = Some(LoginErr::Client(ClientError::Http(HTTPError {
         status: 503,
         body: "down".into(),
-    });
+    })));
     let req = Request::decode(
         br#"{"op":"account.delete","confirm":true,"confirmPhrase":"DELETE ACCOUNT"}"#,
     )

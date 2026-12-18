@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use super::flights::{Flights, LOGIN_STARTS_FILE};
 use super::login::AccountLoginResult;
-use super::seams::{LoginErr, Start};
+use super::seams::LoginErr;
 use super::testkit::{Fake, Node, lock, node, token};
 use crate::account::Account;
+use crate::account::client::{Sentinel, Start};
 
 /// The bound of any wait in these tests.
 const WAIT: Duration = Duration::from_secs(10);
@@ -87,11 +88,7 @@ async fn concurrent_completions_share_one_redemption() {
             r.device_code, "dev-code",
             "each caller gets its own code back"
         );
-        assert!(
-            String::from_utf8(r.account.json)
-                .unwrap()
-                .contains("\"bound\":true")
-        );
+        assert!(r.account.bound);
     }
     assert_eq!(n.fake.waits.load(Ordering::SeqCst), 1);
     assert_eq!(n.fake.registers.load(Ordering::SeqCst), 1);
@@ -122,7 +119,7 @@ async fn completion_after_redeemed_returns_the_same_outcome() {
 #[tokio::test]
 async fn concurrent_completions_share_the_real_failure() {
     let n = node(Fake::gated(), None, |_| {});
-    n.fake.answer(Err(LoginErr::Denied));
+    n.fake.answer(Err(LoginErr::sentinel(Sentinel::Denied)));
     let s = begin(&n).await;
     let a = complete(&n.acct, start_of(&s, 600));
     until("the first poll", || {
@@ -132,14 +129,20 @@ async fn concurrent_completions_share_the_real_failure() {
     let b = complete(&n.acct, start_of(&s, 600));
     tokio::time::sleep(Duration::from_millis(20)).await;
     n.fake.release_polls();
-    assert_eq!(done(a).await.unwrap_err(), LoginErr::Denied);
-    assert_eq!(done(b).await.unwrap_err(), LoginErr::Denied);
+    assert_eq!(
+        done(a).await.unwrap_err(),
+        LoginErr::sentinel(Sentinel::Denied)
+    );
+    assert_eq!(
+        done(b).await.unwrap_err(),
+        LoginErr::sentinel(Sentinel::Denied)
+    );
     // The service ended the code: the outcome is kept, a later completion gets it without a poll.
     assert_eq!(
         done(complete(&n.acct, start_of(&s, 600)))
             .await
             .unwrap_err(),
-        LoginErr::Denied
+        LoginErr::sentinel(Sentinel::Denied)
     );
     assert_eq!(n.fake.waits.load(Ordering::SeqCst), 1);
     assert_eq!(n.fake.sets.load(Ordering::SeqCst), 0);
@@ -422,11 +425,11 @@ async fn a_sign_in_during_a_deletion_is_refused() {
     let n = node(Fake::new(), None, |_| {});
     n.fake.answer(Ok(token("acct-1")));
     let s = begin(&n).await;
-    *lock(&n.fake.intent) = Some(super::seams::DeleteIntent::default());
+    *lock(&n.fake.intent) = Some(crate::account::local::DeleteIntent::default());
     let e = done(complete(&n.acct, start_of(&s, 600)))
         .await
         .unwrap_err();
-    assert_eq!(e, LoginErr::AccountDeleting);
+    assert_eq!(e, LoginErr::account_deleting());
     assert_eq!(n.fake.sets.load(Ordering::SeqCst), 0);
     n.acct.shared.deleting.store(true, Ordering::SeqCst);
     let ctx = n.acct.joiner.run.clone();
@@ -435,6 +438,6 @@ async fn a_sign_in_during_a_deletion_is_refused() {
             .account_login(&ctx, "google", "", false)
             .await
             .unwrap_err(),
-        LoginErr::AccountDeleting
+        LoginErr::account_deleting()
     );
 }

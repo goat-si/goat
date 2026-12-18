@@ -316,14 +316,23 @@ async fn qr_inspect_and_approve_admit_once_and_a_wrong_code_burns_the_challenge(
 #[tokio::test]
 async fn binding_is_refused_by_d7a_on_the_core_and_the_same_binding_signs_nothing() {
     let fx = Fx::new(Setup::default());
-    // the core holds the bound set: the same binding is no change (the local part's seam is not connected yet)
+    // the core holds the bound set: the same binding signs nothing and is this node's sign-in (local part)
+    assert!(!fx.acct.signed_in());
     let same = fx
         .acct
         .bind_account(Some(binding_of(&ident(9), SUB)))
         .await
         .unwrap();
     assert_eq!(same, None);
-    assert!(fx.logged("account part local is not connected yet"));
+    assert!(
+        fx.acct.signed_in(),
+        "the binding's account is the local one"
+    );
+    let st = fx.acct.account_status();
+    assert_eq!(
+        (st.account_id.as_str(), st.login_url.as_str()),
+        (SUB, LOGIN)
+    );
     // a new binding is an account record: D7a refuses it on the core and the node fails closed
     let e = fx
         .acct

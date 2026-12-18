@@ -12,12 +12,13 @@ use goat2_pen_net::clock::Cancel;
 use goat2_pen_proto::control::gojson::{self, Value};
 use goat2_pen_proto::identity::valid_node_id;
 use goat2_pen_proto::mesh::b64::decode_key;
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::seams::{AccountOutcome, AccountStatusView, LoginErr, OfferedMember};
+use super::seams::LoginErr;
 use crate::account::Account;
+use crate::account::admission::AccountOutcome;
+use crate::account::client::OfferedMember;
 
 /// `defaultAccountJoinRetry`.
 pub const DEFAULT_ACCOUNT_JOIN_RETRY: Duration = Duration::from_secs(5);
@@ -30,69 +31,27 @@ pub const ACCOUNT_JOIN_SYNC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// `login.FleetResetHelpURL` (login/login.go:32).
 pub const FLEET_RESET_HELP_URL: &str = "https://trygoat.ai/privacy-policy/#operator";
 
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-fn is_zero(n: &i64) -> bool {
-    *n == 0
-}
-fn is_zero_usize(n: &usize) -> bool {
-    *n == 0
-}
+pub use goat2_pen_proto::control::answers::AccountMeshJoinStatus;
 
-/// `AccountMeshJoinStatus`: the non-secret progress of joining an account's existing mesh, encoded as Go encodes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct AccountMeshJoinStatus {
-    pub state: String,
-    #[serde(rename = "meshId", skip_serializing_if = "String::is_empty")]
-    pub mesh_id: String,
-    #[serde(rename = "targetMeshId", skip_serializing_if = "String::is_empty")]
-    pub target_mesh_id: String,
-    #[serde(rename = "requestId", skip_serializing_if = "String::is_empty")]
-    pub request_id: String,
-    #[serde(rename = "queuedBy", skip_serializing_if = "String::is_empty")]
-    pub queued_by: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub fingerprint: String,
-    #[serde(rename = "expiresAt", skip_serializing_if = "is_zero")]
-    pub expires_at: i64,
-    #[serde(rename = "memberCount", skip_serializing_if = "is_zero_usize")]
-    pub member_count: usize,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub reason: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub blocker: String,
-    #[serde(rename = "canRetry", skip_serializing_if = "is_false")]
-    pub can_retry: bool,
-    #[serde(rename = "requiresSignIn", skip_serializing_if = "is_false")]
-    pub requires_sign_in: bool,
-    #[serde(rename = "registrationPending", skip_serializing_if = "is_false")]
-    pub registration_pending: bool,
-    #[serde(rename = "qrRequestId", skip_serializing_if = "String::is_empty")]
-    pub qr_request_id: String,
-    #[serde(rename = "qrChallenge", skip_serializing_if = "String::is_empty")]
-    pub qr_challenge: String,
-    #[serde(rename = "qrExpiresAt", skip_serializing_if = "is_zero")]
-    pub qr_expires_at: i64,
-    #[serde(rename = "qrApproverNodeId", skip_serializing_if = "String::is_empty")]
-    pub qr_approver_node_id: String,
-    #[serde(rename = "qrPubKeyHash", skip_serializing_if = "String::is_empty")]
-    pub qr_pub_key_hash: String,
-    #[serde(rename = "qrVerifyCode", skip_serializing_if = "String::is_empty")]
-    pub qr_verify_code: String,
-}
-
-impl AccountMeshJoinStatus {
-    /// A status in `state` for the join from `mesh_id` to `target` by the node with fingerprint `fp`.
-    pub(crate) fn new(state: &str, mesh_id: &str, target: &str, fp: &str) -> Self {
-        AccountMeshJoinStatus {
-            state: state.into(),
-            mesh_id: mesh_id.into(),
-            target_mesh_id: target.into(),
-            fingerprint: fp.into(),
-            ..Self::default()
-        }
+/// A join status in `state` for the join from `mesh_id` to `target` by the node with fingerprint `fp`.
+pub(crate) fn join_status(
+    state: &str,
+    mesh_id: &str,
+    target: &str,
+    fp: &str,
+) -> AccountMeshJoinStatus {
+    AccountMeshJoinStatus {
+        state: state.into(),
+        mesh_id: mesh_id.into(),
+        target_mesh_id: target.into(),
+        fingerprint: fp.into(),
+        ..AccountMeshJoinStatus::default()
     }
+}
+
+/// A member count as Go's `int`.
+pub(crate) fn count(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
 }
 
 /// `accountJoinController`.
@@ -325,12 +284,12 @@ impl Account {
             queued_by: o.queued_by.clone(),
             expires_at: deadline_ms,
             qr_request_id: o.qr_request_id.clone(),
-            qr_challenge: o.qr_challenge.clone(),
+            qr_challenge: o.qr_challenge.as_str().into(),
             qr_expires_at: o.qr_expires_at,
             qr_approver_node_id: o.qr_approver_node_id.clone(),
             qr_pub_key_hash: device_pub_key_hash(self.id.sign_pub(), self.id.noise_pub()),
-            qr_verify_code: o.qr_verify_code.clone(),
-            ..AccountMeshJoinStatus::new("pending_approval", start_mesh, target_mesh, fp)
+            qr_verify_code: o.qr_verify_code.as_str().into(),
+            ..join_status("pending_approval", start_mesh, target_mesh, fp)
         }
     }
 
@@ -369,7 +328,7 @@ impl Account {
     }
 
     /// `CancelAccountJoin`: cancels any join worker and clears the join status; the account status after it.
-    pub fn cancel_account_join(&self) -> Result<AccountStatusView, String> {
+    pub fn cancel_account_join(&self) -> goat2_pen_proto::control::answers::AccountStatus {
         {
             let _save = self
                 .shared
@@ -381,8 +340,7 @@ impl Account {
         self.joiner.seams.account_status(self)
     }
 
-    /// The facts `soloMeshBlocker` reads now. A code-join book this base cannot read counts as an active code join
-    /// (fail closed).
+    /// The facts `soloMeshBlocker` reads now.
     pub(crate) fn solo_facts(&self, has_host_phones: bool) -> SoloFacts {
         let v = self.core.view();
         let now = self.core.now_ms();
@@ -404,7 +362,7 @@ impl Account {
             bound: v.account.is_some(),
             live_invite: seams.invites_any_live(self, now),
             services: seams.services_solo_blocker(self, now),
-            code_joins: seams.has_active_code_joins(self).unwrap_or(true),
+            code_joins: seams.has_active_code_joins(self),
             phones: check_phones(),
         }
     }
@@ -418,7 +376,7 @@ impl Account {
     /// its short-lived QR challenge, and updates the status while it is still `pending_approval`.
     pub async fn account_join_qr_refresh(&self) -> Result<AccountMeshJoinStatus, LoginErr> {
         if self.is_account_deleting() {
-            return Err(LoginErr::AccountDeleting);
+            return Err(LoginErr::account_deleting());
         }
         let (join_gen, st, target, ent) = {
             let j = self.join_ctl();
@@ -450,7 +408,7 @@ impl Account {
             ));
         }
         let ent = self.account_join_relay_entitlement(&ent);
-        let name = self.joiner.seams.node_name(self)?;
+        let name = self.joiner.seams.node_name(self);
         let deadline = tokio::time::Instant::now() + super::race::ACCOUNT_SESSION_TIMEOUT;
         let link = self
             .joiner
@@ -480,11 +438,11 @@ impl Account {
         match j.status.as_mut() {
             Some(s) if current && s.state == "pending_approval" => {
                 s.qr_request_id = out.qr_request_id;
-                s.qr_challenge = out.qr_challenge;
+                s.qr_challenge = out.qr_challenge.into();
                 s.qr_expires_at = out.qr_expires_at;
                 s.qr_approver_node_id = out.qr_approver_node_id;
                 s.qr_pub_key_hash = hash;
-                s.qr_verify_code = out.qr_verify_code;
+                s.qr_verify_code = out.qr_verify_code.into();
                 Ok(s.clone())
             }
             _ => Err(LoginErr::Other(
@@ -499,7 +457,7 @@ mod tests {
     use super::*;
 
     fn st(state: &str, target: &str) -> AccountMeshJoinStatus {
-        AccountMeshJoinStatus::new(state, "solo", target, "fp")
+        join_status(state, "solo", target, "fp")
     }
 
     /// TestJoinedStatusKeepsOnlyTheApproverOfThePendingRequestItCompletes (account_join_approver_test.go).

@@ -91,6 +91,17 @@ impl Slots {
         }
     }
 
+    /// `closeAllAccountSessions` (`account.go:2351-2362`): empties the slots and closes each session 4401; the count.
+    pub(crate) fn close_all(&self) -> usize {
+        let slots = std::mem::take(&mut *self.lock());
+        let n = slots.len();
+        for s in slots {
+            let conn = s.conn.clone();
+            tokio::spawn(async move { conn.close(close_code::NOT_ADMITTED).await });
+        }
+        n
+    }
+
     /// How many slots are taken.
     #[cfg(test)]
     pub(crate) fn taken(&self) -> usize {

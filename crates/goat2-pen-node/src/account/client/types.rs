@@ -99,6 +99,14 @@ impl Key {
         }
     }
 
+    /// The key as a mesh account binding carries it (`mesh.Account.LoginKey`).
+    pub fn mesh_key(&self) -> goat2_pen_proto::mesh::record::LoginKey {
+        goat2_pen_proto::mesh::record::LoginKey {
+            kid: self.kid.clone(),
+            pub_key: self.public.clone(),
+        }
+    }
+
     fn apply_members(&mut self, d: &mut Dec, v: &Value) {
         let f = Dec::fields(v, &["kid", "pub"]);
         d.string(&f, "kid", &mut self.kid);

@@ -9,9 +9,11 @@ use goat2_pen_proto::identity::node_id;
 use goat2_pen_proto::mesh::b64;
 
 use super::login::AccountLoginResult;
-use super::seams::{AccountOutcome, LoginErr, OfferedMember, OfferedMesh, Start, Token};
+use super::seams::LoginErr;
 use super::status::{AccountMeshJoinStatus, FLEET_RESET_HELP_URL, device_pub_key_hash};
-use super::testkit::{Fake, Node, PipeDialer, lock, node, token};
+use super::testkit::{Fake, Node, PipeDialer, lock, node, relay_jwt, token};
+use crate::account::admission::AccountOutcome;
+use crate::account::client::{OfferedMember, OfferedMesh, Start, Token};
 use crate::membership::JoinError;
 
 const TARGET: &str = "mesh-of-the-account";
@@ -30,7 +32,7 @@ fn offered(members: Vec<OfferedMember>) -> Token {
     Token {
         mesh: Some(OfferedMesh {
             mesh_id: TARGET.into(),
-            members,
+            members: Some(members),
         }),
         ..token("acct-1")
     }
@@ -228,7 +230,7 @@ async fn an_offline_fleet_waits_and_a_cancel_ends_the_worker() {
         st.reason
             .starts_with("No machine came online before sign-in expired.")
     );
-    n.acct.cancel_account_join().unwrap();
+    n.acct.cancel_account_join();
     assert_eq!(n.acct.account_join_status(), None);
 }
 
@@ -281,7 +283,7 @@ async fn a_locked_mesh_queues_the_request_and_the_qr_refreshes() {
     assert_eq!(rotated.qr_challenge, "chal-2");
     assert_eq!(rotated.qr_verify_code, "654321");
     assert_eq!(rotated.request_id, "req-1");
-    n.acct.cancel_account_join().unwrap();
+    n.acct.cancel_account_join();
     let e = n.acct.account_join_qr_refresh().await.unwrap_err();
     assert_eq!(
         e.to_string(),
@@ -306,14 +308,14 @@ async fn an_already_admitted_node_waits_to_sync_as_a_member() {
         st.reason,
         "This machine is already a member of your fleet; waiting to sync from an online machine."
     );
-    n.acct.cancel_account_join().unwrap();
+    n.acct.cancel_account_join();
 }
 
 /// A sign-in to this node's own mesh binds it, and any stale join status is replaced by `bound`.
 #[tokio::test]
 async fn a_sign_in_to_this_mesh_binds_it() {
     let n = node(Fake::new(), None, |_| {});
-    *lock(&n.fake.register_ent) = "allowed.post.register".into();
+    *lock(&n.fake.register_ent) = relay_jwt();
     let r = sign_in(&n, token("acct-1")).await.unwrap();
     let st = join_status(&r);
     assert_eq!(st.state, "bound");
@@ -324,7 +326,7 @@ async fn a_sign_in_to_this_mesh_binds_it() {
     let local = lock(&n.fake.local).clone().unwrap();
     assert_eq!(
         &local.entitlement_raw[..],
-        b"allowed.post.register",
+        relay_jwt().as_bytes(),
         "the register's token replaces the onboarding one"
     );
 }
@@ -355,7 +357,7 @@ async fn the_waiting_worker_retries_until_cancelled() {
     })
     .await
     .expect("the worker retries");
-    n.acct.cancel_account_join().unwrap();
+    n.acct.cancel_account_join();
     tokio::time::sleep(Duration::from_millis(60)).await;
     let after = dialer.dials.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(120)).await;

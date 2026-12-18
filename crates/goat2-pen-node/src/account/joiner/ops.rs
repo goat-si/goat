@@ -10,8 +10,10 @@ use goat2_pen_proto::control::goencode::encoder_line;
 use goat2_pen_proto::control::{Request, error_line, unknown_op_message};
 
 use super::delete::DeleteAccountOptions;
-use super::seams::Start;
+use super::login::login_line;
 use crate::account::Account;
+use crate::account::client::Start;
+use crate::account::local::reject_remote_self_lockout;
 use crate::control::{OpCall, OpFuture, OpHandler};
 use crate::runtime::Install;
 
@@ -24,9 +26,6 @@ pub const OPS: &[&str] = &[
     "account.delete",
 ];
 
-/// `ErrRemoteSelfLockoutBlocked` (lockout.go:6).
-pub const ERR_REMOTE_SELF_LOCKOUT_BLOCKED: &str = "remote_self_lockout_blocked";
-
 /// Registers every op of [`OPS`].
 pub(crate) fn register(acct: &Arc<Account>, at: &mut Install<'_>) -> Result<(), String> {
     for op in OPS {
@@ -34,14 +33,6 @@ pub(crate) fn register(acct: &Arc<Account>, at: &mut Install<'_>) -> Result<(), 
         let h: Arc<dyn OpHandler> =
             Arc::new(move |call: OpCall| -> OpFuture { Box::pin(serve(Arc::clone(&acct), call)) });
         at.op(op, h)?;
-    }
-    Ok(())
-}
-
-/// `rejectRemoteSelfLockout`: a remote caller cannot sign this node in to another account.
-fn reject_remote_self_lockout(req: &Request) -> Result<(), String> {
-    if req.caller == "remote" {
-        return Err(ERR_REMOTE_SELF_LOCKOUT_BLOCKED.into());
     }
     Ok(())
 }
@@ -72,8 +63,8 @@ pub(crate) fn delete_options(req: &Request) -> DeleteAccountOptions {
 /// The `login.Start` an `account.login.complete` carries.
 fn start_of(req: &Request) -> Start {
     Start {
-        device_code: req.device_code.to_string(),
-        user_code: req.user_code.to_string(),
+        device_code: req.device_code.clone(),
+        user_code: req.user_code.clone(),
         verification_uri: req.verification_uri.clone(),
         provider: req.provider.clone(),
         interval: req.interval,
@@ -91,7 +82,7 @@ pub(crate) async fn answer(acct: &Account, req: &Request) -> Vec<u8> {
             Ok(()) => acct
                 .account_login(ctx, &req.provider, &req.login_url, req.wait)
                 .await
-                .map(|r| r.go_line())
+                .map(|r| login_line(&r))
                 .map_err(|e| e.to_string()),
         },
         "account.login.complete" => match reject_remote_self_lockout(req) {
@@ -105,14 +96,10 @@ pub(crate) async fn answer(acct: &Account, req: &Request) -> Vec<u8> {
                     req.has_host_phones,
                 )
                 .await
-                .map(|r| r.go_line())
+                .map(|r| login_line(&r))
                 .map_err(|e| e.to_string()),
         },
-        "account.join.cancel" => acct.cancel_account_join().map(|s| {
-            let mut b = s.json;
-            b.push(b'\n');
-            b
-        }),
+        "account.join.cancel" => Ok(encoder_line(&acct.cancel_account_join())),
         "account.join.qr.refresh" => acct
             .account_join_qr_refresh()
             .await
@@ -167,7 +154,7 @@ mod tests {
         let req = Request::decode(br#"{"op":"account.login","caller":"remote"}"#).unwrap();
         assert_eq!(
             reject_remote_self_lockout(&req).unwrap_err(),
-            ERR_REMOTE_SELF_LOCKOUT_BLOCKED
+            crate::account::local::ERR_REMOTE_SELF_LOCKOUT_BLOCKED
         );
         let req = Request::decode(br#"{"op":"account.login","caller":"local"}"#).unwrap();
         assert!(reject_remote_self_lockout(&req).is_ok());

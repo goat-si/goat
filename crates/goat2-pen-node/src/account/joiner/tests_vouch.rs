@@ -12,9 +12,12 @@ use goat2_pen_proto::mesh::record::Account as MeshAccount;
 use goat2_pen_proto::mesh::view::{Member, View};
 use zeroize::Zeroizing;
 
-use super::seams::{LocalAccountState, LoginErr, VouchResult};
+use super::seams::LoginErr;
+use super::testkit::relay_jwt;
 use super::testkit::{Fake, Node, lock, node};
 use super::vouch::{Entry, VOUCHES_FILE};
+use crate::account::client::{ClientError, DeviceLimitError, VouchError, VouchResult};
+use crate::account::local::LocalAccountState;
 
 const LOGIN: &str = "https://login.test";
 
@@ -66,7 +69,7 @@ fn voucher(fake: Fake) -> (Node, Arc<Mutex<Arc<View>>>) {
     *lock(&n.fake.local) = Some(LocalAccountState {
         account_id: "acct".into(),
         login_url: LOGIN.into(),
-        entitlement_raw: Zeroizing::new(b"allowed.jwt".to_vec()),
+        entitlement_raw: Zeroizing::new(relay_jwt().into_bytes()),
         ..LocalAccountState::default()
     });
     (n, view)
@@ -104,10 +107,11 @@ async fn forgotten_waits_and_a_limit_is_retried_on_a_view_change() {
     let (n, view) = voucher(Fake::new());
     let a = m(1);
     *lock(&view) = Arc::new(bound_view(&n, std::slice::from_ref(&a)));
-    lock(&n.fake.vouch_results).push_back(Err(LoginErr::Vouch {
+    lock(&n.fake.vouch_results).push_back(Err(LoginErr::Client(ClientError::Vouch(VouchError {
         code: "member_forgotten".into(),
         status: 403,
-    }));
+        ..VouchError::default()
+    }))));
     let p = n.acct.vouch_members(false, "").await;
     assert!(!p.failed);
     assert!(p.next <= Duration::from_secs(600));
@@ -120,10 +124,13 @@ async fn forgotten_waits_and_a_limit_is_retried_on_a_view_change() {
 
     let (n, view) = voucher(Fake::new());
     *lock(&view) = Arc::new(bound_view(&n, std::slice::from_ref(&a)));
-    lock(&n.fake.vouch_results).push_back(Err(LoginErr::DeviceLimit {
-        limit: 3,
-        active_hosts: 3,
-    }));
+    lock(&n.fake.vouch_results).push_back(Err(LoginErr::Client(ClientError::DeviceLimit(
+        DeviceLimitError {
+            limit: 3,
+            active_hosts: 3,
+            ..DeviceLimitError::default()
+        },
+    ))));
     n.acct.vouch_members(false, "").await;
     n.acct.vouch_members(false, "").await;
     assert_eq!(lock(&n.fake.vouches).len(), 1);
@@ -142,10 +149,11 @@ async fn forgotten_waits_and_a_limit_is_retried_on_a_view_change() {
 async fn an_ineligible_voucher_stops_and_a_mismatch_fails() {
     let (n, view) = voucher(Fake::new());
     *lock(&view) = Arc::new(bound_view(&n, &[m(1)]));
-    lock(&n.fake.vouch_results).push_back(Err(LoginErr::Vouch {
+    lock(&n.fake.vouch_results).push_back(Err(LoginErr::Client(ClientError::Vouch(VouchError {
         code: "voucher_not_eligible".into(),
         status: 403,
-    }));
+        ..VouchError::default()
+    }))));
     let p = n.acct.vouch_members(false, "").await;
     assert!(p.ineligible.starts_with("acct:"));
     let again = n.acct.vouch_members(false, &p.ineligible).await;
@@ -157,6 +165,7 @@ async fn an_ineligible_voucher_stops_and_a_mismatch_fails() {
     lock(&n.fake.vouch_results).push_back(Ok(VouchResult {
         node_id: "other".into(),
         mesh_id: "mesh-1".into(),
+        ..VouchResult::default()
     }));
     assert!(n.acct.vouch_members(false, "").await.failed);
 }
@@ -178,7 +187,7 @@ async fn a_member_removed_during_its_vouch_is_forgotten() {
     *lock(&n.fake.local) = Some(LocalAccountState {
         account_id: "acct".into(),
         login_url: LOGIN.into(),
-        entitlement_raw: Zeroizing::new(b"allowed.jwt".to_vec()),
+        entitlement_raw: Zeroizing::new(relay_jwt().into_bytes()),
         ..LocalAccountState::default()
     });
     let a = m(1);
@@ -267,7 +276,8 @@ async fn only_an_eligible_voucher_vouches() {
     lock(&n.fake.local).as_mut().unwrap().mesh_vouched = false;
     lock(&n.fake.local).as_mut().unwrap().entitlement_raw = Zeroizing::new(b"refused.jwt".to_vec());
     n.acct.vouch_members(false, "").await;
-    lock(&n.fake.local).as_mut().unwrap().entitlement_raw = Zeroizing::new(b"allowed.jwt".to_vec());
+    lock(&n.fake.local).as_mut().unwrap().entitlement_raw =
+        Zeroizing::new(relay_jwt().into_bytes());
     lock(&n.fake.local).as_mut().unwrap().account_id = "another".into();
     n.acct.vouch_members(false, "").await;
     assert!(lock(&n.fake.vouches).is_empty());

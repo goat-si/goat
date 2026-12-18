@@ -5,8 +5,8 @@
 //!
 //! What other parts call is on `impl Account` in this folder: [`LocalAccountState`] and
 //! `set_local_account_state(_guarded)`, `sync_local_account_from_binding`, `entitlement_token`,
-//! `set_entitlement_token`, `account_status`, `mesh_join_status` / `set_mesh_join_status` /
-//! `update_mesh_join_status`, `account_logout`, the deletion hold (`deletion_holds`, `set_deletion_hold`,
+//! `set_entitlement_token`, `account_status`, `mesh_join_status` / `set_mesh_join_status` (the joiner's
+//! join status), `account_logout`, the deletion hold (`deletion_holds`, `set_deletion_hold`,
 //! `begin_account_deletion`, `lift_deletion_hold`), the delete intent (`load_delete_intent`, `save_delete_intent`,
 //! `remove_delete_intent`), the push revocation helpers, `node_name`, `poke_entitlement_refresh`,
 //! `cache_entitlement_counts`, `honour_sign_out_request`; and the free functions [`resolve_login_url`],
@@ -26,10 +26,8 @@ mod status;
 mod wallsleep;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
-
-use goat2_pen_proto::control::answers::AccountMeshJoinStatus;
 
 // The API the other parts and the integrator use; `account/mod.rs` (the lead's) keeps this module private until then.
 #[allow(unused_imports)]
@@ -115,8 +113,6 @@ pub(crate) struct Part {
     pub(crate) cell: Arc<EntitlementCell>,
     /// `deletionHold`.
     pub(crate) deletion_hold: AtomicBool,
-    /// `acctJoin.status` (the joiner sets it).
-    pub(crate) mesh_join: Mutex<Option<AccountMeshJoinStatus>>,
     /// Go's `runCtx != nil`: the daemon runs (this part's task started and has not stopped).
     pub(crate) running: AtomicBool,
     /// `signOutChecks`.
@@ -159,7 +155,6 @@ impl Part {
         Ok(Part {
             cell,
             deletion_hold: AtomicBool::new(hold),
-            mesh_join: Mutex::new(None),
             running: AtomicBool::new(false),
             sign_out_checks: AtomicU64::new(0),
         })

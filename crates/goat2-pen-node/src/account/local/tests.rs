@@ -527,9 +527,12 @@ async fn mesh_join_status_is_held_for_the_joiner() {
         ..Default::default()
     };
     a.set_mesh_join_status(Some(st.clone()));
-    assert_eq!(a.account_status().mesh_join, Some(st));
-    assert!(a.update_mesh_join_status(|s| s.take()).is_some());
+    assert_eq!(a.account_status().mesh_join, Some(st.clone()));
+    assert_eq!(a.account_join_status(), Some(st), "one store: the joiner's");
+    // The joiner's cancel (a sign-out's) clears what account.status reports.
+    a.cancel_account_join_non_blocking(true);
     assert_eq!(a.mesh_join_status(), None);
+    assert_eq!(a.account_status().mesh_join, None);
 }
 
 #[tokio::test]

@@ -5,7 +5,6 @@
 //! `AccountJoin`, `RefreshAccountQR`, `SameKey`).
 use goat2_pen_net::conn::Link;
 use goat2_pen_proto::identity::{PenIdentity, valid_node_id};
-use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::lines::Msg;
 use goat2_pen_proto::mesh::record::{Card, Record};
 use goat2_pen_proto::mesh::set::MAX_RECORDS;
@@ -18,7 +17,7 @@ use crate::membership::{JoinError, SessionError};
 
 /// `AccountOutcome`: the joiner's result, the joined set or a queued request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct AccountOutcome {
+pub struct AccountOutcome {
     pub mesh_id: String,
     pub records: Vec<Record>,
     /// Set when a locked mesh queued the request on member `queued_by`.
@@ -156,7 +155,8 @@ pub(crate) async fn refresh_account_qr(
     Ok(out)
 }
 
-/// `SameKey`: whether base64url key `k` names `b`.
+/// `SameKey`: whether base64url key `k` names `b`. Go exports it and nothing in its daemon calls it; the tests pin it.
+#[cfg(test)]
 pub(crate) fn same_key(k: &str, b: &[u8]) -> bool {
-    b64::decode_key(k).is_some_and(|d| d.as_slice() == b)
+    goat2_pen_proto::mesh::b64::decode_key(k).is_some_and(|d| d.as_slice() == b)
 }

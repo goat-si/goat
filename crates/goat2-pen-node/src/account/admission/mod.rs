@@ -43,6 +43,8 @@ mod store;
 mod tests;
 
 pub(crate) use forgets::{ForgetError, LoginForget};
+pub use join::AccountOutcome;
+pub(crate) use join::{account_join, refresh_account_qr};
 
 /// A test's hook on each registry forget: the node id, the error, and whether it stays queued (Go's `OnForget`).
 pub(crate) type OnForget = Arc<dyn Fn(&str, Option<&ForgetError>, bool) + Send + Sync>;

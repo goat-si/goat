@@ -38,6 +38,7 @@ mod port;
 mod relay_tests;
 mod rendezvous;
 mod seams;
+pub(crate) use seams::replace_mesh;
 mod serve;
 mod status;
 #[cfg(test)]

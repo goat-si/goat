@@ -333,6 +333,11 @@ impl Account {
     // What the other parts of the lane call (the joiner's vouch, leave and account deletion; the local part's
     // sign-out).
 
+    /// `closeAllAccountSessions`: closes every kind 0x04 session this member serves (an account deletion).
+    pub(crate) fn close_all_account_sessions(&self) -> usize {
+        self.admission.slots.close_all()
+    }
+
     /// `d.forgets.add(fs)`.
     pub(crate) fn forgets_add(&self, fs: &[PendingForget]) -> Result<(), String> {
         let res = self.admission.forgets.add(fs);
@@ -359,15 +364,17 @@ impl Account {
         self.admission.pending.clear_qr_challenges()
     }
 
-    /// `d.pending.denyKey(signPub, d.now())`.
-    pub(crate) fn pending_deny_key(&self, sign_pub: &str) -> Result<(), String> {
+    /// `d.pending.denyKey(signPub, d.now())`: the 24-hour denial of a key with no pending entry. Lane P2-H's phone
+    /// account admissions call it (`phone_account_admit.go:380`).
+    pub fn pending_deny_key(&self, sign_pub: &str) -> Result<(), String> {
         self.admission
             .pending
             .deny_key(sign_pub, self.core.now_ms())
     }
 
-    /// `d.pending.isDenied(signPub, d.now())`.
-    pub(crate) fn pending_is_denied(&self, sign_pub: &str) -> bool {
+    /// `d.pending.isDenied(signPub, d.now())`: lane P2-H's phone account admissions and client checks call it
+    /// (`phone_account_admit.go:336,399`, `clients.go:152`).
+    pub fn pending_is_denied(&self, sign_pub: &str) -> bool {
         self.admission
             .pending
             .is_denied(sign_pub, self.core.now_ms())
