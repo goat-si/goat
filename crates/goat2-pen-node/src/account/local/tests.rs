@@ -630,3 +630,66 @@ async fn the_http_push_revoker_signs_each_delete_and_joins_the_errors() {
     let msg = b"pen-push/1 unregister\0dev-1\0acct_1\x001700000000123";
     goat2_pen_proto::identity::verify_ed25519(&sign_pub, msg, &sig).unwrap();
 }
+
+/// Go's `startUplinks` order (daemon.go:824-852) with `allowRelayUplinks` (account.go:956-968): under strict mode the
+/// gate is the entitlement alone (the zero-relay setting and the core's signed-out policy do not open it), and an
+/// open gate still halts as `account-deleted` while a deletion runs or its hold is set.
+#[tokio::test]
+async fn the_relay_start_follows_the_gate_then_the_deletion_hold() {
+    use crate::account::RelayStart;
+    let strict = node(|o, _| {
+        o.strict_relay_entitlement = true;
+        o.zero_relay_anonymous = false;
+    });
+    let a = &strict.acct;
+    assert_eq!(
+        a.relay_start(),
+        RelayStart::Anonymous,
+        "strict, no entitlement"
+    );
+    a.set_entitlement_token(&jwt(r#"{"relayAllowed":true}"#));
+    assert!(
+        !a.core.allow_relay_uplinks(),
+        "the core's signed-out policy refuses under strict mode"
+    );
+    assert_eq!(
+        a.relay_start(),
+        RelayStart::Open,
+        "strict, an allowing entitlement"
+    );
+    assert!(a.begin_account_deletion());
+    assert_eq!(
+        a.relay_start(),
+        RelayStart::Open,
+        "without the zero-relay gate a deletion holds nothing"
+    );
+
+    let gated = node(|_, _| {});
+    let g = &gated.acct;
+    assert_eq!(
+        g.relay_start(),
+        RelayStart::Anonymous,
+        "anonymous and alone"
+    );
+    g.set_entitlement_token(&jwt(r#"{"relayAllowed":true}"#));
+    assert_eq!(g.relay_start(), RelayStart::Open);
+    assert!(g.begin_account_deletion());
+    assert_eq!(
+        g.relay_start(),
+        RelayStart::AccountDeleted,
+        "a running deletion"
+    );
+    g.shared.deleting.store(false, Ordering::SeqCst);
+    g.set_deletion_hold(true).unwrap();
+    assert_eq!(
+        g.relay_start(),
+        RelayStart::AccountDeleted,
+        "the hold it left"
+    );
+    g.set_entitlement_token("");
+    assert_eq!(
+        g.relay_start(),
+        RelayStart::Anonymous,
+        "the gate is checked first, as Go's"
+    );
+}

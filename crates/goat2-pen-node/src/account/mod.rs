@@ -61,7 +61,7 @@ pub use joiner::{
 pub use local::{
     ACCOUNT_DELETED_HOLD_FILE, ACCOUNT_SIGNED_OUT_FILE, ACCOUNT_STATE_FILE, DELETE_INTENT_FILE,
     DeleteIntent, ENTITLEMENT_TOKEN_FILE, ERR_REMOTE_SELF_LOCKOUT_BLOCKED, LocalAccountState,
-    Options as LocalOptions, PushRevoker, RefreshHook, SIGN_OUT_EVERY, SetStateError,
+    Options as LocalOptions, PushRevoker, RefreshHook, RelayStart, SIGN_OUT_EVERY, SetStateError,
     entitlement_allows_relay, entitlement_refuses_relay, load_entitlement_token,
     new_http_push_revoker, request_sign_out, resolve_login_url, sign_out_pending,
     valid_push_gateway_url,

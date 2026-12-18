@@ -28,6 +28,18 @@ use crate::runtime::Core;
 use crate::runtime::ports::ReachPolicy;
 use crate::runtime::relays::halt;
 
+/// What a start of the relay uplinks does (Go's `startUplinks`, daemon.go:824-852).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayStart {
+    /// The gate refuses: no slots, and the board holds as `anonymous` unless a halt reason is already set.
+    Anonymous,
+    /// The gate is open but an account deletion runs or left its hold: no slots, the board halts as
+    /// `account-deleted`.
+    AccountDeleted,
+    /// One uplink per configured relay.
+    Open,
+}
+
 /// `os.Getenv(state.Env("LOGIN"))`: `GOAT2_PEN_LOGIN` (`GOAT2_DEV_PEN_LOGIN` on Dev).
 pub fn login_env(ch: ChannelTag) -> String {
     std::env::var(env_name(ch, "LOGIN")).unwrap_or_default()
@@ -99,6 +111,10 @@ impl Account {
     }
 
     /// `allowRelayUplinks`: whether the node is meant to have relay uplinks.
+    ///
+    /// As Go (account.go:956-968): under `strict_relay_entitlement` only an entitlement that allows relaying opens
+    /// the gate, whatever the zero-relay setting; it answers whether the node is meant to have uplinks, not whether
+    /// they may open now (the deletion hold is [`Account::relay_start`]'s second check).
     pub fn allow_relay_uplinks(&self) -> bool {
         let token = self.entitlement_token();
         let s = self.core.settings();
@@ -112,6 +128,19 @@ impl Account {
             return false;
         }
         self.signed_in() || self.core.meant_to_be_reached()
+    }
+
+    /// The decision of Go's `startUplinks` under `relaysMu` (daemon.go:824-852), in its order: the gate
+    /// ([`Account::allow_relay_uplinks`]) first, then the deletion hold (`deletionHolds`). The integrator routes the
+    /// core's start through this (see the P2-G devlog, hand-off 7); call it under the link lifecycle lock.
+    pub fn relay_start(&self) -> RelayStart {
+        if !self.allow_relay_uplinks() {
+            return RelayStart::Anonymous;
+        }
+        if self.deletion_holds() {
+            return RelayStart::AccountDeleted;
+        }
+        RelayStart::Open
     }
 
     /// `reconcileAccountUplinks`: aligns the uplinks with the account and entitlement now held. Call with no lock held.

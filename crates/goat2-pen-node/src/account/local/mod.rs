@@ -44,7 +44,7 @@ pub use state::{
     DELETE_ACCOUNT_CONFIRM_PHRASE, DELETE_INTENT_FILE, DeleteIntent, ENTITLEMENT_TOKEN_FILE,
     LocalAccountState, load_entitlement_token,
 };
-pub use status::{resolve_login_url, valid_push_gateway_url};
+pub use status::{RelayStart, resolve_login_url, valid_push_gateway_url};
 pub use wallsleep::WALL_SLEEP_SLICE;
 
 use super::Account;
