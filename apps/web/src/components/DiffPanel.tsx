@@ -78,6 +78,7 @@ import { DiffFileTree } from "./diffs/DiffFileTree";
 import { diffFileTreeEntries } from "./diffs/diffFileTree.logic";
 import { Button, InlineButton } from "./ui/button";
 import { ToggleGroup, Toggle } from "./ui/toggle-group";
+import { Separator } from "./ui/separator";
 import { Switch } from "./ui/switch";
 import {
   Combobox,
@@ -958,7 +959,12 @@ export default function DiffPanel({
           {checkpointControls}
         </div>
       ) : null}
-      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+      {/* One toolbar grammar: every control is a 28px ghost square in a fixed slot, grouped as actions | layout |
+          view options. A control with nothing to act on stays in its slot, disabled, so the strip never reflows. */}
+      <div
+        className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
+        data-diff-toolbar=""
+      >
         {codeViewFiles.length > 0 || (isGitSelection && selectedGitSource?.files?.length) ? (
           <DiffStatLabel
             additions={diffLineStat.additions}
@@ -967,54 +973,55 @@ export default function DiffPanel({
             layout="inline"
           />
         ) : null}
-        {canRefreshGitDiff && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={isRefreshingDiff ? "Refreshing diff" : "Refresh diff"}
-                  onClick={refreshDiffFromUserAction}
-                />
-              }
-            >
-              <RefreshIcon size="sm" refreshing={isRefreshingDiff} />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {isRefreshingDiff ? "Refreshing diff…" : "Refresh diff"}
-            </TooltipPopup>
-          </Tooltip>
-        )}
-        {diffFileKeys.length > 0 && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
-                  onClick={toggleDiffFileCollapse}
-                />
-              }
-            >
-              {allDiffFilesCollapsed ? (
-                <ChevronsUpDownIcon className="size-3.5" />
-              ) : (
-                <ChevronsDownUpIcon className="size-3.5" />
-              )}
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
-            </TooltipPopup>
-          </Tooltip>
-        )}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                disabled={!canRefreshGitDiff}
+                data-diff-toolbar-slot="refresh"
+                aria-label={isRefreshingDiff ? "Refreshing diff" : "Refresh diff"}
+                onClick={refreshDiffFromUserAction}
+              />
+            }
+          >
+            <RefreshIcon size="sm" refreshing={isRefreshingDiff} />
+          </TooltipTrigger>
+          <TooltipPopup side="top">
+            {isRefreshingDiff ? "Refreshing diff…" : "Refresh diff"}
+          </TooltipPopup>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                disabled={diffFileKeys.length === 0}
+                data-diff-toolbar-slot="collapse"
+                aria-label={allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
+                onClick={toggleDiffFileCollapse}
+              />
+            }
+          >
+            {allDiffFilesCollapsed ? (
+              <ChevronsUpDownIcon className="size-3.5" />
+            ) : (
+              <ChevronsDownUpIcon className="size-3.5" />
+            )}
+          </TooltipTrigger>
+          <TooltipPopup side="top">
+            {allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
+          </TooltipPopup>
+        </Tooltip>
+        <Separator orientation="vertical" className="mx-0.5 h-4" />
         <ToggleGroup
           aria-label="Diff layout"
-          className="shrink-0"
-          variant="segmented"
+          className="shrink-0 gap-1"
+          variant="default"
           value={[diffLayout]}
           onValueChange={(value) => {
             const next = value[0];
@@ -1023,13 +1030,26 @@ export default function DiffPanel({
             }
           }}
         >
-          <Toggle aria-label="Stacked diff view" value="stacked">
+          <Toggle
+            aria-label="Stacked diff view"
+            value="stacked"
+            variant="ghost"
+            size="sm"
+            data-diff-toolbar-slot="stacked"
+          >
             <Rows3Icon className="size-3.5" />
           </Toggle>
-          <Toggle aria-label="Split diff view" value="split">
+          <Toggle
+            aria-label="Split diff view"
+            value="split"
+            variant="ghost"
+            size="sm"
+            data-diff-toolbar-slot="split"
+          >
             <Columns2Icon className="size-3.5" />
           </Toggle>
         </ToggleGroup>
+        <Separator orientation="vertical" className="mx-0.5 h-4" />
         <Tooltip>
           <TooltipTrigger
             render={
@@ -1037,6 +1057,7 @@ export default function DiffPanel({
                 aria-label={wordWrap ? t("changes.panel.wrapOffAria") : t("changes.panel.wrapOnAria")}
                 variant="ghost"
                 size="sm"
+                data-diff-toolbar-slot="wrap"
                 pressed={wordWrap}
                 onPressedChange={(pressed) => {
                   setWordWrapOverride(Boolean(pressed));
@@ -1059,6 +1080,7 @@ export default function DiffPanel({
                 }
                 variant="ghost"
                 size="sm"
+                data-diff-toolbar-slot="whitespace"
                 pressed={diffIgnoreWhitespace}
                 onPressedChange={(pressed) =>
                   useDiffPanelSessionStore.getState().setIgnoreWhitespace(Boolean(pressed))
@@ -1072,48 +1094,50 @@ export default function DiffPanel({
             {diffIgnoreWhitespace ? t("changes.panel.whitespaceShow") : t("changes.panel.whitespaceHide")}
           </TooltipPopup>
         </Tooltip>
-        {testFileCount > 0 && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Toggle
-                  aria-label={t("changes.panel.testHide")}
-                  variant="ghost"
-                  size="sm"
-                  pressed={hideTestFiles}
-                  onPressedChange={(pressed) => setHideTestFiles(Boolean(pressed))}
-                />
-              }
-            >
-              <FlaskConicalIcon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {hideTestFiles
-                ? t(testFileCount === 1 ? "changes.panel.testShowOne" : "changes.panel.testShowOther", { count: testFileCount })
-                : t("changes.panel.testHide")}
-            </TooltipPopup>
-          </Tooltip>
-        )}
-        {diffFileKeys.length > 0 && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Toggle
-                  aria-label={fileTreeOpen ? t("changes.panel.treeHide") : t("changes.panel.treeShow")}
-                  variant="ghost"
-                  size="sm"
-                  pressed={fileTreeOpen}
-                  onPressedChange={(pressed) => setFileTreeOpen(Boolean(pressed))}
-                />
-              }
-            >
-              <FolderTreeIcon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {fileTreeOpen ? t("changes.panel.treeHide") : t("changes.panel.treeShow")}
-            </TooltipPopup>
-          </Tooltip>
-        )}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Toggle
+                aria-label={t("changes.panel.testHide")}
+                variant="ghost"
+                size="sm"
+                disabled={testFileCount === 0}
+                className="disabled:opacity-64"
+                data-diff-toolbar-slot="tests"
+                pressed={hideTestFiles}
+                onPressedChange={(pressed) => setHideTestFiles(Boolean(pressed))}
+              />
+            }
+          >
+            <FlaskConicalIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup side="top">
+            {hideTestFiles && testFileCount > 0
+              ? t(testFileCount === 1 ? "changes.panel.testShowOne" : "changes.panel.testShowOther", { count: testFileCount })
+              : t("changes.panel.testHide")}
+          </TooltipPopup>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Toggle
+                aria-label={fileTreeOpen ? t("changes.panel.treeHide") : t("changes.panel.treeShow")}
+                variant="ghost"
+                size="sm"
+                disabled={diffFileKeys.length === 0}
+                className="disabled:opacity-64"
+                data-diff-toolbar-slot="tree"
+                pressed={fileTreeOpen}
+                onPressedChange={(pressed) => setFileTreeOpen(Boolean(pressed))}
+              />
+            }
+          >
+            <FolderTreeIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup side="top">
+            {fileTreeOpen ? t("changes.panel.treeHide") : t("changes.panel.treeShow")}
+          </TooltipPopup>
+        </Tooltip>
       </div>
     </>
   );
