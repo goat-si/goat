@@ -47,9 +47,11 @@ traced the watchdog path and named the existing tests whose per-run semantics mu
   its check on every streamed delta, so it must stay bounded.
 - Watchdog: `WorkEntry.waiting_until_ms` (serde default, skipped when None: old ledgers read
   unchanged). Evidence is always the run's own and only for a completed run: the completion
-  gate's judgment of its `run.finished` line (new `completion_gate::run_end_held` in
-  goat2-host-core: children in flight, an active goal, input it went straight on with, or a launch
-  or dispatch of its own still owing a result, also on another machine), or its own
+  gate's judgment of its `run.finished` line (new `run_end_held` in goat2-host-bot
+  `watchdog/waiting.rs`, on goat2-host-core `completion_gate::busy_in_lines` and `awaits_results`,
+  made public; the `host-core-src-lines` ratchet left no room for it in host-core: children in
+  flight, an active goal, input it went straight on with, or a launch or dispatch of its own still
+  owing a result, also on another machine), or its own
   `progress` / `needs_input` report (tied by the run id in its `local-report:<corr>:run:<run>:`
   key, by time for older keys; the stall window from it). A tick only extends an existing mark
   while `completion_gate::thread_busy`; nothing found later marks a run. A marked run is
@@ -76,8 +78,35 @@ Red on the base, observed by running the new tests against the unmodified code:
 - `cargo test -p goat2-engine-acp --lib items::` with base projector: `an_echoed_prompt_template_turn_never_reaches_the_assistant_item` FAILED (streamed text contained `USER_REQUEST`).
 - `cargo test -p goat2-host-mcp-dispatch --lib reactive_wait` with base watchdog: both host tests FAILED (`SilentDeath { ended_at_ms: T0+1min }` three minutes in).
 - Vitest `src/botNotifyDedup.test.ts` with base TS (after the merge): 3 new tests FAILED.
+- C-gate fixes: `a_worker_that_waited_on_a_quick_child_and_went_on_is_no_silent_death` and
+  `a_failed_run_is_still_a_silent_death_when_a_later_run_hands_work_on` written against round-1
+  findings; `a_worker_waiting_on_a_launch_or_dispatch_it_awaits_is_no_silent_death` and
+  `a_later_progress_report_never_hides_a_failed_run` FAILED against the round-2 watchdog files.
 
-Green (fresh, on the branch): recorded in the PR description and the bundle report.
+Green (observed fresh, Linux cc VM, Rust 1.95, `CARGO_INCREMENTAL=0`):
+
+- `cargo test -p goat2-host-kit -p goat2-engine-acp -p goat2-host-ports -p goat2-host-bot
+  -p goat2-host-scheduler -p goat2-host-ws -p goat2-host-slack -p goat2-host-mcp-dispatch` on
+  `284a9bc1a0`: 55 test binaries, 3453 passed, 0 failed, 3 ignored.
+- After the last code changes (clippy fixes in host-kit, `run_end_held` moved to host-bot):
+  `cargo test -p goat2-host-kit` 309/309, `-p goat2-host-core --lib completion_gate` 7/7,
+  `-p goat2-host-mcp-dispatch --lib bot::work_ledger_tests` 92/92, `-p goat2-host-bot` 345/345.
+- `cargo clippy --all-targets -- -D warnings` on host-kit, engine-acp, host-core, host-ports,
+  host-bot, host-mcp-dispatch: clean. `node scripts/check-ratchets.ts`: exit 0
+  (`host-core-src-lines` 91491 / 91495). `scripts/check-layers.py`: ok. `git diff --check`: clean.
+- `@goat2/client`: `pnpm test` 273 files / 2608 tests passed, `pnpm typecheck` clean, oxlint clean
+  on the two changed files.
+
+NOT RUN: `packages/client-runtime` Vitest (its runner requires Node 26.12.1; this VM has 22.24.0;
+`ci:web` covers it). NOT RUN: `cargo test -p goat2-host` integration tests (`tests/bot_runtime.rs`
+no-reply cases) and `cargo test --workspace`; `ci:rust-test` / `ci:rust-full` cover them. NOT RUN:
+macOS post-merge host check (AGENTS.md "Host changes get a post-merge run on the other OS").
+
+Review: Astra 6.3 C-gate round 1 (47553749) 0 P0 / 3 P1, round 2 (95e9c7c12a) 0 P0 / 2 P1. Every
+finding was fixed with a test (`11a84af646` and after). The reviewer declined a third round under
+the owner's review rule (AGENTS.md "Review rules", docs/lanes/PART1.md "Fast merge" item 4: at
+most two rounds, the open item goes to the owner), so the round-2 fixes have no independent
+verdict yet: owner disposition requested.
 
 ## Open Gaps
 

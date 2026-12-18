@@ -62,7 +62,7 @@ use reports::{is_waiting_report, rfc3339_ms, run_of};
 use rows::has_open_usage_limit;
 pub(crate) use rows::publish_rows;
 pub use rows::work_rows;
-use waiting::{ReportSeen, extend_waiting, waiting_until};
+use waiting::{ReportSeen, extend_waiting, run_end_held, waiting_until};
 
 // --- On the host -----------------------------------------------------------------------------
 

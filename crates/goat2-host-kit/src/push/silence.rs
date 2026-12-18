@@ -642,9 +642,7 @@ fn could_be_quoted_marker_prefix(text: &str) -> bool {
     // Only an exact marker may be quoted: `[SILENT]` with a reason after it is not held.
     inner.is_empty()
         || (could_be_silent_prefix(inner)
-            && !inner
-                .strip_prefix(SILENT_PREFIX)
-                .is_some_and(|rest| !rest.is_empty()))
+            && inner.strip_prefix(SILENT_PREFIX).is_none_or(str::is_empty))
 }
 
 /// What follows a complete marker line at the start of a streamed reply ([classify_turn_echo]);

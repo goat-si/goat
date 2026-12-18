@@ -18,7 +18,7 @@ pub struct RunEnd {
     pub completed: bool,
     /// The run completed with work it handed on still in flight (its children, a launch or
     /// dispatch owing a result, an active goal, or input it went straight on with): the
-    /// completion gate holds such a run end back (`completion_gate::run_end_held`, goat2-host-core),
+    /// completion gate holds such a run end back ([super::waiting::run_end_held]),
     /// so its result comes from a later run.
     pub handed_on: bool,
 }
@@ -101,10 +101,7 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
         }
     }
     for (end, seq) in ends.iter_mut().zip(&end_seqs) {
-        end.handed_on = end.completed
-            && goat2_host_core::mcp::remote_dispatch::completion_gate::run_end_held(
-                host, thread, *seq,
-            );
+        end.handed_on = end.completed && run_end_held(host, thread, *seq);
     }
     ends.reverse();
     for end in &mut ends {

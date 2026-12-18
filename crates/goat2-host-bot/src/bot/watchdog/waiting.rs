@@ -5,7 +5,7 @@
 //! A launched worker that ends a completed run while work it handed on is still in flight gets
 //! no completion wake for that run: `completion_gate` (goat2-host-core) holds it until the
 //! worker goes idle and then sends only the newest run's. The evidence is always the run's own:
-//! the gate's judgment of its `run.finished` line (`completion_gate::run_end_held`), the
+//! the gate's judgment of its `run.finished` line ([run_end_held]), the
 //! worker's own `progress` / `needs_input` report of that run, or, for a run end judged as it
 //! happens without a log line, what is in flight now. A later run of the worker
 //! supersedes such a run ([crate::bot::work_ledger::WorkLedger::waiting]).
@@ -32,6 +32,28 @@ pub(super) struct ReportSeen {
 /// input it is going on with.
 pub(super) fn hands_on_work(host: &Host, worker: &ThreadId) -> bool {
     goat2_host_core::mcp::remote_dispatch::completion_gate::thread_busy(host, worker)
+}
+
+/// Whether the completion gate holds back the completed run end at log position `seq` of
+/// `thread` (its `gate_run_end` judgment, goat2-host-core): the thread had work in flight then
+/// (`completion_gate::busy_in_lines`: a child unreported, an active goal, or input it went
+/// straight on with; or a launch or dispatch of its own still owing a result at that point, also
+/// on another machine), or, when that run end is the end of the log, has now ([hands_on_work]).
+/// Such a run end never gets a completion wake of its own. A log that cannot be read says
+/// nothing was in flight then.
+pub(super) fn run_end_held(host: &Host, thread: &ThreadId, seq: u64) -> bool {
+    use goat2_host_core::mcp::remote_dispatch::completion_gate::busy_in_lines;
+    if host.store().last_seq(thread).unwrap_or(0) <= seq {
+        return hands_on_work(host, thread);
+    }
+    let Ok(lines) = host.store().read_after(thread, 0) else {
+        return false;
+    };
+    busy_in_lines(&lines, seq)
+        || host
+            .mesh_state()
+            .remote_dispatch()
+            .awaits_results(host, thread, Some(seq))
 }
 
 /// Until when a run of `thread` that ended unreported is no silent death: None for an

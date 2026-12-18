@@ -195,7 +195,8 @@ fn shared_rust_ts_parity_vectors() {
         "../../../../packages/goat2-client/src/botNotifyDedup.parity.json"
     ))
     .expect("parity vectors");
-    let checks: [(&str, fn(&str) -> bool); 2] = [
+    type Check = fn(&str) -> bool;
+    let checks: [(&str, Check); 2] = [
         ("placeholder", is_no_reply_placeholder),
         ("holdPrefix", could_be_no_reply_placeholder_prefix),
     ];
