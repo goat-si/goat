@@ -101,6 +101,7 @@ async fn a_machine_outside_the_hub_record_confirms_the_owners_fence_with_the_own
     let deadline = confirmed
         .expect("the owner's live fence is confirmed outside its record")
         .expect("a fenced write runs inside a deadline");
+    // discipline-allow: test-wall-clock the confirmed deadline is about 115 s ahead (one lease minus the margin), so this read cannot race it
     assert!(deadline.until > Instant::now());
     assert!(
         deadline.until <= Instant::now() + Duration::from_millis(brain::AUTO_BRAIN_TTL_MS),
