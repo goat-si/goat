@@ -112,10 +112,35 @@ Fail-first (each new test run against the old behaviour first, then against the 
   `goat2-thread-store`, the write-lock and fence/task pruning tests, the mux wire tests, the tracker's
   `deltas_since` test and the hub's quiet-poll tests.
 
-Suites on the branch head: see the PR description for the exact commands and counts.
+Suites (observed 2026-12-18; source as of `027c189d` unless noted, the later commits change only test comments and
+lock-poison recovery, re-tested below):
+
+- `cargo test --locked -j 2 --no-fail-fast -p goat2-thread-store -p goat2-host-kit -p goat2-host-store -p
+  goat2-host-peer -p goat2-mesh -p goat2-host-ports -p goat2-host-mesh -p goat2-host-search -p goat2-host-core -p
+  goat2-host-ws`: 78 test binaries, 0 failed, exit 0 (host-core 652, host-ws 526, host-ports 394, host-mesh 339,
+  host-kit 302, mesh 228, host-store 123, host-search 116, thread-store 95 unit plus every integration test,
+  host-peer 85; `wire_budget`, `client_compression_pool`, `background_compaction`, `card_status_counts` included).
+- `cargo test --locked -j 2 -p goat2-host --test live_heads_fleet --test provider_switch`: 1 + 20 passed. The hub
+  test now also asserts that the mux pull was answered with deltas and that the unchanged status was completed.
+  The machine's `cc` is clang, which picks a GCC folder without `libstdc++.so`; the run used
+  `LIBRARY_PATH=/usr/lib/gcc/x86_64-linux-gnu/13` for linking only.
+- The paused-time status monitor tests, 20 repeated runs: 0 failures.
+- `cargo clippy --locked --all-targets -- -D warnings` (workspace): exit 0.
+- `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `python3
+  scripts/check-layers.py --manifests`: ok, 74 crates, 0 violations. `git diff --check`: clean.
+  `node scripts/check-discipline.ts 534cb24f HEAD`: 0 findings.
+- Rust ratchets checked by hand: no changed file newly passes 1000 lines; the change adds no production
+  `.unwrap()` or `.expect(` outside `#[cfg(test)]`.
+
+NOT RUN: `pnpm check:ratchets` (this clone has no `node_modules`; the Rust ratchets were checked by hand as above).
+NOT RUN: a load measurement of event-loop delay, RSS and relay bytes on a real busy host (see Open Gaps).
 
 ## Open Gaps
 
+- Review P2 (fix forward): a reconnect that happens entirely while a quiet status monitor sleeps keeps its old
+  periodic deadline; the connect itself fetches the status at once, so only the next periodic poll is late.
+  Next step: wake the monitor on a connect generation change.
+- Review P3: a timed-out pause barrier in `tests/background_compaction.rs` leaves a detached waiter thread.
 - The 420 ms to under 20 ms `eventLoopDelayMs` figure and the RSS and bandwidth figures in the brief
   were not re-measured on a loaded host here; the change removes the blocking work the audit found, and
   the tests prove where that work now runs. Next step: a stall and RSS capture on a busy Mac host after
