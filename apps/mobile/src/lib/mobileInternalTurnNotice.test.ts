@@ -295,10 +295,12 @@ describe("isSuppressedMobileAssistantMessage & sanitizeMobileAssistantText", () 
     expect(isSuppressedMobileAssistantMessage("```\nNO_REPLY\n```")).toBe(true);
     expect(isSuppressedMobileAssistantMessage("```text\n  NO_REPLY  \n```")).toBe(true);
     expect(isSuppressedMobileAssistantMessage("```\nNO_REPLY\n```\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED]\n</USER_REQUEST>")).toBe(true);
-    // Streaming code-fence or inline-code starts must NOT be held so normal code/live-visual turns stream immediately.
+    // Normal code/live-visual fence starts must NOT be held so code and live-html stream immediately;
+    // inline backtick prefixes of `NO_REPLY` hold (matching #6341), while non-NO_REPLY inline code releases.
     expect(isSuppressedMobileAssistantMessage("```ts", true)).toBe(false);
     expect(isSuppressedMobileAssistantMessage("```live-html", true)).toBe(false);
-    expect(isSuppressedMobileAssistantMessage("`NO_RE", true)).toBe(false);
+    expect(isSuppressedMobileAssistantMessage("`const", true)).toBe(false);
+    expect(isSuppressedMobileAssistantMessage("`NO_RE", true)).toBe(true);
     // Streaming whitespace matches couldBeBotNoReplyPlaceholderPrefix parity.
     expect(isSuppressedMobileAssistantMessage(" ", true)).toBe(true);
     expect(isSuppressedMobileAssistantMessage("\n  \t", true)).toBe(true);
@@ -343,14 +345,30 @@ describe("isSuppressedMobileAssistantMessage & sanitizeMobileAssistantText", () 
     const inlineMention = "The `<USER_REQUEST>` tag starts the prompt.";
     expect(sanitizeMobileAssistantText(inlineMention)).toBe(inlineMention);
     expect(isSuppressedMobileAssistantMessage(inlineMention)).toBe(false);
+
+    // Normal prose starting with `<USER_REQUEST>` explaining the tag must NOT be stripped.
+    const proseStartingWithTag = "<USER_REQUEST> is the tag used for input.\nHere is the explanation.";
+    expect(sanitizeMobileAssistantText(proseStartingWithTag)).toBe(proseStartingWithTag);
+    expect(isSuppressedMobileAssistantMessage(proseStartingWithTag)).toBe(false);
+    expect(isSuppressedMobileAssistantMessage(proseStartingWithTag, true)).toBe(false);
+
+    const proseMentioningBothTags =
+      "<USER_REQUEST> opens a block and </USER_REQUEST> closes it.";
+    expect(sanitizeMobileAssistantText(proseMentioningBothTags)).toBe(proseMentioningBothTags);
+    expect(isSuppressedMobileAssistantMessage(proseMentioningBothTags)).toBe(false);
   });
 
-  it("suppresses every single streaming character prefix across all 3 BOT-VERIFIER-ASTRA leak cases with zero flashes", () => {
+  it("suppresses every single streaming character prefix across all leak cases (including wrapped NO_REPLY + tails)", () => {
     const cases = [
       "NO_REPLY\n<USER_REQUEST>test content</USER_REQUEST>",
       "NO_REPLY\n<remote_reports>test report</remote_reports>",
       "NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED] example\n</USER_REQUEST>\n<remote_reports>follow-up</remote_reports>",
       "NO_REPLY\nuser\n[GOAT watchdog: SILENT_DEATH] Your worker stopped.",
+      "`NO_REPLY`\n<remote_reports>test report</remote_reports>",
+      "`NO_REPLY`\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED]\n</USER_REQUEST>",
+      "```\nNO_REPLY\n```\n<remote_reports>test report</remote_reports>",
+      "```text\nNO_REPLY\n```\n<remote_reports>test report</remote_reports>",
+      "```\nNO_REPLY\n```\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED]\n</USER_REQUEST>",
     ];
     for (const full of cases) {
       for (let len = 1; len <= full.length; len += 1) {

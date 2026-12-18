@@ -26,13 +26,12 @@ function iconForKind(kind: MobileInternalTurnKind): AppSymbolName {
   }
 }
 
-function titleForKind(input: {
-  readonly kind: MobileInternalTurnKind;
-  readonly senderTitle: string | null;
-  readonly isGoatSystemAttribution: boolean;
-  readonly gt: SafeGTFn;
-}): string {
-  const { kind, senderTitle, isGoatSystemAttribution, gt } = input;
+function titleForKind(
+  gt: SafeGTFn,
+  kind: MobileInternalTurnKind,
+  senderTitle: string | null,
+  isGoatSystemAttribution: boolean,
+): string {
   switch (kind) {
     case "cross_thread":
       if (senderTitle) return gt("Sent by {title}", { title: senderTitle });
@@ -80,12 +79,12 @@ export function InternalSystemMessageRow(props: {
     props.senderThreadId ? scopeThreadRef(props.environmentId, props.senderThreadId) : null,
   );
   const senderTitle = remoteSender?.title ?? (senderShell?.title.trim() || null);
-  const title = titleForKind({
-    kind: props.kind,
-    senderTitle,
-    isGoatSystemAttribution: props.isGoatSystemAttribution === true,
+  const title = titleForKind(
     gt,
-  });
+    props.kind,
+    senderTitle,
+    props.isGoatSystemAttribution === true,
+  );
   const badgeText = props.watchdogCode ? props.watchdogCode.replace(/_/g, " ") : null;
 
   const toggle = () => {

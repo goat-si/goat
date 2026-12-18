@@ -66,8 +66,64 @@ const STREAMING_INTERNAL_TAIL_PREFIXES = [
   "[goat: this message came through goat's tools",
 ] as const;
 
+const PLAINTEXT_FENCE_INFOS = [
+  "text",
+  "txt",
+  "plain",
+  "plaintext",
+  "markdown",
+  "md",
+] as const;
+
+function isStreamingNonPlaintextCodeFence(text: string): boolean {
+  const trimmed = text.trimStart();
+  const match = /^(`{3,}|~{3,})([^\r\n]*)/.exec(trimmed);
+  if (match === null) return false;
+  const info = match[2]!.trim().toLowerCase();
+  if (info.length === 0) return false;
+  return !PLAINTEXT_FENCE_INFOS.some((allowed) => allowed.startsWith(info));
+}
+
+function hasCompleteBacktickWrapping(firstLine: string): boolean {
+  if (!firstLine.startsWith("`")) return true;
+  return firstLine.indexOf("`", 1) > 0;
+}
+
+function hasLineStartClosingTagAhead(
+  lines: ReadonlyArray<string>,
+  startIndex: number,
+  tag: "USER_REQUEST" | "ADDITIONAL_METADATA",
+): boolean {
+  const closeRe = new RegExp(`^[ \\t]*</${tag}>(?:[ \\t]*|$)`, "i");
+  let innerFenceChar: string | null = null;
+  let innerFenceLen = 0;
+  for (let i = startIndex; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (innerFenceChar !== null) {
+      if (
+        fenceMatch !== null &&
+        fenceMatch[1]![0] === innerFenceChar &&
+        fenceMatch[1]!.length >= innerFenceLen &&
+        line.trim().slice(fenceMatch[1]!.length).trim() === ""
+      ) {
+        innerFenceChar = null;
+        innerFenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceMatch !== null) {
+      innerFenceChar = fenceMatch[1]![0]!;
+      innerFenceLen = fenceMatch[1]!.length;
+      continue;
+    }
+    if (closeRe.test(line)) return true;
+  }
+  return false;
+}
+
 function isInternalTailAfterNoReply(rawTail: string, streaming: boolean): boolean {
-  const strippedTail = sanitizeMobileAssistantText(rawTail)
+  const strippedTail = sanitizeMobileAssistantText(rawTail, true)
     .replace(LEAKED_REMOTE_REPORTS_BLOCK_RE, "\n")
     .trim();
   if (strippedTail.length === 0) return true;
@@ -119,7 +175,10 @@ function stripLeadingRuntimeNotes(text: string): string {
  * - Fenced code blocks *inside* an open protocol block (even if they contain `"</USER_REQUEST>"`
  *   string literals) are consumed cleanly until the real line-start closing tag.
  */
-export function sanitizeMobileAssistantText(text: string): string {
+export function sanitizeMobileAssistantText(
+  text: string,
+  assumeProtocolContext = false,
+): string {
   if (!/<(?:USER_REQUEST|ADDITIONAL_METADATA)>/i.test(text)) {
     return text;
   }
@@ -130,9 +189,10 @@ export function sanitizeMobileAssistantText(text: string): string {
   let activeProtocolTag: "USER_REQUEST" | "ADDITIONAL_METADATA" | null = null;
   let innerFenceChar: string | null = null;
   let innerFenceLen = 0;
+  let strippedAnyProtocol = assumeProtocolContext;
 
-  for (const rawLine of lines) {
-    let line = rawLine;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    let line = lines[lineIndex]!;
 
     if (activeProtocolTag !== null) {
       const innerFenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
@@ -191,6 +251,44 @@ export function sanitizeMobileAssistantText(text: string): string {
       continue;
     }
 
+    const openedTag = openMatch[1]!.toUpperCase() as "USER_REQUEST" | "ADDITIONAL_METADATA";
+    let prevNonEmpty: string | null = null;
+    for (let j = out.length - 1; j >= 0; j -= 1) {
+      const candidate = out[j]!.trim();
+      if (candidate.length > 0) {
+        prevNonEmpty = candidate;
+        break;
+      }
+    }
+    const precededByHeader =
+      prevNonEmpty !== null &&
+      (STANDALONE_ROLE_HEADER_RE.test(prevNonEmpty) ||
+        NO_REPLY_FIRST_LINE_RE.test(prevNonEmpty) ||
+        SILENT_FIRST_LINE_RE.test(prevNonEmpty));
+    const strongContext = strippedAnyProtocol || precededByHeader;
+    const trimmedLine = line.trim();
+    const upperTrimmed = trimmedLine.toUpperCase();
+    const openTagLiteral = `<${openedTag}>`;
+    const closeTagLiteral = `</${openedTag}>`;
+    const isStandaloneOpen = upperTrimmed === openTagLiteral;
+    const isWholeLineBlock =
+      upperTrimmed.startsWith(openTagLiteral) && upperTrimmed.endsWith(closeTagLiteral);
+    const isHostEnvelopeInline =
+      /^[ \t]*<(?:USER_REQUEST|ADDITIONAL_METADATA)>(?:\[GOAT\s|<remote_reports\b)/i.test(line);
+    const isStructuralOpen =
+      isStandaloneOpen ||
+      isWholeLineBlock ||
+      strongContext ||
+      isHostEnvelopeInline ||
+      hasLineStartClosingTagAhead(lines, lineIndex + 1, openedTag);
+
+    if (!isStructuralOpen) {
+      out.push(line);
+      continue;
+    }
+
+    strippedAnyProtocol = true;
+
     // Drop an immediately preceding standalone role header (e.g. `user`) echoed before `<USER_REQUEST>`.
     while (out.length > 0 && out[out.length - 1]!.trim() === "") out.pop();
     if (out.length > 0 && STANDALONE_ROLE_HEADER_RE.test(out[out.length - 1]!.trim())) {
@@ -225,31 +323,34 @@ export function sanitizeMobileAssistantText(text: string): string {
 
 /**
  * True when an assistant message should be completely suppressed:
- * - Standard `NO_REPLY` / `[SILENT]` placeholder (or streaming prefix),
- * - First non-empty line is `NO_REPLY` (with optional punctuation/backticks) or `[SILENT]` and the
- *   rest is empty or consists only of leaked internal protocol blocks (`user\n<USER_REQUEST>`,
- *   `<ADDITIONAL_METADATA>`, `[GOAT watchdog: ...]`, `<remote_reports>`, etc.),
+ * - Standard `NO_REPLY` / `[SILENT]` placeholder (or streaming prefix, without stalling non-plaintext
+ *   code/live-visual fence starts like ```` ```ts ```` or ```` ```live-html ````),
+ * - First non-empty line is `NO_REPLY` (including complete inline backticks `` `NO_REPLY` `` or
+ *   fenced ```` ```\nNO_REPLY\n``` ````) or `[SILENT]` and the rest is empty or consists only of
+ *   leaked internal protocol blocks (`user\n<USER_REQUEST>`, `<ADDITIONAL_METADATA>`,
+ *   `[GOAT watchdog: ...]`, `<remote_reports>`, etc.) — held across every streaming prefix,
  * - Raw leaked `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` with no remaining user-facing prose.
  */
 export function isSuppressedMobileAssistantMessage(
   text: string,
   streaming = false,
 ): boolean {
+  if (streaming && isStreamingNonPlaintextCodeFence(text)) {
+    return false;
+  }
   if (streaming ? couldBeBotNoReplyPlaceholderPrefix(text) : isBotNoReplyPlaceholder(text)) {
     return true;
   }
   const trimmed = text.trim();
   if (trimmed.length === 0) return false;
 
-  // Settled fenced code block wrapping `NO_REPLY` (e.g. ```\nNO_REPLY\n```), never holding
-  // streaming code-fence starts so normal code blocks and live visuals stream immediately.
-  if (!streaming) {
-    const fencedNoReplyMatch = NO_REPLY_FENCED_BLOCK_RE.exec(trimmed);
-    if (fencedNoReplyMatch !== null) {
-      const rawTail = trimmed.slice(fencedNoReplyMatch[0].length);
-      if (rawTail.trim().length === 0 || isInternalTailAfterNoReply(rawTail, false)) {
-        return true;
-      }
+  // Completed fenced `NO_REPLY` block (e.g. ```\nNO_REPLY\n``` or ```text\nNO_REPLY\n```) followed
+  // only by empty/internal protocol tails (held during both streaming and settled renders).
+  const fencedNoReplyMatch = NO_REPLY_FENCED_BLOCK_RE.exec(trimmed);
+  if (fencedNoReplyMatch !== null) {
+    const rawTail = trimmed.slice(fencedNoReplyMatch[0].length);
+    if (rawTail.trim().length === 0 || isInternalTailAfterNoReply(rawTail, streaming)) {
+      return true;
     }
   }
 
@@ -266,11 +367,10 @@ export function isSuppressedMobileAssistantMessage(
   const firstLine = nonEmptyLines[0] ?? "";
   if (SILENT_FIRST_LINE_RE.test(firstLine)) return true;
 
-  // Keep streaming inline backticks unheld (`\`NO_RE...` could be normal code), while suppressing
-  // settled inline-backtick `NO_REPLY` and `NO_REPLY` followed only by internal protocol blocks.
-  const firstLineMatchesNoReply = streaming
-    ? !firstLine.startsWith("`") && NO_REPLY_FIRST_LINE_RE.test(firstLine)
-    : NO_REPLY_FIRST_LINE_RE.test(firstLine);
+  // Plain or complete inline-backtick `NO_REPLY` first line followed only by internal protocol tails
+  // (held during both streaming and settled renders).
+  const firstLineMatchesNoReply =
+    hasCompleteBacktickWrapping(firstLine) && NO_REPLY_FIRST_LINE_RE.test(firstLine);
 
   if (firstLineMatchesNoReply) {
     const firstNewline = trimmed.search(/\r?\n/);
