@@ -209,7 +209,7 @@ async fn a_held_state_lock_never_keeps_the_fail_closed_transition_waiting() {
     assert!(n.core.config().relay_list().is_empty());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_uplink_in_backoff_never_dials_again_once_the_node_is_marked_failed_closed() {
     use goat2_pen_net::clock::{ManualClock, fixed_jitter};
     use goat2_pen_net::socket::NetEnv;

@@ -143,7 +143,25 @@ P2-D consumes `Links::accept_queue`; P2-G calls `Links::renew_uplinks` and sets 
 
 ## Verification Proofs
 
-(filled in at Check)
+On `goat/c6021f6e`, base `ac4529f02a` (macOS, Go 1.27.4 oracle built from this checkout):
+
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0 on the final head: node lib 20 (`links` unit tests
+  15 with 5 lifecycle tests), `tests/p2c_links.rs` 8, `tests/p2c_recovery.rs` 2, P2-A's `switch` 5, `lanes` 6,
+  `failclosed` 7 unchanged; CLI lib 11 (4 `relay` tests), `oracle`, `t3_control`, `control`, `checked_client`
+  unchanged and green. The live tests run Go `relay serve --plain` children (one with `--require-entitlement` and a test
+  key) in scratch homes, each waited for by its listening line before any deadline.
+- Ten repeated runs of `p2c_links`, `p2c_recovery` and the node lib on `6bfd4542c1` and five of the lifecycle tests
+  on the final head: no failure. NOT RUN: a 50-run proof under CPU load (no test here bounds a fake child with a short
+  deadline; the AGENTS.md load-proof rule targets those, and this machine is not an idle lane machine).
+- `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings`, `cargo fmt --all --check`,
+  `git diff --check origin/goat2...HEAD` -> clean.
+- `python3 scripts/check-layers.py --manifests` and `cargo metadata ... | python3 scripts/check-layers.py` -> `ok, 73
+  crates, 0 without a layer, 0 layer violations`. `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 133 /
+  134: the base `ac4529f02a` counts 133 already (P2-A recorded 132 on its own base) and this change adds no file over
+  1000 lines (largest new production file `links/slots.rs`, 755 lines). `node scripts/check-discipline.ts` -> 0
+  findings. No change to `Cargo.toml` or `Cargo.lock`.
+- NOT RUN: Windows (cross-lint and the native Pen job). The new code has no `cfg(windows)` path, and the node's live
+  and lifecycle tests are `cfg(unix)` like P2-A's (P2-A Open Gap 4).
 
 ## Review
 
@@ -192,6 +210,21 @@ every connection counts TCP connects; the uplink's backoff runs on a manual cloc
 `close_admission` and a clock step past the backoff the task ends with one connect. It failed on `6bfd4542c1` (the
 task kept dialing; timeout) and passes with the fix.
 
+Verification of the round-2 fix, same reviewer, on `1a8d2c581a` (a narrow check, asked because the lane's brief
+requires 0 P0 and 0 P1 from this reviewer while AGENTS.md allows two full rounds): **APPROVE**, the P1 resolved (the
+mark is checked before every poll of the uplink, so ordinary and 4409 retries are covered; `Core::fail_closed` returns
+an owned value, so no hub guard is held while the uplink is polled or dropped), no new P0 or P1. Its test note is taken:
+the regression runs on a current-thread runtime, so the uplink is parked on its backoff before the clock moves.
+
 ## Open Gaps
 
-(filled in at Done)
+1. Integration (P2-A integrator): the `daemon.install(&LinksLane::new(...))` line in `goat2-pen-cli`'s `up`, and the
+   `t3_control` case that expects a start needing uplinks to be refused. Until then `up` refuses such a start as P2-A
+   left it.
+2. Sessions (P2-D): nothing answers the relay sessions on `Links::accept_queue` yet (the uplink closes sessions past its
+   queue of 512), and `note_member_relay` is called by nobody yet, so learning happens only through the API.
+3. Not ported here by design: the entitlement refresh loop and `pokeEntitlementRefresh` (P2-G; D7a refuses every
+   entitlement, so a node presents none), `forgetRelayWinners` (P2-D), `kickAddrs` on wake (P2-F), `pushAll` on up
+   (P2-B, from `Links::ups`), `deletionHolds` (P2-G), `relay serve` and `relay check` (P3-0).
+4. A renewal settling against a socket callback has no interleaving test (no pause hook in `goat2-pen-net`'s uplink);
+   the two share one lock and both renewal paths run live.
