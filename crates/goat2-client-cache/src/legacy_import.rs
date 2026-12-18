@@ -1,10 +1,29 @@
-//! Crash-safe legacy RN database & disk store cutover importer (`M1-C`).
+//! Crash-safe legacy RN database & disk store cutover importer and unified sibling shell store (`M1-C`).
 //!
-//! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/legacy_import.rs`.
+//! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/legacy_import.rs` and `legacy_import/**`.
+
+pub mod importer;
+pub mod sources;
+pub mod store;
+
+#[cfg(test)]
+mod tests;
 
 use serde::{Deserialize, Serialize};
 
+pub use importer::{
+    CUTOVER_NAMESPACE, CUTOVER_PHASE_KEY, CUTOVER_REPORT_KEY, apply_staged_import,
+    confirm_cleanup_complete_on_conn, read_migration_report_on_conn, run_legacy_import_on_conn,
+};
+pub use sources::{
+    AppGroupEntry, LegacyImportSources, MAX_LEGACY_FILE_BYTES, MAX_LEGACY_FILES, MAX_LEGACY_ROWS,
+    StagedLegacyImport, stage_legacy_sources,
+};
+pub use store::{SHELL_STORE_SCHEMA_VERSION, ShellStoreSchema, SiblingShellStore};
+
 /// Durable cutover migration checkpoint persisted in `kv_entries` (RFC Section 1.4).
+///
+/// Variant layout is frozen by `M1-0` (`sibling_store_seam.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigrationPhase {
@@ -15,6 +34,8 @@ pub enum MigrationPhase {
 
 /// Manifest of legacy RN files, `note_outbox` keys, and App Group keys pending idempotent cleanup
 /// before network reconnects or outbox dispatch begin.
+///
+/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupManifest {
@@ -24,6 +45,8 @@ pub struct CleanupManifest {
 }
 
 /// Summary returned after importing legacy RN SQLite databases and disk stores.
+///
+/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationReport {
