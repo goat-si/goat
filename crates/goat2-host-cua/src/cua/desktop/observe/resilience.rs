@@ -396,3 +396,40 @@ async fn closed_window_never_hides_a_locked_screen() {
         .unwrap_err();
     assert_eq!(err.error.code, "screen_locked");
 }
+
+/// #5973 review. A capture refusal that echoes the bound IDs still reports the closed window.
+#[tokio::test]
+async fn closed_window_capture_refusal_with_matching_ids_reports_the_window_gone() {
+    let script = Script {
+        refusals: vec!["tool_invocation_failed"],
+        metadata: json!({"pid":42,"window_id":7}),
+        gone: Some(true),
+        ..Default::default()
+    };
+    let mut bound = electron();
+    bound.observation_id = Some("old".into());
+    let err = read(&script, &mut bound, true, false).await.unwrap_err();
+    assert_eq!(err.error.code, "target_missing");
+    assert_eq!(err.error.detail.as_deref(), Some("window_gone"));
+    assert!(err.evict_target);
+    assert!(bound.observation_id.is_none());
+    assert_eq!(script.sent.lock().unwrap().len(), 1);
+}
+
+/// #5973 review. A reply that marks a possible commit never reads as a closed window.
+#[tokio::test]
+async fn closed_window_never_hides_a_possible_commit() {
+    for capture in [false, true] {
+        let script = Script {
+            refusals: vec!["bounded_resource_outside_manifest"],
+            metadata: json!({"effect":"refused","safety":{"possibleCommit":true}}),
+            gone: Some(true),
+            ..Default::default()
+        };
+        let err = read(&script, &mut electron(), capture, false)
+            .await
+            .unwrap_err();
+        assert_ne!(err.error.code, "target_missing", "{capture}");
+        assert!(!err.evict_target, "{capture}");
+    }
+}

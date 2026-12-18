@@ -491,13 +491,28 @@ fn verify(
     {
         reader.retired = true;
         retire(bound, observations);
-        if let Some(gone) = closed_window(reader, bound, expected_window_id, &error) {
+        if let Some(gone) = closed_window(reader, reply, bound, expected_window_id, &error) {
             return Err(gone);
         }
         return Err(Box::new(error).into());
     }
     match checked {
-        Ok(()) => Ok(raw.cloned().unwrap_or_default()),
+        Ok(()) => {
+            // A failed capture can echo the bound IDs and still describe a closed window.
+            if reader.call.capture
+                && let Some(error) = driver_error(
+                    &reply.envelope,
+                    Some("get_window_state"),
+                    Some(&json!({"window_id":expected_window_id})),
+                )
+                && let Some(gone) = closed_window(reader, reply, bound, expected_window_id, &error)
+            {
+                reader.retired = true;
+                retire(bound, observations);
+                return Err(gone);
+            }
+            Ok(raw.cloned().unwrap_or_default())
+        }
         Err(checked) => {
             reader.retired = true;
             retire(bound, observations);
@@ -510,7 +525,7 @@ fn verify(
                 Some(driver) if checked.error.code == "downstream_failure" => driver,
                 _ => checked.error,
             };
-            if let Some(gone) = closed_window(reader, bound, expected_window_id, &error) {
+            if let Some(gone) = closed_window(reader, reply, bound, expected_window_id, &error) {
                 return Err(gone);
             }
             Err(ObserveError {
@@ -528,13 +543,20 @@ fn verify(
 /// or an input that may have started keeps its own answer.
 fn closed_window(
     reader: &Reader<'_>,
+    reply: &EnvelopeReply,
     bound: &BoundWindow,
     window_id: u64,
     error: &ScreenRunError,
 ) -> Option<ObserveError> {
+    let args = json!({"window_id": window_id});
+    let tool = Some("get_window_state");
     if window_id != bound.window_id
         || error.effect_started
         || error.safety.as_ref().is_some_and(|s| s.possible_commit)
+        || crate::cua::driver_outcome::driver_reply_evidence(tool, &reply.envelope, Some(&args))
+            .effect_started
+        || crate::cua::driver_outcome::driver_outcome_safety(tool, &reply.envelope, Some(&args))
+            .possible_commit
         || !matches!(
             error.code,
             "unsupported" | "driver_refused" | "downstream_failure" | "target_missing"

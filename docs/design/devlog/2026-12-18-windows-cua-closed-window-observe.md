@@ -34,11 +34,11 @@ driver `0.73.1-goat.15` (`cua-driver --version`), isolated Electron 45.8.2 windo
   behind. Not reproducible on `goat2`.
 - Stale Windows-only test: `windows_restart_failed_probe_is_not_reused_by_the_next_full_check`
   (`engine/tests/readiness_snapshot_tests.rs`, #5980) failed on native Windows at the base with
-  `computer_use_driver_missing`. #6201 made the first Windows preflight blocker win, so a launch with no driver
-  files now stops at the missing UI Automation helper and never reaches the probe the test protects. Its checks ran
-  on macOS and Linux, where this `cfg(windows)` test does not compile. The test now places
-  `cua-driver-uia.exe` beside the missing driver, so the probe runs, fails with `computer_use_unavailable` and
-  is not cached. Failed at the base, passes now.
+  `computer_use_driver_missing`. The readiness check runs the driver probe and then the Windows preflight, and
+  since #6201 a preflight blocker wins the reported code: with no driver files the missing UI Automation helper
+  hides the failed probe the test protects. #6201's checks ran on macOS and Linux, where this `cfg(windows)` test
+  does not compile. The test now places `cua-driver-uia.exe` beside the missing driver, so the failed probe
+  reports `computer_use_unavailable` and is not cached. Failed at the base, passes now.
 
 ## Change
 
@@ -50,6 +50,8 @@ driver `0.73.1-goat.15` (`cua-driver --version`), isolated Electron 45.8.2 windo
   becomes `target_missing` / `window_gone` ("That window is closed", "Call screen.discover() and bind an open
   window.") and evicts the target. A lock or a person's stop keeps its own answer. An open window, or a host that
   cannot tell (macOS, Linux), keeps the driver's answer, so a real manifest denial still asks for admission.
+- Review round 1 (P2 fixes): the check also reads the possible-commit and effect-started evidence straight from
+  the driver reply, and a failed capture that echoes the bound IDs takes the same path.
 
 ## Proof
 
@@ -64,6 +66,19 @@ driver `0.73.1-goat.15` (`cua-driver --version`), isolated Electron 45.8.2 windo
   - Window replaced while the process lives: before, `downstream_failure`; after, `target_missing` /
     `window_gone` in 3 of 3 reads.
   - Open window: 3 of 3 full reads after the change, clean engine shutdown.
-- Gates: see the pull request.
+- Review: independent read-only review approved with P0 0, P1 0. Its two P2 findings (possible-commit marker in
+  the raw reply, capture refusal echoing matching IDs) each got a test that failed before the follow-up fix
+  (`closed_window_never_hides_a_possible_commit`, `closed_window_capture_refusal_with_matching_ids_reports_the_window_gone`)
+  and passes after. Its P3 on the readiness test wording was corrected.
+- `cargo test -p goat2-host-cua --lib -- resilience uipi windows_restart`: 25 passed, 0 failed (Windows).
 - NOT RUN: GOAT 2 packaged app flow with a person's approval prompt (nobody at the machine), the original GOAT 1
   Nightly, macOS and Linux (the change returns `None` there and their tests run in CI).
+
+## Open gaps
+
+- The closed-window error carries no candidate windows; GOAT 1 listed the windows seen in the cell
+  (`DesktopGoneHint.ts` at `916b5ccc1b2`). Next step: pass the cell's known windows of the bound process into
+  `verify` and hand them to `ghost_window_gone_error`.
+- On native Windows at the base, `cargo test -p goat2-host-cua` still fails three tests whose fixtures use Unix
+  absolute paths (`desktop/guards/open_file.rs` and `desktop/launch.rs`), and workspace Clippy fails in
+  `goat2-pen-cli` and `goat2-pen-node`. Both are outside this change.

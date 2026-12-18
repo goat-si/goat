@@ -96,8 +96,9 @@ async fn a_snapshot_answer_is_never_cached_for_app_calls() {
 #[tokio::test]
 async fn windows_restart_failed_probe_is_not_reused_by_the_next_full_check() {
     let dir = tempfile::tempdir().unwrap();
-    // The UI Automation helper sits beside the driver path, so the Windows preflight (#6201:
-    // its first blocker wins) lets the check reach the probe that fails to start the driver.
+    // The driver probe runs and fails first, but a Windows preflight blocker wins the reported
+    // code (#6201) and a missing cua-driver-uia.exe is one. With the helper beside the missing
+    // driver, the failed probe is the answer this test checks.
     std::fs::write(dir.path().join("cua-driver-uia.exe"), b"").unwrap();
     let launch = DriverLaunch {
         executable: dir.path().join("missing-driver.exe"),
