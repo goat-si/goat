@@ -139,8 +139,7 @@ impl Goat2PhoneAdapter {
             if obs
                 .detail
                 .get("maskedRegions")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| !arr.is_empty())
+                .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|arr| !arr.is_empty()))
             {
                 return Err(sidecar_refused(method, "secure_screen_detected"));
             }

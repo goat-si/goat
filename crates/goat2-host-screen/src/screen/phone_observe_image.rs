@@ -88,7 +88,6 @@ pub(super) fn attach_observe_image_with_context(
             return Ok(());
         }
     };
-    let effective_pre = pre_context.or(embedded_pre.as_ref());
 
     let curtain_clear = !curtain_before.active
         && !curtain_after.active
@@ -150,30 +149,36 @@ pub(super) fn attach_observe_image_with_context(
     {
         let img_dims = image_pixel_dimensions(&raw_bytes);
         let post_ctx = extract_screen_context(&reply.value, img_dims);
-        let ctx_result = match effective_pre {
-            Some(pre) => {
-                if img_dims.is_none()
-                    && (pre.width_px.is_some()
-                        || pre.height_px.is_some()
-                        || pre.orientation.is_some())
-                {
-                    Err(ScreenContextMismatch::ImageDimensionsMismatch)
-                } else {
-                    validate_screen_context_consistency(pre, &post_ctx, img_dims)
-                }
+        // Validate EVERY available pre-capture context (both the host pre-probe and any driver-
+        // embedded `preCaptureContext`) so a partial host probe never shadows a driver-reported
+        // window switch, dimension change, or ABA flip.
+        let mut ctx_result: Result<(), ScreenContextMismatch> = Ok(());
+        let pre_contexts: [Option<&ScreenContext>; 2] = [pre_context, embedded_pre.as_ref()];
+        let mut checked_any_pre = false;
+        for pre in pre_contexts.into_iter().flatten() {
+            checked_any_pre = true;
+            if img_dims.is_none()
+                && (pre.width_px.is_some() || pre.height_px.is_some() || pre.orientation.is_some())
+            {
+                ctx_result = Err(ScreenContextMismatch::ImageDimensionsMismatch);
+                break;
             }
-            None => {
-                if img_dims.is_none()
-                    && (post_ctx.width_px.is_some()
-                        || post_ctx.height_px.is_some()
-                        || post_ctx.orientation.is_some())
-                {
-                    Err(ScreenContextMismatch::ImageDimensionsMismatch)
-                } else {
-                    validate_post_image_consistency(&post_ctx, img_dims)
-                }
+            if let Err(mismatch) = validate_screen_context_consistency(pre, &post_ctx, img_dims) {
+                ctx_result = Err(mismatch);
+                break;
             }
-        };
+        }
+        if ctx_result.is_ok() && !checked_any_pre {
+            if img_dims.is_none()
+                && (post_ctx.width_px.is_some()
+                    || post_ctx.height_px.is_some()
+                    || post_ctx.orientation.is_some())
+            {
+                ctx_result = Err(ScreenContextMismatch::ImageDimensionsMismatch);
+            } else {
+                ctx_result = validate_post_image_consistency(&post_ctx, img_dims);
+            }
+        }
         if let Err(mismatch) = ctx_result {
             withhold_reply_image(reply, Some(mismatch));
             return Ok(());

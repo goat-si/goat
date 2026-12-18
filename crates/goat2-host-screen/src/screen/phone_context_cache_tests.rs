@@ -476,6 +476,43 @@ fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_ca
     .unwrap();
     assert!(matched.image.is_some());
     assert!(matched.value.get("contextMismatch").is_none());
+
+    // 4. A minimal host pre_context ({ foregroundBundle, orientation }) must NEVER shadow a
+    //    driver-embedded preCaptureContext that reports an activeWindow switch or dimension change.
+    let minimal_host_pre = ScreenContext {
+        width_px: None,
+        height_px: None,
+        orientation: Some(ScreenOrientation::Portrait),
+        foreground_bundle: Some("com.example.shop".into()),
+        active_window: None,
+    };
+    let mut unshadowed =
+        observe_reply_with_png(32, 64, "portrait", "com.example.shop", "PaymentAuthSheet");
+    unshadowed.value.as_object_mut().unwrap().insert(
+        "preCaptureContext".into(),
+        json!({
+            "foregroundBundle": "com.example.shop",
+            "activeWindow": "ShopMainActivity",
+            "orientation": "portrait",
+            "screenWidthPx": 32,
+            "screenHeightPx": 64,
+        }),
+    );
+    observe_image::attach_observe_image_with_context(
+        &mut unshadowed,
+        true,
+        clear,
+        clear,
+        2 * 1024 * 1024,
+        Some(&minimal_host_pre),
+    )
+    .unwrap();
+    assert!(unshadowed.image.is_none());
+    assert_eq!(unshadowed.value["contextMismatch"], json!(true));
+    assert_eq!(
+        unshadowed.value["contextMismatchReason"],
+        json!("active_window_changed")
+    );
 }
 
 #[test]

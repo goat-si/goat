@@ -64,18 +64,19 @@ impl Goat2PhoneEngine {
 
     /// Scopes the active cell input budget around an adapter write so the adapter re-checks the
     /// remaining deadline margin immediately before sending on the wire (after any slow
-    /// accessibility/foreground probes).
-    pub(super) async fn with_input_budget<F: std::future::Future>(
+    /// accessibility/foreground probes). Heap-boxed to keep `call_inner`'s async state machine
+    /// bounded well below debug thread stack limits.
+    pub(super) fn with_input_budget<'a, F: std::future::Future + Send + 'a>(
         &self,
         ctx: &PhoneCallCtx,
         device_id: &str,
         fut: F,
-    ) -> F::Output {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
         let budget = goat2_phone::InputBudget {
             deadline: ctx.deadline,
             min_remaining: self.input_budget(device_id),
         };
-        goat2_phone::scope_input_budget(budget, fut).await
+        Box::pin(goat2_phone::scope_input_budget(budget, fut))
     }
 }
 
@@ -171,7 +172,9 @@ impl PhoneEngine for Goat2PhoneEngine {
         self.collab_note_human_input(device_id, kind)
     }
 
-    fn wait_auths(&self) -> Option<tokio::sync::watch::Receiver<Vec<super::super::ActivePhoneWaitAuth>>> {
+    fn wait_auths(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<super::super::ActivePhoneWaitAuth>>> {
         Some(self.wait_auths.subscribe())
     }
 

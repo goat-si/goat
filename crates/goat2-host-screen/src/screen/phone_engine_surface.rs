@@ -21,6 +21,10 @@ pub(super) fn is_cache_evicting_refusal(code: Option<&str>) -> bool {
                 | "emergency_stopped"
                 | "control_paused"
                 | "device_paused"
+                | "foreground_changed"
+                | "screen_context_mismatch"
+                | "wait_auth_pending"
+                | "app_switched"
         )
     )
 }
