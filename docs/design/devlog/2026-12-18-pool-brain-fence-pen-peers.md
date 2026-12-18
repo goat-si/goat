@@ -135,6 +135,15 @@ The round-2 RED cases were confirmed fixed. Verdict BLOCK, 0 P0 / 2 P1 on narrow
 Round 3 goes past the repository's two-round default because the owner's brief requires
 0 P0 / 0 P1 before the pull request.
 
+## Review round 4 (same reviewer, focused confirmation) on `205059d3b0`
+
+Force stop resolved, no new P0/P1. One P1 remained, now fixed: the display move checked the deadline
+before `display_parent::decide`, which reads ancestor cards through store slot locks. The check now
+follows `decide` and comes right before the change event. NOT RUN: a deterministic test that expires
+the deadline inside those ancestor reads (no seam reaches the store's slot locks). The organize and
+cascade closures were checked: `Decision::events` and `Cascade::side_change` are pure functions of
+the card they are given.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
