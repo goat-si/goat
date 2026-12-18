@@ -85,7 +85,10 @@ impl Daemon {
     /// will serve is judged itself (mesh.json may have changed since the probe read it).
     pub fn new(mut opts: Options) -> Result<Daemon, DaemonError> {
         let home = opts.home.clone();
-        check_home(home.dir(), home.channel()).map_err(|r| DaemonError::Refused(r.to_string()))?;
+        if !opts.honour_accounts {
+            check_home(home.dir(), home.channel())
+                .map_err(|r| DaemonError::Refused(r.to_string()))?;
+        }
         let id = home
             .load_identity()
             .map_err(other)?
@@ -95,15 +98,17 @@ impl Daemon {
         let mut mesh = MeshFile::load(&home)
             .map_err(|e| other(format!("mesh: {e}")))?
             .ok_or_else(|| other("mesh: no mesh here yet; run goat2-pen up"))?;
-        check_view(&mesh.set.compute_view()).map_err(|r| {
-            DaemonError::Refused(
-                Refusal {
-                    file: MESH_FILE.into(),
-                    reason: r.reason,
-                }
-                .to_string(),
-            )
-        })?;
+        if !opts.honour_accounts {
+            check_view(&mesh.set.compute_view()).map_err(|r| {
+                DaemonError::Refused(
+                    Refusal {
+                        file: MESH_FILE.into(),
+                        reason: r.reason,
+                    }
+                    .to_string(),
+                )
+            })?;
+        }
         mesh.set.self_key = id.sign_pub_b64();
         let offers = home.load_offers().map_err(other)?;
         home.load_pending().map_err(other)?;
@@ -166,9 +171,18 @@ impl Daemon {
         shutdown: impl Future<Output = ()> + Send,
     ) -> Result<StopReason, DaemonError> {
         let core = self.core;
-        // D7a at the start boundary: the home may have changed since New.
-        check_home(core.home().dir(), core.channel())
-            .map_err(|r| DaemonError::Refused(r.to_string()))?;
+        if core.settings().honour_accounts {
+            // D7a is lifted only for a node whose account lane honours what it lifts.
+            if core.ports().accounts.is_none() {
+                return Err(other(
+                    "this daemon honours account state only with the account lane installed",
+                ));
+            }
+        } else {
+            // D7a at the start boundary: the home may have changed since New.
+            check_home(core.home().dir(), core.channel())
+                .map_err(|r| DaemonError::Refused(r.to_string()))?;
+        }
         if let Some(why) = core.uplinks_unsupported() {
             return Err(DaemonError::Other(why));
         }
@@ -186,7 +200,7 @@ impl Daemon {
         let listener =
             ControlListener::bind(&sock).map_err(|e| other(format!("control socket: {e}")))?;
         let bridges = listener.bridges();
-        core.honour_signout_request();
+        core.honour_signout_request().await;
         write_daemon_json(&core, core.now_ms());
         cap(&core);
         core.start_direct();

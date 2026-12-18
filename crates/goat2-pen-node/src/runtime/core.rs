@@ -61,6 +61,8 @@ pub struct Settings {
     pub now: Clock,
     pub zero_relay_anonymous: bool,
     pub strict_relay_entitlement: bool,
+    /// [`Options::honour_accounts`]: D7a is lifted for account state.
+    pub honour_accounts: bool,
     pub pq_mode: PqMode,
     pub limits: ControlLimits,
     pub version: String,
@@ -115,6 +117,7 @@ impl Core {
                 now: Arc::clone(&opts.now),
                 zero_relay_anonymous: opts.zero_relay_anonymous,
                 strict_relay_entitlement: opts.strict_relay_entitlement,
+                honour_accounts: opts.honour_accounts,
                 pq_mode: opts.pq_mode,
                 limits: opts.limits.clone(),
                 version: opts.version.clone(),
