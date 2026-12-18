@@ -1,5 +1,5 @@
-// Pure parts of the fast mobile dev loop CLI (scripts/mobile-dev-client.ts): options, fingerprint composition, Pen and
-// prebuild markers, cache entries, state and lock, probe parsing, the next-step decision and the command argv it runs.
+// Pure parts of the fast mobile dev loop CLI (scripts/mobile-dev-client.ts): options, fingerprint composition, the
+// prebuild marker, cache entries, state and lock, probe parsing, the next-step decision and the command argv it runs.
 // Node built-ins and repository-relative imports only: the Node-only CI step runs its tests without node_modules.
 import * as cp from "node:child_process";
 import * as crypto from "node:crypto";
@@ -15,7 +15,6 @@ import { SIMULATOR_SIGNING_SETTINGS } from "../mobile-testflight.ts";
 export const STATUS_SCHEMA = "goat.mobile-dev-client.v1";
 export const FINGERPRINT_SCHEMA = "goat.mobile-dev-client.fingerprint.v1";
 export const CACHE_SCHEMA = "goat.mobile-dev-client.cache.v1";
-export const PEN_MARKER_SCHEMA = "goat.mobile-dev-client.pen.v1";
 export const PREBUILD_MARKER_SCHEMA = "goat.mobile-dev-client.prebuild.v1";
 export const STATE_SCHEMA = "goat.mobile-dev-client.state.v1";
 
@@ -26,12 +25,6 @@ export const DEFAULT_DEVICE = "GOAT Dev iPhone";
 export const ANDROID_AVD = "goat-dev";
 export const KEEP_CACHE_ENTRIES = 3;
 export const VARIANT = "development";
-export const PEN_VENDOR = "apps/mobile/modules/goat-pen/ios/Vendor";
-const PEN_BIND_SCRIPT = "apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh";
-/** What the Pen bind compiles: the pen module (replace ../pen) and the gomobile wrapper module, embeds included. */
-export const PEN_SOURCE_PATHS = ["pen", "apps/mobile/modules/goat-pen/go", PEN_BIND_SCRIPT] as const;
-/** The AAR the lidge build generates from the Pen sources; hashed through penSourceHash instead, so lidge and a Mac agree. */
-export const ANDROID_GENERATED_IGNORES = ["modules/goat-pen/android/libs/**/*", "modules/goat-pen/android/.gomobile-tmp/**/*"];
 const HOST_ENV_PREFIXES = ["GOAT2_", "GOAT_", "T3CODE_", "T3_ACP_MCP_"];
 const HOST_ENV_KEYS = ["ELECTRON_RUN_AS_NODE"];
 /** The free-space thresholds disk-preflight.sh reads survive the scrub (as scrub_self_hosting_env keeps them). */
@@ -240,29 +233,17 @@ export const realExec: Exec = (argv, opts = {}) => {
   return { status: r.error ? null : r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? r.error?.message ?? "" };
 };
 
-/** Pen Go inputs the bind compiles (tracked and untracked, ignored files excluded); tests and testdata do not count. */
-export function penSourceHash(repo: string, exec: Exec = realExec): { hash: string; files: number } {
-  const r = exec(["git", "-C", repo, "ls-files", "-z", "-co", "--exclude-standard", "--", ...PEN_SOURCE_PATHS]);
-  if (r.status !== 0) throw new Error("git ls-files failed for the Pen sources: " + r.stderr.trim());
-  const files = [...new Set(r.stdout.split("\0").filter(Boolean))]
-    .filter((f) => !/_test\.go$/.test(f) && !/(^|\/)testdata\//.test(f))
-    .filter((f) => fs.existsSync(path.join(repo, f)))
-    .sort();
-  const lines = files.map((f) => f + " " + sha256(fs.readFileSync(path.join(repo, f))));
-  return { hash: sha256(lines.join("\n")), files: files.length };
-}
-
 export interface FingerprintInputs {
   readonly platform: Platform;
   readonly expoHash: string;
-  readonly penSourceHash: string;
+  /** goat-pen-rs's source fingerprint (link-state.cjs sourceFingerprint: the Rust crates and the relay lists they embed). */
+  readonly penRsSourceHash: string;
   readonly xcodeVersion: string | null;
 }
 
 /**
- * iOS: Expo already hashes the bound GoatPen.xcframework bytes (modules/goat-pen/ios/Vendor), and the Xcode that builds
- * the app is part of the key. Android: the AAR is generated during the lidge build, so the Pen sources stand in for it
- * and no local toolchain is part of the key (a Mac and lidge must agree).
+ * Both platforms: the goat-pen-rs sources, since Expo leaves the built Rust artifacts out of its hash. iOS: the Xcode
+ * that builds the app is part of the key. Android: no local toolchain is part of the key (a Mac and lidge must agree).
  */
 export function composeFingerprint(inputs: FingerprintInputs): string {
   const key = {
@@ -270,37 +251,14 @@ export function composeFingerprint(inputs: FingerprintInputs): string {
     platform: inputs.platform,
     variant: VARIANT,
     expo: inputs.expoHash,
-    pen: inputs.platform === "android" ? inputs.penSourceHash : null,
+    penRs: inputs.penRsSourceHash,
     xcode: inputs.platform === "ios" ? inputs.xcodeVersion : null,
   };
   return sha256(JSON.stringify(key));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Pen framework (iOS) and prebuild markers
-
-export type PenStatus = "ok" | "missing" | "wrong-channel" | "unknown" | "stale";
-
-/**
- * The bound framework counts as current only with this tool's marker: the Pen sources it was bound from, the dev
- * channel, and the framework bytes as written. A framework bound by hand (no marker) or edited since is unknown.
- */
-export function penFrameworkState(repo: string, currentPenSourceHash: string): { status: PenStatus; frameworkSha256: string | null } {
-  const vendor = path.join(repo, PEN_VENDOR);
-  const frameworkSha256 = treeHash(path.join(vendor, "GoatPen.xcframework"));
-  if (frameworkSha256 === null) return { status: "missing", frameworkSha256 };
-  const channel = readText(path.join(vendor, "GoatPen.channel"))?.trim();
-  if (channel !== "dev") return { status: "wrong-channel", frameworkSha256 };
-  const marker = readJson(path.join(vendor, "GoatPen.source.json"));
-  if (!marker || marker.schema !== PEN_MARKER_SCHEMA || marker.frameworkSha256 !== frameworkSha256 || marker.channel !== "dev") {
-    return { status: "unknown", frameworkSha256 };
-  }
-  return { status: marker.penSourceHash === currentPenSourceHash ? "ok" : "stale", frameworkSha256 };
-}
-
-export function penMarker(penSource: string, frameworkSha256: string) {
-  return { schema: PEN_MARKER_SCHEMA, penSourceHash: penSource, channel: "dev", frameworkSha256 };
-}
+// Prebuild marker
 
 /** The worktree's own generated ios/ matches only when its marker names this variant and fingerprint. */
 export function prebuildNeeded(repo: string, fingerprint: string): boolean {
@@ -572,7 +530,6 @@ export type Installed = "match" | "mismatch" | "absent" | "unknown";
 export interface Probe {
   readonly platform: Platform;
   readonly missingTools: ReadonlyArray<string>;
-  readonly pen: PenStatus | null;
   readonly cachePresent: boolean;
   readonly buildHost: boolean;
   readonly deviceId: string | null;
@@ -585,14 +542,13 @@ export interface Probe {
 }
 
 export type Next =
-  | "ready" | "tool-missing" | "bind-pen" | "build" | "fetch" | "build-on-lidge" | "boot-device"
+  | "ready" | "tool-missing" | "build" | "fetch" | "build-on-lidge" | "boot-device"
   | "install" | "start-metro" | "port-busy" | "reverse-port";
 
 /** The first thing between this machine and Fast Refresh. */
 export function decideNext(p: Probe): { next: Next; tier1Ready: boolean } {
   const next = ((): Next => {
     if (p.missingTools.length > 0) return "tool-missing";
-    if (p.platform === "ios" && p.pen !== "ok") return "bind-pen";
     if (!p.cachePresent) return p.platform === "ios" || p.buildHost ? "build" : p.remoteBuild ? "fetch" : "build-on-lidge";
     if (!p.deviceId || !p.deviceBooted) return "boot-device";
     if (p.installed !== "match") return "install";
@@ -606,21 +562,19 @@ export function decideNext(p: Probe): { next: Next; tier1Ready: boolean } {
 }
 
 export type Step =
-  | "preflight" | "bind-pen" | "prebuild" | "build" | "cache" | "fetch" | "build-on-lidge" | "boot-device" | "install"
+  | "preflight" | "prebuild" | "build" | "cache" | "fetch" | "build-on-lidge" | "boot-device" | "install"
   | "reverse-port" | "start-metro" | "port-busy" | "tool-missing";
 
 /** What --ensure does from a probe, in order. A step that cannot run here ends the plan; any build is preflighted. */
 export function planEnsure(p: Probe, prebuild: boolean): Step[] {
   if (p.missingTools.length > 0) return ["tool-missing"];
   const steps: Step[] = [];
-  const bind = p.platform === "ios" && p.pen !== "ok";
-  const rebuild = !p.cachePresent || bind;
+  const rebuild = !p.cachePresent;
   if (rebuild) {
     if (p.platform === "android" && !p.buildHost) steps.push(p.remoteBuild ? "fetch" : "build-on-lidge");
     else {
       steps.push("preflight");
-      if (bind) steps.push("bind-pen");
-      if (p.platform === "ios" && (prebuild || bind)) steps.push("prebuild");
+      if (p.platform === "ios" && prebuild) steps.push("prebuild");
       steps.push("build", "cache");
     }
     if (steps.includes("build-on-lidge")) return steps;
@@ -660,13 +614,9 @@ export function iosBuildCommand(repo: string, derivedData: string, arch: string 
   };
 }
 
-export function penBindCommand(repo: string) {
-  return { argv: ["sh", path.join(repo, PEN_BIND_SCRIPT), "ios"], env: { PEN_CHANNEL: "dev" } };
-}
-
-/** lidge only (scripts/android-build.sh refuses elsewhere): the Dev APK on the dev Pen channel. */
+/** lidge only (scripts/android-build.sh refuses elsewhere): the Dev APK (its package id puts Pen on the dev channel). */
 export function androidBuildCommand(repo: string) {
-  return { argv: ["bash", path.join(repo, "scripts", "android-build.sh"), "assembleDebug"], env: { PEN_CHANNEL: "dev", APP_VARIANT: VARIANT } };
+  return { argv: ["bash", path.join(repo, "scripts", "android-build.sh"), "assembleDebug"], env: { APP_VARIANT: VARIANT } };
 }
 
 export const isBuildHost = (hostname: string) => /^(lidge|lidgeai.*|lidge-.*)$/.test(hostname.split(".")[0]);

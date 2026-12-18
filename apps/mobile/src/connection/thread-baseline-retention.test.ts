@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isBotThreadBaselineKey,
   parseThreadBaselineIndex,
   serializeThreadBaselineIndex,
   touchThreadBaselineIndex,
@@ -24,7 +25,7 @@ describe("thread baseline index", () => {
     expect(parseThreadBaselineIndex(serializeThreadBaselineIndex(next), 0)).toEqual(next);
   });
 
-  it("makes room with ordinary threads and never drops a pinned bot conversation", () => {
+  it("makes room with ordinary threads first, then the oldest bot conversations", () => {
     const { index, evicted } = touchThreadBaselineIndex(
       [
         { key: "e:channel-bot:old", bytes: 400, bot: true },
@@ -34,13 +35,29 @@ describe("thread baseline index", () => {
       { key: "e:channel-member-bot:latest", bytes: 400, bot: true },
       { maxOrdinary: 40, maxTotalBytes: 1_000 },
     );
-    // Bots alone are over the budget: every one of them stays, only the ordinary thread goes.
-    expect(evicted).toEqual(["e:thr-1"]);
+    // Bots alone are over the budget: the ordinary thread goes, then the oldest bot.
+    expect(evicted).toEqual(["e:thr-1", "e:channel-bot:old"]);
     expect(index.map((entry) => entry.key)).toEqual([
-      "e:channel-bot:old",
       "e:channel-bot:new",
       "e:channel-member-bot:latest",
     ]);
+  });
+
+  it("never evicts the baseline being saved, even past the budget on its own", () => {
+    const { index, evicted } = touchThreadBaselineIndex(
+      [{ key: "e:channel-bot:main", bytes: 10, bot: true }],
+      { key: "e:channel-bot:huge", bytes: 5_000, bot: true },
+      { maxOrdinary: 40, maxTotalBytes: 1_000 },
+    );
+    expect(evicted).toEqual(["e:channel-bot:main"]);
+    expect(index.map((entry) => entry.key)).toEqual(["e:channel-bot:huge"]);
+  });
+
+  it("recognizes bot conversation keys", () => {
+    expect(isBotThreadBaselineKey("env-a:channel-bot:main")).toBe(true);
+    expect(isBotThreadBaselineKey("env-a:goat-bot-session:chat-1")).toBe(true);
+    expect(isBotThreadBaselineKey("env-a:channel-member-bot:writer")).toBe(true);
+    expect(isBotThreadBaselineKey("env-a:thr-1")).toBe(false);
   });
 });
 

@@ -1,5 +1,5 @@
 //! Process-local owner of the mobile Pen v1 direct-address file. The handoff
-//! protocol is shared with pen/mobile/direct_addrs_share.go. Only the writer
+//! protocol was shared with the Go cache (direct_addrs_share.go, deleted in mobile Pen L3-B). Only the writer
 //! and explicit cleanup operations ever wait on the file mutex.
 
 use super::identity::{encode_b64url, valid_node_id};
@@ -612,7 +612,7 @@ impl DirectHintStore {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "shared gomobile dial report protocol"
+        reason = "dial report protocol shared with the Swift and Kotlin bridges"
     )]
     pub fn observe_shared(
         &self,

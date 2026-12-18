@@ -120,12 +120,14 @@ for (const theme of ["light", "dark"]) {
     await shot("list");
     expect(host.querySelector("[data-routine-row=paused]")).toBeNull();
     const card = host.querySelector<HTMLElement>("[data-routine-row=morning]")!;
-    expect(card.offsetHeight).toBeLessThan(280);
-    expect(host.querySelector("[data-routine-row=review] [aria-expanded]")).toBeNull();
+    // Bounded prompt + collapsed B-10 pre-check bar stays well below an unbounded 24-line prompt (>700px).
+    expect(card.offsetHeight).toBeLessThan(345);
+    expect(host.querySelector("[data-routine-row=review] .card-preview [aria-expanded]")).toBeNull();
+    expect(host.querySelector('[data-routine-row=review] [data-gate-script-section=review] button[aria-expanded="false"]')).not.toBeNull();
     await verifyPreview(card, prompt, () => shot("expanded"));
     await page.viewport(768, 870);
     expect(main.scrollWidth).toBe(main.clientWidth);
-    expect(card.offsetHeight).toBeLessThan(310);
+    expect(card.offsetHeight).toBeLessThan(375);
   });
 
   it(`bounds project commands and secret descriptions in ${theme}`, async () => {

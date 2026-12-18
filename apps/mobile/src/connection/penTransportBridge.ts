@@ -373,7 +373,7 @@ export function createRustPenAdapter(
     } else {
       // Retain slot in `slotsBySocketId` until `onSocketMessage` + `onSocketClose` attach so
       // early messages and the close event arriving during async ClientCore attachment are NEVER
-      // lost (matches Go adapter `apps/mobile/modules/goat-pen/index.ts:936-955`).
+      // lost (as the deleted Go adapter did).
       slot.pendingClose = closePayload;
       slot.retentionTimer = setTimeout(() => {
         removeSlot(slot);

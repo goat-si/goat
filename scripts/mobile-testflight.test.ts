@@ -13,14 +13,12 @@ import {
 
 import {
   archiveProblems,
-  assertGoatPenXcframework,
   exportOptionsPlist,
   formatDryRunDistributionSummary,
   formatNoCredentialsFallbackNotice,
   parseOptions,
   readMachOSection,
   resolveExternalDistributionPlan,
-  resolvePenChannel,
   SIMULATOR_SIGNING_SETTINGS,
   simulatorAppProblems,
   type ArchiveFacts,
@@ -694,67 +692,6 @@ describe("MOBILE_APP_IDENTITY for GOAT 2", () => {
     assert.equal(MOBILE_APP_IDENTITY.preview.iosBundleIdentifier, "si.goat.goat2.mobile.preview");
     assert.equal(MOBILE_APP_IDENTITY.preview.xcodeName, "GOAT2Preview");
     assert.equal(MOBILE_APP_IDENTITY.development.scheme, "goat2-dev");
-  });
-});
-
-describe("resolvePenChannel", () => {
-  it("defaults to release when PEN_CHANNEL is unset or blank and accepts explicit release", () => {
-    assert.equal(resolvePenChannel({}), "release");
-    assert.equal(resolvePenChannel({ PEN_CHANNEL: "   " }), "release");
-    assert.equal(resolvePenChannel({ PEN_CHANNEL: "release" }), "release");
-    assert.equal(resolvePenChannel({ PEN_CHANNEL: " release " }), "release");
-  });
-
-  it("rejects non-release PEN_CHANNEL values with the exact rebuild command", () => {
-    assert.throws(
-      () => resolvePenChannel({ PEN_CHANNEL: "dev" }),
-      /PEN_CHANNEL must be "release".*PEN_CHANNEL=release apps\/mobile\/modules\/goat-pen\/scripts\/build-pen-mobile\.sh ios/,
-    );
-  });
-});
-
-describe("assertGoatPenXcframework", () => {
-  // assertGoatPenXcframework joins with the platform separator (backslashes on Windows).
-  const vendorPath = (name: string) => NodePath.join("modules/goat-pen/ios/Vendor", name);
-
-  it("returns the GoatPen.xcframework path when present with a release channel marker", () => {
-    const resolved = assertGoatPenXcframework(
-      "/repo/apps/mobile",
-      (filePath) =>
-        filePath.endsWith(vendorPath("GoatPen.xcframework")) || filePath.endsWith(vendorPath("GoatPen.channel")),
-      () => "release\n",
-    );
-    assert.equal(resolved, NodePath.join("/repo/apps/mobile", vendorPath("GoatPen.xcframework")));
-  });
-
-  it("fails fast with the exact build command when GoatPen.xcframework is missing", () => {
-    assert.throws(
-      () => assertGoatPenXcframework("/repo/apps/mobile", () => false),
-      /Missing GoatPen\.xcframework.*PEN_CHANNEL=release apps\/mobile\/modules\/goat-pen\/scripts\/build-pen-mobile\.sh ios/,
-    );
-  });
-
-  it("fails fast when GoatPen.channel marker is missing beside GoatPen.xcframework", () => {
-    assert.throws(
-      () =>
-        assertGoatPenXcframework("/repo/apps/mobile", (filePath) =>
-          filePath.endsWith(vendorPath("GoatPen.xcframework")),
-        ),
-      /Missing GoatPen\.channel.*PEN_CHANNEL=release apps\/mobile\/modules\/goat-pen\/scripts\/build-pen-mobile\.sh ios/,
-    );
-  });
-
-  it("fails fast when GoatPen.xcframework was built for the dev channel", () => {
-    assert.throws(
-      () =>
-        assertGoatPenXcframework(
-          "/repo/apps/mobile",
-          (filePath) =>
-            filePath.endsWith(vendorPath("GoatPen.xcframework")) || filePath.endsWith(vendorPath("GoatPen.channel")),
-          () => "dev\n",
-        ),
-      /built for channel "dev".*PEN_CHANNEL=release apps\/mobile\/modules\/goat-pen\/scripts\/build-pen-mobile\.sh ios/,
-    );
   });
 });
 

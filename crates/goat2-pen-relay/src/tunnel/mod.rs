@@ -7,8 +7,33 @@
 //! Ports: `pen/internal/relayserver/tunnel.go` and the tunnel branches of `relayserver.go` and `outq.go`
 //! (`offerTunnelFrame`, `offerTunnelFrameWith`, `outq.go:284-298`; the queue itself is P3-A's).
 //!
+//! The files:
+//!
+//! - [`bucket`]: Go's `tokenBucket`, for the OPEN and rejected-open buckets.
+//! - [`frame`]: the client's frames as `onTunnelFrame` decodes them, `sendable` and the uplink's close code, the
+//!   frames toward the tunnel and the uplink, and the DATA frame layout the tunnel's queue builds.
+//! - [`state`]: what a tunnel socket holds beyond any socket ([`Tunnel`]: streams by client SID, both buckets,
+//!   the CLOSE reservations).
+//! - [`ladder`]: the tunnel's paths through the room in Go's order (accept, frames, open, refusal, stream and tunnel
+//!   teardown, forwarding, the client going away), over [`TunnelRoom`], which P3-A's room core implements under the
+//!   room's lock. Each [`TunnelRoom`] method is one step Go takes on room, queue, budget, metering or traffic state.
+//!
 //! Owner: lane P3-B.
 //! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
+
+pub mod bucket;
+pub mod frame;
+pub mod ladder;
+pub mod state;
+
+pub use bucket::TokenBucket;
+pub use frame::{CLOSE_FRAME_WIRE, Inbound, SESSION_FRAME_WIRE};
+pub use ladder::{
+    EndedBy, GOING_AWAY, Offered, TunnelRoom, accept, close, close_sock, close_stream,
+    close_stream_as, close_with_uplink_code, end_stream, fail, forward, note_going_away, on_frame,
+    open_stream, peer_gone, uplink_dropped,
+};
+pub use state::{Stream, Tunnel};
 
 use crate::contract::{ACTIVE_MAX, or_default};
 use crate::room::RoomConfig;
@@ -61,6 +86,31 @@ impl TunnelConfig {
         };
         (rate, burst)
     }
+
+    /// Every tunnel setting resolved with Go's defaults; Go reads them from `Server` on each call, so the room asks
+    /// for them each time ([`TunnelRoom::limits`]).
+    pub fn limits(&self, room: &RoomConfig) -> TunnelLimits {
+        let (opens_per_sec, open_burst) = self.open_rate();
+        TunnelLimits {
+            max_streams: self.max_streams(room),
+            max_rejected_opens: self.max_rejected_opens(),
+            opens_per_sec,
+            open_burst,
+        }
+    }
+}
+
+/// The resolved tunnel settings the tunnel paths read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TunnelLimits {
+    /// Concurrent streams per tunnel (`maxTunnelStreams`).
+    pub max_streams: usize,
+    /// The rejected-open bucket's burst (`maxTunnelRejectedOpens`); it refills at
+    /// [`DEFAULT_TUNNEL_REJECTED_OPENS_PER_SEC`].
+    pub max_rejected_opens: usize,
+    /// The OPEN bucket's rate and burst (`tunnelOpenRate`).
+    pub opens_per_sec: f64,
+    pub open_burst: f64,
 }
 
 #[cfg(test)]
@@ -101,5 +151,35 @@ mod tests {
         };
         assert_eq!(set.open_rate(), (2.0, 128.0));
         assert_eq!(set.max_rejected_opens(), 3);
+    }
+
+    #[test]
+    fn limits_resolve_every_setting() {
+        let room = RoomConfig::default();
+        assert_eq!(
+            TunnelConfig::default().limits(&room),
+            TunnelLimits {
+                max_streams: 512,
+                max_rejected_opens: 16,
+                opens_per_sec: 64.0,
+                open_burst: 128.0,
+            }
+        );
+        let set = TunnelConfig {
+            enable_v2: true,
+            max_streams: 2,
+            max_rejected_opens: 3,
+            opens_per_sec: 5.0,
+            open_burst: 6.0,
+        };
+        assert_eq!(
+            set.limits(&room),
+            TunnelLimits {
+                max_streams: 2,
+                max_rejected_opens: 3,
+                opens_per_sec: 5.0,
+                open_burst: 6.0,
+            }
+        );
     }
 }

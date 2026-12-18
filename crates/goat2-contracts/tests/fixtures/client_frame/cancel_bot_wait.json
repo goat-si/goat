@@ -1,0 +1,6 @@
+{
+  "type": "cancel_bot_wait",
+  "reqId": "req-waits-2",
+  "clientRequestId": "creq-waits-2",
+  "waitId": "wait_01"
+}

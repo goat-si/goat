@@ -285,6 +285,33 @@ impl Node {
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
+
+    /// A node of `imp` on a copy of this node's home (its daemon stopped first by the caller): every folder and
+    /// regular file but the daemon logs, so the copy runs the same identity, config and state.
+    pub fn copy_as(&self, imp: Impl) -> Node {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let (t, name) = (e.file_type().unwrap(), e.file_name());
+                if t.is_dir() {
+                    copy(&e.path(), &to.join(&name));
+                } else if t.is_file() && !name.to_string_lossy().starts_with("daemon-") {
+                    std::fs::copy(e.path(), to.join(&name)).unwrap();
+                }
+            }
+        }
+        let n = Node {
+            dir: scratch("g2-"),
+            imp,
+            name: self.name.clone(),
+            env: self.env.clone(),
+            daemon: None,
+            log_n: 0,
+        };
+        copy(self.dir.path(), n.dir.path());
+        n
+    }
     pub fn pen(&self) -> PathBuf {
         self.dir.path().join("pen")
     }
@@ -595,6 +622,12 @@ pub fn text(o: &Output) -> String {
 
 mod programs;
 pub use programs::*;
+// Gate G2b (Phase 2b): the login service, background CLI children, the shared topology matrix and masking.
+pub mod account;
+// Gate G2b: a raw HTTP client for the dashboard page.
+pub mod http;
+// Gate G2b: the Rust phone over a relay client socket and the Go reference phone.
+pub mod phone;
 
 /// Replaces each `(from, to)` in `s` (longest first), so outputs of different runs compare.
 pub fn mask(s: &str, pairs: &[(String, String)]) -> String {

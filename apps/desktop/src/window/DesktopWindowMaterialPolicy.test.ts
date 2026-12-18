@@ -522,3 +522,61 @@ describe("DesktopWindowMaterialPolicy (Recessed Precision opaque default + gated
     assert.equal(themeListeners.length, 0);
   });
 });
+
+describe("macOS vibrancy on Sequoia and Tahoe", () => {
+  const optedIn = { ...DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE, desktopSystemMaterialEnabled: true };
+
+  it("offers the same opt-in under-window vibrancy on Sonoma, Sequoia (15), Tahoe (26) and macOS 27", () => {
+    for (const version of ["14.7", "15.7.1", "26.6.2", "27.0"]) {
+      const capability = probeRuntimeWindowMaterialCapability({
+        platform: "darwin",
+        browserWindowProto: { setVibrancy: () => undefined },
+        getSystemVersion: () => version,
+      });
+      assert.deepEqual(capability, { supported: true, material: "macos-glass" }, version);
+      assert.deepEqual(
+        getWindowMaterialConstructorOptions({
+          shouldUseDarkColors: true,
+          keptBackground: null,
+          capability,
+          preference: optedIn,
+          safeMode: false,
+          reducedTransparency: false,
+          highContrast: false,
+        }),
+        { backgroundColor: "#00000000", vibrancy: "under-window", visualEffectState: "followWindow" },
+        version,
+      );
+    }
+  });
+
+  it("switches vibrancy on and off without touching the window frame (no resize jiggle on Tahoe's scene-backed windows)", () => {
+    const calls = new Set<string>();
+    const fake = new FakeMaterialWindow();
+    const win = new Proxy(fake, {
+      get(target, property, receiver) {
+        const value: unknown = Reflect.get(target, property, receiver);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          calls.add(String(property));
+          return (value as (...inner: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    const controller = createDesktopWindowMaterialController({
+      win,
+      platform: "darwin",
+      capability: { supported: true, material: "macos-glass" },
+      safeMode: false,
+      initialShouldUseDarkColors: true,
+      initialRevealed: true,
+    });
+    assert.equal(controller.setPreference(optedIn).applied, "macos-glass");
+    assert.equal(controller.setFullscreen(true).applied, "none");
+    assert.equal(controller.setFullscreen(false).applied, "macos-glass");
+    assert.equal(controller.setPreference(DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE).applied, "none");
+    assert.deepEqual([...calls].sort(), ["isDestroyed", "setBackgroundColor", "setVibrancy"]);
+    assert.deepEqual(fake.vibrancies, ["under-window", null, "under-window", null]);
+  });
+});
+

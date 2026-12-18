@@ -470,36 +470,16 @@ pub async fn handle_peer_rpc_with_access(
     // without one runs as before).
     let mut deadline = None;
     if body.is_agent_write() {
-        use crate::bot::pool_brain::PeerFenceRefusal;
-        let refusal = match crate::bot::pool_brain::verify_peer_fence(
-            host,
-            &peer.node_id,
-            brain_fence.as_ref(),
-        )
-        .await
-        {
-            Ok(confirmed) => {
-                deadline = confirmed;
-                None
+        // The bot runtime resolves the Pen-proved sender to its machine in the Pool record (#6312).
+        let verdict =
+            host.bot_runtime()
+                .verify_peer_fence(host, &peer.node_id, brain_fence.as_ref());
+        match verdict.await {
+            Ok(confirmed) => deadline = confirmed,
+            Err(refusal) => {
+                let (code, reason, retryable) = refusal.wire();
+                return PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable);
             }
-            Err(refusal) => Some(refusal),
-        };
-        if let Some(refusal) = refusal {
-            let (code, reason, retryable) = match &refusal {
-                PeerFenceRefusal::Mismatch { .. } => {
-                    (ErrorCode::PermissionDenied, "brain_fence_mismatch", false)
-                }
-                PeerFenceRefusal::PoolOff => {
-                    (ErrorCode::FailedPrecondition, "brain_unverified", false)
-                }
-                PeerFenceRefusal::Unverified(_) => {
-                    (ErrorCode::Unavailable, "brain_unverified", true)
-                }
-                PeerFenceRefusal::Fenced { .. } => {
-                    (ErrorCode::FailedPrecondition, "brain_fenced", false)
-                }
-            };
-            return PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable);
         }
     }
     let handled = route_peer_rpc_body(host, peer, req_id, body, access);

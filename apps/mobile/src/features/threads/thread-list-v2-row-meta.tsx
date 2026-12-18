@@ -15,6 +15,10 @@ interface StatusLabel {
   readonly className: string;
   readonly iconTintClassName: string;
 }
+/**
+ * Row status words. Needs-you states (Input, Request) share the needs-you signal, running work stays
+ * muted ink, and a finished row shows no status word at all: unread is the title's weight (INV-08).
+ */
 export const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLabel>> = {
   approval: {
     label: "Approval",
@@ -25,14 +29,14 @@ export const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLa
   input: {
     label: "Input",
     icon: "questionmark.bubble",
-    className: "text-adaptive-indigo-600-300",
-    iconTintClassName: "accent-adaptive-indigo-600-300",
+    className: "text-focus",
+    iconTintClassName: "accent-focus",
   },
   request: {
     label: "Request",
     icon: "person.crop.circle",
-    className: "text-adaptive-fuchsia-600-300",
-    iconTintClassName: "accent-adaptive-fuchsia-600-300",
+    className: "text-focus",
+    iconTintClassName: "accent-focus",
   },
   working: {
     label: "Working",
@@ -58,12 +62,6 @@ export const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLa
     className: "text-warning-foreground",
     iconTintClassName: "accent-warning-foreground",
   },
-};
-export const DONE_STATUS_LABEL: StatusLabel = {
-  label: "Done",
-  icon: "checkmark.circle",
-  className: "text-adaptive-emerald-700-300",
-  iconTintClassName: "accent-adaptive-emerald-700-300",
 };
 
 const SPINNER_SIZE = 13;

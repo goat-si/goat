@@ -92,6 +92,8 @@ struct FakeState {
     /// failure; the lease stays).
     fail_releases: AtomicUsize,
     video_support: StdMutex<Option<bool>>,
+    /// Methods answered with this error envelope (code, message) instead of their result.
+    method_errors: StdMutex<std::collections::HashMap<String, (&'static str, String)>>,
 }
 
 pub(super) struct FakeDaemon {
@@ -134,6 +136,7 @@ impl FakeDaemon {
             release_resume: tokio::sync::Notify::new(),
             fail_releases: AtomicUsize::new(0),
             video_support: StdMutex::new(None),
+            method_errors: StdMutex::new(std::collections::HashMap::new()),
         });
         let uds_calls = Arc::new(StdMutex::new(Vec::new()));
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -272,6 +275,19 @@ impl FakeDaemon {
         attached_backend(&self.socket, Some(self.endpoint.clone()))
     }
 
+    /// Answers `method` with the error envelope `(code, message)` until cleared with `None`.
+    fn fail_method(&self, method: &str, error: Option<(&'static str, &str)>) {
+        let mut errors = self.state.method_errors.lock().unwrap();
+        match error {
+            Some((code, message)) => {
+                errors.insert(method.to_owned(), (code, message.to_owned()));
+            }
+            None => {
+                errors.remove(method);
+            }
+        }
+    }
+
     fn calls(&self, method: &str) -> Vec<Value> {
         self.uds_calls
             .lock()
@@ -299,6 +315,9 @@ async fn handle_uds(
     params: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let not_found = || ("method_not_found", "unknown UDS method".to_owned());
+    if let Some(err) = state.method_errors.lock().unwrap().get(method).cloned() {
+        return Err(err);
+    }
     match method {
         "status" => Ok(json!({
             "capabilities": { "backgroundObserve": true }
@@ -624,10 +643,11 @@ async fn native_stream_refuses_mjpeg_and_requires_a_daemon() {
         .err()
         .unwrap();
     assert_eq!(err.code(), "invalid_input");
-    // Raised curtain: no pixels, no endpoint.
+    // Raised curtain: no pixels, no endpoint; the refusal names the curtain, not the control
+    // setting (#6351).
     backend.adapter().privacy_curtain().set_global_curtain(true);
     let err = backend.stream_ws_endpoint(NATIVE_UDID).await.err().unwrap();
-    assert_eq!(err.code(), "control_disabled");
+    assert_eq!(err.code(), "privacy_curtain_active");
 }
 
 /// Red before: live touch went to a UDS `live_input` method the daemon does not have
@@ -2275,7 +2295,8 @@ async fn phone_relay_operator_capture_and_hid_leave_the_agent_curtain_up() {
         service.screenshot_png(NATIVE_UDID),
     );
     assert_eq!(owner.unwrap().0, FAKE_PNG);
-    assert_eq!(agent.unwrap_err(), PhysicalIosError::ControlDisabled);
+    // The device withheld the picture: the curtain, not the control setting (#6351).
+    assert_eq!(agent.unwrap_err(), PhysicalIosError::PrivacyCurtainActive);
     assert_eq!(fake.calls("screenshot").len(), 2);
     let curtain = backend.adapter().privacy_curtain();
     curtain.set_device_curtain(NATIVE_UDID, true);
@@ -2339,6 +2360,74 @@ async fn phone_relay_operator_capture_and_hid_leave_the_agent_curtain_up() {
     assert_eq!(fake.input_messages.lock().unwrap().len(), 2);
 }
 
+/// #6351: a screenshot GOAT cannot release names its cause, never `control_disabled` (which tells
+/// the person to switch on control that is already on). The device withholding pixels, as a flag
+/// or as an error envelope, and a GOAT privacy hold are `privacy_curtain_active` (retryable);
+/// shutdown is `sidecar_unavailable`. A failed observation keeps the device side's error code
+/// and cause in its public detail.
+#[tokio::test]
+async fn withheld_screenshots_name_their_cause_instead_of_control_disabled() {
+    let fake = FakeDaemon::start().await;
+    fake.state
+        .screenshot_supported
+        .store(true, Ordering::SeqCst);
+    *fake.state.observe_locked.lock().unwrap() = Box::new(|_| Some(false));
+    *fake.state.lock_state.lock().unwrap() = "unlocked";
+    let backend = fake.backend();
+
+    // 1. The device withholds the picture (a flag on the answer).
+    fake.state.screenshot_curtain.store(true, Ordering::SeqCst);
+    let err = backend.screenshot_png(NATIVE_UDID).await.unwrap_err();
+    assert_eq!(err.code(), "privacy_curtain_active", "{err:?}");
+    assert!(err.retryable());
+    fake.state.screenshot_curtain.store(false, Ordering::SeqCst);
+    assert_eq!(backend.screenshot_png(NATIVE_UDID).await.unwrap(), FAKE_PNG);
+
+    // 2. The device refuses the screenshot request itself with its curtain code.
+    fake.fail_method(
+        "screenshot",
+        Some(("privacy_curtain_active", "observation curtain is up")),
+    );
+    let err = backend.screenshot_png(NATIVE_UDID).await.unwrap_err();
+    assert_eq!(err.code(), "privacy_curtain_active", "{err:?}");
+    fake.fail_method("screenshot", None);
+
+    // 3. A GOAT privacy hold (a secret fill in progress) on this device.
+    let hold = backend
+        .adapter()
+        .privacy_curtain()
+        .acquire_device_hold(NATIVE_UDID);
+    let err = backend.screenshot_png(NATIVE_UDID).await.unwrap_err();
+    assert_eq!(err.code(), "privacy_curtain_active", "{err:?}");
+    drop(hold);
+    assert_eq!(backend.screenshot_png(NATIVE_UDID).await.unwrap(), FAKE_PNG);
+
+    // 4. A failed observation keeps the device side's code and cause (the receipt's reason).
+    fake.fail_method(
+        "observe",
+        Some((
+            "transport_error",
+            "iOS wire transport error: device socket io failed",
+        )),
+    );
+    let err = backend
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "upstream_error", "{err:?}");
+    let detail = err.public_detail().unwrap_or_default();
+    assert_eq!(
+        detail, "transport_error: The connection to the device failed.",
+        "{err:?}"
+    );
+    fake.fail_method("observe", None);
+
+    // 5. Shutdown.
+    backend.seal_shutdown();
+    let err = backend.screenshot_png(NATIVE_UDID).await.unwrap_err();
+    assert_eq!(err.code(), "sidecar_unavailable", "{err:?}");
+}
+
 #[tokio::test]
 async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_observe() {
     let fake = FakeDaemon::start().await;
@@ -2366,10 +2455,11 @@ async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_ob
     fake.state.screenshot_secure.store(false, Ordering::SeqCst);
 
     fake.state.screenshot_curtain.store(true, Ordering::SeqCst);
-    // The privacy curtain is GOAT's own pause, not a lock signal: withheld as control_disabled.
+    // A privacy curtain is not a lock signal and not the person's control setting: withheld as
+    // a retryable privacy_curtain_active (#6351).
     assert_eq!(
         backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
-        PhysicalIosError::ControlDisabled
+        PhysicalIosError::PrivacyCurtainActive
     );
     fake.state.screenshot_curtain.store(false, Ordering::SeqCst);
 
@@ -2386,7 +2476,7 @@ async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_ob
         .set_device_curtain(NATIVE_UDID, true);
     assert_eq!(
         backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
-        PhysicalIosError::ControlDisabled
+        PhysicalIosError::PrivacyCurtainActive
     );
     backend
         .adapter()

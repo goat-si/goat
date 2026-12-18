@@ -1,5 +1,5 @@
 //! Phase 2 L2-D-wire: the phone's offline approval outbox v3 (`goat2_mobile_transport::svc::outbox`, L2-CD-core) for
-//! Swift and Kotlin, replacing the Go bridge `apps/mobile/modules/goat-pen/go/offline_outbox.go` one to one.
+//! Swift and Kotlin, replacing the Go bridge's `offline_outbox.go` (deleted in mobile Pen L3-B) one to one.
 //!
 //! [PenOutboxRegistry] owns the open outboxes of one native module instance (`GoatPenRs.Outbox`): handles are positive
 //! integers below 2^53 that are never reused, at most [MAX_OPEN_OUTBOXES] are open, and dropping the registry (the
@@ -173,7 +173,7 @@ impl Drop for IdentityInput {
 
 impl IdentityInput {
     /// Without a sign key the signing seed derives from the noise key, as Go's phone identity
-    /// (`pen/mobile/mobile.go`) and `pen_transport_ffi` do.
+    /// (the deleted Go phone client did too) and `pen_transport_ffi` do.
     fn identity(&self) -> Result<Arc<PenIdentity>> {
         let noise = key_32(&self.noise_key).ok_or_else(|| invalid("identity"))?;
         let id = match self.sign_key.as_deref().filter(|k| !k.is_empty()) {
@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn downlink_json_omits_an_empty_payload_like_go() {
-        // apps/mobile/modules/goat-pen/go/offline_outbox.go OpenDownlinkJSON: `payload,omitempty`
+        // The deleted Go bridge's OpenDownlinkJSON (offline_outbox.go): `payload,omitempty`
         assert_eq!(
             downlink_json(1, "r", 3, Some(b"")).expect("json"),
             r#"{"kind":1,"requestId":"r","sequence":3}"#

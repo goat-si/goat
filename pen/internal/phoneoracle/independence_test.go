@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// The oracle and everything that checks Go against the Rust phone transport build without the phone bindings, so
-// deleting pen/mobile (mobile Go to Rust, phase 3) leaves them compiling and running.
+// The oracle and everything that checks Go against the Rust phone transport build without the Go phone bindings,
+// which mobile Pen L3-B deleted: a package at their old import path must not come back into this build.
 func TestTheOracleAndItsConsumersDoNotNeedThePhoneBindings(t *testing.T) {
 	const bindings = "github.com/goat-si/goat/apps/pen/mobile"
 	cmd := exec.Command("go", "list", "-deps", "-test", "./internal/phoneoracle", "./internal/interoptest",

@@ -315,6 +315,14 @@
           "description": "Whether multi-device memory sync over Pen is enabled on this host (default true).",
           "type": "boolean"
         },
+        "modelFavorites": {
+          "description": "Models the person starred in the model picker (goat-si/goat#6330; v1 `favorites`), in the\norder they were starred, each listed once, at most [MAX_MODEL_FAVORITES]. A person's setting,\nchanged only by `update_settings.setModelFavorites` (a paired phone may send it with\n`settings:write`). Left out while empty (the boot settings frame's wire budget); a host that\nkeeps stars says so with the phone capability `model_favorites`.",
+          "items": {
+            "$ref": "#/$defs/ModelFavorite"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
         "newWorktreesStartFromOrigin": {
           "default": true,
           "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",
@@ -686,6 +694,28 @@
         "90d"
       ],
       "type": "string"
+    },
+    "ModelFavorite": {
+      "description": "One starred model of the model picker (v1 `ModelFavorite`, packages/contracts/src/settings.ts:242).",
+      "properties": {
+        "model": {
+          "description": "The provider's model id: trimmed, non-empty, no control characters, at most\n[MAX_MODEL_FAVORITE_MODEL_CHARS] characters.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "provider": {
+          "description": "Provider instance id (v1 `ProviderInstanceId` slug: a letter, then letters, digits, `_` or\n`-`, at most 64 characters).",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model"
+      ],
+      "type": "object"
     },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",

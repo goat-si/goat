@@ -177,6 +177,212 @@ async fn code_join_end_to_end() {
     }
 }
 
+/// Review round 2, P1-a: a code join confirmed on the joining machine and held there (the other machine has not
+/// answered) while a whole account deletion runs and ends on it is refused with "account deletion is in progress" once
+/// the other machine's `go` comes: the joiner's mesh, mesh.json and offers.json stay as the deletion left them (its
+/// live invite included). The joiner replaces through P2-B's own port (`Membership::replace`) with the account fence
+/// set, as the wiring sets it. Fails without the deletion count checked in the fence (`Account::replace_mesh_fenced`):
+/// Go checks the deletion only on entry (`codejoin.go:464`), so the join replaces the mesh (`codejoin.go:689-706`).
+#[cfg(unix)] // the Unix control client
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_code_join_confirmed_before_a_deletion_is_refused_after_it() {
+    let a = scratch("member", &[]);
+    let an = start(
+        &a,
+        Setup {
+            sessions: true,
+            direct: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    let b = scratch("joiner", &["https://relay.example".to_owned()]);
+    let bn = start(
+        &b,
+        Setup {
+            no_port: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    bn.m.set_account_hooks(bn.acct.membership_hooks()).unwrap();
+    let start_mesh = bn.core.view().mesh_id.clone();
+    let mut watch = Client::verified(&an.sock).await;
+    watch.send(b"{\"op\":\"join.code.watch\"}\n").await;
+    watch.line().await;
+    let mut join = Client::verified(&bn.sock).await;
+    let addr = an.direct.unwrap();
+    join.send(
+        format!("{{\"op\":\"join.code\",\"address\":\"{addr}\",\"name\":\"joiner\"}}\n").as_bytes(),
+    )
+    .await;
+    let code = join.json().await;
+    assert_eq!(code["t"], "code", "{code}");
+    let id = watch.json().await["requests"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    join.send(b"{\"op\":\"confirm\"}\n").await;
+    let w = watch.json().await;
+    assert_eq!(w["requests"][0]["confirmed"], true, "{w}");
+    // the deletion runs to its end on the joiner while its join waits for the other machine
+    let del = call(
+        &bn.sock,
+        b"{\"op\":\"account.delete\",\"confirm\":true,\"confirmPhrase\":\"DELETE ACCOUNT\"}\n",
+    )
+    .await;
+    let del: serde_json::Value = serde_json::from_slice(&del).unwrap();
+    assert!(del["steps"].is_array(), "{del}");
+    assert!(!bn.acct.is_account_deleting());
+    let inv: serde_json::Value =
+        serde_json::from_slice(&call(&bn.sock, b"{\"op\":\"invite\",\"ttlMs\":60000}\n").await)
+            .unwrap();
+    assert!(inv["token"].is_string(), "{inv}");
+    let files = || ["mesh.json", "offers.json"].map(|f| std::fs::read(b.home.path(f)).ok());
+    let before = files();
+    assert!(before[1].is_some());
+    call(
+        &an.sock,
+        format!("{{\"op\":\"join.code.answer\",\"id\":\"{id}\",\"accept\":true}}\n").as_bytes(),
+    )
+    .await;
+    let end = join.json().await;
+    assert_eq!(end["error"], "account deletion is in progress", "{end}");
+    assert_eq!(
+        files(),
+        before,
+        "the refused join changed the joiner's files"
+    );
+    let v = bn.core.view();
+    assert_eq!(
+        (v.mesh_id.as_str(), v.members.len()),
+        (start_mesh.as_str(), 1)
+    );
+    // review round 3: the joiner sent no card, so the other machine signed no admit for it
+    let va = an.core.view();
+    assert_eq!(
+        va.members.len(),
+        1,
+        "the host admitted a joiner that refused"
+    );
+    assert!(
+        !va.members
+            .values()
+            .any(|m| m.node_id == bn.core.keys().node_id),
+        "the joiner is a member of the host's mesh"
+    );
+    assert!(!bn.m.joining_out());
+    an.stop().await;
+    bn.stop().await;
+}
+
+/// Review round 2, P1-a, the book's side: a replacement waiting for the account fence (`acct_save`) has not touched
+/// the invite book yet, so a deletion that begins meanwhile sweeps the live book (its invite cancelled), and the
+/// refused replacement writes no invite back: none is live afterwards and the mesh is the joiner's own. The test holds
+/// `acct_save` to stop the replacement at the fence and marks the deletion as `beginAccountDeletion` does, then
+/// sweeps as the deletion does (`cancel_all_live`). Fails when the old book is retired before the fence (the sweep
+/// finds the placeholder and cancels nothing, and the refusal's rollback reopens the old book with its live invite).
+#[cfg(unix)] // the Unix control client
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replacement_waiting_at_the_fence_leaves_the_book_to_the_deletion_sweep() {
+    let a = scratch("member", &[]);
+    let an = start(
+        &a,
+        Setup {
+            sessions: true,
+            direct: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    let b = scratch("joiner", &["https://relay.example".to_owned()]);
+    let bn = start(
+        &b,
+        Setup {
+            no_port: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    bn.m.set_account_hooks(bn.acct.membership_hooks()).unwrap();
+    let start_mesh = bn.core.view().mesh_id.clone();
+    let mut watch = Client::verified(&an.sock).await;
+    watch.send(b"{\"op\":\"join.code.watch\"}\n").await;
+    watch.line().await;
+    let mut join = Client::verified(&bn.sock).await;
+    let addr = an.direct.unwrap();
+    join.send(
+        format!("{{\"op\":\"join.code\",\"address\":\"{addr}\",\"name\":\"joiner\"}}\n").as_bytes(),
+    )
+    .await;
+    assert_eq!(join.json().await["t"], "code");
+    let id = watch.json().await["requests"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    join.send(b"{\"op\":\"confirm\"}\n").await;
+    watch.json().await;
+    let inv: serde_json::Value =
+        serde_json::from_slice(&call(&bn.sock, b"{\"op\":\"invite\",\"ttlMs\":60000}\n").await)
+            .unwrap();
+    assert!(inv["token"].is_string(), "{inv}");
+    // acct_save held on a thread of its own until `free` (bounded: a test that never frees it fails, not hangs)
+    let (held_tx, held) = std::sync::mpsc::channel();
+    let (free, free_rx) = std::sync::mpsc::channel::<()>();
+    let acct = Arc::clone(&bn.acct);
+    let holder = std::thread::spawn(move || {
+        let _save = acct.acct_save();
+        held_tx.send(()).unwrap();
+        assert!(
+            free_rx.recv_timeout(WAIT).is_ok(),
+            "acct_save was never freed"
+        );
+    });
+    held.recv_timeout(WAIT).unwrap();
+    call(
+        &an.sock,
+        format!("{{\"op\":\"join.code.answer\",\"id\":\"{id}\",\"accept\":true}}\n").as_bytes(),
+    )
+    .await;
+    // the replacement holds the admission lock and then waits for acct_save
+    until("the replacement began", || bn.m.admit.try_lock().is_err()).await;
+    // discipline-allow: test-fixed-sleep quiet window after the replacement began, so it reaches the fence and waits
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    bn.acct
+        .shared()
+        .deleting
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    bn.acct
+        .shared()
+        .deletions
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let now = bn.core.now_ms();
+    assert_eq!(
+        bn.acct.cancel_all_live(now),
+        Ok(1),
+        "the deletion's sweep missed the live invite"
+    );
+    free.send(()).unwrap();
+    holder.join().unwrap();
+    let end = join.json().await;
+    assert_eq!(end["error"], "account deletion is in progress", "{end}");
+    assert!(
+        !bn.m.book().any_live(now),
+        "the refused replacement wrote the invite back"
+    );
+    let v = bn.core.view();
+    assert_eq!(
+        (v.mesh_id.as_str(), v.members.len()),
+        (start_mesh.as_str(), 1)
+    );
+    bn.acct
+        .shared()
+        .deleting
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    an.stop().await;
+    bn.stop().await;
+}
+
 /// The refusals of `join.code` before any dial, and once the node is in a mesh with others.
 #[cfg(unix)] // the Unix control client
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -455,7 +661,8 @@ async fn status_follows_a_burn_to_its_admit() {
     let book = super::seams::invite_book(&an.acct).unwrap();
     let sub = subject_of(&j.sign_pub_b64(), j.noise_pub(), "j");
     let now = an.core.now_ms();
-    let inv = create_bound(&an.acct, book.as_ref(), sub, "m", now + 60_000, None).unwrap();
+    let since = book.epoch();
+    let inv = create_bound(&an.acct, book.as_ref(), sub, "m", now + 60_000, None, since).unwrap();
     let st = status_of(&an.core, book.as_ref(), "", "m").unwrap();
     assert_eq!((st.state.as_str(), st.expires_at), ("live", now + 60_000));
     // a join answers the offer nonce "n1": the admit and the burn

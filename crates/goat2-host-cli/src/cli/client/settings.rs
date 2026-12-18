@@ -259,6 +259,7 @@ pub(super) fn update_settings_frame(
         memory_semantic_enabled: None,
         automatic_git_fetch_interval: None,
         provider_order: None,
+        set_model_favorites: None,
         remote_live_access: None,
         notifications: None,
         proactive_bot: None,

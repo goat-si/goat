@@ -28,11 +28,6 @@ const FORBIDDEN_IDLE_PACKAGES = [
   "expo-sharing",
 ];
 
-const FORBIDDEN_IDLE_FILES = [
-  "apps/mobile/modules/goat-pen/index.ts",
-  "apps/mobile/src/native/lazy/penNative.ts",
-];
-
 const FUNCTIONS = new Set([
   "FunctionExpression",
   "ArrowFunctionExpression",
@@ -201,7 +196,6 @@ describe("useDetailRoutePreload", () => {
     for (const platform of ["ios", "android"] as const) {
       const graph = collectTransitiveGraph(entries, platform);
       expect(FORBIDDEN_IDLE_PACKAGES.filter((pkg) => graph.packages.has(pkg)), platform).toEqual([]);
-      expect(FORBIDDEN_IDLE_FILES.filter((file) => graph.files.has(file)), platform).toEqual([]);
     }
   });
 });

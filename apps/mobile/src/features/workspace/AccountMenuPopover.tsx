@@ -15,20 +15,39 @@ import { useMobilePreviewDemoState, setMobilePreviewDemoState } from "../showcas
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 
+/**
+ * `tabHeader` sits in WorkspaceTabHeader's 44pt leading slot, flush with the row's leading edge.
+ * `nativeHeader` is a UIKit bar item: the bar centers the frame itself and caps its height, so the
+ * circle is centered in a square frame that fits the iPad bar (IMG_1048: the 44pt frame with a
+ * left-aligned 38pt circle was clipped flat and sat lopsided in the item's glass capsule).
+ */
 export function AccountAvatarButton(props: {
   readonly label?: string;
   readonly onPress: () => void;
+  readonly variant?: "tabHeader" | "nativeHeader";
 }) {
   const gt = useSafeGT();
   const initial = (props.label?.trim().charAt(0) || "G").toUpperCase();
+  const nativeHeader = props.variant === "nativeHeader";
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={gt("Account menu")}
       onPress={props.onPress}
-      className="size-[44px] items-start justify-center active:opacity-80 android:size-[48px]"
+      hitSlop={nativeHeader ? 4 : undefined}
+      className={
+        nativeHeader
+          ? "size-[36px] items-center justify-center rounded-full active:opacity-80"
+          : "size-[44px] items-start justify-center active:opacity-80 android:size-[48px]"
+      }
     >
-      <View className="size-[38px] items-center justify-center rounded-full bg-primary">
+      <View
+        className={
+          nativeHeader
+            ? "size-[34px] items-center justify-center rounded-full bg-primary"
+            : "size-[38px] items-center justify-center rounded-full bg-primary"
+        }
+      >
         <Text className="font-goat-semibold text-base text-primary-foreground">{initial}</Text>
       </View>
     </Pressable>

@@ -1988,7 +1988,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
     // + allowedModelProviders (PRD Part 2, person only).
     // + enableComputerScreenCapture (Part 90 G-01, person only).
-    assert_eq!(descriptors.len(), 56);
+    // + modelFavorites (#6330, person only).
+    assert_eq!(descriptors.len(), 57);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2013,7 +2014,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     }
 
     // Populate optional fields (worktree_cleanup / cli_proxy_endpoint / lan_connections / direct_mode skip when None,
-    // memory_dream_authorized_providers when empty) to verify exact 1-to-1 parity.
+    // memory_dream_authorized_providers / allowed_model_providers / model_favorites when empty) to verify exact 1-to-1 parity.
     let populated = HostSettings {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
@@ -2021,6 +2022,10 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         memory_dream_authorized_providers: vec!["codex".to_owned()],
         allowed_model_providers: vec!["codex".to_owned()],
+        model_favorites: vec![goat2_contracts::ModelFavorite {
+            provider: "codex".to_owned(),
+            model: "gpt-6-luna".to_owned(),
+        }],
         // Left out of the JSON while true (its default).
         enable_computer_screen_capture: false,
         ..HostSettings::default()
@@ -2066,7 +2071,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     assert_eq!(agent_count, 21);
     // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only;
     // enableComputerScreenCapture (Part 90 G-01) made 34 and defaultExecutionMachine (#6216) made 35.
-    assert_eq!(person_count, 35);
+    // modelFavorites (#6330) made 36.
+    assert_eq!(person_count, 36);
 }
 
 #[test]
@@ -2208,6 +2214,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             mcp_eager_servers,
             disabled_built_in_skills,
             provider_order,
+            set_model_favorites,
             allowed_model_providers: _,
             remote_live_access: _,
             notifications: _,
@@ -2288,6 +2295,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
                 provider_order,
                 Some(vec!["omo".to_owned(), "pi".to_owned(), "codex".to_owned()])
             );
+            assert_eq!(set_model_favorites, None);
         }
         other => panic!("expected ClientFrame::UpdateSettings, got {other:?}"),
     }

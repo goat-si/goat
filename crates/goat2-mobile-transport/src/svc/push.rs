@@ -1,5 +1,5 @@
-//! Push device registration and the silent badge sync payload (Go `pen/mobile/push.go`,
-//! `apps/mobile/modules/goat-pen/go/push.go`, relay `pen/internal/relayserver/push_http.go`).
+//! Push device registration and the silent badge sync payload (ported from the
+//! deleted Go phone client's `push.go`; relay `pen/internal/relayserver/push_http.go`).
 //!
 //! A registration is signed with the phone's Ed25519 key over a canonical byte string and a millisecond timestamp the
 //! relay requires to grow per device. The entitlement goes as `Authorization: Bearer` only to an approved relay origin

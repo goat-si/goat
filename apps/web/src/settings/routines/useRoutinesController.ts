@@ -237,6 +237,8 @@ export function useRoutinesController({
                 ...item,
                 ...(input.boundThreadId !== undefined ? { boundThreadId: input.boundThreadId } : {}),
                 ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
+                ...(input.gateScript !== undefined ? { gateScript: input.gateScript } : {}),
+                ...(input.gateTimeoutMs !== undefined ? { gateTimeoutMs: input.gateTimeoutMs } : {}),
               }
             );
           }),

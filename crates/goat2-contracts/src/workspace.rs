@@ -25,7 +25,15 @@ pub enum WorkspaceStrategy {
         branch: Option<GitRefName>,
     },
     Worktree {
-        base_ref: GitRefName,
+        /// Absent: start from the repository's current `HEAD`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "GitRefName")]
+        base_ref: Option<GitRefName>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

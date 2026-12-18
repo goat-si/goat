@@ -263,7 +263,7 @@ fn tailscale_v6(ip: &Ipv6Addr) -> bool {
     s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
 }
 
-/// An address a phone dials as a direct candidate (pen/mobile isDialableDirectIP; pairing.ts directAddressAllowed):
+/// An address a phone dials as a direct candidate (pen/internal/phoneoracle DialableDirectIP; pairing.ts directAddressAllowed):
 /// RFC 1918, 100.64.0.0/10 or fc00::/7, never with an IPv6 zone or flow label.
 fn qr_dialable(a: &SocketAddr) -> bool {
     match a {

@@ -210,5 +210,5 @@ mod go_table {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use go_table::BLOCKED;

@@ -1,5 +1,5 @@
-//! Live failback of a phone socket to its node's primary relay (Go `apps/mobile/modules/goat-pen/go/failback.go`,
-//! `pen/mobile/failback.go`).
+//! Live failback of a phone socket to its node's primary relay (ported from the Go phone client's
+//! `failback.go`, deleted in mobile Pen L3-B).
 //!
 //! A dial gives the node's primary relay a head start, but a socket keeps the path it won for its whole life: one
 //! that landed on another relay while the primary blinked stays there. While a socket runs on a relay other than the

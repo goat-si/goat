@@ -202,7 +202,7 @@ describe("Titlebar & WCO topbar layout across Windows, Linux, macOS, and Web", (
     });
   });
 
-  it("macOS Desktop (hiddenInset): preserves 91px left traffic-light inset and 0 right WCO inset", async () => {
+  it("macOS Desktop (hiddenInset): keeps the 94px left traffic-light inset (Tahoe, 100% zoom) and 0 right WCO inset", async () => {
     await page.viewport(1440, 900);
     window.goat2Desktop = stubDesktop("darwin");
     const wco = installMockWco({ visible: false, x: 0, y: 0, width: 0, height: 0 });
@@ -215,14 +215,14 @@ describe("Titlebar & WCO topbar layout across Windows, Linux, macOS, and Web", (
 
     expect(document.documentElement.classList.contains("wco")).toBe(false);
     const threadToggle = host.querySelector<HTMLElement>('[data-sidebar="trigger"]')!;
-    expect(Math.round(threadToggle.getBoundingClientRect().left)).toBe(91);
+    expect(Math.round(threadToggle.getBoundingClientRect().left)).toBe(94);
     const chatHeader = host.querySelector<HTMLElement>("[data-chat-header]")!;
     expect(parseFloat(getComputedStyle(chatHeader).paddingRight)).toBe(13);
 
     ui.set({ mode: "bots", sidebarOpen: true });
     await vi.waitFor(() => expect(host.querySelector("[data-shared-topbar]")).not.toBeNull());
     const botToggle = host.querySelector<HTMLElement>('[data-sidebar="trigger"]')!;
-    expect(Math.round(botToggle.getBoundingClientRect().left)).toBe(91);
+    expect(Math.round(botToggle.getBoundingClientRect().left)).toBe(94);
     const topRight = host.querySelector<HTMLElement>("[data-top-right]")!;
     expect(parseFloat(getComputedStyle(topRight).paddingRight)).toBe(20);
   });

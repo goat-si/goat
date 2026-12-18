@@ -559,15 +559,6 @@ fn state_is_occluded(state: &Map<String, Value>) -> bool {
         || state.get("occluded") == Some(&Value::Bool(true))
 }
 
-fn bytes_fingerprint(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
 fn push_warning_unique(warnings: &mut Vec<String>, warning: &str) {
     if !warnings.iter().any(|w| w == warning) && warnings.len() < 4 {
         warnings.push(warning.to_owned());

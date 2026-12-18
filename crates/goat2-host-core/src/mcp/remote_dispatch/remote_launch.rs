@@ -308,6 +308,23 @@ pub(super) async fn launch_on_remote_peer(
     let fallback_model_selection = caller_card
         .map(|card| card.engine.model_selection.without_persistence())
         .or_else(|| resolve_outside_client_model_selection(host, None));
+    // Older Pen 2 peers require `baseRef` on the worktree strategy; normalizing omission to
+    // explicit `HEAD` when not explicitly requesting `startFromOrigin: true` keeps them working
+    // with zero behavior difference.
+    let outbound_workspace_strategy = workspace_strategy.map(|strategy| match strategy {
+        WorkspaceStrategy::Worktree {
+            base_ref: None,
+            branch,
+            start_from_origin,
+            submodules,
+        } if start_from_origin != Some(true) => WorkspaceStrategy::Worktree {
+            base_ref: goat2_contracts::GitRefName::parse("HEAD"),
+            branch,
+            start_from_origin,
+            submodules,
+        },
+        other => other,
+    });
     let body = PeerRpcBody::LaunchThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode,
@@ -321,7 +338,7 @@ pub(super) async fn launch_on_remote_peer(
         fallback_model_selection,
         runtime_mode,
         interaction_mode: client.supports_interaction_mode.then_some(interaction_mode),
-        workspace_strategy,
+        workspace_strategy: outbound_workspace_strategy,
         message,
         notify_on_completion,
         report_delivery,

@@ -30,6 +30,43 @@ pub const HOST_SETTINGS_FILE_VERSION: u32 = 1;
 /// Most provider instance ids [HostSettings::provider_order] may hold (goat-si/goat#4257).
 pub const MAX_PROVIDER_ORDER: usize = 128;
 
+/// Most models [HostSettings::model_favorites] may hold, and most changes one `update_settings`
+/// `setModelFavorites` may carry (goat-si/goat#6330).
+pub const MAX_MODEL_FAVORITES: usize = 256;
+
+/// Most characters a [ModelFavorite::model] may hold.
+pub const MAX_MODEL_FAVORITE_MODEL_CHARS: usize = 256;
+
+/// One starred model of the model picker (v1 `ModelFavorite`, packages/contracts/src/settings.ts:242).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFavorite {
+    /// Provider instance id (v1 `ProviderInstanceId` slug: a letter, then letters, digits, `_` or
+    /// `-`, at most 64 characters).
+    #[schemars(length(min = 1, max = 64))]
+    pub provider: String,
+    /// The provider's model id: trimmed, non-empty, no control characters, at most
+    /// [MAX_MODEL_FAVORITE_MODEL_CHARS] characters.
+    #[schemars(length(min = 1, max = 256))]
+    pub model: String,
+}
+
+/// One star (`favorite: true`) or unstar (`false`) in `update_settings.setModelFavorites` (v1
+/// `setModelFavorites`, packages/shared/src/serverSettings.ts:416-431): a star adds the model at the
+/// end unless it is already listed, an unstar removes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFavoriteChange {
+    /// See [ModelFavorite::provider].
+    #[schemars(length(min = 1, max = 64))]
+    pub provider: String,
+    /// See [ModelFavorite::model].
+    #[schemars(length(min = 1, max = 256))]
+    pub model: String,
+    /// Whether the model is starred after this change.
+    pub favorite: bool,
+}
+
 /// When the bot name badge is shown beside the agent cursor.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
@@ -534,6 +571,15 @@ pub struct HostSettings {
     #[ts(as = "Option<Vec<String>>", optional)]
     #[schemars(length(max = 128))]
     pub provider_order: Vec<String>,
+    /// Models the person starred in the model picker (goat-si/goat#6330; v1 `favorites`), in the
+    /// order they were starred, each listed once, at most [MAX_MODEL_FAVORITES]. A person's setting,
+    /// changed only by `update_settings.setModelFavorites` (a paired phone may send it with
+    /// `settings:write`). Left out while empty (the boot settings frame's wire budget); a host that
+    /// keeps stars says so with the phone capability `model_favorites`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ModelFavorite>>", optional)]
+    #[schemars(length(max = 256))]
+    pub model_favorites: Vec<ModelFavorite>,
     /// How far people on other machines and paired phones reach this machine's live surfaces
     /// (devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner
     /// 2026-12-09 opt-out). A person's setting: agents never change it ([crate::live_access]).
@@ -719,6 +765,7 @@ impl Default for HostSettings {
             cli_proxy_enabled: false,
             cli_proxy_endpoint: None,
             provider_order: Vec::new(),
+            model_favorites: Vec::new(),
             remote_live_access: crate::RemoteLiveAccess::default(),
             notifications: crate::HostNotificationSettings::default(),
             proactive_bot: crate::ProactiveBotSettings::default(),
@@ -864,6 +911,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cli_proxy_endpoint: Option<String>,
         #[serde(default, deserialize_with = "provider_order::deserialize_file")]
         provider_order: Vec<String>,
+        #[serde(default, deserialize_with = "model_favorites::deserialize_file")]
+        model_favorites: Vec<ModelFavorite>,
         #[serde(default)]
         remote_live_access: crate::RemoteLiveAccess,
         #[serde(default)]
@@ -933,6 +982,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cli_proxy_enabled: f.cli_proxy_enabled,
         cli_proxy_endpoint: f.cli_proxy_endpoint,
         provider_order: f.provider_order,
+        model_favorites: f.model_favorites,
         remote_live_access: f.remote_live_access,
         notifications: f.notifications.normalized(),
         proactive_bot: f.proactive_bot.normalized(),
@@ -946,7 +996,7 @@ pub mod provider_order {
 
     /// v1 `ProviderInstanceId` (contracts providerInstance.ts slug): a letter, then letters,
     /// digits, `_` or `-`, at most 64 characters.
-    fn is_instance_id(id: &str) -> bool {
+    pub(crate) fn is_instance_id(id: &str) -> bool {
         let mut chars = id.chars();
         id.len() <= 64
             && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -1001,6 +1051,111 @@ pub mod provider_order {
         d: D,
     ) -> Result<Vec<String>, D::Error> {
         Vec::<String>::deserialize(d).map(keep_valid)
+    }
+}
+
+/// [HostSettings::model_favorites] and the `update_settings.setModelFavorites` changes that edit it
+/// (goat-si/goat#6330).
+pub mod model_favorites {
+    use serde::{Deserialize, Deserializer, de};
+
+    use super::{
+        MAX_MODEL_FAVORITE_MODEL_CHARS, MAX_MODEL_FAVORITES, ModelFavorite, ModelFavoriteChange,
+    };
+
+    /// A provider instance id and a model id a favorite may name. The model id is what v1's
+    /// `TrimmedNonEmptyString` takes, bounded, without control characters.
+    fn is_valid(provider: &str, model: &str) -> bool {
+        super::provider_order::is_instance_id(provider)
+            && !model.is_empty()
+            && model.trim() == model
+            && model.chars().count() <= MAX_MODEL_FAVORITE_MODEL_CHARS
+            && !model.chars().any(char::is_control)
+    }
+
+    /// At most [MAX_MODEL_FAVORITES] changes, each naming a valid provider and model. The error
+    /// names no model.
+    pub fn clean_changes(
+        changes: Vec<ModelFavoriteChange>,
+    ) -> Result<Vec<ModelFavoriteChange>, &'static str> {
+        if changes.len() > MAX_MODEL_FAVORITES {
+            return Err("setModelFavorites lists more than 256 changes");
+        }
+        if changes.iter().any(|c| !is_valid(&c.provider, &c.model)) {
+            return Err("setModelFavorites holds an invalid provider instance id or model id");
+        }
+        Ok(changes)
+    }
+
+    /// For the `update_settings` field: absent stays absent, null and invalid changes are refused.
+    pub fn deserialize_present<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Vec<ModelFavoriteChange>>, D::Error> {
+        clean_changes(Vec::<ModelFavoriteChange>::deserialize(d)?)
+            .map(Some)
+            .map_err(de::Error::custom)
+    }
+
+    /// The list after `changes`, in order, as v1 applies them: a star adds a model not yet listed at
+    /// the end, an unstar removes it. Refuses a result over [MAX_MODEL_FAVORITES] and leaves
+    /// `favorites` unchanged then.
+    pub fn apply(
+        favorites: &mut Vec<ModelFavorite>,
+        changes: &[ModelFavoriteChange],
+    ) -> Result<(), &'static str> {
+        let mut next = favorites.clone();
+        for change in changes {
+            let listed = next
+                .iter()
+                .position(|f| f.provider == change.provider && f.model == change.model);
+            match (change.favorite, listed) {
+                (true, None) => next.push(ModelFavorite {
+                    provider: change.provider.clone(),
+                    model: change.model.clone(),
+                }),
+                (false, Some(at)) => {
+                    next.remove(at);
+                }
+                (true, Some(_)) | (false, None) => {}
+            }
+        }
+        if next.len() > MAX_MODEL_FAVORITES {
+            return Err("A computer keeps at most 256 favorite models. Unstar one first.");
+        }
+        *favorites = next;
+        Ok(())
+    }
+
+    /// The stored list with invalid entries and repeats dropped and cut to [MAX_MODEL_FAVORITES], so a
+    /// hand-edited settings.json still reads and never broadcasts a bad list.
+    pub fn keep_valid(favorites: Vec<ModelFavorite>) -> Vec<ModelFavorite> {
+        let mut out: Vec<ModelFavorite> = Vec::new();
+        for favorite in favorites {
+            if out.len() == MAX_MODEL_FAVORITES {
+                break;
+            }
+            if is_valid(&favorite.provider, &favorite.model)
+                && !out
+                    .iter()
+                    .any(|f| f.provider == favorite.provider && f.model == favorite.model)
+            {
+                out.push(favorite);
+            }
+        }
+        out
+    }
+
+    /// For `settings.json`: see [keep_valid]. An entry that is not a favorite object is dropped too.
+    pub(crate) fn deserialize_file<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<ModelFavorite>, D::Error> {
+        let entries = Vec::<serde_json::Value>::deserialize(d)?;
+        Ok(keep_valid(
+            entries
+                .into_iter()
+                .filter_map(|entry| serde_json::from_value(entry).ok())
+                .collect(),
+        ))
     }
 }
 
@@ -1113,6 +1268,131 @@ mod tests {
         assert_eq!(order.len(), MAX_PROVIDER_ORDER);
         assert_eq!(&order[..3], ["omo", "pi", "p0"]);
         assert!(provider_order::clean(order).is_ok());
+    }
+
+    fn favorite(provider: &str, model: &str) -> ModelFavorite {
+        ModelFavorite {
+            provider: provider.into(),
+            model: model.into(),
+        }
+    }
+
+    fn change(provider: &str, model: &str, favorite: bool) -> ModelFavoriteChange {
+        ModelFavoriteChange {
+            provider: provider.into(),
+            model: model.into(),
+            favorite,
+        }
+    }
+
+    #[test]
+    fn model_favorite_changes_apply_in_order_like_v1() {
+        let mut list = vec![favorite("codex", "gpt-6-luna")];
+        model_favorites::apply(
+            &mut list,
+            &[
+                change("claudeAgent", "opus", true),
+                change("codex", "gpt-6-luna", true),
+                change("codex", "gpt-6-luna", false),
+                change("grok", "never-starred", false),
+                change("codex", "gpt-6-luna", true),
+            ],
+        )
+        .expect("applies");
+        assert_eq!(
+            list,
+            [
+                favorite("claudeAgent", "opus"),
+                favorite("codex", "gpt-6-luna")
+            ]
+        );
+
+        let mut full: Vec<ModelFavorite> = (0..MAX_MODEL_FAVORITES)
+            .map(|i| favorite("codex", &format!("m{i}")))
+            .collect();
+        let before = full.clone();
+        assert!(model_favorites::apply(&mut full, &[change("codex", "more", true)]).is_err());
+        assert_eq!(full, before, "a refused change leaves the list as it was");
+        model_favorites::apply(
+            &mut full,
+            &[change("codex", "m0", false), change("codex", "more", true)],
+        )
+        .expect("room made in the same change");
+        assert_eq!(full.last(), Some(&favorite("codex", "more")));
+    }
+
+    #[test]
+    fn update_settings_refuses_null_and_malformed_model_favorite_changes() {
+        let frame = |changes: serde_json::Value| {
+            serde_json::from_value::<crate::ClientFrame>(serde_json::json!({
+                "type": "update_settings",
+                "reqId": "r1",
+                "clientRequestId": "c1",
+                "setModelFavorites": changes,
+            }))
+        };
+        let ok = frame(
+            serde_json::json!([{ "provider": "codex", "model": "gpt-6-luna", "favorite": true }]),
+        )
+        .expect("valid change decodes");
+        let crate::ClientFrame::UpdateSettings {
+            set_model_favorites,
+            ..
+        } = ok
+        else {
+            panic!("update_settings");
+        };
+        assert_eq!(
+            set_model_favorites,
+            Some(vec![change("codex", "gpt-6-luna", true)])
+        );
+        let too_many: Vec<_> = (0..=MAX_MODEL_FAVORITES)
+            .map(|i| serde_json::json!({ "provider": "codex", "model": format!("m{i}"), "favorite": true }))
+            .collect();
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!([{ "provider": "../etc", "model": "m", "favorite": true }]),
+            serde_json::json!([{ "provider": "codex", "model": " m", "favorite": true }]),
+            serde_json::json!([{ "provider": "codex", "model": "", "favorite": true }]),
+            serde_json::json!([{ "provider": "codex", "model": "a\u{7}b", "favorite": true }]),
+            serde_json::json!([{ "provider": "codex", "model": "x".repeat(257), "favorite": true }]),
+            serde_json::json!([{ "provider": "codex", "model": "m" }]),
+            serde_json::Value::Array(too_many),
+        ] {
+            assert!(frame(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn settings_file_keeps_only_valid_distinct_model_favorites() {
+        let mut entries = vec![
+            serde_json::json!({ "provider": "codex", "model": "gpt-6-luna" }),
+            serde_json::json!({ "provider": "codex", "model": "gpt-6-luna" }),
+            serde_json::json!({ "provider": "../etc", "model": "m" }),
+            serde_json::json!("not a favorite"),
+            serde_json::json!({ "provider": "claudeAgent", "model": "opus" }),
+        ];
+        entries.extend(
+            (0..300).map(|i| serde_json::json!({ "provider": "codex", "model": format!("m{i}") })),
+        );
+        let file = serde_json::json!({ "version": 1, "settings": { "modelFavorites": entries } });
+        let read: HostSettingsFile = serde_json::from_value(file).expect("settings file reads");
+        let list = read.settings.model_favorites;
+        assert_eq!(list.len(), MAX_MODEL_FAVORITES);
+        assert_eq!(
+            &list[..3],
+            [
+                favorite("codex", "gpt-6-luna"),
+                favorite("claudeAgent", "opus"),
+                favorite("codex", "m0")
+            ]
+        );
+        let empty: HostSettingsFile =
+            serde_json::from_str(r#"{"version":1,"settings":{}}"#).expect("older file reads");
+        assert!(empty.settings.model_favorites.is_empty());
+        // Left out while empty, so the boot settings frame keeps its size.
+        let written = serde_json::to_value(HostSettings::default()).expect("serializes");
+        assert!(written.get("modelFavorites").is_none(), "{written}");
     }
 
     #[test]

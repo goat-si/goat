@@ -419,6 +419,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "board_subscription",
         "board_thread_board",
         "board_thread_boards",
+        "bot_waits_snapshot",
+        "bot_wait_cancel_result",
+        "team_routines_list_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

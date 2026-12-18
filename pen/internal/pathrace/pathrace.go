@@ -1,6 +1,6 @@
 // Package pathrace opens a kind 0x01 (or service-pair) session to a node by racing its paths: direct candidates first
 // (contract "Direct listener"), then every relay (contract "Several relays"). It is shared by the node (internal/daemon)
-// and the phone client (pen/mobile), so it holds nothing but the race.
+// and the reference phone (internal/phoneoracle), so it holds nothing but the race.
 package pathrace
 
 import (
