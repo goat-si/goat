@@ -313,3 +313,31 @@ pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receiver: &H
     assert_eq!(claims, 1);
     assert!(View::read(owner).await.unwrap().hub.clean.is_some());
 }
+
+/// Debug builds give each await of a nested future its own stack slot, so a large leaf future is
+/// paid again in every caller's poll frame. The ~25 KB Pen RPC future carried inline through the
+/// Hub copy path (tick, flush, replicate, seal, send) overflowed 2 MiB test and tokio worker
+/// stacks. With the RPC boxed in `Mesh::ask_with_features` these futures stay near 8 KB.
+#[test]
+fn hub_write_and_copy_futures_stay_small_for_debug_stacks() {
+    fn size<'a, F: std::future::Future>(_: &impl Fn(&'a Host) -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+    fn claim_size<'a, F: std::future::Future>(
+        _: &impl Fn(&'a Host, &'a mut (dyn FnMut() + Send), &'a mut (dyn FnMut(&str) + Send)) -> F,
+    ) -> usize {
+        std::mem::size_of::<F>()
+    }
+    const BUDGET: usize = 16 * 1024;
+    for (name, bytes) in [
+        ("begin", size(&begin)),
+        ("flush", size(&flush)),
+        ("tick", size(&tick)),
+        ("claim_timers", claim_size(&claim_timers)),
+    ] {
+        assert!(
+            bytes <= BUDGET,
+            "{name} future is {bytes} bytes, over {BUDGET}"
+        );
+    }
+}

@@ -203,7 +203,10 @@ impl Mesh {
                 features,
             ));
         }
-        let (response, boards) = fleet_hub_rpc(host, device, req).await?;
+        // Boxed because the Pen RPC future is about 25 KB. Inline, every Hub path above it (write
+        // admission, the background copy in tick, timer claims) carries it in each of its await
+        // slots, and in debug builds that overflowed 2 MiB test and tokio worker stacks.
+        let (response, boards) = Box::pin(fleet_hub_rpc(host, device, req)).await?;
         Ok((
             serde_json::from_value(response).map_err(|e| e.to_string())?,
             FleetHubFeatures { boards },

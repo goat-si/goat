@@ -327,10 +327,12 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     caps.as_array_mut()
         .unwrap()
         .push(json!(goat2_contracts::LIVE_ACCESS_CAPABILITY));
-    // Thread boards: board_ws/1 frames, and board_ws/2 channel updates (Board v2, #6240).
+    // Thread boards: board_ws/1 frames, board_ws/2 channel updates (Board v2, #6240), and the
+    // person's resolve of a Needs-you item (board_resolve/1, #6280).
     caps.as_array_mut().unwrap().extend([
         json!(goat2_contracts::BOARD_WS_CAPABILITY),
         json!(goat2_contracts::BOARD_WS_V2_CAPABILITY),
+        json!(goat2_contracts::BOARD_RESOLVE_CAPABILITY),
     ]);
     // Per-frame zstd on JSON frames and its pinned dictionary follow GOAT2_CLIENT_WS_ZSTD (served unless 0/false/off, P14-3).
     if goat2_host::ws::client_ws_zstd_from_env(
