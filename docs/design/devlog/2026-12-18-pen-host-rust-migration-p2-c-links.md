@@ -1,0 +1,114 @@
+# Pen host Rust migration, P2-C: relay links
+
+## Goal
+
+Lane P2-C of [the Phase 0 blueprint](./2026-12-18-pen-host-rust-migration-phase0.md) ("Phase 2", P2-C row; D9), on top
+of [P2-A](./2026-12-18-pen-host-rust-migration-p2-a-runtime-control.md) (`Lane` / `Install`, `LinkDriver`, the relay
+board, the zero-relay gate). It gives the Rust node real relay uplinks: one uplink slot per relay over
+`goat2-pen-net`'s `Uplink`, relay recovery (learned and fallback relays), the wake check, renewal of every uplink
+after an entitlement change, 4409 handling, op `relays`, and the `relay add`, `rm`, `ls` and `download` verbs.
+Class C4 (control op, persisted relay state, network behaviour shared with the Go node).
+
+## Baseline & Audit Evidence
+
+Baseline: `goat2` at `ac4529f02a` (#6300, P2-A), 2026-12-18.
+
+- Observed: `crates/goat2-pen-node/src/links/mod.rs` holds only the owner doc; `goat2-pen-cli`'s `relay` verb answers
+  `pen: relay is not supported by goat2-pen-rust yet` (exit 2).
+- Observed (P2-A): with the zero-relay gate open, configured relays and no `LinkDriver`, `Daemon::run` refuses the start
+  (`runtime/reach.rs` `uplinks_unsupported`). `start_uplinks` opens one board slot per configured relay as
+  `connecting` and calls `LinkDriver::start` under the link lifecycle lock with the board generation; `stop_uplinks`,
+  the gate's hold and the fail-closed transition call `LinkDriver::stop` under the same lock. The reach loop
+  (`reach_loop`, `meant_to_be_reached`, the saved invite book) is P2-A's already; P2-C plugs into it.
+- Observed (Go): one slot per relay with its own `Uplink` sharing one accept queue; 4409 is `replaced` and dials again
+  after 10 s doubling to 60 s; not-live-member is `parked`; `up` rewrites `daemon.json`
+  (`pen/internal/daemon/daemon.go:754-1125`). Wake: every 5 s, a wall clock that ran more than 10 s ahead of the awake
+  clock redials every uplink (`wake.go`). Recovery: with this build's relay list and a configured relay on it, three
+  checks over 30 s with no configured or learned uplink up open fallback uplinks on the list's other relays; a member
+  answering on one makes it learned (`relays-learned.json`, under the configured list it was learned with); an explicit
+  relay change forgets them (`relayrecovery.go`). Renewal: one relay at a time, in band when the relay offers
+  `cap:1:auth-refresh`, else make-before-break with a fresh uplink the relay takes by its first pong or the 4409 it
+  sends the old one; a 4409 within 30 s of a given-up renewal redials at once (`uplink_renew.go`).
+- Observed (Go CLI): `relay add|rm <url>` edits the list offline under the state lock, or sends op `relays` to the
+  daemon (`setRelays`, `shared.go:163-190`); `relay ls` prints the daemon's relay states or `daemon not running`;
+  `relay download [url]` prints or sets `downloadRelay` (`relaycmd.go:37-187,762-830`).
+- Coordinator decision (2026-12-18, origin thread): op `relays` is P2-C's (the D9 table listed it under P2-B); P2-B's
+  `reconnect` calls a public links helper.
+
+## Plan
+
+Files (lane scope only): `crates/goat2-pen-node/src/links/**`, `crates/goat2-pen-node/tests/p2c_*.rs`,
+`crates/goat2-pen-cli/src/verbs/relay/**` (`serve` and `check` stay unsupported for P3-0), this devlog. No manifest,
+lock, `lib.rs`, `runtime/`, `control/`, `up.rs`, `common.rs` or Go change. Every file stays under 850 lines.
+
+### Node (`links/`)
+
+- `mod.rs`: `LinksLane` (implements `Lane`) holding `Arc<Links>`. `install` loads the identity from the home, installs
+  the `LinkDriver`, registers op `relays`, and one task that runs the wake and recovery loops and, on stop, waits for
+  every uplink task to end (drained within P2-A's bound). `LinkOptions`: this build's relay list for recovery
+  (`None` = off, `GOAT2_PEN_RELAY_RECOVERY=off`), the fallback delay (30 s), the 4409 backoff (10 s / 60 s), the renewal
+  gap and timeout (3 s / 20 s), the net environment of the uplinks, the clock of the wake and recovery loops (sleeps,
+  awake reading, wall reading; tests pass `ManualClock`), the entitlement source (P2-G; none gives no token).
+- `slots.rs`: the driver. Its own `Mutex<State>` (slots, board generation, fallback on, renewals, learned relays,
+  abandoned renewals, run token) is taken after P2-A's link lifecycle lock and before the board and hub, never the other
+  way. Each slot owns an `Uplink` on the shared `AcceptQueue` and a `Cancel` child of the run token; its callbacks
+  set the slot's state and report it to the board with the generation of the current slot list (a retired or not yet
+  swapped slot reports nothing): `up`, `connecting`, `replaced` (4409), `parked` (not-live-member), round trips.
+  A change of the slot list (learned, fallback on or off) reopens the board with every slot's current state under the
+  lifecycle lock. `stop` cancels every slot and renewal and turns fallback off. `daemon.json` is rewritten on up and
+  4409 while the node runs.
+- `plan.rs`: `relayPlan` (configured, learned, fallback by origin), `onList`, `relays-learned.json` (load at
+  install, forgotten when learned under another configured list, last 8 kept), `CleanRelays`, `ValidRelays`,
+  `DownloadRelayOf`, `downloadOrigin`.
+- `recovery.rs`: the recovery loop (three checks over the fallback delay), `setFallback`, `noteMemberRelay` (public,
+  for P2-D's sessions), `forgetLearnedRelays`.
+- `wake.rs`: the wake loop (5 s, a jump over 10 s redials every uplink, counts the wake on a `watch` channel other
+  lanes subscribe to for the entitlement refresh, relay winners and addresses).
+- `renew.rs`: `renewUplinks` (public, for P2-G), in-band renewal, `renewSlot` make-before-break, abandoned renewals.
+- `ops.rs`: op `relays` (`setRelays`: clean, validate, save, forget learned, restart the uplinks, answer `status`) and
+  the public `reload_relays` P2-B's `reconnect` calls.
+
+### CLI (`verbs/relay/`)
+
+`mod.rs` dispatch with Go's usage and unknown-command texts; `edit.rs` (`add`, `rm`: offline under the state lock with
+`relaysOff` on an empty list, or op `relays` on a checked connection to a Rust daemon); `ls.rs`; `download.rs`.
+
+### Tests (proof)
+
+- Unit: plan and on-list rules, learned file round trip and its configured-list rule, wake jump arithmetic, recovery
+  counting, clean/valid relays, download origin, CLI texts on scratch homes (offline and with an in-process daemon).
+- `tests/p2c_links.rs` (live, Go `relay serve --plain` built from this checkout, every child waited for before any
+  deadline): `Daemon::install(&LinksLane)` brings the uplink `up` in `status` and the snapshot; the reach gate holds
+  a solo node `anonymous` and opens and closes with a reach policy; a second uplink with the node's identity makes the
+  relay end the node's uplink 4409 (`replaced`) and the node takes it back; op `relays` adds and removes relays
+  (uplink up on the new one, `config.json` saved, bad lists refused with Go's text); a wake jump on the manual clock
+  redials every uplink and a tick without one does not; recovery opens a fallback uplink after three failed checks and
+  learns it, closes the other fallbacks, and a restart reopens the learned relay; renewal moves the uplink to a fresh
+  socket without leaving `up`; stop and the fail-closed state end every uplink task.
+
+Gates: `cargo test --locked -p goat2-pen-node -p goat2-pen-cli`; `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli
+--all-targets -- -D warnings`; `cargo fmt --all --check`; `python3 scripts/check-layers.py` (both modes);
+`pnpm check:ratchets` (`rust-file-lines-over-1000` stays 132/134); `node scripts/check-discipline.ts`; `git diff --check`.
+
+## Decisions
+
+(filled in during the build)
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/c6021f6e` | P2-C thread | `links/`, `relay` verbs, `tests/p2c_*.rs`, this entry | see PR (2026-12-18) |
+
+## Verification Proofs
+
+(filled in at Check)
+
+## Review
+
+(filled in after the plan audit and code review)
+
+## Open Gaps
+
+(filled in at Done)
+
