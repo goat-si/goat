@@ -98,7 +98,37 @@ P3-A, P3-B, P3-C, P3-E, P2-A or P2-C changed.
 - Push: Go's outcome-and-error pair is `Ok(Delivered)`, `Ok(TokenGone)` or `Err(text)`; dropping a send cancels
   it; `HTTPS_PROXY` is not honoured; APNs refuses a gateway without HTTP/2; an absurd `ttlSec` is 400 instead of
   wrapping; start-up errors keep Go's prefixes with the OS's own reason text.
-- Flags: Go's hexadecimal float syntax is refused by the float flags.
+- Flags: Go's hexadecimal float syntax is refused by the float flags; a key file that is not valid JSON is refused
+  as in Go, but the decoder's own words after `invalid JSON: ` are serde_json's.
+- Durability, stricter than Go: on unix a failed folder sync after a state file's rename is an error (the meter
+  keeper retries; the push store keeps its journal and retries compaction, and a `.seen` file whose folder sync
+  failed is synced again before the next record, else 503). A push store holding more devices or tombstones than
+  the configured limits loads whole (Go drops the excess and then compacts it away); the limits refuse only new
+  devices. A notify reserves its delivery queue slots before it writes its dedupe records, so a full queue can no
+  longer turn a retry into a duplicate. The entitlement key store keeps the digest of the very bytes its keys came
+  from (Go hashes the file again).
+
+## Review
+
+Round 1, Codex `gpt-6.3-astra` (high, default tier), on `0834a5af`: REQUEST CHANGES, 2 P0, 8 P1, 2 P2. All fixed,
+each with a test that failed before the fix:
+
+- P0 push store: lower limits at start erased registrations and tombstones; a failed folder sync after the
+  snapshot rename could be followed by a journal truncation (both inherited from Go). Fixed as above.
+- P1 the accept-time admission guard was dropped when a connection was upgraded: it now lives in the stream, so a
+  WebSocket holds its place in the caps until it closes (`p3d_an_upgraded_socket_holds_its_place_in_the_caps`).
+- P1 the public accept loop was detached at the drain deadline and its failures unobserved: it is supervised, a
+  non-temporary accept error ends serving with Go's `accept tcp` text, and past the grace period every remaining
+  connection is dropped (`p3d_shutdown_drops_what_is_still_open_after_the_grace_period`).
+- P1 `Grant` lacked `IssuedAt`, `IsUnmetered`, `ControlRate`, `ControlBurst`: added; the account-room ports
+  and the kick see every policy field (`p3d_the_grant_reaches_the_meter_quota_and_kick_whole`).
+- P1 key digest and keys from different reads; a malformed `x` beside a good `pub`; four origin and float
+  parsing differences (`https://bücher.example`, `https://example.org?`, `https://x%zz.test`, `+NaN`): fixed,
+  and the differential test now runs 58 command lines against the Go binary.
+- P1 notify queue capacity lost between plan and dedupe write: slots are reserved first.
+- P1 three Clippy findings: fixed.
+- P2 the push HTTP client's pool release could wait past the request deadline; the connection tests could pass on
+  a timed-out read or a sleep: fixed.
 
 ## Verification Proofs
 
