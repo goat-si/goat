@@ -24,6 +24,7 @@ android {
   defaultConfig {
     minSdkVersion rootProject.ext.minSdkVersion
     targetSdkVersion rootProject.ext.targetSdkVersion
+    consumerProguardFiles '../../../../../native/android/libs/goat-terminal-core/consumer-rules.pro'
 
     def requestedArchitectures = project.findProperty('reactNativeArchitectures')
     if (requestedArchitectures) {

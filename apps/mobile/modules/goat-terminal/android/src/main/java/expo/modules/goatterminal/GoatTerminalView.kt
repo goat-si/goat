@@ -17,7 +17,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private val onResize by EventDispatcher()
   private val onCapture by EventDispatcher()
 
-  private val coreView = GoatTerminalCoreView(context).apply {
+  private val coreView = GoatTerminalCoreView(context, bridgeProvider = { GhosttyTerminalNativeBridge }).apply {
     onInput = { payload -> this@GoatTerminalView.onInput(payload) }
     onResize = { payload -> this@GoatTerminalView.onResize(payload) }
     onCapture = { payload -> this@GoatTerminalView.onCapture(payload) }

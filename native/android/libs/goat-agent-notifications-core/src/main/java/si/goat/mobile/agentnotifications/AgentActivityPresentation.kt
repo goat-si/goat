@@ -35,7 +35,7 @@ internal enum class ActivityPhase(
     "Answer",
     "Answer",
     "agent_activity_input",
-    0xFF2563EB.toInt(),
+    0xFF4F46E5.toInt(),
   ),
   STALE(
     "Waiting",
@@ -43,7 +43,7 @@ internal enum class ActivityPhase(
     "Waiting",
     "Open",
     "agent_activity_waiting",
-    0xFF6B7280.toInt(),
+    0xFF64748B.toInt(),
   ),
   COMPLETED(
     "Done",
@@ -59,7 +59,7 @@ internal enum class ActivityPhase(
     "Failed",
     "Open",
     "agent_activity_failed",
-    0xFFE11D48.toInt(),
+    0xFFDC2626.toInt(),
   );
 
   val needsUser get() = this == APPROVAL || this == INPUT
@@ -170,7 +170,7 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
   private fun statusLine(context: Context, row: ActivityRow, trailing: String): CharSequence =
     SpannableStringBuilder().apply {
       val status = ActivityPhase.forStatus(row.status)
-      val color = if (status != null) resolveActivityColor(context, status.colorName, status.fallbackColor) else resolveActivityColor(context, "agent_activity_waiting", 0xFF6B7280.toInt())
+      val color = if (status != null) resolveActivityColor(context, status.colorName, status.fallbackColor) else resolveActivityColor(context, "agent_activity_waiting", 0xFF64748B.toInt())
       append(tinted(row.status, color, bold = true))
       append(" ").append(row.title)
       // Promoted cards drop text color, so the separator has to do the work of the dimming.
@@ -178,7 +178,7 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
         val start = length
         append(" · ").append(trailing)
         setSpan(
-          ForegroundColorSpan(resolveActivityColor(context, "agent_activity_waiting", 0xFF6B7280.toInt())),
+          ForegroundColorSpan(resolveActivityColor(context, "agent_activity_waiting", 0xFF64748B.toInt())),
           start,
           length,
           Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
