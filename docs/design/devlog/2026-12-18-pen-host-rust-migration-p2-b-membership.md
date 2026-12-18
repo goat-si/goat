@@ -109,7 +109,7 @@ On `goat/a0a91478`, base `ac4529f02a` (macOS, Go oracle built from this checkout
   mesh.json byte-equal, A still a member, mutating ops refused); adopting a locked joined set fails the node closed with
   mesh.json unchanged; a merge on an unwritable home is published, answered 4507 and shown in `saveError`, then taken
   once the folder is writable; a join on an unwritable home leaves the old view and mesh; `lock on` refused with no
-  record, `lock` off signs once; `leave` answers `{"results":null}`, stops with `Left`, deletes the four files and
+  record, `lock` off signs once; a waited invite that expires answers `{"t":"expired"}` with the expiry written first; `leave` answers `{"results":null}`, stops with `Left`, deletes the four files and
   writes `left`.
 - `tests/p2b_go_parity.rs`: a home founded by Go (`up --foreground --name t3node --relay https://relay.example
   --owner "T3 Owner"`) and its copy served by Rust answer byte-equal (pid, `updatedAt`, `expiresAt` masked) to
