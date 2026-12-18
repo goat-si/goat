@@ -1710,4 +1710,46 @@ describe("retirement round 2", () => {
     expect(mocks.files.has(selfUri)).toBe(true);
     expect(peekPenAssetCache(penTarget, "/api/assets/t/same.png")).toBe(selfUri);
   });
+
+  it("fences orphaned fetches and resets concurrency slots on resetPenMediaCacheForTests", async () => {
+    // 1. Saturate all concurrency slots with two hung fetches and suspend a third at key read.
+    const hung1 = deferred<never>();
+    const hung2 = deferred<never>();
+    mocks.fetchToSink.mockImplementationOnce(() => hung1.promise).mockImplementationOnce(() => hung2.promise);
+    const stuck1 = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/hung-1.png" });
+    const stuck2 = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/hung-2.png" });
+    stuck1.catch(() => undefined);
+    stuck2.catch(() => undefined);
+    await waitUntil("both concurrency slots occupied", () => mocks.fetchToSink.mock.calls.length === 2);
+
+    const delayedKey = deferred<string>();
+    mocks.getItemAsync.mockReturnValueOnce(delayedKey.promise);
+    const orphaned = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/orphan.png" });
+    orphaned.catch(() => undefined);
+    await waitUntil("orphaned task waiting on key read", () => mocks.getItemAsync.mock.calls.length >= 3);
+
+    // 2. Reset test cache state (simulating next test's beforeEach).
+    resetPenMediaCacheForTests();
+    mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
+    mocks.fetchToSink.mockReset().mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+
+    // 3. Resume the pre-reset task; it must abort cleanly without consuming the new test's mockImplementationOnce.
+    delayedKey.resolve("A".repeat(43));
+    await expect(orphaned).rejects.toThrow(/aborted/i);
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
+
+    // 4. Fresh fetch must succeed immediately despite the two pre-reset hung slots.
+    const freshUri = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/fresh.png" });
+    expect(freshUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/.+\.png$/);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+
+    // Settling pre-reset hung fetches afterward must not corrupt the active slot count or cache.
+    hung1.reject(new Error("abandoned"));
+    hung2.reject(new Error("abandoned"));
+    await expect(stuck1).rejects.toThrow();
+    await expect(stuck2).rejects.toThrow();
+  });
 });
