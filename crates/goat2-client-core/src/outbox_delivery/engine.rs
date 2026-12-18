@@ -27,7 +27,7 @@ pub struct OutboxDeliveryEngine {
     pub(crate) entries: BTreeMap<String, OutboxEntry>,
     pub(crate) request_id_to_entry_id: BTreeMap<String, String>,
     pub(crate) acked_order: VecDeque<(String, String)>,
-    pub(crate) acked_request_ids: BTreeMap<String, String>,
+    pub(crate) acked_request_ids: BTreeMap<String, (String, Option<u64>)>,
     pub(crate) retired_order: VecDeque<String>,
     pub(crate) retired_attempted_request_ids: BTreeSet<String>,
     next_sequence: u64,
@@ -161,12 +161,27 @@ impl OutboxDeliveryEngine {
         &self,
         client_request_id: &str,
     ) -> Option<(String, OutboxEntryStatus)> {
-        if let Some(entry_id) = self.acked_request_ids.get(client_request_id) {
+        if let Some((entry_id, _)) = self.acked_request_ids.get(client_request_id) {
             return Some((entry_id.clone(), OutboxEntryStatus::Delivered));
         }
         let existing_id = self.request_id_to_entry_id.get(client_request_id)?;
         let existing = self.entries.get(existing_id)?;
         Some((existing.entry_id.clone(), existing.status))
+    }
+
+    /// Return true ONLY if the exact logical entry `(entry_id, client_request_id, sequence_order)`
+    /// was delivered and acknowledged (preventing confusion with later entries reusing an ID).
+    pub fn is_exact_entry_delivered(
+        &self,
+        entry_id: &str,
+        client_request_id: &str,
+        sequence_order: u64,
+    ) -> bool {
+        self.acked_request_ids
+            .get(client_request_id)
+            .is_some_and(|(acked_entry_id, acked_seq)| {
+                acked_entry_id == entry_id && *acked_seq == Some(sequence_order)
+            })
     }
 
     /// List active entries in deterministic FIFO `sequence_order`.
@@ -322,7 +337,12 @@ impl OutboxDeliveryEngine {
                 .is_some_and(|&floor| tombstone_epoch.unwrap_or(0) <= floor)
     }
 
-    pub(crate) fn record_acked_id(&mut self, client_request_id: String, entry_id: String) {
+    pub(crate) fn record_acked_id(
+        &mut self,
+        client_request_id: String,
+        entry_id: String,
+        sequence_order: Option<u64>,
+    ) {
         if self.acked_request_ids.contains_key(&client_request_id) {
             return;
         }
@@ -333,7 +353,8 @@ impl OutboxDeliveryEngine {
         }
         self.acked_order
             .push_back((client_request_id.clone(), entry_id.clone()));
-        self.acked_request_ids.insert(client_request_id, entry_id);
+        self.acked_request_ids
+            .insert(client_request_id, (entry_id, sequence_order));
     }
 
     pub(crate) fn record_retired_attempted_id(&mut self, client_request_id: String) {

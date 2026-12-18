@@ -47,6 +47,7 @@ pub(crate) enum CompletedEditRecord {
         key: ComposerDraftKey,
         entry_id: String,
         client_request_id: String,
+        sequence_order: u64,
     },
     Cancelled {
         key: ComposerDraftKey,
@@ -167,6 +168,7 @@ impl ComposerOutboxState {
                     key: core_key.clone(),
                     entry_id: edited.entry_id.clone(),
                     client_request_id: edited.client_request_id.clone(),
+                    sequence_order: edited.sequence_order,
                 },
             );
             let draft_cleared =
@@ -185,6 +187,7 @@ impl ComposerOutboxState {
                 key,
                 entry_id,
                 client_request_id,
+                sequence_order,
             }) => {
                 if key != core_key {
                     return Err(FfiOutboxError::Conflict {
@@ -193,11 +196,25 @@ impl ComposerOutboxState {
                         ),
                     });
                 }
-                let Some((_, status)) = self.outbox.lookup_idempotent_status(&client_request_id)
-                else {
+                let exact_status = self
+                    .outbox
+                    .get_entry(&entry_id)
+                    .filter(|live| {
+                        live.environment_id == key.environment_id
+                            && live.scope_id == key.scope_id
+                            && live.client_request_id == client_request_id
+                            && live.sequence_order == sequence_order
+                    })
+                    .map(|live| live.status)
+                    .or_else(|| {
+                        self.outbox
+                            .is_exact_entry_delivered(&entry_id, &client_request_id, sequence_order)
+                            .then_some(OutboxEntryStatus::Delivered)
+                    });
+                let Some(status) = exact_status else {
                     return Err(FfiOutboxError::Conflict {
                         reason: format!(
-                            "committed edit entry `{entry_id}` is no longer present in outbox"
+                            "committed edit entry `{entry_id}` (seq {sequence_order}) is no longer present in outbox"
                         ),
                     });
                 };

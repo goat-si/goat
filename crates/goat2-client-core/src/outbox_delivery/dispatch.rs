@@ -221,7 +221,7 @@ impl OutboxDeliveryEngine {
             .retired_attempted_request_ids
             .contains(client_request_id)
         {
-            self.record_acked_id(client_request_id.to_owned(), "retired".into());
+            self.record_acked_id(client_request_id.to_owned(), "retired".into(), None);
             return Ok(None);
         }
         let Some(entry_id) = self.request_id_to_entry_id.get(client_request_id).cloned() else {
@@ -256,7 +256,11 @@ impl OutboxDeliveryEngine {
         entry.last_error = None;
         entry.updated_at_ms = now_ms;
 
-        self.record_acked_id(entry.client_request_id.clone(), entry.entry_id.clone());
+        self.record_acked_id(
+            entry.client_request_id.clone(),
+            entry.entry_id.clone(),
+            Some(entry.sequence_order),
+        );
         let rev = self.next_rev();
         self.changes.push_back(OutboxChange::EntryDelivered {
             entry_id: entry.entry_id.clone(),
