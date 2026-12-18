@@ -104,7 +104,7 @@ describe("Media Studio silhouette", () => {
     }
   });
 
-  it("sizes the providers pane to the studio: a side column when wide, a sheet over the stage when narrow", async () => {
+  it("sizes the providers pane to the studio: a side column when wide, the studio's whole width when narrow", async () => {
     for (const width of [1280, 760]) {
       const studio = await mountStudio(width);
       try {
@@ -119,15 +119,21 @@ describe("Media Studio silhouette", () => {
         const stage = host.querySelector<HTMLElement>(".ms-stage")!.getBoundingClientRect();
         const pane = paneEl.getBoundingClientRect();
         expect(pane.right, `${width}: pane stays inside the studio`).toBeLessThanOrEqual(body.right + 0.5);
-        expect(pane.width).toBeLessThanOrEqual(288);
         if (body.width > 720) {
           expect(getComputedStyle(paneEl).position).toBe("static");
+          expect(pane.width).toBeLessThanOrEqual(288);
           expect(pane.width).toBeGreaterThanOrEqual(240);
           expect(stage.width + pane.width).toBeLessThanOrEqual(body.width + 0.5);
         } else {
-          expect(getComputedStyle(paneEl).position).toBe("absolute");
-          // The stage keeps the studio's full width under the sheet.
-          expect(Math.abs(stage.width - body.width)).toBeLessThanOrEqual(0.5);
+          // The pane takes the studio's place; the stage, its prompt bar and menus leave the page and the focus
+          // order until the pane closes, so nothing sits half hidden under it.
+          expect(Math.abs(pane.width - body.width)).toBeLessThanOrEqual(0.5);
+          expect(getComputedStyle(host.querySelector<HTMLElement>(".ms-stage")!).display).toBe("none");
+          const prompt = host.querySelector<HTMLTextAreaElement>("[data-media-prompt-input]")!;
+          prompt.focus();
+          expect(document.activeElement).not.toBe(prompt);
+          await act(async () => host.querySelector<HTMLElement>("[data-media-providers-close]")!.click());
+          await expect.poll(() => getComputedStyle(host.querySelector<HTMLElement>(".ms-stage")!).display).toBe("flex");
         }
       } finally {
         await studio.unmount();

@@ -1483,14 +1483,13 @@ html.wco .ms-lb-side {
 /* ---------- Route grouping & right-side Providers panel (DESIGN.md neutral tokens) ---------- */
 
 .ms-body {
-  /* The providers pane sizes against this box, not the window: it narrows with the studio and turns into a sheet
-     over the stage when a side-by-side pane would leave the stage too little room. */
+  /* The providers pane sizes against this box, not the window: it narrows with the studio, and when a side-by-side
+     pane would leave the stage too little room it takes the studio's place until it is closed. */
   container-type: inline-size;
   display: flex;
   flex: 1 1 0%;
   min-height: 0;
   min-width: 0;
-  position: relative;
 }
 
 .ms-stage {
@@ -1556,14 +1555,15 @@ html.wco .ms-lb-side {
 }
 
 @container (max-width: 720px) {
+  /* Replacing the stage (display: none) also takes its prompt bar and menus out of the focus order, so nothing
+     sits half hidden under the pane. */
+  .ms-body:has(> .ms-providers-pane) > .ms-stage {
+    display: none;
+  }
+
   .ms-providers-pane {
-    bottom: 0;
-    position: absolute;
-    right: 0;
-    top: 0;
-    box-shadow: var(--goat2-overlay-shadow);
-    width: min(288px, 100%);
-    z-index: 35;
+    border-left: 0;
+    flex: 1 1 auto;
   }
 }
 

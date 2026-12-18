@@ -40,8 +40,10 @@ Wave 6A coordinator; the findings below were observed on the baseline by reading
 - Media Studio: an unavailable option renders a dimmed, `aria-disabled` Auto chip (still focusable, so its hint can
   say "Set by the model"); the sidebar shows the same dimmed Auto with the note. New key
   `mediaGen.studio.setByModel` in all nine locales.
-- Providers pane: border-box, `flex: 0 0 clamp(240px, 30cqi, 288px)` against the studio body (a size container); below a
-  720px studio body it becomes an opaque sheet over the stage so the stage and prompt bar keep their full width.
+- Providers pane: border-box, `flex: 0 0 clamp(240px, 30cqi, 288px)` against the studio body (a size container). Below a
+  720px studio body the pane takes the studio's whole width and the stage is hidden until the pane closes. The first
+  version laid the pane over the stage as a sheet; the C-Gate review (P2) noted that the covered prompt bar stayed in
+  the focus order and its menus opened under the sheet, so the pane now replaces the stage instead.
 - Usage header: the provider filter trigger uses the segmented toggle style inside the same recessed tray as the view
   switch, and stays in place disabled with fewer than two providers (enabled while a filter hides one).
 
