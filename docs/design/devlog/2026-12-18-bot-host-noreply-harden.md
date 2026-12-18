@@ -174,3 +174,26 @@ host-slack) clean; `@goat2/client` 2608/2608, typecheck clean; `botReplySanitize
 `ProofTimelineCard` blob URL and `checkpointRollback.guards` timing, touch no changed file;
 `ProofTimelineCard` fails alone too); oxlint clean; check-ratchets exit 0; check-layers ok.
 NOT RUN: Slack test red on the old code; mobile tests; `cargo test --workspace`.
+
+## 2026-12-18 (last): BOT-VERIFIER-ASTRA Web display findings on PR #6384
+
+Reported by the fleet hub on head `c261c233a8`; fixed in one more commit on the same branch.
+
+- A fenced `NO_REPLY` before a watchdog block and an answer, an answer on the line of a multi-line
+  `</USER_REQUEST>`, and `<remote_reports>` before an answer showed internal text in Web (or lost
+  the answer). `@goat2/client` now has `stripLeadingNoReplyEcho` / `botNoReplyEchoAnswerStart`,
+  the TypeScript twin of `stream_visible_start` (the same `firstUnitAndRest` and
+  `classifyTurnEchoAt` grammar), and `apps/web/src/bot-home/botReplySanitizer.ts` cuts with it
+  before its trailing-envelope pass; the v3 ad-hoc `answerAfterLeadingSilentBlocks` is gone.
+- `botNotifyDedup.parity.json` gained `answerAfterEcho` (21 vectors: text, text from where the
+  answer starts), run by `shared_rust_ts_parity_vectors` (Rust) and `botNotifyDedup.test.ts`.
+- `apps/mobile/` untouched.
+
+Red on `c261c233a8` sources with the new tests (observed): `botReplySanitizer.test.ts` 3 failed /
+11 passed (the three cases); `botNotifyDedup.test.ts` 7 failed (helper missing).
+Green (observed): `cargo test -p goat2-host-kit -p goat2-engine-acp -p goat2-host-bot -p goat2-host-ws
+-p goat2-host-slack -p goat2-host-scheduler` 49 binaries, 2436 passed, 0 failed; `@goat2/client`
+2616/2616 (273 files), typecheck clean; `botReplySanitizer.test.ts` 14/14; `apps/web`
+`src/bot-home` + `src/host` + `src/timeline` 1604/1605 (`ProofTimelineCard` blob URL, unrelated,
+fails alone on v3 too); web typecheck clean; oxlint clean; check-ratchets exit 0.
+NOT RUN: mobile tests; `cargo test --workspace`; a rendered-UI screenshot (hub captures it).

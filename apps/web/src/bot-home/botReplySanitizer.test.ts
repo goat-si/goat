@@ -219,4 +219,27 @@ describe("botReplySanitizer: closed internal blocks before an answer (verifier f
       expect(couldBeSuppressedBotAssistantReplyPrefix(text.slice(0, len)), `len=${len}`).toBe(true);
     }
   });
+
+  const FENCE = "\u0060".repeat(3);
+  // Second Web re-audit on #6384: the shared @goat2/client stripLeadingNoReplyEcho (host twin: stream_visible_start).
+  const answered: ReadonlyArray<readonly [string, string]> = [
+    [
+      `${FENCE}text\nNO_REPLY\n${FENCE}\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>\nThe result is ready.`,
+      "fenced marker",
+    ],
+    ["NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST> The result is ready.", "same-line answer"],
+    ["NO_REPLY\n<remote_reports>internal</remote_reports>\nThe result is ready.", "remote reports"],
+  ];
+  for (const [text, name] of answered) {
+    it(`shows only the answer after a placeholder and internal blocks: ${name}`, () => {
+      expect(sanitizeBotAssistantText(text)).toBe("The result is ready.");
+      expect(isSuppressedBotAssistantReply(text)).toBe(false);
+      expect(couldBeSuppressedBotAssistantReplyPrefix(text)).toBe(false);
+      for (let len = 1; len <= text.length; len++) {
+        const prefix = text.slice(0, len);
+        if (couldBeSuppressedBotAssistantReplyPrefix(prefix)) continue;
+        expect(sanitizeBotAssistantText(prefix), `len=${len}`).not.toContain("internal");
+      }
+    });
+  }
 });

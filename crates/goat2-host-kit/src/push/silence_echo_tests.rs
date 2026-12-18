@@ -212,6 +212,15 @@ fn shared_rust_ts_parity_vectors() {
             assert_eq!(check(text), want, "{key} {text:?}");
         }
     }
+    // Where a live stream starts showing a reply that opens with a placeholder and a leaked echo
+    // before its answer (TypeScript: stripLeadingNoReplyEcho).
+    let cases = vectors["answerAfterEcho"].as_array().expect("answerAfterEcho");
+    assert!(cases.len() > 10);
+    for case in cases {
+        let text = case[0].as_str().expect("text");
+        let want = case[1].as_str().expect("visible text");
+        assert_eq!(&text[stream_visible_start(text)..], want, "{text:?}");
+    }
 }
 
 /// Verifier finding on #6384: an opening envelope is no irrevocable silence. Text after a closed

@@ -305,29 +305,46 @@ function envelopeLine(text: string): Envelope | null {
  * internal for now; on a final text the latter is prose unless its closing tag follows. Host twin: `classify_turn_echo`.
  */
 function classifyTurnEcho(rest: string, streaming: boolean): TurnEcho {
+  return classifyTurnEchoAt(rest, streaming)[0];
+}
+
+/**
+ * {@link classifyTurnEcho}, with where the answer starts in `rest` when it is one after internal text (the UTF-16 index of
+ * its first line, or of the text right after a closing tag on the same line). Host twin: `classify_turn_echo_at`.
+ */
+function classifyTurnEchoAt(rest: string, streaming: boolean): readonly [TurnEcho, number | null] {
   let openBlock: string | null = null;
   let afterRole = false;
   let internal = false;
   let offset = 0;
+  // A closing tag's tail on its line and where it starts in `rest`.
   let carried: string | null = null;
+  let carriedAt = 0;
   for (;;) {
     let raw: string;
+    let rawAt: number;
     if (carried !== null) {
       raw = carried;
+      rawAt = carriedAt;
       carried = null;
     } else {
       if (offset >= rest.length) break;
       const nl = rest.indexOf("\n", offset);
       const end = nl < 0 ? rest.length : nl + 1;
       raw = rest.slice(offset, end);
+      rawAt = offset;
       offset = end;
     }
+    const answerAt = internal ? rawAt : null;
     if (openBlock !== null) {
       const end = findCloseTag(raw, openBlock);
       if (end >= 0) {
         openBlock = null;
         const tail = raw.slice(end);
-        if (tail.trim().length > 0) carried = tail;
+        if (tail.trim().length > 0) {
+          carried = tail;
+          carriedAt = rawAt + end;
+        }
       }
       continue;
     }
@@ -339,25 +356,25 @@ function classifyTurnEcho(rest: string, streaming: boolean): TurnEcho {
     }
     const envelope = envelopeLine(line);
     if (envelope?.kind === "openWithText" && !streaming && findCloseTag(rest.slice(offset), envelope.name) < 0) {
-      return "no";
+      return ["no", answerAt];
     }
     if (envelope !== null) {
       if (envelope.kind === "open" || envelope.kind === "openWithText") openBlock = envelope.name;
     } else if (!isGoatWakeLine(line)) {
       if (!complete) {
         if (streaming && mayStartEchoLine(raw, afterRole)) break;
-        return "no";
+        return ["no", answerAt];
       }
       if (isTurnEchoRoleLine(line)) {
         afterRole = true;
         continue;
       }
-      return "no";
+      return ["no", answerAt];
     }
     internal = true;
     afterRole = false;
   }
-  return internal ? "internal" : "pending";
+  return [internal ? "internal" : "pending", null];
 }
 
 /** The longest first unit (UTF-16 units) a placeholder may be before a leaked turn echo. */
@@ -413,6 +430,31 @@ export function isBotNoReplyPlaceholder(text: string): boolean {
   if (isWholeNoReplyPlaceholder(text)) return true;
   const split = firstUnitAndRest(text);
   return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1], false) === "internal";
+}
+
+/**
+ * Where the answer starts in a bot reply that opens with a placeholder (a marker line, or a whole fenced marker) and a
+ * leaked turn echo before its answer (`NO_REPLY\n<USER_REQUEST>...</USER_REQUEST>\nThe result is ready.`, also
+ * `<remote_reports>` blocks, GOAT wakes and role lines, and an answer on the line of a closing tag): the UTF-16 index of
+ * the answer. 0 for any other reply, so one without such an echo keeps every character. The reply may still be
+ * streaming. Host twin: goat2-host-kit `push::silence::stream_visible_start`; both run the `answerAfterEcho` vectors
+ * in botNotifyDedup.parity.json.
+ */
+export function botNoReplyEchoAnswerStart(text: string): number {
+  const split = firstUnitAndRest(text);
+  if (split === null || !isWholeNoReplyPlaceholder(split[0])) return 0;
+  const [kind, at] = classifyTurnEchoAt(split[1], true);
+  return kind === "no" && at !== null ? text.length - split[1].length + at : 0;
+}
+
+/**
+ * `text` from where its answer starts ({@link botNoReplyEchoAnswerStart}): a leading placeholder and the leaked turn
+ * echo after it come off, the answer (from the closing tag on its line, if any) stays as it is. Any other text comes back
+ * unchanged.
+ */
+export function stripLeadingNoReplyEcho(text: string): string {
+  const start = botNoReplyEchoAnswerStart(text);
+  return start === 0 ? text : text.slice(start);
 }
 
 /**

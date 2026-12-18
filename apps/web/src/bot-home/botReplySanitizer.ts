@@ -1,4 +1,8 @@
-import { couldBeBotNoReplyPlaceholderPrefix, isBotNoReplyPlaceholder } from "../host/botNotifyDedup.ts";
+import {
+  couldBeBotNoReplyPlaceholderPrefix,
+  isBotNoReplyPlaceholder,
+  stripLeadingNoReplyEcho,
+} from "../host/botNotifyDedup.ts";
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
 const LEAKED_CLOSE_BY_OPEN: Readonly<Record<string, string>> = {
@@ -81,14 +85,22 @@ function isPartialEnvelopeTail(trimmedLine: string): boolean {
  *   `</USER_REQUEST>\n<ADDITIONAL_METADATA>now` or `</USER_REQUEST>\nuser\n<USER_REQ`) never
  *   re-expose the previously stripped block.
  * - Prose mentioning `<USER_REQUEST>` or fenced code examples stay untouched.
+ * - A reply that opens with a placeholder (`NO_REPLY`, a fenced or quoted marker) and a leaked echo before its answer
+ *   (`<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, `<remote_reports>`, GOAT wakes) keeps only the answer, also one on
+ *   the line of the closing tag: the host's live stream cuts the same way (`stripLeadingNoReplyEcho`, verifier findings
+ *   on #6384).
  */
 export function sanitizeBotAssistantText(text: string): string {
+  const answer = stripLeadingNoReplyEcho(text);
+  return answer === text ? stripTrailingLeakedEnvelopes(text) : stripTrailingLeakedEnvelopes(answer.trimStart());
+}
+
+/** {@link sanitizeBotAssistantText} for leaked envelopes after the reply's text (and before an answer that follows them). */
+function stripTrailingLeakedEnvelopes(text: string): string {
   if (!hasLeakedEnvelopeMarker(text)) return text;
   const lines = text.split(/\r?\n/);
   let fence: string | null = null;
   let trailingStart: number | null = null;
-  // Line ranges [start, end) of the leaked blocks taken out, also those real prose follows.
-  const removed: Array<readonly [number, number]> = [];
 
   let i = 0;
   while (i < lines.length) {
@@ -123,7 +135,6 @@ export function sanitizeBotAssistantText(text: string): string {
         isPartialEnvelopeTail(nextTrimmed);
       if (nextIsOpen) {
         if (trailingStart === null) trailingStart = i;
-        const blockStart = i;
         // Consume the immediately following envelope line with strongContext = true.
         const openTag = structuralLeakedOpenTag(nextTrimmed, true);
         const closeTag = openTag !== null ? LEAKED_CLOSE_BY_OPEN[openTag] : undefined;
@@ -135,7 +146,6 @@ export function sanitizeBotAssistantText(text: string): string {
             if (candidate === closeTag || candidate.endsWith(closeTag)) break;
           }
         }
-        removed.push([blockStart, i]);
         continue;
       }
       if (nextIsPartialEof) {
@@ -153,11 +163,9 @@ export function sanitizeBotAssistantText(text: string): string {
     const openTag = structuralLeakedOpenTag(trimmed, trailingStart !== null);
     if (openTag !== null) {
       if (trailingStart === null) trailingStart = i;
-      const blockStart = i;
       const closeTag = LEAKED_CLOSE_BY_OPEN[openTag];
       if (closeTag !== undefined && trimmed.endsWith(closeTag)) {
         i += 1;
-        removed.push([blockStart, i]);
         continue;
       }
       i += 1;
@@ -168,7 +176,6 @@ export function sanitizeBotAssistantText(text: string): string {
           break;
         }
       }
-      removed.push([blockStart, i]);
       continue;
     }
     // Partial trailing tag streaming right after an already-stripped block (e.g. `</USER_REQUEST>\n<ADDIT`).
@@ -181,39 +188,8 @@ export function sanitizeBotAssistantText(text: string): string {
     i += 1;
   }
 
-  // A reply that opens with a placeholder line and leaked blocks before its answer keeps only the answer: a
-  // reset trailing span used to return the whole text, watchdog included (verifier finding on #6384).
-  const answerStart = answerAfterLeadingSilentBlocks(lines, removed);
-  if (answerStart !== null) {
-    const keptEnd = trailingStart ?? lines.length;
-    return lines.slice(answerStart, keptEnd).join("\n").trimEnd();
-  }
   if (trailingStart === null) return text;
   return lines.slice(0, trailingStart).join("\n").trimEnd();
-}
-
-/**
- * The line where the answer starts when `lines` open with a placeholder line (NO_REPLY) followed only by blank lines and
- * leaked blocks taken out (`removed`, in order) before it; null otherwise (other text keeps its blocks as before).
- */
-function answerAfterLeadingSilentBlocks(
-  lines: readonly string[],
-  removed: ReadonlyArray<readonly [number, number]>,
-): number | null {
-  let k = 0;
-  while (k < lines.length && (lines[k] ?? "").trim().length === 0) k += 1;
-  if (k >= lines.length || !isBotNoReplyPlaceholder(lines[k] ?? "")) return null;
-  k += 1;
-  let sawBlock = false;
-  for (const [start, end] of removed) {
-    while (k < start && (lines[k] ?? "").trim().length === 0) k += 1;
-    if (k !== start) break;
-    k = end;
-    sawBlock = true;
-  }
-  if (!sawBlock) return null;
-  while (k < lines.length && (lines[k] ?? "").trim().length === 0) k += 1;
-  return k < lines.length ? k : null;
 }
 
 /**

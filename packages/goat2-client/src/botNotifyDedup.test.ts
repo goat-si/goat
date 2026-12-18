@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   BOT_NO_REPLY_HOLD_MAX_BYTES,
+  botNoReplyEchoAnswerStart,
   couldBeBotNoReplyPlaceholderPrefix,
   isBotNoReplyPlaceholder,
+  stripLeadingNoReplyEcho,
 } from "./botNotifyDedup.ts";
 import parityVectors from "./botNotifyDedup.parity.json" with { type: "json" };
 
@@ -105,6 +107,7 @@ describe("couldBeBotNoReplyPlaceholderPrefix (Rust/TS parity vectors)", () => {
 type ParityVectors = {
   placeholder: ReadonlyArray<readonly [string, boolean]>;
   holdPrefix: ReadonlyArray<readonly [string, boolean]>;
+  answerAfterEcho: ReadonlyArray<readonly [string, string]>;
 };
 const PARITY = parityVectors as unknown as ParityVectors;
 
@@ -123,6 +126,14 @@ describe("shared Rust/TS no-reply vectors (botNotifyDedup.parity.json)", () => {
     }
   });
 
+  it("stripLeadingNoReplyEcho matches goat2-host-kit stream_visible_start", () => {
+    expect(PARITY.answerAfterEcho.length).toBeGreaterThan(10);
+    for (const [input, expected] of PARITY.answerAfterEcho) {
+      expect(stripLeadingNoReplyEcho(input), JSON.stringify(input)).toBe(expected);
+      expect(input.slice(botNoReplyEchoAnswerStart(input)), JSON.stringify(input)).toBe(expected);
+    }
+  });
+
   it("never shows the bug report's leaked NO_REPLY echo, streamed in any two pieces", () => {
     // Bug report 2026-12-18: NO_REPLY, then the agent's own template of the next prompt (GOAT's watchdog wake inside).
     const leaked =
@@ -130,6 +141,47 @@ describe("shared Rust/TS no-reply vectors (botNotifyDedup.parity.json)", () => {
     expect(isBotNoReplyPlaceholder(leaked)).toBe(true);
     for (let i = 1; i <= leaked.length; i++) {
       expect(couldBeBotNoReplyPlaceholderPrefix(leaked.slice(0, i)), `prefix of ${i}`).toBe(true);
+    }
+  });
+});
+
+// Verifier findings on #6384 (Web display): a fenced marker, an answer on the line of a closing tag, and <remote_reports>.
+const FENCE = "\u0060".repeat(3);
+const WATCHDOG_BLOCK = "<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>";
+const ANSWER_AFTER_ECHO_CASES: ReadonlyArray<readonly [string, string, string]> = [
+  ["fenced marker", `${FENCE}text\nNO_REPLY\n${FENCE}\n${WATCHDOG_BLOCK}\nThe result is ready.`, "The result is ready."],
+  ["answer on the closing tag's line", "NO_REPLY\nuser\n<USER_REQUEST>\ninternal\n</USER_REQUEST> The result is ready.", " The result is ready."],
+  ["remote reports", "NO_REPLY\n<remote_reports>internal</remote_reports>\nThe result is ready.", "The result is ready."],
+];
+
+describe("stripLeadingNoReplyEcho (verifier findings on #6384)", () => {
+  for (const [name, text, answer] of ANSWER_AFTER_ECHO_CASES) {
+    it(`keeps only the answer after a placeholder and its leaked echo: ${name}`, () => {
+      expect(isBotNoReplyPlaceholder(text)).toBe(false);
+      expect(stripLeadingNoReplyEcho(text)).toBe(answer);
+    });
+
+    it(`never shows the echo while it streams in: ${name}`, () => {
+      for (let len = 1; len <= text.length; len++) {
+        const prefix = text.slice(0, len);
+        if (couldBeBotNoReplyPlaceholderPrefix(prefix)) continue;
+        const shown = stripLeadingNoReplyEcho(prefix);
+        expect(shown, `len=${len}`).not.toContain("internal");
+        expect(answer.startsWith(shown), `len=${len}`).toBe(true);
+      }
+    });
+  }
+
+  it("leaves text with no leading placeholder and echo as it is", () => {
+    for (const text of [
+      "The result is ready.",
+      "NO_REPLY",
+      "NO_REPLY\nActually, the build passed.",
+      "NO_REPLY\n<USER_REQUEST> is the tag used for input.\nHere is the explanation.",
+      `${FENCE}\nNO_REPLY\nreal code\n${FENCE}\n<USER_REQUEST>x</USER_REQUEST>\nanswer`,
+    ]) {
+      expect(stripLeadingNoReplyEcho(text)).toBe(text);
+      expect(botNoReplyEchoAnswerStart(text)).toBe(0);
     }
   });
 });
